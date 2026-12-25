@@ -65,6 +65,16 @@ pub enum PackageSource {
     Path(PathBuf),
 }
 
+impl fmt::Display for PackageSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Registry { registry } => write!(f, "the registry {registry}"),
+            Self::Local { registry } => write!(f, "the local copy of {registry}"),
+            Self::Path(path) => write!(f, "{}", path.display()),
+        }
+    }
+}
+
 /// Errors that can occur during version resolution.
 #[derive(Debug)]
 pub enum ResolveError {
@@ -264,7 +274,9 @@ impl fmt::Display for ResolveError {
             } => {
                 write!(
                     f,
-                    "dependency `{package}` is requested from conflicting sources ({first:?} and {second:?})"
+                    "`{package}` is requested from both {first} and {second}; choose one for the \
+                     whole program by adding it to your own dependencies, such as `{package} = {{ \
+                     path = \"…\" }}`"
                 )
             }
             Self::RegistryPathDependency {
@@ -466,6 +478,12 @@ pub struct RegistrySources {
     default_selector: Option<String>,
     named: BTreeMap<String, String>,
     workspace_members: BTreeMap<String, WorkspaceMember>,
+    /// The local packages that the root manifest names by path. They stand in
+    /// for packages of their name throughout the graph.
+    root_paths: BTreeMap<String, PathBuf>,
+    /// The version to keep of each registry package, by registry and name,
+    /// for as long as every requirement admits it.
+    kept: BTreeMap<(String, String), semver::Version>,
 }
 
 /// A workspace member as the resolver sees it.
@@ -491,6 +509,8 @@ impl RegistrySources {
             default_selector,
             named,
             workspace_members: BTreeMap::new(),
+            root_paths: BTreeMap::new(),
+            kept: BTreeMap::new(),
         }
     }
 
@@ -513,6 +533,72 @@ impl RegistrySources {
             })
             .collect();
         self
+    }
+
+    /// Keep the registry packages of `lock` at their versions, except
+    /// `updated`, for as long as every requirement admits them.
+    #[must_use]
+    pub fn keeping(mut self, lock: &crate::lockfile::LockFile, updated: Option<&str>) -> Self {
+        self.kept = lock
+            .packages
+            .iter()
+            .filter(|package| Some(package.name.as_str()) != updated)
+            .filter_map(|package| {
+                let version = semver::Version::parse(&package.version).ok()?;
+                Some(((package.registry.clone()?, package.name.clone()), version))
+            })
+            .collect();
+        self
+    }
+
+    /// The version of `package` that this graph keeps, if there is one.
+    fn kept(&self, registry: &str, package: &str) -> Option<&semver::Version> {
+        self.kept.get(&(registry.to_owned(), package.to_owned()))
+    }
+
+    /// The entry in `registry` that a graph takes for `package`: the version
+    /// it keeps, also if that was yanked since, or else the best one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ResolveError`] when a requirement does not parse or every
+    /// version that they admit excludes this compiler.
+    pub(crate) fn select_entry(
+        &self,
+        registry: &str,
+        package: &str,
+        entries: &[IndexEntry],
+        requirements: &[String],
+    ) -> Result<Option<ResolvedEntry>, ResolveError> {
+        let kept = self.kept(registry, package).and_then(|kept| {
+            let entry = entries
+                .iter()
+                .find(|entry| semver::Version::parse(&entry.vers).is_ok_and(|v| v == *kept))?;
+            let admitted = std::iter::once((kept.clone(), ()));
+            best_compatible(package, requirements, admitted, |_, ()| {
+                Ok(entry.hew.clone())
+            })
+            .ok()??;
+            Some(resolved_entry(entry.vers.clone(), entry))
+        });
+        if kept.is_some() {
+            return Ok(kept);
+        }
+        resolve_version_from_entries_with_requirements(entries, requirements)
+    }
+
+    /// Use the packages that `manifest`, the root's at `root`, names by path
+    /// for every request of their name.
+    fn with_root_paths(&self, manifest: &HewManifest, root: &Path) -> Result<Self, ResolveError> {
+        let mut sources = self.clone();
+        for (name, spec) in &manifest.dependencies {
+            if let Some(path) = dependency_path(spec) {
+                sources
+                    .root_paths
+                    .insert(name.clone(), local_directory(name, root, path)?);
+            }
+        }
+        Ok(sources)
     }
 
     /// The workspace member named `name`, if this graph has one.
@@ -881,16 +967,27 @@ impl<'a> ResolverPass<'a> {
             .get(&(registry.to_owned(), package.to_owned()))
             .cloned()
             .unwrap_or_default();
-        let selected = best_compatible(
-            package,
-            requirements,
-            versions.into_iter().map(|v| (v, ())),
-            |version, ()| {
-                let cached = self.load_manifest(package, &version.to_string(), source)?;
-                Ok(cached.manifest.package.hew.clone())
-            },
-        )?;
-        Ok(selected.map(|(version, ())| version.to_string()))
+        let kept = self
+            .registry_sources
+            .kept(registry, package)
+            .filter(|kept| versions.contains(kept))
+            .cloned();
+        let mut select = |versions: Vec<semver::Version>| {
+            let selected = best_compatible(
+                package,
+                requirements,
+                versions.into_iter().map(|version| (version, ())),
+                |version, ()| {
+                    let cached = self.load_manifest(package, &version.to_string(), source)?;
+                    Ok(cached.manifest.package.hew.clone())
+                },
+            )?;
+            Ok(selected.map(|(version, ())| version.to_string()))
+        };
+        if let Some(Ok(Some(version))) = kept.map(|kept| select(vec![kept])) {
+            return Ok(Some(version));
+        }
+        select(versions)
     }
 
     fn load_manifest(
@@ -1147,6 +1244,9 @@ fn dependency_source(
             package: package.to_string(),
         });
     }
+    if let Some(path) = sources.root_paths.get(package) {
+        return Ok((PackageSource::Path(path.clone()), None));
+    }
     let Some(path) = path else {
         if selector.is_none() {
             if let Some(member) = sources.workspace_member(package) {
@@ -1156,20 +1256,24 @@ fn dependency_source(
         let (registry, registry_selector) = sources.resolve(selector.as_deref(), inherited)?;
         return Ok((PackageSource::Registry { registry }, registry_selector));
     };
-    let resolved = root.join(path);
-    let canonical = resolved
+    Ok((
+        PackageSource::Path(local_directory(package, root, path)?),
+        None,
+    ))
+}
+
+/// The directory of the local package that a manifest in `root` finds at
+/// `path`.
+fn local_directory(package: &str, root: &Path, path: &str) -> Result<PathBuf, ResolveError> {
+    let directory = root.join(path);
+    directory
         .canonicalize()
-        .map_err(|_| ResolveError::PathDependencyNotFound {
+        .ok()
+        .filter(|directory| directory.is_dir())
+        .ok_or_else(|| ResolveError::PathDependencyNotFound {
             package: package.to_string(),
-            path: resolved.clone(),
-        })?;
-    if !canonical.is_dir() {
-        return Err(ResolveError::PathDependencyNotFound {
-            package: package.to_string(),
-            path: canonical,
-        });
-    }
-    Ok((PackageSource::Path(canonical), None))
+            path: directory,
+        })
 }
 
 fn requested_features(dep_spec: &DepSpec) -> BTreeSet<String> {
@@ -1212,6 +1316,12 @@ fn dependency_requests_from_manifest(
         validate_registry_manifest(&manifest.package.name, manifest)?;
     }
     let active_features = resolve_active_features(manifest, state);
+    // A local package keeps the members of its own workspace.
+    let own_workspace = match parent_source {
+        PackageSource::Path(directory) => crate::workspace::find_enclosing(directory)
+            .map_err(ResolveError::WorkspaceRequirement)?,
+        PackageSource::Registry { .. } | PackageSource::Local { .. } => None,
+    };
     let mut requests = Vec::new();
     for (name, dep_spec) in &manifest.dependencies {
         if dependency_is_optional(dep_spec)
@@ -1238,6 +1348,16 @@ fn dependency_requests_from_manifest(
             )
             .then_some(manifest.package.name.as_str()),
         )?;
+        let (source, registry_selector) = match own_workspace
+            .as_ref()
+            .filter(|_| !crate::workspace::is_explicit_source(dep_spec))
+            .and_then(|workspace| workspace.member(name))
+        {
+            Some(member) if matches!(source, PackageSource::Registry { .. }) => {
+                (PackageSource::Path(member.dir.clone()), None)
+            }
+            _ => (source, registry_selector),
+        };
         requests.push(DepRequest {
             name: name.clone(),
             requirement: dep_spec.version_req().to_string(),
@@ -1390,9 +1510,10 @@ pub fn resolve_dependency_from_root(
     }
 }
 
-/// The path a lockfile in `project_root` records for the workspace member at
+/// The path a lockfile in `project_root` records for the local package at
 /// `member_dir`: relative and `/`-separated, so the lockfile does not depend
-/// on where the checkout lives.
+/// on where the checkout lives. A package on another Windows drive has no
+/// relative path and keeps its absolute one.
 #[must_use]
 pub fn workspace_lock_path(project_root: &Path, member_dir: &Path) -> String {
     let from = project_root
@@ -1405,6 +1526,9 @@ pub fn workspace_lock_path(project_root: &Path, member_dir: &Path) -> String {
         .zip(&to)
         .take_while(|(left, right)| left == right)
         .count();
+    if common == 0 {
+        return member_dir.to_string_lossy().into_owned();
+    }
     let mut parts: Vec<String> = vec!["..".to_string(); from.len() - common];
     parts.extend(
         to[common..]
@@ -1702,6 +1826,7 @@ fn resolve_all_inner(
 ) -> Result<BTreeMap<String, ResolvedPackage>, ResolveError> {
     const MAX_RESOLUTION_PASSES: usize = 1024;
 
+    let registry_sources = &registry_sources.with_root_paths(manifest, root)?;
     let mut seed_states = BTreeMap::new();
     for _ in 0..MAX_RESOLUTION_PASSES {
         let previous_seed_states = seed_states.clone();

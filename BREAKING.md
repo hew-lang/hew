@@ -34,11 +34,30 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- A generic type in an annotation needs its type arguments: `fn f(v: Vec)`,
+  and `let b: Box = ...` for your own `type Box<T>`, are refused with
+  `E_ARGUMENT_COUNT`. Such a type matched no value, so a program could keep one
+  only where nothing used it. Write `Vec<i64>`, or leave out the annotation.
+- `import shapes.{area};` is refused with `E_VISIBILITY_PRIVATE` when `area` is
+  private to `shapes`, and with `E_VISIBILITY_PACKAGE` when it is
+  `package`-visible in another package. Before, the import compiled and bound
+  nothing. Mark the declaration `pub`, or remove the name from the import.
+- `path.combine(a, b)` is now `path.join(a, b)`. Rename the calls; the result
+  is the same.
+- `string.lines()` no longer adds an empty last line for text that ends in a
+  newline, and an empty string has no lines. `"a\nb\n".lines()` is
+  `["a", "b"]`; it was `["a", "b", ""]`. This still compiles, so
+  search for `.lines()` on a string whose result is counted, indexed from the
+  end, popped or joined again. Remove code that dropped the extra entry, or
+  call `split("\n")` to keep it.
 - Calling a method of another module's private trait is refused with
   `E_VISIBILITY_PRIVATE`, and one of another package's `package trait` with
   `E_VISIBILITY_PACKAGE`. These calls compiled when the method was reached
   through a value, a bound or a trait object. Mark the trait `pub`, or add a
   public function or method that makes the call.
+- `HashSet.clone()` on a type parameter needs a `Clone` bound, as
+  `HashMap.clone()` does for its values. Declare `T: Clone`; without it the
+  call is refused with `E_ELEMENT_NO_COPY`.
 - Remove `#[returns_receiver]`. Use `var self` for a method that mutates
   its receiver in place. If the method consumes the receiver and returns
   an updated value, assign it back explicitly, as in `b = b.push(x);`.
@@ -339,6 +358,49 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- `encode` in `std.encoding.json`, `yaml`, `toml`, `cbor` and `msgpack` faults
+  for a value nested more than 127 levels deep, the limit that `decode` already
+  had. In TOML, tables and the arrays of one value are also limited to 80 levels
+  each. JSON, CBOR and MessagePack used to write such a document while the stack
+  lasted. Encode a long chain as a list, or its parts one by one.
+- `hew check` on a package, `hew check --workspace` and `hew pkg publish`
+  check every module of the package, not only those its entry imports. A
+  module with errors that nothing imported now fails them. Fix it, delete it,
+  or move a program or test helper under `tests/`, `examples/` or `benches/`,
+  which the check leaves out. `hew pkg publish` also leaves out files that
+  `include` and `exclude` keep from the archive. `hew check --target TRIPLE`
+  still checks only what the entry reaches.
+- `hew check DIR`, where `DIR` lies inside a package, checks the modules in
+  `DIR` instead of the package's entry.
+- `hew.lock` records a local package that a path dependency needs by a path
+  relative to the lock. An older lock with an absolute path keeps working
+  until the next `hew pkg install` rewrites it.
+- `hew add NAME` writes `^` and the newest version it finds, where it wrote
+  `*`. Pass `--version "*"` to accept every version. In a workspace, a member
+  called `NAME` comes before a registry package.
+- `hew update` asks the registry and moves `hew.lock` to the newest versions
+  that `hew.toml` admits. It used to write versions from the local cache into
+  `hew.toml`, and replaced a dependency's table with a bare version. To accept
+  a new major version, run `hew add NAME` or edit the requirement.
+- `hew pkg install`, and a build after a change to `hew.toml`, keep every
+  locked version that still fits. They took the newest ones before. Run
+  `hew update` for those.
+- `hew pkg outdated` asks the registry instead of the local cache, and its
+  table has the columns Package, Requirement, Locked, Compatible, Latest and
+  Status. The JSON form gains `locked` and `compatible`.
+- A `path` in the root package's `hew.toml` decides where every package of
+  that name comes from, also for dependencies that ask for it by version. Two
+  different sources for one name were refused before.
+- `hew test` leaves out the tests of a package nested in the one it tests,
+  unless their workspace lists it. Run `hew test DIR` for those.
+- `hew test` fails when a test file's imports cannot be resolved. It printed a
+  warning, left out that file's tests and could pass. Fix the import.
+- Diagnostics, in text and in `--format json`, name a file below the current
+  directory relative to it. A package's files had absolute paths. A source
+  given to the command as an absolute path keeps it.
+- A module that `hew.toml` does not declare is reported as
+  `E_MODULE_NOT_FOUND` with its place in the source. It was `E_MESSAGE` without
+  one.
 - Copying an `indirect enum` calls an authored `Clone` for the values in a
   node before those in the nodes below it. It finished each inner node where
   its field stood before. This matters only if your `clone` has effects that
@@ -399,6 +461,15 @@ Old spellings and layouts quoted below are history, not current guidance.
   in the array of diagnostics for the commands that print one. Match the code
   rather than the text. A flag that does not parse keeps its `error: ...` line
   in text output.
+- **`hew eval` keeps values and has no default time limit.** The prompt runs
+  each `let` and `var` once and keeps the value, so a later line that repeats
+  a consumed name is refused instead of making a fresh one. An evaluation used
+  to stop after 30 seconds; pass `--timeout 30` to keep that. Output appears
+  as the program writes it, and `hew eval` ends with the program's own exit
+  status. A missing file is exit 2. `:items` is gone; `:session` lists
+  definitions and values.
+- `hew tool live` is removed. Run `hew eval`, and select another project with
+  `hew -C DIR eval`.
 - Replace `hew check --explain-cow FILE` with `hew query cow FILE`, and
   `--project-dir DIR` with `hew -C DIR`.
 - `hew explain --format json` without a topic has the kind `index` instead of
@@ -475,7 +546,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 - A user `impl Clone` now runs for every copy that clones: explicit
   `.clone()`, copies of values that hold the type, and the detach of a
   shared `dyn (Trait + Clone)`. Side effects in a `clone` body become
-  visible where they were skipped before.
+  visible where they were skipped before. This includes a type that holds an
+  `Rc` or a `Weak`, whose `clone` was never called: if yours makes a new
+  `Rc`, copies no longer share the original's.
 - Calling an actor generator constructs a stream, and its first pull
   submits the request; closing an unopened stream discards the arguments
   without running the handler. Once started, the producer holds its actor
@@ -524,6 +597,13 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- `hew_compile::FrontendOptions` has no `companion` field, and
+  `hew_wasm::sandbox::compile_tests_to_sandbox_bytecode` no longer takes one.
+  The frontend finds the file a `_test.hew` file tests from its path.
+- **Rust tools matching `hew_sir::SirOwnershipError`** handle the new
+  `ExternOwnership` variant. No Hew program that compiled is newly refused.
+- **Rust tools constructing `HirExternFn` or `SirRefusalDetail` literals**
+  set `param_sites` and `return_site`, or `source`.
 - Rebuild sandbox packages and native clients. Supervisor construction
   now takes an `i64` restart count and a nanosecond window. The runtime
   entry point `hew_actor_mailbox_limits` replaces `hew_actor_set_mailbox_bound`.

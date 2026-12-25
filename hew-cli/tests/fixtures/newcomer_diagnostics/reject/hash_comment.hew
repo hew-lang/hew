@@ -1,0 +1,4 @@
+# A greeting.
+fn main() {
+    println("hello");
+}

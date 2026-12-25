@@ -705,7 +705,7 @@ mod for_loop_iterable_fail_closed {
         let output = checker.check_program(&result.program);
         assert!(
             output.errors.iter().any(|e| {
-                e.kind == TypeErrorKind::NotIterable && e.message.contains("not iterable")
+                e.kind == TypeErrorKind::NotIterable && e.message.contains("type `bool`")
             }),
             "expected 'not iterable' diagnostic for bool iterable; got: {errs:?}",
             errs = output.errors
@@ -1396,7 +1396,7 @@ fn main() {
 
     #[test]
     fn error_typed_iterable_does_not_emit_extra_not_iterable_diagnostic() {
-        // Ty::Error propagates silently; no spurious "type is not iterable".
+        // Ty::Error propagates silently; no spurious `E_NOT_ITERABLE`.
         let errors = check_for_over(Ty::Error);
         assert!(
             !errors
@@ -1408,7 +1408,7 @@ fn main() {
 
     #[test]
     fn never_typed_iterable_does_not_emit_not_iterable_diagnostic() {
-        // Ty::Never is divergent; no spurious "type is not iterable".
+        // Ty::Never is divergent; no spurious `E_NOT_ITERABLE`.
         let errors = check_for_over(Ty::Never);
         assert!(
             !errors

@@ -35,7 +35,6 @@ impl<'src> Parser<'src> {
     ) -> Self {
         let mut errors = Vec::new();
         let mut tokens = Vec::new();
-        let mut line_bounds = (0usize, 0usize);
         for (index, (mut t, s)) in raw_tokens.iter().cloned().enumerate() {
             let span = (s.start + offset)..(s.end + offset);
             if let Token::Error(reason) = t {
@@ -50,24 +49,18 @@ impl<'src> Parser<'src> {
 
             if matches!(t, Token::DoubleColon)
                 && extend_legacy_separator_run(
+                    source,
                     &mut errors,
                     raw_tokens.get(index + 1).map(|(token, _)| token),
+                    &(s.start..s.end),
                     &span,
                 )
             {
                 t = Token::Dot;
             } else if matches!(t, Token::DoubleColon) {
                 let next = raw_tokens.get(index + 1).map(|(token, _)| token);
-                if s.start >= line_bounds.1 {
-                    let line_start = source[..s.start].rfind('\n').map_or(0, |at| at + 1);
-                    let line_end = source[s.end..]
-                        .find('\n')
-                        .map_or(source.len(), |at| s.end + at);
-                    line_bounds = (line_start, line_end);
-                }
                 errors.push(legacy_separator_error(
                     source,
-                    line_bounds,
                     &(s.start..s.end),
                     next,
                     &span,
@@ -84,6 +77,14 @@ impl<'src> Parser<'src> {
 
             tokens.push((t, span));
         }
+        let refused_characters = errors
+            .iter()
+            .filter(|error| {
+                matches!(error.kind, ParseDiagnosticKind::InvalidToken)
+                    && !error.message.starts_with("unterminated")
+            })
+            .map(|error| error.span.clone())
+            .collect();
         Self {
             tokens,
             pos: 0,
@@ -93,7 +94,10 @@ impl<'src> Parser<'src> {
             recovered_spans: Vec::new(),
             depth: Rc::new(Cell::new(0)),
             depth_error: None,
-            unfinished_call: None,
+            unfinished_expr: None,
+            unclosed_body: None,
+            refused_names: Vec::new(),
+            refused_characters,
             angle_mutations: Vec::new(),
             allow_implicit_self_params: false,
             struct_literal_rule: Rc::new(Cell::new(StructLiteralRule::Allowed)),
@@ -168,13 +172,32 @@ impl<'src> Parser<'src> {
                 return Some(span);
             }
         }
-        if self.after_unfinished_call()
+        if self.after_unfinished_expr()
             && matches!(
                 expected,
                 Token::RightParen | Token::RightBracket | Token::Semicolon
             )
         {
             return Some(self.last_token_end..self.last_token_end);
+        }
+        if matches!(expected, Token::Semicolon) {
+            if let Some(span) = self
+                .refuse_unmatched_close()
+                .or_else(|| self.supply_missing_semicolon())
+            {
+                return Some(span);
+            }
+        }
+        if matches!(expected, Token::RightBrace) {
+            if self.at_margin_declaration() {
+                return Some(self.supply_missing_close());
+            }
+            if self.at_end() {
+                if let Some(hint) = self.unclosed_brace_hint() {
+                    self.error_unexpected_token_with_hint("`}`", "end of file", hint);
+                    return None;
+                }
+            }
         }
         let found = self.found_text();
         // Add a hint when a semicolon is expected but a statement keyword follows
@@ -196,9 +219,9 @@ impl<'src> Parser<'src> {
             .map_or_else(|| "end of file".to_string(), ToString::to_string)
     }
 
-    /// Whether the parser stands where an unfinished call was reported.
-    pub(crate) fn after_unfinished_call(&self) -> bool {
-        self.unfinished_call == Some(self.pos)
+    /// Whether the parser stands where an unfinished expression was reported.
+    pub(crate) fn after_unfinished_expr(&self) -> bool {
+        self.unfinished_expr == Some(self.pos)
     }
 
     /// Whether the current token begins a statement and no expression.
@@ -258,12 +281,16 @@ impl<'src> Parser<'src> {
             "a"
         };
         self.error_at_with_kind_and_hint(
-            format!("{article} {what} declaration member ends with `;`"),
+            if comma {
+                format!("{article} {what} ends with `;`, not `,`")
+            } else {
+                format!("{article} {what} ends with `;`")
+            },
             span,
             if comma {
-                "replace `,` with `;`; `hew fix` applies it"
+                "replace `,` with `;`"
             } else {
-                "insert `;` after the member; `hew fix` applies it"
+                "insert `;` after it"
             },
             ParseDiagnosticKind::MemberTerminator,
         );
@@ -284,7 +311,7 @@ impl<'src> Parser<'src> {
             self.error_at_with_kind_and_hint(
                 format!("`}}` ends this member; remove the `{mark}`"),
                 span,
-                "remove this separator; `hew fix` applies it",
+                "remove this separator",
                 ParseDiagnosticKind::SeparatorAfterBody,
             );
             self.advance();
@@ -306,10 +333,18 @@ impl<'src> Parser<'src> {
                 end..end
             };
             self.error_at_with_kind_and_hint(
-                "list elements are separated by `,`; `;` ends a declaration or statement"
-                    .to_string(),
+                if semicolon {
+                    "arms are separated by `,`, not `;`"
+                } else {
+                    "missing `,` between arms"
+                }
+                .to_string(),
                 span,
-                "insert `,` between arms",
+                if semicolon {
+                    "replace `;` with `,`"
+                } else {
+                    "end the arm with `,`"
+                },
                 ParseDiagnosticKind::ListSeparator,
             );
             if semicolon {
@@ -551,6 +586,9 @@ impl<'src> Parser<'src> {
         {
             return;
         }
+        if self.follows_refused_character(&error) {
+            return;
+        }
         self.errors.push(error);
     }
 
@@ -678,7 +716,18 @@ impl<'src> Parser<'src> {
         let expected = expected.into();
         let got = got.into();
         let message = format!("expected {expected}, found {got}");
-        let hint = self.foreign_syntax_hint().map(str::to_string);
+        let hint = if expected == "`{`" && self.peek() == Some(&Token::Equal) {
+            Some("`=` assigns; compare with `==`".to_string())
+        } else if expected == "`{`"
+            && matches!(self.peek(), Some(Token::Identifier(_)))
+            && self.pos.checked_sub(1).and_then(|at| self.peek_at(at)) == Some(&Token::RightParen)
+        {
+            Some("a function's body is in `{ ... }`, and its return type follows `->`".to_string())
+        } else if expected == "`:`" && self.peek() == Some(&Token::Equal) {
+            Some("write the type, as in `const LIMIT: i64 = 5;`".to_string())
+        } else {
+            self.foreign_syntax_hint().map(str::to_string)
+        };
         self.push_error(ParseError {
             fixes: Vec::new(),
             message,
@@ -698,6 +747,18 @@ impl<'src> Parser<'src> {
             .and_then(|index| self.tokens.get(index))
             .map(|(token, _)| token);
         match (previous, self.peek()?) {
+            (Some(Token::EqualEqual | Token::NotEqual), Token::Equal) => {
+                Some("Hew compares with `==` and `!=`; there is no `===`")
+            }
+            (Some(Token::Identifier("new")), Token::Identifier(_)) => Some(
+                "Hew has no `new`; build a record with `Name { field: value }`, or call its constructor, as in `Name.new(...)`",
+            ),
+            (Some(_), Token::Question) if self.peek_at(self.pos + 1).is_some_and(|next| {
+                matches!(next, Token::RightParen | Token::Comma | Token::Semicolon | Token::Equal | Token::LeftBrace)
+            }) => Some("an optional type is written `Option<Type>`"),
+            (_, Token::Loop | Token::While | Token::For) => Some(
+                "a loop has no value; declare a `var` before it and assign to that before `break`",
+            ),
             (_, Token::Identifier("and")) => Some("Hew writes logical and as `&&`"),
             (_, Token::Identifier("or")) => Some("Hew writes logical or as `||`"),
             (Some(Token::Identifier("not")), _) => {
@@ -848,13 +909,13 @@ impl<'src> Parser<'src> {
         let (message, hint) = match keyword {
             Some(kw) => (
                 format!("expected pattern, found reserved word `{kw}`"),
-                Some(format!(
-                    "`{kw}` is a reserved word and cannot be used as a binding name; \
-                     rename this binding to something other than `{kw}`"
-                )),
+                Some(format!("`{kw}` cannot be used as a name; choose another")),
             ),
             None => (format!("expected pattern, found {got}"), None),
         };
+        if let Some(keyword) = keyword {
+            self.refused_names.push(keyword);
+        }
         let kind = if keyword.is_some()
             && self.pos.checked_sub(1).and_then(|i| self.peek_at(i)) == Some(&Token::Let)
         {
@@ -1054,12 +1115,21 @@ impl<'src> Parser<'src> {
                 } else if let Some(kw) = tok.keyword_str() {
                     // Reserved keyword in a name position — emit a targeted
                     // diagnostic so the user knows the word is off-limits.
+                    self.refused_names.push(kw);
                     self.error_at_with_kind_and_hint(
                         format!("`{kw}` is a reserved word and cannot be used as a name"),
                         self.peek_span(),
-                        format!("rename this item to something other than `{kw}`"),
+                        "choose another name",
                         ParseDiagnosticKind::ReservedName,
                     );
+                    // What follows shows that the word was meant as a name.
+                    if matches!(
+                        self.peek_at(self.pos + 1),
+                        Some(Token::Colon | Token::Equal | Token::LeftParen | Token::Comma)
+                    ) {
+                        self.advance();
+                        return Some((self.ident_at(kw, &span), span));
+                    }
                     None
                 } else {
                     self.error_unexpected_token("identifier", format!("{tok}"));
@@ -1413,7 +1483,9 @@ impl<'src> Parser<'src> {
             contextual_keyword_count: self.contextual_keyword_starts.len(),
             recovered_span_count: self.recovered_spans.len(),
             last_token_end: self.last_token_end,
-            unfinished_call: self.unfinished_call,
+            unfinished_expr: self.unfinished_expr,
+            unclosed_body: self.unclosed_body,
+            refused_name_count: self.refused_names.len(),
         }
     }
 
@@ -1428,8 +1500,10 @@ impl<'src> Parser<'src> {
             .truncate(saved.contextual_keyword_count);
         self.recovered_spans.truncate(saved.recovered_span_count);
         self.last_token_end = saved.last_token_end;
-        self.unfinished_call = saved.unfinished_call;
-        // Undo any token mutations made by eat_closing_angle since this save point
+        self.unfinished_expr = saved.unfinished_expr;
+        self.unclosed_body = saved.unclosed_body;
+        self.refused_names.truncate(saved.refused_name_count);
+        // Undo any token mutations made since this save point
         while self.angle_mutations.len() > saved.angle_mutation_count {
             let (idx, tok) = self.angle_mutations.pop().unwrap();
             self.tokens[idx] = tok;
@@ -1529,6 +1603,15 @@ fn recovery_literal(reason: LexError) -> Option<Token<'static>> {
     }
 }
 
+/// The quote a typographic one stands for.
+fn plain_quote(slice: &str) -> Option<&'static str> {
+    match slice {
+        "\u{201c}" | "\u{201d}" => Some("\""),
+        "\u{2018}" | "\u{2019}" => Some("'"),
+        _ => None,
+    }
+}
+
 /// Record a span the lexer refuses, with the reason the lexer names. A run of
 /// unexpected characters is one diagnostic.
 fn push_lex_refusal(errors: &mut Vec<ParseError>, reason: LexError, slice: &str, span: Span) {
@@ -1549,11 +1632,30 @@ fn push_lex_refusal(errors: &mut Vec<ParseError>, reason: LexError, slice: &str,
             && e.span.end == span.start
     }) {
         run.span.end = span.end;
+        match (run.fixes.first_mut(), plain_quote(slice)) {
+            (Some(fix), Some(quote)) => {
+                fix.edits[0].span.end = span.end;
+                fix.edits[0].new_text.push_str(quote);
+            }
+            _ => run.fixes.clear(),
+        }
         return;
     }
     let (message, hint) = reason.describe(slice);
+    let fixes = plain_quote(slice)
+        .filter(|_| unexpected)
+        .map(|quote| {
+            crate::diagnostic::DiagnosticFix::replace(
+                "Write a plain quote",
+                span.clone(),
+                quote,
+                crate::diagnostic::Applicability::MachineApplicable,
+            )
+        })
+        .into_iter()
+        .collect();
     errors.push(ParseError {
-        fixes: Vec::new(),
+        fixes,
         message,
         span,
         hint: hint.map(str::to_string),
@@ -1562,83 +1664,131 @@ fn push_lex_refusal(errors: &mut Vec<ParseError>, reason: LexError, slice: &str,
     });
 }
 
-/// Extend the previous legacy-separator report over an adjacent plain `::`:
-/// a run of separators is one diagnostic. `next` is the token after it.
+/// Extend the previous legacy-separator report over the next `::` of the same
+/// path: a path is one diagnostic and one fix. `next` is the token after it.
 fn extend_legacy_separator_run(
+    source: &str,
     errors: &mut [ParseError],
     next: Option<&Token<'_>>,
+    at: &std::ops::Range<usize>,
     span: &Span,
 ) -> bool {
     if matches!(next, Some(Token::Less | Token::Star)) {
         return false;
     }
-    match errors.last_mut() {
-        Some(run)
-            if matches!(run.kind, ParseDiagnosticKind::LegacyPathSeparator)
-                && run.span.end == span.start =>
-        {
-            run.span.end = span.end;
+    let Some(path) = errors
+        .last_mut()
+        .filter(|error| matches!(error.kind, ParseDiagnosticKind::LegacyPathSeparator))
+    else {
+        return false;
+    };
+    let Some(edit) = path
+        .fixes
+        .first_mut()
+        .and_then(|fix| fix.edits.last().cloned().map(|last| (fix, last)))
+    else {
+        return false;
+    };
+    let (fix, last) = edit;
+    let between = span
+        .start
+        .checked_sub(last.span.end)
+        .and_then(|gap| source.get(at.start.checked_sub(gap)?..at.start));
+    match between {
+        // `a::::b` has nothing to name between its separators.
+        Some("") => {
+            if let Some(edit) = fix.edits.last_mut() {
+                edit.span.end = span.end;
+            }
+            path.span.end = span.end;
+            true
+        }
+        Some(segment) if segment.chars().all(is_path_char) => {
+            fix.edits.push(crate::diagnostic::TextEdit {
+                span: span.clone().into(),
+                new_text: ".".to_string(),
+            });
             true
         }
         _ => false,
     }
 }
 
-/// The diagnostic for a legacy `::` at `s` (source-relative) on the line
-/// `line_bounds`, quoting a bounded window of the line migrated to `.`.
+fn is_path_char(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
+/// The path around the `::` at `at`, written with `.`. A path longer than the
+/// quote limit is not repeated back.
+fn migrated_path(source: &str, at: &std::ops::Range<usize>) -> Option<String> {
+    let part = |character: char| is_path_char(character) || character == ':' || character == '.';
+    let start = source[..at.start]
+        .char_indices()
+        .rev()
+        .take_while(|(_, character)| part(*character))
+        .last()
+        .map_or(at.start, |(index, _)| index);
+    let end = source[at.end..]
+        .char_indices()
+        .find(|(_, character)| !part(*character))
+        .map_or(source.len(), |(index, _)| at.end + index);
+    // After `Vec::<i64>` the rest of the path has no head of its own.
+    if source[..start].ends_with('>') {
+        return None;
+    }
+    let path = source[start..end].trim_matches([':', '.']);
+    (!path.is_empty() && path.len() <= LEGACY_QUOTE_MAX).then(|| path.replace("::", "."))
+}
+
+/// The diagnostic for a legacy `::` at `at` (source-relative).
 fn legacy_separator_error(
     source: &str,
-    line_bounds: (usize, usize),
-    s: &std::ops::Range<usize>,
+    at: &std::ops::Range<usize>,
     next: Option<&Token<'_>>,
     span: &Span,
 ) -> ParseError {
-    let (mut from, mut to) = line_bounds;
-    // Quote a bounded window of a long line: one diagnostic per `::`
-    // would otherwise copy the whole line each time.
-    if to - from > LEGACY_QUOTE_MAX {
-        from = s.start.saturating_sub(LEGACY_QUOTE_MAX / 2).max(from);
-        to = (s.end + LEGACY_QUOTE_MAX / 2).min(to);
-        while !source.is_char_boundary(from) {
-            from += 1;
-        }
-        while !source.is_char_boundary(to) {
-            to -= 1;
-        }
-    }
-    let line = source[from..to].trim();
-    let migrated = line
-        .replace("::*", ".{ Name }")
-        .replace("::<", "<")
-        .replace("::", ".");
-    let (kind, message, hint) = if matches!(next, Some(Token::Less)) {
+    use crate::diagnostic::{Applicability, DiagnosticFix};
+    let path = migrated_path(source, at);
+    let write = |fallback: &str| {
+        path.as_ref()
+            .map_or_else(|| fallback.to_string(), |path| format!("write `{path}`"))
+    };
+    let (kind, message, hint, fix) = if matches!(next, Some(Token::Less)) {
         (
             ParseDiagnosticKind::LegacyTurbofish,
-            format!(
-                "E_LEGACY_TURBOFISH: Rust-style `::<...>` has been removed; use Hew generic application: `{migrated}`"
+            "type arguments follow the name directly, without `::`",
+            path.as_ref().map_or_else(
+                || "remove the `::`".to_string(),
+                |path| format!("write `{path}<...>`"),
             ),
-            format!("use the migrated spelling `{migrated}`"),
+            Some(("Remove `::`", "")),
         )
     } else if matches!(next, Some(Token::Star)) {
         (
             ParseDiagnosticKind::ImportGlobRemoved,
-            format!(
-                "E_IMPORT_GLOB_REMOVED: glob imports have been removed; import explicit names: `{migrated}`"
+            "an import names the items it brings in; there is no `*`",
+            path.as_ref().map_or_else(
+                || "write `import path.{ Name };`".to_string(),
+                |path| format!("write `import {path}.{{ Name }};`"),
             ),
-            format!("replace the glob with an explicit selection such as `{migrated}`"),
+            None,
         )
     } else {
         (
             ParseDiagnosticKind::LegacyPathSeparator,
-            format!(
-                "E_PATH_LEGACY_SEPARATOR: `::` path separators have been removed; use dotted paths: `{migrated}`"
-            ),
-            format!("use the migrated spelling `{migrated}`"),
+            "a path is written with `.`, not `::`",
+            write("replace `::` with `.`"),
+            Some(("Replace `::` with `.`", ".")),
         )
     };
     ParseError {
-        fixes: Vec::new(),
-        message,
+        fixes: fix
+            .into_iter()
+            .map(|(title, text)| {
+                DiagnosticFix::replace(title, span.clone(), text, Applicability::MachineApplicable)
+            })
+            .collect(),
+        message: message.to_string(),
         span: span.clone(),
         hint: Some(hint),
         severity: Severity::Error,

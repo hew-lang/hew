@@ -94,15 +94,24 @@ pub(crate) enum ReleaseItem {
         drop: unsafe extern "C" fn(*mut c_void),
         code: crate::code_owner::CodeRoot,
     },
+    /// The payload of an `Rc` whose last strong owner was released. Only the
+    /// thread's synchronous walk holds one.
+    Shared {
+        value: *mut u8,
+        layout: HewValueLayout,
+    },
 }
 
 thread_local! {
     /// Pending steps of the walk in progress, reused across releases on this
     /// thread so a release allocates nothing per element.
     static PENDING: RefCell<Vec<ReleaseItem>> = const { RefCell::new(Vec::new()) };
-    /// How many drains are running on this thread. Non-zero means a deferred
-    /// release can join the walk instead of nesting.
+    /// How many drains are running on this thread.
     static DRAINS: Cell<usize> = const { Cell::new(0) };
+    /// Whether the innermost drain releases only ordinary data, so a deferred
+    /// release can join it. Any other may be running a `close`, which has to
+    /// see its own releases finished.
+    static JOINABLE: Cell<bool> = const { Cell::new(false) };
     /// Releases in progress on this thread, innermost last, each holding the
     /// fault its `close` raised and the status that close returned. A frame
     /// arms one around a release the runtime performs for it; a walk arms one
@@ -141,10 +150,10 @@ pub(crate) fn walking() -> bool {
 /// # Safety
 ///
 /// `item` must name a structure this call exclusively owns.
-unsafe fn drain(item: ReleaseItem) {
+unsafe fn drain(item: ReleaseItem, ordinary: bool) {
     arm_release_sink();
     {
-        let walk = Walk::enter(item);
+        let walk = Walk::enter(item, ordinary);
         while let Some(step) = take_above(walk.base) {
             // SAFETY: every queued step names storage the walk owns. A drop
             // thunk whose `close` fails hands its fault to `held_fault`
@@ -235,17 +244,21 @@ pub unsafe extern "C" fn hew_release_fault_end(
 /// The walk in progress, restoring the worklist even if a step unwinds.
 struct Walk {
     base: usize,
+    joinable: bool,
 }
 
 impl Walk {
-    fn enter(item: ReleaseItem) -> Self {
+    fn enter(item: ReleaseItem, ordinary: bool) -> Self {
         let base = PENDING.with(|pending| {
             let mut pending = pending.borrow_mut();
             pending.push(item);
             pending.len() - 1
         });
         DRAINS.with(|drains| drains.set(drains.get() + 1));
-        Self { base }
+        Self {
+            base,
+            joinable: JOINABLE.replace(ordinary),
+        }
     }
 }
 
@@ -253,6 +266,7 @@ impl Drop for Walk {
     fn drop(&mut self) {
         PENDING.with(|pending| pending.borrow_mut().truncate(self.base));
         DRAINS.with(|drains| drains.set(drains.get() - 1));
+        JOINABLE.set(self.joinable);
     }
 }
 
@@ -293,10 +307,10 @@ pub(crate) unsafe fn held_fault(code: i32, fault: *mut crate::fault::HewFault) -
 /// `item` must name a structure this call exclusively owns.
 pub(crate) unsafe fn release_now(item: ReleaseItem) {
     // SAFETY: forwarded ownership contract.
-    unsafe { drain(item) };
+    unsafe { drain(item, false) };
 }
 
-/// Release `item`, joining a walk already in progress when there is one.
+/// Release `item`, joining the release of ordinary data it is part of.
 ///
 /// Only ordinary data reaches here, so completing later within the same
 /// release is unobservable.
@@ -306,12 +320,12 @@ pub(crate) unsafe fn release_now(item: ReleaseItem) {
 /// `item` must name a structure this call exclusively owns, and its whole
 /// reachable subtree must be ordinary data.
 pub(crate) unsafe fn release_deferred(item: ReleaseItem) {
-    if walking() {
+    if JOINABLE.get() {
         PENDING.with(|pending| pending.borrow_mut().push(item));
         return;
     }
     // SAFETY: forwarded ownership contract.
-    unsafe { drain(item) };
+    unsafe { drain(item, true) };
 }
 
 /// Release an indirect enum node of ordinary data through its generated drop
@@ -423,6 +437,9 @@ unsafe fn expand(
             ReleaseItem::Node { node, drop, code } => {
                 drop(node);
                 std::mem::drop(code);
+            }
+            ReleaseItem::Shared { value, layout } => {
+                crate::rc::expand_payload(value, layout, pending);
             }
         }
     }
@@ -840,6 +857,16 @@ impl ReleaseDriver {
         }
     }
 
+    /// Hand back the owners this driver has yet to release while the next of
+    /// them waits for other work. Returns null while a callback runs.
+    pub(crate) fn take_waiting(&mut self) -> *mut HewReleaseCursor {
+        if self.done || !self.state.is_null() {
+            return ptr::null_mut();
+        }
+        self.done = true;
+        std::mem::take(&mut self.cursor)
+    }
+
     pub(crate) fn take_rc_sweep(&mut self) -> Option<hew_observe_protocol::RcSweep> {
         assert!(self.done);
         self.rc_sweep.take()
@@ -1015,6 +1042,7 @@ pub(crate) unsafe fn visit_cursor(
                 // a cursor that can be visited.
                 ReleaseItem::CodeRoot(_)
                 | ReleaseItem::Node { .. }
+                | ReleaseItem::Shared { .. }
                 | ReleaseItem::Storage { .. }
                 | ReleaseItem::Allocation {
                     managed_bytes: None,

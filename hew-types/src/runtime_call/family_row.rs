@@ -8380,7 +8380,7 @@ impl RuntimeCallFamily {
                         },
                         A {
                             ty: K::TypeArgument(0),
-                            effect: E::Borrow,
+                            effect: E::Value,
                         },
                         A {
                             ty: K::TypeArgument(1),
@@ -8409,7 +8409,7 @@ impl RuntimeCallFamily {
                         },
                         A {
                             ty: K::TypeArgument(0),
-                            effect: E::Borrow,
+                            effect: E::Value,
                         },
                         A {
                             ty: K::TypeArgument(1),

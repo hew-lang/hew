@@ -2817,7 +2817,7 @@ fn struct_init_explicit_type_arg_arity_mismatch_errors() {
         checker
             .errors
             .iter()
-            .any(|e| e.message.contains("type parameter")),
+            .any(|e| e.message == "type `Wrapper` takes 1 type argument, found 2"),
         "arity mismatch should produce an error, got: {:?}",
         checker.errors
     );
@@ -4845,8 +4845,8 @@ fn display_is_satisfied_only_where_an_impl_exists() {
         assert!(
             hit.suggestions
                 .iter()
-                .any(|s| s.contains("impl Display for Vec<i64>")),
-            "the diagnostic must suggest the impl: {:?}",
+                .any(|s| s.contains("{value:?}") && !s.contains("impl Display")),
+            "a program cannot write the impl for a foreign type: {:?}",
             hit.suggestions
         );
     }
@@ -5124,15 +5124,15 @@ fn explicit_type_arguments_match_the_declaration_arity() {
     for (source, expected) in [
         (
             "type Foo { n: i64; }\nfn f(x: Foo<i64>) -> i64 { x.n }\nfn main() {}\n",
-            "type `Foo` has 0 type parameter(s) but 1 type argument(s) were supplied",
+            "type `Foo` takes no type arguments, found 1",
         ),
         (
             "type Pair<A, B> { a: A; b: B; }\nfn f(x: Pair<i64>) -> i64 { 1 }\nfn main() {}\n",
-            "type `Pair` has 2 type parameter(s) but 1 type argument(s) were supplied",
+            "type `Pair` takes 2 type arguments, found 1",
         ),
         (
             "actor Sink { receive fn pipe(s: Sink<i64>) {} }\nfn main() {}\n",
-            "type `Sink` has 0 type parameter(s) but 1 type argument(s) were supplied",
+            "type `Sink` takes no type arguments, found 1",
         ),
     ] {
         let (errors, _) = parse_and_check(source);

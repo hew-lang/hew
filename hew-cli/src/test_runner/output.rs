@@ -76,7 +76,10 @@ pub fn run_started(tests: usize, format: OutputFormat) {
             "{}",
             serde_json::json!({ "event": "run_started", "tests": tests })
         ),
-        OutputFormat::Text => println!("hew test ({tests} tests)"),
+        OutputFormat::Text => {
+            let noun = if tests == 1 { "test" } else { "tests" };
+            println!("hew test ({tests} {noun})");
+        }
         OutputFormat::Junit => {}
     }
     let _ = std::io::stdout().flush();
@@ -165,8 +168,9 @@ pub fn output_event(
                 detail.filter(|_| matches!(&result.outcome, TestOutcome::Failed(_)))
             {
                 println!("{detail}");
-                if !result.output.is_empty() {
-                    print!("output:\n{}", result.output);
+                let output = output_beyond_failure(&result.output, detail);
+                if !output.trim().is_empty() {
+                    print!("output:\n{output}");
                 }
             } else if let TestOutcome::Ignored(reason) = &result.outcome {
                 println!("  {reason}");
@@ -177,6 +181,27 @@ pub fn output_event(
         _ => {}
     }
     let _ = std::io::stdout().flush();
+}
+
+/// What a failed test wrote, without the runtime's failure report when
+/// `detail` already shows it.
+fn output_beyond_failure(output: &str, detail: &str) -> String {
+    let Some(reason) = detail.lines().next().filter(|reason| !reason.is_empty()) else {
+        return output.to_string();
+    };
+    let mut in_report = false;
+    output
+        .split_inclusive('\n')
+        .filter(|line| {
+            let line = line.trim_end();
+            in_report = if line.starts_with("hew: failure: ") {
+                line.ends_with(reason)
+            } else {
+                in_report && detail.lines().any(|shown| shown.trim_end() == line)
+            };
+            !in_report
+        })
+        .collect()
 }
 
 fn render_stream_summary(summary: &TestSummary, use_color: bool, root: &std::path::Path) -> String {
@@ -195,16 +220,11 @@ fn render_stream_summary(summary: &TestSummary, use_color: bool, root: &std::pat
     if summary.failed > 0 {
         out.push_str("failures:\n");
         for file in &summary.compile_failures {
-            let _ = writeln!(out, "  {} (compile): {}", file.file, file.message);
+            let _ = writeln!(out, "  {} (compile)", file.file);
         }
         for result in &summary.results {
-            if let TestOutcome::Failed(failure) = &result.outcome {
-                let _ = writeln!(
-                    out,
-                    "  {}: {}",
-                    super::test_identity(&result.test, root),
-                    failure.message
-                );
+            if matches!(result.outcome, TestOutcome::Failed(_)) {
+                let _ = writeln!(out, "  {}", super::test_identity(&result.test, root));
             }
         }
         out.push_str("rerun failures: hew test --rerun-failed\n");
@@ -559,7 +579,6 @@ mod tests {
                         hew_types::DeclarationKind::Function,
                         0,
                     ),
-                    companion: None,
                     ignored: false,
                     ignore_reason: None,
                     should_panic: false,
@@ -587,6 +606,22 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_report_shown_as_the_detail_is_not_repeated_as_output() {
+        let detail = "assertion failed: a == b\n  left: 1\n right: 2\n  at main_test.hew:3:5";
+        let report = "hew: failure: UserPanic (212) at main_test.hew:3:5: assertion failed: a == b\n  left: 1\n right: 2\n";
+        assert_eq!(super::output_beyond_failure(report, detail), "");
+        assert_eq!(
+            super::output_beyond_failure(
+                &format!("  left: mine\n{report}drained 2 actors\n"),
+                detail
+            ),
+            "  left: mine\ndrained 2 actors\n"
+        );
+        let other = "hew: failure: DivideByZero (201): division by zero\n";
+        assert_eq!(super::output_beyond_failure(other, detail), other);
+    }
+
+    #[test]
     fn render_with_failure_details() {
         let summary = TestSummary {
             results: vec![TestResult {
@@ -599,7 +634,6 @@ mod tests {
                         hew_types::DeclarationKind::Function,
                         0,
                     ),
-                    companion: None,
                     ignored: false,
                     ignore_reason: None,
                     should_panic: false,
@@ -641,7 +675,6 @@ mod tests {
                             hew_types::DeclarationKind::Function,
                             0,
                         ),
-                        companion: None,
                         ignored: false,
                         ignore_reason: None,
                         should_panic: false,
@@ -666,7 +699,6 @@ mod tests {
                             hew_types::DeclarationKind::Function,
                             0,
                         ),
-                        companion: None,
                         ignored: false,
                         ignore_reason: None,
                         should_panic: false,
@@ -691,7 +723,6 @@ mod tests {
                             hew_types::DeclarationKind::Function,
                             0,
                         ),
-                        companion: None,
                         ignored: true,
                         ignore_reason: None,
                         should_panic: false,

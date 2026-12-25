@@ -265,6 +265,7 @@ finally { Remove-Item -LiteralPath $repair.Root -Recurse -Force -ErrorAction Sil
 # A staging copy failure leaves the existing installation untouched; retry repairs it.
 $payloadRetry = New-TransactionFixture -MissingCompiler
 try {
+    Set-Content -LiteralPath (Join-Path $payloadRetry.Install "std/removed.hew") -Value "stale" -NoNewline
     $oldPayloadHash = (Get-FileHash -LiteralPath (Join-Path $payloadRetry.Install "std/prelude.hew") -Algorithm SHA256).Hash
     $newPayloadHash = (Get-FileHash -LiteralPath (Join-Path $payloadRetry.Source "std/prelude.hew") -Algorithm SHA256).Hash
 
@@ -280,6 +281,7 @@ try {
     Invoke-TestInstall -Fixture $payloadRetry -Version "0.1.0"
     Assert-Equal $true (Test-ToolchainInstallationComplete -InstallDir $payloadRetry.Install -Version "0.1.0") "payload retry completion"
     Assert-Equal $newPayloadHash (Get-FileHash -LiteralPath (Join-Path $payloadRetry.Install "std/prelude.hew") -Algorithm SHA256).Hash "payload retry repair"
+    Assert-Equal $false (Test-Path -LiteralPath (Join-Path $payloadRetry.Install "std/removed.hew")) "upgrade drops a removed std module"
 }
 finally { Remove-Item -LiteralPath $payloadRetry.Root -Recurse -Force -ErrorAction SilentlyContinue }
 

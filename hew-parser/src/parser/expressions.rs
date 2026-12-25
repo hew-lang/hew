@@ -590,21 +590,15 @@ impl Parser<'_> {
                     let op_span = op_start..op_end;
                     self.error_at_with_hint(
                         format!(
-                            "E_REGEX_OP_REMOVED: the `{op_str}` regex operator has been removed; \
-                             use a match arm or `Pattern.is_match()` instead (HEW-SPEC-2026 §5)"
+                            "E_REGEX_OP_REMOVED: Hew has no `{op_str}` operator"
                         ),
                         op_span.clone(),
-                        format!(
-                            "replace `expr {op_str} pattern` with `match expr {{ re\"...\" => true, _ => false }}`"
-                        ),
+                        "match on the text, as in `match text { re\"...\" => ..., _ => ... }`, or call `is_match` on a `std.text.regex` pattern",
                     );
-                    while !matches!(
-                        self.peek(),
-                        Some(&Token::Semicolon | &Token::RightBrace) | None
-                    ) {
-                        self.advance();
-                    }
-                    if self.peek() == Some(&Token::Semicolon) {
+                    // The pattern is one literal or name; a condition's `{`
+                    // or the statement's `;` after it still belongs to the
+                    // construct around the match.
+                    if self.peek().is_some_and(token_begins_clone_operand) {
                         self.advance();
                     }
                     lhs = (Expr::Tuple(vec![]), op_span);
@@ -687,11 +681,9 @@ impl Parser<'_> {
                         self.advance(); // consume `<`
                         self.advance(); // consume `-`
                         self.error_at_with_hint(
-                            "E_OPERATOR_REMOVED: the `<-` send operator has been removed; \
-                             use `handle(msg)` call syntax instead (HEW-SPEC-2026 §4.x)"
-                                .to_string(),
+                            "E_OPERATOR_REMOVED: Hew has no `<-` operator".to_string(),
                             op_span.clone(),
-                            "replace `target <- msg` with `target(msg)`".to_string(),
+                            "send a message by calling its handler, as in `target.deposit(5)`",
                         );
                         // Skip tokens through the end of the statement to suppress
                         // cascading "unexpected token" diagnostics on the RHS.
@@ -973,9 +965,9 @@ impl Parser<'_> {
                 if !self.no_struct_literal()
                     && self.peek_at(self.pos + 1) == Some(&Token::LeftBrace) =>
             {
-                self.error(
-                    "'try'/'catch' blocks have been removed; use the '?' operator instead"
-                        .to_string(),
+                self.error_with_hint(
+                    "Hew has no `try` or `catch`".to_string(),
+                    "a call that can fail returns a `Result`: pass the failure on with `call()?`, or recover with `call() handle error { ... }` or `match`",
                 );
                 return None;
             }
@@ -1180,11 +1172,9 @@ impl Parser<'_> {
                         self.parse_expr();
                     }
                     self.error_closure_pipe_syntax(
-                        "E_CLOSURE_PIPE_SYNTAX: `<T>(params) => body` has been removed; \
-                         type-parameterized closures are not supported"
-                            .to_string(),
+                        "E_CLOSURE_PIPE_SYNTAX: a closure has no type parameters".to_string(),
                         start..self.peek_span().start,
-                        "use `|params| body` — omit type parameters on closure expressions",
+                        "write `|x: i64| x * 2`, or declare a generic `fn`",
                     );
                     return None;
                 }
@@ -1229,11 +1219,10 @@ impl Parser<'_> {
                         self.parse_expr();
                     }
                     self.error_closure_pipe_syntax(
-                        "E_CLOSURE_PIPE_SYNTAX: `(params) => body` has been removed; \
-                         use `|params| body` instead"
+                        "E_CLOSURE_PIPE_SYNTAX: a closure is written `|params| body`, not with `=>`"
                             .to_string(),
                         start..self.peek_span().start,
-                        "replace `(params) => body` with `|params| body`",
+                        "write `|x: i64| x * 2`",
                     );
                     return None;
                 } else if self.eat(&Token::RightParen) {
@@ -1472,12 +1461,10 @@ impl Parser<'_> {
                             self.parse_expr();
                         }
                         self.error_at_with_hint(
-                            "E_SPAWN_LAMBDA_SYNTAX_REMOVED: `spawn (...) => ...` has been removed; \
-                             use `actor |...| { ... }` instead (HEW-SPEC-2026 §4.x)"
+                            "E_SPAWN_LAMBDA_SYNTAX_REMOVED: a lambda actor is written `actor |params| { body }`"
                                 .to_string(),
                             start..self.peek_span().start,
-                            "replace `spawn (params) => body` with `actor |params| { body }`"
-                                .to_string(),
+                            "write `actor |message: string| { println(message); }`",
                         );
                         return None;
                     }
@@ -1544,11 +1531,10 @@ impl Parser<'_> {
                             self.parse_expr();
                         }
                         self.error_closure_pipe_syntax(
-                            "E_CLOSURE_PIPE_SYNTAX: `move (params) => body` has been removed; \
-                             use `move |params| expr` instead"
+                            "E_CLOSURE_PIPE_SYNTAX: a closure is written `move |params| body`, not with `=>`"
                                 .to_string(),
                             start..self.peek_span().start,
-                            "replace `move (params) => body` with `move |params| expr`",
+                            "write `move |x: i64| x * 2`",
                         );
                         return None;
                     }
@@ -1665,8 +1651,8 @@ impl Parser<'_> {
                     && self.peek_at(self.pos + 1) == Some(&Token::Equal)
                 {
                     self.error_with_hint(
-                        "`fork name = expression` has been removed".to_string(),
-                        "bind the task with `let name = fork expression`",
+                        "a task is bound with `let`, not inside `fork`".to_string(),
+                        "write `let name = fork call();`",
                     );
                     return None;
                 }
@@ -1770,6 +1756,18 @@ impl Parser<'_> {
             // `.5` is not a float literal: the point needs a digit before it.
             Token::Dot if self.leading_point_float().is_some() => {
                 self.refuse_leading_point_float()?
+            }
+            Token::Fn if self.peek_at(self.pos + 1) == Some(&Token::LeftParen) => {
+                self.refuse_fn_expression()
+            }
+            tok if tok
+                .keyword_str()
+                .is_some_and(|word| self.refused_names.contains(&word)) =>
+            {
+                let name = tok.keyword_str().unwrap_or_default();
+                let ident = self.ident_at(name, &self.peek_span());
+                self.advance();
+                Expr::Ident(ident)
             }
             _ => {
                 let found = match self.peek() {
@@ -1890,8 +1888,7 @@ impl Parser<'_> {
             if self.peek() == Some(&Token::Semicolon) {
                 let span = self.peek_span();
                 self.error_at_with_kind_and_hint(
-                    "list elements are separated by `,`; `;` ends a declaration or statement"
-                        .to_string(),
+                    "list items are separated by `,`, not `;`".to_string(),
                     span,
                     "replace `;` with `,`",
                     ParseDiagnosticKind::ListSeparator,
@@ -2217,6 +2214,21 @@ impl Parser<'_> {
             ));
         }
 
+        // `value.` with nothing after it is how a member is typed. The receiver
+        // stands, so an editor can offer its members.
+        let after_dot = self.peek_span();
+        if self.peek_fragment().is_none()
+            && self.peek_ends_member_access()
+            && (self.on_a_later_line(dot.end, after_dot.start)
+                || self
+                    .peek()
+                    .is_none_or(|token| token.keyword_str().is_none()))
+        {
+            self.error_at("expected a field or method name after `.`".to_string(), dot);
+            self.unfinished_expr = Some(self.pos);
+            return Some(lhs);
+        }
+
         let method = self.expect_ident_spanned()?;
 
         // Pure-dot nominal record/record-variant path: `wire.Message.Data { ... }`.
@@ -2444,8 +2456,7 @@ impl Parser<'_> {
             if self.peek() == Some(&Token::Semicolon) {
                 let span = self.peek_span();
                 self.error_at_with_kind_and_hint(
-                    "list elements are separated by `,`; `;` ends a declaration or statement"
-                        .to_string(),
+                    "list items are separated by `,`, not `;`".to_string(),
                     span,
                     "replace `;` with `,`",
                     ParseDiagnosticKind::ListSeparator,
@@ -2470,7 +2481,7 @@ impl Parser<'_> {
         let mut args = Vec::new();
         let mut seen_named = false;
 
-        while self.peek() != Some(&Token::RightParen) && !self.peek_ends_open_call() {
+        while self.peek() != Some(&Token::RightParen) && !self.peek_ends_statement() {
             // Check for named arg: identifier followed by colon.
             // We peek at the current token AND the next one to distinguish
             // `name: expr` from a plain expression that starts with an identifier.
@@ -2480,7 +2491,7 @@ impl Parser<'_> {
             if is_named_arg {
                 let name = self.expect_ident_spanned()?;
                 self.advance(); // consume ':'
-                if self.peek_ends_open_call() {
+                if self.peek_ends_statement() {
                     break;
                 }
                 let Some(value) = self.parse_expr() else {
@@ -2515,20 +2526,42 @@ impl Parser<'_> {
         }
 
         if self.expect(&Token::RightParen).is_none() {
-            if !self.peek_ends_open_call() {
+            if !self.peek_ends_statement() {
                 return None;
             }
-            self.unfinished_call = Some(self.pos);
+            self.unfinished_expr = Some(self.pos);
         }
         Some(args)
     }
 
-    /// Whether the current token ends the statement or block an open call
-    /// stands in.
-    fn peek_ends_open_call(&self) -> bool {
+    /// Whether the current token ends the statement or block around an
+    /// expression.
+    fn peek_ends_statement(&self) -> bool {
         self.at_end()
             || matches!(self.peek(), Some(Token::RightBrace | Token::Semicolon))
             || self.peek_starts_statement_only()
+    }
+
+    /// Whether the current token, which cannot name a member, closes the
+    /// statement or list around a member access.
+    fn peek_ends_member_access(&self) -> bool {
+        self.peek_ends_statement()
+            || matches!(
+                self.peek(),
+                Some(Token::RightParen | Token::RightBracket | Token::Comma)
+            )
+            || self
+                .peek()
+                .is_some_and(|token| token.keyword_str().is_some() && !Self::is_ident_token(token))
+    }
+
+    /// Whether a line break separates two source positions.
+    fn on_a_later_line(&self, from: usize, to: usize) -> bool {
+        let start = from.saturating_sub(self.source_offset);
+        let end = to.saturating_sub(self.source_offset);
+        self.source
+            .get(start..end)
+            .is_some_and(|between| between.contains('\n'))
     }
 
     pub(crate) fn parse_call_postfix(&mut self, lhs: Spanned<Expr>) -> Option<Spanned<Expr>> {

@@ -88,13 +88,22 @@ pub(crate) struct RunSignals {
 
 impl RunSignals {
     pub(crate) fn install() -> Result<Self, String> {
+        Self::install_for(&RUN_SIGNALS)
+    }
+
+    /// Outlive Ctrl-C alone, which a prompt answers by dropping the line.
+    pub(crate) fn install_interrupt() -> Result<Self, String> {
+        Self::install_for(&[libc::SIGINT])
+    }
+
+    fn install_for(signals: &[libc::c_int]) -> Result<Self, String> {
         if GUARDS.fetch_add(1, Ordering::SeqCst) == 0 {
             clear();
         }
         let mut guard = Self {
             previous: Vec::new(),
         };
-        for signal in RUN_SIGNALS {
+        for &signal in signals {
             // SAFETY: both actions are valid C structs; the handler performs
             // only lock-free atomic operations and retains no process handles.
             unsafe {
@@ -126,6 +135,15 @@ impl RunSignals {
             quits: QUITS.swap(0, Ordering::SeqCst),
         }
     }
+}
+
+/// How many termination requests nothing has taken yet, and the latest one.
+pub(crate) fn pending_terminations() -> Option<(usize, libc::c_int)> {
+    let count = TERMINATIONS
+        .iter()
+        .map(|count| count.load(Ordering::SeqCst))
+        .sum();
+    (count > 0).then(|| (count, LAST_TERMINATION.load(Ordering::SeqCst)))
 }
 
 /// Take any pending request, from any thread, as the signal that should end a

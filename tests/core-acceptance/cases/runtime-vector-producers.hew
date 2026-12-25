@@ -26,10 +26,9 @@ fn main() {
     assert(pieces.remove(1) == "日");
     assert(pieces[0] == "UPDATED");
     var lines = "first\r\nsecond\n".lines();
-    assert(lines.len() == 3);
+    assert(lines.len() == 2);
     lines[1] = "changed";
     assert(lines.contains("changed"));
-    assert(lines[2] == "");
     var characters = iter.collect("Aé🙂".iter());
     let original = characters;
     characters.push('雪');

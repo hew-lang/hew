@@ -15,7 +15,7 @@ pub mod actor;
 mod collections;
 pub mod copying;
 mod descend;
-pub(crate) use descend::postpone;
+pub(crate) use descend::{descend, postpone, Leave, Nested};
 pub mod frame;
 pub mod materialize;
 pub mod transfer;

@@ -307,6 +307,75 @@ pub fn find_enclosing(package_root: &Path) -> Result<Option<Workspace>, Workspac
     load(&root).map(Some)
 }
 
+/// Make the new package `name` at `directory` a member of the workspace around
+/// it, unless its member patterns already include it. Returns the workspace's
+/// root, or `None` outside a workspace.
+///
+/// # Errors
+///
+/// Returns [`WorkspaceError`] when the workspace does not load, has a member
+/// called `name` already, or its manifest cannot be written.
+pub fn join(directory: &Path, name: &str) -> Result<Option<PathBuf>, WorkspaceError> {
+    let Ok(directory) = directory.canonicalize() else {
+        return Ok(None);
+    };
+    let Some(root) = directory.parent().and_then(find_root) else {
+        return Ok(None);
+    };
+    let workspace = load(&root)?;
+    if let Some(member) = workspace.member(name) {
+        if member.dir == directory {
+            return Ok(Some(workspace.root));
+        }
+        return Err(WorkspaceError::Member(format!(
+            "`{name}` is already the name of the member {}",
+            member.dir.display()
+        )));
+    }
+    let path = workspace.root.join(MANIFEST_FILE);
+    let entry = crate::resolver::workspace_lock_path(&workspace.root, &directory);
+    manifest::add_workspace_member(&path, &entry)
+        .map_err(|source| WorkspaceError::Manifest { path, source })?;
+    Ok(Some(workspace.root))
+}
+
+/// The directories of the local packages that the package at `root` builds
+/// from: its path dependencies and workspace members, and theirs. A package
+/// that does not load contributes nothing; the build reports why.
+#[must_use]
+pub fn local_dependencies(root: &Path) -> BTreeSet<PathBuf> {
+    let mut found = BTreeSet::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(package) = pending.pop() {
+        let Ok(manifest) = manifest::parse_manifest(&package.join(MANIFEST_FILE)) else {
+            continue;
+        };
+        let workspace = find_enclosing(&package).ok().flatten();
+        for (name, spec) in manifest
+            .dependencies
+            .iter()
+            .chain(&manifest.dev_dependencies)
+        {
+            let directory = match spec {
+                manifest::DepSpec::Table(manifest::DepTable {
+                    path: Some(path), ..
+                }) => package.join(path).canonicalize().ok(),
+                _ if is_explicit_source(spec) => None,
+                _ => workspace
+                    .as_ref()
+                    .and_then(|workspace| workspace.member(name))
+                    .map(|member| member.dir.clone()),
+            };
+            if let Some(directory) = directory {
+                if found.insert(directory.clone()) {
+                    pending.push(directory);
+                }
+            }
+        }
+    }
+    found
+}
+
 impl Workspace {
     /// The member named `name`, if any.
     #[must_use]
@@ -380,7 +449,7 @@ impl Workspace {
                     .dependencies
                     .iter()
                     .filter(|(name, spec)| {
-                        by_name.contains_key(name.as_str()) && !is_explicit_source(spec)
+                        by_name.contains_key(name.as_str()) && !names_registry(spec)
                     })
                     .map(|(name, _)| name.as_str())
                     .collect();
@@ -411,6 +480,10 @@ impl Workspace {
 /// source; only a plain requirement resolves to the workspace member.
 pub(crate) fn is_explicit_source(spec: &manifest::DepSpec) -> bool {
     matches!(spec, manifest::DepSpec::Table(table) if table.path.is_some() || table.registry.is_some())
+}
+
+fn names_registry(spec: &manifest::DepSpec) -> bool {
+    matches!(spec, manifest::DepSpec::Table(table) if table.registry.is_some())
 }
 
 /// Check that `requirement`, declared by `member` on the workspace member

@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/misspelt_variant_pattern.hew:10:9: error[E_PATH_MEMBER_NOT_FOUND]: type `C` has no variant `Gren`
+ 10 |         .Gren => println("g"),
+    |         ^^^^^
+  = help: did you mean `.Green`?

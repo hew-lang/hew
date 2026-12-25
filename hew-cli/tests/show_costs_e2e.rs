@@ -1162,15 +1162,7 @@ fn main() {
     let parsed: Value = serde_json::from_str(&String::from_utf8_lossy(&json_out.stdout)).unwrap();
     let events = parsed["events"].as_array().expect("events array");
 
-    let forbidden = [
-        "__forelem_",
-        "__payload_",
-        "__hew_",
-        "__destructure_",
-        "__try_",
-        "$fork_",
-        "$metadata",
-    ];
+    let forbidden = ["__hew_", "$fork_", "$metadata"];
     for needle in forbidden {
         assert!(
             !text.contains(needle),

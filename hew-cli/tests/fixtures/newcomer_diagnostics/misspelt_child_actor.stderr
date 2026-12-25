@@ -1,0 +1,8 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/misspelt_child_actor.hew:2:5: error[E_SUPERVISOR_UNKNOWN_CHILD_ACTOR]: supervisor `S` child `w` names an unknown actor `Workr`
+ 2 |     child w: Workr;
+   |     ^^^^^^^^^^^^^^^
+  = help: did you mean `Worker`?
+hew-cli/tests/fixtures/newcomer_diagnostics/misspelt_child_actor.hew:10:9: warning: unused variable `s`
+ 10 |     let s = spawn S;
+    |         ^
+  = help: prefix with underscore: `_s`

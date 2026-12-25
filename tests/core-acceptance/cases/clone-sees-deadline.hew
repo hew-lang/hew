@@ -1,0 +1,112 @@
+// The Clone of a copy sees the deadline that the code making the copy sees,
+// whatever its body: a deferred block still sees its function's deadline, and a
+// close sees none.
+
+fn seen(place: string) {
+    match deadline_remaining() {
+        .Some(_) => println(f"{place} deadline"),
+        .None => println(f"{place} none"),
+    }
+}
+
+type Plain {
+    n: i64;
+}
+
+impl Clone for Plain {
+    fn clone(self) -> Plain {
+        seen(f"plain clone {self.n}");
+        Plain { n: self.n }
+    }
+}
+
+type Looped {
+    n: i64;
+}
+
+impl Clone for Looped {
+    fn clone(self) -> Looped {
+        var turns = 0;
+        while turns < self.n {
+            turns += 1;
+        }
+        seen(f"looped clone {turns}");
+        Looped { n: turns }
+    }
+}
+
+type Part {
+    n: i64;
+}
+
+impl Clone for Part {
+    fn clone(self) -> Part {
+        let n = scope {
+            seen(f"clone {self.n}");
+            self.n
+        } handle failure { 0 };
+        Part { n: n }
+    }
+}
+
+#[resource]
+type Log {
+    id: i64;
+}
+
+impl Log {
+    fn close(consume self) {
+        seen("close");
+        let ps = [Part { n: 3 }];
+        let _a = ps[0..1];
+        defer {
+            seen("close defer");
+            let q = [Part { n: 4 }][0..1];
+            println(q.len());
+        }
+    }
+}
+
+actor Copier {
+    receive fn go() -> i64 {
+        let ps = [Part { n: 1 }, Part { n: 2 }];
+        let _r = Log { id: 1 };
+        defer {
+            seen("defer");
+            let q = ps[1..2];
+            println(q.len());
+        }
+        let q = ps[0..1];
+        q.len()
+    }
+}
+
+fn deferred() {
+    let plain = [Plain { n: 7 }];
+    let looped = [Looped { n: 8 }];
+    defer {
+        println(plain[0..1].len() + looped[0..1].len());
+    }
+    println(plain[0..1].len() + looped[0..1].len());
+}
+
+fn copy(ps: Vec<Part>) -> i64 {
+    ps[0..1].len()
+}
+
+fn main() {
+    let a = spawn Copier;
+    scope within 5s {
+        println(a.go().expect("answer"));
+    } handle failure {
+        println("late");
+    };
+    let within = scope within 5s {
+        copy([Part { n: 5 }])
+    } handle failure { 0 };
+    println(within + copy([Part { n: 6 }]));
+    scope within 5s {
+        deferred();
+    } handle failure {};
+    deferred();
+}

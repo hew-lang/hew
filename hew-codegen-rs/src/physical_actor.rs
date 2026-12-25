@@ -660,7 +660,9 @@ pub(super) fn allocate<'ctx>(
 
 impl<'ctx> ModuleEmitter<'ctx, '_> {
     fn needs_process_runtime(&self) -> bool {
-        !self.module.actors.is_empty()
+        // A patch may bring in anything, and has no entry to start it from.
+        self.replaceable
+            || !self.module.actors.is_empty()
             || self.module.resources.iter().any(|resource| {
                 matches!(resource.release, hew_mir::physical::ResourceRelease::Sink)
             })
@@ -693,6 +695,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
     pub(super) fn emit_actor_observe_registration(
         &self,
         builder: &Builder<'ctx>,
+        source_name: fn(&str) -> String,
     ) -> CodegenResult<()> {
         if self.module.actors.is_empty() {
             return Ok(());
@@ -720,7 +723,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     actor.id.0, actor.handle_ty
                 )));
             };
-            let name = head.registry_key();
+            let name = &source_name(head.registry_key());
             let dispatch = self
                 .llvm
                 .get_function(&symbol(actor.id, "dispatch"))

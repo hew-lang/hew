@@ -157,6 +157,12 @@ pub(crate) fn native_requirements() -> (Result<String, String>, Result<String, S
     (driver, runtime)
 }
 
+/// The C compiler that links for `target`.
+#[cfg(unix)]
+pub(crate) fn native_driver(target: &TargetSpec) -> Result<String, String> {
+    Ok(select_native_compiler(target)?.program)
+}
+
 /// The linker a WASI build uses, when it and the wasm runtime are installed.
 pub(crate) fn wasm_requirements() -> Result<String, String> {
     let linker = find_wasm_ld().map_err(|error| error.to_string())?;
@@ -549,10 +555,11 @@ const DWARF_PROBE_SYMBOL: &str = "hew_fault_drop";
 enum DwarfShrink {
     /// The binary now carries only the DWARF of code the link kept.
     Shrunk,
-    /// The LLVM tools are absent, or the linked binary has no line lookup
-    /// for [`DWARF_PROBE_SYMBOL`] that a rewrite could be checked against.
+    /// The binary is unchanged: the LLVM tools are absent, the linked binary
+    /// has no line lookup for [`DWARF_PROBE_SYMBOL`] to check a rewrite
+    /// against, or the tools are too old to keep that lookup.
     Skipped,
-    /// The rewrite failed or lost the probe's line; the binary is unchanged.
+    /// The rewrite failed; the binary is unchanged.
     Refused(String),
 }
 
@@ -599,10 +606,7 @@ fn shrink_elf_dwarf(compiler: &NativeCompiler, binary: &str) -> DwarfShrink {
         }
     }
     if !resolves_probe_line(&tools.symbolizer, &shrunk) {
-        return DwarfShrink::Refused(format!(
-            "{} lost the line table of {DWARF_PROBE_SYMBOL}",
-            tools.dwarfutil
-        ));
+        return DwarfShrink::Skipped;
     }
     match shrunk.persist(binary) {
         Ok(()) => DwarfShrink::Shrunk,
@@ -1228,9 +1232,70 @@ fn refuse_dynamic_runtime(target: &TargetSpec) -> Result<(), String> {
     ))
 }
 
+/// Link a patch for a program that `hew live` runs: a shared module whose own
+/// definitions bind to itself and whose runtime is the one the program loaded.
+/// Code from native packages stays in the program, which exports it.
+#[cfg(unix)]
+pub(crate) fn link_reload_patch(
+    object: &Path,
+    output: &Path,
+    target: &TargetSpec,
+    has_native_code: bool,
+) -> Result<(), Failure> {
+    let compiler = select_native_compiler(target).map_err(missing_tool)?;
+    let runtime = find_shared_hew_lib(target).map_err(missing_tool)?;
+    let mut cmd = std::process::Command::new(&compiler.program);
+    if compiler.accepts_target_flag {
+        cmd.arg("-target").arg(target.linker_triple());
+    }
+    if target.os() == TargetOs::Darwin {
+        cmd.arg("-dynamiclib");
+        if has_native_code {
+            cmd.arg("-Wl,-undefined,dynamic_lookup");
+        }
+        if let Some(sdk) = find_darwin_sdk() {
+            cmd.arg("-isysroot").arg(sdk);
+        }
+    } else {
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        if has_tool("ld.lld") {
+            cmd.arg("-fuse-ld=lld");
+        }
+        cmd.args(["-shared", "-Wl,-Bsymbolic", "-Wl,--build-id=none"]);
+        if !has_native_code {
+            cmd.arg("-Wl,-z,defs");
+        }
+    }
+    cmd.arg(object)
+        .arg(&runtime)
+        .args(target.native_link_plan().platform_libs)
+        .arg("-o")
+        .arg(output);
+    let output = cmd
+        .output()
+        .map_err(|error| missing_tool(format!("cannot invoke linker: {error}")))?;
+    if !output.status.success() {
+        for line in linker_stderr_diagnostics(&String::from_utf8_lossy(&output.stderr), false) {
+            emit_plain_diagnostic_line(&line);
+        }
+        return Err(Failure::new(Kind::Link, "linking the change failed"));
+    }
+    Ok(())
+}
+
+/// The flag that lets patches of a program use its native packages' code.
+#[cfg(unix)]
+pub(crate) fn export_program_symbols(target: &TargetSpec) -> &'static str {
+    if target.os() == TargetOs::Darwin {
+        "-Wl,-export_dynamic"
+    } else {
+        "-Wl,--export-dynamic"
+    }
+}
+
 /// Locate this release's shared runtime beside the compiler, the same way
 /// [`find_hew_lib`] locates `libhew.a`.
-fn find_shared_hew_lib(target: &TargetSpec) -> Result<String, String> {
+pub(crate) fn find_shared_hew_lib(target: &TargetSpec) -> Result<String, String> {
     let name = target
         .shared_hew_lib_name(HEW_RELEASE)
         .ok_or_else(|| refuse_dynamic_runtime(target).unwrap_err())?;

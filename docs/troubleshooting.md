@@ -324,6 +324,9 @@ hew test --watch                  # Rerun the tests on every save
 This is the recommended inner loop for type-error hunts and refactors. Exit
 with `Ctrl-C`.
 
+To keep a program running across edits, with its actors' state, use
+[`hew live`](hew-language-guide.md#edit-a-running-program).
+
 ## Documentation generation
 
 Common signs:

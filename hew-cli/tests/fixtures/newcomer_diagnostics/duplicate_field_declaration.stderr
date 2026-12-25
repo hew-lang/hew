@@ -1,0 +1,6 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/duplicate_field_declaration.hew:3:5: error[E_DUPLICATE_DEFINITION]: type `A` declares field `x` twice
+ 3 |     x: i64;
+   |     ^^^^^^^
+hew-cli/tests/fixtures/newcomer_diagnostics/duplicate_field_declaration.hew:2:5: note: first declared here
+ 2 |     x: i64;
+   |     ^^^^^^^

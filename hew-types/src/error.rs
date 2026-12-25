@@ -1399,6 +1399,8 @@ pub enum TypeErrorKind {
     ForbiddenShadowing,
     /// Impl block violates the orphan rule: neither the type nor the trait is local
     OrphanImpl,
+    /// A written impl of `Send` or `Sync`, which the compiler derives
+    DerivedPredicateImpl,
     /// Feature is not available on the selected compilation target
     PlatformLimitation,
     /// A declaration whose members reach it at a growing instantiation, so
@@ -1988,6 +1990,7 @@ impl TypeErrorKind {
             Self::Shadowing => "Shadowing",
             Self::ForbiddenShadowing => "E_FORBIDDEN_SHADOWING",
             Self::OrphanImpl => "E_ORPHAN_IMPL",
+            Self::DerivedPredicateImpl => "E_DERIVED_PREDICATE_IMPL",
             Self::PlatformLimitation => "E_TARGET_UNSUPPORTED",
             Self::ClassRecursion => "E_LIMIT_CLASS_RECURSION",
             Self::SpecializationLimit => "E_LIMIT_SPECIALIZATION",
@@ -2269,6 +2272,9 @@ impl TypeErrorKind {
                 "Local binding reuses the name of an actor field or module constant."
             }
             Self::OrphanImpl => "Trait `impl` violates the orphan rule: neither trait nor type is local.",
+            Self::DerivedPredicateImpl => {
+                "`Send` or `Sync` was implemented by hand; the compiler derives them."
+            }
             Self::PlatformLimitation => {
                 "Feature is unavailable or restricted on the selected compilation target."
             }
@@ -2536,6 +2542,7 @@ impl TypeErrorKind {
             Self::Shadowing,
             Self::ForbiddenShadowing,
             Self::OrphanImpl,
+            Self::DerivedPredicateImpl,
             Self::PlatformLimitation,
             Self::ClassRecursion,
             Self::SpecializationLimit,

@@ -1130,7 +1130,6 @@ impl<'a> InstanceService<'a> {
         self.demand_lambda_actors(callable);
     }
 
-    /// The generic lambda actor declaration at this path.
     /// The generic lambda actor template with this identity, if the actor is
     /// one.
     pub(super) fn lambda_template(

@@ -3482,14 +3482,11 @@ impl Checker {
         let target = self.normalize_for_use(target);
         for super_trait in self.trait_closure(trait_id).into_iter().skip(1) {
             let super_display = self.defs.display(super_trait).to_string();
-            if self.has_trait_impl(&target, super_trait) {
-                continue;
-            }
-            // `Send` and the other compiler predicates hold of a type without
-            // a written impl: the type satisfies one the way it satisfies a
-            // bound, under the impl's own bounds.
-            if let Some(predicate) = crate::DefTable::as_predicate(super_trait) {
-                if !self.type_has_marker(&target, MarkerTrait::of_predicate(predicate)) {
+            // A compiler predicate supertrait holds exactly when the type
+            // would satisfy it as a bound, under the impl's own bounds: the
+            // call through the subtrait relies on it.
+            if crate::DefTable::as_predicate(super_trait).is_some() {
+                if !self.type_satisfies_bound(&target, &TraitRef::bare(super_trait)) {
                     self.report_error(
                         TypeErrorKind::BoundsNotSatisfied,
                         span,
@@ -3499,6 +3496,9 @@ impl Checker {
                         ),
                     );
                 }
+                continue;
+            }
+            if self.has_trait_impl(&target, super_trait) {
                 continue;
             }
             self.report_error_with_suggestions(

@@ -1,5 +1,6 @@
 // A bound whose trait has `Send` as a supertrait admits the type parameter at
-// a lambda actor boundary: every impl of that trait proved its type `Send`.
+// a lambda actor boundary: an impl of that trait is accepted only for a type
+// that is `Send`, under the impl's own bounds for a generic impl.
 trait Shown: Send {
     fn shown(self) -> string;
 }

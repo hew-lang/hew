@@ -180,7 +180,7 @@ struct MarkerDerivation<'a> {
     pending: VecDeque<QueryId>,
     current: Option<QueryId>,
     spawn: bool,
-    type_param_bound: &'a dyn Fn(crate::ParamHead, MarkerTrait) -> bool,
+    type_param_bound: &'a dyn Fn(&Ty, MarkerTrait) -> bool,
 }
 
 fn marker_type_contains(ty: &Ty, needle: &Ty) -> bool {
@@ -195,7 +195,7 @@ fn marker_type_contains(ty: &Ty, needle: &Ty) -> bool {
 }
 
 impl<'a> MarkerDerivation<'a> {
-    fn new(type_param_bound: &'a dyn Fn(crate::ParamHead, MarkerTrait) -> bool) -> Self {
+    fn new(type_param_bound: &'a dyn Fn(&Ty, MarkerTrait) -> bool) -> Self {
         Self {
             ids: HashMap::new(),
             queries: Vec::new(),
@@ -437,16 +437,12 @@ impl TraitRegistry {
         &self,
         ty: &Ty,
         marker: MarkerTrait,
-        type_param_bound: &dyn Fn(crate::ParamHead, MarkerTrait) -> bool,
+        type_param_bound: &dyn Fn(&Ty, MarkerTrait) -> bool,
     ) -> bool {
         self.derive_marker(ty, marker, &mut MarkerDerivation::new(type_param_bound))
     }
 
-    pub(crate) fn spawn_transfer(
-        &self,
-        ty: &Ty,
-        bound: &dyn Fn(crate::ParamHead, MarkerTrait) -> bool,
-    ) -> bool {
+    pub(crate) fn spawn_transfer(&self, ty: &Ty, bound: &dyn Fn(&Ty, MarkerTrait) -> bool) -> bool {
         let mut visiting = MarkerDerivation::new(bound);
         visiting.spawn = true;
         self.derive_marker(ty, MarkerTrait::Send, &mut visiting)
@@ -511,7 +507,11 @@ impl TraitRegistry {
         marker: MarkerTrait,
         visiting: &mut MarkerDerivation<'_>,
     ) -> bool {
-        if matches!(ty, Ty::Named { head: crate::TypeHead::Param(param), args } if args.is_empty() && (visiting.type_param_bound)(*param, marker))
+        // An abstract leaf, a bare parameter or an associated projection,
+        // has the marker its bounds in scope give it.
+        if (matches!(ty, Ty::Named { head: crate::TypeHead::Param(_), args } if args.is_empty())
+            || matches!(ty, Ty::AssocType { .. }))
+            && (visiting.type_param_bound)(ty, marker)
         {
             return true;
         }
@@ -1119,7 +1119,7 @@ mod tests {
         assert!(registry.implements_marker_with_bounds(
             &callable,
             MarkerTrait::Send,
-            &|head, marker| head == parameter && marker == MarkerTrait::Send
+            &|leaf, marker| *leaf == Ty::param(parameter) && marker == MarkerTrait::Send
         ));
         assert!(!registry.is_send(&callable));
     }
@@ -1370,7 +1370,7 @@ mod tests {
             assert!(registry.implements_marker_with_bounds(
                 &abstract_range,
                 marker,
-                &|head, required| head == parameter && required == marker
+                &|leaf, required| *leaf == Ty::param(parameter) && required == marker
             ));
         }
     }

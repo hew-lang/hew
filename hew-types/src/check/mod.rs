@@ -863,13 +863,6 @@ impl Checker {
         }
     }
 
-    /// The canonical module identity that owns items registered/checked in the
-    /// current context: the current graph module, or the ROOT
-    /// unit's minted identity. This is the fn-sig mint chokepoint — root free
-    /// functions key `{root_module}.{name}` exactly as they would when their
-    /// module is imported (`scoped_module_item_name`'s bare-for-root behaviour
-    /// is dead for the fn-sig family). `None` only for bare-by-design roots
-    /// (REPL fragments, source-less roots).
     /// The peer file the current item sits in, when it is not its module's
     /// entry file. A directory module assembles several files whose spans are
     /// file-relative, so a declaration identified only by its span names its
@@ -887,6 +880,13 @@ impl Checker {
         )
     }
 
+    /// The canonical module identity that owns items registered/checked in the
+    /// current context: the current graph module, or the ROOT
+    /// unit's minted identity. This is the fn-sig mint chokepoint — root free
+    /// functions key `{root_module}.{name}` exactly as they would when their
+    /// module is imported (`scoped_module_item_name`'s bare-for-root behaviour
+    /// is dead for the fn-sig family). `None` only for bare-by-design roots
+    /// (REPL fragments, source-less roots).
     pub(super) fn canonical_fn_owner(&self) -> Option<&str> {
         self.current_module
             .as_deref()

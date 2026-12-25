@@ -1806,7 +1806,6 @@ pub struct PayloadVariantPattern {
 
 /// Checker-resolved summary of one match arm's pattern.
 /// Keyed by the arm pattern's module-qualified span in the
-/// Keyed by `SpanKey::in_module(&arm.pattern.1, 0)` in the
 /// `TypeCheckOutput::pattern_resolutions` side table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArmResolution {

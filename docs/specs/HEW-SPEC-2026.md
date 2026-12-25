@@ -2002,7 +2002,7 @@ This is the central compile-time guarantee: **no data races without locks**, ali
 
 #### 3.3.1 Automatic Derivation Rules
 
-The compiler automatically determines `Send` for user-defined types. Users do NOT manually implement it.
+The compiler automatically determines `Send` and `Sync` for user-defined types. Users do NOT implement them: a written `impl Send` or `impl Sync` is refused (`E_DERIVED_PREDICATE_IMPL`).
 
 **Send derivation:**
 

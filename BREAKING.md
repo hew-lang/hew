@@ -34,6 +34,12 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- `impl Send for T` and `impl Sync for T` are refused with
+  `E_DERIVED_PREDICATE_IMPL`. The compiler derives both from the type's fields:
+  a type is `Send` when every field is. Delete the impl. If the type is then
+  refused where it crosses an actor boundary, a field holds shared state such
+  as an `Rc`; hold the value itself instead. A user trait that happens to be
+  named `Send` is not affected.
 - A generic type in an annotation needs its type arguments: `fn f(v: Vec)`,
   and `let b: Box = ...` for your own `type Box<T>`, are refused with
   `E_ARGUMENT_COUNT`. Such a type matched no value, so a program could keep one

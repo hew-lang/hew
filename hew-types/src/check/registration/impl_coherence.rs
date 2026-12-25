@@ -244,6 +244,20 @@ impl Checker {
             );
             return self.reject_source_impl(declaration, error);
         }
+        if let Some(predicate @ (crate::Predicate::Send | crate::Predicate::Sync)) =
+            owner.and_then(crate::DefTable::as_predicate)
+        {
+            let name = predicate.spelling();
+            let error = TypeError::new(
+                TypeErrorKind::DerivedPredicateImpl,
+                span.clone(),
+                format!(
+                    "`{name}` cannot be implemented: the compiler derives it from a type's \
+                     fields, so a type is `{name}` exactly when all of its fields are"
+                ),
+            );
+            return self.reject_source_impl(declaration, error);
+        }
         let key = (receiver, owner);
         if self
             .source_impl_declarations

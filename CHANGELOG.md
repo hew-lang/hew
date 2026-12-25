@@ -143,8 +143,15 @@
   call refused in both files is reported in each.
 - A lambda actor in a trait default runs as its own actor in each impl that
   inherits the default. Two such impls failed inside the compiler.
-- A trait with `Send` as a supertrait can be implemented for a type that is
-  `Send`. Every such impl was refused with a request for `impl Send`.
+- A trait whose supertrait is a compiler predicate, such as `Send`, `Clone` or
+  `Serializable`, can be implemented for exactly the types the predicate holds
+  of as a bound. Such impls asked for a written `impl Send`, refused
+  `Serializable` records, strings and floats, and accepted a resource for a
+  `Clone` supertrait, which then failed inside the compiler.
+- Closure and lambda actor bodies see the enclosing impl's type parameter
+  bounds and a trait's associated type bounds, so `f"{item}"` on a
+  `T: Display` or `Self.Item: Display` value compiles there as it does in the
+  method body.
 - A parameter or receiver whose type has its own `Clone` is copied where the
   body copies it, and only then. Through `dyn`, a direct call or a generic
   bound, the compiler could copy it before the call instead, so a default
@@ -448,6 +455,9 @@
 
 ### Changed (breaking)
 
+- A written `impl Send` or `impl Sync` is refused with
+  `E_DERIVED_PREDICATE_IMPL`. The compiler derives both from a type's fields,
+  and a written impl let a type holding an `Rc` cross an actor boundary.
 - A borrowed parameter whose type has an authored `Clone` runs it where the
   body copies the parameter, even when the caller does not use the argument
   again. Declare the parameter `consume` to take the caller's value instead.

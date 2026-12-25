@@ -677,10 +677,6 @@ impl InstanceService<'_> {
         transfers_arguments: bool,
         implicit_owned: Option<&ResolvedTy>,
     ) -> Result<CallableId, SirLoweringError> {
-        let id = CallableId(
-            u32::try_from(self.table.callables.len())
-                .map_err(|_| SirLoweringError::from("callable count exceeds u32"))?,
-        );
         let function = HirFn {
             failure_domain: hew_types::CallableFailureDomain::HewFault,
             id: source.id,
@@ -733,6 +729,12 @@ impl InstanceService<'_> {
             });
         }
         self.require_signature_shapes(&signature)?;
+        // Admitting a parameter's facts can admit its authored Clone first,
+        // so the id is the table position after every requirement.
+        let id = CallableId(
+            u32::try_from(self.table.callables.len())
+                .map_err(|_| SirLoweringError::from("callable count exceeds u32"))?,
+        );
         self.table.callables.push(SemCallable {
             id,
             function: source.id,
@@ -1706,10 +1708,6 @@ impl Builder<'_, '_> {
         {
             return Ok(callable.id);
         }
-        let id = CallableId(
-            u32::try_from(self.service.table.callables.len())
-                .map_err(|_| SirLoweringError::from("too many callables"))?,
-        );
         let function = self.actor_construction_function(expression, parameters);
         let signature = SemSignature {
             failure_domain: hew_types::CallableFailureDomain::HewFault,
@@ -1734,6 +1732,11 @@ impl Builder<'_, '_> {
             return_ty: function.return_ty.clone(),
         };
         self.service.require_signature_shapes(&signature)?;
+        // Admitting a parameter's shape can admit its authored Clone first.
+        let id = CallableId(
+            u32::try_from(self.service.table.callables.len())
+                .map_err(|_| SirLoweringError::from("too many callables"))?,
+        );
         self.service.table.callables.push(SemCallable {
             id,
             function: function.id,

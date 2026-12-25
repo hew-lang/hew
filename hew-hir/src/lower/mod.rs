@@ -963,6 +963,9 @@ struct LowerCtx<'checked> {
     current_item_ordinal: usize,
     /// See [`HirModule::root_item_ids`].
     root_item_ids: HashSet<ItemId>,
+    /// A trait default's body indexes the trait's file, not the impl's, so
+    /// each one lowered from an imported trait names that module here.
+    default_source_modules: HashMap<ItemId, String>,
     /// Lowering `std/builtins.hew` impls, which run at module index 0 but whose
     /// spans index that file, so they must stay out of `root_item_ids`.
     lowering_injected_items: bool,

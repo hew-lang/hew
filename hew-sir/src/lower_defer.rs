@@ -569,7 +569,10 @@ impl Builder<'_, '_> {
                 ),
                 None,
             )
-        } else if matches!(self.callable.instance, crate::CallableInstance::Generic(_)) {
+        } else if matches!(self.callable.instance, crate::CallableInstance::Generic(_))
+            || self.service.module.defs.kind(self.callable.declaration)
+                == hew_types::DeclarationKind::DefaultImplMethod
+        {
             (
                 format!(
                     "{spelled} is used after an earlier step moved it out: in this \

@@ -2103,7 +2103,11 @@ pub fn lower_program(
         checked_sites: ctx.checked_sites,
         indexed_place_operations: ctx.indexed_place_operations,
         items,
-        diagnostic_source_modules,
+        diagnostic_source_modules: {
+            let mut modules = diagnostic_source_modules;
+            modules.extend(ctx.default_source_modules);
+            modules
+        },
         item_files: ctx.item_files,
         item_receivers: ctx.item_receivers,
         root_item_ids: ctx.root_item_ids,

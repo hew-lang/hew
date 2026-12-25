@@ -309,25 +309,7 @@ impl Checker {
             .discarded_values
             .insert(SpanKey::in_module(span, self.current_module_idx));
         let ty = self.synthesize(expr, span);
-        // Every Result carries a failure that a bare expression statement
-        // would silently discard. An explicit binding records that choice.
-        let resolved = self.subst.resolve(&ty);
-        if let Some((_, error)) = resolved.as_result() {
-            self.report_error_with_suggestions(
-                TypeErrorKind::ResultDropped,
-                span,
-                format!(
-                    "{}: discarded `Result` with error type `{}`",
-                    TypeErrorKind::ResultDropped.as_kind_str(),
-                    error.user_facing()
-                ),
-                vec![
-                    "handle it with `?`, `match` or `handle`, or discard it deliberately with \
-                     `let _ = <expr>;`"
-                        .to_string(),
-                ],
-            );
-        }
+        self.refuse_dropped_result(&ty, span);
         if stmt_span.end <= span.end {
             self.refuse_discarded_block_value(expr, &ty, span);
         }
@@ -337,6 +319,109 @@ impl Checker {
             self.record_expression_cleanup_effect(expr, span, &ty);
         }
         ty
+    }
+
+    /// Every `Result` carries a failure that a statement would silently
+    /// discard. An explicit binding records that choice.
+    fn refuse_dropped_result(&mut self, ty: &Ty, span: &Span) {
+        let resolved = self.subst.resolve(ty);
+        let Some((_, error)) = resolved.as_result() else {
+            return;
+        };
+        self.report_error_with_suggestions(
+            TypeErrorKind::ResultDropped,
+            span,
+            format!(
+                "{}: discarded `Result` with error type `{}`",
+                TypeErrorKind::ResultDropped.as_kind_str(),
+                error.user_facing()
+            ),
+            vec![
+                "handle it with `?`, `match` or `handle`, or discard it deliberately with \
+                 `let _ = <expr>;`"
+                    .to_string(),
+            ],
+        );
+    }
+
+    /// Refuse the `Result`s that end the branches of a statement whose value
+    /// nothing uses, such as `if ready { save() }`. The branches are checked
+    /// already; a statement inside one was refused when it was checked.
+    fn refuse_results_dropped_by_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                self.refuse_results_dropped_by_block(then_block);
+                if let Some(hew_parser::ast::ElseBlock { block, if_stmt, .. }) = else_block {
+                    if let Some(block) = block {
+                        self.refuse_results_dropped_by_block(block);
+                    }
+                    if let Some(if_stmt) = if_stmt {
+                        self.refuse_results_dropped_by_stmt(&if_stmt.0);
+                    }
+                }
+            }
+            Stmt::IfLet {
+                body, else_body, ..
+            } => {
+                self.refuse_results_dropped_by_block(body);
+                if let Some(else_body) = else_body {
+                    self.refuse_results_dropped_by_expr(else_body);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for arm in arms {
+                    self.refuse_results_dropped_by_expr(&arm.body);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn refuse_results_dropped_by_block(&mut self, block: &Block) {
+        if let Some(tail) = &block.trailing_expr {
+            self.refuse_results_dropped_by_expr(tail);
+        } else if let Some((stmt, _)) = block.stmts.last() {
+            self.refuse_results_dropped_by_stmt(stmt);
+        }
+    }
+
+    fn refuse_results_dropped_by_expr(&mut self, (expr, span): &Spanned<Expr>) {
+        match expr {
+            Expr::Block(block) => self.refuse_results_dropped_by_block(block),
+            Expr::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                self.refuse_results_dropped_by_expr(then_block);
+                if let Some(else_block) = else_block {
+                    self.refuse_results_dropped_by_expr(else_block);
+                }
+            }
+            Expr::IfLet {
+                body, else_body, ..
+            } => {
+                self.refuse_results_dropped_by_block(body);
+                if let Some(else_body) = else_body {
+                    self.refuse_results_dropped_by_expr(else_body);
+                }
+            }
+            Expr::Match { arms, .. } => {
+                for arm in arms {
+                    self.refuse_results_dropped_by_expr(&arm.body);
+                }
+            }
+            _ => {
+                let key = SpanKey::in_module(span, self.current_module_idx);
+                if let Some(ty) = self.expr_types.get(&key).cloned() {
+                    self.refuse_dropped_result(&ty, span);
+                }
+            }
+        }
     }
 
     /// A block-like form at statement start ends the statement at its `}`
@@ -1098,6 +1183,7 @@ impl Checker {
             match stmt {
                 Stmt::If { .. } | Stmt::IfLet { .. } | Stmt::Match { .. } => {
                     terminated = matches!(self.check_stmt_as_expr(stmt, span, None), Ty::Never);
+                    self.refuse_results_dropped_by_stmt(stmt);
                 }
                 Stmt::Return(_) | Stmt::Break { .. } | Stmt::Continue { .. } => {
                     self.check_stmt(stmt, span);
@@ -1193,7 +1279,7 @@ impl Checker {
                     &if_stmt.1,
                 )
             } else {
-                self.check_stmt(&if_stmt.0, &if_stmt.1);
+                self.check_stmt_inner(&if_stmt.0, &if_stmt.1);
                 false
             }
         } else if let Some(block) = &eb.block {
@@ -1442,6 +1528,13 @@ impl Checker {
 
     pub(super) fn check_stmt(&mut self, stmt: &Stmt, span: &Span) {
         self.check_stmt_inner(stmt, span);
+        match stmt {
+            Stmt::Loop { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::WhileLet { body, .. } => self.refuse_results_dropped_by_block(body),
+            _ => self.refuse_results_dropped_by_stmt(stmt),
+        }
     }
 
     #[expect(

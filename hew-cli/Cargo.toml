@@ -56,6 +56,7 @@ toml.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 notify = "8"
+walkdir = "2"
 wasmparser = "0.262.0"
 object = "0.40"
 proptest.workspace = true

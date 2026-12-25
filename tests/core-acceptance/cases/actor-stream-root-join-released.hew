@@ -1,0 +1,94 @@
+// The root holds Producer's turn through a stream while tasks ask Producer
+// from ordinary functions and wait. A sibling that closes the stream after a
+// timer, an ask or a join of its own can still release the turn, so no wait
+// cycle is reported and every ask is served.
+actor Producer {
+    receive gen fn values() -> i64 {
+        yield 1;
+        yield 2;
+    }
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor Slow {
+    receive fn ping() -> i64 {
+        sleep(20ms);
+        1
+    }
+}
+
+fn plain(p: Producer) -> i64 {
+    match p.ping() {
+        .Err(.Trapped(info)) => if info.kind == CrashKind.WaitCycle { 100 } else { 1000 }
+        .Err(_) => 1000,
+        .Ok(_) => 10000,
+    }
+}
+
+fn by_timer() {
+    let p = spawn Producer;
+    let values = p.values();
+    assert(values.recv().expect("first").expect("item") == 1);
+    let closer = fork {
+        sleep(20ms);
+        values.close();
+    };
+    let a = fork plain(p);
+    let b = fork plain(p);
+    let total = await a + await b;
+    let _ = await closer;
+    println(f"closer after timer: {total}");
+    stop(p);
+    stopped(p);
+}
+
+fn by_ask() {
+    let p = spawn Producer;
+    let s = spawn Slow;
+    let values = p.values();
+    assert(values.recv().expect("first").expect("item") == 1);
+    let closer = fork {
+        let _ = s.ping();
+        values.close();
+    };
+    let a = fork plain(p);
+    let b = fork plain(p);
+    let total = await a + await b;
+    let _ = await closer;
+    println(f"closer after ask: {total}");
+    stop(p);
+    stopped(p);
+    stop(s);
+    stopped(s);
+}
+
+fn inner_sleep() -> i64 {
+    sleep(20ms);
+    1
+}
+
+fn by_join() {
+    let p = spawn Producer;
+    let values = p.values();
+    assert(values.recv().expect("first").expect("item") == 1);
+    let closer = fork {
+        let k = fork inner_sleep();
+        let _ = await k;
+        values.close();
+    };
+    let a = fork plain(p);
+    let b = fork plain(p);
+    let total = await a + await b;
+    let _ = await closer;
+    println(f"closer after join: {total}");
+    stop(p);
+    stopped(p);
+}
+
+fn main() {
+    by_timer();
+    by_ask();
+    by_join();
+}

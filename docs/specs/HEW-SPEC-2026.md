@@ -1168,8 +1168,10 @@ enter an interceptor.
 - A bare expression statement whose value is `Result<T, E>` is
   `E_RESULT_DROPPED`. Use `?`, `match` or `handle` to deal with the error, or
   `let _ = call();` to record a deliberate discard. This applies to every
-  Result, including actor delivery and standard-library calls. A Result used
-  as a block tail or passed to another expression is not discarded.
+  Result, including actor delivery and standard-library calls. A Result that
+  ends a block is the block's value. It is discarded when nothing uses that
+  value: at the end of a loop body, or of a branch of an `if` or `match`
+  statement, as in `if ready { save() }`.
 - Unrecoverable failure is modelled as **trap** (panic). A trap:
   - terminates the current actor
   - is observed by its supervisor

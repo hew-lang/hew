@@ -135,6 +135,9 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- A natively built program whose `main` holds an actor through a stream and
+  joins two or more tasks that ask that actor from ordinary functions no
+  longer hangs: each such ask fails with `CrashKind.WaitCycle`, as on WASI.
 - **Format on save keeps up with typing.** The language server formats the open
   text at once instead of waiting for the check of the last edit, which could
   outlast an editor's save deadline.
@@ -162,6 +165,8 @@ schema` also says what each command writes, contacts and runs.
   stopped the compiler with an internal error.
 - A failed `hew test` shows each failure once. It used to print the message
   again as output and a third time in the summary.
+- `--watch` sees every save on FreeBSD. A write into a source, a file renamed
+  over it and a new source beside it each rerun the command.
 - A syntax error names the mistake and the Hew spelling, and the rest of the
   file is still checked: a missing `;` points at the end of its own line, a
   missing `}` names the line of the `{` it belongs to, and habits from other
@@ -396,6 +401,8 @@ schema` also says what each command writes, contacts and runs.
 
 - A generic type written as an annotation needs its type arguments, and a
   selective import of a private name is refused.
+- A `Result` that ends a loop body or a branch of an `if` or `match` statement,
+  as in `if ready { save() }`, is `E_RESULT_DROPPED`, as `save();` already was.
 - `HashSet.clone()` on a type parameter needs a `Clone` bound
   (`E_ELEMENT_NO_COPY`).
 - `hew test` fails when a test file's imports cannot be resolved, instead of

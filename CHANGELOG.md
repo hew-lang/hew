@@ -146,6 +146,12 @@ schema` also says what each command writes, contacts and runs.
   `Vec(3) {3, 4, 5}` in LLDB. Variables the compiler adds stay hidden, `next`
   no longer jumps back to an earlier line, and `hew debug` starts without
   gdb's banner and trust warning.
+- A function that is lent a value can pass one of its resource fields on to
+  another borrowing call, as in `look(pair.left)`. It used to end in an
+  internal compiler error.
+- A call that takes a collection together with an element borrowed from it, as
+  in `both(first, items)`, is refused with an error that names the element
+  instead of an internal compiler error.
 - A generator can yield an `#[opaque]` resource, such as an HTTP request. It
   stopped the compiler with an internal error.
 - A failed `hew test` shows each failure once. It used to print the message

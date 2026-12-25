@@ -1,0 +1,25 @@
+[[case]]
+id = "lambda-actor-capture-take-refused"
+intent = "A lambda actor that takes a bounded capture with no copy, such as a stream or a resource, is refused at the instantiation rather than failing in the compiler."
+source = "cases/lambda-actor-capture-take-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 37
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 38
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 41
+column = 5

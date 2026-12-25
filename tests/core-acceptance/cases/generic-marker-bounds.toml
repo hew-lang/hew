@@ -4,6 +4,7 @@ intent = "`Copy`, `PartialOrd` and `Send` bounds on a type parameter admit `Rc` 
 source = "cases/generic-marker-bounds.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "4\ntrue\nfalse\nclosed\n"

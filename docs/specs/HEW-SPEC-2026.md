@@ -3975,7 +3975,11 @@ Semantics:
    field must author its `close`.
 5. **A consuming method finishes its receiver.** Inside a method that takes
    `consume self` of its own linear type, an inherent method or a trait
-   impl's, the receiver is already being consumed. While the method's own
+   impl's, the receiver is already being consumed. A trait default is written
+   for any type, so for a linear one it must itself consume `self`, as by a
+   call of a required `consume self` method; a program
+   that calls one that does not is refused with `E_MUST_CONSUME`.
+   While the method's own
    frame holds the receiver itself, in `self` or another local it was moved
    to, a fault or cancellation inside the method, the abandonment action
    included, releases the receiver's fields without abandoning it a second

@@ -642,9 +642,6 @@ impl Checker {
                                     default_body,
                                     self.trait_method_ids_of(trait_id, m.name.name.as_str()),
                                 ) {
-                                    if consumes_receiver {
-                                        self.consuming_methods.insert(declaration);
-                                    }
                                     self.record_default_effect(
                                         declaration,
                                         slot,

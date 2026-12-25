@@ -140,7 +140,7 @@ fn parse_valid_float_literal(s: string) -> f64 {
         let exponent = parse_float_exponent(s, exponent_index + 1, slen);
         value = apply_float_exponent(value, exponent);
     }
-    if negative { 0.0 - value } else { value }
+    if negative { -value } else { value }
 }
 
 /// Return the numeric value of a decimal digit, or `-1` if not a digit.

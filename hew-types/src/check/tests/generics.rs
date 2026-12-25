@@ -4966,6 +4966,28 @@ fn numeric_bounds_do_not_admit_nonuniversal_literals_or_integer_only_operations(
     }
 }
 
+/// `Num` admits the types with scalar arithmetic. `instant` has none of it
+/// (`instant + instant` is refused), so it does not satisfy `Num`, though it
+/// shares i64's representation.
+#[test]
+fn numeric_bound_refuses_instant() {
+    let source = "fn total<T: Num>(a: T, b: T) -> T { a + b }\n\
+         fn main() { let a = instant.now(); let _ = total(a, a); }\n";
+    let output = check_source(source);
+    let [error] = output.errors.as_slice() else {
+        panic!("expected one error, got: {:?}", output.errors);
+    };
+    assert_eq!(error.kind, TypeErrorKind::BoundsNotSatisfied);
+    assert!(error.message.contains("`Num`"), "{}", error.message);
+    assert_eq!(&source[error.span.clone()], "total(a, a)");
+
+    let output = check_source(
+        "fn total<T: Num>(a: T, b: T) -> T { a + b }\n\
+         fn main() { let a: i64 = 1; let _ = total(a, a); }\n",
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+}
+
 #[test]
 fn contextual_generic_results_check_literal_arguments_at_the_selected_width() {
     for literal in ["256", "-1"] {

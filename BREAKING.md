@@ -386,6 +386,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   function bounded by the trait already did; a direct `value.go()` still
   takes the inherent method. To call the other method from a default, give
   it a distinct name.
+- `instant` no longer satisfies a `Num` bound, the bound of `math.min`,
+  `math.max`, `math.abs`, `iter.sum` and `iter.product`.
+  `instant + instant` was already refused, but a generic function such as
+  `fn total<T: Num>(a: T, b: T) -> T { a + b }` added two clock readings, and
+  `math.max(first_deadline, second_deadline)` compiled. Both are now
+  `E_TRAIT_BOUND`. Pick the later instant with a comparison,
+  `if a > b { a } else { b }`, and measure between instants with `b - a`, a
+  `duration`.
 
 ### Behaviour changes
 

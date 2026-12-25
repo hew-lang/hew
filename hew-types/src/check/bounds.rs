@@ -1650,11 +1650,13 @@ impl Checker {
             return true;
         }
         match ty {
-            // `instant` canonicalizes to i64 and satisfies what i64 does.
+            // `instant` canonicalizes to i64 and satisfies what i64 does, except
+            // `Num`: `instant + instant` and the other scalar operations are
+            // refused, so a numeric bound refuses it too.
             Ty::Named {
                 head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
                 ..
-            } => self.type_satisfies_bound(&Ty::I64, bound),
+            } if marker != Some(MarkerTrait::Num) => self.type_satisfies_bound(&Ty::I64, bound),
             Ty::Named {
                 head: crate::TypeHead::Builtin(_) | crate::TypeHead::Actor(_),
                 ..

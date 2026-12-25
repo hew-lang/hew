@@ -371,6 +371,9 @@ schema` also says what each command writes, contacts and runs.
 
 ### Changed (breaking)
 
+- `instant` does not satisfy a `Num` bound, matching its operators:
+  `math.max(a, b)` and `fn total<T: Num>(a: T, b: T) -> T` refuse two
+  instants with `E_TRAIT_BOUND`.
 - A generic type written as an annotation needs its type arguments, and a
   selective import of a private name is refused.
 - A `Result` that ends a loop body or a branch of an `if` or `match` statement,

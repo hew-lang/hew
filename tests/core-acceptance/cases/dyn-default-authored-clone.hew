@@ -1,0 +1,106 @@
+// A default method reaches its receiver as the trait declares it: an
+// authored Clone runs only where the body asks for a copy, through `dyn`,
+// a generic bound or a direct call, and whether or not the caller keeps
+// the receiver.
+trait Twin: Clone {
+    fn base(self) -> i64;
+
+    fn twice(self) -> i64 {
+        println("before clone");
+        let c = self.clone();
+        println("after clone");
+        self.base() * 100 + c.base()
+    }
+
+    fn twins(self) -> i64 {
+        let a = self.clone();
+        let b = self.clone();
+        a.base() + b.base()
+    }
+
+    fn maybe(self, go: bool) -> i64 {
+        println("maybe body");
+        if go {
+            let c = self.clone();
+            c.base()
+        } else {
+            self.base()
+        }
+    }
+
+    fn keep(self, go: bool) -> i64 {
+        println("keep body");
+        if go {
+            let q = self;
+            q.base()
+        } else {
+            self.base()
+        }
+    }
+
+    fn spend(consume self) -> i64 {
+        println("spend body");
+        let c = self.clone();
+        self.base() + c.base()
+    }
+}
+
+type P {
+    n: i64;
+}
+
+impl Clone for P {
+    fn clone(self) -> P {
+        println(f"clone {self.n}");
+        P { n: self.n + 10 }
+    }
+}
+
+impl Twin for P {
+    fn base(self) -> i64 {
+        println(f"base {self.n}");
+        self.n
+    }
+}
+
+type Wrapper {
+    inner: P;
+}
+
+fn through<T: Twin>(x: T) -> i64 {
+    x.twice()
+}
+
+fn unwrap(w: Wrapper) -> i64 {
+    println("unwrap body");
+    let v = w;
+    v.inner.n
+}
+
+fn main() {
+    let d: dyn Twin = P { n: 2 };
+    println(d.twice());
+    println("-- twins");
+    println(d.twins());
+    println("-- maybe false");
+    println(d.maybe(false));
+    println("-- maybe true");
+    println(d.maybe(true));
+    println("-- keep false");
+    println(d.keep(false));
+    println("-- concrete, kept");
+    let p = P { n: 3 };
+    println(p.twice());
+    println(p.keep(false));
+    println(p.base());
+    println("-- generic, kept");
+    println(through(p));
+    println(p.n);
+    println("-- consume");
+    let e: dyn Twin = P { n: 4 };
+    println(e.spend());
+    println("-- wrapper");
+    let w = Wrapper { inner: P { n: 5 } };
+    println(unwrap(w));
+    println(w.inner.n);
+}

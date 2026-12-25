@@ -66,9 +66,7 @@ def releasing_block_split(source, release):
     code need not have a successor of its own to check.
     """
     start = source.rindex("\ndefine ", 0, release.start())
-    labels = re.findall(
-        r"(?m)^([-\w.$]+):", source[start : release.start()], re.ASCII
-    )
+    labels = re.findall(r"(?m)^([-\w.$]+):", source[start : release.start()], re.ASCII)
     if not labels:
         raise RuntimeError("No block label before the frame-free witness")
     after = release.end()

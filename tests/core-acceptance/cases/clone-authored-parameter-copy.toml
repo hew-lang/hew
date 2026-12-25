@@ -1,0 +1,11 @@
+[[case]]
+id = "clone-authored-parameter-copy"
+intent = "An authored Clone runs where a parameter's body copies it, never in the caller; a consume parameter copies nothing."
+source = "cases/clone-authored-parameter-copy.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "-- borrowed, dead argument\nborrowed body\nclone 1\n12\n-- borrowed, live argument\nborrowed body\nclone 2\n13\n2\n-- consume\nconsumed body\n4\n-- generic P\ngeneric body\nclone 4\n14\n4\n-- generic record\ngeneric body\nclone 5\n15 h\n5\n-- generic i64\ngeneric body\n6\n-- closure capture\nclosure body\nclone 7\nclone 17\n27\n7\n"
+exit = 0

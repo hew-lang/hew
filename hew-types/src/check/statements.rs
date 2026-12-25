@@ -8,8 +8,8 @@ use crate::env::{DeferredAction, DeferredConflict, DeferredConflictKind, PlaceUs
 use crate::BuiltinType;
 use std::sync::Arc;
 
-/// Finds whether a body may name one actor field, itself or through a method
-/// of the same actor.
+/// Finds whether a body may name one actor field, itself, through a method of
+/// the same actor or through a closure made earlier.
 struct StateReach<'a> {
     checker: &'a Checker,
     field: &'a str,
@@ -21,7 +21,10 @@ impl super::lints::NodeVisitor for StateReach<'_> {
         if let Expr::Ident(name) = expr {
             self.reached |= name.name.as_str() == self.field
                 || name.name.as_str() == "self"
-                || self.checker.enclosing_actor_method(*name).is_some();
+                || self.checker.enclosing_actor_method(*name).is_some()
+                || self.checker.env.lookup_ref(*name).is_some_and(|binding| {
+                    self.checker.subst.resolve(&binding.ty).contains_callable()
+                });
         }
     }
 }

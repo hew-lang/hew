@@ -220,6 +220,12 @@ fn a_loop_keeps_the_cursor_when_the_body_may_replace_actor_state() {
                 for row in rows {{ rows = []; total += row.name.len(); }}
                 total
             }}
+            receive fn enclosed() -> i64 {{
+                var total = 0;
+                var empty = || {{ rows = []; }};
+                for row in rows {{ empty(); total += row.name.len(); }}
+                total
+            }}
             receive fn helped() -> i64 {{
                 var total = 0;
                 for row in rows {{ reset(); total += row.name.len(); }}
@@ -231,6 +237,7 @@ fn a_loop_keeps_the_cursor_when_the_body_may_replace_actor_state() {
     assert_eq!(element_reads(&source, "read"), (0, 1));
     assert_eq!(element_reads(&source, "drain"), (0, 0));
     assert_eq!(element_reads(&source, "helped"), (0, 0));
+    assert_eq!(element_reads(&source, "enclosed"), (0, 0));
     assert_eq!(element_reads(&source, "shadowed"), (0, 0));
 }
 

@@ -2256,7 +2256,8 @@ runs an authored `Clone` when copied, directly or through a field, variant,
 tuple or array element or closure capture, keeps its declared convention, so
 the `Clone` runs exactly where the body copies; declare it `consume` to take
 the caller's value instead. A receive handler already owns the copy of the
-message it was sent, so its body moves its parameters without a `Clone`. For
+message it was sent, so its body moves its parameters without a `Clone`;
+sending a value the caller keeps runs that `Clone` once, at the send. For
 such a type the in-place `v = add(v, x)` above therefore holds only when the
 parameter is declared `consume`; a borrowed one copies on every call. A
 parameter's declared contract, borrowed or `consume`, is what callers and

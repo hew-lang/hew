@@ -947,7 +947,7 @@ fn ambiguous_import(
 ) -> FrontendFailure {
     let paths = found
         .iter()
-        .map(|path| path.display().to_string())
+        .map(|path| crate::diagnostics::display_path(path))
         .collect::<Vec<_>>()
         .join("` and `");
     missing_import(

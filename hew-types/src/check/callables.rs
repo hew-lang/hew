@@ -478,13 +478,14 @@ impl Checker {
         mut binding: crate::env::TypeBindingId,
         span: &Span,
     ) -> crate::env::TypeBindingId {
+        // Every owner up the chain is emptied by the move of this one value.
+        let site = self.capture_take_site(binding, span);
         // A nested closure owns the names it captured.
         while !self.is_capture_binding(binding) {
             let Some(lent) = self.lent_payloads.get(&binding).cloned() else {
                 break;
             };
-            let site = self.capture_take_site(binding, span);
-            self.take_lending_arm(&lent, site);
+            self.take_lending_arm(&lent, site.clone());
             binding = lent.owner;
         }
         binding

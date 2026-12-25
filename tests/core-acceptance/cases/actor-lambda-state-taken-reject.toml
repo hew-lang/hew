@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-lambda-state-taken-reject"
-intent = "A lambda actor cannot give away a captured value with no copy"
+intent = "An actor cannot give away state with no copy unless it stores a replacement on every path"
 source = "cases/actor-lambda-state-taken-reject.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -8,60 +8,96 @@ kind = "reject"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "E_OWN_CONSUME_BORROWED"
+code = "E_USE_AFTER_CONSUME"
 line = 33
 column = 14
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "E_OWN_CONSUME_BORROWED"
+code = "E_USE_AFTER_CONSUME"
 line = 40
 column = 20
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "E_OWN_CONSUME_BORROWED"
-line = 49
-column = 19
+code = "E_USE_AFTER_CONSUME"
+line = 50
+column = 28
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "E_OWN_CONSUME_BORROWED"
+code = "E_USE_AFTER_CONSUME"
 line = 62
-column = 19
+column = 33
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "E_OWN_CONSUME_BORROWED"
-line = 71
+code = "E_USE_AFTER_CONSUME"
+line = 72
+column = 18
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_USE_AFTER_CONSUME"
+line = 85
+column = 14
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_USE_AFTER_CONSUME"
+line = 94
+column = 37
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_USE_AFTER_CONSUME"
+line = 107
+column = 27
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_USE_AFTER_CONSUME"
+line = 119
+column = 33
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_USE_AFTER_CONSUME"
+line = 129
+column = 42
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_USE_AFTER_CONSUME"
+line = 140
+column = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_USE_AFTER_CONSUME"
+line = 157
 column = 22
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "E_OWN_CONSUME_BORROWED"
-line = 82
-column = 19
+code = "E_USE_AFTER_CONSUME"
+line = 168
+column = 22
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "E_OWN_CONSUME_BORROWED"
-line = 93
-column = 21
+code = "E_USE_AFTER_CONSUME"
+line = 184
+column = 30
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "E_OWN_CONSUME_BORROWED"
-line = 106
-column = 19
+code = "E_USE_AFTER_CONSUME"
+line = 201
+column = 30
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "E_OWN_CONSUME_BORROWED"
-line = 119
-column = 19
-
-[[case.expected.diagnostics]]
-severity = "error"
-code = "E_OWN_CONSUME_BORROWED"
-line = 129
-column = 19
+code = "E_USE_AFTER_CONSUME"
+line = 214
+column = 27

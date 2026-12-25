@@ -1,0 +1,11 @@
+[[case]]
+id = "payload-parts-read-in-place"
+intent = "A pattern nested in a payload reads its parts where the owner keeps them"
+source = "cases/payload-parts-read-in-place.hew"
+suites = ["acceptance"]
+kind = "run"
+timeout_seconds = 60
+
+[case.expected]
+exit = 0
+stdout = "11\n11\ndeep\n22\n0\nfull\n3\n22\n27\n28\nunlock 2\nunlock 1\nunlock 3\n"

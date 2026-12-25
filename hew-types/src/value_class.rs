@@ -319,7 +319,31 @@ pub fn classify_ty(
     Walk::default().query(ty, decls)
 }
 
+/// Whether a declaration reaches itself at a growing instantiation, so no
+/// instance of it has a finite member walk.
+#[must_use]
+pub fn declaration_grows(id: crate::NominalId, decls: &ClassContext<'_>) -> bool {
+    Walk::default().is_polymorphic(id, decls)
+}
+
 type ClassFacts = Result<(ValueClass, CloneKind), ClassError>;
+
+/// The type parameters a type mentions anywhere inside it.
+fn mentioned_params(ty: &crate::Ty) -> Vec<crate::ParamHead> {
+    let mut found = Vec::new();
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        if let crate::Ty::Named {
+            head: crate::TypeHead::Param(param),
+            ..
+        } = ty
+        {
+            found.push(*param);
+        }
+        ty.for_each_child(&mut |child| pending.push(child));
+    }
+    found
+}
 
 /// One exact instantiated graph owns both class and clone facts. Recursive
 /// facts start at the bottom; declaration boxes and collections contribute
@@ -331,6 +355,7 @@ pub(crate) struct Walk {
     current: Option<usize>,
     cyclic: bool,
     polymorphic: BTreeMap<crate::NominalId, bool>,
+    growing_bodies: HashMap<crate::ty::EffectBody, bool>,
     used_parameters: BTreeMap<crate::NominalId, Vec<bool>>,
 }
 
@@ -356,7 +381,86 @@ impl Walk {
             .expect("classified root")
     }
 
-    fn is_polymorphic(&mut self, id: crate::NominalId, decls: &ClassContext<'_>) -> bool {
+    /// Whether a generator body reaches itself through the generators its
+    /// frame holds at an argument that wraps one of its own parameters, as
+    /// `gen fn g<T>` does by iterating `g<Option<T>>`. Every instance then
+    /// holds a deeper one, so the frame walk has no fixed point. This reads
+    /// the frame templates, like [`instantiation_growth`] reads declarations:
+    /// recursion at a constant argument reaches finitely many instances.
+    fn body_grows(&mut self, root: &crate::ty::EffectBody, decls: &ClassContext<'_>) -> bool {
+        if let Some(answer) = self.growing_bodies.get(root) {
+            return *answer;
+        }
+        let mut bodies = vec![root.clone()];
+        let mut nodes: Vec<(crate::ty::EffectBody, crate::ParamHead)> = Vec::new();
+        let mut edges: Vec<(usize, usize, bool)> = Vec::new();
+        let mut index_of = HashMap::new();
+        let mut node = |key: (crate::ty::EffectBody, crate::ParamHead), nodes: &mut Vec<_>| {
+            *index_of.entry(key.clone()).or_insert_with(|| {
+                nodes.push(key);
+                nodes.len() - 1
+            })
+        };
+        let mut seen = HashSet::new();
+        while let Some(body) = bodies.pop() {
+            if !seen.insert(body.clone()) {
+                continue;
+            }
+            let Some(frame) = decls.declarations.generator_frame(&body) else {
+                continue;
+            };
+            for member in frame.iter() {
+                let member = member.to_ty();
+                let mut pending = vec![&member];
+                while let Some(ty) = pending.pop() {
+                    if let crate::Ty::Generator { producers, .. } = ty {
+                        for producer in producers {
+                            bodies.push(producer.body.clone());
+                            for (parameter, argument) in &producer.arguments {
+                                let to = node((producer.body.clone(), *parameter), &mut nodes);
+                                for own in mentioned_params(argument) {
+                                    let from = node((body.clone(), own), &mut nodes);
+                                    let wraps = !matches!(
+                                        argument,
+                                        crate::Ty::Named { head: crate::TypeHead::Param(param), args }
+                                            if args.is_empty() && *param == own
+                                    );
+                                    edges.push((from, to, wraps));
+                                }
+                            }
+                        }
+                    }
+                    ty.for_each_child(&mut |child| pending.push(child));
+                }
+            }
+        }
+        let indices: Vec<usize> = (0..nodes.len()).collect();
+        let mut adjacency: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for (from, to, _) in &edges {
+            adjacency.entry(*from).or_default().insert(*to);
+        }
+        let mut growing = HashSet::new();
+        for component in crate::cycle::tarjan_scc(&indices, &adjacency) {
+            let members: HashSet<usize> = component.iter().copied().collect();
+            if edges
+                .iter()
+                .any(|(from, to, wraps)| *wraps && members.contains(from) && members.contains(to))
+            {
+                growing.extend(component.iter().map(|index| nodes[*index].0.clone()));
+            }
+        }
+        for body in seen {
+            let grows = growing.contains(&body);
+            self.growing_bodies.insert(body, grows);
+        }
+        self.growing_bodies.get(root).copied().unwrap_or(false)
+    }
+
+    pub(crate) fn is_polymorphic(
+        &mut self,
+        id: crate::NominalId,
+        decls: &ClassContext<'_>,
+    ) -> bool {
         if let Some(answer) = self.polymorphic.get(&id) {
             return *answer;
         }
@@ -807,6 +911,14 @@ fn classify_uncached(
         // is dropped unfinished, so it is linear itself: run to its end or
         // abandoned explicitly.
         ResolvedTy::Generator { producers, .. } => {
+            if producers
+                .iter()
+                .any(|producer| walk.body_grows(&producer.body, decls))
+            {
+                return Err(ClassError::RecursiveInstantiation {
+                    name: ty.user_facing().to_string(),
+                });
+            }
             let mut frame_linear = false;
             for producer in producers {
                 let Some(frame) = decls.declarations.generator_frame(&producer.body) else {

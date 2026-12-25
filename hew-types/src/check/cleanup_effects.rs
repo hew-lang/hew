@@ -1003,7 +1003,11 @@ impl CleanupModel for Checker {
 
 impl CleanupModel for CleanupSession<'_> {
     fn trivial(&self, ty: &Ty) -> bool {
-        cleanup_class_is_trivial(ty, |ty| self.facts.classify(ty))
+        cleanup_class_is_trivial(
+            ty,
+            |ty| self.facts.classify(ty),
+            |id| self.facts.declaration_grows(id),
+        )
     }
     fn resource(&self, ty: &Ty) -> bool {
         self.checker.resource(ty)
@@ -1030,7 +1034,11 @@ impl std::ops::Deref for OutputCleanup<'_> {
 
 impl CleanupModel for OutputCleanup<'_> {
     fn trivial(&self, ty: &Ty) -> bool {
-        cleanup_class_is_trivial(ty, |ty| self.facts.classify(ty))
+        cleanup_class_is_trivial(
+            ty,
+            |ty| self.facts.classify(ty),
+            |id| self.facts.declaration_grows(id),
+        )
     }
     fn resource(&self, ty: &Ty) -> bool {
         (match ty {
@@ -1058,19 +1066,27 @@ impl CleanupModel for OutputCleanup<'_> {
 }
 
 fn cleanup_is_trivial(ty: &Ty, declarations: &impl crate::value_class::ClassDeclarations) -> bool {
-    cleanup_class_is_trivial(ty, |ty| {
-        crate::value_class::classify_ty(ty, &crate::value_class::ClassContext::new(declarations))
-    })
+    let context = crate::value_class::ClassContext::new(declarations);
+    cleanup_class_is_trivial(
+        ty,
+        |ty| crate::value_class::classify_ty(ty, &context),
+        |id| crate::value_class::declaration_grows(id, &context),
+    )
 }
 
+/// A declaration that reaches itself at a growing instantiation has no class
+/// at any arguments, and `E_LIMIT_CLASS_RECURSION` refuses it. The walk stops
+/// there even when the arguments are not settled enough to classify, because
+/// expanding its members never repeats a type.
 fn cleanup_class_is_trivial(
     ty: &Ty,
     classify: impl FnOnce(
         &crate::ResolvedTy,
     ) -> Result<(crate::ValueClass, crate::CloneKind), crate::ClassError>,
+    grows: impl FnOnce(crate::NominalId) -> bool,
 ) -> bool {
-    crate::ResolvedTy::from_ty(ty).ok().is_some_and(|ty| {
-        matches!(
+    match crate::ResolvedTy::from_ty(ty) {
+        Ok(ty) => matches!(
             classify(&ty),
             Ok((
                 crate::ValueClass::BitCopy
@@ -1079,8 +1095,12 @@ fn cleanup_class_is_trivial(
                     | crate::ValueClass::Linear,
                 _
             )) | Err(crate::ClassError::RecursiveInstantiation { .. })
-        )
-    })
+        ),
+        Err(_) => match ty {
+            Ty::Named { head, .. } => head.nominal().is_some_and(grows),
+            _ => false,
+        },
+    }
 }
 
 impl super::TypeCheckOutput {

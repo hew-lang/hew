@@ -583,6 +583,16 @@ impl TypeFactContext {
             .map(ImplMethodBinders::source_parameters)
     }
 
+    /// Name the body whose signature bounds hold for the selections that
+    /// follow, as a lowering pass enters it, and return the body it replaces.
+    /// A method's `where T: Display` on its impl's `T` holds only there.
+    #[must_use]
+    pub fn enter_selection_body(&self, body: Option<crate::DefId>) -> Option<crate::DefId> {
+        let selection = self.trait_selection.as_ref()?;
+        let mut checker = selection.lock().ok()?;
+        checker.replace_checking_declaration(body)
+    }
+
     pub(crate) fn with_trait_selection(mut self, selection: Option<TraitSelection>) -> Self {
         self.trait_selection = selection;
         self

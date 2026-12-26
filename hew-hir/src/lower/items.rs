@@ -638,10 +638,6 @@ impl LowerCtx<'_> {
 
     /// `lower_fn_with_name` with the impl's type parameters prepended, so
     /// `Wrapper<U>::show` lowers as `fn show<U>(w: Wrapper<U>)`.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "constructs ordinary and generator functions with shared checked declaration and ABI facts"
-    )]
     pub(super) fn lower_fn_with_name_and_impl_params(
         &mut self,
         func: &FnDecl,
@@ -663,7 +659,27 @@ impl LowerCtx<'_> {
         } else {
             self.source_declaration(&span, hew_types::DeclarationKind::Function, 0)?
         };
+        // Trait selections in this body see its signature's bounds.
+        let facts = self.display_facts.context();
+        let enclosing = facts.enter_selection_body(Some(declaration));
+        let lowered = self.lower_fn_body_item(func, name, id, span, impl_type_params, declaration);
+        let _ = facts.enter_selection_body(enclosing);
+        lowered
+    }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "constructs ordinary and generator functions with shared checked declaration and ABI facts"
+    )]
+    fn lower_fn_body_item(
+        &mut self,
+        func: &FnDecl,
+        name: &str,
+        id: ItemId,
+        span: std::ops::Range<usize>,
+        impl_type_params: &[hew_types::ParamHead],
+        declaration: hew_types::DefId,
+    ) -> Option<HirFn> {
         let mut type_parameters = if matches!(
             self.defs.kind(declaration),
             hew_types::DeclarationKind::ImplMethod | hew_types::DeclarationKind::DefaultImplMethod

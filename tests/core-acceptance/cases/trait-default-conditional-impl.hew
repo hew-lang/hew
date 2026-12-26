@@ -1,0 +1,106 @@
+// A body in a generic impl sees the impl's own bounds, and a method its own
+// `where` clause, when it needs a conditional impl of its receiver: an
+// inherited trait default, an override and an inherent method each render
+// `Wrap<T>` through `impl<T: Display> Display for Wrap<T>`. A concrete impl
+// inherits the default too, and an unbounded impl still serves its other
+// methods for a `T` without `Display`.
+trait Show {
+    fn get(self) -> i64;
+
+    fn show(self) -> string where Self: Display {
+        f"<{self}>"
+    }
+}
+
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Wrap<T> {
+    fn fmt(self) -> string {
+        f"W({self.v})"
+    }
+}
+
+impl<T: Display> Show for Wrap<T> {
+    fn get(self) -> i64 {
+        1
+    }
+}
+
+impl<T: Display> Wrap<T> {
+    fn framed(self) -> string {
+        f"[{self}]"
+    }
+}
+
+type Boxed<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Boxed<T> {
+    fn fmt(self) -> string {
+        f"B({self.v})"
+    }
+}
+
+impl<T: Display> Show for Boxed<T> {
+    fn get(self) -> i64 {
+        2
+    }
+
+    fn show(self) -> string {
+        f"*{self}*"
+    }
+}
+
+type Cell<T> {
+    v: T;
+}
+
+impl Display for Cell<i64> {
+    fn fmt(self) -> string {
+        f"C({self.v})"
+    }
+}
+
+impl Show for Cell<i64> {
+    fn get(self) -> i64 {
+        3
+    }
+}
+
+type Loose<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Loose<T> {
+    fn fmt(self) -> string {
+        f"L({self.v})"
+    }
+}
+
+impl<T> Show for Loose<T> {
+    fn get(self) -> i64 {
+        4
+    }
+
+    fn show(self) -> string where T: Display {
+        f"~{self}~"
+    }
+}
+
+type Plain {
+    n: i64;
+}
+
+fn main() {
+    println(Wrap { v: 3 }.show());
+    println(Wrap { v: "s" }.show());
+    println(Wrap { v: 4 }.framed());
+    println(Boxed { v: 5 }.show());
+    println(Cell { v: 6 }.show());
+    println(Loose { v: 7 }.show());
+    println(Loose { v: Plain { n: 8 } }.get());
+    println(Wrap { v: 7 }.get() + Boxed { v: 8 }.get() + Cell { v: 9 }.get());
+}

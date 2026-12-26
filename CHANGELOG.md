@@ -136,6 +136,13 @@
 
 ### Fixed
 
+- A body in a generic impl renders or dispatches through a conditional impl its
+  bounds satisfy: with `impl<T: Display> Display for Wrap<T>`, `f"{self}"` in an
+  inherited trait default, an override or an inherent method of
+  `impl<T: Display> .. Wrap<T>`, or in a method with `where T: Display`, no
+  longer fails inside the compiler. An unbounded `impl<T> .. for Wrap<T>` that
+  inherits a default using `Display` on `Self` is refused at the impl with
+  `E_DEFAULT_CONDITIONAL_IMPL`, with a note at the default, instead.
 - Lambda actors at the same position in two modules each run their own body.
   The second one ran the first one's body, or failed inside the compiler when
   their captures differed. Two files of one directory module can also hold

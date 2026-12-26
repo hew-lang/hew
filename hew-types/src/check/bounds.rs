@@ -294,6 +294,14 @@ impl Checker {
         self.report_error(TypeErrorKind::ArityMismatch, span, message);
     }
 
+    /// Enter another body for later selections, returning the one it replaces.
+    pub(crate) fn replace_checking_declaration(
+        &mut self,
+        body: Option<crate::DefId>,
+    ) -> Option<crate::DefId> {
+        std::mem::replace(&mut self.checking_declaration, body)
+    }
+
     /// The declaration of the callable body currently being checked.
     pub(super) fn current_callable_declaration(&self) -> Option<crate::DefId> {
         self.checking_declaration
@@ -324,14 +332,18 @@ impl Checker {
         }
         let frames = self.current_type_param_bounds.iter();
         let signature = self.checking_signature().map(|sig| &sig.bounds);
-        // The binder's own declaration: a function's signature, or a type
-        // or actor whose bounds hold in every body it encloses.
+        // The binder's own declaration: a function's signature, or a type,
+        // actor or impl whose bounds hold in every body it encloses.
         let declaration = param.declaration_owner().and_then(|owner| {
-            self.fn_sigs.get(&owner).map(|sig| &sig.bounds).or_else(|| {
-                self.type_defs
-                    .get(&crate::NominalId::of_declaration(owner))
-                    .map(|definition| &definition.bounds)
-            })
+            self.fn_sigs
+                .get(&owner)
+                .map(|sig| &sig.bounds)
+                .or_else(|| {
+                    self.type_defs
+                        .get(&crate::NominalId::of_declaration(owner))
+                        .map(|definition| &definition.bounds)
+                })
+                .or_else(|| self.impl_param_bounds.get(&owner))
         });
         for bounds in frames.chain(signature).chain(declaration) {
             for bound in bounds.of(param) {
@@ -654,9 +666,22 @@ impl Checker {
     }
 
     pub(super) fn bounds_provide(&mut self, bounds: &[TraitRef], wanted: &TraitRef) -> bool {
-        bounds
+        let Some(carried) = bounds
             .iter()
-            .any(|carried| self.bound_arguments_agree(carried, wanted))
+            .find(|carried| self.bound_arguments_agree(carried, wanted))
+        else {
+            return false;
+        };
+        self.note_default_clause_use(carried.trait_id);
+        true
+    }
+
+    /// Record that the trait default being checked relies on a bound of
+    /// `trait_id`, as its `where Self: ..` clause may provide.
+    pub(in crate::check) fn note_default_clause_use(&mut self, trait_id: crate::DefId) {
+        if let Some(slot) = self.checking_trait_default {
+            self.default_clause_uses.insert((slot, trait_id));
+        }
     }
 
     fn bound_arguments_agree(&mut self, carried: &TraitRef, wanted: &TraitRef) -> bool {

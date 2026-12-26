@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-conditional-impl"
+intent = "An inherited trait default, an override and an inherent method of a bounded generic impl, and a method with `where T: Display` in an unbounded one, render their receiver through its conditional `Display` impl; a concrete impl inherits the default."
+source = "cases/trait-default-conditional-impl.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "<W(3)>\n<W(s)>\n[W(4)]\n*B(5)*\n<C(6)>\n~L(7)~\n4\n6\n"
+exit = 0

@@ -1,0 +1,47 @@
+// An impl that inherits a trait default needing a trait its receiver has
+// only through a conditional impl, which the impl's own bounds do not meet,
+// is refused at the impl, whether or not anything calls the default.
+trait Show {
+    fn get(self) -> i64;
+
+    fn show(self) -> string where Self: Display {
+        f"<{self}>"
+    }
+}
+
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Wrap<T> {
+    fn fmt(self) -> string {
+        f"W({self.v})"
+    }
+}
+
+impl<T> Show for Wrap<T> {
+    fn get(self) -> i64 {
+        1
+    }
+}
+
+type Quiet<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Quiet<T> {
+    fn fmt(self) -> string {
+        f"Q({self.v})"
+    }
+}
+
+impl<T> Show for Quiet<T> {
+    fn get(self) -> i64 {
+        2
+    }
+}
+
+fn main() {
+    println(Wrap { v: 3 }.show());
+    println(Quiet { v: 4 }.get());
+}

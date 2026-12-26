@@ -3518,14 +3518,17 @@ impl Checker {
     /// A trait default whose `where Self: ..` clause this impl's receiver
     /// does not satisfy is never callable on it; its body, checked only under
     /// that clause, is not lowered. A receiver that names the impl's own
-    /// parameters may satisfy a derived predicate or a conditional impl at
-    /// some arguments, so it is decided per call instead; with no impl of a
-    /// written trait for its type at all, it satisfies the clause at none.
-    fn withhold_unsatisfiable_defaults(&mut self, span: &Span) {
+    /// parameters may satisfy a derived predicate at some arguments, so that
+    /// is decided per call instead. So is a written trait it satisfies only
+    /// through a conditional impl this impl's bounds do not meet, unless the
+    /// body uses the clause: see `refuse_conditional_defaults`. With no impl
+    /// of a written trait for its type at all, it satisfies the clause at no
+    /// arguments.
+    fn withhold_unsatisfiable_defaults(&mut self, trait_id: crate::DefId, span: &Span) {
         let Some(implementation) = self.source_impl_declaration(span) else {
             return;
         };
-        for body in self.defs.default_impl_bodies_in(implementation) {
+        for (slot, body) in self.defs.default_impl_bodies_in(implementation) {
             let Some(obligations) = self
                 .fn_sigs
                 .get(&body)
@@ -3533,16 +3536,94 @@ impl Checker {
             else {
                 continue;
             };
-            let unsatisfied = obligations.iter().any(|obligation| {
-                !self.type_satisfies_bound(&obligation.arg, &obligation.bound)
-                    && (!obligation.arg.has_type_parameters()
-                        || (crate::DefTable::as_predicate(obligation.bound.trait_id).is_none()
-                            && !self.has_trait_impl(&obligation.arg, obligation.bound.trait_id)))
-            });
+            let mut unsatisfied = false;
+            for obligation in obligations {
+                if self.type_satisfies_bound(&obligation.arg, &obligation.bound) {
+                    continue;
+                }
+                if !obligation.arg.has_type_parameters() {
+                    unsatisfied = true;
+                } else if crate::DefTable::as_predicate(obligation.bound.trait_id).is_none() {
+                    if self.has_trait_impl(&obligation.arg, obligation.bound.trait_id) {
+                        self.conditional_defaults.push(ConditionalDefault {
+                            trait_id,
+                            slot,
+                            obligation,
+                            span: span.clone(),
+                            source_module: self.current_module.clone(),
+                        });
+                    } else {
+                        unsatisfied = true;
+                    }
+                }
+            }
             if unsatisfied {
                 self.unavailable_default_bodies.insert(body);
             }
         }
+    }
+
+    /// A default body is lowered once for each impl that inherits it, so a
+    /// body that uses a `where Self: ..` clause needs the impl of that trait
+    /// selected for the impl's receiver. When only a conditional impl the
+    /// inheriting impl's bounds do not meet provides it, there is none to
+    /// select: refuse the impl. A body that never uses the clause lowers as
+    /// it is. Runs after every default body has been checked.
+    pub(super) fn refuse_conditional_defaults(&mut self) {
+        for pending in std::mem::take(&mut self.conditional_defaults) {
+            let wanted = pending.obligation.bound.trait_id;
+            let used = self.default_clause_uses.iter().any(|(slot, used)| {
+                *slot == pending.slot && (*used == wanted || self.trait_extends(wanted, *used))
+            });
+            if used {
+                self.refuse_conditional_default(&pending);
+            }
+        }
+    }
+
+    fn refuse_conditional_default(&mut self, pending: &ConditionalDefault) {
+        let ConditionalDefault {
+            trait_id,
+            slot,
+            obligation,
+            span,
+            source_module,
+        } = pending;
+        let method = self.defs.name(*slot).to_string();
+        let trait_name = self.defs.display(*trait_id).to_string();
+        let receiver = obligation.arg.user_facing().to_string();
+        let needed = self.trait_ref_display(&obligation.bound);
+        let mut error = TypeError::new(
+            TypeErrorKind::DefaultConditionalImpl,
+            span.clone(),
+            format!(
+                "default method `{method}` of `{trait_name}` needs `{receiver}: {needed}`, \
+                 which holds only conditionally for this impl"
+            ),
+        )
+        .with_suggestion(format!(
+            "write `{method}` in this impl, or bound the impl's parameters so that \
+             `{receiver}: {needed}` holds"
+        ));
+        error.source_module.clone_from(source_module);
+        let declared = self.trait_info(*trait_id).and_then(|info| {
+            info.methods
+                .iter()
+                .find(|declared| declared.name.name.as_str() == method)
+                .map(|declared| declared.span.clone())
+        });
+        if let (Some(declared), Some(site)) = (declared, self.defs.site(*trait_id)) {
+            let source = site
+                .module()
+                .and_then(|module| self.defs.module_source(module))
+                .map(|source| source.display().to_string());
+            error = error.with_note_source(
+                declared,
+                format!("default `{method}` declared here"),
+                source,
+            );
+        }
+        self.errors.push(error);
     }
 
     /// Whether `bound` names the prelude `From` trait, by the same trait
@@ -3642,7 +3723,7 @@ impl Checker {
                 );
                 self.current_type_param_bounds.push(bounds);
                 self.require_supertrait_impls(type_name, &self_ty, trait_id, span);
-                self.withhold_unsatisfiable_defaults(span);
+                self.withhold_unsatisfiable_defaults(trait_id, span);
                 self.current_type_param_bounds.pop();
             }
 

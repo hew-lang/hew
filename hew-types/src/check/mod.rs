@@ -109,11 +109,11 @@ mod visibility;
 #[cfg(any(test, feature = "test"))]
 pub use self::types::FnSigFixture;
 use self::types::{
-    ActorFieldInfo, DeferredBoundCheck, DeferredCastCheck, DeferredHashMapAdmission,
-    DeferredHashSetAdmission, DeferredInferenceHole, DeferredMonomorphicSite, DeferredNegateCheck,
-    DeferredRangeBoundCheck, DeferredVecAdmission, ImplAliasEntry, ImplAliasScope, IndexContext,
-    IntegerTypeInfo, PendingLoweringFact, SourceExternDeclaration, TraitAssociatedTypeInfo,
-    TraitImplArgs, TraitInfo, TraitProofKind,
+    ActorFieldInfo, ConditionalDefault, DeferredBoundCheck, DeferredCastCheck,
+    DeferredHashMapAdmission, DeferredHashSetAdmission, DeferredInferenceHole,
+    DeferredMonomorphicSite, DeferredNegateCheck, DeferredRangeBoundCheck, DeferredVecAdmission,
+    ImplAliasEntry, ImplAliasScope, IndexContext, IntegerTypeInfo, PendingLoweringFact,
+    SourceExternDeclaration, TraitAssociatedTypeInfo, TraitImplArgs, TraitInfo, TraitProofKind,
 };
 pub use self::types::{
     ActorMethodKind, ActorStateGuard, AllocationClass, ArithmeticDispatch, ArmResolution,
@@ -782,6 +782,7 @@ impl Checker {
             structural_witnesses: self.structural_witnesses.clone(),
             active_trait_proofs: self.active_trait_proofs.clone(),
             current_type_param_bounds: self.current_type_param_bounds.clone(),
+            impl_param_bounds: self.impl_param_bounds.clone(),
             serial_layouts: self.serial_layouts.clone(),
             ..Self::new(self.module_registry.clone())
         }
@@ -3355,6 +3356,7 @@ impl Checker {
             active_trait_proofs: self.active_trait_proofs.clone(),
             trait_proof_limit_reached: self.trait_proof_limit_reached,
             source_impl_declarations: self.source_impl_declarations.clone(),
+            impl_param_bounds: self.impl_param_bounds.clone(),
             rejected_impl_declarations: self.rejected_impl_declarations.clone(),
             reported_unknown_bounds: self.reported_unknown_bounds.clone(),
             trait_impl_method_names: self.trait_impl_method_names.clone(),
@@ -3446,6 +3448,8 @@ impl Checker {
             actor_protocol_descriptors: self.actor_protocol_descriptors.clone(),
             lambda_actor_declarations: self.lambda_actor_declarations.clone(),
             checking_trait_default: self.checking_trait_default,
+            default_clause_uses: self.default_clause_uses.clone(),
+            conditional_defaults: self.conditional_defaults.clone(),
             unavailable_default_bodies: self.unavailable_default_bodies.clone(),
             impl_alias_scopes: self.impl_alias_scopes.clone(),
             current_trait_for_self_projection: self.current_trait_for_self_projection.clone(),
@@ -4163,6 +4167,7 @@ impl Checker {
             self.check_machine_payloads(&normalized.payloads, &resolved_expr_types);
         }
         self.finalize_generic_requirements();
+        self.refuse_conditional_defaults();
         // Different calls can instantiate the same invalid payload. Report
         // each distinct declaration error once at its authored field.
         if normalized_program

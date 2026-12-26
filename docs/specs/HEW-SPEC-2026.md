@@ -2953,7 +2953,15 @@ An impl's receiver must name a type: `impl<T> Trait for T` and `impl<T> T`
 are refused (`E_BLANKET_IMPL`), since a method call selects its impl by the
 receiver's type. A trait method's `where Self: ..` clause holds of every receiver it is
 called on and of every type coerced to a `dyn` of the trait; a type that does
-not satisfy it still implements the trait's other methods.
+not satisfy it still implements the trait's other methods. An impl's bounds on
+its own parameters hold in every body it encloses, trait defaults it inherits
+included, so `impl<T: Display> Show for Wrap<T>` renders `self` through
+`impl<T: Display> Display for Wrap<T>`. An impl that inherits a default whose
+body uses its clause on a written trait the receiver has only through a
+conditional impl those bounds do not meet is refused
+(`E_DEFAULT_CONDITIONAL_IMPL`): `impl<T> Show for Wrap<T>` must bound `T` or
+write the method itself. A default that never uses the clause is inherited as
+written.
 
 **Trait declaration:**
 

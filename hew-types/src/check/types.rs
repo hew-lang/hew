@@ -3493,6 +3493,17 @@ pub struct CheckedDefaultArgument {
     pub span: Span,
 }
 
+/// An inherited trait default whose clause the impl's receiver satisfies
+/// only through a conditional impl the impl's bounds do not meet.
+#[derive(Debug, Clone)]
+pub(super) struct ConditionalDefault {
+    pub(super) trait_id: crate::DefId,
+    pub(super) slot: crate::DefId,
+    pub(super) obligation: ReceiverObligation,
+    pub(super) span: Span,
+    pub(super) source_module: Option<String>,
+}
+
 /// One impl-level bound on a receiver type argument: `param` of the impl is
 /// instantiated to `arg` for this receiver and must satisfy `bound`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4316,6 +4327,10 @@ pub struct Checker {
     pub(super) trait_proof_limit_reached: bool,
     pub(super) source_impl_declarations:
         HashMap<(ResolvedTy, Option<crate::DefId>), Vec<SourceImplDeclaration>>,
+    /// Bounds each impl block declares on its own parameters, keyed by the
+    /// impl declaration. They hold in every body the impl encloses, trait
+    /// defaults it inherits included, wherever that body is examined.
+    pub(super) impl_param_bounds: HashMap<crate::DefId, ParamBounds>,
     pub(super) rejected_impl_declarations: HashSet<crate::DefId>,
     /// Bound sites already reported with an invalid subject or trait shape.
     pub(super) reported_unknown_bounds: HashSet<SpanKey>,
@@ -4736,6 +4751,12 @@ pub struct Checker {
     /// The trait method whose default body is being checked: its lambda
     /// actors take one identity per impl that inherits the default.
     pub(super) checking_trait_default: Option<crate::DefId>,
+    /// Traits whose bounds a trait default's body relied on, keyed by the
+    /// trait method: which `where Self: ..` clauses the body uses.
+    pub(super) default_clause_uses: HashSet<(crate::DefId, crate::DefId)>,
+    /// Inherited defaults whose clause the impl's receiver satisfies only
+    /// through a conditional impl, decided once every body is checked.
+    pub(super) conditional_defaults: Vec<ConditionalDefault>,
     pub(super) unavailable_default_bodies: HashSet<crate::DefId>,
     pub(super) impl_alias_scopes: Vec<ImplAliasScope>,
     /// When set, the resolver is inside a trait-body context that gives
@@ -5197,6 +5218,7 @@ impl Checker {
             active_trait_proofs: Vec::new(),
             trait_proof_limit_reached: false,
             source_impl_declarations: HashMap::new(),
+            impl_param_bounds: HashMap::new(),
             rejected_impl_declarations: HashSet::new(),
             reported_unknown_bounds: HashSet::new(),
             trait_impl_method_names: HashMap::new(),
@@ -5288,6 +5310,8 @@ impl Checker {
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: HashMap::new(),
             checking_trait_default: None,
+            default_clause_uses: HashSet::new(),
+            conditional_defaults: Vec::new(),
             unavailable_default_bodies: HashSet::new(),
             impl_alias_scopes: Vec::new(),
             current_trait_for_self_projection: None,

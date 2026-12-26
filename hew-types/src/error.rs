@@ -1403,6 +1403,9 @@ pub enum TypeErrorKind {
     DerivedPredicateImpl,
     /// An impl whose receiver is a bare type parameter
     BlanketImpl,
+    /// An inherited trait default needs the impl's receiver to satisfy a
+    /// trait that only a conditional impl, unmet by the impl's bounds, provides
+    DefaultConditionalImpl,
     /// Feature is not available on the selected compilation target
     PlatformLimitation,
     /// A declaration whose members reach it at a growing instantiation, so
@@ -1994,6 +1997,7 @@ impl TypeErrorKind {
             Self::OrphanImpl => "E_ORPHAN_IMPL",
             Self::DerivedPredicateImpl => "E_DERIVED_PREDICATE_IMPL",
             Self::BlanketImpl => "E_BLANKET_IMPL",
+            Self::DefaultConditionalImpl => "E_DEFAULT_CONDITIONAL_IMPL",
             Self::PlatformLimitation => "E_TARGET_UNSUPPORTED",
             Self::ClassRecursion => "E_LIMIT_CLASS_RECURSION",
             Self::SpecializationLimit => "E_LIMIT_SPECIALIZATION",
@@ -2279,6 +2283,9 @@ impl TypeErrorKind {
                 "`Send` or `Sync` was implemented by hand; the compiler derives them."
             }
             Self::BlanketImpl => "An impl targets a bare type parameter.",
+            Self::DefaultConditionalImpl => {
+                "An impl inherits a trait default that needs a trait its type has only conditionally."
+            }
             Self::PlatformLimitation => {
                 "Feature is unavailable or restricted on the selected compilation target."
             }
@@ -2548,6 +2555,7 @@ impl TypeErrorKind {
             Self::OrphanImpl,
             Self::DerivedPredicateImpl,
             Self::BlanketImpl,
+            Self::DefaultConditionalImpl,
             Self::PlatformLimitation,
             Self::ClassRecursion,
             Self::SpecializationLimit,

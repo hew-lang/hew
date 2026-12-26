@@ -303,6 +303,7 @@ impl Checker {
             id.where_clause.as_ref(),
             &mut Vec::new(),
         );
+        self.impl_param_bounds.insert(declaration, bounds.clone());
         let head = TraitImplArgs {
             target,
             args: trait_ref.as_ref().map_or_else(Vec::new, |bound| {

@@ -459,6 +459,25 @@ impl DispatchShard {
             attributed: PoisonSafe::new(None),
         }
     }
+
+    fn now(&self) -> DispatchNow {
+        DispatchNow {
+            actor: self.actor.load(Ordering::Relaxed),
+            dispatch: self.dispatch.load(Ordering::Relaxed),
+            msg_type: self.msg_type.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Show `now` as this shard's turn and return the one shown before.
+    fn swap_now(&self, now: DispatchNow) -> DispatchNow {
+        let before = self.now();
+        if before != now {
+            self.actor.store(now.actor, Ordering::Relaxed);
+            self.dispatch.store(now.dispatch, Ordering::Relaxed);
+            self.msg_type.store(now.msg_type, Ordering::Relaxed);
+        }
+        before
+    }
 }
 
 static DISPATCH_SHARDS: [DispatchShard; SHARD_COUNT] =
@@ -513,24 +532,14 @@ impl DispatchNow {
 
 /// The turn the calling thread shows as running.
 pub(crate) fn dispatch_now() -> DispatchNow {
-    let record = &DISPATCH_SHARDS[current_shard()];
-    DispatchNow {
-        actor: record.actor.load(Ordering::Relaxed),
-        dispatch: record.dispatch.load(Ordering::Relaxed),
-        msg_type: record.msg_type.load(Ordering::Relaxed),
-    }
+    DISPATCH_SHARDS[current_shard()].now()
 }
 
 /// Show `now` as the turn the calling thread runs and return the one shown
 /// before. A turn that parks and resumes puts itself back with this, since a
 /// turn that ran on the shard in between has replaced or cleared it.
 pub(crate) fn swap_dispatch_now(now: DispatchNow) -> DispatchNow {
-    let before = dispatch_now();
-    let record = &DISPATCH_SHARDS[current_shard()];
-    record.actor.store(now.actor, Ordering::Relaxed);
-    record.dispatch.store(now.dispatch, Ordering::Relaxed);
-    record.msg_type.store(now.msg_type, Ordering::Relaxed);
-    before
+    DISPATCH_SHARDS[current_shard()].swap_now(now)
 }
 
 /// Publish a dispatch start on the calling thread's shard.
@@ -545,7 +554,7 @@ pub(crate) fn observe_dispatch_begin(
 ) -> ObserveDispatchTicket {
     let shard = current_shard();
     let record = &DISPATCH_SHARDS[shard];
-    let _ = swap_dispatch_now(DispatchNow::new(actor_id, dispatch, msg_type));
+    let _ = record.swap_now(DispatchNow::new(actor_id, dispatch, msg_type));
     let seq = record.begun.fetch_add(1, Ordering::Relaxed) + 1;
     ObserveDispatchTicket { shard, seq }
 }

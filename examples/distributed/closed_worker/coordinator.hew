@@ -1,7 +1,7 @@
 import contract.{Answer, Job, Operand, Worker};
 import std.io;
-import std.net.cluster;
 import std.os;
+import workers;
 
 fn job(id: i64) -> Job {
     Job { id, input: Operand { value: id + 3 } }
@@ -16,39 +16,10 @@ fn finish(worker: Worker, expected: string, request: Job) {
     println(f"DONE {name} {result.id} {result.square}");
 }
 
-/// Wait until the node is Alive in this node's view.
-fn wait_alive(node: NodeId) {
-    let observation = cluster.watch().expect("watch membership");
-    loop {
-        for member in observation.snapshot().expect("read membership").members {
-            if member.id == node && member.state == cluster.State.Alive {
-                return;
-            }
-        }
-        if observation.changes.recv().is_none() {
-            panic("node stopped while waiting for a worker");
-        }
-    }
-}
-
-/// Look up a published worker. A worker that stops answering for a few
-/// seconds is declared dead, and a lookup in flight reports Partition. The
-/// worker returns Alive once it answers again, so wait for that and ask again.
-/// The caller's deadline bounds the wait for a worker that never returns.
-fn acquire(name: string) -> Result<Worker, LookupError> {
-    loop {
-        let location = cluster.wait_registered(name).expect("wait for publication");
-        match Node.lookup<Worker>(name) {
-            .Err(.Partition) => wait_alive(location.node_id()),
-            other => return other,
-        }
-    }
-}
-
 fn dispatch() {
-    let a = acquire("A").expect("first worker");
+    let a = workers.acquire("A").expect("first worker");
     finish(a, "A", job(1));
-    let b = acquire("B").expect("second worker");
+    let b = workers.acquire("B").expect("second worker");
     finish(b, "B", job(2));
 
     // The launcher removes A only after it has entered compute. A lost
@@ -62,17 +33,17 @@ fn dispatch() {
     }
     finish(b, "B", outstanding);
     finish(b, "B", job(4));
-    match acquire("incompatible") {
+    match workers.acquire("incompatible") {
         .Err(.TypeMismatch) => println("REFUSED incompatible"),
         .Err(error) => panic(f"failed before admission: {error}"),
         .Ok(_) => panic("changed input tag admitted"),
     }
-    match acquire("fallible") {
+    match workers.acquire("fallible") {
         .Err(.TypeMismatch) => println("REFUSED fallible"),
         .Err(error) => panic(f"failed before admission: {error}"),
         .Ok(_) => panic("changed failure signature admitted"),
     }
-    let next = acquire("upgraded").expect("compatible upgrade");
+    let next = workers.acquire("upgraded").expect("compatible upgrade");
     finish(next, "upgraded", job(5));
     finish(b, "B", job(6));
     let resume = io.read_line().expect("wait for rollback").expect("launcher closed");

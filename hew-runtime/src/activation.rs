@@ -340,8 +340,8 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
     let (message_type, link_target, caller, request_deadline, trace, incoming) =
         if invocation.is_null() {
             (
-                // The handler's park recorded the message it handles.
-                a.native.as_ref().map_or(0, |native| native.turn.message()),
+                // Dispatch recorded the message the parked handler handles.
+                a.turn().message(),
                 None,
                 crate::actor_caller::HewCallerStamp::default(),
                 crate::request_deadline::RequestDeadline::default(),
@@ -803,6 +803,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 let timer = unsafe { (*msg_ref.envelope).timer.take() };
                 let _delivery = DeliveryGuard(a);
                 a.turn().set_began_ns(began_ns);
+                a.turn().set_message(msg_ref.msg_type);
                 a.turn().set_dispatch(match timer.as_deref() {
                     Some(crate::timer_actor::TimerDelivery::Periodic(_)) => DispatchKind::Periodic,
                     _ => DispatchKind::Ordinary,

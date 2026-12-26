@@ -1,0 +1,13 @@
+[[case]]
+id = "num-impl-refused"
+intent = "A written `impl Num` is refused, so a record cannot reach math.min, math.max or math.abs, which have operations only for the built-in integer and float types."
+source = "cases/num-impl-refused.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_DERIVED_PREDICATE_IMPL"
+line = 5
+column = 1

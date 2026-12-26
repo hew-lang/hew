@@ -70,7 +70,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_DEFER_ESCAPE`](E_DEFER_ESCAPE.md)                                               | `return`, `break`, `continue` or `?` tries to leave a `defer` body.                                                       |
 | [`E_DEFER_SUSPENDS`](E_DEFER_SUSPENDS.md)                                           | A `defer` body might suspend.                                                                                             |
 | [`E_DEPENDENCY_INSTALL`](E_DEPENDENCY_INSTALL.md)                                   | The package's dependencies could not be installed.                                                                        |
-| [`E_DERIVED_PREDICATE_IMPL`](E_DERIVED_PREDICATE_IMPL.md)                           | `Send` or `Sync` was implemented by hand.                                                                                 |
+| [`E_DERIVED_PREDICATE_IMPL`](E_DERIVED_PREDICATE_IMPL.md)                           | `Send`, `Sync` or `Num` was implemented by hand.                                                                          |
 | [`E_DETERMINISTIC_ENTRY`](E_DETERMINISTIC_ENTRY.md)                                 | The entry point selected for a deterministic run could not be found.                                                      |
 | [`E_DETERMINISTIC_HOST_OPERATION`](E_DETERMINISTIC_HOST_OPERATION.md)               | A program run with `--deterministic` uses an operation that cannot be replayed.                                           |
 | [`E_DETERMINISTIC_INDIRECT_CALL`](E_DETERMINISTIC_INDIRECT_CALL.md)                 | A program run with `--deterministic` calls a function value whose target the compiler cannot see.                         |

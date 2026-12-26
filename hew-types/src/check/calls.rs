@@ -2036,7 +2036,10 @@ impl Checker {
         // closed overload chosen from the resolved operand type. Their
         // `GenericMathIntrinsic` rewrite carries that type-directed choice;
         // never freeze one of the overloads here.
-        if matches!(intrinsic_key, "math.abs" | "math.min" | "math.max") {
+        if matches!(
+            intrinsic_key,
+            "math.abs" | "math.min" | "math.max" | "math.replaces_min" | "math.replaces_max"
+        ) {
             return None;
         }
         if let Some(family) =
@@ -2063,6 +2066,8 @@ impl Checker {
             "math.abs" => Some(crate::MathGenericOp::Abs),
             "math.min" => Some(crate::MathGenericOp::Min),
             "math.max" => Some(crate::MathGenericOp::Max),
+            "math.replaces_min" => Some(crate::MathGenericOp::ReplacesMin),
+            "math.replaces_max" => Some(crate::MathGenericOp::ReplacesMax),
             _ => None,
         }
     }

@@ -2282,7 +2282,7 @@ impl TypeErrorKind {
                 "An `impl` was written for a type that cannot have one yet, such as a tuple."
             }
             Self::DerivedPredicateImpl => {
-                "`Send` or `Sync` was implemented by hand; the compiler derives them."
+                "`Send`, `Sync` or `Num` was implemented by hand; the compiler decides them."
             }
             Self::BlanketImpl => "An impl targets a bare type parameter.",
             Self::PlatformLimitation => {

@@ -1314,6 +1314,30 @@ impl Checker {
         })
     }
 
+    /// The refusal of an instance whose argument meets a bound but not the
+    /// impl of the bound's supertrait its own type has.
+    fn supertrait_instance_error(
+        &mut self,
+        requirement: &GenericRequirement,
+        (bound, supertrait): (crate::DefId, crate::DefId),
+        concrete: &Ty,
+        pending: Option<&PendingInstantiation>,
+    ) -> Option<TypeError> {
+        let span = pending.map_or(&requirement.span, |site| &site.report_span);
+        let error = self.supertrait_unmet_error(bound, supertrait, concrete, span)?;
+        Some(match pending {
+            Some(_) => error.with_note_source(
+                requirement.span.clone(),
+                format!(
+                    "in this instantiation this argument is a `{}`",
+                    concrete.user_facing()
+                ),
+                requirement.source_module.clone(),
+            ),
+            None => error,
+        })
+    }
+
     fn generic_requirement_error(
         &mut self,
         requirement: &GenericRequirement,
@@ -1385,20 +1409,8 @@ impl Checker {
             GenericRequirementKind::Service(operation) => {
                 self.check_service_contract(concrete, *operation, span, service)?
             }
-            GenericRequirementKind::Supertrait { bound, supertrait } => {
-                let error = self.supertrait_unmet_error(*bound, *supertrait, concrete, span)?;
-                match pending {
-                    Some(_) => error.with_note_source(
-                        requirement.span.clone(),
-                        format!(
-                            "in this instantiation this argument is a `{}`",
-                            concrete.user_facing()
-                        ),
-                        requirement.source_module.clone(),
-                    ),
-                    None => error,
-                }
-            }
+            GenericRequirementKind::Supertrait { bound, supertrait } => self
+                .supertrait_instance_error(requirement, (*bound, *supertrait), concrete, pending)?,
             GenericRequirementKind::ActorOperand(operand) => {
                 let error = self.actor_operand_error(concrete, *operand, span.clone())?;
                 match pending {

@@ -1,7 +1,6 @@
 use hew_hir::{lower_program, verify_hir, HirExprKind, HirItem, ResolutionCtx};
 use hew_types::{
-    module_registry::ModuleRegistry, runtime_call::MathIntrinsic, CallTarget, Checker,
-    RuntimeCallFamily,
+    module_registry::ModuleRegistry, runtime_call::MathIntrinsic, Checker, RuntimeCallFamily,
 };
 use std::collections::BTreeSet;
 

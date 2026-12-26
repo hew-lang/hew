@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-predicate-supertrait-generic-clone"
+intent = "A generic impl of a trait with a `Clone` supertrait is accepted when the receiver clones under the impl bounds, through a written conditional `impl Clone` or the derived copy."
+source = "cases/trait-predicate-supertrait-generic-clone.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "cloning\nq\nr\n7\n"
+exit = 0

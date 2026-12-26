@@ -1,0 +1,11 @@
+[[case]]
+id = "lambda-actor-trait-default"
+intent = "A lambda actor in a trait default is its own actor in each impl that inherits the default, whether it takes `Self`, captures it or captures a value derived from it."
+source = "cases/lambda-actor-trait-default.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "4\n7\n5\n8\n7\n10\n"
+exit = 0

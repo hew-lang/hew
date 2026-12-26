@@ -962,9 +962,10 @@ pub struct TypeCheckOutput {
     /// through this side-table — see `hew_mir::lower` where the actor
     /// layout is constructed.
     pub actor_protocol_descriptors: HashMap<String, crate::actor_protocol::ActorProtocolDescriptor>,
-    /// Resolver-minted identities for every lambda actor, keyed by the span of
-    /// its `actor` expression. HIR synthesizes one actor declaration per entry.
-    pub lambda_actor_declarations: HashMap<SpanKey, crate::actor_protocol::LambdaActorIdentity>,
+    /// Resolver-minted identities for every lambda actor, keyed by its site.
+    /// HIR synthesizes one actor declaration per entry.
+    pub lambda_actor_declarations:
+        HashMap<crate::actor_protocol::LambdaActorSite, crate::actor_protocol::LambdaActorIdentity>,
     /// Intrinsic-declaration side-table: function name → intrinsic key.
     ///
     /// Populated for every `#[intrinsic("key")] pub fn name(...)` declaration
@@ -994,6 +995,10 @@ pub struct TypeCheckOutput {
     /// WHEN-OBSOLETE: never; this table is the checker's authoritative
     /// output for match semantics downstream.
     pub pattern_resolutions: HashMap<SpanKey, ArmResolution>,
+    /// Trait default bodies whose `where Self: ..` clause this impl's receiver
+    /// does not satisfy. The method cannot be called on that receiver, so HIR
+    /// lowers no body for it.
+    pub unavailable_default_bodies: HashSet<crate::DefId>,
     /// Canonical declaration-order field plans for every accepted record-shaped
     /// pattern. Omitted fields under `..` are materialized as wildcard entries,
     /// so downstream consumers never need to distinguish rest syntax from `_`.
@@ -1804,8 +1809,7 @@ pub struct PayloadVariantPattern {
 }
 
 /// Checker-resolved summary of one match arm's pattern.
-///
-/// Keyed by `SpanKey::from(&arm.pattern.1)` in the
+/// Keyed by the arm pattern's module-qualified span in the
 /// `TypeCheckOutput::pattern_resolutions` side table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArmResolution {
@@ -2155,18 +2159,6 @@ pub struct SpanKey {
     pub end: usize,
     /// 0 = root compilation unit; N = N-th non-root module (1-based topo order).
     pub module_idx: u32,
-}
-
-impl From<&Span> for SpanKey {
-    /// Constructs a root-module key (`module_idx` = 0).
-    /// Use [`SpanKey::in_module`] when recording types for non-root modules.
-    fn from(s: &Span) -> Self {
-        Self {
-            start: s.start,
-            end: s.end,
-            module_idx: 0,
-        }
-    }
 }
 
 impl SpanKey {
@@ -4740,7 +4732,11 @@ pub struct Checker {
     pub(super) actor_protocol_descriptors:
         HashMap<String, crate::actor_protocol::ActorProtocolDescriptor>,
     pub(super) lambda_actor_declarations:
-        HashMap<SpanKey, crate::actor_protocol::LambdaActorIdentity>,
+        HashMap<crate::actor_protocol::LambdaActorSite, crate::actor_protocol::LambdaActorIdentity>,
+    /// The trait method whose default body is being checked: its lambda
+    /// actors take one identity per impl that inherits the default.
+    pub(super) checking_trait_default: Option<crate::DefId>,
+    pub(super) unavailable_default_bodies: HashSet<crate::DefId>,
     pub(super) impl_alias_scopes: Vec<ImplAliasScope>,
     /// When set, the resolver is inside a trait-body context that gives
     /// meaning to `Self::Bar` as a projection into this trait's associated
@@ -5291,6 +5287,8 @@ impl Checker {
             opened_owner: None,
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: HashMap::new(),
+            checking_trait_default: None,
+            unavailable_default_bodies: HashSet::new(),
             impl_alias_scopes: Vec::new(),
             current_trait_for_self_projection: None,
             associated_schema_parameters: super::AssociatedTypeSchemas::default(),

@@ -1,0 +1,60 @@
+// A trait default holding a lambda actor is lowered once per impl that
+// inherits it. Each copy has its own `Self`, so each is its own actor: one
+// takes `Self` as its message, one captures a `Self` value, and one captures
+// only a value computed from it.
+trait Ident {
+    fn id(self) -> i64;
+
+    fn wrap(self) -> i64 where Self: Send + Clone {
+        let a = actor |x: Self| -> i64 {
+            x.id()
+        };
+        match a(self.clone()) {
+            .Ok(v) => v,
+            .Err(_) => -1,
+        }
+    }
+
+    fn held(self) -> i64 where Self: Send + Clone {
+        let kept = self.clone();
+        let a = actor |n: i64| -> i64 {
+            kept.id() + n
+        };
+        match a(1) {
+            .Ok(v) => v,
+            .Err(_) => -1,
+        }
+    }
+
+    fn counted(self) -> i64 {
+        let base = self.id();
+        let a = actor |n: i64| -> i64 {
+            base + n
+        };
+        match a(3) {
+            .Ok(v) => v,
+            .Err(_) => -1,
+        }
+    }
+}
+
+impl Ident for i64 {
+    fn id(self) -> i64 {
+        self
+    }
+}
+
+impl Ident for string {
+    fn id(self) -> i64 {
+        self.len()
+    }
+}
+
+fn main() {
+    println(4.wrap());
+    println("seven!!".wrap());
+    println(4.held());
+    println("seven!!".held());
+    println(4.counted());
+    println("seven!!".counted());
+}

@@ -345,18 +345,29 @@ impl Checker {
     pub(super) fn enforce_receiver_obligations(
         &mut self,
         sig: &FnSig,
+        type_args: &[Ty],
         method: &str,
         owner: &str,
         span: &Span,
     ) {
         let origin = format!("{owner}::{method}");
+        // An obligation may name the signature's remaining binders, such as
+        // the impl's `T` in a default's `Self = W<T>`; this call fixes them.
+        let subst_map: HashMap<crate::ParamHead, Ty> = sig
+            .type_params
+            .iter()
+            .zip(type_args)
+            .map(|(parameter, argument)| (*parameter, self.subst.resolve(argument)))
+            .collect();
         for obligation in &sig.receiver_obligations {
             let mut bounds = ParamBounds::default();
             bounds.push(obligation.param.id, obligation.bound.clone());
+            let bounds = bounds.map_types(|ty| ty.substitute_type_params_parallel(&subst_map));
+            let arg = obligation.arg.substitute_type_params_parallel(&subst_map);
             self.enforce_named_type_param_bounds(
                 &[obligation.param],
                 &bounds,
-                std::slice::from_ref(&obligation.arg),
+                std::slice::from_ref(&arg),
                 span,
                 Some(&origin),
             );

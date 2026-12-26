@@ -2002,7 +2002,7 @@ This is the central compile-time guarantee: **no data races without locks**, ali
 
 #### 3.3.1 Automatic Derivation Rules
 
-The compiler automatically determines `Send` for user-defined types. Users do NOT manually implement it.
+The compiler automatically determines `Send` and `Sync` for user-defined types. Users do NOT implement them: a written `impl Send` or `impl Sync` is refused (`E_DERIVED_PREDICATE_IMPL`).
 
 **Send derivation:**
 
@@ -2960,6 +2960,11 @@ trait arguments by unification. Bounds do not establish disjointness. Thus
 `impl<T> Render for Wrapped<T>` conflicts with `impl Render for Wrapped<i64>`,
 while `impl Render for Wrapped<i64>` and `impl Render for Wrapped<string>` are
 permitted. Hew has no specialization or declaration-order tie breaker.
+An impl's receiver must name a type: `impl<T> Trait for T` and `impl<T> T`
+are refused (`E_BLANKET_IMPL`), since a method call selects its impl by the
+receiver's type. A trait method's `where Self: ..` clause holds of every receiver it is
+called on and of every type coerced to a `dyn` of the trait; a type that does
+not satisfy it still implements the trait's other methods.
 
 **Trait declaration:**
 

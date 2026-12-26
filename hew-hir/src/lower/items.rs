@@ -128,29 +128,6 @@ impl LowerCtx<'_> {
                 self_type_concrete_args,
             ))
         };
-        // Blanket-impl guard: reject `impl<T> Trait for T` (target name is
-        // itself one of the outer type parameters) — V0b does not handle the
-        // monomorphization of blanket impls.
-        if matches!(
-            self.lower_type(&decl.target_type),
-            ResolvedTy::TypeParam { .. }
-                | ResolvedTy::Named {
-                    head: hew_types::TypeHead::Param(_),
-                    ..
-                }
-        ) {
-            self.diagnostics.push(HirDiagnostic::new(
-                HirDiagnosticKind::ImplBlockShapeNotLowered {
-                    shape: format!(
-                        "blanket impl `impl<{self_type_name}> ... for {self_type_name}`"
-                    ),
-                },
-                span,
-                "unsupported impl block: a blanket impl cannot target a bare \
-                 type parameter; restrict the target to a concrete nominal type",
-            ));
-            return;
-        }
         // The checker-resolved target type is the authority for every
         // compiler-reserved inherent-impl exception below. Source spellings
         // such as `Vec`, `Option`, and `Result` are ordinary user nominals
@@ -464,6 +441,9 @@ impl LowerCtx<'_> {
                             ));
                             continue;
                         };
+                        if self.unavailable_default_bodies.contains(&body) {
+                            continue;
+                        }
                         let symbol = self.emitted_impl_method_symbol(
                             body,
                             &symbol_self_name,
@@ -487,6 +467,7 @@ impl LowerCtx<'_> {
                             }
                         }
                         let receiver = self.current_impl_self_ty.clone().expect("impl receiver");
+                        let previous_default = self.current_default_body.replace(body);
                         let hir_method =
                             self.with_default_bindings(default_method, body, &receiver, |ctx| {
                                 ctx.lower_fn_with_name_and_impl_params(
@@ -497,6 +478,7 @@ impl LowerCtx<'_> {
                                     Some(body),
                                 )
                             });
+                        self.current_default_body = previous_default;
                         let Some(hir_method) = hir_method else {
                             continue;
                         };

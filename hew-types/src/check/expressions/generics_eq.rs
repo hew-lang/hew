@@ -575,12 +575,15 @@ impl Checker {
             }
         }
         let params = owner.map_or_else(Vec::new, |id| self.generic_body_parameters(id));
+        // A span is file-relative: peer files of one directory module can
+        // align, so the requirement names its file, not only its module.
+        let source_module = self.current_diagnostic_source_module();
         let requirements = self.generic_requirements.entry(owner).or_default();
         if requirements.iter().any(|existing| {
             existing.kind == kind
                 && existing.ty == *ty
                 && existing.span == *span
-                && existing.source_module == self.current_module
+                && existing.source_module == source_module
         }) {
             return;
         }
@@ -589,7 +592,7 @@ impl Checker {
             ty: ty.clone(),
             owner_type_params: params,
             span: span.clone(),
-            source_module: self.current_module.clone(),
+            source_module,
         });
     }
 
@@ -744,16 +747,16 @@ impl Checker {
                 callee,
                 substitution,
                 span: span.clone(),
-                source_module: self.current_module.clone(),
+                source_module: self.current_diagnostic_source_module(),
             });
     }
 
     /// Drop the application recorded for the call at `span`, which the program
     /// does not make.
     pub(in crate::check) fn forget_generic_instantiation(&mut self, span: &Span) {
-        let module = &self.current_module;
+        let module = self.current_diagnostic_source_module();
         self.generic_fn_instantiation_sites
-            .retain(|site| site.span != *span || site.source_module != *module);
+            .retain(|site| site.span != *span || site.source_module != module);
     }
 
     /// Split the recorded applications into concrete roots and generic → generic

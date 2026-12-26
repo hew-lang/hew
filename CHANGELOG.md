@@ -142,6 +142,26 @@
   playground runs such a `Clone` as an ordinary call, so it reaches the same
   depth as a direct recursion. It used to stop with an internal error after a
   few hundred links.
+- Lambda actors at the same position in two modules each run their own body.
+  The second one ran the first one's body, or failed inside the compiler when
+  their captures differed. Two files of one directory module can also hold
+  closures at the same position, which crashed the compiler, and a generic
+  call refused in both files is reported in each.
+- A lambda actor in a trait default runs as its own actor in each impl that
+  inherits the default. Two such impls failed inside the compiler.
+- A trait whose supertrait is a compiler predicate, such as `Send`, `Clone` or
+  `Serializable`, can be implemented for exactly the types the predicate holds
+  of as a bound. Such impls asked for a written `impl Send`, refused
+  `Serializable` records, strings and floats, and accepted a resource for a
+  `Clone` supertrait, which then failed inside the compiler.
+- Closure and lambda actor bodies see the enclosing impl's type parameter
+  bounds and a trait's associated type bounds, so `f"{item}"` on a
+  `T: Display` or `Self.Item: Display` value compiles there as it does in the
+  method body.
+- An associated type bounded by `Ord` orders its values in a trait default.
+- A generic impl of a trait with a `Clone` supertrait is accepted when its
+  receiver clones under the impl's bounds, through a conditional
+  `impl Clone` or the derived copy.
 - A parameter or receiver whose type has its own `Clone` is copied where the
   body copies it, and only then. Through `dyn`, a direct call or a generic
   bound, the compiler could copy it before the call instead, so a default
@@ -443,12 +463,25 @@
   divides a large program and compiles its parts in parallel, unless the build
   uses `-g`, AddressSanitizer, `--emit-llvm` or `--emit-obj`.
 
+### Changed
+
+- An impl that targets a bare type parameter, `impl<T> Trait for T` or
+  `impl<T> T`, is reported by the checker as `E_BLANKET_IMPL`, with the rest of
+  the program's errors, instead of failing later in lowering.
+
 ### Changed (breaking)
 
 - An explicit `.clone()` of a `dyn (Trait + Clone)` runs the implementor's
   `Clone` at the call and gives the copy a box of its own, so the copy counts
   against `#[max_heap]` at once. It used to share the box, and a copy that was
   only read never ran the `Clone`.
+- A written `impl Send` or `impl Sync` is refused with
+  `E_DERIVED_PREDICATE_IMPL`. The compiler derives both from a type's fields,
+  and a written impl let a type holding an `Rc` cross an actor boundary.
+- A trait method's `where Self: ..` clause is proved at each call and at each
+  coercion to `dyn` of the trait. A receiver that does not satisfy it was
+  accepted, so a default could send an `Rc` to another actor or fail inside
+  the compiler.
 - A borrowed parameter whose type has an authored `Clone` runs it where the
   body copies the parameter, even when the caller does not use the argument
   again. Declare the parameter `consume` to take the caller's value instead.

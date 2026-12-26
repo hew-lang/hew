@@ -869,9 +869,17 @@ struct LowerCtx<'checked> {
     /// Every accepted actor has one; a missing one fails the HIR boundary.
     actor_protocol_descriptors: HashMap<String, hew_types::ActorProtocolDescriptor>,
     /// Resolver-minted identities for each `actor |msg| { .. }` expression,
-    /// keyed by its span. See `TypeCheckOutput::lambda_actor_declarations`.
-    lambda_actor_declarations:
-        &'checked HashMap<SpanKey, hew_types::actor_protocol::LambdaActorIdentity>,
+    /// keyed by its site. See `TypeCheckOutput::lambda_actor_declarations`.
+    lambda_actor_declarations: &'checked HashMap<
+        hew_types::actor_protocol::LambdaActorSite,
+        hew_types::actor_protocol::LambdaActorIdentity,
+    >,
+    /// Trait default bodies the receiver's `where Self: ..` rules out.
+    /// See `TypeCheckOutput::unavailable_default_bodies`.
+    unavailable_default_bodies: &'checked HashSet<hew_types::DefId>,
+    /// The impl body a trait default is being lowered as, if any: each one
+    /// owns its copy's lambda actors.
+    current_default_body: Option<hew_types::DefId>,
     /// Actor declarations synthesized from lambda actors during body
     /// lowering, appended to the module's items once lowering finishes.
     pending_lambda_actors: Vec<HirActorDecl>,

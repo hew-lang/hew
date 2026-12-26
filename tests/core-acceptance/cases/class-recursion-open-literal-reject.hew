@@ -1,0 +1,11 @@
+// `Grow<T>` reaches itself as `Grow<Vec<T>>`. The literal `1` leaves `T` open
+// until defaulting, and checking still ends with the class refusal.
+type Grow<T> {
+    v: T;
+    next: Vec<Grow<Vec<T>>>;
+}
+
+fn main() {
+    let g = Grow { v: 1, next: [] };
+    println(g.next.len());
+}

@@ -1,0 +1,11 @@
+// The later of two instants, by comparison, and the duration between them.
+fn later(a: instant, b: instant) -> instant {
+    if a > b { a } else { b }
+}
+
+fn main() {
+    let start = instant.now();
+    let deadline = start + 5ms;
+    let chosen = later(deadline, start);
+    println((chosen - start).nanos());
+}

@@ -1739,6 +1739,7 @@ impl<'a> EffectSolver<'a> {
                 CallTarget::RecordConstructor(_)
                 | CallTarget::RangeAdapter(_)
                 | CallTarget::Builtin { .. }
+                | CallTarget::NumericMath(_)
                 | CallTarget::RuntimeCollection(_),
             ) => {}
             Some(CallTarget::DynamicVtable { method, .. }) => {

@@ -45,7 +45,7 @@ fn root_arm_resolution_at<'a>(
             matches.len()
         );
     };
-    let key = SpanKey::from(&arm.pattern.1);
+    let key = SpanKey::in_module(&arm.pattern.1, 0);
     output
         .pattern_resolutions
         .get(&key)
@@ -1953,13 +1953,13 @@ fn machine_transition_block_body_types_let_binding_and_contextual_tail() {
     let init = source.find("compute();").expect("initializer present");
     let init_span = init..init + "compute()".len();
     assert_eq!(
-        output.expr_types.get(&SpanKey::from(&init_span)),
+        output.expr_types.get(&SpanKey::in_module(&init_span, 0)),
         Some(&Ty::I64),
         "the let initializer inside the transition body must keep its inferred type"
     );
 
     let (_, tail_span) = transition_block_spans(source);
-    let tail_ty = output.expr_types.get(&SpanKey::from(&tail_span));
+    let tail_ty = output.expr_types.get(&SpanKey::in_module(&tail_span, 0));
     assert!(
         matches!(tail_ty, Some(Ty::Named { head, .. }) if head.spelling() == "Counter"),
         "the contextual tail must resolve to the machine type, got {tail_ty:?}"
@@ -2010,8 +2010,14 @@ fn machine_transition_block_body_publishes_tail_type_not_error_placeholder() {
     );
 
     let (block_span, tail_span) = transition_block_spans(source);
-    let block_ty = output.expr_types.get(&SpanKey::from(&block_span)).cloned();
-    let tail_ty = output.expr_types.get(&SpanKey::from(&tail_span)).cloned();
+    let block_ty = output
+        .expr_types
+        .get(&SpanKey::in_module(&block_span, 0))
+        .cloned();
+    let tail_ty = output
+        .expr_types
+        .get(&SpanKey::in_module(&tail_span, 0))
+        .cloned();
     assert!(
         block_ty.is_some(),
         "the block must publish a type at its source span"

@@ -60,11 +60,6 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E_RECURSIVE_TYPE`, as in `type N { p: P<i64>; }` where `P<i64>` holds
   `i64.Item` and that is `N`. The type has no finite size, so no value of it could
   be built. Recursion through `Vec`, `HashMap` or `Rc` still compiles.
-- A call of a trait default whose `where` clause its type does not meet is
-  refused with `E_TRAIT_BOUND`, also through generic code and in a coercion to
-  `dyn Trait`. It ran when the body did not use the bound, and otherwise failed
-  inside the compiler. Implement the bound for the type, or write the method in
-  the impl.
 - A call that names concrete types and would need an unbounded number of versions
   of a generic function is refused with `E_LIMIT_SPECIALIZATION` also when it is
   in a function that nothing calls, as `wrap<i64>(3)` is with
@@ -78,6 +73,20 @@ Old spellings and layouts quoted below are history, not current guidance.
 - An impl method must have as many type parameters as its trait method
   (`E_TRAIT_IMPL_SIGNATURE`). An impl with extra ones compiled if nothing called
   the method. Remove them.
+- `impl Send for T` and `impl Sync for T` are refused with
+  `E_DERIVED_PREDICATE_IMPL`. The compiler derives both from the type's fields:
+  a type is `Send` when every field is. Delete the impl. If the type is then
+  refused where it crosses an actor boundary, a field holds shared state such
+  as an `Rc`; hold the value itself instead. A user trait that happens to be
+  named `Send` is not affected.
+- A trait method's `where Self: ..` clause is proved for the receiver at each
+  call, `E_TRAIT_BOUND` at the call, and for each type coerced to `dyn` of the
+  trait. A call on a receiver that does not satisfy it, or through a type
+  parameter whose bounds do not give it, was accepted and could send an `Rc`
+  to another actor. Add the bound to the parameter, or call the method only on
+  types that satisfy the clause. A clause on an associated type or on the
+  trait's own parameter, such as `where Self.Item: Display`, is proved the same
+  way.
 - A generic type in an annotation needs its type arguments: `fn f(v: Vec)`,
   and `let b: Box = ...` for your own `type Box<T>`, are refused with
   `E_ARGUMENT_COUNT`. Such a type matched no value, so a program could keep one
@@ -519,6 +528,23 @@ Old spellings and layouts quoted below are history, not current guidance.
   returns. It used to close when the caller's binding went out of scope, after
   the statements that follow the call. Move work that needs the resource open
   before the call or into the default.
+- Float `math.min` and `math.max` give `-0.0` and `+0.0` for the two zeros,
+  in either order. Before, the result depended on the engine, the operand
+  order and the optimisation level: native `-O0` gave `+0.0` from
+  `math.min(+0.0, -0.0)`, WASI `-O0` gave `+0.0` from either `min` and `-0.0`
+  from either `max`, and the sandbox VM gave the first operand of both. NaN
+  results are unchanged. Code that relied on the sign of a zero result gets
+  the IEEE 754-2019 `minimumNumber`/`maximumNumber` answer everywhere.
+- `vec.min` and `vec.max` over floats skip NaN elements unless every element
+  is NaN, where a leading NaN used to win. Of the two zeros, `vec.min` returns
+  `-0.0` and `vec.max` returns `+0.0`, where they returned whichever came
+  first.
+- `vec.min` and `vec.max` run an element type's authored `Clone` once per
+  element they look at. Each element that became the new minimum or maximum
+  used to be cloned a second time. A `Clone` that prints or counts sees one
+  call fewer per replacement.
+- `"-0.0".to_float()` returns `-0.0`, where it returned `+0.0`. Code that
+  tests the sign of a parsed zero, or prints it, sees `-0`.
 - A borrowed parameter whose type has an authored `Clone`, directly or through
   a field, variant, tuple or array element or closure capture, runs that
   `Clone` wherever the body copies it, as in `var rest = t`. The compiler used
@@ -532,6 +558,13 @@ Old spellings and layouts quoted below are history, not current guidance.
   value, so a loop over a record with such a field becomes quadratic (about
   1.5 million instructions growing to 140 million at 5,000 calls), and
   declaring the parameter `consume` restores the in-place cost exactly.
+- An explicit `.clone()` of a `dyn (Trait + Clone)` runs the implementor's
+  `Clone` at the call and gives the copy a box of its own. It used to share
+  the box, so the `Clone` ran only if the copy was later written or consumed.
+  A `Clone` that prints or counts now runs once per `.clone()`, and the copy
+  counts against `#[max_heap]` at once: an actor that clones a large payload
+  close to its limit can now be refused where it ran before. Assign the value
+  (`let copy = original;`) to keep sharing the box until a write.
 - `encode` in `std.encoding.json`, `yaml`, `toml`, `cbor` and `msgpack` faults
   for a value nested more than 127 levels deep, the limit that `decode` already
   had. In TOML, tables and the arrays of one value are also limited to 80 levels
@@ -595,6 +628,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   They returned `LaunchFailed`. A working directory that is a file still
   returns `LaunchFailed`. Match `NotFound` where the missing directory was
   handled as `LaunchFailed`.
+- On macOS 15, `process.start_with_options` and
+  `Command.output_with_options` return `ProcessError.LaunchFailed` for a
+  working directory that is a file, as the other hosts do. They returned
+  `NotFound`, because that release's `posix_spawnp` reports the file as
+  missing. Match `LaunchFailed` where the file was handled as `NotFound`.
 - The browser and mobile sandbox ends a run with `budget_exhausted` and
   `allocation budget exhausted` once the program has allocated 512 MiB for
   strings, collections and output. The count includes memory the program has
@@ -785,9 +823,21 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- **Rust tools matching `hew_types::CallTarget`** handle the new
+  `NumericMath` variant, which carries a `math.abs`, `math.min` or `math.max`
+  call until SIR selects its operation, and `hew_types::MathGenericOp` has
+  `ReplacesMin` and `ReplacesMax`. `hew_types::runtime_call::MathIntrinsic`
+  has no `AbsI64`, `MinI64` or `MaxI64`, and sandbox bytecode has no such math
+  shim: integer `abs`, `min` and `max` compile to comparisons.
 - `hew_compile::FrontendOptions` has no `companion` field, and
   `hew_wasm::sandbox::compile_tests_to_sandbox_bytecode` no longer takes one.
   The frontend finds the file a `_test.hew` file tests from its path.
+- **Rust tools and sandbox hosts matching ownership operations** handle an
+  explicit trait-object clone: `hew_sir::SemOpKind` adds `DynClone`,
+  `hew_mir::CloneAction` adds `TraitObjectDetach`, and
+  `hew_wasm::sandbox::bytecode::OpKind` adds `DynClone`, encoded as the
+  sandbox opcode `dyn.clone`. The runtime adds the export
+  `hew_dyn_shared_clone`.
 - **Rust tools matching `hew_sir::SirOwnershipError`** handle the new
   `ExternOwnership` variant. No Hew program that compiled is newly refused.
 - **Rust tools constructing `HirExternFn` or `SirRefusalDetail` literals**

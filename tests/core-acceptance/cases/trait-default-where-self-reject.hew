@@ -46,11 +46,11 @@ fn f2<T: C>(a: T, b: T) -> bool {
     f1(a, b)
 }
 
-fn s1<T: C>(a: T, b: T) -> bool {
+fn s1<T: C + Eq>(a: T, b: T) -> bool {
     a.same(b)
 }
 
-fn s2<T: C>(a: T, b: T) -> bool {
+fn s2<T: C + Eq>(a: T, b: T) -> bool {
     s1(a, b)
 }
 

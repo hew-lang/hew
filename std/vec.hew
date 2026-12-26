@@ -1,5 +1,7 @@
 //! Generic vector utilities. Empty vectors return `None` for lookups and extrema.
 
+import std.math;
+
 /// Return the index of the first element equal to `value`, or `None`.
 pub fn index_of<T: Eq>(values: Vec<T>, value: T) -> Option<i64> {
     for i in 0..values.len() {
@@ -21,30 +23,34 @@ pub fn last<T: Clone>(values: Vec<T>) -> Option<T> {
 }
 
 /// Return the smallest element, preserving the element type and its ordering.
-/// Floating-point comparisons retain their ordinary partial ordering.
+/// Equal elements keep the first. Floats follow `math.min`: NaN elements lose
+/// to numbers, all-NaN gives NaN, and `-0.0` is smaller than `+0.0`.
 pub fn min<T: PartialOrd + Clone>(values: Vec<T>) -> Option<T> {
     if values.is_empty() {
         return .None;
     }
     var best = values[0];
     for i in 1..values.len() {
-        if values[i] < best {
-            best = values[i];
+        let candidate = values[i];
+        if math.replaces_min(candidate, best, candidate < best) {
+            best = candidate;
         }
     }
     .Some(best)
 }
 
 /// Return the largest element, preserving the element type and its ordering.
-/// Floating-point comparisons retain their ordinary partial ordering.
+/// Equal elements keep the first. Floats follow `math.max`: NaN elements lose
+/// to numbers, all-NaN gives NaN, and `+0.0` is larger than `-0.0`.
 pub fn max<T: PartialOrd + Clone>(values: Vec<T>) -> Option<T> {
     if values.is_empty() {
         return .None;
     }
     var best = values[0];
     for i in 1..values.len() {
-        if values[i] > best {
-            best = values[i];
+        let candidate = values[i];
+        if math.replaces_max(candidate, best, candidate > best) {
+            best = candidate;
         }
     }
     .Some(best)

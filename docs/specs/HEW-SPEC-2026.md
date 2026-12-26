@@ -2002,7 +2002,7 @@ This is the central compile-time guarantee: **no data races without locks**, ali
 
 #### 3.3.1 Automatic Derivation Rules
 
-The compiler automatically determines `Send` for user-defined types. Users do NOT manually implement it.
+The compiler automatically determines `Send` and `Sync` for user-defined types. Users do NOT implement them: a written `impl Send` or `impl Sync` is refused (`E_DERIVED_PREDICATE_IMPL`).
 
 **Send derivation:**
 
@@ -2259,7 +2259,18 @@ the caller's value instead. A receive handler already owns the copy of the
 message it was sent, so its body moves its parameters without a `Clone`;
 sending a value the caller keeps runs that `Clone` once, at the send. For
 such a type the in-place `v = add(v, x)` above therefore holds only when the
-parameter is declared `consume`; a borrowed one copies on every call. A
+parameter is declared `consume`; a borrowed one copies on every call. This
+exact placement applies to a value whose static type runs an authored `Clone`.
+A value held in a copy-on-write container or shared box (`Vec`, `HashMap`,
+`dyn (Trait + Clone)`) is copied with its holder: a copy of the
+holder, including a collection's own `.clone()`, shares the storage, and each
+held value's `Clone` runs once, when a write or consuming call detaches that
+copy. An explicit `.clone()` of a `dyn (Trait + Clone)` is the one exception:
+it runs the implementor's `Clone` at the call (§3.8.2), wherever the `dyn`
+value is reached, so `r.d.clone()`, `v[0].clone()` and a `.clone()` of the
+value `m.get(k)` yields each run it. A copy of a holder still shares: a
+derived `r.clone()`, `v.clone()` of a `Vec<dyn (Trait + Clone)>` and
+`.clone()` of an `Option<dyn (Trait + Clone)>` share the box. A
 parameter's declared contract, borrowed or `consume`, is what callers and
 callable types see, and inference never changes it (§3.7.2).
 
@@ -2960,6 +2971,9 @@ because impl selection treats the two as the same type. An impl for `i64` does
 not serve an `instant`: a bound that only such an impl could meet is refused
 with `E_TRAIT_BOUND`. Hew has no specialization or declaration-order tie
 breaker.
+An impl's receiver must name a type: `impl<T> Trait for T` and `impl<T> T`
+are refused (`E_BLANKET_IMPL`), since a method call selects its impl by the
+receiver's type.
 
 **Tuples and fixed arrays.** A trait may be implemented for a tuple type or a
 fixed array type, whose element types may be the impl's own parameters. The
@@ -4039,14 +4053,13 @@ Semantics:
    `consume self` of its own linear type, an inherent method or a trait
    impl's, the receiver is already being consumed. A trait default is written
    for any type, so for a linear one it must itself consume `self`, as by a
-   call of a required `consume self` method; a program
-   that calls one that does not is refused with `E_MUST_CONSUME`.
-   While the method's own
-   frame holds the receiver itself, in `self` or another local it was moved
-   to, a fault or cancellation inside the method, the abandonment action
-   included, releases the receiver's fields without abandoning it a second
-   time. `abandon(self)` in an ordinary consuming method runs the action, as
-   it does anywhere else. The abandonment action may borrow, rebind or
+   call of a required `consume self` method; a program that calls one that
+   does not is refused with `E_MUST_CONSUME`. While the method's own frame
+   holds the receiver itself, in `self` or another local it was moved to, a
+   fault or cancellation inside the method, the abandonment action included,
+   releases the receiver's fields without abandoning it a second time.
+   `abandon(self)` in an ordinary consuming method runs the action, as it
+   does anywhere else. The abandonment action may borrow, rebind or
    destructure `self` but may not move it whole, into a call, another value,
    another consuming method or `abandon`: that is `E_ABANDON_MOVES_SELF`,
    since the moved receiver would be abandoned again by the action it is
@@ -4472,8 +4485,10 @@ generators, tasks and once-callables that have no copy. `dyn (Trait + Clone)`
 is the shared form: copies of it share one reference-counted value, reads
 borrow that value without copying it, and a write through one copy first
 gives that copy its own value through the implementor's `Clone`, exactly as
-other copy-on-write values behave. Only an implementor that is `Clone` can
-become a `dyn (Trait + Clone)`.
+other copy-on-write values behave. An explicit `.clone()` is not a sharing
+copy: it runs the implementor's `Clone` at the call and gives the result a
+value of its own. §3.4.3 states where a held value's `Clone` runs. Only an implementor that is `Clone` can become a
+`dyn (Trait + Clone)`.
 
 ```hew,ignore
 fn render_all(shapes: Vec<dyn (Shape + Clone)>) {
@@ -4510,12 +4525,14 @@ Equality needs no declared bound in a default, as in any generic body: each
 impl that inherits a default using `==` or `!=` on an abstract type must supply
 a type with `Eq`, and is refused otherwise.
 
-A `where` clause on a default can ask more of `Self` or of an associated type
-(`fn less(self, other: Self) -> bool where Self: PartialOrd`). A type that does
-not meet the bound can still implement the trait. A call of the default for that
-type is refused, also through another default, through generic code and in a
-coercion to `dyn Trait`. An impl that writes the method itself does not need the
-bound.
+A `where` clause on a trait method can ask more of `Self`, of an associated type
+or of the trait's own parameters
+(`fn less(self, other: Self) -> bool where Self: PartialOrd`). The clause holds
+of every receiver the method is called on and of every type coerced to a `dyn` of
+the trait. A call through a type parameter, or from another default, needs the
+bound where the call is written: `fn f<T: Compare + PartialOrd>(a: T, b: T)` may
+call `a.less(b)`, and `fn f<T: Compare>(a: T, b: T)` may not. A type that does
+not satisfy the clause still implements the trait's other methods.
 
 #### 3.8.3 Trait Bounds
 

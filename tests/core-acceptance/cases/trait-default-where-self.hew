@@ -1,71 +1,75 @@
-// A default can ask more of `Self` than its trait does. Every type implements the
-// trait, and a call of the default needs the bound.
-trait C {
-    fn less(self, o: Self) -> bool where Self: PartialOrd {
-        self < o
+// A trait default with `where Self: ..` is callable on every receiver that
+// satisfies the clause, directly, through a generic impl, through a bound
+// that carries it and through `dyn`. A receiver that does not satisfy it
+// still implements the trait's other methods.
+trait Ship {
+    fn val(self) -> i64;
+
+    fn[suspends] ship(self) where Self: Send {
+        let me = self;
+        let a = actor move |n: i64| {
+            println(me.val() + n);
+        };
+        let _ = a(1);
+        stop(a);
+        stopped(a);
     }
-    fn same(self, o: Self) -> bool where Self: Eq {
-        self == o
-    }
+
     fn show(self) -> string where Self: Display {
         f"<{self}>"
     }
-    fn dup(self) -> Self where Self: Clone {
-        self.clone()
-    }
-    fn plain(self) -> i64 {
-        7
-    }
 }
 
-type P {
-    a: i64;
+type Plain {
+    n: i64;
 }
 
-impl Display for P {
-    fn fmt(self) -> string {
-        f"P{self.a}"
+impl Ship for Plain {
+    fn val(self) -> i64 {
+        self.n
     }
 }
 
-type Q {
-    a: fn(i64) -> i64;
+type Wrap<T> {
+    v: T;
+    n: i64;
 }
 
-type B<T> {
-    t: T;
+impl<T> Ship for Wrap<T> {
+    fn val(self) -> i64 {
+        self.n
+    }
 }
 
-impl C for i64 {}
-
-impl C for P {}
-
-impl C for Q {}
-
-impl<T> C for B<T> {}
-
-fn f<T: C>(a: T, b: T) -> bool {
-    a.less(b)
+type Holder {
+    r: Rc<i64>;
 }
 
-fn g<T: C>(a: T, b: T) -> bool {
-    f(a, b)
+impl Ship for Holder {
+    fn val(self) -> i64 {
+        self.r.get()
+    }
+}
+
+impl Ship for i64 {
+    fn val(self) -> i64 {
+        self
+    }
+}
+
+fn sent<T: Ship + Send>(t: T) {
+    t.ship();
+}
+
+fn through(d: dyn Ship) {
+    d.ship();
 }
 
 fn main() {
-    println(3.less(4));
-    println(3.same(3));
-    println(3.show());
-    println(3.dup());
-    let p = P { a: 1 };
-    let q = P { a: 2 };
-    println(p.less(q));
-    println(p.same(q));
-    println(p.show());
-    println(p.dup().a);
-    println(g(p, q));
-    println(C.less(q, p));
-    println(Q { a: |x| x }.plain());
-    println(B { t: 1 }.less(B { t: 2 }));
-    println(B { t: |x: i64| x }.plain());
+    Plain { n: 1 }.ship();
+    Wrap { v: 2, n: 5 }.ship();
+    sent(Plain { n: 9 });
+    through(20);
+    println(5.show());
+    println(Holder { r: Rc.new(41) }.val());
 }

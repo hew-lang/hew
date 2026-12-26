@@ -1,0 +1,62 @@
+// An explicit trait-object clone builds a second box, so it needs room for
+// it at once. A refused copy publishes nothing: the source and every other
+// owner keep their value, including inside a function whose only `dyn`
+// operation is the clone.
+trait Counter {
+    fn read(self) -> i64;
+}
+
+type Count {
+    n: i64;
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+}
+
+fn copy_of(x: dyn (Counter + Clone)) -> dyn (Counter + Clone) {
+    x.clone()
+}
+
+fn exercise(fits: bool) {
+    let first: dyn (Counter + Clone) = Count { n: 40 };
+    let shared = first;
+    let copied = scope {
+        copy_of(first).read()
+    } handle failure { -1 };
+    if fits {
+        assert(copied == 40);
+    } else {
+        assert(copied == -1);
+    }
+    assert(first.read() == 40);
+    assert(shared.read() == 40);
+}
+
+#[max_heap(16)]
+actor Exact {
+    receive fn check() {
+        exercise(true);
+    }
+}
+
+#[max_heap(15)]
+actor Small {
+    receive fn check() {
+        exercise(false);
+    }
+}
+
+fn main() {
+    let exact = spawn Exact;
+    exact.check().expect("two boxes fit");
+    stop(exact);
+    stopped(exact);
+    let small = spawn Small;
+    small.check().expect("a refused clone keeps every owner");
+    stop(small);
+    stopped(small);
+    println("explicit clone admission");
+}

@@ -195,15 +195,20 @@ impl std::error::Error for DeclarationIdentityError {}
 /// The declaration paths a lambda actor (`actor |msg| { .. }`) is minted under.
 ///
 /// A lambda actor has no source name, so its identity is keyed by the exact
-/// source span of its `actor` expression: unique within a module by
-/// construction, and stable across every stage that re-derives it. HIR
-/// synthesizes the actor declaration these identities belong to.
+/// source span of its `actor` expression. Spans are file-relative, so a
+/// lambda in a peer file of a directory module also names that file: two
+/// peer files can hold lambdas at the same span. HIR synthesizes the actor
+/// declaration these identities belong to.
 #[must_use]
 pub fn lambda_actor_declaration_path(
     module: Option<&str>,
+    peer_file: Option<&str>,
     span: &std::ops::Range<usize>,
 ) -> String {
-    let leaf = format!("#lambda@{}_{}", span.start, span.end);
+    let leaf = match peer_file {
+        Some(file) => format!("#lambda@{file}_{}_{}", span.start, span.end),
+        None => format!("#lambda@{}_{}", span.start, span.end),
+    };
     module.map_or(leaf.clone(), |module| format!("{module}.{leaf}"))
 }
 
@@ -1722,6 +1727,33 @@ impl DefTable {
         });
         self.lambda_actor_protocol = Some(id);
         id
+    }
+
+    /// Every trait default body minted for this source impl.
+    #[must_use]
+    pub fn default_impl_bodies_in(&self, implementation: DefId) -> Vec<DefId> {
+        let mut bodies: Vec<DefId> = self
+            .default_bodies
+            .iter()
+            .filter(|((owner, _), _)| *owner == implementation)
+            .map(|(_, body)| *body)
+            .collect();
+        bodies.sort_unstable_by_key(|body| body.0);
+        bodies
+    }
+
+    /// Every body minted for a trait slot's default, one per impl that
+    /// inherits it, in minting order.
+    #[must_use]
+    pub fn default_impl_bodies_of(&self, slot: DefId) -> Vec<DefId> {
+        let mut bodies: Vec<DefId> = self
+            .default_bodies
+            .iter()
+            .filter(|((_, owner_slot), _)| *owner_slot == slot)
+            .map(|(_, body)| *body)
+            .collect();
+        bodies.sort_unstable_by_key(|body| body.0);
+        bodies
     }
 
     /// The body identity the checker minted for this source impl and slot.

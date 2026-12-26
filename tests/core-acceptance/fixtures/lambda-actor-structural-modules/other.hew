@@ -1,0 +1,12 @@
+// An array impl in a module other than the trait's.
+import shapes.{Ident};
+
+impl Ident for [i64; 2] {
+    fn id(self) -> i64 {
+        self[0] * 100 + self[1]
+    }
+}
+
+pub fn wrapped(pair: [i64; 2]) -> i64 {
+    pair.wrap()
+}

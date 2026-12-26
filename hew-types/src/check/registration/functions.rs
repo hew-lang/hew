@@ -692,6 +692,16 @@ impl Checker {
                                     ..FnSig::default()
                                 };
                                 self.inherit_trait_declaration(&mut sig, Some(trait_id), &target);
+                                // The trait's binders are fixed in this impl: a
+                                // `where Self: ..` on the default becomes an
+                                // obligation each call on the receiver proves.
+                                let clauses = sig.bounds.clone();
+                                let mut sig =
+                                    crate::method_resolution::apply_method_receiver_substitution(
+                                        sig, &bindings,
+                                    );
+                                sig.receiver_obligations
+                                    .extend(self.associated_type_obligations(&clauses, &bindings));
                                 if let Some(declaration) = default_body {
                                     self.insert_fn_sig(declaration, sig.clone());
                                     self.impl_method_binders
@@ -1297,6 +1307,31 @@ impl Checker {
         });
         // Deliberately do NOT record the intrinsic mapping: a rejected
         // declaration must not become a live intrinsic dispatch target.
+    }
+
+    /// What `clauses` ask of the associated types of the trait binders that
+    /// `bindings` fixes (`where Self.Item: Display`).
+    fn associated_type_obligations(
+        &self,
+        clauses: &ParamBounds,
+        bindings: &HashMap<crate::ParamHead, Ty>,
+    ) -> Vec<ReceiverObligation> {
+        let clauses = clauses.map_types(|ty| self.instantiate_schema_type(ty, bindings));
+        let mut supplied: Vec<_> = bindings.keys().copied().collect();
+        supplied.sort_unstable_by_key(|parameter| parameter.id);
+        let binders = self.registry.associated_types.binders(&supplied);
+        let mut obligations = Vec::new();
+        for param in binders {
+            if bindings.contains_key(&param) {
+                continue;
+            }
+            obligations.extend(clauses.of(param.id).map(|bound| ReceiverObligation {
+                param,
+                arg: self.instantiate_schema_type(&Ty::param(param), bindings),
+                bound: bound.clone(),
+            }));
+        }
+        obligations
     }
 
     /// Bounds outside the immutable capability services need a live proof.

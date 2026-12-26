@@ -65,9 +65,10 @@ class QualificationInputs(unittest.TestCase):
             self.fail(f"Missing VM memory for {job}")
 
         packaging = (ROOT / ".github/workflows/release.yml").read_text()
+        suites = (ROOT / ".github/workflows/freebsd-suites.yml").read_text()
         self.assertEqual(
             guest_memory(packaging, "build-freebsd"),
-            guest_memory(WORKFLOW, "gate-freebsd-x86_64"),
+            guest_memory(suites, "build-and-test"),
         )
 
     def resolve(

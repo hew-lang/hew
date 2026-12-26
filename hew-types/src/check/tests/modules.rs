@@ -1697,7 +1697,7 @@ mod module_body_diagnostic_envelope {
         let Stmt::Assign { target, .. } = &body.stmts[1].0 else {
             panic!("expected the loop assignment");
         };
-        let target_key = SpanKey::from(&target.1);
+        let target_key = SpanKey::in_module(&target.1, 0);
         let mut checker = crate::Checker::new(crate::module_registry::ModuleRegistry::new(
             crate::module_registry::stdlib_search_paths(),
         ));

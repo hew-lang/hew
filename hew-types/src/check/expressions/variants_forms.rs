@@ -84,14 +84,15 @@ impl Checker {
                     .is_some_and(|id| id == display || self.trait_extends(id, display))
             });
         }
-        // A type parameter or an associated type of one (`T`, `S.Item`)
-        // carries no registered impl of its own, but its declared bounds may
-        // satisfy the obligation abstractly. The concrete `Display` impl is
-        // selected per monomorphization by HIR's static trait-dispatch
-        // lowering.
-        self.active_bounds_for_type(resolved)
-            .iter()
-            .any(|bound| bound.trait_id == display)
+        // A type parameter (e.g. `T` in `fn f<T: Display>(x: T)`)
+        // carries no registered impl of its own, but the enclosing item's
+        // where-clause may declare a `Display` bound that satisfies the
+        // obligation abstractly. The concrete `Display` impl is selected per
+        // monomorphization by HIR's static trait-dispatch lowering.
+        // So does an associated projection whose declared bounds include it.
+        let wanted = TraitRef::bare(display);
+        let bounds = self.active_bounds_for_type(resolved);
+        self.bounds_provide(&bounds, &wanted)
     }
 
     /// Whether `ty` has a structural rendering: a value `f"{v:?}"` can spell

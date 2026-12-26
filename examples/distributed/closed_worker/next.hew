@@ -1,12 +1,11 @@
-import contract.{Job, Operand, Worker};
+import contract.{Job, Operand};
 import std.io;
-import std.net.cluster;
 import std.os;
+import workers;
 
 fn dispatch() {
     // B implements capacity privately. Only public operations are callable remotely.
-    let _ = cluster.wait_registered("B").expect("wait for publication");
-    match Node.lookup<Worker>("B") {
+    match workers.acquire("B") {
         .Err(.TypeMismatch) => println("REFUSED B missing capacity"),
         .Err(error) => panic(f"failed before admission: {error}"),
         .Ok(_) => panic("old worker admitted for a new operation"),
@@ -14,8 +13,7 @@ fn dispatch() {
     // Wait for the direct connection even if the first coordinator relays
     // the upgraded name before the worker connects.
     assert(io.read_line().expect("read upgrade").expect("launcher") == "upgraded");
-    let _ = cluster.wait_registered("upgraded").expect("wait for publication");
-    let worker = Node.lookup<Worker>("upgraded").expect("upgraded worker");
+    let worker = workers.acquire("upgraded").expect("upgraded worker");
     let capacity = worker.capacity().expect("capacity");
     assert(capacity == 1);
     let result = worker.compute(Job { id: 7, input: Operand { value: 10 } }).expect("reply");

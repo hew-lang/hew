@@ -1107,7 +1107,7 @@ impl Checker {
             type_name, method, ..
         }) = &callee
         {
-            self.enforce_receiver_obligations(sig, method, type_name, span);
+            self.enforce_receiver_obligations(sig, &resolved_type_args, method, type_name, span);
         }
 
         if record_call_type_args && !sig.type_params.is_empty() {
@@ -2036,7 +2036,10 @@ impl Checker {
         // closed overload chosen from the resolved operand type. Their
         // `GenericMathIntrinsic` rewrite carries that type-directed choice;
         // never freeze one of the overloads here.
-        if matches!(intrinsic_key, "math.abs" | "math.min" | "math.max") {
+        if matches!(
+            intrinsic_key,
+            "math.abs" | "math.min" | "math.max" | "math.replaces_min" | "math.replaces_max"
+        ) {
             return None;
         }
         if let Some(family) =
@@ -2063,6 +2066,8 @@ impl Checker {
             "math.abs" => Some(crate::MathGenericOp::Abs),
             "math.min" => Some(crate::MathGenericOp::Min),
             "math.max" => Some(crate::MathGenericOp::Max),
+            "math.replaces_min" => Some(crate::MathGenericOp::ReplacesMin),
+            "math.replaces_max" => Some(crate::MathGenericOp::ReplacesMax),
             _ => None,
         }
     }
@@ -3464,12 +3469,12 @@ impl Checker {
         {
             // A defer body is checked again at each exit, each time with a
             // fresh variable: one requirement stands for the operand.
-            let module = &self.current_module;
+            let module = self.current_diagnostic_source_module();
             for requirements in self.generic_requirements.values_mut() {
                 requirements.retain(|requirement| {
                     requirement.kind != super::types::GenericRequirementKind::ActorOperand(operand)
                         || requirement.span != *span
-                        || requirement.source_module != *module
+                        || requirement.source_module != module
                 });
             }
             self.record_generic_requirement(

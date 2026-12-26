@@ -162,6 +162,18 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 return self.emit_edge(normal);
             }
         }
+        // The source's `.clone()` of a shared trait object builds a box of
+        // its own from the borrowed source. A refused copy published nothing.
+        if let [PhysicalOp::Clone {
+            dest,
+            source,
+            action: CloneAction::TraitObjectDetach,
+        }] = operations
+        {
+            let status = self.clone_dyn_payload(*source, *dest)?;
+            self.enter_acquired(status, failure)?;
+            return self.emit_edge(normal);
+        }
         if let [operation @ PhysicalOp::Clone {
             dest,
             source,

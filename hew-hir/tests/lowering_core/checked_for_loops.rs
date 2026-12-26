@@ -32,7 +32,7 @@ fn checker_publishes_a_plan_at_each_loop_node() {
         .iter()
         .map(|(statement, item)| {
             let start = source.find(statement).unwrap();
-            let key = hew_types::SpanKey::from(&(start..start + statement.len()));
+            let key = hew_types::SpanKey::in_module(&(start..start + statement.len()), 0);
             let plan = &checked.for_loop_plans[&key];
             assert_eq!(&plan.item_type, item);
             &plan.kind

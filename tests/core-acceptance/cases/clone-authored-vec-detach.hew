@@ -1,0 +1,36 @@
+// A Vec copy, its own `.clone()` included, shares its elements. Each
+// element's authored Clone runs once, when a write detaches the copy, and a
+// copy that is never written runs none.
+type P {
+    n: i64;
+}
+
+impl Clone for P {
+    fn clone(self) -> P {
+        println(f"clone {self.n}");
+        P { n: self.n + 100 }
+    }
+}
+
+fn main() {
+    println("-- plain copy");
+    let a = [P { n: 1 }, P { n: 2 }];
+    var b = a;
+    println("copied");
+    b.push(P { n: 3 });
+    println("written");
+    println(f"{b.len()} {a.len()}");
+
+    println("-- read-only clone");
+    let e = [P { n: 7 }];
+    let f = e.clone();
+    println(f"{f.len()} {e.len()}");
+
+    println("-- explicit clone");
+    let c = [P { n: 4 }, P { n: 5 }];
+    var d = c.clone();
+    println("cloned");
+    d.push(P { n: 6 });
+    println("written");
+    println(f"{d.len()} {c.len()}");
+}

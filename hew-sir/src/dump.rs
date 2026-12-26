@@ -363,6 +363,9 @@ fn dump_op(out: &mut String, op: &crate::SemOp) {
         SemOpKind::CopyValue { source } => {
             writeln!(out, "copy_value {}", operand(source)).expect("write to String");
         }
+        SemOpKind::DynClone { source } => {
+            writeln!(out, "dyn.clone {}", operand(source)).expect("write to String");
+        }
         SemOpKind::DestroyValue { value } => {
             writeln!(out, "destroy_value {}", operand(value)).expect("write to String");
         }

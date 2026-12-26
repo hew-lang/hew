@@ -6143,13 +6143,15 @@ Use `hew check --show-costs program.hew` to inspect every verified wait, copy
 and resource close chosen by the compiler for each source line:
 
 - **Copy kinds:** bit copy (`bit_copy`), atomic reference-count retain
-  (`retain` — strings, `bytes`, actor handles, `Rc`/`Weak`, shared trait
-  objects, and descriptor-backed `Vec`/`HashMap`/`HashSet`/`[T; N]` values),
+  (`retain` — strings, `bytes`, actor handles, `Rc`/`Weak`, ordinary copies
+  of shared trait objects, and descriptor-backed `Vec`/`HashMap`/`HashSet`/`[T; N]` values),
   field-by-field structural copy (`structural_copy`), element copy
   (`element_copy` — collection slices, vector appends, map/set projections and
   owned-element cursors), deep copy (`deep_copy` — `bytes` concatenation,
   literal-prefix `string` concatenation such as `"a" + x`, and encoding
-  clones), authored `impl Clone` (`user_clone`) and conditional CoW detach on
+  clones), authored `impl Clone` (`user_clone` — including an explicit
+  `.clone()` of a shared trait object, which runs its payload's Clone
+  whatever that payload is) and conditional CoW detach on
   write (`conditional_detach` — including variable-prefix `string`
   concatenation such as `x + "!"`, paired with a `retain` when `x` stays
   live).
@@ -7059,7 +7061,10 @@ To wait for a server that publishes `"kv"` with `.Cluster`, first call
 `cluster.wait_registered("kv")` from `std.net.cluster`. Then call
 `Node.lookup<store.KeyValue>("kv")` to acquire a handle. The name can
 change between these operations, so handle the lookup result even after
-the wait succeeds. See the [closed worker](../examples/distributed/closed_worker/README.md)
+the wait succeeds. `LookupError.Partition` means the route failed: the
+failure detector declared the publisher dead, which a stalled process can
+cause, or the request timed out. Wait on `cluster.watch()` until that node
+is Alive again, pause briefly, then repeat the lookup inside a deadline. See the [closed worker](../examples/distributed/closed_worker/README.md)
 for separately compiled providers and recovery after an interrupted job.
 
 You can also write the interface by hand. For example, publish

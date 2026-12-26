@@ -170,11 +170,16 @@ jobs:
 
   # Native core acceptance at O0 and O2 against the same ledger as Linux,
   # with its platform-scoped rows. Separate jobs: the workspace suites
-  # already use most of the test jobs' budgets.
+  # already use most of the test jobs' budgets. Each job runs one partition
+  # of the cases, and acceptance-summary totals them.
   acceptance-macos:
-    name: Native acceptance (macOS arm64)
+    name: Native acceptance (macOS arm64, ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: macos-15
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -193,28 +198,29 @@ jobs:
       - name: Set macOS deployment target
         run: echo "MACOSX_DEPLOYMENT_TARGET=13.0" >> "$GITHUB_ENV"
 
-      - name: Native acceptance
+      - name: Native acceptance partition
         run: |
           set -o pipefail
-          make core-acceptance 2>&1 | tee "$RUNNER_TEMP/core-acceptance.log"
+          make core-acceptance \
+            CORE_ACCEPTANCE_ARGS="--partition ${{ strategy.job-index }}/${{ strategy.job-total }}" \
+            2>&1 | tee "$RUNNER_TEMP/core-acceptance-${{ runner.os }}-${{ matrix.shard }}of${{ strategy.job-total }}.log"
 
-      - name: Summarize native acceptance
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          {
-            echo "## Native acceptance (${{ runner.os }})"
-            echo
-            echo '```'
-            grep -E '^(FAIL|KNOWN|core-acceptance results|core-acceptance: )' "$RUNNER_TEMP/core-acceptance.log" || echo "no acceptance results: see the step log"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload acceptance log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-acceptance-${{ runner.os }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/core-acceptance-*.log
+          retention-days: 7
 
   acceptance-windows:
-    name: Native acceptance (Windows)
+    name: Native acceptance (Windows, ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: windows-2022
-    # The release gate's Windows acceptance job takes 75 to 135 minutes cold.
-    timeout-minutes: 240
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     env:
       AWS_LC_SYS_PREBUILT_NASM: "1"
     steps:
@@ -239,23 +245,58 @@ jobs:
       - name: Install LLVM
         uses: ./.github/actions/setup-llvm
 
-      - name: Native acceptance
+      - name: Native acceptance partition
         shell: bash
         run: |
           set -o pipefail
-          make SHELL=bash core-acceptance 2>&1 | tee "$RUNNER_TEMP/core-acceptance.log"
+          make SHELL=bash core-acceptance \
+            CORE_ACCEPTANCE_ARGS="--partition ${{ strategy.job-index }}/${{ strategy.job-total }}" \
+            2>&1 | tee "$RUNNER_TEMP/core-acceptance-${{ runner.os }}-${{ matrix.shard }}of${{ strategy.job-total }}.log"
+
+      - name: Upload acceptance log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-acceptance-${{ runner.os }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/core-acceptance-*.log
+          retention-days: 7
+
+  # Core acceptance writes no JUnit file; its FAIL, KNOWN and results lines
+  # go to one summary.
+  acceptance-summary:
+    name: Native acceptance summary
+    needs: [acceptance-macos, acceptance-windows]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: core-acceptance-*
+          path: logs
+          merge-multiple: true
 
       - name: Summarize native acceptance
-        if: ${{ !cancelled() }}
-        shell: bash
+        working-directory: logs
         run: |
-          {
-            echo "## Native acceptance (${{ runner.os }})"
+          shopt -s nullglob
+          for os in macOS Windows; do
+            echo "## Native acceptance ($os)"
             echo
             echo '```'
-            grep -E '^(FAIL|KNOWN|core-acceptance results|core-acceptance: )' "$RUNNER_TEMP/core-acceptance.log" || echo "no acceptance results: see the step log"
+            logs=(core-acceptance-"$os"-*.log)
+            if ((${#logs[@]} == 0)); then
+              echo "no shard uploaded a log"
+            else
+              shards="${logs[0]##*of}"
+              awk -v shards="${shards%.log}" '
+                /^core-acceptance results: / { n++; passed += $3; known += $5; failed += $7 }
+                END { printf "%d of %d shards reported: %d passed, %d known-failing, %d failed\n", n, shards, passed, known, failed }
+              ' "${logs[@]}"
+              grep -h -E '^(FAIL|KNOWN|core-acceptance: )' "${logs[@]}" || true
+            fi
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          done >> "$GITHUB_STEP_SUMMARY"
 
   # Linux Clippy runs in ci.yml (`make lint-rust`).
   clippy-native:

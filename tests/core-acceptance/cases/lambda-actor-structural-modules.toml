@@ -1,0 +1,11 @@
+[[case]]
+id = "lambda-actor-structural-modules"
+intent = "Tuple and array impls in three modules of one package inherit one trait default holding a lambda actor; each runs its own copy."
+source = "fixtures/lambda-actor-structural-modules/main.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "12\n2003\n102\n304\n"
+exit = 0

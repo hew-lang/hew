@@ -142,6 +142,50 @@
 
 - A dot call on a value declared with an alias of a primitive, such as
   `type Num = i64`, finds the trait methods of the primitive.
+- A `Clone` that recurses through trait objects, by cloning or by writing to
+  the next link, fails with a recoverable `StackOverflow` once the chain is
+  too deep. It used to crash the process natively and under WASI. The
+  playground runs such a `Clone` as an ordinary call, so it reaches the same
+  depth as a direct recursion. It used to stop with an internal error after a
+  few hundred links.
+- `math.min`, `math.max` and `math.abs` work inside a generic body such as
+  `fn bigger<T: Num>(a: T, b: T) -> T { math.max(a, b) }`, where they failed
+  inside the compiler, and at every `Num` type: all integer widths, signed
+  and unsigned, and `f32`. Before, only `i64` and `f64` compiled. `abs` of a
+  narrow signed minimum, such as `-128 as i8`, traps as an integer overflow.
+- Float `math.min` and `math.max` follow IEEE 754-2019 `minimumNumber` and
+  `maximumNumber` on every engine and at every optimisation level: a NaN loses
+  to the other operand, two NaNs give NaN, `min` of the two zeros is `-0.0`
+  and `max` is `+0.0`, whichever order they come in.
+- `vec.min` and `vec.max` over `f64` or `f32` follow the same rule whatever
+  the element order: a NaN element loses to numbers, so `[NaN, 1.0]` and
+  `[1.0, NaN]` both give `1.0`, and all-NaN gives NaN. Other ordered types
+  keep their order and the first of equal elements. `math.replaces_min` and
+  `math.replaces_max` give the same answer for a running minimum or maximum
+  in a generic fold.
+- `"-0.0".to_float()` returns `-0.0`. It returned `+0.0`.
+- `vec.min` and `vec.max` clone each element they look at once. An element
+  that became the new minimum or maximum was cloned twice.
+- Lambda actors at the same position in two modules each run their own body.
+  The second one ran the first one's body, or failed inside the compiler when
+  their captures differed. Two files of one directory module can also hold
+  closures at the same position, which crashed the compiler, and a generic
+  call refused in both files is reported in each.
+- A lambda actor in a trait default runs as its own actor in each impl that
+  inherits the default. Two such impls failed inside the compiler.
+- A trait whose supertrait is a compiler predicate, such as `Send`, `Clone` or
+  `Serializable`, can be implemented for exactly the types the predicate holds
+  of as a bound. Such impls asked for a written `impl Send`, refused
+  `Serializable` records, strings and floats, and accepted a resource for a
+  `Clone` supertrait, which then failed inside the compiler.
+- Closure and lambda actor bodies see the enclosing impl's type parameter
+  bounds and a trait's associated type bounds, so `f"{item}"` on a
+  `T: Display` or `Self.Item: Display` value compiles there as it does in the
+  method body.
+- An associated type bounded by `Ord` orders its values in a trait default.
+- A generic impl of a trait with a `Clone` supertrait is accepted when its
+  receiver clones under the impl's bounds, through a conditional
+  `impl Clone` or the derived copy.
 - A parameter or receiver whose type has its own `Clone` is copied where the
   body copies it, and only then. Through `dyn`, a direct call or a generic
   bound, the compiler could copy it before the call instead, so a default
@@ -494,8 +538,26 @@
   divides a large program and compiles its parts in parallel, unless the build
   uses `-g`, AddressSanitizer, `--emit-llvm` or `--emit-obj`.
 
+### Changed
+
+- An impl that targets a bare type parameter, `impl<T> Trait for T` or
+  `impl<T> T`, is reported by the checker as `E_BLANKET_IMPL`, with the rest of
+  the program's errors, instead of failing later in lowering.
+
 ### Changed (breaking)
 
+- An explicit `.clone()` of a `dyn (Trait + Clone)` runs the implementor's
+  `Clone` at the call and gives the copy a box of its own, so the copy counts
+  against `#[max_heap]` at once. It used to share the box, and a copy that was
+  only read never ran the `Clone`.
+- A written `impl Send` or `impl Sync` is refused with
+  `E_DERIVED_PREDICATE_IMPL`. The compiler derives both from a type's fields,
+  and a written impl let a type holding an `Rc` cross an actor boundary.
+- A trait method's `where Self: ..` clause is proved at each call and at each
+  coercion to `dyn` of the trait. A receiver that does not satisfy it was
+  accepted, so a default could send an `Rc` to another actor or fail inside
+  the compiler. A clause on an associated type or on the trait's own parameter,
+  such as `where Self.Item: Display`, is proved the same way.
 - A borrowed parameter whose type has an authored `Clone` runs it where the
   body copies the parameter, even when the caller does not use the argument
   again. Declare the parameter `consume` to take the caller's value instead.
@@ -569,11 +631,6 @@
   with `E_RECURSIVE_TYPE`.
 - A call that needs an unbounded number of versions of a generic function is
   refused in a function that nothing calls, too (`E_LIMIT_SPECIALIZATION`).
-- A call of a trait default with a bound on `Self`, such as
-  `where Self: Display`, is refused with `E_TRAIT_BOUND` for a type that does
-  not meet the bound, also through another default, through generic code and in a
-  coercion to `dyn Trait`. The call compiled and ran when the default's body did
-  not need the bound, and otherwise failed inside the compiler.
 - An `impl Hash` whose `hash` is not `(self) -> i64`, or an `impl Eq` whose `eq`
   is not `(self, other: Self) -> bool`, is refused with
   `E_TRAIT_IMPL_SIGNATURE`. So is an impl method with more or fewer type
@@ -592,6 +649,9 @@
   `--release` still trims paths and writes to `target/release`.
 - On Windows, starting a child with a missing working directory returns
   `ProcessError.NotFound` rather than `LaunchFailed`, matching the other
+  hosts and the `ProcessError` documentation.
+- On macOS 15, starting a child whose working directory is a file returns
+  `ProcessError.LaunchFailed` rather than `NotFound`, matching the other
   hosts and the `ProcessError` documentation.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with

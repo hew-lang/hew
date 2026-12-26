@@ -961,9 +961,10 @@ pub struct TypeCheckOutput {
     /// through this side-table — see `hew_mir::lower` where the actor
     /// layout is constructed.
     pub actor_protocol_descriptors: HashMap<String, crate::actor_protocol::ActorProtocolDescriptor>,
-    /// Resolver-minted identities for every lambda actor, keyed by the span of
-    /// its `actor` expression. HIR synthesizes one actor declaration per entry.
-    pub lambda_actor_declarations: HashMap<SpanKey, crate::actor_protocol::LambdaActorIdentity>,
+    /// Resolver-minted identities for every lambda actor, keyed by its site.
+    /// HIR synthesizes one actor declaration per entry.
+    pub lambda_actor_declarations:
+        HashMap<crate::actor_protocol::LambdaActorSite, crate::actor_protocol::LambdaActorIdentity>,
     /// Intrinsic-declaration side-table: function name → intrinsic key.
     ///
     /// Populated for every `#[intrinsic("key")] pub fn name(...)` declaration
@@ -993,6 +994,10 @@ pub struct TypeCheckOutput {
     /// WHEN-OBSOLETE: never; this table is the checker's authoritative
     /// output for match semantics downstream.
     pub pattern_resolutions: HashMap<SpanKey, ArmResolution>,
+    /// Trait default bodies whose `where Self: ..` clause this impl's receiver
+    /// does not satisfy. The method cannot be called on that receiver, so HIR
+    /// lowers no body for it.
+    pub unavailable_default_bodies: HashSet<crate::DefId>,
     /// Canonical declaration-order field plans for every accepted record-shaped
     /// pattern. Omitted fields under `..` are materialized as wildcard entries,
     /// so downstream consumers never need to distinguish rest syntax from `_`.
@@ -1803,8 +1808,7 @@ pub struct PayloadVariantPattern {
 }
 
 /// Checker-resolved summary of one match arm's pattern.
-///
-/// Keyed by `SpanKey::from(&arm.pattern.1)` in the
+/// Keyed by the arm pattern's module-qualified span in the
 /// `TypeCheckOutput::pattern_resolutions` side table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArmResolution {
@@ -2151,18 +2155,6 @@ pub struct SpanKey {
     pub module_idx: u32,
 }
 
-impl From<&Span> for SpanKey {
-    /// Constructs a root-module key (`module_idx` = 0).
-    /// Use [`SpanKey::in_module`] when recording types for non-root modules.
-    fn from(s: &Span) -> Self {
-        Self {
-            start: s.start,
-            end: s.end,
-            module_idx: 0,
-        }
-    }
-}
-
 impl SpanKey {
     /// Construct a key for a span in module `module_idx` (0 = root).
     #[must_use]
@@ -2330,8 +2322,8 @@ pub enum MethodCallRewrite {
         target: crate::check::dispatch::CallTarget,
         c_symbol: String,
     },
-    /// Rewrite a generic `math.abs/min/max` call to the concrete intrinsic
-    /// selected from the lowered argument type in HIR.
+    /// Lower a `math.abs/min/max` call to `CallTarget::NumericMath`; SIR
+    /// selects the operation from the substituted operand type.
     GenericMathIntrinsic { op: MathGenericOp },
     /// Builtin `Generator<Y, R>::next()` consumption. HIR emits a dedicated
     /// `HirExprKind::GeneratorNext`; MIR lowers it to `Instr::GeneratorNext`,
@@ -2447,11 +2439,16 @@ pub enum UserComparisonDispatch {
     Ordering { method: crate::DefId },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MathGenericOp {
     Abs,
     Min,
     Max,
+    /// Whether a candidate replaces a running minimum: IEEE 754-2019
+    /// `minimumNumber` for floats, the caller's `<` answer otherwise.
+    ReplacesMin,
+    /// As `ReplacesMin`, for a running maximum and `maximumNumber`.
+    ReplacesMax,
 }
 
 /// A codec format: the `hew_codec::Format` the runtime's `hew_ser_new` and
@@ -2906,9 +2903,6 @@ pub(super) enum GenericRequirementKind {
     /// where the call was checked: a closure parameter passed to `monitor`,
     /// `link`, `stop` and the like.
     ActorOperand(super::calls::ActorOperand),
-    /// The predicates a trait default's `where` clause puts on the binders its
-    /// impl supplies (`where Self: PartialOrd`).
-    DefaultBounds,
     /// An import or offer whose actor is supplied by a generic caller.
     Service(crate::runtime_call::ServiceOp),
 }
@@ -3067,7 +3061,7 @@ pub(super) struct PendingInstantiation {
     pub(super) report_span: Span,
     pub(super) report_module: Option<String>,
     /// Reached from an impl that inherits a default rather than from a call,
-    /// so only comparisons are checked and conditional defaults do not run.
+    /// so only comparisons are checked.
     pub(super) inherited: bool,
     /// An impl answers for this instance's comparisons.
     pub(super) settled: bool,
@@ -4838,7 +4832,11 @@ pub struct Checker {
     pub(super) actor_protocol_descriptors:
         HashMap<String, crate::actor_protocol::ActorProtocolDescriptor>,
     pub(super) lambda_actor_declarations:
-        HashMap<SpanKey, crate::actor_protocol::LambdaActorIdentity>,
+        HashMap<crate::actor_protocol::LambdaActorSite, crate::actor_protocol::LambdaActorIdentity>,
+    /// The trait method whose default body is being checked: its lambda
+    /// actors take one identity per impl that inherits the default.
+    pub(super) checking_trait_default: Option<crate::DefId>,
+    pub(super) unavailable_default_bodies: HashSet<crate::DefId>,
     pub(super) impl_alias_scopes: Vec<ImplAliasScope>,
     /// When set, the resolver is inside a trait-body context that gives
     /// meaning to `Self::Bar` as a projection into this trait's associated
@@ -5393,6 +5391,8 @@ impl Checker {
             opened_owner: None,
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: HashMap::new(),
+            checking_trait_default: None,
+            unavailable_default_bodies: HashSet::new(),
             impl_alias_scopes: Vec::new(),
             current_trait_for_self_projection: None,
             wasm_target: false,

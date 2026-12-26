@@ -47,9 +47,9 @@ fn contextual_lambda_binding_records_lambda_expr_type() {
     );
 
     assert_eq!(
-        output.expr_types.get(&SpanKey::from(&lambda_span)),
+        output.expr_types.get(&SpanKey::in_module(&lambda_span, 0)),
         Some(&Ty::Closure {
-            identity: crate::ty::EffectBody::Closure(SpanKey::from(&lambda_span)),
+            identity: crate::ty::EffectBody::Closure(SpanKey::in_module(&lambda_span, 0)),
             capabilities: crate::CallableCapabilities::FUNCTION_ITEM,
             params: vec![crate::CallableParameter::borrowed(Ty::I64)],
             ret: Box::new(Ty::I64),
@@ -230,7 +230,9 @@ fn turbofish_generic_call_records_call_type_args() {
         output.errors
     );
     assert_eq!(
-        output.call_type_args.get(&SpanKey::from(&call_span)),
+        output
+            .call_type_args
+            .get(&SpanKey::in_module(&call_span, 0)),
         Some(&vec![Ty::I64]),
         "turbofish `id<i64>(5)` must record T=i64; got {:?}",
         output.call_type_args
@@ -346,14 +348,18 @@ fn main() {
 
     // assoc-fn `Stack.new()` records T=i64 from the `let` annotation.
     assert_eq!(
-        output.call_type_args.get(&SpanKey::from(&call_spans[0])),
+        output
+            .call_type_args
+            .get(&SpanKey::in_module(&call_spans[0], 0)),
         Some(&vec![Ty::I64]),
         "return-type-polymorphic `Stack.new()` must record T=i64; got {:?}",
         output.call_type_args
     );
     // free-fn `new_stack()` records T=string from the `let` annotation.
     assert_eq!(
-        output.call_type_args.get(&SpanKey::from(&call_spans[1])),
+        output
+            .call_type_args
+            .get(&SpanKey::in_module(&call_spans[1], 0)),
         Some(&vec![Ty::String]),
         "return-type-polymorphic `new_stack()` must record T=string; got {:?}",
         output.call_type_args
@@ -1457,7 +1463,7 @@ fn unconstrained_range_defaults_to_i64() {
         output.errors
     );
     assert_eq!(
-        output.expr_types.get(&SpanKey::from(&iterable.1)),
+        output.expr_types.get(&SpanKey::in_module(&iterable.1, 0)),
         Some(&Ty::range(Ty::I64)),
         "unconstrained range literal should default to Range<i64>: {:?}",
         output.expr_types
@@ -2077,7 +2083,7 @@ fn arithmetic_operands_and_result_share_the_required_width() {
         assert!(output.errors.is_empty(), "{:?}", output.errors);
         for expr in ["3", "2;", "3 + 2"] {
             let start = source.rfind(expr).unwrap();
-            let key = SpanKey::from(&(start..start + expr.trim_end_matches(';').len()));
+            let key = SpanKey::in_module(&(start..start + expr.trim_end_matches(';').len()), 0);
             assert_eq!(output.expr_types[&key], ty, "{expr}");
         }
     }
@@ -2109,12 +2115,12 @@ fn immutable_literal_reads_choose_the_narrowest_required_width() {
         assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
         let start = source.find("51").unwrap();
         assert_eq!(
-            output.expr_types[&SpanKey::from(&(start..start + 2))],
+            output.expr_types[&SpanKey::in_module(&(start..start + 2), 0)],
             Ty::U8
         );
         let start = source.find(wide).unwrap() + wide.find("= k").unwrap() + 2;
         assert_eq!(
-            output.numeric_operand_coercions[&SpanKey::from(&(start..start + 1))],
+            output.numeric_operand_coercions[&SpanKey::in_module(&(start..start + 1), 0)],
             Ty::I32
         );
         assert!(output
@@ -2174,7 +2180,7 @@ fn a_trait_self_slot_relates_its_argument_and_result_to_the_literal_receiver() {
     for written in ["17", "23"] {
         let start = source.find(written).unwrap();
         assert_eq!(
-            output.expr_types[&SpanKey::from(&(start..start + 2))],
+            output.expr_types[&SpanKey::in_module(&(start..start + 2), 0)],
             Ty::I32
         );
     }
@@ -2194,7 +2200,7 @@ fn arithmetic_propagates_width_through_open_operands() {
         for expr in ["3", "4", "5", "k + j", "j + h"] {
             let start = source.find(expr).unwrap();
             assert_eq!(
-                output.expr_types[&SpanKey::from(&(start..start + expr.len()))],
+                output.expr_types[&SpanKey::in_module(&(start..start + expr.len()), 0)],
                 Ty::I16,
                 "{expr}"
             );
@@ -2215,12 +2221,12 @@ fn an_arithmetic_peer_does_not_fix_a_mutable_binding_before_its_exact_uses() {
         assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
         let start = source.find('5').unwrap();
         assert_eq!(
-            output.expr_types[&SpanKey::from(&(start..start + 1))],
+            output.expr_types[&SpanKey::in_module(&(start..start + 1), 0)],
             Ty::I32
         );
         let start = source.find("m + wide").unwrap();
         assert_eq!(
-            output.numeric_operand_coercions[&SpanKey::from(&(start..start + 1))],
+            output.numeric_operand_coercions[&SpanKey::in_module(&(start..start + 1), 0)],
             Ty::I64
         );
     }
@@ -2233,7 +2239,7 @@ fn a_wider_enclosing_operation_preserves_its_narrow_prefix() {
     let output = check_source(source);
     assert!(output.errors.is_empty(), "{:?}", output.errors);
     let start = source.find("k + 1").unwrap();
-    let key = SpanKey::from(&(start..start + 5));
+    let key = SpanKey::in_module(&(start..start + 5), 0);
     assert_eq!(output.expr_types[&key], Ty::I8);
     assert_eq!(output.numeric_operand_coercions[&key], Ty::I64);
 }

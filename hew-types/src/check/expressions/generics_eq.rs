@@ -476,12 +476,15 @@ impl Checker {
             }
         }
         let params = owner.map_or_else(Vec::new, |id| self.generic_body_parameters(id));
+        // A span is file-relative: peer files of one directory module can
+        // align, so the requirement names its file, not only its module.
+        let source_module = self.current_diagnostic_source_module();
         let requirements = self.generic_requirements.entry(owner).or_default();
         if requirements.iter().any(|existing| {
             existing.kind == kind
                 && existing.ty == *ty
                 && existing.span == *span
-                && existing.source_module == self.current_module
+                && existing.source_module == source_module
         }) {
             return;
         }
@@ -490,7 +493,7 @@ impl Checker {
             ty: ty.clone(),
             owner_type_params: params,
             span: span.clone(),
-            source_module: self.current_module.clone(),
+            source_module,
         });
     }
 
@@ -666,6 +669,7 @@ impl Checker {
                     .zip(method_args.iter().cloned()),
             );
         }
+        self.enforce_receiver_clauses(slot, &substitution, span);
         self.record_instantiation_site(
             self.current_callable_declaration(),
             slot,
@@ -704,15 +708,24 @@ impl Checker {
         );
     }
 
-    /// Whether the trait method `slot` bounds what an impl supplies, as in
-    /// `where Self: PartialOrd`. Its default is then available only to an impl
-    /// that meets the bound, and answers for its body where it is called.
-    pub(in crate::check) fn default_is_conditional(&self, slot: crate::DefId) -> bool {
-        !self.default_bounds(slot).is_empty()
+    /// The binders an impl supplies to the trait method `slot`: `Self` and the
+    /// trait's own parameters.
+    fn trait_binders(&self, slot: crate::DefId) -> Vec<crate::ParamHead> {
+        let Some((owner, info)) = self
+            .defs
+            .owner(slot)
+            .and_then(|owner| Some((owner, self.trait_info(owner)?)))
+        else {
+            return Vec::new();
+        };
+        let mut binders = vec![crate::ParamHead::receiver(owner)];
+        binders.extend(&info.type_params);
+        binders
     }
 
-    /// The bounds the trait method `slot` puts on its trait's binders.
-    fn default_bounds(&self, slot: crate::DefId) -> ParamBounds {
+    /// The bounds the trait method `slot` puts on its trait's binders, as in
+    /// `where Self: PartialOrd`.
+    fn receiver_clauses(&self, slot: crate::DefId) -> ParamBounds {
         let mut bounds = ParamBounds::default();
         let Some(signature) = self
             .fn_sigs
@@ -721,15 +734,7 @@ impl Checker {
         else {
             return bounds;
         };
-        let Some((owner, info)) = self
-            .defs
-            .owner(slot)
-            .and_then(|owner| Some((owner, self.trait_info(owner)?)))
-        else {
-            return bounds;
-        };
-        let mut supplied = vec![crate::ParamHead::receiver(owner)];
-        supplied.extend(&info.type_params);
+        let supplied = self.trait_binders(slot);
         for parameter in self.registry.associated_types.binders(&supplied) {
             for bound in signature.bounds.of(parameter.id) {
                 bounds.push(parameter.id, bound.clone());
@@ -739,8 +744,7 @@ impl Checker {
     }
 
     /// Record a use of `body` that no type parameter needs, when `body` is an
-    /// inherited default. The default can reach another one that its impl may
-    /// not be allowed to run.
+    /// inherited default. A call answers for what the default's body copies.
     fn record_inherited_default(&mut self, body: crate::DefId, span: &Span) {
         if self.defs.kind(body) == crate::DeclarationKind::DefaultImplMethod {
             self.record_generic_instantiation_site(
@@ -752,87 +756,51 @@ impl Checker {
         }
     }
 
-    /// Check the bounds of a conditional default where `pending` calls it, and
-    /// say whether the call is allowed.
-    fn enforce_default_bounds(&mut self, pending: &PendingInstantiation) -> bool {
-        let parameters = self.generic_body_parameters(pending.callee);
-        let Some(arguments) = parameters
-            .iter()
-            .map(|parameter| pending.substitution.get(parameter).cloned())
-            .collect::<Option<Vec<_>>>()
-        else {
-            return true;
-        };
-        let bounds = self.instantiate_bounds(
-            &parameters,
-            &self.default_bounds(pending.callee),
-            &arguments,
-        );
-        let actuals: HashMap<_, _> = parameters
-            .iter()
-            .copied()
-            .zip(arguments.iter().cloned())
-            .collect();
-        let name = self
-            .defs
-            .callable_diagnostic_path(pending.callee)
-            .into_owned();
-        self.enforce_reached_bounds(pending.report_module.as_deref(), |checker| {
-            for parameter in checker.registry.associated_types.binders(&parameters) {
-                for bound in bounds.of(parameter.id) {
-                    let reported = checker.errors.len();
-                    let mut required = ParamBounds::default();
-                    required.push(parameter.id, bound.clone());
-                    checker.enforce_named_type_param_bounds(
-                        &parameters,
-                        &required,
-                        &arguments,
-                        &pending.report_span,
-                        Some(&name),
-                    );
-                    let subject = checker.normalize_for_use(
-                        &checker.instantiate_schema_type(&Ty::param(parameter), &actuals),
-                    );
-                    let help = checker.unmet_default_help(pending, &subject, bound);
-                    for error in &mut checker.errors[reported..] {
-                        if error.kind == TypeErrorKind::BoundsNotSatisfied
-                            && !subject.contains_instant()
-                        {
-                            error.suggestions = vec![help.clone()];
-                        }
-                    }
-                }
-            }
-        })
+    /// Prove the clauses `slot` puts on its trait's binders for a call that
+    /// supplies them with `actuals`, under the bounds in scope there.
+    fn enforce_receiver_clauses(
+        &mut self,
+        slot: crate::DefId,
+        actuals: &HashMap<crate::ParamHead, Ty>,
+        span: &Span,
+    ) {
+        let clauses = self.receiver_clauses(slot);
+        if clauses.is_empty() {
+            return;
+        }
+        let (parameters, arguments): (Vec<_>, Vec<_>) = self
+            .trait_binders(slot)
+            .into_iter()
+            .filter_map(|parameter| Some((parameter, actuals.get(&parameter)?.clone())))
+            .unzip();
+        let clauses = self.instantiate_bounds(&parameters, &clauses, &arguments);
+        let name = self.defs.callable_diagnostic_path(slot).into_owned();
+        self.enforce_named_type_param_bounds(&parameters, &clauses, &arguments, span, Some(&name));
     }
 
-    /// What makes a call of a conditional default valid when `subject` does not
-    /// meet `bound`.
-    fn unmet_default_help(
-        &mut self,
-        pending: &PendingInstantiation,
-        subject: &Ty,
-        bound: &TraitRef,
-    ) -> String {
-        let (subject, bound) = self
-            .unmet_impl_condition(subject, bound)
-            .unwrap_or_else(|| (subject.clone(), bound.clone()));
-        let method = self.defs.name(pending.callee);
-        let implement = match &subject {
-            Ty::Named {
-                head: crate::TypeHead::Nominal(_),
-                ..
-            } => format!(
-                "implement `{}` for `{}`, ",
-                self.trait_ref_display(&bound),
-                subject.user_facing()
-            ),
-            _ => String::new(),
-        };
-        format!(
-            "{implement}write `{method}` in the impl instead of inheriting it, or remove the \
-             calls that reach `{method}`"
-        )
+    /// Whether a default can run for the types `pending` supplies. A type that
+    /// does not meet its clauses inherits it but cannot call it, so its body
+    /// asks nothing of that type.
+    fn receiver_clauses_hold(&mut self, pending: &PendingInstantiation) -> bool {
+        let clauses = self
+            .receiver_clauses(pending.callee)
+            .map_types(|ty| self.instantiate_schema_type(ty, &pending.substitution));
+        if clauses.is_empty() {
+            return true;
+        }
+        let supplied = self.trait_binders(pending.callee);
+        self.registry
+            .associated_types
+            .binders(&supplied)
+            .into_iter()
+            .all(|binder| {
+                let subject =
+                    self.instantiate_schema_type(&Ty::param(binder), &pending.substitution);
+                let subject = self.normalize_for_use(&subject);
+                clauses
+                    .of(binder.id)
+                    .all(|bound| self.type_satisfies_bound(&subject, bound))
+            })
     }
 
     /// Enforce bounds that an application in `module` reaches, and say whether
@@ -891,16 +859,16 @@ impl Checker {
                 dispatch,
                 substitution,
                 span: span.clone(),
-                source_module: self.current_module.clone(),
+                source_module: self.current_diagnostic_source_module(),
             });
     }
 
     /// Drop the application recorded for the call at `span`, which the program
     /// does not make.
     pub(in crate::check) fn forget_generic_instantiation(&mut self, span: &Span) {
-        let module = &self.current_module;
+        let module = self.current_diagnostic_source_module();
         self.generic_fn_instantiation_sites
-            .retain(|site| site.span != *span || site.source_module != *module);
+            .retain(|site| site.span != *span || site.source_module != module);
     }
 
     /// Split the recorded applications into concrete roots and generic → generic
@@ -941,13 +909,11 @@ impl Checker {
                 .values()
                 .any(|ty| Self::ty_mentions_type_params(ty, &caller_params));
             // An impl for concrete types answers for `==` in the defaults it
-            // inherits, except in a conditional one, which it does not run. A
-            // call does.
+            // inherits.
             let inheriting = caller.filter(|caller| {
                 self.defs.kind(*caller) == crate::DeclarationKind::DefaultImplMethod
             });
-            let conditional = inheriting.is_some() && self.default_is_conditional(site.callee);
-            let rooted = !still_abstract && !conditional;
+            let rooted = !still_abstract;
             if let Some(owner) = caller {
                 edges.entry(owner).or_default().push(GenericCallEdge {
                     callee: site.callee,
@@ -1398,7 +1364,6 @@ impl Checker {
                 }
             }
             GenericRequirementKind::Eq
-            | GenericRequirementKind::DefaultBounds
             | GenericRequirementKind::CaptureSnapshot { .. }
             | GenericRequirementKind::CaptureCopy { .. }
             | GenericRequirementKind::ElementCopy { .. }
@@ -1717,7 +1682,6 @@ impl Checker {
         match requirement.kind {
             GenericRequirementKind::Eq
             | GenericRequirementKind::Ordering(..)
-            | GenericRequirementKind::DefaultBounds
             | GenericRequirementKind::MachinePayload(_)
             | GenericRequirementKind::Service(_) => true,
             GenericRequirementKind::CaptureSnapshot { .. } => !self.capture_is_cloneable(&concrete),
@@ -2210,7 +2174,7 @@ impl Checker {
             HashSet::new();
         for root in roots {
             let mut work = vec![root];
-            while let Some(mut pending) = work.pop() {
+            while let Some(pending) = work.pop() {
                 let instance = (
                     pending.callee,
                     pending
@@ -2233,12 +2197,8 @@ impl Checker {
                     continue;
                 }
 
-                // A default the type may not call raises no demands of its own.
-                if self.default_is_conditional(pending.callee) {
-                    if pending.inherited || !self.enforce_default_bounds(&pending) {
-                        continue;
-                    }
-                    pending.settled = false;
+                if !self.receiver_clauses_hold(&pending) {
+                    continue;
                 }
                 let demands = requirements.get(&Some(pending.callee));
                 for requirement in demands.into_iter().flatten() {

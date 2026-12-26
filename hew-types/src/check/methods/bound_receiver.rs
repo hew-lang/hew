@@ -154,6 +154,7 @@ impl Checker {
         }
         None
     }
+
     pub(in crate::check) fn bound_receiver_method_candidates(
         &mut self,
         parameter: crate::ParamHead,

@@ -148,8 +148,9 @@
 - An impl of a subtrait no longer proves a supertrait the type implements
   itself: with `trait Shown: Display` and `impl<T> Shown for Wrap<T>`,
   rendering a `Wrap<T>` whose `Display` impl is conditional reports
-  `E_TRAIT_BOUND` instead of failing inside the compiler, as does passing a
-  `Wrap<Plain>` to a `U: Shown` bound, directly or through a generic caller.
+  `E_TRAIT_BOUND` instead of failing inside the compiler. So do passing a
+  `Wrap<Plain>` to a `U: Shown` bound, coercing it to `dyn Shown` and calling
+  a `Shown` default on it, directly or through a generic caller.
 - A dot call on a value declared with an alias of a primitive, such as
   `type Num = i64`, finds the trait methods of the primitive.
 - A `Clone` that recurses through trait objects, by cloning or by writing to

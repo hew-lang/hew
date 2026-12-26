@@ -1,7 +1,8 @@
 // A `Shown: Display` bound accepts a type whose `Shown` impl is unbounded
 // wherever its conditional `Display` impl applies: `Wrap<i64>` renders through
 // `impl<T: Display> Display for Wrap<T>`, directly and through a generic
-// caller.
+// caller. An inherited default of `Shown` renders `self` the same way, called
+// directly, from a generic caller or through a trait object.
 type Wrap<T> {
     v: T;
 }
@@ -14,6 +15,10 @@ impl<T: Display> Display for Wrap<T> {
 
 trait Shown: Display {
     fn shown(self) -> string;
+
+    fn framed(self) -> string {
+        f"<{self}>"
+    }
 }
 
 impl<T> Shown for Wrap<T> {
@@ -30,8 +35,16 @@ fn forward<T>(w: Wrap<T>) -> string {
     render(w)
 }
 
+fn frame<T>(t: T) -> string {
+    Wrap { v: t }.framed()
+}
+
 fn main() {
     println(render(Wrap { v: 1 }));
     println(forward(Wrap { v: 2 }));
     println(forward(Wrap { v: "x" }));
+    println(Wrap { v: 3 }.framed());
+    println(frame("y"));
+    let shown: dyn Shown = Wrap { v: 4 };
+    println(shown.framed());
 }

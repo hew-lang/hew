@@ -4540,11 +4540,11 @@ defaults it inherits included, so `impl<T: Display> Show for Wrap<T>` renders
 of a trait satisfies the trait only through that impl, never through an impl of
 a subtrait: with `trait Shown: Display` and `impl<T> Shown for Wrap<T>`,
 `Wrap<T>` is `Display` only where `impl<T: Display> Display for Wrap<T>`
-applies. A call that satisfies a bound through an impl of the bound's trait also
-needs each supertrait impl of the argument's own type to apply: passing
-`Wrap<Plain>` to `fn g<U: Shown>` is refused at the argument (`E_TRAIT_BOUND`),
-and a generic caller that passes `Wrap<T>` on is checked at each of its
-instances, while `Wrap<i64>` is accepted.
+applies. A use that relies on `Shown` for a type also needs each supertrait impl
+of the type's own to apply: passing `Wrap<Plain>` to `fn g<U: Shown>`, coercing
+it to `dyn Shown`, or calling a `Shown` default on it, whose body assumes `Self:
+Display`, is refused (`E_TRAIT_BOUND`). A generic caller that does so with
+`Wrap<T>` is checked at each of its instances, and `Wrap<i64>` is accepted.
 
 #### 3.8.3 Trait Bounds
 

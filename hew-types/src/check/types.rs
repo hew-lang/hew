@@ -3501,6 +3501,10 @@ pub struct FnSig {
     /// (`impl<T, E: Display> Result<T, E>`), instantiated for one receiver.
     /// A call enforces them where it is checked.
     pub receiver_obligations: Vec<ReceiverObligation>,
+    /// For a trait default an impl inherits, the receiver and the trait that
+    /// declares the default: its body assumes the receiver satisfies that
+    /// trait's supertraits, so each call proves them of the receiver.
+    pub default_supertraits: Option<ReceiverObligation>,
     pub param_names: Vec<String>,
     pub params: Vec<crate::CallableParameter<Ty>>,
     pub return_type: Ty,
@@ -3607,6 +3611,7 @@ impl Default for FnSig {
             type_params: vec![],
             bounds: ParamBounds::default(),
             receiver_obligations: vec![],
+            default_supertraits: None,
             param_names: vec![],
             params: vec![],
             return_type: Ty::Unit,

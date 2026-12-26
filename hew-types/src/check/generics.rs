@@ -362,6 +362,11 @@ impl Checker {
                 Some(&origin),
             );
         }
+        if let Some(obligation) = &sig.default_supertraits {
+            let receiver = obligation.arg.substitute_type_params_parallel(&subst_map);
+            let receiver = self.subst.resolve(&receiver);
+            self.require_bound_supertraits(obligation.bound.trait_id, &receiver, span);
+        }
     }
 
     pub(super) fn instantiate_bounds(
@@ -729,7 +734,7 @@ impl Checker {
     /// The callee relies on the supertraits too, so each one the type
     /// implements itself must apply to it: now for a concrete type, and at
     /// each instance for one that names the caller's parameters.
-    fn require_bound_supertraits(&mut self, bound: crate::DefId, ty: &Ty, span: &Span) {
+    pub(super) fn require_bound_supertraits(&mut self, bound: crate::DefId, ty: &Ty, span: &Span) {
         for supertrait in self.trait_closure(bound).into_iter().skip(1) {
             if crate::DefTable::as_predicate(supertrait).is_some()
                 || !self.has_trait_impl(ty, supertrait)
@@ -768,12 +773,12 @@ impl Checker {
                 TypeErrorKind::BoundsNotSatisfied,
                 span.clone(),
                 format!(
-                    "type `{shown}` does not implement `{supertrait}`, which its `{bound}` \
-                     bound requires: `{shown}: {supertrait}` holds only conditionally"
+                    "type `{shown}` does not implement `{supertrait}`, which `{bound}` \
+                     requires: `{shown}: {supertrait}` holds only conditionally"
                 ),
             )
             .with_suggestion(format!(
-                "pass a type whose `{supertrait}` impl applies, or bound the impl of \
+                "use a type whose `{supertrait}` impl applies, or bound the impl of \
                  `{bound}` so that `{shown}: {supertrait}` holds wherever it applies"
             )),
         )

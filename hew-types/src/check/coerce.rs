@@ -1186,6 +1186,7 @@ impl Checker {
             return true;
         };
         let obligations = signature.receiver_obligations.clone();
+        let signature_supertraits = signature.default_supertraits.clone();
         let method = signature.impl_method.as_ref().map_or_else(
             || self.defs.name(body).to_string(),
             |implementation| implementation.name.clone(),
@@ -1213,6 +1214,13 @@ impl Checker {
                 ),
             );
             return false;
+        }
+        if let Some(obligation) = &signature_supertraits {
+            let subject = obligation.arg.substitute_type_params_parallel(substitution);
+            let subject = self.normalize_for_use(&subject);
+            let errors = self.errors.len();
+            self.require_bound_supertraits(obligation.bound.trait_id, &subject, span);
+            return self.errors.len() == errors;
         }
         true
     }

@@ -417,7 +417,7 @@ release identity and `make release-checks`, then runs:
 | macOS arm64     | hew-cli, hew-lib                  | Rust workspace, codegen E2E (native), release-lib consumer        |
 | Windows x86_64  | hew-cli, hew-lib                  | Rust workspace, C ABI, debugger and release-library consumer      |
 | Windows native  | hew-cli, hew-lib, xtask           | Full O0 and O2 acceptance on a separate Windows x86_64 runner     |
-| FreeBSD x86_64  | hew-cli, hew-lib                  | Rust workspace + C-ABI + executable release-library consumer      |
+| FreeBSD x86_64  | hew-cli, hew-lib                  | Rust workspace, C ABI, acceptance, Hew suites, release-lib link   |
 | FreeBSD aarch64 | hew-cli, hew-lib (`release-lib`)  | Emulated compile+run smoke test                                   |
 | Sanitizers      | Rust runtime (ASan, Linux x86_64) | `make asan` (runs under `platforms=all`)                          |
 
@@ -426,6 +426,9 @@ checks the release binaries, runs Rust and C ABI tests and exercises the
 browser compiler and VM. The programs runner executes native acceptance,
 documentation examples, compiled Hew tests and the MQTT client. Both must
 pass for the Linux x86-64 result to succeed.
+
+FreeBSD x86-64 runs the partitions of `freebsd-suites.yml`, the same ones the
+nightly FreeBSD workflow runs, each in its own guest. Every partition must pass.
 
 Ordinary toolchains carry `hew`, with language-server and Observe entry points at
 `hew lsp` and `hew observe`. Every archive with a shared runtime, so all but

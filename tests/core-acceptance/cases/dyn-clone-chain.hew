@@ -1,7 +1,8 @@
-// An authored Clone that recurses through a 1,000-link trait-object chain,
-// by cloning each next link or by writing to it, runs to the end on every
-// engine: a recursion through Clone has the same floor as a direct one.
-// Each copied link records how many links its copy holds.
+import std.os;
+
+// An authored Clone that recurses through a trait-object chain as long as
+// the first argument, by cloning each next link or by writing to it, runs
+// to the end. Each copied link records how many links its copy holds.
 trait Link {
     fn links(self) -> i64;
     fn touch(var self);
@@ -82,7 +83,8 @@ actor Chains {
 }
 
 fn main() {
+    let links = os.args()[1].to_int().expect("chain length");
     let a = spawn Chains;
-    println(a.cloned(1000).expect("cloned chain"));
-    println(a.written(1000).expect("written chain"));
+    println(a.cloned(links).expect("cloned chain"));
+    println(a.written(links).expect("written chain"));
 }

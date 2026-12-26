@@ -3692,6 +3692,7 @@ class ExecutorV1 {
     const read = (id: number) => this.read(act, id);
     const copy = (value: VmValue) => this.managed.copy(value, type);
     let value: VmValue;
+    const copied = this.copiedSource(act, op);
     switch (op.op) {
       case "const.str":
         value = literalValue(this.pkg.strings[op.str] ?? "");
@@ -3700,7 +3701,11 @@ class ExecutorV1 {
         value = bytesValue(this.pkg.bytes[op.bytes] ?? []);
         break;
       case "copy_value":
-        value = copy(read(op.source));
+      case "load.copy":
+      case "tuple.get":
+      case "aggregate.project_copy":
+      case "variant.project_copy":
+        value = copy(copied!);
         break;
       case "dyn.clone": {
         const source = read(op.source);
@@ -3709,18 +3714,6 @@ class ExecutorV1 {
         value = this.managed.detachedDynamic(source).value;
         break;
       }
-      case "load.copy":
-        value = copy(readRef(this.placeRef(act, op.place)));
-        break;
-      case "tuple.get":
-        value = copy(fieldsOf(read(op.tuple))[op.index]!);
-        break;
-      case "aggregate.project_copy":
-        value = copy(fieldsOf(read(op.aggregate))[op.field]!);
-        break;
-      case "variant.project_copy":
-        value = copy(payloadOf(read(op.source))[op.field]!);
-        break;
       case "array.make":
         value = {
           kind: "vector",

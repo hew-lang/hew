@@ -1,0 +1,76 @@
+// A termination that arrives in the middle of a deep authored Clone, with
+// hundreds of nested copies live, cancels the handler running the copy at
+// the copy's next poll. The copy never reaches its last link, the
+// handler's caller sees the actor gone, and the partial copy is released.
+trait Link {
+    fn depth(self) -> i64;
+}
+
+type Node {
+    next: Option<dyn (Link + Clone + Send)>;
+    // The link whose copy terminates the actor making it.
+    owner: Option<Cloner>;
+}
+
+impl Clone for Node {
+    fn clone(self) -> Node {
+        if let .Some(owner) = self.owner {
+            terminate(owner);
+            // More loop polls than one budget holds: the copy observes the
+            // termination at one of them.
+            var spins = 0;
+            while spins < 10000 {
+                spins = spins + 1;
+            }
+            println("unreachable");
+        }
+        match self.next {
+            .Some(n) => Node { next: .Some(n.clone()), owner: .None },
+            .None => {
+                println("last link copied");
+                Node { next: .None, owner: .None }
+            },
+        }
+    }
+}
+
+impl Link for Node {
+    fn depth(self) -> i64 {
+        match self.next {
+            .Some(_) => 2,
+            .None => 1,
+        }
+    }
+}
+
+actor Cloner {
+    // Copy a chain of `links`, terminating this actor at link `stop_at`
+    // from the top, or never when it is 0.
+    receive fn go(links: i64, stop_at: i64) -> i64 {
+        var cur: dyn (Link + Clone + Send) = Node { next: .None, owner: .None };
+        var i = 1;
+        while i < links {
+            let owner: Option<Cloner> = if links - i == stop_at { .Some(self) } else { .None };
+            cur = Node { next: .Some(cur), owner: owner };
+            i = i + 1;
+        }
+        let copy = cur.clone();
+        println("copy returned");
+        copy.depth()
+    }
+}
+
+fn run(stop_at: i64) {
+    let a = spawn Cloner;
+    match a.go(1000, stop_at) {
+        .Ok(n) => println(f"copied {n}"),
+        .Err(e) => println(f"err {e}"),
+    }
+    stop(a);
+    println(f"down {stopped(a):?}");
+}
+
+fn main() {
+    run(0);
+    run(800);
+}

@@ -2763,6 +2763,8 @@ pub(super) struct DeferredHashMapAdmission {
 /// Drained with the collection admission checks.
 #[derive(Debug, Clone)]
 pub(super) struct DeferredCollectionValueCopy {
+    /// The callable whose body copies the value.
+    pub(super) owner: Option<crate::DefId>,
     pub(super) type_param_bounds: ParamBounds,
     pub(super) span: Span,
     pub(super) val_ty: Ty,
@@ -2869,12 +2871,19 @@ pub(super) struct GenericRequirement {
     pub(super) kind: GenericRequirementKind,
     pub(super) ty: Ty,
     pub(super) owner_type_params: Vec<crate::ParamHead>,
+    /// The owner's binders whose written bounds promise `Clone`. A call that
+    /// supplies one with no `Clone` is refused for that bound.
+    pub(super) clone_params: Vec<crate::ParamHead>,
     pub(super) span: Span,
     pub(super) source_module: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GenericRequirementKind {
+    /// `Clone` for a type that has it when its parameters do. A written impl
+    /// can satisfy the bound of a parameter without giving a type that holds
+    /// one a copy, so each instance proves it again.
+    Clone,
     Eq,
     /// An ordering operator whose operand type inference had not settled, and
     /// the bounds in force there.
@@ -3892,6 +3901,9 @@ pub(super) struct DeferredWireCodec {
 
 #[derive(Debug, Clone)]
 pub(super) struct DeferredBoundCheck {
+    /// The callable whose body makes the call, which owes what the bound
+    /// leaves for each instantiation.
+    pub(super) owner: Option<crate::DefId>,
     pub(super) type_param: crate::ParamHead,
     pub(super) bounds: Vec<TraitRef>,
     pub(super) type_arg: Ty,
@@ -4409,6 +4421,9 @@ pub struct Checker {
     pub(super) proven_conformance: HashSet<(Ty, TraitRef)>,
     /// Abort remaining candidates after this root proof exhausts its budget.
     pub(super) trait_proof_limit_reached: bool,
+    /// The types that the bound being proved takes for `Clone` because their
+    /// parameters are; see `prove_with_clones`.
+    pub(super) assumed_clones: Option<Vec<Ty>>,
     /// The call or application whose proofs run now, where a proof that
     /// exhausts its budget is reported.
     pub(super) trait_proof_site: Option<Span>,
@@ -5298,6 +5313,7 @@ impl Checker {
             active_trait_proofs: Vec::new(),
             proven_conformance: HashSet::new(),
             trait_proof_limit_reached: false,
+            assumed_clones: None,
             trait_proof_site: None,
             source_impl_declarations: HashMap::new(),
             rejected_impl_declarations: HashSet::new(),

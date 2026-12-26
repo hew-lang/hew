@@ -31,7 +31,9 @@ impl Checker {
     /// value class gives a copy path — the same answer `xs[i]`, a range slice
     /// and cloning iteration get.
     pub(super) fn refuse_uncopyable_spread_element(&mut self, elem_ty: &Ty, span: &Span) {
-        let Some(blocker) = self.element_clone_blocker(elem_ty) else {
+        let Some(blocker) =
+            self.copied_element_blocker(elem_ty, "[..xs]", "vector's elements", span)
+        else {
             return;
         };
         if let Some(param) = blocker.unbounded_param() {

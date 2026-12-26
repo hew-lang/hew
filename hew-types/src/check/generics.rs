@@ -506,6 +506,7 @@ impl Checker {
                         .any(|bound| self.trait_marker(bound.trait_id) == Some(MarkerTrait::Eq)))
             {
                 self.deferred_bound_checks.push(DeferredBoundCheck {
+                    owner: self.current_callable_declaration(),
                     type_param: param,
                     bounds: param_bounds,
                     type_arg: type_arg.clone(),
@@ -531,6 +532,7 @@ impl Checker {
             // bounds are decided with it.
             if resolved_arg.contains_open_literal() {
                 self.deferred_bound_checks.push(DeferredBoundCheck {
+                    owner: self.current_callable_declaration(),
                     type_param: param,
                     bounds: param_bounds,
                     type_arg,
@@ -565,6 +567,7 @@ impl Checker {
             }
             let module_idx = std::mem::replace(&mut self.current_module_idx, entry.module_idx);
             let source_module = std::mem::replace(&mut self.current_module, entry.source_module);
+            let owner = std::mem::replace(&mut self.checking_declaration, entry.owner);
             self.current_type_param_bounds.push(entry.scope_bounds);
             self.pin_bound_only_trait_arguments(&entry.bounds, &resolved_arg);
             self.report_unsatisfied_type_param_bounds(
@@ -576,6 +579,7 @@ impl Checker {
                 &entry.send_operands,
             );
             self.current_type_param_bounds.pop();
+            self.checking_declaration = owner;
             self.current_module_idx = module_idx;
             self.current_module = source_module;
         }
@@ -609,7 +613,9 @@ impl Checker {
             }
             self.trait_proof_limit_reached = false;
             let satisfied = self.at_proof_site(span, |checker| {
-                checker.type_satisfies_bound(resolved_arg, bound)
+                checker.prove_with_clones(span, |checker| {
+                    checker.type_satisfies_bound(resolved_arg, bound)
+                })
             });
             if !satisfied && self.trait_proof_limit_reached {
                 continue;
@@ -618,6 +624,7 @@ impl Checker {
                 if marker == Some(MarkerTrait::Send) {
                     self.record_send_obligation(resolved_arg, span, send_operands);
                 }
+                self.prove_supertrait_clone(bound.trait_id, resolved_arg, span);
                 self.report_missing_dispatchable_supertrait_impls(
                     param,
                     bound.trait_id,
@@ -660,10 +667,7 @@ impl Checker {
             {
                 vec!["render the named fields of the regex match object individually".to_owned()]
             } else if Self::is_abstract_leaf(resolved_arg) {
-                vec![format!(
-                    "add the bound `{shown_arg}: {bound_display}`",
-                    shown_arg = resolved_arg.user_facing()
-                )]
+                vec![Self::add_bound_advice(resolved_arg, &bound_display)]
             } else if required_by.is_some() && marker == Some(MarkerTrait::Display) {
                 vec![self.display_clause_advice(resolved_arg, bound)]
             } else if marker == Some(MarkerTrait::Display) {
@@ -699,14 +703,43 @@ impl Checker {
         }
     }
 
+    /// Prove the `Clone` that `declared` extends. An impl of `declared` can
+    /// cover a type at arguments that leave the type without a copy.
+    fn prove_supertrait_clone(&mut self, declared: crate::DefId, ty: &Ty, span: &Span) {
+        let clone = crate::DefTable::predicate(crate::Predicate::Clone);
+        if declared == clone || !self.bound_provides(declared, clone) {
+            return;
+        }
+        if ty.has_type_parameters() {
+            self.require_clone(ty, span);
+        } else if !self.type_satisfies_trait(ty, clone) {
+            let shown = ty.user_facing();
+            self.report_error(
+                TypeErrorKind::BoundsNotSatisfied,
+                span,
+                format!(
+                    "type `{shown}` implements `{}` but not its declared supertrait `Clone`",
+                    self.defs.display(declared)
+                ),
+            );
+        }
+    }
+
+    fn add_bound_advice(leaf: &Ty, bound: &str) -> String {
+        format!("add the bound `{}: {bound}`", leaf.user_facing())
+    }
+
     /// How to give `ty` the `Display` that a call's clause requires.
     fn display_clause_advice(&mut self, ty: &Ty, bound: &TraitRef) -> String {
         // An impl that covers the type can lack it only for a part.
         let part = self
             .unmet_impl_condition(ty, bound)
             .map_or_else(|| ty.clone(), |(part, _)| part);
-        let shown = part.user_facing();
         let bound = self.trait_ref_display(bound);
+        if Self::is_abstract_leaf(&part) {
+            return Self::add_bound_advice(&part, &bound);
+        }
+        let shown = part.user_facing();
         format!(
             "implement `{bound}` for `{shown}`, or `impl Error for {shown}` (which requires \
              `{bound}`), or use `handle`/`match` instead"

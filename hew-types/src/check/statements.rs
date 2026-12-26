@@ -656,7 +656,9 @@ impl Checker {
         into_iterator: crate::DefId,
         span: &Span,
     ) -> Option<super::types::CheckedForLoop> {
-        let into_iter = if self.type_satisfies_trait(receiver, into_iterator) {
+        let into_iter = if self.prove_with_clones(span, |checker| {
+            checker.type_satisfies_trait(receiver, into_iterator)
+        }) {
             self.defer_inferred_receiver_bound(receiver, into_iterator, span);
             Some(self.checked_for_method(receiver, into_iterator, "into_iter", span)?)
         } else {
@@ -665,7 +667,9 @@ impl Checker {
         let cursor_type = into_iter
             .as_ref()
             .map_or_else(|| receiver.clone(), |call| call.return_type.clone());
-        if !self.type_satisfies_trait(&cursor_type, iterator) {
+        if !self.prove_with_clones(span, |checker| {
+            checker.type_satisfies_trait(&cursor_type, iterator)
+        }) {
             return None;
         }
         let next = self.checked_for_method(&cursor_type, iterator, "next", span)?;
@@ -840,15 +844,36 @@ impl Checker {
             self.record_value_transfer(&iterable.0, &iterable.1);
         }
         if item_type != Ty::Error {
-            self.for_loop_plans.insert(
-                SpanKey::in_module(span, self.current_module_idx),
-                super::types::CheckedForLoop {
-                    item_type: item_type.clone(),
-                    kind,
-                },
-            );
+            self.record_direct_loop(&item_type, kind, &iterable.1, span);
         }
         Some(item_type)
+    }
+
+    /// Record the plan of a loop that needs no iterator. One that steps by
+    /// index and does not borrow copies each element.
+    fn record_direct_loop(
+        &mut self,
+        item_type: &Ty,
+        kind: super::types::CheckedForLoopKind,
+        source: &Span,
+        span: &Span,
+    ) {
+        if matches!(
+            kind,
+            super::types::CheckedForLoopKind::Sequence {
+                borrowed: false,
+                ..
+            }
+        ) {
+            self.require_element_copy("for", "element", item_type, source);
+        }
+        self.for_loop_plans.insert(
+            SpanKey::in_module(span, self.current_module_idx),
+            super::types::CheckedForLoop {
+                item_type: item_type.clone(),
+                kind,
+            },
+        );
     }
 
     fn check_for_stream_item(&mut self, iterable: &Spanned<Expr>, args: &[Ty]) -> Ty {

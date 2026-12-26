@@ -311,18 +311,10 @@ impl Checker {
         self.fn_sigs.get(&self.current_callable_declaration()?)
     }
 
-    /// The parameter's declaration-owned bounds, plus the enclosing frames
-    /// and the signature whose body is being checked.
-    pub(in crate::check) fn active_bounds_of(&self, param: crate::TypeParamId) -> Vec<TraitRef> {
+    /// The bounds written on `param`, which every use of its declaration
+    /// proves, in the order the scopes give them.
+    pub(in crate::check) fn written_bounds_of(&self, param: crate::TypeParamId) -> Vec<TraitRef> {
         let mut found: Vec<TraitRef> = Vec::new();
-        // A trait's `Self` satisfies the trait at its own parameters.
-        if param.is_receiver() {
-            found.extend(
-                param
-                    .declaration_owner()
-                    .map(|trait_id| self.trait_self_application(trait_id)),
-            );
-        }
         let frames = self.current_type_param_bounds.iter();
         let signature = self.checking_signature().map(|sig| &sig.bounds);
         // The binder's own declaration: a function's signature, or a type,
@@ -346,6 +338,22 @@ impl Checker {
                 }
             }
         }
+        found
+    }
+
+    /// The parameter's declaration-owned bounds, plus the enclosing frames
+    /// and the signature whose body is being checked.
+    pub(in crate::check) fn active_bounds_of(&self, param: crate::TypeParamId) -> Vec<TraitRef> {
+        let mut found: Vec<TraitRef> = Vec::new();
+        // A trait's `Self` satisfies the trait at its own parameters.
+        if param.is_receiver() {
+            found.extend(
+                param
+                    .declaration_owner()
+                    .map(|trait_id| self.trait_self_application(trait_id)),
+            );
+        }
+        found.extend(self.written_bounds_of(param));
         if let Some(((base, trait_id, associated), args)) =
             self.registry.associated_types.projection_for_id(param)
         {
@@ -1740,6 +1748,26 @@ impl Checker {
         crate::unify::unify_exact(&mut self.subst, &expected, &actual).is_ok()
     }
 
+    /// Prove a bound with `proof` for a use at `span`. A proof that takes a
+    /// type for `Clone` because its parameters are owes that type at each
+    /// instantiation: a written impl can satisfy a parameter's bound without
+    /// giving a type that holds the parameter a copy.
+    pub(in crate::check) fn prove_with_clones(
+        &mut self,
+        span: &Span,
+        proof: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
+        let outer = self.assumed_clones.replace(Vec::new());
+        let proven = proof(self);
+        let assumed = std::mem::replace(&mut self.assumed_clones, outer);
+        if proven {
+            for ty in assumed.into_iter().flatten() {
+                self.require_clone(&ty, span);
+            }
+        }
+        proven
+    }
+
     /// Whether `ty` satisfies a bound: a compiler predicate by its structural
     /// rule, a declared trait by an impl (or a structural match for an
     /// argument-free trait), and a binder by its own bounds.
@@ -1775,7 +1803,13 @@ impl Checker {
                     return true;
                 }
                 // Otherwise the type's own copy operation.
-                return self.has_declared_clone(ty);
+                let declared = self.has_declared_clone(ty);
+                if declared && ty.has_type_parameters() {
+                    if let Some(assumed) = &mut self.assumed_clones {
+                        assumed.push(ty.clone());
+                    }
+                }
+                return declared;
             }
             Some(MarkerTrait::Serializable) => return self.satisfies_serializable(ty),
             Some(MarkerTrait::Send) => return self.type_is_send(ty),
@@ -1809,6 +1843,7 @@ impl Checker {
         {
             return true;
         }
+        let assumed = self.assumed_clones.as_ref().map_or(0, Vec::len);
         let satisfied = self.with_trait_proof(
             TraitProofKind::Conformance,
             ty,
@@ -1817,6 +1852,8 @@ impl Checker {
         );
         if satisfied {
             self.proven_conformance.extend(query);
+        } else if let Some(clones) = &mut self.assumed_clones {
+            clones.truncate(assumed);
         }
         satisfied
     }

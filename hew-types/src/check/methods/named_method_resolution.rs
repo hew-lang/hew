@@ -710,6 +710,7 @@ impl Checker {
                 match self.record_clone_admissibility(*head, type_args, span) {
                     RecordCloneAdmissibility::Admissible => {
                         let record_ty = receiver_ty.clone();
+                        self.require_element_copy("clone", "value", receiver_ty, span);
                         self.record_method_call_rewrite(
                             span,
                             MethodCallRewrite::RecordCloneInplace {
@@ -794,6 +795,7 @@ impl Checker {
                         // The concrete copy path is selected per-mono in MIR
                         // (`subst_ty(T)` → value-class dispatch).
                         let param_ty = receiver_ty.clone();
+                        self.require_element_copy("clone", "value", receiver_ty, span);
                         self.record_method_call_rewrite(
                             span,
                             MethodCallRewrite::RecordCloneInplace {
@@ -813,6 +815,7 @@ impl Checker {
                         // keyed by the monomorphized layout, so a generic
                         // instantiation never registers a dead bare key.
                         let enum_ty = receiver_ty.clone();
+                        self.require_element_copy("clone", "value", receiver_ty, span);
                         self.record_method_call_rewrite(
                             span,
                             MethodCallRewrite::RecordCloneInplace {

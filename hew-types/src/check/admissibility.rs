@@ -1304,6 +1304,22 @@ impl Checker {
         }
     }
 
+    /// What stops `operation` from copying the `part` of type `ty`. When a type
+    /// parameter's bound answers, each instantiation owes the copy.
+    pub(super) fn copied_element_blocker(
+        &mut self,
+        ty: &Ty,
+        operation: &str,
+        part: &'static str,
+        span: &Span,
+    ) -> Option<ElementCopyBlocker> {
+        let blocker = self.element_clone_blocker(ty);
+        if blocker.is_none() {
+            self.require_element_copy(operation, part, ty, span);
+        }
+        blocker
+    }
+
     /// A copy-requiring operation reached a value whose type is a type
     /// parameter with no `Clone` bound. The declaration, not whichever
     /// instantiation happens to be copyable, owns that obligation (spec
@@ -1388,7 +1404,9 @@ impl Checker {
         if matches!(resolved, Ty::Error) {
             return false;
         }
-        let Some(blocker) = self.element_clone_blocker(&resolved) else {
+        let Some(blocker) =
+            self.copied_element_blocker(&resolved, "xs[a..b]", "vector's elements", span)
+        else {
             return true;
         };
         if let Some(param) = blocker.unbounded_param() {
@@ -1416,7 +1434,9 @@ impl Checker {
     /// so an element with no clone has no `append`; moving the elements one
     /// by one with the consuming iterator is the way to join them.
     pub(super) fn validate_vec_append_element_clone_type(&mut self, ty: &Ty, span: &Span) -> bool {
-        let Some(blocker) = self.element_clone_blocker(ty) else {
+        let Some(blocker) =
+            self.copied_element_blocker(ty, "Vec.append", "vector's elements", span)
+        else {
             return true;
         };
         if let Some(param) = blocker.unbounded_param() {
@@ -1456,11 +1476,11 @@ impl Checker {
             return self.vec_iteration_element_mode(&resolved, span);
         }
         let Some(blocker) = self.element_clone_blocker(&resolved) else {
-            return Some(if self.clone_proven_element(&resolved) {
-                VecIterationMode::Clone
-            } else {
-                VecIterationMode::Borrow
-            });
+            if !self.clone_proven_element(&resolved) {
+                return Some(VecIterationMode::Borrow);
+            }
+            self.require_element_copy("Vec.get", "element", &resolved, span);
+            return Some(VecIterationMode::Clone);
         };
         if let Some(param) = blocker.unbounded_param() {
             let param = param.to_string();
@@ -1492,9 +1512,11 @@ impl Checker {
         span: &Span,
     ) {
         let type_param_bounds = self.active_param_bounds();
+        let owner = self.current_callable_declaration();
         self.deferred_collection_value_copy
             .entry(SpanKey::in_module(span, self.current_module_idx))
             .or_insert_with(|| super::types::DeferredCollectionValueCopy {
+                owner,
                 span: span.clone(),
                 val_ty: ty.clone(),
                 collection,
@@ -1524,7 +1546,14 @@ impl Checker {
             self.defer_collection_value_copy(ty, collection, operation, span);
             return true;
         }
-        if let Some(blocker) = self.element_clone_blocker(ty) {
+        let part = if collection == BuiltinType::HashMap {
+            "map's values"
+        } else {
+            "set's elements"
+        };
+        if let Some(blocker) =
+            self.copied_element_blocker(ty, operation.trim_end_matches("()"), part, span)
+        {
             if let Some(param) = blocker.unbounded_param() {
                 let param = param.to_string();
                 let operation = operation.to_string();

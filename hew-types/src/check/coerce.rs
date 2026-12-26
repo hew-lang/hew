@@ -972,7 +972,10 @@ impl Checker {
             // Clone requires a concrete copy recipe. A resource may have
             // entirely copyable fields and still have only one owner.
             let satisfied = if predicate == crate::Predicate::Clone {
-                self.type_satisfies_bound(concrete_type, &TraitRef::from_object_bound(bound)?)
+                let clone = TraitRef::from_object_bound(bound)?;
+                self.prove_with_clones(span, |checker| {
+                    checker.type_satisfies_bound(concrete_type, &clone)
+                })
             } else {
                 self.type_has_marker(
                     concrete_type,
@@ -1014,7 +1017,9 @@ impl Checker {
         // match path so a bare `impl T { fn ... }` that structurally
         // satisfies a trait also fills the table.
         let predicate = TraitRef::from_object_bound(bound)?;
-        let nominal_impl = self.type_implements_trait_ref(concrete_type, &predicate);
+        let nominal_impl = self.prove_with_clones(span, |checker| {
+            checker.type_implements_trait_ref(concrete_type, &predicate)
+        });
         let structural_ok =
             !nominal_impl && self.type_structurally_satisfies_bound(concrete_type, &predicate);
         if !nominal_impl && !structural_ok {

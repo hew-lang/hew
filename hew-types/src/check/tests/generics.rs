@@ -4004,6 +4004,7 @@ fn generic_structural_eq_dedup_distinguishes_equal_spans_in_different_modules() 
         Some(declaration),
         vec![crate::check::types::GenericRequirement {
             kind: crate::check::types::GenericRequirementKind::Eq,
+            clone_params: vec![],
             ty: Ty::builtin_named(crate::BuiltinType::Option, vec![type_param]),
             owner_type_params: vec![crate::ParamHead::for_test("T")],
             span: 0..1,
@@ -5163,6 +5164,16 @@ fn an_unmet_condition_of_an_impl_is_named_where_it_fails() {
             conditional_display,
             "B { t: B { t: Z {} } }.twice()",
             "implement `Display` for `Z`",
+        ),
+        (
+            "trait Base { fn n(self) -> i64; \
+             fn twice(self) -> i64 where Self: Display { self.n() * 2 } }\n\
+             type B<T> { t: T; }\n\
+             impl<T: Display> Display for B<T> { fn fmt(self) -> string { \"b\" } }\n\
+             impl<T> Base for B<T> { fn n(self) -> i64 { 3 } }\n\
+             fn both<U>(b: B<U>) -> i64 { b.twice() }\n",
+            "both(B { t: 1 })",
+            "add the bound `U: Display`",
         ),
         (
             conditional_display,

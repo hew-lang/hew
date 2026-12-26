@@ -35,7 +35,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_BARE_VARIANT_EXPR`](E_BARE_VARIANT_EXPR.md)                                     | An enum variant was named on its own, without `.` or its enum's name.                                                     |
 | [`E_BARE_VARIANT_PATTERN`](E_BARE_VARIANT_PATTERN.md)                               | A pattern named an enum variant on its own, without `.` or its enum's name.                                               |
 | [`E_BINARY_OPERAND_TYPES`](E_BINARY_OPERAND_TYPES.md)                               | An operator was applied to operands of types it does not accept together.                                                 |
-| [`E_BLANKET_IMPL`](E_BLANKET_IMPL.md)                                               | A trait was implemented for a bare type parameter.                                                                        |
+| [`E_BLANKET_IMPL`](E_BLANKET_IMPL.md)                                               | An impl targets a bare type parameter.                                                                                    |
 | [`E_BLOCKING_ON_SIGNATURE`](E_BLOCKING_ON_SIGNATURE.md)                             | A blocking C call must borrow exactly one opaque resource.                                                                |
 | [`E_BLOCK_STATEMENT_OPERAND`](E_BLOCK_STATEMENT_OPERAND.md)                         | A block at the start of a statement was used as the left side of an operator.                                             |
 | [`E_BLOCK_STATEMENT_VALUE`](E_BLOCK_STATEMENT_VALUE.md)                             | A block at the start of a statement produced a value that is thrown away.                                                 |

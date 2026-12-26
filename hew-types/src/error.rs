@@ -1401,7 +1401,7 @@ pub enum TypeErrorKind {
     OrphanImpl,
     /// A written impl of `Send` or `Sync`, which the compiler derives
     DerivedPredicateImpl,
-    /// A trait impl whose receiver is a bare type parameter
+    /// An impl whose receiver is a bare type parameter
     BlanketImpl,
     /// Feature is not available on the selected compilation target
     PlatformLimitation,
@@ -2278,7 +2278,7 @@ impl TypeErrorKind {
             Self::DerivedPredicateImpl => {
                 "`Send` or `Sync` was implemented by hand; the compiler derives them."
             }
-            Self::BlanketImpl => "A trait was implemented for a bare type parameter.",
+            Self::BlanketImpl => "An impl targets a bare type parameter.",
             Self::PlatformLimitation => {
                 "Feature is unavailable or restricted on the selected compilation target."
             }

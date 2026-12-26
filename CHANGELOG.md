@@ -457,13 +457,17 @@
   divides a large program and compiles its parts in parallel, unless the build
   uses `-g`, AddressSanitizer, `--emit-llvm` or `--emit-obj`.
 
+### Changed
+
+- An impl that targets a bare type parameter, `impl<T> Trait for T` or
+  `impl<T> T`, is reported by the checker as `E_BLANKET_IMPL`, with the rest of
+  the program's errors, instead of failing later in lowering.
+
 ### Changed (breaking)
 
 - A written `impl Send` or `impl Sync` is refused with
   `E_DERIVED_PREDICATE_IMPL`. The compiler derives both from a type's fields,
   and a written impl let a type holding an `Rc` cross an actor boundary.
-- A trait impl for a bare type parameter is refused with `E_BLANKET_IMPL`;
-  it was accepted and applied to no type.
 - A trait method's `where Self: ..` clause is proved at each call and at each
   coercion to `dyn` of the trait. A receiver that does not satisfy it was
   accepted, so a default could send an `Rc` to another actor or fail inside

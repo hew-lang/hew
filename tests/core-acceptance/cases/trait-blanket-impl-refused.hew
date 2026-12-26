@@ -1,4 +1,4 @@
-// A trait impl over a bare type parameter is refused at the impl: methods are
+// An impl over a bare type parameter is refused at the impl: methods are
 // selected by the receiver's type, so it would apply to no type.
 trait Ranked {
     fn rank(self) -> i64;
@@ -17,6 +17,12 @@ trait Shown {
 impl<T: Display> Shown for T {
     fn shown(self) -> string {
         f"<{self}>"
+    }
+}
+
+impl<T> T {
+    fn first(self) -> i64 {
+        0
     }
 }
 

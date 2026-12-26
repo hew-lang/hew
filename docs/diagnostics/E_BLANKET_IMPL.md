@@ -1,10 +1,10 @@
 # E_BLANKET_IMPL
 
-A trait was implemented for a bare type parameter.
+An impl targets a bare type parameter.
 
 A method call selects an implementation by the receiver's type, so
-`impl<T> Trait for T` names no type the call could select it for. Hew has no
-blanket impls.
+`impl<T> Trait for T`, or an inherent `impl<T> T`, names no type the call could
+select it for. Hew has no blanket impls.
 
 ## Example
 

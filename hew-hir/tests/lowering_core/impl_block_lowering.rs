@@ -359,45 +359,6 @@ fn projected_impl_conditions_lower_local_and_imported_methods() {
 }
 
 #[test]
-fn impl_block_blanket_impl_emits_fail_closed_shape_diagnostic() {
-    // Fail-closed boundary: blanket impls (`impl<T> Trait for T`) require
-    // specialization infrastructure that is not in V0b. The diagnostic must
-    // surface as a precise `ImplBlockShapeNotLowered { shape: "blanket impl
-    // ..." }` rather than fall through to the generic `top-level-item`
-    // catch-all.
-    let output = lower_rejected_shape(
-        r"
-        pub trait Eq {
-            fn eq(self, b: Self) -> bool;
-        }
-
-        impl<T> Eq for T {
-            fn eq(self, b: T) -> bool {
-                true
-            }
-        }
-        ",
-    );
-
-    let shape_diag = output.diagnostics.iter().find_map(|d| {
-        if let HirDiagnosticKind::ImplBlockShapeNotLowered { shape } = &d.kind {
-            Some(shape.clone())
-        } else {
-            None
-        }
-    });
-    assert!(
-        matches!(
-            shape_diag.as_deref(),
-            Some(s) if s.starts_with("blanket impl")
-        ),
-        "V0b must surface a precise shape diagnostic for blanket impls; got \
-         shape diagnostic: {shape_diag:?} out of full diagnostics: {:#?}",
-        output.diagnostics,
-    );
-}
-
-#[test]
 fn impl_block_non_nominal_target_emits_fail_closed_shape_diagnostic() {
     // Fail-closed boundary: impl targets must be a named nominal type. Tuple,
     // array, function, and trait-object targets are not yet supported. The

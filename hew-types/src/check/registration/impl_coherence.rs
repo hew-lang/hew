@@ -244,15 +244,14 @@ impl Checker {
             );
             return self.reject_source_impl(declaration, error);
         }
-        if owner.is_some()
-            && matches!(&target, crate::Ty::Named { head: crate::TypeHead::Param(_), args } if args.is_empty())
+        if matches!(&target, crate::Ty::Named { head: crate::TypeHead::Param(_), args } if args.is_empty())
         {
             let error = TypeError::new(
                 TypeErrorKind::BlanketImpl,
                 span.clone(),
-                "a trait impl cannot target a bare type parameter: methods are selected by the \
-                 receiver's type, so `impl<T> Trait for T` would apply to no type; implement the \
-                 trait for each type that needs it"
+                "an impl cannot target a bare type parameter: methods are selected by the \
+                 receiver's type, so `impl<T> .. for T` would apply to no type; write the impl \
+                 for each type that needs it"
                     .to_string(),
             );
             return self.reject_source_impl(declaration, error);

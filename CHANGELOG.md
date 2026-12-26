@@ -156,9 +156,11 @@
   playground runs such a `Clone` as an ordinary call, so it reaches the same
   depth as a direct recursion. It used to stop with an internal error after a
   few hundred links.
-- A deep `Clone` takes time in proportion to its depth. Each nested `Clone`
-  shares the cancellation of the copy it runs in, where it used to subscribe
-  again to every enclosing level, so a copy of 8,000 links took seconds.
+- A deep `Clone` no longer subscribes again to every enclosing level at each
+  link: each nested `Clone` shares the cancellation of the copy it runs in. A
+  copy of 8,000 links took 9.6 seconds and now takes a fraction of one. A
+  `Clone` body that enters `scope ... handle failure` at each link still pays
+  for every level it is nested in.
 - `math.min`, `math.max` and `math.abs` work inside a generic body such as
   `fn bigger<T: Num>(a: T, b: T) -> T { math.max(a, b) }`, where they failed
   inside the compiler, and at every `Num` type: all integer widths, signed

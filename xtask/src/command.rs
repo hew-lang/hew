@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -20,6 +20,8 @@ const END_GRACE: Duration = Duration::from_secs(2);
 pub(crate) enum CommandResult {
     Completed {
         status: ExitStatus,
+        /// How the command ended: its exit code, or the signal that killed it.
+        ended: String,
         stdout: String,
         stderr: String,
     },
@@ -46,12 +48,14 @@ fn run_until(command: &mut Command, expired: impl FnMut() -> bool) -> Result<Com
         .map_err(|err| format!("create command stderr capture: {err}"))?;
     command.stdout(Stdio::from(stdout_file));
     command.stderr(Stdio::from(stderr_file));
+    let started = SystemTime::now();
     let status = supervise(command, expired)?;
     let stdout = read_capture(&stdout_path, "stdout")?;
     let stderr = read_capture(&stderr_path, "stderr")?;
     Ok(match status {
         Some(status) => CommandResult::Completed {
             status,
+            ended: hew_testutil::exit::describe(status, command.get_program(), started),
             stdout,
             stderr,
         },

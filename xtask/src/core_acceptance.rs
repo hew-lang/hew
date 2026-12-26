@@ -1278,18 +1278,16 @@ fn compiler_fingerprint(hew_bin: &Path) -> Result<String> {
         Command::new(hew_bin).arg("--version"),
         Duration::from_secs(10),
     )? {
+        CommandResult::Completed { status, stdout, .. } if status.success() => {
+            Ok(stdout.trim().to_string())
+        }
         CommandResult::Completed {
-            status,
-            stdout,
-            stderr: _,
-        } if status.success() => Ok(stdout.trim().to_string()),
-        CommandResult::Completed {
-            status,
+            ended,
             stdout,
             stderr,
+            ..
         } => Err(format!(
-            "environment failure: compiler fingerprint exited {:?}: {}{}",
-            status.code(),
+            "environment failure: compiler fingerprint {ended}: {}{}",
             summarise(&stdout),
             summarise(&stderr)
         )),
@@ -1397,13 +1395,14 @@ impl Runner<'_> {
             }
             CommandResult::Completed {
                 status,
+                ended,
                 stdout,
                 stderr,
             } => {
                 let Some(actual_exit) = status.code() else {
                     let _ = writeln!(
                         log,
-                        "FAIL {} profile={} class=compiler-crash{}{}",
+                        "FAIL {} profile={} class=compiler-crash ended=\"{ended}\"{}{}",
                         case.id,
                         case.kind.label(),
                         summarise(&stdout),
@@ -1688,6 +1687,7 @@ impl Runner<'_> {
             }
             CommandResult::Completed {
                 status,
+                ended,
                 stdout,
                 stderr,
             } if !status.success() => {
@@ -1701,11 +1701,10 @@ impl Runner<'_> {
                 };
                 let _ = writeln!(
                     log,
-                    "FAIL {} profile={} class={} exit={:?}{}{}",
+                    "FAIL {} profile={} class={} ended=\"{ended}\"{}{}",
                     case.id,
                     profile.label(),
                     class,
-                    status.code(),
                     summarise(&stdout),
                     summarise(&stderr)
                 );
@@ -1845,12 +1844,13 @@ impl Runner<'_> {
             }
             CommandResult::Completed {
                 status,
+                ended,
                 stdout,
                 stderr,
             } if status.code().is_none() => {
                 let _ = writeln!(
                     log,
-                    "FAIL {} profile={} class=program-crash{}{}",
+                    "FAIL {} profile={} class=program-crash ended=\"{ended}\"{}{}",
                     case.id,
                     profile_label,
                     summarise(&stdout),
@@ -1862,6 +1862,7 @@ impl Runner<'_> {
                 status,
                 stdout,
                 stderr,
+                ..
             } => {
                 let actual_exit = status.code().expect("checked above");
                 Outcome::of(self.report_run(

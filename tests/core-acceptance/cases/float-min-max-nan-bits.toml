@@ -1,0 +1,11 @@
+[[case]]
+id = "float-min-max-nan-bits"
+intent = "Of two NaNs, math.min and math.max return the second operand bit for bit, with constant and runtime operands, and vec.min and vec.max keep their answer, on every engine and optimisation level."
+source = "cases/float-min-max-nan-bits.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "+nan -nan +nan -nan\n+nan -nan +nan -nan\n+nan -nan\n"
+exit = 0

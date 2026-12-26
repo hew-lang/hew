@@ -69,13 +69,12 @@ impl HewTraitObject {
         }
     }
 
-    unsafe fn detach(&mut self) -> Result<(), i32> {
-        // SAFETY: caller lends an exclusive carrier. Its physical interest
-        // keeps the immutable source alive until the copy has been published.
+    /// A box of its own holding the payload's Clone, charged to the current
+    /// owner. The source is unchanged, and on failure nothing was published.
+    unsafe fn fresh_copy(&self) -> Result<Self, i32> {
+        // SAFETY: the caller's carrier keeps the immutable source alive until
+        // the copy has been published.
         unsafe {
-            if self.owners().load(Ordering::Acquire) == 1 {
-                return Ok(());
-            }
             let table = &*self.vtable;
             let layout = &*table.value_layout;
             if layout.clone_fn.is_none() && layout.ownership_kind != HewTypeOwnershipKind::Plain {
@@ -117,10 +116,21 @@ impl HewTraitObject {
                 backing.commit(shared_base(data, table) as usize);
             }
             crate::observe::record_dyn_detach(table.size_of);
+            Ok(fresh)
+        }
+    }
+
+    unsafe fn detach(&mut self) -> Result<(), i32> {
+        // SAFETY: caller lends an exclusive carrier, which pins the source.
+        unsafe {
+            if self.owners().load(Ordering::Acquire) == 1 {
+                return Ok(());
+            }
+            let fresh = self.fresh_copy()?;
             // The descriptor lease stays with this carrier. Other workers
             // may have dropped every other interest during the clone.
             if self.last_owner() {
-                (table.drop_in_place)(self.data);
+                ((*self.vtable).drop_in_place)(self.data);
                 self.free_storage(true);
             }
             *self = fresh;
@@ -166,6 +176,29 @@ pub unsafe extern "C" fn hew_dyn_shared_retain(data: *mut u8, vtable: *const Hew
 pub unsafe extern "C" fn hew_dyn_shared_detach(slot: *mut HewTraitObject) -> i32 {
     // SAFETY: the caller holds the slot exclusively through publication.
     unsafe { (*slot).detach() }.err().unwrap_or(0)
+}
+
+/// Initialize `dest` with a box of its own holding the payload's Clone, for
+/// the source's `.clone()`. Failure leaves `dest` uninitialized and the
+/// source unchanged.
+/// # Safety
+/// `source` is a live shared carrier the caller lends; `dest` is writable.
+#[no_mangle]
+pub unsafe extern "C" fn hew_dyn_shared_clone(
+    source: *const HewTraitObject,
+    dest: *mut HewTraitObject,
+) -> i32 {
+    // SAFETY: the lent carrier pins the source and its descriptor.
+    unsafe {
+        match (*source).fresh_copy() {
+            Ok(fresh) => {
+                CodeRoot::retain_for_carrier((*(*fresh.vtable).value_layout).code_owner);
+                dest.write(fresh);
+                0
+            }
+            Err(status) => status,
+        }
+    }
 }
 
 /// Release the unique storage after a consuming method took its contents.

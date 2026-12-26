@@ -140,9 +140,11 @@ impl Builder<'_, '_> {
                     if let Ok((_, fields)) = self.service.checked_facts.record_fields(&ty) {
                         pending.extend(fields.into_iter().map(|(_, ty)| ty));
                     }
-                    if let Ok((_, variants)) =
-                        super::concrete_variant_shape(self.service.module, &ty)
-                    {
+                    if let Ok((_, variants)) = super::concrete_variant_shape(
+                        self.service.module,
+                        &self.service.checked_facts,
+                        &ty,
+                    ) {
                         pending.extend(
                             variants
                                 .into_iter()

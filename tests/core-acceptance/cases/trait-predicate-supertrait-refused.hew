@@ -1,0 +1,50 @@
+// An impl of a trait whose supertrait is a compiler predicate is refused for a
+// type the predicate does not hold of, exactly as a bound would refuse it, and
+// the refused impl does not make the type satisfy the predicate.
+trait Dup: Clone {
+}
+
+trait Same: Eq {
+}
+
+trait Ranked: Ord {
+}
+
+trait Plainly: Copy {
+}
+
+#[resource]
+type Res {
+    tag: i64;
+}
+
+impl Res {
+    fn close(consume self) {
+        println(f"close {self.tag}");
+    }
+}
+
+type Shared {
+    cell: Rc<i64>;
+}
+
+indirect enum Tree {
+    Leaf(i64);
+    Node(Tree, Tree);
+}
+
+impl Dup for Res {}
+
+impl Same for Tree {}
+
+impl Ranked for Shared {}
+
+impl Plainly for Shared {}
+
+fn lower<T: Ord>(a: T, b: T) -> bool {
+    a < b
+}
+
+fn main() {
+    println(lower(Shared { cell: Rc.new(1) }, Shared { cell: Rc.new(2) }));
+}

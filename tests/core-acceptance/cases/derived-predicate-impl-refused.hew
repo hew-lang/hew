@@ -1,0 +1,31 @@
+// `Send` and `Sync` are derived from a type's fields and cannot be written. A
+// written `impl Send` would otherwise carry an `Rc` across an actor boundary.
+trait Shown: Send {
+}
+
+fn sent<T: Shown>(consume value: T) {
+    let holder = actor move |n: i64| {
+        let _kept = value;
+        println(n);
+    };
+    let _ = holder(1);
+    stop(holder);
+    stopped(holder);
+}
+
+type Cell {
+    slot: Rc<i64>;
+}
+
+impl Send for Cell {}
+
+impl Sync for Cell {}
+
+impl Shown for Cell {}
+
+fn main() {
+    let shared = Rc.new(4);
+    let c = Cell { slot: shared.clone() };
+    sent(c);
+    println(shared.get());
+}

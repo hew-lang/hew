@@ -6,6 +6,7 @@
     reason = "submodules mirror the legacy check namespace during the split"
 )]
 use super::*;
+use crate::check::expressions::MAX_TRAIT_PROOF_QUERIES;
 use crate::type_facts::{ImplMethodSlot, SelectedTraitMethod, ValueCapability};
 
 struct MatchedTraitImpl {
@@ -310,11 +311,34 @@ impl Checker {
         self.fn_sigs.get(&self.current_callable_declaration()?)
     }
 
-    /// Whether each type parameter's bounds come from its declaration alone,
-    /// with no enclosing frame or signature adding to them. A proof about a
-    /// parameter then means the same wherever it is asked.
-    fn binders_answer_alone(&self) -> bool {
-        self.current_type_param_bounds.is_empty() && self.checking_signature().is_none()
+    /// The bounds written on `param`, which every use of its declaration
+    /// proves, in the order the scopes give them.
+    pub(in crate::check) fn written_bounds_of(&self, param: crate::TypeParamId) -> Vec<TraitRef> {
+        let mut found: Vec<TraitRef> = Vec::new();
+        let frames = self.current_type_param_bounds.iter();
+        let signature = self.checking_signature().map(|sig| &sig.bounds);
+        // The binder's own declaration: a function's signature, or a type,
+        // actor, trait or impl whose bounds hold in every body it encloses.
+        let declaration = param.declaration_owner().and_then(|owner| {
+            self.fn_sigs
+                .get(&owner)
+                .map(|sig| &sig.bounds)
+                .or_else(|| {
+                    self.type_defs
+                        .get(&crate::NominalId::of_declaration(owner))
+                        .map(|definition| &definition.bounds)
+                })
+                .or_else(|| self.trait_info(owner).map(|info| &info.bounds))
+                .or_else(|| self.impl_bounds.get(&owner))
+        });
+        for bounds in frames.chain(signature).chain(declaration) {
+            for bound in bounds.of(param) {
+                if !found.contains(bound) {
+                    found.push(bound.clone());
+                }
+            }
+        }
+        found
     }
 
     /// The parameter's declaration-owned bounds, plus the enclosing frames
@@ -329,26 +353,9 @@ impl Checker {
                     .map(|trait_id| self.trait_self_application(trait_id)),
             );
         }
-        let frames = self.current_type_param_bounds.iter();
-        let signature = self.checking_signature().map(|sig| &sig.bounds);
-        // The binder's own declaration: a function's signature, or a type
-        // or actor whose bounds hold in every body it encloses.
-        let declaration = param.declaration_owner().and_then(|owner| {
-            self.fn_sigs.get(&owner).map(|sig| &sig.bounds).or_else(|| {
-                self.type_defs
-                    .get(&crate::NominalId::of_declaration(owner))
-                    .map(|definition| &definition.bounds)
-            })
-        });
-        for bounds in frames.chain(signature).chain(declaration) {
-            for bound in bounds.of(param) {
-                if !found.contains(bound) {
-                    found.push(bound.clone());
-                }
-            }
-        }
+        found.extend(self.written_bounds_of(param));
         if let Some(((base, trait_id, associated), args)) =
-            self.associated_schema_parameters.projection_for_id(param)
+            self.registry.associated_types.projection_for_id(param)
         {
             for bound in
                 self.declared_associated_bounds(&Ty::param(base), trait_id, args, associated)
@@ -368,15 +375,15 @@ impl Checker {
             })
             .map(Ty::param)
             .or_else(|| {
-                self.associated_schema_parameters
-                    .projection_for_id(param)
-                    .map(|((base, trait_id, associated), args)| Ty::AssocType {
+                self.registry.associated_types.projection_for_id(param).map(
+                    |((base, trait_id, associated), args)| Ty::AssocType {
                         base: Box::new(Ty::param(base)),
                         trait_id,
                         trait_name: self.defs.path(trait_id).into(),
                         trait_args: args.into(),
                         assoc_name: associated.as_str().into(),
-                    })
+                    },
+                )
             });
         let mut applied = Vec::new();
         for bound in found {
@@ -683,6 +690,23 @@ impl Checker {
         agree
     }
 
+    /// Whether `ty` is a bare parameter or an associated projection.
+    pub(in crate::check) fn is_abstract_leaf(ty: &Ty) -> bool {
+        matches!(ty, Ty::Named { head: crate::TypeHead::Param(_), args } if args.is_empty())
+            || matches!(ty, Ty::AssocType { .. })
+    }
+
+    /// Whether an abstract leaf, a bare parameter or an associated
+    /// projection, carries `marker` through its bounds in scope.
+    pub(in crate::check) fn leaf_carries_marker(&self, leaf: &Ty, marker: MarkerTrait) -> bool {
+        self.active_bounds_for_type(leaf).iter().any(|bound| {
+            let carried = self.trait_marker(bound.trait_id);
+            // A total order is a partial one.
+            carried == Some(marker)
+                || (marker == MarkerTrait::PartialOrd && carried == Some(MarkerTrait::Ord))
+        })
+    }
+
     /// Whether a binder in scope carries a bound that is `marker`.
     pub(in crate::check) fn param_carries_marker(
         &self,
@@ -692,6 +716,21 @@ impl Checker {
         self.active_bounds_of(param)
             .iter()
             .any(|bound| self.trait_marker(bound.trait_id) == Some(marker))
+    }
+
+    /// Whether an abstract type, a binder or a projection of one, declares
+    /// `marker`. `None` for a type with structure or a declaration of its own.
+    pub(in crate::check) fn abstract_type_carries_marker(
+        &self,
+        ty: &Ty,
+        marker: MarkerTrait,
+    ) -> Option<bool> {
+        let ty = self.normalize_preserving_aliases(ty);
+        (Self::bare_param(&ty).is_some() || matches!(ty, Ty::AssocType { .. })).then(|| {
+            self.active_bounds_for_type(&ty)
+                .iter()
+                .any(|bound| self.trait_marker(bound.trait_id) == Some(marker))
+        })
     }
 
     /// The key an impl files its conformance under: its target with the type
@@ -832,6 +871,18 @@ impl Checker {
         matches
     }
 
+    /// Run `prove`, whose exhausted trait proofs are reported at `span`.
+    pub(in crate::check) fn at_proof_site<T>(
+        &mut self,
+        span: &Span,
+        prove: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let outer = self.trait_proof_site.replace(span.clone());
+        let result = prove(self);
+        self.trait_proof_site = outer;
+        result
+    }
+
     fn with_trait_proof<T: Default>(
         &mut self,
         kind: TraitProofKind,
@@ -839,9 +890,6 @@ impl Checker {
         bound: &TraitRef,
         prove: impl FnOnce(&mut Self, &Ty, &TraitRef) -> T,
     ) -> T {
-        // Each ordinary obligation may open both a conformance query and an
-        // impl query. Bound strictly growing chains as well as equal cycles.
-        const MAX_PROOF_QUERIES: usize = 128;
         if self.active_trait_proofs.is_empty() {
             self.trait_proof_limit_reached = false;
         }
@@ -849,21 +897,32 @@ impl Checker {
             self.provisional_trait_proofs += 1;
             return T::default();
         }
-        if self.active_trait_proofs.len() >= MAX_PROOF_QUERIES {
+        // Bound strictly growing chains as well as equal cycles.
+        if self.active_trait_proofs.len() >= MAX_TRAIT_PROOF_QUERIES {
             self.provisional_trait_proofs += 1;
             self.trait_proof_limit_reached = true;
-            let span = self
-                .checking_declaration
-                .and_then(|id| self.defs.site(id))
-                .map_or(0..0, crate::DeclarationOccurrence::span);
+            let span = self.trait_proof_site.clone().unwrap_or_else(|| {
+                self.checking_declaration
+                    .and_then(|id| self.defs.site(id))
+                    .map_or(0..0, crate::DeclarationOccurrence::span)
+            });
             let (_, receiver, requested) = &self.active_trait_proofs[0];
             let message = format!(
-                "trait proof for `{}: {}` exceeded {MAX_PROOF_QUERIES} nested queries; \
-                 the required types may keep growing without a finite proof",
+                "E_LIMIT_SPECIALIZATION: proving `{}: {}` exceeded {MAX_TRAIT_PROOF_QUERIES} \
+                 nested trait proofs",
                 receiver.user_facing(),
                 self.trait_ref_display(requested),
             );
-            self.report_error(TypeErrorKind::InvalidOperation, &span, message);
+            self.report_error_with_suggestions(
+                TypeErrorKind::SpecializationLimit,
+                &span,
+                message,
+                vec![
+                    "use a type that nests less deeply, or an impl whose bounds do not need \
+                      an ever larger type"
+                        .to_string(),
+                ],
+            );
             return T::default();
         }
         let receiver = self
@@ -953,10 +1012,19 @@ impl Checker {
         key: &ResolvedTy,
         required: crate::DefId,
     ) -> Vec<(crate::DefId, TraitImplArgs)> {
+        // A compiler predicate holds by derivation or by its own impl, never
+        // through an impl of a trait that lists it as a supertrait: that
+        // impl is accepted only because the predicate already holds.
+        let predicate = crate::DefTable::as_predicate(required).is_some();
         self.trait_impls
             .iter()
             .filter(|((implemented, declared), _)| {
-                implemented == key && self.bound_provides(*declared, required)
+                implemented == key
+                    && if predicate {
+                        *declared == required
+                    } else {
+                        self.bound_provides(*declared, required)
+                    }
             })
             .flat_map(|((_, declared), rows)| rows.iter().cloned().map(move |row| (*declared, row)))
             .collect()
@@ -1180,6 +1248,13 @@ impl Checker {
         })
     }
 
+    /// Whether each type parameter's bounds come from its declaration alone,
+    /// with no enclosing frame or signature adding to them. A proof about a
+    /// parameter then means the same wherever it is asked.
+    fn binders_answer_alone(&self) -> bool {
+        self.current_type_param_bounds.is_empty() && self.checking_signature().is_none()
+    }
+
     /// Resolve one statically dispatched trait slot, including the bindings
     /// established while proving the receiver and applied trait together.
     pub(crate) fn select_trait_method(
@@ -1368,6 +1443,96 @@ impl Checker {
         matched
     }
 
+    /// The condition that keeps a declared impl of `bound` from applying to
+    /// `ty`: for `Pair<Z>: Display` under `impl<T: Display> Display for
+    /// Pair<T>`, that is `Z: Display`. `None` when no impl covers `ty`.
+    pub(in crate::check) fn unmet_impl_condition(
+        &mut self,
+        ty: &Ty,
+        bound: &TraitRef,
+    ) -> Option<(Ty, TraitRef)> {
+        fn holds(ty: &Ty, part: &Ty) -> bool {
+            ty.any_child(&|child| child == part || holds(child, part))
+        }
+        let ty = self.normalize_preserving_aliases(ty);
+        let (part, condition) = self.unmet_condition_of_impl(&ty, bound)?;
+        // A smaller part can have an impl with a condition of its own.
+        if holds(&ty, &part) {
+            if let Some(inner) = self.unmet_impl_condition(&part, &condition) {
+                return Some(inner);
+            }
+        }
+        Some((part, condition))
+    }
+
+    /// Why `ty` has no `method`, when a trait impl gives it one under a
+    /// condition that `ty` does not meet.
+    pub(in crate::check) fn conditional_method_help(
+        &mut self,
+        ty: &Ty,
+        method: &str,
+    ) -> Option<String> {
+        let key = Self::impl_self_key(ty)?;
+        let mut declared: Vec<_> = self
+            .trait_impls
+            .keys()
+            .filter(|(implemented, _)| *implemented == key)
+            .map(|(_, declared)| *declared)
+            .collect();
+        declared.sort_unstable();
+        declared.into_iter().find_map(|declared| {
+            self.lookup_trait_method_with_origin(declared, method)?;
+            let (part, condition) = self.unmet_impl_condition(ty, &TraitRef::bare(declared))?;
+            let mut help = format!(
+                "`impl {}` supplies `{method}` only when `{}: {}`",
+                self.defs.display(declared),
+                part.user_facing(),
+                self.trait_ref_display(&condition),
+            );
+            if part.is_instant() && self.arithmetic_trait(condition.trait_id) {
+                help.push_str("; ");
+                help.push_str(super::types::INSTANT_OPERATOR_HELP);
+            }
+            Some(help)
+        })
+    }
+
+    fn unmet_condition_of_impl(
+        &mut self,
+        receiver: &Ty,
+        bound: &TraitRef,
+    ) -> Option<(Ty, TraitRef)> {
+        let key = Self::impl_self_key(receiver)?;
+        for (_, row) in self.impls_providing(&key, bound.trait_id) {
+            let snapshot = self.subst.snapshot();
+            let substitutions: HashMap<_, _> = row
+                .params
+                .iter()
+                .map(|parameter| (*parameter, Ty::Var(TypeVar::fresh())))
+                .collect();
+            let target = row.target.substitute_type_params_parallel(&substitutions);
+            let unmet = if self.impl_receiver_matches(&target, receiver) {
+                let bounds = row
+                    .bounds
+                    .map_types(|ty| ty.substitute_type_params_parallel(&substitutions));
+                let unmet = bounds.iter().find_map(|(subject, condition)| {
+                    let argument = self.impl_bound_subject(*subject, &substitutions, &bounds)?;
+                    (!argument.has_inference_var()
+                        && !self.type_satisfies_bound(&argument, condition))
+                    .then(|| (argument, condition.clone()))
+                });
+                unmet
+            } else {
+                None
+            };
+            self.subst.restore(snapshot);
+            if unmet.is_some() {
+                return unmet;
+            }
+        }
+        None
+    }
+
     pub(in crate::check) fn impl_bound_subject(
         &mut self,
         subject: crate::TypeParamId,
@@ -1380,14 +1545,16 @@ impl Checker {
         {
             return Some(self.normalize_preserving_aliases(argument));
         }
-        let ((base, trait_id, associated), args) = self
-            .associated_schema_parameters
-            .projection_for_id(subject)?;
-        let args = super::generic_schema::substitute_projection_arguments(args, substitutions);
+        let ((base, trait_id, associated), args) =
+            self.registry.associated_types.projection_for_id(subject)?;
+        let args = args
+            .iter()
+            .map(|argument| self.instantiate_schema_type(argument, substitutions))
+            .collect();
         let receiver = self.impl_bound_subject(base.id, substitutions, bounds)?;
         let selected = TraitRef {
             trait_id,
-            args: args.into_vec(),
+            args,
             assoc: Vec::new(),
         };
         let mut applications: Vec<_> = bounds
@@ -1458,7 +1625,8 @@ impl Checker {
                         .map(|arg| self.normalize_for_use(arg).materialize_literal_defaults())
                         .collect();
                     return self
-                        .associated_schema_parameters
+                        .registry
+                        .associated_types
                         .implementation(
                             &receiver.materialize_literal_defaults(),
                             application.trait_id,
@@ -1624,6 +1792,26 @@ impl Checker {
         crate::unify::unify_exact(&mut self.subst, &expected, &actual).is_ok()
     }
 
+    /// Prove a bound with `proof` for a use at `span`. A proof that takes a
+    /// type for `Clone` because its parameters are owes that type at each
+    /// instantiation: a written impl can satisfy a parameter's bound without
+    /// giving a type that holds the parameter a copy.
+    pub(in crate::check) fn prove_with_clones(
+        &mut self,
+        span: &Span,
+        proof: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
+        let outer = self.assumed_clones.replace(Vec::new());
+        let proven = proof(self);
+        let assumed = std::mem::replace(&mut self.assumed_clones, outer);
+        if proven {
+            for ty in assumed.into_iter().flatten() {
+                self.require_clone(&ty, span);
+            }
+        }
+        proven
+    }
+
     /// Whether `ty` satisfies a bound: a compiler predicate by its structural
     /// rule, a declared trait by an impl (or a structural match for an
     /// argument-free trait), and a binder by its own bounds.
@@ -1632,6 +1820,15 @@ impl Checker {
             return true;
         }
         let marker = self.trait_marker(bound.trait_id);
+        // An associated type inside `ty` has the capabilities its trait
+        // declares for it, as a parameter has those of its bounds.
+        let bound_ty;
+        let ty = if marker.is_some() && ty.contains_assoc_type() {
+            bound_ty = self.intern_associated_schema_type(ty);
+            &bound_ty
+        } else {
+            ty
+        };
         // An unresolved or already-errored type says nothing about Display or
         // Clone; reporting it would cascade onto the first failure.
         let unknown = matches!(self.subst.resolve(ty), Ty::Var(_) | Ty::Error);
@@ -1645,18 +1842,18 @@ impl Checker {
                 if unknown {
                     return true;
                 }
-                if let Ty::Named {
-                    head: crate::TypeHead::Param(param),
-                    args,
-                } = &self.subst.resolve(ty)
-                {
-                    if args.is_empty() && self.param_carries_trait(param.id, bound.trait_id) {
-                        return true;
+                // A written impl, conditions proved under the bounds in scope.
+                if self.type_implements_trait_ref(ty, bound) {
+                    return true;
+                }
+                // Otherwise the type's own copy operation.
+                let declared = self.has_declared_clone(ty);
+                if declared && ty.has_type_parameters() {
+                    if let Some(assumed) = &mut self.assumed_clones {
+                        assumed.push(ty.clone());
                     }
                 }
-                return self
-                    .parameter_clone_kind(ty)
-                    .is_some_and(|clone| clone != crate::type_facts::CloneKind::None);
+                return declared;
             }
             Some(MarkerTrait::Serializable) => return self.satisfies_serializable(ty),
             Some(MarkerTrait::Send) => return self.type_is_send(ty),
@@ -1679,9 +1876,18 @@ impl Checker {
         if marker.is_some() {
             return self.type_satisfies_registered_bound(ty, bound);
         }
-        // A selection snapshot keeps each finished proof that no enclosing
-        // proof's provisional answer decided, so nested receivers are proven
-        // once each.
+        self.prove_conformance(ty, bound)
+    }
+
+    /// Prove a declared trait bound once per settled question. One record
+    /// keeps each settled conformance answer: a root proof drops what only
+    /// it established, and a selection snapshot also keeps answers that no
+    /// provisional result decided, so nested receivers are proven once each
+    /// across its queries.
+    fn prove_conformance(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
+        if self.active_trait_proofs.is_empty() {
+            self.conformance.retain(|_, answer| answer.lasting);
+        }
         let key = (
             self.subst.resolve(ty),
             TraitRef {
@@ -1696,31 +1902,52 @@ impl Checker {
         );
         // An inference variable's binding can still change, so only a
         // settled question has one answer.
-        let settled = self.binders_answer_alone()
-            && !key.0.has_inference_var()
+        let settled = !key.0.has_inference_var()
             && !key.1.args.iter().any(Ty::has_inference_var)
             && !key.1.assoc.iter().any(|(_, ty)| ty.has_inference_var());
+        // A lasting answer must mean the same wherever it is asked, and must
+        // not stand in for a proof that would owe a `Clone` at the use.
+        let lasting = settled
+            && self.trait_method_selections.is_some()
+            && self.assumed_clones.is_none()
+            && self.binders_answer_alone();
         if let Some(answer) = self
-            .trait_method_selections
-            .as_ref()
-            .filter(|_| settled)
-            .and_then(|memo| memo.conformance.get(&key))
+            .conformance
+            .get(&key)
+            .filter(|answer| settled && (lasting || !answer.lasting))
         {
-            return *answer;
+            return answer.holds;
         }
         let provisional = self.provisional_trait_proofs;
-        let answer = self.with_trait_proof(
+        let assumed = self.assumed_clones.as_ref().map_or(0, Vec::len);
+        let satisfied = self.with_trait_proof(
             TraitProofKind::Conformance,
             ty,
             bound,
             Self::type_satisfies_registered_bound,
         );
-        if settled && self.provisional_trait_proofs == provisional {
-            if let Some(memo) = &mut self.trait_method_selections {
-                memo.conformance.insert(key, answer);
+        if lasting && self.provisional_trait_proofs == provisional {
+            self.conformance.insert(
+                key,
+                super::types::ConformanceAnswer {
+                    holds: satisfied,
+                    lasting: true,
+                },
+            );
+        } else if satisfied && settled {
+            self.conformance
+                .entry(key)
+                .or_insert(super::types::ConformanceAnswer {
+                    holds: true,
+                    lasting: false,
+                });
+        }
+        if !satisfied {
+            if let Some(clones) = &mut self.assumed_clones {
+                clones.truncate(assumed);
             }
         }
-        answer
+        satisfied
     }
 
     fn type_satisfies_registered_bound(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
@@ -1732,13 +1959,15 @@ impl Checker {
             return true;
         }
         match ty {
-            // `instant` canonicalizes to i64 and satisfies what i64 does, except
-            // `Num`: `instant + instant` and the other scalar operations are
-            // refused, so a numeric bound refuses it too.
+            // `instant` has the capabilities of the i64 it becomes. A trait
+            // the program implements for i64 is not one of them, and neither is
+            // `Num`: `instant + instant` is refused, so a numeric bound is too.
             Ty::Named {
                 head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
                 ..
-            } if marker != Some(MarkerTrait::Num) => self.type_satisfies_bound(&Ty::I64, bound),
+            } if marker.is_some_and(|marker| marker != MarkerTrait::Num) => {
+                self.type_satisfies_bound(&Ty::I64, bound)
+            }
             Ty::Named {
                 head: crate::TypeHead::Builtin(_) | crate::TypeHead::Actor(_),
                 ..
@@ -1771,6 +2000,14 @@ impl Checker {
                     || marker.is_some_and(|marker| self.registry.implements_marker(ty, marker))
             }
         }
+    }
+
+    /// Whether `ty` fails `bound` because only an impl for `i64` could serve
+    /// the `instant` it is or holds.
+    pub(in crate::check) fn bound_needs_i64_impl(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
+        ty.contains_instant()
+            && !self.arithmetic_trait(bound.trait_id)
+            && self.type_satisfies_bound(&super::types::lowered_instant(ty), bound)
     }
 
     /// Whether `ty` satisfies `trait_id` with no arguments.
@@ -1815,8 +2052,8 @@ impl Checker {
         }
         let ty = bound_type(self, &self.normalize_for_use(ty));
         self.registry
-            .implements_marker_with_bounds(&ty, requested, &|param, marker| {
-                self.param_carries_marker(param.id, marker)
+            .implements_marker_with_bounds(&ty, requested, &|leaf, marker| {
+                self.leaf_carries_marker(leaf, marker)
             })
     }
 

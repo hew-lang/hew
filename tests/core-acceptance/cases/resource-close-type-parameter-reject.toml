@@ -1,0 +1,12 @@
+[[case]]
+id = "resource-close-type-parameter-reject"
+intent = "A resource close with type parameters is refused, because the scope exit that calls it has none to give"
+source = "cases/resource-close-type-parameter-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_ARGUMENT_COUNT"
+line = 7
+column = 8

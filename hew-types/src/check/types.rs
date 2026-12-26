@@ -174,8 +174,16 @@ pub(super) struct TraitMethodSelections {
         (crate::DefId, crate::DefId, ResolvedTy, Vec<ResolvedTy>),
         Option<crate::type_facts::SelectedTraitMethod>,
     >,
-    /// Conformance proofs by receiver and bound.
-    pub(super) conformance: HashMap<(Ty, TraitRef), bool>,
+}
+
+/// Whether a settled type satisfies a bound, and whether the answer
+/// outlives the root proof that found it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ConformanceAnswer {
+    pub(super) holds: bool,
+    /// Kept by a selection snapshot across its queries; otherwise dropped
+    /// when the next root proof starts.
+    pub(super) lasting: bool,
 }
 
 /// A pool function awaiting signature validation, which
@@ -657,6 +665,9 @@ pub struct TypeCheckOutput {
     /// Affine `close` calls that discharge the receiver's release obligation
     /// without making its closed handle bits unreadable.
     pub method_call_discharges_receiver: HashSet<SpanKey>,
+    /// Calls written `Trait.method(value, ...)`, whose first argument is the
+    /// receiver of the method call every other table records.
+    pub trait_qualified_calls: HashSet<SpanKey>,
     /// Checker-owned `#[resource]` close authority: maps each validated
     /// `#[resource]` nominal to its exact inherent `fn close(consume self)`
     /// declaration. Downstream stages read this by identity instead of
@@ -845,10 +856,6 @@ pub struct TypeCheckOutput {
     pub trait_method_ids: HashMap<String, (crate::DefId, crate::DefId)>,
     /// Default bodies retain declaration identity and their checked source scope.
     pub trait_defaults: HashMap<crate::DefId, Vec<ResolvedTraitDefault>>,
-    /// Checker-allocated impl-method declaration identities keyed by their
-    /// linker presentation.  The key is a compatibility projection only;
-    /// HIR uses the stored ID directly and never constructs one from it.
-    pub impl_method_declaration_ids: HashMap<String, crate::DefId>,
     /// Exact inherent and trait-impl methods whose first receiver transfers
     /// into a terminal body.
     pub consuming_methods: HashSet<crate::DefId>,
@@ -975,9 +982,10 @@ pub struct TypeCheckOutput {
     /// through this side-table — see `hew_mir::lower` where the actor
     /// layout is constructed.
     pub actor_protocol_descriptors: HashMap<String, crate::actor_protocol::ActorProtocolDescriptor>,
-    /// Resolver-minted identities for every lambda actor, keyed by the span of
-    /// its `actor` expression. HIR synthesizes one actor declaration per entry.
-    pub lambda_actor_declarations: HashMap<SpanKey, crate::actor_protocol::LambdaActorIdentity>,
+    /// Resolver-minted identities for every lambda actor, keyed by its site.
+    /// HIR synthesizes one actor declaration per entry.
+    pub lambda_actor_declarations:
+        HashMap<crate::actor_protocol::LambdaActorSite, crate::actor_protocol::LambdaActorIdentity>,
     /// Intrinsic-declaration side-table: function name → intrinsic key.
     ///
     /// Populated for every `#[intrinsic("key")] pub fn name(...)` declaration
@@ -1007,6 +1015,10 @@ pub struct TypeCheckOutput {
     /// WHEN-OBSOLETE: never; this table is the checker's authoritative
     /// output for match semantics downstream.
     pub pattern_resolutions: HashMap<SpanKey, ArmResolution>,
+    /// Trait default bodies whose `where Self: ..` clause this impl's receiver
+    /// does not satisfy. The method cannot be called on that receiver, so HIR
+    /// lowers no body for it.
+    pub unavailable_default_bodies: HashSet<crate::DefId>,
     /// Canonical declaration-order field plans for every accepted record-shaped
     /// pattern. Omitted fields under `..` are materialized as wildcard entries,
     /// so downstream consumers never need to distinguish rest syntax from `_`.
@@ -1817,8 +1829,7 @@ pub struct PayloadVariantPattern {
 }
 
 /// Checker-resolved summary of one match arm's pattern.
-///
-/// Keyed by `SpanKey::from(&arm.pattern.1)` in the
+/// Keyed by the arm pattern's module-qualified span in the
 /// `TypeCheckOutput::pattern_resolutions` side table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArmResolution {
@@ -1871,7 +1882,7 @@ impl TypeCheckOutput {
     /// The type definitions, read by declaration.
     #[must_use]
     pub fn types(&self) -> TypeDefView<'_> {
-        TypeDefView::new(&self.defs, &self.type_defs)
+        TypeDefView::new(&self.defs, &self.type_defs, &self.associated_type_schemas)
     }
 
     /// Source scope for editor queries, defaulting to the root file.
@@ -1940,12 +1951,7 @@ impl TypeCheckOutput {
     /// The function signatures, read by declaration.
     #[must_use]
     pub fn sigs(&self) -> FnSigView<'_> {
-        FnSigView::new(
-            &self.defs,
-            &self.fn_sigs,
-            &self.impl_method_declaration_ids,
-            &self.dispatch,
-        )
+        FnSigView::new(&self.defs, &self.fn_sigs, &self.dispatch)
     }
 
     /// Resolve a callable spelling in the viewed source file.
@@ -2170,18 +2176,6 @@ pub struct SpanKey {
     pub module_idx: u32,
 }
 
-impl From<&Span> for SpanKey {
-    /// Constructs a root-module key (`module_idx` = 0).
-    /// Use [`SpanKey::in_module`] when recording types for non-root modules.
-    fn from(s: &Span) -> Self {
-        Self {
-            start: s.start,
-            end: s.end,
-            module_idx: 0,
-        }
-    }
-}
-
 impl SpanKey {
     /// Construct a key for a span in module `module_idx` (0 = root).
     #[must_use]
@@ -2349,8 +2343,8 @@ pub enum MethodCallRewrite {
         target: crate::check::dispatch::CallTarget,
         c_symbol: String,
     },
-    /// Rewrite a generic `math.abs/min/max` call to the concrete intrinsic
-    /// selected from the lowered argument type in HIR.
+    /// Lower a `math.abs/min/max` call to `CallTarget::NumericMath`; SIR
+    /// selects the operation from the substituted operand type.
     GenericMathIntrinsic { op: MathGenericOp },
     /// Builtin `Generator<Y, R>::next()` consumption. HIR emits a dedicated
     /// `HirExprKind::GeneratorNext`; MIR lowers it to `Instr::GeneratorNext`,
@@ -2466,11 +2460,16 @@ pub enum UserComparisonDispatch {
     Ordering { method: crate::DefId },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MathGenericOp {
     Abs,
     Min,
     Max,
+    /// Whether a candidate replaces a running minimum: IEEE 754-2019
+    /// `minimumNumber` for floats, the caller's `<` answer otherwise.
+    ReplacesMin,
+    /// As `ReplacesMin`, for a running maximum and `maximumNumber`.
+    ReplacesMax,
 }
 
 /// A codec format: the `hew_codec::Format` the runtime's `hew_ser_new` and
@@ -2785,6 +2784,8 @@ pub(super) struct DeferredHashMapAdmission {
 /// Drained with the collection admission checks.
 #[derive(Debug, Clone)]
 pub(super) struct DeferredCollectionValueCopy {
+    /// The callable whose body copies the value.
+    pub(super) owner: Option<crate::DefId>,
     pub(super) type_param_bounds: ParamBounds,
     pub(super) span: Span,
     pub(super) val_ty: Ty,
@@ -2891,12 +2892,19 @@ pub(super) struct GenericRequirement {
     pub(super) kind: GenericRequirementKind,
     pub(super) ty: Ty,
     pub(super) owner_type_params: Vec<crate::ParamHead>,
+    /// The owner's binders whose written bounds promise `Clone`. A call that
+    /// supplies one with no `Clone` is refused for that bound.
+    pub(super) clone_params: Vec<crate::ParamHead>,
     pub(super) span: Span,
     pub(super) source_module: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GenericRequirementKind {
+    /// `Clone` for a type that has it when its parameters do. A written impl
+    /// can satisfy the bound of a parameter without giving a type that holds
+    /// one a copy, so each instance proves it again.
+    Clone,
     Eq,
     /// An ordering operator whose operand type inference had not settled, and
     /// the bounds in force there.
@@ -2927,6 +2935,16 @@ pub(super) enum GenericRequirementKind {
     ActorOperand(super::calls::ActorOperand),
     /// An import or offer whose actor is supplied by a generic caller.
     Service(crate::runtime_call::ServiceOp),
+}
+
+/// How an application's callee names the body that runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Dispatch {
+    /// The callee is the body.
+    Direct,
+    /// The callee is a trait method. The receiver and trait arguments in the
+    /// substitution select its body once they are concrete.
+    Trait,
 }
 
 /// A closure body taking a `ty` out of the capture `binding`, where a type
@@ -2960,6 +2978,7 @@ pub(super) struct GenericFnInstantiationSite {
     pub(super) caller: Option<crate::DefId>,
     pub(super) caller_type_params: Vec<crate::ParamHead>,
     pub(super) callee: crate::DefId,
+    pub(super) dispatch: Dispatch,
     /// Partial, binder-keyed binding of the callee's type parameters, captured in
     /// the CALLER's terms: inside a generic caller the values may still name the
     /// caller's own parameters, which is what lets
@@ -3004,7 +3023,14 @@ pub(super) enum MethodReceiver<'a> {
 #[derive(Debug, Clone)]
 pub(super) struct GenericCallEdge {
     pub(super) callee: crate::DefId,
+    pub(super) dispatch: Dispatch,
     pub(super) substitution: HashMap<crate::ParamHead, Ty>,
+    /// The caller is a default inherited by an impl for concrete types, which
+    /// answers for the comparisons this call reaches where it is written.
+    pub(super) settled: bool,
+    /// The call names none of its caller's parameters, so it is an application
+    /// of its own. Its caller only counts the instances it reaches.
+    pub(super) counted: bool,
 }
 
 /// The dependency prefix of a checkpoint's generic requirement discharge.
@@ -3064,9 +3090,13 @@ pub(super) struct PendingInstantiation {
     /// where the program pinned the type arguments.
     pub(super) report_span: Span,
     pub(super) report_module: Option<String>,
-    pub(super) depth: u32,
-    /// Callee declarations from the concrete root to here, so a chain that outruns the
-    /// hop budget can be named in the diagnostic instead of vanishing.
+    /// Reached from an impl that inherits a default rather than from a call,
+    /// so only comparisons are checked.
+    pub(super) inherited: bool,
+    /// An impl answers for this instance's comparisons.
+    pub(super) settled: bool,
+    /// Callee declarations from the concrete root to here, so a chain that
+    /// outruns a specialization bound can be named in the diagnostic.
     pub(super) chain: Vec<crate::DefId>,
 }
 
@@ -3085,6 +3115,7 @@ impl PendingLoweringFact {
 pub struct TypeDefView<'a> {
     pub defs: &'a crate::DefTable,
     pub type_defs: &'a HashMap<crate::NominalId, TypeDef>,
+    associated_types: &'a super::AssociatedTypeSchemas,
 }
 
 impl<'a> TypeDefView<'a> {
@@ -3092,8 +3123,24 @@ impl<'a> TypeDefView<'a> {
     pub fn new(
         defs: &'a crate::DefTable,
         type_defs: &'a HashMap<crate::NominalId, TypeDef>,
+        associated_types: &'a super::AssociatedTypeSchemas,
     ) -> Self {
-        Self { defs, type_defs }
+        Self {
+            defs,
+            type_defs,
+            associated_types,
+        }
+    }
+
+    /// The type of a definition's member at one instance.
+    #[must_use]
+    pub(crate) fn member(self, ty: &Ty, type_params: &[crate::ParamHead], args: &[Ty]) -> Ty {
+        let bindings = type_params
+            .iter()
+            .copied()
+            .zip(args.iter().cloned())
+            .collect();
+        self.associated_types.instantiate_stored(ty, &bindings)
     }
 
     /// The definition of the declaration `head` names.
@@ -3114,10 +3161,13 @@ impl<'a> TypeDefView<'a> {
     #[doc(hidden)]
     #[must_use]
     pub fn for_test(type_defs: &'a HashMap<crate::NominalId, TypeDef>) -> Self {
-        static TABLE: std::sync::OnceLock<crate::DefTable> = std::sync::OnceLock::new();
+        static TABLE: std::sync::OnceLock<(crate::DefTable, super::AssociatedTypeSchemas)> =
+            std::sync::OnceLock::new();
+        let (defs, associated_types) = TABLE.get_or_init(Default::default);
         Self {
-            defs: TABLE.get_or_init(crate::DefTable::new),
+            defs,
             type_defs,
+            associated_types,
         }
     }
 }
@@ -3126,7 +3176,6 @@ impl<'a> TypeDefView<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct FnSigView<'a> {
     pub sigs: &'a HashMap<crate::DefId, FnSig>,
-    impl_names: &'a HashMap<String, crate::DefId>,
     defs: &'a crate::DefTable,
     pub(crate) dispatch: &'a super::dispatch_table::DispatchTable,
 }
@@ -3136,12 +3185,10 @@ impl<'a> FnSigView<'a> {
     pub fn new(
         defs: &'a crate::DefTable,
         sigs: &'a HashMap<crate::DefId, FnSig>,
-        impl_names: &'a HashMap<String, crate::DefId>,
         dispatch: &'a super::dispatch_table::DispatchTable,
     ) -> Self {
         Self {
             sigs,
-            impl_names,
             defs,
             dispatch,
         }
@@ -3153,13 +3200,39 @@ impl<'a> FnSigView<'a> {
         self.sigs.get(&declaration)
     }
 
+    /// Find a declaration by its presentation in a test fixture: its path, a
+    /// compiler callable's name, or `Receiver::method` for an impl method.
+    #[cfg(any(test, feature = "test"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn test_declaration(self, path: &str) -> Option<crate::DefId> {
+        self.defs
+            .builtin_callables()
+            .find_map(|(name, id)| (name.as_str() == path).then_some(id))
+            .filter(|id| self.sigs.contains_key(id))
+            .or_else(|| {
+                self.sigs.iter().find_map(|(id, signature)| {
+                    let method = signature.impl_method.as_ref();
+                    let named = method
+                        .and_then(|method| Some((method.receiver?, method)))
+                        .is_some_and(|(receiver, method)| {
+                            path.strip_prefix(self.defs.path(receiver))
+                                .and_then(|rest| rest.strip_prefix("::"))
+                                == Some(method.name.as_str())
+                        });
+                    let declared =
+                        !self.defs.is_builtin_callable(*id) && self.defs.path(*id) == path;
+                    (named || declared).then_some(*id)
+                })
+            })
+    }
+
     /// Find a signature by its presentation in a test fixture.
     #[cfg(any(test, feature = "test"))]
     #[doc(hidden)]
     #[must_use]
     pub fn test_entry(self, path: &str) -> Option<&'a FnSig> {
-        self.entries()
-            .find_map(|(name, signature)| (name == path).then_some(signature))
+        self.of(self.test_declaration(path)?)
     }
 
     #[cfg(any(test, feature = "test"))]
@@ -3174,11 +3247,6 @@ impl<'a> FnSigView<'a> {
             .iter()
             .filter(move |(id, _)| !self.defs.is_builtin_callable(**id))
             .map(move |(id, sig)| (self.defs.path(*id), sig))
-            .chain(
-                self.impl_names
-                    .iter()
-                    .filter_map(move |(name, id)| Some((name.as_str(), self.of(*id)?))),
-            )
             .chain(
                 self.builtin_entries()
                     .map(|(name, sig)| (name.as_str(), sig)),
@@ -3233,11 +3301,9 @@ impl FnSigFixture {
 
     #[must_use]
     pub fn view(&self) -> FnSigView<'_> {
-        static NO_IMPL_NAMES: std::sync::LazyLock<HashMap<String, crate::DefId>> =
-            std::sync::LazyLock::new(HashMap::new);
         static NO_DISPATCH: std::sync::LazyLock<super::dispatch_table::DispatchTable> =
             std::sync::LazyLock::new(super::dispatch_table::DispatchTable::default);
-        FnSigView::new(&self.defs, &self.sigs, &NO_IMPL_NAMES, &NO_DISPATCH)
+        FnSigView::new(&self.defs, &self.sigs, &NO_DISPATCH)
     }
 
     /// The signature tables of a hand-built
@@ -3308,8 +3374,6 @@ impl TypeAliasDef {
 #[derive(Debug, Clone)]
 pub struct ResolvedTraitDefault {
     pub trait_id: crate::DefId,
-    /// The trait's own type parameters, bound by each impl's trait arguments.
-    pub trait_params: Vec<crate::ParamHead>,
     pub method_id: crate::DefId,
     pub method: TraitMethod,
     pub source_module: Option<String>,
@@ -3323,6 +3387,10 @@ pub(super) struct TraitInfo {
     pub(super) methods: Vec<TraitMethod>,
     pub(super) associated_types: Vec<TraitAssociatedTypeInfo>,
     pub(super) type_params: Vec<crate::ParamHead>,
+    /// Bounds declared on the trait's own type parameters
+    /// (`trait K<T: Display>`). The trait's bodies rely on them, and every
+    /// impl's trait arguments must satisfy them.
+    pub(super) bounds: ParamBounds,
 }
 
 #[derive(Debug, Clone)]
@@ -3562,6 +3630,35 @@ pub(super) struct TraitImplArgs {
     pub(super) bounds: ParamBounds,
 }
 
+/// Why an impl for `i64` cannot serve an `instant`.
+pub(super) const INSTANT_SELECTION_REASON: &str =
+    "; impl selection treats `instant` and `i64` as the same type";
+pub(super) const INSTANT_SELECTION_HELP: &str =
+    "use a record that holds the `instant`, such as `type Deadline { at: instant; }`";
+
+/// What to write instead of an impl for a type that holds an `instant`.
+pub(super) const INSTANT_IMPL_HELP: &str =
+    "an impl for a type that holds an `instant` is not supported yet; use a record that holds \
+     the value, such as `type Deadline { at: instant; }`, and write the impl for the record";
+
+/// What to write when an operator trait refuses an `instant`: its operators mix
+/// types, and those traits return the type of their operands.
+pub(super) const INSTANT_OPERATOR_HELP: &str =
+    "write the operator where the type is `instant`: `instant - instant` gives a `duration`, \
+     and `instant + duration` and `instant - duration` give an `instant`";
+
+/// `ty` with each `instant` as the `i64` it is once checked. Two impls whose
+/// trait arguments differ only there cannot be told apart at a call.
+pub(super) fn lowered_instant(ty: &Ty) -> Ty {
+    match ty {
+        Ty::Named {
+            head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
+            ..
+        } => Ty::I64,
+        _ => ty.map_children_pub(&lowered_instant),
+    }
+}
+
 impl TraitImplArgs {
     pub(super) fn overlaps(&self, other: &Self) -> bool {
         if self.args.len() != other.args.len() {
@@ -3574,8 +3671,8 @@ impl TraitImplArgs {
                 .copied()
                 .map(|parameter| (parameter, Ty::Var(TypeVar::fresh())))
                 .collect();
-            std::iter::once(&head.target)
-                .chain(&head.args)
+            std::iter::once(head.target.clone())
+                .chain(head.args.iter().map(lowered_instant))
                 .map(|ty| ty.substitute_type_params_parallel(&parameters))
                 .collect::<Vec<_>>()
         };
@@ -3825,6 +3922,9 @@ pub(super) struct DeferredWireCodec {
 
 #[derive(Debug, Clone)]
 pub(super) struct DeferredBoundCheck {
+    /// The callable whose body makes the call, which owes what the bound
+    /// leaves for each instantiation.
+    pub(super) owner: Option<crate::DefId>,
     pub(super) type_param: crate::ParamHead,
     pub(super) bounds: Vec<TraitRef>,
     pub(super) type_arg: Ty,
@@ -3977,6 +4077,8 @@ pub struct Checker {
     pub(super) expr_type_source_modules: HashMap<SpanKey, Option<String>>,
     pub(super) method_call_receiver_kinds: HashMap<SpanKey, MethodCallReceiverKind>,
     pub(super) method_call_discharges_receiver: HashSet<SpanKey>,
+    /// See [`TypeCheckOutput::trait_qualified_calls`].
+    pub(super) trait_qualified_calls: HashSet<SpanKey>,
     /// Checker-owned `#[resource]` close authority (`NominalId -> DefId`).
     pub(super) resource_close: HashMap<crate::NominalId, crate::DefId>,
     /// Checker-owned `#[linear]` abandonment authority (`NominalId -> DefId`).
@@ -4321,6 +4423,8 @@ pub struct Checker {
     /// The impl method whose body is being checked, so its own signature is
     /// read rather than the last one filed under its `Type::method` spelling.
     pub(super) checking_declaration: Option<crate::DefId>,
+    /// The body each closure literal is written in.
+    pub(super) enclosing_bodies: HashMap<crate::DefId, crate::DefId>,
     /// Trait declarations by declaration identity.
     pub(super) trait_defs: HashMap<crate::DefId, TraitInfo>,
     /// The direct super-traits of each trait, resolved where the trait
@@ -4336,11 +4440,20 @@ pub struct Checker {
     pub(super) trait_method_selections: Option<TraitMethodSelections>,
     /// Ordinary trait obligations currently being proven, with applied arguments.
     pub(super) active_trait_proofs: Vec<(TraitProofKind, Ty, TraitRef)>,
+    /// Conformance answers for types without inference variables, by receiver
+    /// and bound. A type can repeat a member many times.
+    pub(super) conformance: HashMap<(Ty, TraitRef), ConformanceAnswer>,
     /// How many proofs have answered with a provisional default, for a cycle
     /// or the query budget. An answer computed while this changed is not kept.
     pub(super) provisional_trait_proofs: usize,
     /// Abort remaining candidates after this root proof exhausts its budget.
     pub(super) trait_proof_limit_reached: bool,
+    /// The types that the bound being proved takes for `Clone` because their
+    /// parameters are; see `prove_with_clones`.
+    pub(super) assumed_clones: Option<Vec<Ty>>,
+    /// The call or application whose proofs run now, where a proof that
+    /// exhausts its budget is reported.
+    pub(super) trait_proof_site: Option<Span>,
     pub(super) source_impl_declarations:
         HashMap<(ResolvedTy, Option<crate::DefId>), Vec<SourceImplDeclaration>>,
     pub(super) rejected_impl_declarations: HashSet<crate::DefId>,
@@ -4353,6 +4466,8 @@ pub struct Checker {
     /// Resolver-minted implementation method identities keyed by the exact
     /// implemented type, trait, and method selected during type checking.
     pub(super) impl_method_binders: HashMap<crate::DefId, crate::type_facts::ImplMethodBinders>,
+    /// Bounds each impl block declares on its own type parameters.
+    pub(super) impl_bounds: HashMap<crate::DefId, ParamBounds>,
     /// Trait impls keyed by canonical receiver kind for primitives and
     /// compiler-builtin generics (e.g. `int`, `bool`, `String`, `Vec`,
     /// `HashMap`, `HashSet`, `Bytes`).  Method dispatch on these receivers
@@ -4759,7 +4874,11 @@ pub struct Checker {
     pub(super) actor_protocol_descriptors:
         HashMap<String, crate::actor_protocol::ActorProtocolDescriptor>,
     pub(super) lambda_actor_declarations:
-        HashMap<SpanKey, crate::actor_protocol::LambdaActorIdentity>,
+        HashMap<crate::actor_protocol::LambdaActorSite, crate::actor_protocol::LambdaActorIdentity>,
+    /// The trait method whose default body is being checked: its lambda
+    /// actors take one identity per impl that inherits the default.
+    pub(super) checking_trait_default: Option<crate::DefId>,
+    pub(super) unavailable_default_bodies: HashSet<crate::DefId>,
     pub(super) impl_alias_scopes: Vec<ImplAliasScope>,
     /// When set, the resolver is inside a trait-body context that gives
     /// meaning to `Self::Bar` as a projection into this trait's associated
@@ -4768,7 +4887,6 @@ pub struct Checker {
     /// registering a trait method signature). The carrier is collapsed at
     /// call sites where `Self` is substituted by a concrete type.
     pub(super) current_trait_for_self_projection: Option<crate::DefId>,
-    pub(super) associated_schema_parameters: super::AssociatedTypeSchemas,
     /// Whether WASM32 capability gates (diagnostics and rejections) are enabled.
     ///
     /// Independent of [`Self::pointer_width`]: `wasm_target` governs only
@@ -5088,6 +5206,7 @@ impl Checker {
             expr_type_source_modules: HashMap::new(),
             method_call_receiver_kinds: HashMap::new(),
             method_call_discharges_receiver: HashSet::new(),
+            trait_qualified_calls: HashSet::new(),
             resource_close: HashMap::new(),
             linear_abandon: HashMap::new(),
             source_extern_declarations: Vec::new(),
@@ -5213,19 +5332,24 @@ impl Checker {
             type_aliases: BTreeMap::new(),
             dispatch: super::dispatch_table::DispatchTable::default(),
             checking_declaration: None,
+            enclosing_bodies: HashMap::new(),
             trait_defs: HashMap::new(),
             trait_super: HashMap::new(),
             trait_impls: BTreeMap::new(),
             trait_selection: None,
             trait_method_selections: None,
             active_trait_proofs: Vec::new(),
+            conformance: HashMap::new(),
             provisional_trait_proofs: 0,
             trait_proof_limit_reached: false,
+            assumed_clones: None,
+            trait_proof_site: None,
             source_impl_declarations: HashMap::new(),
             rejected_impl_declarations: HashSet::new(),
             reported_unknown_bounds: HashSet::new(),
             trait_impl_method_names: HashMap::new(),
             impl_method_binders: HashMap::new(),
+            impl_bounds: HashMap::new(),
             primitive_trait_impls: HashMap::new(),
             supervisor_children: HashMap::new(),
             supervisor_child_slots: HashMap::new(),
@@ -5312,9 +5436,10 @@ impl Checker {
             opened_owner: None,
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: HashMap::new(),
+            checking_trait_default: None,
+            unavailable_default_bodies: HashSet::new(),
             impl_alias_scopes: Vec::new(),
             current_trait_for_self_projection: None,
-            associated_schema_parameters: super::AssociatedTypeSchemas::default(),
             wasm_target: false,
             sandbox_target: false,
             pointer_width: crate::PointerWidth::Bits64,

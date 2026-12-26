@@ -113,6 +113,9 @@ impl MarkerTrait {
 /// automatic derivation of marker traits and method lookup.
 #[derive(Debug, Clone, Default)]
 pub struct TraitRegistry {
+    /// The associated types each impl supplies and the binders of the
+    /// projections still abstract. A member's own type can be a projection.
+    pub(crate) associated_types: crate::check::AssociatedTypeSchemas,
     /// Struct/enum definitions: name → field types
     type_fields: HashMap<crate::TypeHead, Vec<Ty>>,
     /// Explicit negative impls: types that DO NOT implement a trait
@@ -180,7 +183,7 @@ struct MarkerDerivation<'a> {
     pending: VecDeque<QueryId>,
     current: Option<QueryId>,
     spawn: bool,
-    type_param_bound: &'a dyn Fn(crate::ParamHead, MarkerTrait) -> bool,
+    type_param_bound: &'a dyn Fn(&Ty, MarkerTrait) -> bool,
 }
 
 fn marker_type_contains(ty: &Ty, needle: &Ty) -> bool {
@@ -195,7 +198,7 @@ fn marker_type_contains(ty: &Ty, needle: &Ty) -> bool {
 }
 
 impl<'a> MarkerDerivation<'a> {
-    fn new(type_param_bound: &'a dyn Fn(crate::ParamHead, MarkerTrait) -> bool) -> Self {
+    fn new(type_param_bound: &'a dyn Fn(&Ty, MarkerTrait) -> bool) -> Self {
         Self {
             ids: HashMap::new(),
             queries: Vec::new(),
@@ -437,16 +440,12 @@ impl TraitRegistry {
         &self,
         ty: &Ty,
         marker: MarkerTrait,
-        type_param_bound: &dyn Fn(crate::ParamHead, MarkerTrait) -> bool,
+        type_param_bound: &dyn Fn(&Ty, MarkerTrait) -> bool,
     ) -> bool {
         self.derive_marker(ty, marker, &mut MarkerDerivation::new(type_param_bound))
     }
 
-    pub(crate) fn spawn_transfer(
-        &self,
-        ty: &Ty,
-        bound: &dyn Fn(crate::ParamHead, MarkerTrait) -> bool,
-    ) -> bool {
+    pub(crate) fn spawn_transfer(&self, ty: &Ty, bound: &dyn Fn(&Ty, MarkerTrait) -> bool) -> bool {
         let mut visiting = MarkerDerivation::new(bound);
         visiting.spawn = true;
         self.derive_marker(ty, MarkerTrait::Send, &mut visiting)
@@ -511,7 +510,11 @@ impl TraitRegistry {
         marker: MarkerTrait,
         visiting: &mut MarkerDerivation<'_>,
     ) -> bool {
-        if matches!(ty, Ty::Named { head: crate::TypeHead::Param(param), args } if args.is_empty() && (visiting.type_param_bound)(*param, marker))
+        // An abstract leaf, a bare parameter or an associated projection,
+        // has the marker its bounds in scope give it.
+        if (matches!(ty, Ty::Named { head: crate::TypeHead::Param(_), args } if args.is_empty())
+            || matches!(ty, Ty::AssocType { .. }))
+            && (visiting.type_param_bound)(ty, marker)
         {
             return true;
         }
@@ -926,11 +929,12 @@ impl TraitRegistry {
     ) -> Option<impl Iterator<Item = (&Ty, Ty)>> {
         let frame = self.generator_frame_types.get(&producer.body)?;
         let substitutions = producer.arguments.iter().cloned().collect();
-        Some(
-            frame
-                .iter()
-                .map(move |ty| (ty, ty.substitute_type_params_parallel(&substitutions))),
-        )
+        Some(frame.iter().map(move |ty| {
+            (
+                ty,
+                self.associated_types.instantiate_stored(ty, &substitutions),
+            )
+        }))
     }
 
     /// Check if a type is safe to send across actor boundaries.
@@ -983,12 +987,10 @@ impl TraitRegistry {
             .zip(args.iter().cloned())
             .collect();
         fields.iter().all(|field| {
-            if substitutions.is_empty() {
-                visiting.query(field, marker)
-            } else {
-                let field = field.substitute_type_params_parallel(&substitutions);
-                visiting.query(&field, marker)
-            }
+            let field = self
+                .associated_types
+                .instantiate_stored(field, &substitutions);
+            visiting.query(&field, marker)
         }) && args.iter().all(|arg| visiting.query(arg, marker))
     }
 }
@@ -1119,7 +1121,7 @@ mod tests {
         assert!(registry.implements_marker_with_bounds(
             &callable,
             MarkerTrait::Send,
-            &|head, marker| head == parameter && marker == MarkerTrait::Send
+            &|leaf, marker| *leaf == Ty::param(parameter) && marker == MarkerTrait::Send
         ));
         assert!(!registry.is_send(&callable));
     }
@@ -1370,7 +1372,7 @@ mod tests {
             assert!(registry.implements_marker_with_bounds(
                 &abstract_range,
                 marker,
-                &|head, required| head == parameter && required == marker
+                &|leaf, required| *leaf == Ty::param(parameter) && required == marker
             ));
         }
     }

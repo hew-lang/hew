@@ -1,0 +1,51 @@
+// A bound call on a projection of a projection reaches an impl that compares
+// a value without `Eq`, from a generic function and from a trait default.
+trait Source {
+    type Item: Display;
+    fn get(self) -> Self.Item;
+}
+
+trait Outer {
+    type In: Source;
+    fn inner(self) -> Self.In;
+    fn show(self) -> string {
+        let item = self.inner().get();
+        f"{item}!"
+    }
+}
+
+type Pair<T> {
+    value: T;
+}
+
+impl<T> Display for Pair<T> {
+    fn fmt(self) -> string {
+        if self.value == self.value { "same" } else { "different" }
+    }
+}
+
+type Callback {
+    run: fn() -> i64;
+}
+
+impl Source for i64 {
+    type Item = Pair<Callback>;
+    fn get(self) -> Pair<Callback> {
+        Pair { value: Callback { run: || 1 } }
+    }
+}
+
+impl Outer for bool {
+    type In = i64;
+    fn inner(self) -> i64 {
+        4
+    }
+}
+
+fn shown<S: Outer>(source: S) -> string {
+    f"{source.inner().get()}!"
+}
+
+fn main() {
+    println(shown(true));
+}

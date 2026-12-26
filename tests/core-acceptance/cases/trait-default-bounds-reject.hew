@@ -1,0 +1,18 @@
+// A default may use only what its trait declares of an abstract type.
+
+trait Source<K> {
+    type Item;
+    fn get(self) -> Self.Item;
+    fn key(self) -> K;
+    fn show(self) -> string {
+        f"{self.get()}"
+    }
+    fn copy(self) -> K {
+        self.key().clone()
+    }
+    fn ordered(self) -> bool {
+        self.get() < self.get()
+    }
+}
+
+fn main() {}

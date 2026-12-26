@@ -1,0 +1,11 @@
+[[case]]
+id = "lambda-actor-module-generic-reversed"
+intent = "Generic lambda actors at the same span in two modules keep their own templates when the modules are imported in the other order."
+source = "fixtures/lambda-actor-module-generic/main_reversed.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "ALPHA 1 a\nBETA_ 1 2\nALPHA 1 3\nBETA_ 1 d\n"
+exit = 0

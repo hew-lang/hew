@@ -1,0 +1,16 @@
+// Two associated types per call double the projections at every depth. The
+// refusal does not enumerate them.
+trait Tree {
+    type Left: Tree;
+    type Right: Tree;
+    fn left(self) -> Self.Left;
+    fn right(self) -> Self.Right;
+}
+
+fn count<T: Tree>(tree: T, n: i64) -> i64 {
+    if n == 0 { 1 } else { count(tree.left(), n - 1) + count(tree.right(), n - 1) }
+}
+
+fn main() {
+    println("unreached");
+}

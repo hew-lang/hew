@@ -1,0 +1,15 @@
+pub trait Named {
+    fn name(self) -> string;
+}
+
+pub trait Source {
+    type Item;
+    fn get(self) -> Self.Item;
+}
+
+pub trait Shown {
+    fn shown(self) -> string;
+    fn label(self) -> string {
+        f"({self.shown()})"
+    }
+}

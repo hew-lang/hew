@@ -221,11 +221,13 @@ impl<T> Render for Box<T> {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let tco = checker.check_program(&program);
     assert!(tco.errors.is_empty(), "type errors: {:#?}", tco.errors);
+    let concrete_impl = tco
+        .defs
+        .lookup_path("left.render.Box::<impl left.render.Render for left.render.Box<i64>>::render")
+        .expect("the checker publishes the concrete impl's method");
     assert!(
-        tco.impl_method_declaration_ids
-            .contains_key("left.render.Box$$i64::render"),
-        "checker must publish the exact emitted concrete impl symbol; keys: {:#?}",
-        tco.impl_method_declaration_ids.keys().collect::<Vec<_>>()
+        tco.fn_sigs[&concrete_impl].impl_method.is_some(),
+        "the concrete impl's method keeps its impl"
     );
     let output = lower_program_host_target(&program, &tco, &ResolutionCtx);
     assert!(

@@ -708,15 +708,12 @@ impl Checker {
             return None;
         };
         let declaration = self.head_type_def(*head)?;
-        let substitutions = declaration
-            .type_params
-            .iter()
-            .copied()
-            .zip(args.iter().cloned())
-            .collect::<std::collections::HashMap<_, _>>();
         let resolve = |ty: &Ty| {
-            self.subst
-                .resolve(&ty.substitute_type_params_parallel(&substitutions))
+            self.subst.resolve(&self.instantiate_type_def_member(
+                ty,
+                &declaration.type_params,
+                args,
+            ))
         };
         Some((
             signature

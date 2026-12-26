@@ -136,6 +136,13 @@ pub trait ClassDeclarations {
         parameter
     }
 
+    /// Whether every instance of an abstract parameter has a copy operation.
+    /// Its class stays unknown: a parameter classifies only to answer whether
+    /// a type containing it can be cloned.
+    fn parameter_is_cloneable(&self, _parameter: crate::ParamHead) -> bool {
+        false
+    }
+
     /// The types of the values a generator body evaluates or binds, over its
     /// own generic parameters. A suspended frame holds only such values.
     fn generator_frame(&self, _body: &crate::ty::EffectBody) -> Option<Cow<'_, [ResolvedTy]>> {
@@ -998,6 +1005,9 @@ fn classify_uncached(
         ResolvedTy::Tuple(elements) => aggregate_facts(&classify_all(elements, decls, walk)?),
         // Arrays own their element storage; copying uses the element recipe.
         ResolvedTy::Array(element, _) => array_facts(classify(element, decls, walk)?),
+        ResolvedTy::TypeParam { name } if decls.declarations.parameter_is_cloneable(*name) => {
+            affine_retain
+        }
         ResolvedTy::TypeParam { name } => return Err(ClassError::TypeParam { param: *name }),
         ResolvedTy::Named {
             head: head @ crate::TypeHead::Builtin(builtin),

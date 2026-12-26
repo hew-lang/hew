@@ -1,0 +1,36 @@
+// A default method recurses through an associated type by dispatch, so each
+// type has one body and the recursion is bounded by the run.
+trait Node {
+    type Next: Node;
+    fn next(self) -> Self.Next;
+    fn walk(self, n: i64) -> i64 {
+        if n == 0 { 0 } else { 1 + self.next().walk(n - 1) }
+    }
+}
+
+type Ring {
+    n: i64;
+}
+
+impl Node for Ring {
+    type Next = Ring;
+    fn next(self) -> Ring {
+        Ring { n: self.n + 1 }
+    }
+}
+
+type Pass<W> {
+    inner: W;
+}
+
+impl<W: Node> Node for Pass<W> {
+    type Next = W.Next;
+    fn next(self) -> W.Next {
+        self.inner.next()
+    }
+}
+
+fn main() {
+    println(Ring { n: 0 }.walk(3));
+    println(Pass { inner: Ring { n: 0 } }.walk(4));
+}

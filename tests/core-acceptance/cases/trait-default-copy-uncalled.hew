@@ -1,0 +1,61 @@
+// An impl may inherit a default its type cannot run. Only a call of the default
+// is refused, so a type with no copy operation can still implement the trait.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+fn spent<T>(consume value: T) -> i64 {
+    let run = move || {
+        let _owned = value;
+        1
+    };
+    run() + run()
+}
+
+trait Repeat {
+    fn mark(self) -> i64;
+
+    fn twice(consume self) -> i64 {
+        let run = move || {
+            let _owned = self;
+            1
+        };
+        run() + run()
+    }
+
+    fn through(consume self) -> i64 {
+        spent(self)
+    }
+}
+
+impl Repeat for Lock {
+    fn mark(self) -> i64 {
+        2
+    }
+}
+
+impl Repeat for string {
+    fn mark(self) -> i64 {
+        1
+    }
+}
+
+fn mark_of<R: Repeat>(value: R) -> i64 {
+    value.mark()
+}
+
+fn main() {
+    let lock = Lock { n: 1 };
+    println(lock.mark());
+    println(mark_of(lock));
+    println("text".twice());
+    println("text".through());
+}

@@ -586,6 +586,17 @@ impl TypeSubstitution {
         })
     }
 
+    /// The substitution of a declaration whose written type parameters are
+    /// `params`, covering the associated types its body names as well.
+    fn for_declaration(
+        facts: &TypeFactService,
+        params: &[hew_types::ParamHead],
+        args: &[ResolvedTy],
+    ) -> Result<Self, SirLoweringError> {
+        let (params, args) = facts.instance_bindings(params, args)?.into_iter().unzip();
+        Ok(Self { params, args })
+    }
+
     fn apply(&self, ty: &ResolvedTy) -> ResolvedTy {
         hew_hir::substitute_type_params(ty, &self.params, &self.args)
     }
@@ -749,127 +760,22 @@ impl<'a> CallableTable<'a> {
     }
 }
 
-/// The first SIR generic slice deliberately has a finite, closed surface.
-/// It is large enough to prove template substitution and call-graph closure,
-/// but rejects any type that would force ownership, aggregate, reference,
-/// resource, or runtime representation policy into SIR.
+/// The specialized closure entries, callable values and actors one program may
+/// have, and the instances its stored values may need.
 const SIR_GENERIC_INSTANCE_CAP: usize = 1024;
 
-/// Maximum nesting depth of a concrete type admitted during SIR specialization.
-/// Bounds linear polymorphic recursion (`T -> Option<T>`, `T -> Vec<T>`) before
-/// stack or verifier budgets are stressed.
-const SIR_SPECIALIZATION_TYPE_DEPTH_CAP: usize = 64;
-
-/// Maximum structural node count of a concrete type admitted during SIR
-/// specialization. Bounds branching polymorphic recursion (`T -> (T, T)`)
-/// before exponential type-tree growth reaches hashing, fact-closing, or
-/// symbol mangling.
-const SIR_SPECIALIZATION_TYPE_NODE_CAP: usize = 1024;
-
-/// Verify that a concrete type stays within SIR's specialization depth and
-/// structural node budgets, without cloning any subtrees or entering type-fact
-/// closure.
+/// Refuse a type past the checker's bounds on type arguments. A body can build
+/// one from arguments that meet them.
 fn check_type_specialization_bounds(
     ty: &ResolvedTy,
     context: &str,
 ) -> Result<(), SirLoweringError> {
-    let mut stack = vec![(ty, 0usize)];
-    let mut nodes = 0usize;
-    while let Some((node, depth)) = stack.pop() {
-        if depth > SIR_SPECIALIZATION_TYPE_DEPTH_CAP {
-            return Err(SirLoweringError::Limit(format!(
-                "SIR specialization type depth cap ({SIR_SPECIALIZATION_TYPE_DEPTH_CAP}) exceeded while specializing `{context}`; refuse unbounded semantic specialization"
-            )));
-        }
-        nodes += 1;
-        if nodes > SIR_SPECIALIZATION_TYPE_NODE_CAP {
-            return Err(SirLoweringError::Limit(format!(
-                "SIR specialization type complexity cap ({SIR_SPECIALIZATION_TYPE_NODE_CAP} nodes) exceeded while specializing `{context}`; refuse unbounded semantic specialization"
-            )));
-        }
-        let next_depth = depth + 1;
-        match node {
-            ResolvedTy::I8
-            | ResolvedTy::I16
-            | ResolvedTy::I32
-            | ResolvedTy::I64
-            | ResolvedTy::U8
-            | ResolvedTy::U16
-            | ResolvedTy::U32
-            | ResolvedTy::U64
-            | ResolvedTy::Isize
-            | ResolvedTy::Usize
-            | ResolvedTy::F32
-            | ResolvedTy::F64
-            | ResolvedTy::Bool
-            | ResolvedTy::Char
-            | ResolvedTy::String
-            | ResolvedTy::Bytes
-            | ResolvedTy::CancellationToken
-            | ResolvedTy::Duration
-            | ResolvedTy::Unit
-            | ResolvedTy::Never
-            | ResolvedTy::TypeParam { .. } => {}
-            ResolvedTy::Tuple(elements) => {
-                stack.extend(elements.iter().map(|element| (element, next_depth)));
-            }
-            ResolvedTy::Array(element, _)
-            | ResolvedTy::Slice(element)
-            | ResolvedTy::Task(element) => {
-                stack.push((element, next_depth));
-            }
-            ResolvedTy::Pointer { pointee, .. } | ResolvedTy::Borrow { pointee } => {
-                stack.push((pointee, next_depth));
-            }
-            ResolvedTy::Named { args, .. } => {
-                stack.extend(args.iter().map(|arg| (arg, next_depth)));
-            }
-            ResolvedTy::Generator {
-                yields,
-                returns,
-                producers,
-            } => {
-                stack.push((yields, next_depth));
-                stack.push((returns, next_depth));
-                for producer in producers {
-                    stack.extend(producer.arguments.iter().map(|(_, ty)| (ty, next_depth)));
-                }
-            }
-            ResolvedTy::GenericCallable {
-                parameters,
-                callable,
-            } => {
-                for parameter in parameters {
-                    for bound in &parameter.bounds {
-                        stack.extend(bound.args.iter().map(|arg| (arg, next_depth)));
-                        stack.extend(bound.assoc_bindings.iter().map(|(_, ty)| (ty, next_depth)));
-                    }
-                }
-                stack.push((callable, next_depth));
-            }
-            ResolvedTy::Function { params, ret, .. } => {
-                stack.extend(params.iter().map(|param| (&param.ty, next_depth)));
-                stack.push((ret, next_depth));
-            }
-            ResolvedTy::Closure {
-                params,
-                ret,
-                captures,
-                ..
-            } => {
-                stack.extend(params.iter().map(|param| (&param.ty, next_depth)));
-                stack.push((ret, next_depth));
-                stack.extend(captures.iter().map(|capture| (capture, next_depth)));
-            }
-            ResolvedTy::TraitObject { traits } => {
-                for bound in traits {
-                    stack.extend(bound.args.iter().map(|arg| (arg, next_depth)));
-                    stack.extend(bound.assoc_bindings.iter().map(|(_, ty)| (ty, next_depth)));
-                }
-            }
-        }
+    match hew_types::specialization_bound_violation(ty) {
+        Some(reason) => Err(SirLoweringError::Limit(format!(
+            "{reason} while specializing `{context}`"
+        ))),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -919,6 +825,8 @@ struct InstanceService<'a> {
     /// Closure entries made for one specialization of a generic literal. A
     /// monomorphic literal has one entry and needs no bound.
     specialized_closure_entries: usize,
+    /// Instances first requested by [`Self::request_value_instance`].
+    value_instances: usize,
     callable_specializations: Vec<Vec<ResolvedTy>>,
     callable_demands: BTreeMap<ResolvedTy, BTreeSet<crate::CallableSpecializationId>>,
     callable_coercions: BTreeSet<(ResolvedTy, ResolvedTy)>,
@@ -1077,6 +985,7 @@ fn require_aggregate_shape(
 
 fn concrete_variant_shape(
     module: &HirModule,
+    facts: &TypeFactService,
     enum_ty: &ResolvedTy,
 ) -> Result<(bool, Vec<SemVariant>), SirLoweringError> {
     let ResolvedTy::Named { args, head, .. } = enum_ty else {
@@ -1096,10 +1005,10 @@ fn concrete_variant_shape(
             })
         })
     {
-        return concrete_user_variant_shape(module, enum_ty);
+        return concrete_user_variant_shape(module, facts, enum_ty);
     }
     head.builtin().map_or_else(
-        || concrete_user_variant_shape(module, enum_ty),
+        || concrete_user_variant_shape(module, facts, enum_ty),
         |builtin| concrete_builtin_variant_shape(enum_ty, args, builtin),
     )
 }
@@ -1211,6 +1120,7 @@ fn is_uninhabited(module: &HirModule, ty: &ResolvedTy) -> bool {
 
 fn concrete_user_variant_shape(
     module: &HirModule,
+    facts: &TypeFactService,
     enum_ty: &ResolvedTy,
 ) -> Result<(bool, Vec<SemVariant>), SirLoweringError> {
     let instance = enum_ty.nominal_instance(&module.defs).ok_or_else(|| {
@@ -1248,11 +1158,12 @@ fn concrete_user_variant_shape(
         .into());
     }
 
-    let variants = sem_variants_from_decl(decl, &instance.args, enum_ty)?;
+    let variants = sem_variants_from_decl(facts, decl, &instance.args, enum_ty)?;
     Ok((decl.is_indirect, variants))
 }
 
 fn sem_variants_from_decl(
+    facts: &TypeFactService,
     decl: &hew_hir::HirTypeDecl,
     args: &[ResolvedTy],
     enum_ty: &ResolvedTy,
@@ -1265,8 +1176,12 @@ fn sem_variants_from_decl(
             let tys: Vec<_> = variant
                 .field_tys()
                 .iter()
-                .map(|ty| hew_types::substitute_type_params(ty, &decl.type_params, args))
-                .collect();
+                .map(|ty| {
+                    facts
+                        .instantiate_member(ty, &decl.type_params, args)
+                        .map_err(|error| SirLoweringError::from(error.to_string()))
+                })
+                .collect::<Result<_, _>>()?;
             if names.len() != tys.len() {
                 return Err(format!(
                     "enum `{}` variant `{}` has inconsistent HIR field names and types",
@@ -1314,7 +1229,7 @@ fn require_variant_shape(
         return Ok(id);
     }
     require_type_facts(facts, enum_ty)?;
-    let (is_indirect, variants) = concrete_variant_shape(module, enum_ty)?;
+    let (is_indirect, variants) = concrete_variant_shape(module, facts, enum_ty)?;
     let runtime_tags = runtime_variant_tags(enum_ty, &variants)?;
     for variant in &variants {
         for field in &variant.fields {
@@ -1864,8 +1779,8 @@ fn is_concrete_aggregate_type(
     matches!(ty, ResolvedTy::Tuple(_)) || concrete_record_fields(module, facts, ty).is_ok()
 }
 
-fn is_concrete_variant_type(module: &HirModule, ty: &ResolvedTy) -> bool {
-    concrete_variant_shape(module, ty).is_ok()
+fn is_concrete_variant_type(module: &HirModule, facts: &TypeFactService, ty: &ResolvedTy) -> bool {
+    concrete_variant_shape(module, facts, ty).is_ok()
 }
 
 /// An `#[opaque]` declaration with no ownership marker: an FFI pass-through
@@ -1907,7 +1822,7 @@ fn is_supported_call_value(module: &HirModule, facts: &TypeFactService, ty: &Res
         || actor::declaration(module, ty).is_some()
         || supervisor::declaration(module, ty).is_some()
         || is_concrete_aggregate_type(module, facts, ty)
-        || is_concrete_variant_type(module, ty)
+        || is_concrete_variant_type(module, facts, ty)
 }
 
 /// Whether a checker-resolved type argument can key a SIR generic instance.
@@ -2072,7 +1987,7 @@ fn transfer_initial_value(
         && !is_checked_opaque_resource(builder.service.module, &ty)
         && !is_opaque_handle(&builder.service.checked_facts, &ty)
     {
-        if is_concrete_variant_type(builder.service.module, &ty) {
+        if is_concrete_variant_type(builder.service.module, &builder.service.checked_facts, &ty) {
             builder
                 .service
                 .require_variant_shape(&ty)

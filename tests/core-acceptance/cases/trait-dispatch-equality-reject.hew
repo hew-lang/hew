@@ -1,0 +1,146 @@
+// The type that selects an impl answers for the equality its methods use,
+// however the call reaches them.
+
+trait Keyed<K> {
+    fn key(self) -> K;
+    fn same(self) -> bool {
+        self.key() == self.key()
+    }
+}
+
+trait Bag {
+    type Item;
+    fn item(self) -> Self.Item;
+    fn even(self) -> bool {
+        self.item() == self.item()
+    }
+}
+
+trait Reflexive {
+    fn id(self) -> i64;
+    fn itself(self) -> bool {
+        self == self
+    }
+}
+
+trait Written {
+    fn written(self) -> bool;
+    fn pair<U>(self, left: U, right: U) -> bool;
+}
+
+type Cell<T> {
+    v: T;
+}
+
+impl<T: Clone> Keyed<T> for Cell<T> {
+    fn key(self) -> T {
+        self.v.clone()
+    }
+}
+
+impl<T: Clone> Bag for Cell<T> {
+    type Item = Vec<T>;
+    fn item(self) -> Vec<T> {
+        [self.v.clone()]
+    }
+}
+
+impl<T> Reflexive for Cell<T> {
+    fn id(self) -> i64 {
+        1
+    }
+}
+
+impl<T: Clone> Written for Cell<T> {
+    fn written(self) -> bool {
+        self.v == self.v
+    }
+    fn pair<U>(self, left: U, right: U) -> bool {
+        left == right
+    }
+}
+
+impl<T: Clone> Display for Cell<T> {
+    fn fmt(self) -> string {
+        if self.v == self.v { "same" } else { "different" }
+    }
+}
+
+type Count<T> {
+    v: T;
+    left: i64;
+}
+
+impl<T: Clone> Iterator for Count<T> {
+    type Item = i64;
+    fn next(var self) -> Option<i64> {
+        if self.v != self.v || self.left == 0 {
+            return .None;
+        }
+        self.left = self.left - 1;
+        .Some(self.left)
+    }
+}
+
+fn same<X: Keyed<[i64; 2]>>(value: X) -> bool {
+    value.same()
+}
+
+fn forwarded<X: Keyed<[i64; 2]>>(value: X) -> bool {
+    same(value)
+}
+
+fn even<X: Bag>(value: X) -> bool {
+    value.even()
+}
+
+fn itself<X: Reflexive>(value: X) -> bool {
+    value.itself()
+}
+
+fn written<X: Written>(value: X) -> bool {
+    value.written()
+}
+
+fn paired<X: Written, U: Clone>(value: X, item: U) -> bool {
+    value.pair(item.clone(), item.clone())
+}
+
+fn total<I: Iterator<Item = i64>>(consume items: I) -> i64 {
+    var sum = 0;
+    for item in items {
+        sum = sum + item;
+    }
+    sum
+}
+
+fn shown<X: Display>(value: X) -> string {
+    f"{value}"
+}
+
+fn erased<T: Clone>(value: Cell<T>) -> bool {
+    let object: dyn Keyed<T> = value;
+    object.same()
+}
+
+fn main() {
+    let block: [i64; 2] = [1, 2];
+    println(same(Cell { v: block }));
+    println(forwarded(Cell { v: block }));
+    println(even(Cell { v: block }));
+    println(itself(Cell { v: block }));
+    println(written(Cell { v: block }));
+    println(paired(Cell { v: 1 }, block));
+    println(total(Count { v: block, left: 2 }));
+    println(shown(Cell { v: block }));
+    println(erased(Cell { v: block }));
+    let keyed: dyn Keyed<[i64; 2]> = Cell { v: block };
+    println(keyed.same());
+    let reflexive: dyn Reflexive = Cell { v: block };
+    println(reflexive.itself());
+    for item in Count { v: block, left: 2 } {
+        println(item);
+    }
+    println(f"{Cell { v: block }}");
+    println(Cell { v: block });
+}

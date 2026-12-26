@@ -1,0 +1,140 @@
+// Calls the program does not spell out: a loop's `next` and `into_iter`, the
+// `from` of a failure edge, interpolation, `clone` and `==` through a
+// collection, a map key's `hash`, and a resource's `close`.
+trait Source {
+    type Item: Display + Clone;
+    fn get(self) -> Self.Item;
+}
+
+impl Source for i64 {
+    type Item = string;
+    fn get(self) -> string {
+        f"g{self}"
+    }
+}
+
+type Pair<W: Source> {
+    seed: W;
+    item: W.Item;
+}
+
+fn pair<W: Source + Clone>(seed: W) -> Pair<W> {
+    Pair { seed: seed.clone(), item: seed.get() }
+}
+
+type Pass<I> {
+    inner: I;
+}
+
+impl<I: Iterator> Iterator for Pass<I> {
+    type Item = I.Item;
+    fn next(var self) -> Option<I.Item> {
+        self.inner.next()
+    }
+}
+
+fn count<T: Iterator>(items: T) -> i64 {
+    var n = 0;
+    for _ in items {
+        n = n + 1;
+    }
+    n
+}
+
+type Bag<W: Source> {
+    held: Pair<W>;
+}
+
+impl<W: Source> IntoIterator for Bag<W> {
+    type Item = W.Item;
+    type IntoIter = VecIter<W.Item>;
+    fn into_iter(consume self) -> VecIter<W.Item> {
+        [self.held.item].into_iter()
+    }
+}
+
+type Failed {
+    text: string;
+}
+
+impl<W: Source> From<Pair<W>> for Failed {
+    fn from(value: Pair<W>) -> Failed {
+        let item: W.Item = value.item;
+        Failed { text: f"failed {item}" }
+    }
+}
+
+impl<W: Source> Display for Pair<W> {
+    fn fmt(self) -> string {
+        let item: W.Item = self.item;
+        f"<{item}>"
+    }
+}
+
+impl<W: Source> Eq for Pair<W> {
+    fn eq(self, other: Pair<W>) -> bool {
+        f"{self.item}" == f"{other.item}"
+    }
+}
+
+impl<W: Source> Hash for Pair<W> {
+    fn hash(self) -> i64 {
+        f"{self.item}".len()
+    }
+}
+
+type Plain<W: Source> {
+    item: W.Item;
+}
+
+#[resource]
+type Held<W: Source> {
+    item: W.Item;
+}
+
+impl<W: Source> Held<W> {
+    fn close(consume self) {
+        let item: W.Item = self.item;
+        println(f"close {item}");
+    }
+}
+
+fn first() -> i64 fails Pair<i64> {
+    return error pair(7);
+}
+
+fn second() -> i64 fails Failed {
+    let n = first()?;
+    n
+}
+
+fn show<T: Display>(value: T) -> string {
+    f"{value}"
+}
+
+fn main() {
+    var sum = 0;
+    for n in Pass { inner: [1, 2, 3].into_iter() } {
+        sum = sum + n;
+    }
+    println(sum);
+    println(count(Pass { inner: Pass { inner: ["a", "b"].into_iter() } }));
+    for item in (Bag { held: pair(4) }) {
+        println(item);
+    }
+    match second() {
+        .Ok(n) => println(n),
+        .Err(e) => println(e.text),
+    }
+    println(pair(1));
+    println(show(pair(2)));
+    println([pair(3)].contains(pair(3)));
+    var sizes: HashMap<Pair<i64>, i64> = HashMap.new();
+    sizes.insert(pair(5), 50);
+    println(sizes.len());
+    let plain: Plain<i64> = Plain { item: "p" };
+    let copies = [plain].clone();
+    println(copies[0].item);
+    let held: Held<i64> = Held { item: "h" };
+    println("end");
+}

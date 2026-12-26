@@ -318,41 +318,9 @@ fn value_capabilities_refuse_unsupported_and_abstract_receivers() {
 }
 
 #[test]
-fn value_capabilities_refuse_unresolved_method_binders_independently() {
-    use hew_types::{
-        ClassError,
-        ValueCapability::{Eq, Hash},
-        ValueMethodPlan::Derived,
-    };
-    let mut service = facts(
-        r"type Key {
-    value: i64;
-}
-
-impl Hash for Key {
-    fn hash<T>(self) -> i64 {
-        1
-    }
-}
-
-fn main() -> i64 {
-    0
-}
-",
-    );
-    let key = root_type(&service, "Key", vec![]);
-    assert!(matches!(
-        service.capability_plan(&key, Hash),
-        Err(ClassError::TypeParam { param }) if param.spelling.as_str() == "T"
-    ));
-    assert_eq!(
-        service
-            .capability_plan(&key, Eq)
-            .unwrap()
-            .map(|selection| selection.plan().clone()),
-        Some(Derived)
-    );
-    assert!(service.require(&key).is_err());
+fn value_capabilities_refuse_unresolved_type_parameters() {
+    use hew_types::{ClassError, ValueCapability::Eq};
+    let mut service = facts("fn main() -> i64 { 0 }");
     let abstract_fn = ResolvedTy::Function {
         capabilities: hew_parser::ast::CallableCapabilities::default(),
         params: vec![hew_types::CallableParameter::borrowed(

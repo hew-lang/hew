@@ -582,6 +582,7 @@ impl Checker {
                 match self.record_clone_admissibility(*head, type_args, span) {
                     RecordCloneAdmissibility::Admissible => {
                         let record_ty = receiver_ty.clone();
+                        self.require_element_copy("clone", "value", receiver_ty, span);
                         self.record_method_call_rewrite(
                             span,
                             MethodCallRewrite::RecordCloneInplace {
@@ -666,6 +667,7 @@ impl Checker {
                         // The concrete copy path is selected per-mono in MIR
                         // (`subst_ty(T)` → value-class dispatch).
                         let param_ty = receiver_ty.clone();
+                        self.require_element_copy("clone", "value", receiver_ty, span);
                         self.record_method_call_rewrite(
                             span,
                             MethodCallRewrite::RecordCloneInplace {
@@ -685,6 +687,7 @@ impl Checker {
                         // keyed by the monomorphized layout, so a generic
                         // instantiation never registers a dead bare key.
                         let enum_ty = receiver_ty.clone();
+                        self.require_element_copy("clone", "value", receiver_ty, span);
                         self.record_method_call_rewrite(
                             span,
                             MethodCallRewrite::RecordCloneInplace {
@@ -707,11 +710,13 @@ impl Checker {
             let (expr, sp) = arg.expr();
             self.synthesize(expr, sp);
         }
+        let mut suggestions = self.similar_methods(receiver_ty, method_name);
+        suggestions.extend(self.conditional_method_help(receiver_ty, method_name));
         self.report_error_with_suggestions(
             TypeErrorKind::UndefinedMethod,
             span,
             format!("no method `{method_name}` on {type_display_name}"),
-            self.similar_methods(receiver_ty, method_name),
+            suggestions,
         );
         Ty::Error
     }
@@ -740,8 +745,7 @@ impl Checker {
         let type_def = self.head_type_def(*head)?.clone();
         let name = &type_def.name;
         let field_ty = type_def.fields.get(method_name)?;
-        let field_ty =
-            Self::instantiate_type_def_member(field_ty, &type_def.type_params, type_args);
+        let field_ty = self.instantiate_type_def_member(field_ty, &type_def.type_params, type_args);
         if !self.check_record_field_visible(*head, method_name, span) {
             return Some(Ty::Error);
         }
@@ -860,7 +864,9 @@ impl Checker {
     }
 
     pub(in crate::check) fn ty_to_dispatch_pattern(&self, ty: &Ty) -> TyPattern {
-        let resolved = self.subst.resolve(ty).materialize_literal_defaults();
+        let resolved = self
+            .bind_associated_schema_type(&self.normalize_preserving_aliases(ty))
+            .materialize_literal_defaults();
         if let Some(name) = Self::dispatch_primitive_pattern_name(&resolved) {
             return TyPattern::Primitive(name.to_string());
         }

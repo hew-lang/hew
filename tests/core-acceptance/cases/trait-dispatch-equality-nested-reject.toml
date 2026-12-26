@@ -1,0 +1,17 @@
+[[case]]
+id = "trait-dispatch-equality-nested-reject"
+intent = "A dispatched call on a nested associated type is followed to an impl that needs Eq"
+source = "cases/trait-dispatch-equality-nested-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 38
+column = 16
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 50
+column = 13

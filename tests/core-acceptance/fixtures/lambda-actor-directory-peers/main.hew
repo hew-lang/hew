@@ -1,0 +1,8 @@
+// Two files of one directory module hold a closure and a lambda actor at the
+// same spans. Each call runs the bodies written in its own file.
+import probe.peers;
+
+fn main() {
+    println(peers.alpha("a"));
+    println(peers.beta_("b"));
+}

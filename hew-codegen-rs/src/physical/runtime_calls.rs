@@ -1450,13 +1450,15 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             M::Fmod => Some("fmod"),
             _ => None,
         };
-        let mut arguments = transfers
+        let arguments = transfers
             .iter()
             .map(|transfer| self.load(argument_source(transfer), "math.argument"))
             .collect::<CodegenResult<Vec<_>>>()?;
-        let first = *arguments.first().ok_or_else(|| {
-            CodegenError::FailClosed("physical math intrinsic lacks its operand".into())
-        })?;
+        if arguments.is_empty() {
+            return Err(CodegenError::FailClosed(
+                "physical math intrinsic lacks its operand".into(),
+            ));
+        }
         let declaration = if let Some(symbol) = libm_symbol {
             let f64_ty = self.ctx.f64_type();
             let param_count = arguments.len();
@@ -1469,12 +1471,12 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 M::Log => "llvm.log",
                 M::Sin => "llvm.sin",
                 M::Cos => "llvm.cos",
-                M::AbsI64 => "llvm.abs",
-                M::MinI64 => "llvm.smin",
-                M::MaxI64 => "llvm.smax",
                 M::AbsF64 => "llvm.fabs",
-                M::MinF64 => "llvm.minnum",
-                M::MaxF64 => "llvm.maxnum",
+                // IEEE 754-2019 minimumNumber/maximumNumber: a NaN operand
+                // loses and -0 orders below +0, on every target and at
+                // every optimisation level.
+                M::MinF64 => "llvm.minimumnum",
+                M::MaxF64 => "llvm.maximumnum",
                 M::Pow => "llvm.pow",
                 M::Floor => "llvm.floor",
                 M::Ceil => "llvm.ceil",
@@ -1515,37 +1517,35 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     CodegenError::FailClosed(format!("LLVM math intrinsic `{name}` is unavailable"))
                 })?
         };
-        if kind == M::AbsI64 {
-            // Keep the minimum input defined while routing it to the checked
-            // overflow edge, rather than creating poison before that branch.
-            arguments.push(self.ctx.bool_type().const_zero().into());
-        }
         let arguments: Vec<BasicMetadataValueEnum<'ctx>> =
             arguments.into_iter().map(Into::into).collect();
-        let value = self.runtime_call_value(declaration, &arguments, "math.result")?;
-        if kind == M::AbsI64 {
-            let operand = first.into_int_value();
-            let overflow = self
+        let mut value = self.runtime_call_value(declaration, &arguments, "math.result")?;
+        if matches!(kind, M::MinF64 | M::MaxF64) {
+            // Of two NaNs the second comes back exactly. LLVM leaves which
+            // NaN `minimumnum` returns to the target, and its expansion and
+            // its constant folding disagree.
+            let (
+                BasicMetadataValueEnum::FloatValue(first),
+                BasicMetadataValueEnum::FloatValue(second),
+            ) = (arguments[0], arguments[1])
+            else {
+                return Err(CodegenError::FailClosed(
+                    "float min or max operands are not floats".into(),
+                ));
+            };
+            let first_nan = self
                 .builder
-                .build_int_compare(
-                    IntPredicate::EQ,
-                    operand,
-                    operand.get_type().const_int(1 << 63, false),
-                    "math.abs.overflow",
+                .build_float_compare(FloatPredicate::UNO, first, first, "math.first_nan")
+                .llvm_ctx("test the first float operand for NaN")?;
+            value = self
+                .builder
+                .build_select(
+                    first_nan,
+                    second,
+                    value.into_float_value(),
+                    "math.nan_second",
                 )
-                .llvm_ctx("check integer absolute value overflow")?;
-            return self.emit_checked_choice(
-                overflow,
-                value.into_int_value(),
-                result,
-                normal,
-                failure.ok_or_else(|| {
-                    CodegenError::FailClosed(
-                        "integer absolute value lacks its overflow edge".into(),
-                    )
-                })?,
-                "math.abs",
-            );
+                .llvm_ctx("return the second operand after a NaN first")?;
         }
         if failure.is_some() {
             return Err(CodegenError::FailClosed(

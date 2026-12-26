@@ -90,7 +90,7 @@ fn clone_of_an_open_scalar_copies_at_the_settled_width() {
         let source = source.replace("CLONE", clone);
         let literal = source.find('5').unwrap();
         assert_eq!(
-            output.expr_types[&hew_types::check::SpanKey::from(&(literal..literal + 1))],
+            output.expr_types[&hew_types::check::SpanKey::in_module(&(literal..literal + 1), 0)],
             hew_types::Ty::I16,
             "{warning:?}"
         );

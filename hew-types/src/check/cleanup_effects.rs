@@ -612,7 +612,7 @@ impl Checker {
                     let concrete = if subst_map.is_empty() {
                         raw_ty
                     } else {
-                        raw_ty.substitute_type_params_parallel(&subst_map)
+                        self.normalize_for_use(&raw_ty.substitute_type_params_parallel(&subst_map))
                     };
                     self.emit_pattern_discard(
                         sink,
@@ -957,6 +957,8 @@ trait CleanupModel {
     fn resource(&self, ty: &Ty) -> bool;
     fn close(&self, ty: &Ty) -> Option<(crate::DefId, Vec<Ty>)>;
     fn definition(&self, id: crate::NominalId) -> Option<&super::TypeDef>;
+    /// The type of a member of `definition` at the instance `args` select.
+    fn member(&self, ty: &Ty, definition: &super::TypeDef, args: &[Ty]) -> Ty;
 }
 
 impl CleanupModel for Checker {
@@ -983,6 +985,9 @@ impl CleanupModel for Checker {
     fn definition(&self, id: crate::NominalId) -> Option<&super::TypeDef> {
         self.type_defs.get(&id)
     }
+    fn member(&self, ty: &Ty, definition: &super::TypeDef, args: &[Ty]) -> Ty {
+        self.instantiate_type_def_member(ty, &definition.type_params, args)
+    }
 }
 
 impl CleanupModel for CleanupSession<'_> {
@@ -1001,6 +1006,9 @@ impl CleanupModel for CleanupSession<'_> {
     }
     fn definition(&self, id: crate::NominalId) -> Option<&super::TypeDef> {
         self.checker.definition(id)
+    }
+    fn member(&self, ty: &Ty, definition: &super::TypeDef, args: &[Ty]) -> Ty {
+        self.checker.member(ty, definition, args)
     }
 }
 
@@ -1046,6 +1054,9 @@ impl CleanupModel for OutputCleanup<'_> {
     }
     fn definition(&self, id: crate::NominalId) -> Option<&super::TypeDef> {
         self.type_defs.get(&id)
+    }
+    fn member(&self, ty: &Ty, definition: &super::TypeDef, args: &[Ty]) -> Ty {
+        self.types().member(ty, &definition.type_params, args)
     }
 }
 
@@ -1359,15 +1370,7 @@ fn cleanup_targets(
                                     .map_or_else(super::IndirectCallCandidates::unknown, |index| {
                                         candidates.project_member(Some(owner), index)
                                     });
-                                child(
-                                    label.clone(),
-                                    Checker::instantiate_type_def_member(
-                                        ty,
-                                        &definition.type_params,
-                                        args,
-                                    ),
-                                    projected,
-                                );
+                                child(label.clone(), model.member(ty, definition, args), projected);
                             }
                             for variant in definition.variants.values() {
                                 match variant {
@@ -1376,11 +1379,7 @@ fn cleanup_targets(
                                         for (index, ty) in fields.iter().enumerate() {
                                             child(
                                                 index.to_string(),
-                                                Checker::instantiate_type_def_member(
-                                                    ty,
-                                                    &definition.type_params,
-                                                    args,
-                                                ),
+                                                model.member(ty, definition, args),
                                                 super::IndirectCallCandidates::unknown(),
                                             );
                                         }
@@ -1389,11 +1388,7 @@ fn cleanup_targets(
                                         for (label, ty) in fields {
                                             child(
                                                 label.clone(),
-                                                Checker::instantiate_type_def_member(
-                                                    ty,
-                                                    &definition.type_params,
-                                                    args,
-                                                ),
+                                                model.member(ty, definition, args),
                                                 super::IndirectCallCandidates::unknown(),
                                             );
                                         }

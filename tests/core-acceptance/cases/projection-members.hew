@@ -1,0 +1,94 @@
+trait Src {
+    type Item;
+    fn get(self) -> Self.Item;
+}
+
+impl Src for i64 {
+    type Item = string;
+    fn get(self) -> string {
+        f"g{self}"
+    }
+}
+
+type Pass<W> {
+    inner: W;
+}
+
+impl<W: Src> Src for Pass<W> {
+    type Item = W.Item;
+    fn get(self) -> W.Item {
+        self.inner.get()
+    }
+}
+
+enum Either<Q: Src> {
+    Got(Q.Item);
+    From(Q);
+}
+
+enum Shape<Q: Src> {
+    Named { item: Q.Item; count: i64; }
+    Many(Vec<Q.Item>);
+    Pair((Q.Item, i64));
+}
+
+type Held<Q: Src> {
+    item: Q.Item;
+    from: Q;
+}
+
+type Items<Q: Src> = Vec<Q.Item>;
+
+type Stock<Q: Src> {
+    items: Items<Q>;
+    named: HashMap<string, Q.Item>;
+    last: Option<Q.Item>;
+}
+
+impl<Q: Src> Either<Q> {
+    fn value(self) -> Q.Item {
+        match self {
+            .Got(item) => item,
+            .From(from) => from.get(),
+        }
+    }
+}
+
+fn hold<Q: Src>(from: Q, item: Q.Item) -> Held<Q> {
+    Held { item: item, from: from }
+}
+
+fn got<Q: Src>(from: Q) -> Either<Q> {
+    .Got(from.get())
+}
+
+fn stock<Q: Src>(from: Q) -> Stock<Q> {
+    Stock { items: [from.get(), from.get()], named: {"a": from.get()}, last: .Some(from.get()) }
+}
+
+fn show(shape: Shape<i64>) -> string {
+    match shape {
+        .Named { item, count } => f"{item}x{count}",
+        .Many(items) => f"{items.len()} items",
+        .Pair((item, count)) => f"({item}, {count})",
+    }
+}
+
+fn main() {
+    println(got(3).value());
+    println(Either.From(4).value());
+    println(show(.Named { item: "k", count: 2 }));
+    println(show(.Many(["a", "b", "c"])));
+    println(show(.Pair(("p", 5))));
+    let held = hold(6, "h");
+    let copy = held.clone();
+    println(copy == held);
+    println(f"{copy:?}");
+    let one: Either<i64> = .Got("x");
+    println(one.clone() == .Got("x"));
+    println(one == .From(1));
+    println(f"{one:?}");
+    let all = stock(7);
+    println(all.clone() == all);
+    println(f"{all:?}");
+}

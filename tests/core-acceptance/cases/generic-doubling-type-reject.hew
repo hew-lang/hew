@@ -1,0 +1,90 @@
+// Each call doubles its type argument. The compiler refuses the type by its size
+// before it classifies one with thousands of parts.
+trait Source {
+    type Item: Clone;
+    fn get(self) -> Self.Item;
+}
+
+impl Source for i64 {
+    type Item = i64;
+    fn get(self) -> i64 {
+        self
+    }
+}
+
+type Two<A, B> {
+    a: A;
+    b: B;
+}
+
+impl<A: Source, B: Source> Source for Two<A, B> {
+    type Item = (A.Item, B.Item);
+    fn get(self) -> (A.Item, B.Item) {
+        (self.a.get(), self.b.get())
+    }
+}
+
+fn last<S: Source>(source: S) -> i64 {
+    let _item = source.get().clone();
+    1
+}
+
+fn double1<S: Source + Clone>(source: S) -> i64 {
+    last(Two { a: source.clone(), b: source })
+}
+
+fn double2<S: Source + Clone>(source: S) -> i64 {
+    double1(Two { a: source.clone(), b: source })
+}
+
+fn double3<S: Source + Clone>(source: S) -> i64 {
+    double2(Two { a: source.clone(), b: source })
+}
+
+fn double4<S: Source + Clone>(source: S) -> i64 {
+    double3(Two { a: source.clone(), b: source })
+}
+
+fn double5<S: Source + Clone>(source: S) -> i64 {
+    double4(Two { a: source.clone(), b: source })
+}
+
+fn double6<S: Source + Clone>(source: S) -> i64 {
+    double5(Two { a: source.clone(), b: source })
+}
+
+fn double7<S: Source + Clone>(source: S) -> i64 {
+    double6(Two { a: source.clone(), b: source })
+}
+
+fn double8<S: Source + Clone>(source: S) -> i64 {
+    double7(Two { a: source.clone(), b: source })
+}
+
+fn double9<S: Source + Clone>(source: S) -> i64 {
+    double8(Two { a: source.clone(), b: source })
+}
+
+fn double10<S: Source + Clone>(source: S) -> i64 {
+    double9(Two { a: source.clone(), b: source })
+}
+
+fn double11<S: Source + Clone>(source: S) -> i64 {
+    double10(Two { a: source.clone(), b: source })
+}
+
+fn double12<S: Source + Clone>(source: S) -> i64 {
+    double11(Two { a: source.clone(), b: source })
+}
+
+fn double13<S: Source + Clone>(source: S) -> i64 {
+    double12(Two { a: source.clone(), b: source })
+}
+
+fn double14<S: Source + Clone>(source: S) -> i64 {
+    double13(Two { a: source.clone(), b: source })
+}
+
+fn main() {
+    println(double14(1));
+}

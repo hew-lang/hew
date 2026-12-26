@@ -1,0 +1,17 @@
+[[case]]
+id = "clone-authored-deep-recover"
+intent = "A deep authored Clone that recovers a fault in one link's copy finishes the copy, and the handler making it stays uncancelled."
+source = "cases/clone-authored-deep-recover.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+recovered -1
+last link copied
+after the copy 42
+copied 2
+down Stopped
+"""
+exit = 0

@@ -176,7 +176,8 @@ pub unsafe extern "C" fn hew_coro_run_root(
 /// Run a hook body, such as an authored `clone`, to its end from code that
 /// cannot suspend. A hook never waits, so a body that suspends has only yielded
 /// at a poll and is resumed at once. It belongs to the invocation that is
-/// running on this thread, whose cancellation its polls observe.
+/// running on this thread and shares that invocation's cancellation, which
+/// its polls observe and which it cannot request.
 ///
 /// Nothing else runs meanwhile. The caller is in the middle of a copy, which
 /// another actor on this thread must not enter.
@@ -224,7 +225,7 @@ pub unsafe extern "C" fn hew_coro_run_hook(
             };
         }
         // SAFETY: the parent stays live underneath this call.
-        let mut child = unsafe { crate::coro_state::operation_child(parent) };
+        let mut child = unsafe { crate::coro_state::hook_child(parent) };
         // A release may run this for another account than its caller's.
         child.execution_mut().value_owner = crate::owned_value_budget::current_owner();
         return drive(&raw mut child);
@@ -405,6 +406,166 @@ pub unsafe extern "C" fn hew_coro_run_callable(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use crate::cancel_token::{ancestry_load, hew_cancel_token_cancel};
+    use crate::coro_state::{
+        hew_coro_state_enter_token, hew_coro_state_finish, hew_coro_state_is_cancelled,
+        hew_coro_state_leave_token, hew_coro_state_token,
+    };
+
+    /// A chain of hooks, each run by the one before it, as an authored
+    /// `clone` of a linked structure runs the `clone` of the next link.
+    struct Nest {
+        remaining: usize,
+        /// Tokens and subscriptions along each hook's ancestry, summed: the
+        /// cancellation work the whole chain does.
+        work: usize,
+        /// What the innermost hook does; it ends with the status returned.
+        innermost: fn(*mut HewCoroState, &mut Nest) -> i32,
+        cancelled: bool,
+        parent_token: *mut crate::cancel_token::HewCancellationToken,
+    }
+
+    /// One hook of the chain. Each ends with the status of the one it runs,
+    /// and passes its fault on, as a copy that fails fails its caller.
+    unsafe extern "C" fn nested_hook(
+        arguments: *mut c_void,
+        _result: *mut c_void,
+        fault: *mut *mut HewFault,
+        state: *mut HewCoroState,
+    ) -> *mut c_void {
+        let nest = arguments.cast::<Nest>();
+        // SAFETY: the test owns the chain's record and runs it on this thread;
+        // no reference to it is held across the nested hook.
+        unsafe {
+            let outer = crate::turn_poll::publish_invocation(state);
+            let (tokens, subscriptions, _) = ancestry_load(hew_coro_state_token(state));
+            (*nest).work += tokens + subscriptions;
+            let status = if (*nest).remaining == 0 {
+                let status = ((*nest).innermost)(state, &mut *nest);
+                if status != 0 {
+                    *fault = crate::fault::hew_fault_new(status);
+                }
+                status
+            } else {
+                (*nest).remaining -= 1;
+                hew_coro_run_hook(nested_hook, arguments, std::ptr::null_mut(), fault)
+            };
+            crate::turn_poll::publish_invocation(outer);
+            hew_coro_state_finish(state, status);
+        }
+        std::ptr::null_mut()
+    }
+
+    /// Run `depth` nested hooks inside a parent invocation; return the chain's
+    /// record, its status, and whether the parent is cancelled after it.
+    fn run_nest(
+        depth: usize,
+        innermost: fn(*mut HewCoroState, &mut Nest) -> i32,
+    ) -> (Nest, i32, bool) {
+        let (_ready, waker) = Readiness::new();
+        // SAFETY: the test owns the parent, publishes it while the hooks run
+        // and frees it after the last hook has gone.
+        unsafe {
+            let parent = hew_coro_state_new(waker.descriptor(), std::ptr::null_mut());
+            let token = hew_coro_state_token(parent);
+            let before = ancestry_load(token);
+            let mut nest = Nest {
+                remaining: depth,
+                work: 0,
+                innermost,
+                cancelled: false,
+                parent_token: token,
+            };
+            let outer = crate::turn_poll::publish_invocation(parent);
+            let mut fault = std::ptr::null_mut();
+            let status = hew_coro_run_hook(
+                nested_hook,
+                (&raw mut nest).cast(),
+                std::ptr::null_mut(),
+                &raw mut fault,
+            );
+            crate::turn_poll::publish_invocation(outer);
+            assert_eq!(status == 0, fault.is_null());
+            crate::fault::hew_fault_drop(fault);
+            // Every hook gave back its references and subscriptions. A
+            // cancellation also clears the parent's own subscription.
+            let after = ancestry_load(token);
+            assert_eq!((after.0, after.2), (before.0, before.2));
+            assert!(after.1 <= before.1);
+            let cancelled = hew_coro_state_is_cancelled(parent) != 0;
+            hew_coro_state_free(parent);
+            (nest, status, cancelled)
+        }
+    }
+
+    fn observe(state: *mut HewCoroState, nest: &mut Nest) -> i32 {
+        // SAFETY: the innermost hook's state is live.
+        nest.cancelled = unsafe { hew_coro_state_is_cancelled(state) } != 0;
+        if nest.cancelled {
+            crate::fault::HEW_FAULT_CANCELLED
+        } else {
+            0
+        }
+    }
+
+    #[test]
+    fn a_chain_of_hooks_does_linear_cancellation_work() {
+        let (short, _, _) = run_nest(16, observe);
+        let (long, _, _) = run_nest(64, observe);
+        // Four times the depth, at most four times the work, plus the parent.
+        assert!(
+            long.work <= 4 * short.work + 4,
+            "16 hooks did {} units, 64 did {}",
+            short.work,
+            long.work
+        );
+    }
+
+    #[test]
+    fn cancelling_the_parent_ends_every_hook_cancelled() {
+        fn cancel_parent(state: *mut HewCoroState, nest: &mut Nest) -> i32 {
+            // SAFETY: the parent's token is live under its hooks.
+            unsafe {
+                hew_cancel_token_cancel(nest.parent_token, crate::fault::HEW_FAULT_CANCELLED);
+            }
+            observe(state, nest)
+        }
+        let (nest, status, parent_cancelled) = run_nest(32, cancel_parent);
+        assert!(nest.cancelled);
+        assert_eq!(status, crate::fault::HEW_FAULT_CANCELLED);
+        assert!(parent_cancelled);
+    }
+
+    #[test]
+    fn a_fault_in_a_hook_fails_the_chain_and_leaves_its_parent_live() {
+        fn fail(_: *mut HewCoroState, _: &mut Nest) -> i32 {
+            7
+        }
+        let (_, status, parent_cancelled) = run_nest(32, fail);
+        assert_eq!(status, 7);
+        assert!(!parent_cancelled);
+    }
+
+    #[test]
+    fn a_scope_cancelled_in_a_hook_leaves_its_parent_live() {
+        fn cancel_own_scope(state: *mut HewCoroState, nest: &mut Nest) -> i32 {
+            // SAFETY: the innermost hook exclusively runs its state; the scope
+            // token is a child of its token and is left before it returns.
+            unsafe {
+                let scope = hew_cancel_token_new_child(hew_coro_state_token(state));
+                hew_coro_state_enter_token(state, scope);
+                hew_cancel_token_cancel(scope, crate::fault::HEW_FAULT_CANCELLED);
+                assert_eq!(hew_coro_state_is_cancelled(state), 1);
+                hew_coro_state_leave_token(state);
+                crate::cancel_token::hew_cancel_token_release(scope);
+            }
+            observe(state, nest)
+        }
+        let (nest, status, parent_cancelled) = run_nest(32, cancel_own_scope);
+        assert!(!nest.cancelled);
+        assert_eq!(status, 0);
+        assert!(!parent_cancelled);
+    }
 
     #[test]
     fn root_execution_reenters_without_retaining_an_enclosing_host_context() {

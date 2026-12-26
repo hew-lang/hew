@@ -151,6 +151,9 @@
   `E_TRAIT_BOUND` instead of failing inside the compiler. So do passing a
   `Wrap<Plain>` to a `U: Shown` bound, coercing it to `dyn Shown` and calling
   a `Shown` default on it, directly or through a generic caller.
+- `to_string` renders a value whose `Display` comes from a generic impl, such
+  as `impl<T: Display> Display for Wrap<T>`, called on an instance or from a
+  generic function. It used to fail inside the compiler.
 - A dot call on a value declared with an alias of a primitive, such as
   `type Num = i64`, finds the trait methods of the primitive.
 - A `Clone` that recurses through trait objects, by cloning or by writing to

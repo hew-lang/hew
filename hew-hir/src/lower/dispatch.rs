@@ -526,7 +526,21 @@ impl LowerCtx<'_> {
             .expect("single argument checked above");
         let rendered = self.lower_display_dispatch(value, span.clone());
         let lowered = match name {
-            "to_string" => rendered.into_parts(),
+            // The rendering keeps its own site: the `to_string` call's site
+            // carries that call's type arguments, not the rendering's.
+            "to_string" => (
+                HirExprKind::Block(HirBlock {
+                    node: self.ids.node(),
+                    scope: self.ids.scope(),
+                    statements: Vec::new(),
+                    tail: Some(Box::new(rendered)),
+                    ty: ResolvedTy::String,
+                    span: span.clone(),
+                    exit: None,
+                    continues: false,
+                }),
+                ResolvedTy::String,
+            ),
             "print" => {
                 let call = self.build_catalog_call("print_str", vec![rendered], span.clone());
                 call.into_parts()

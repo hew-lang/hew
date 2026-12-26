@@ -152,6 +152,8 @@ impl<'checked> LowerCtx<'checked> {
             cycle_capable_actors: &tc_output.cycle_capable_actors,
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: &tc_output.lambda_actor_declarations,
+            current_default_body: None,
+            unavailable_default_bodies: &tc_output.unavailable_default_bodies,
             pending_lambda_actors: Vec::new(),
             actor_method_inputs: &tc_output.suspension_effects.actor_method_inputs,
             snapshot_methods: Vec::new(),
@@ -542,7 +544,7 @@ impl<'checked> LowerCtx<'checked> {
     /// so that two stdlib files with expressions at the same byte offset do not
     /// collide in the flat `expr_types` map (L23 defect root cause). Every HIR
     /// lookup into `expr_types` / `resolved_expr_types` / `method_call_rewrites`
-    /// / etc. must use this instead of bare `self.mk_key(span)`.
+    /// / etc. must use this instead of a key without its module.
     #[inline]
     pub(super) fn mk_key(&self, span: &Span) -> SpanKey {
         SpanKey::in_module(span, self.current_module_idx)

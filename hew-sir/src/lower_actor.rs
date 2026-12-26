@@ -15,9 +15,39 @@ use super::{
     SIR_GENERIC_INSTANCE_CAP,
 };
 
+/// The one HIR actor declaration that carries `declaration`. A second item
+/// with the same identity would let whichever comes first stand in for the
+/// other's body and state, so the lookup refuses it rather than choosing.
+pub(super) fn actor_item(
+    module: &HirModule,
+    declaration: DefId,
+) -> Result<&HirActorDecl, SirLoweringError> {
+    let mut items = module.items.iter().filter_map(|item| match item {
+        HirItem::Actor(actor) if actor.declaration == declaration => Some(actor),
+        _ => None,
+    });
+    let path = || module.defs.path(declaration);
+    let Some(actor) = items.next() else {
+        return Err(format!("actor `{}` has no lowered declaration", path()).into());
+    };
+    if items.next().is_some() {
+        return Err(format!(
+            "two lowered actor declarations share the identity `{}`",
+            path()
+        )
+        .into());
+    }
+    Ok(actor)
+}
+
+/// The declaration an actor handle type addresses.
+///
+/// A named actor's handle carries its declaration. An anonymous actor's
+/// handle is spelled `actor(M) -> R`, and several lambda actors can share
+/// one: any of them answers for the handle, because the handle type fixes the
+/// message and reply glue they share. Anything that needs one lambda's body
+/// or state selects it by identity through [`actor_item`].
 pub(super) fn declaration<'a>(module: &'a HirModule, ty: &ResolvedTy) -> Option<&'a HirActorDecl> {
-    // An anonymous actor's handle is spelled `actor(M) -> R`, not the actor's
-    // own name: the declaration HIR synthesized for it records that handle.
     if matches!(
         ty,
         ResolvedTy::Named {
@@ -130,7 +160,7 @@ impl InstanceService<'_> {
     pub(super) fn require_actor_declaration(
         &mut self,
         ty: &ResolvedTy,
-        exact: Option<&str>,
+        exact: Option<DefId>,
     ) -> Result<crate::ActorId, SirLoweringError> {
         self.require_actor_intercepted(ty, exact, &[])
     }
@@ -138,25 +168,20 @@ impl InstanceService<'_> {
     pub(super) fn require_actor_intercepted(
         &mut self,
         ty: &ResolvedTy,
-        exact: Option<&str>,
+        exact: Option<DefId>,
         chain: &[ResolvedTy],
     ) -> Result<crate::ActorId, SirLoweringError> {
         if let Some(actor) = self.actors.iter().find(|actor| {
             actor.interceptor_chain == chain
                 && exact.map_or_else(
                     || actor.admits_target(ty),
-                    |name| self.module.defs.path(actor.declaration) == name,
+                    |declaration| actor.declaration == declaration,
                 )
         }) {
             return Ok(actor.id);
         }
         let source = match exact {
-            Some(name) => self.module.items.iter().find_map(|item| match item {
-                HirItem::Actor(actor) if self.module.defs.path(actor.declaration) == name => {
-                    Some(actor)
-                }
-                _ => None,
-            }),
+            Some(declaration) => Some(actor_item(self.module, declaration)?),
             None => declaration(self.module, ty),
         };
         let Some(source) = source else {
@@ -1301,15 +1326,31 @@ impl Builder<'_, '_> {
                 let ty = self.ty(&expression.ty);
                 // A spawn starts one exact declaration's body, so it selects
                 // by the declaration it names rather than by handle type.
-                let exact = ty
-                    .is_builtin(hew_types::BuiltinType::ActorFn)
-                    .then_some(actor_name.as_str());
+                let exact = if ty.is_builtin(hew_types::BuiltinType::ActorFn) {
+                    Some(
+                        self.service
+                            .module
+                            .defs
+                            .lookup_path(actor_name)
+                            .ok_or_else(|| {
+                                SirLoweringError::from(format!(
+                                    "lambda actor spawn names no declared actor `{actor_name}`"
+                                ))
+                            })?,
+                    )
+                } else {
+                    None
+                };
+                let template = match exact {
+                    Some(declaration) => self.service.lambda_template(declaration)?,
+                    None => None,
+                };
                 let id = match self.supervised_spawn_role(expression) {
                     Some(crate::SemSupervisedRole::Actor(id)) => id,
                     Some(crate::SemSupervisedRole::Supervisor(_)) => {
                         return Err("actor spawn has a supervisor child role".into())
                     }
-                    None => match exact.and_then(|name| self.service.lambda_template(name)) {
+                    None => match template {
                         Some(template) => {
                             let args = template
                                 .type_params
@@ -1322,16 +1363,7 @@ impl Builder<'_, '_> {
                     },
                 };
                 let declaration = self.service.actors[id.0 as usize].declaration;
-                let source = self
-                    .service
-                    .module
-                    .items
-                    .iter()
-                    .find_map(|item| match item {
-                        HirItem::Actor(actor) if actor.declaration == declaration => Some(actor),
-                        _ => None,
-                    })
-                    .ok_or(SirLoweringError::from("spawn lost its actor declaration"))?;
+                let source = actor_item(self.service.module, declaration)?;
                 // The checker bound one slot per spawn key: each state field
                 // init does not initialize (D447), then each init parameter.
                 // Written values evaluate in source order; defaults follow.

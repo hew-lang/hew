@@ -691,6 +691,13 @@ impl Checker {
                                     ..FnSig::default()
                                 };
                                 self.inherit_trait_declaration(&mut sig, Some(trait_id), &target);
+                                // The trait's binders are fixed in this impl: a
+                                // `where Self: ..` on the default becomes an
+                                // obligation each call on the receiver proves.
+                                let sig =
+                                    crate::method_resolution::apply_method_receiver_substitution(
+                                        sig, &bindings,
+                                    );
                                 if let Some(declaration) = default_body {
                                     self.insert_fn_sig(declaration, sig.clone());
                                     self.impl_method_binders

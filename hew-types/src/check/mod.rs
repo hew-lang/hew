@@ -863,6 +863,23 @@ impl Checker {
         }
     }
 
+    /// The peer file the current item sits in, when it is not its module's
+    /// entry file. A directory module assembles several files whose spans are
+    /// file-relative, so a declaration identified only by its span names its
+    /// peer file as well; the entry file keeps the bare span.
+    pub(super) fn peer_file_tag(&self) -> Option<String> {
+        let file = self.item_file_routing_token(
+            self.current_module.as_deref(),
+            self.current_item_source.as_ref(),
+        )?;
+        Some(
+            std::path::Path::new(&file)
+                .file_stem()?
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+
     /// The canonical module identity that owns items registered/checked in the
     /// current context: the current graph module, or the ROOT
     /// unit's minted identity. This is the fn-sig mint chokepoint — root free
@@ -1478,12 +1495,47 @@ impl Checker {
     ///
     /// The `actor |msg| { .. }` expression has no source name, so its exact
     /// span is its occurrence key. Both identities are established here, in
-    /// the resolver that owns declaration minting; HIR looks them up by
-    /// re-deriving the same paths from the same span.
+    /// the resolver that owns declaration minting; HIR looks them up by the
+    /// same site.
+    ///
+    /// A trait default is checked once but lowered once per impl that
+    /// inherits it, each copy with its own `Self`, so a lambda actor in one
+    /// gets one identity per inheriting body instead.
     pub(super) fn declare_lambda_actor(&mut self, span: &std::ops::Range<usize>) {
+        let key = SpanKey::in_module(span, self.current_module_idx);
+        let Some(slot) = self.checking_trait_default else {
+            let path = crate::def_table::lambda_actor_declaration_path(
+                self.current_module.as_deref(),
+                self.peer_file_tag().as_deref(),
+                span,
+            );
+            self.mint_lambda_actor(span, 0, path, key, None);
+            return;
+        };
+        for (ordinal, body) in self
+            .defs
+            .default_impl_bodies_of(slot)
+            .into_iter()
+            .enumerate()
+        {
+            let path = crate::def_table::lambda_actor_declaration_path(
+                Some(self.defs.path(body)),
+                None,
+                span,
+            );
+            self.mint_lambda_actor(span, ordinal, path, key.clone(), Some(body));
+        }
+    }
+
+    fn mint_lambda_actor(
+        &mut self,
+        span: &std::ops::Range<usize>,
+        ordinal: usize,
+        actor_path: String,
+        key: SpanKey,
+        default_body: Option<crate::DefId>,
+    ) {
         let module = self.current_declaration_module();
-        let actor_path =
-            crate::def_table::lambda_actor_declaration_path(self.current_module.as_deref(), span);
         let handler_path = crate::def_table::lambda_actor_handler_path(&actor_path);
         let mut minted: Vec<crate::DefId> = Vec::new();
         for (kind, name, path) in [
@@ -1498,7 +1550,7 @@ impl Checker {
                 handler_path,
             ),
         ] {
-            let occurrence = crate::DeclarationOccurrence::new(module, span, kind, 0);
+            let occurrence = crate::DeclarationOccurrence::new(module, span, kind, ordinal);
             match self.defs.declare(
                 occurrence,
                 Ident::from_symbol(name),
@@ -1521,7 +1573,10 @@ impl Checker {
         let [actor, handler] = <[crate::DefId; 2]>::try_from(minted)
             .expect("one actor and one handler identity per lambda actor");
         self.lambda_actor_declarations.insert(
-            SpanKey::from(span),
+            crate::actor_protocol::LambdaActorSite {
+                span: key,
+                default_body,
+            },
             crate::actor_protocol::LambdaActorIdentity {
                 actor,
                 handler,
@@ -3390,6 +3445,8 @@ impl Checker {
             opened_owner: self.opened_owner.clone(),
             actor_protocol_descriptors: self.actor_protocol_descriptors.clone(),
             lambda_actor_declarations: self.lambda_actor_declarations.clone(),
+            checking_trait_default: self.checking_trait_default,
+            unavailable_default_bodies: self.unavailable_default_bodies.clone(),
             impl_alias_scopes: self.impl_alias_scopes.clone(),
             current_trait_for_self_projection: self.current_trait_for_self_projection.clone(),
             associated_schema_parameters: self.associated_schema_parameters.clone(),
@@ -4503,6 +4560,7 @@ impl Checker {
             } else {
                 HashMap::new()
             },
+            unavailable_default_bodies: std::mem::take(&mut self.unavailable_default_bodies),
             pattern_resolutions: std::mem::take(&mut self.pending_pattern_resolutions)
                 .into_iter()
                 .map(|(k, mut arm)| {

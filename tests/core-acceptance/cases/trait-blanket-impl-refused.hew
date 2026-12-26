@@ -1,0 +1,29 @@
+// An impl over a bare type parameter is refused at the impl: methods are
+// selected by the receiver's type, so it would apply to no type.
+trait Ranked {
+    fn rank(self) -> i64;
+}
+
+impl<T: Ord> Ranked for T {
+    fn rank(self) -> i64 {
+        1
+    }
+}
+
+trait Shown {
+    fn shown(self) -> string;
+}
+
+impl<T: Display> Shown for T {
+    fn shown(self) -> string {
+        f"<{self}>"
+    }
+}
+
+impl<T> T {
+    fn first(self) -> i64 {
+        0
+    }
+}
+
+fn main() {}

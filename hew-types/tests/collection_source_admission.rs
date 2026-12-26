@@ -71,7 +71,7 @@ fn main() -> i64 {
 "#;
     let output = check_ok(source);
     let start = source.find("members.to_vec()").unwrap();
-    let site = SpanKey::from(&(start..start + "members.to_vec()".len()));
+    let site = SpanKey::in_module(&(start..start + "members.to_vec()".len()), 0);
     assert_eq!(
         output.resolved_calls[&site].target,
         CallTarget::RuntimeCollection(MethodTargetFamily::HashSet(HashSetMethod::ToVec))
@@ -219,7 +219,7 @@ fn map_emptiness_resolves_to_a_composed_typed_method() {
     ";
     let output = check_ok(source);
     let start = source.find("values.is_empty()").unwrap();
-    let site = SpanKey::from(&(start..start + "values.is_empty()".len()));
+    let site = SpanKey::in_module(&(start..start + "values.is_empty()".len()), 0);
     assert_eq!(output.expr_types[&site], Ty::Bool);
     assert_eq!(
         output.resolved_calls[&site].target,

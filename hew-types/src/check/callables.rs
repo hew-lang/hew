@@ -337,7 +337,7 @@ impl Checker {
             sig.return_type = self.subst.resolve(&sig.return_type);
             sig = crate::method_resolution::apply_method_receiver_substitution(sig, &owner);
             if let Some(receiver_name) = receiver_name {
-                self.enforce_receiver_obligations(&sig, &method_name, &receiver_name, span);
+                self.enforce_receiver_obligations(&sig, &[], &method_name, &receiver_name, span);
             }
         }
         Some((sig, arguments))

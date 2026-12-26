@@ -1116,6 +1116,13 @@ impl Checker {
                                 .collect::<HashMap<_, _>>()
                         })
                         .unwrap_or_default();
+                    // The table holds the body whether or not a call reaches
+                    // it, so its `where Self: ..` must hold of this type.
+                    // A refusal is reported here; the coercion itself stands so
+                    // no second mismatch is reported for it.
+                    if !self.dyn_slot_clauses_hold(selection.declaration, &substitution, span) {
+                        continue;
+                    }
                     self.record_generic_instantiation_site(
                         self.current_callable_declaration(),
                         selection.declaration,
@@ -1131,6 +1138,44 @@ impl Checker {
             target,
             concrete_type: concrete_type.clone(),
         })
+    }
+}
+
+impl Checker {
+    fn dyn_slot_clauses_hold(
+        &mut self,
+        body: crate::DefId,
+        substitution: &HashMap<crate::ParamHead, Ty>,
+        span: &Span,
+    ) -> bool {
+        let Some(signature) = self.fn_sigs.get(&body) else {
+            return true;
+        };
+        let obligations = signature.receiver_obligations.clone();
+        let method = self.defs.name(body);
+        for obligation in obligations {
+            let receiver = obligation.arg.substitute_type_params_parallel(substitution);
+            let mut bound = obligation.bound.clone();
+            for argument in &mut bound.args {
+                *argument = argument.substitute_type_params_parallel(substitution);
+            }
+            if self.type_satisfies_bound(&receiver, &bound) {
+                continue;
+            }
+            let bound_display = self.trait_ref_display(&bound);
+            self.report_error(
+                TypeErrorKind::BoundsNotSatisfied,
+                span,
+                format!(
+                    "`{}` cannot be a trait object here: its method `{method}` requires \
+                     `Self: {bound_display}`, which `{}` does not implement",
+                    receiver.user_facing(),
+                    receiver.user_facing(),
+                ),
+            );
+            return false;
+        }
+        true
     }
 }
 

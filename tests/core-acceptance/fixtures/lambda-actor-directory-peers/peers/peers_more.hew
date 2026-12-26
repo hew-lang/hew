@@ -1,0 +1,12 @@
+// The peer file of this directory module holds a closure and a lambda actor
+// at these same spans. Each file keeps its own.
+pub fn beta_(consume value: string) -> i64 {
+    let add = |n: i64| n + 200;
+    let a = actor move |n: i64| {
+        println(f"BETA_ {n} {value}");
+    };
+    let _ = a(1);
+    stop(a);
+    stopped(a);
+    add(1)
+}

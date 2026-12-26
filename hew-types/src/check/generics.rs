@@ -665,15 +665,7 @@ impl Checker {
                     shown_arg = resolved_arg.user_facing()
                 )]
             } else if required_by.is_some() && marker == Some(MarkerTrait::Display) {
-                // An impl that covers the type can lack it only for a part.
-                let part = self
-                    .unmet_impl_condition(resolved_arg, bound)
-                    .map_or_else(|| resolved_arg.clone(), |(part, _)| part);
-                let shown = part.user_facing();
-                vec![format!(
-                    "implement `{bound_display}` for `{shown}`, or `impl Error for {shown}` \
-                     (which requires `{bound_display}`), or use `handle`/`match` instead"
-                )]
+                vec![self.display_clause_advice(resolved_arg, bound)]
             } else if marker == Some(MarkerTrait::Display) {
                 vec![self.printing_advice(resolved_arg)]
             } else if marker == Some(MarkerTrait::Serializable) {
@@ -701,6 +693,20 @@ impl Checker {
                 suggestions,
             );
         }
+    }
+
+    /// How to give `ty` the `Display` that a call's clause requires.
+    fn display_clause_advice(&mut self, ty: &Ty, bound: &TraitRef) -> String {
+        // An impl that covers the type can lack it only for a part.
+        let part = self
+            .unmet_impl_condition(ty, bound)
+            .map_or_else(|| ty.clone(), |(part, _)| part);
+        let shown = part.user_facing();
+        let bound = self.trait_ref_display(bound);
+        format!(
+            "implement `{bound}` for `{shown}`, or `impl Error for {shown}` (which requires \
+             `{bound}`), or use `handle`/`match` instead"
+        )
     }
 
     fn report_missing_dispatchable_supertrait_impls(

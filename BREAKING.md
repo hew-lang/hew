@@ -87,6 +87,13 @@ Old spellings and layouts quoted below are history, not current guidance.
   types that satisfy the clause. A clause on an associated type or on the
   trait's own parameter, such as `where Self.Item: Display`, is proved the same
   way.
+- The trait's `where` clause also binds a method the impl writes itself. With
+  `fn shout(self) -> i64 where Self: Send;` in the trait, `r.shout()`,
+  `Shout.shout(r)` and `let d: dyn Shout = r;` are refused with
+  `E_TRAIT_BOUND` for an `r` holding an `Rc`, as they were when the impl
+  inherited a default body. Only a call of a method the trait forbids for that
+  receiver is refused; its other methods are unaffected. Call the method only
+  on types that satisfy the clause, or drop the clause from the trait.
 - A generic type in an annotation needs its type arguments: `fn f(v: Vec)`,
   and `let b: Box = ...` for your own `type Box<T>`, are refused with
   `E_ARGUMENT_COUNT`. Such a type matched no value, so a program could keep one

@@ -1,0 +1,69 @@
+// A trait method with `where Self: ..` that the impl writes itself runs on a
+// receiver that satisfies the clause, directly, through a bound that carries
+// it and through `dyn`. A receiver that does not satisfy it still has the
+// trait's other methods.
+trait Shout {
+    fn val(self) -> i64;
+    fn shout(self) -> i64 where Self: Send;
+}
+
+trait It {
+    type Item;
+    fn show(self) -> string where Self.Item: Display;
+}
+
+type Plain {
+    n: i64;
+}
+
+impl Shout for Plain {
+    fn val(self) -> i64 {
+        self.n
+    }
+
+    fn shout(self) -> i64 {
+        self.n * 2
+    }
+}
+
+type Holder {
+    r: Rc<i64>;
+}
+
+impl Shout for Holder {
+    fn val(self) -> i64 {
+        self.r.get()
+    }
+
+    fn shout(self) -> i64 {
+        self.r.get()
+    }
+}
+
+type Rows {
+    n: i64;
+}
+
+impl It for Rows {
+    type Item = i64;
+
+    fn show(self) -> string {
+        f"rows {self.n}"
+    }
+}
+
+fn sent<T: Shout + Send>(t: T) -> i64 {
+    t.shout()
+}
+
+fn through(d: dyn Shout) -> i64 {
+    d.shout() + d.val()
+}
+
+fn main() {
+    println(Plain { n: 1 }.shout());
+    println(sent(Plain { n: 3 }));
+    println(through(Plain { n: 5 }));
+    println(Rows { n: 7 }.show());
+    println(Holder { r: Rc.new(41) }.val());
+}

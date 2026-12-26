@@ -113,8 +113,8 @@ pub use lowering_facts::{
 pub use mangle::mangle_resolved_ty;
 pub use pointer_width::PointerWidth;
 pub use resolved_ty::{
-    substitute_type_params, BoundaryError, NominalInstance, ReceiverInstance, ResolvedTraitBound,
-    ResolvedTy,
+    substitute_type_params, BoundaryError, NominalInstance, ReceiverHead, ReceiverInstance,
+    ResolvedTraitBound, ResolvedTy,
 };
 pub use runtime_call::{
     vector_element_type, AsyncSuspendKind, DescriptorError, EncodingFormat, EncodingOp,

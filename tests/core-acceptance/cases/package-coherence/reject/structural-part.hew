@@ -1,0 +1,19 @@
+trait Tag {
+    fn tag(self) -> i64;
+}
+
+impl Tag for i64 {
+    fn tag(self) -> i64 {
+        self
+    }
+}
+
+impl<A: Tag, B: Tag> Tag for (A, B) {
+    fn tag(self) -> i64 {
+        self.0.tag() + self.1.tag()
+    }
+}
+
+fn main() {
+    println((1, true).tag());
+}

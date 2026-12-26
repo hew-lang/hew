@@ -1,0 +1,280 @@
+// Taking a part out of a value, changing it and building the whole again
+// moves the part when nothing else needs it. Every other holder must keep the
+// contents it had, on ordinary and on failing paths.
+import std.observe;
+
+type Log {
+    lines: Vec<string>;
+    last: i64;
+}
+
+type Pair {
+    left: Log;
+    right: Log;
+}
+
+enum Stage {
+    Idle;
+    Count(i64);
+    Open(Vec<i64>);
+    Named(string, Vec<i64>);
+}
+
+fn detaches() -> i64 {
+    observe.read("collection.detaches_total").expect("enable the hot tier")
+}
+
+fn text(log: Log) -> string {
+    f"{log.lines.join(",")}/{log.last}"
+}
+
+fn show(stage: Stage) -> string {
+    match stage {
+        .Idle => "idle",
+        .Count(n) => f"count {n}",
+        .Open(items) => f"open {items.len()}",
+        .Named(name, items) => f"{name} {items.len()}",
+    }
+}
+
+fn added(log: Log, line: string) -> Log {
+    var lines = log.lines;
+    lines.push(line);
+    Log { lines: lines, last: log.last + 1 }
+}
+
+fn added_left(pair: Pair, line: string) -> Pair {
+    Pair { left: added(pair.left, line), right: pair.right }
+}
+
+fn checked(log: Log, at: i64) -> Result<Log, string> {
+    var lines = log.lines;
+    if at >= lines.len() {
+        return .Err(f"no line {at} in {log.lines.len()}");
+    }
+    lines[at] = "changed";
+    .Ok(Log { lines: lines, last: log.last })
+}
+
+fn step(stage: Stage, i: i64) -> Stage {
+    match stage {
+        .Idle => .Count(i),
+        .Count(n) => .Open([n, i]),
+        .Open(items) => {
+            var more = items;
+            more.push(i);
+            .Named("n" + f"{i}", more)
+        }
+        .Named(name, items) => {
+            var more = items;
+            more.push(name.len());
+            .Open(more)
+        }
+    }
+}
+
+fn deferred() -> string {
+    let log = Log { lines: ["a"], last: 1 };
+    defer println(f"deferred {text(log)}");
+    var lines = log.lines;
+    lines.push("b");
+    lines.join(",")
+}
+
+fn branches(flag: bool) -> string {
+    var log = Log { lines: ["a"], last: 1 };
+    var lines = log.lines;
+    lines.push("b");
+    if flag {
+        log.lines = lines;
+    } else {
+        log.last = 9;
+    }
+    text(log)
+}
+
+fn locals() {
+    var stage: Stage = .Idle;
+    let first = stage;
+    var middle = stage;
+    for i in 0..8 {
+        match stage {
+            .Idle => {
+                stage = .Count(i);
+            }
+            .Count(n) => {
+                stage = .Open([n]);
+            }
+            .Open(items) => {
+                var more = items;
+                more.push(i);
+                stage = if more.len() > 3 { .Named("t" + "u", more) } else { .Open(more) };
+            }
+            .Named(name, items) => {
+                if i == 6 {
+                    middle = stage;
+                }
+                var more = items;
+                more.push(i);
+                stage = .Named(name + "x", more);
+            }
+        }
+    }
+    println(f"{show(first)}; {show(middle)}; {show(stage)}");
+    var held: Option<Vec<i64>> = .None;
+    var empty = 0;
+    var total = 0;
+    while empty < 3 {
+        match held {
+            .Some(items) => {
+                total += items.len();
+                held = .None;
+            }
+            .None => {
+                empty += 1;
+                if empty == 2 {
+                    held = .Some([1, 2]);
+                }
+            }
+        }
+    }
+    println(f"{total} {held.is_none()}");
+}
+
+type Tag {
+    id: i64;
+}
+
+impl Clone for Tag {
+    fn clone(self) -> Tag {
+        println(f"clone {self.id}");
+        Tag { id: self.id + 1 }
+    }
+}
+
+type Tagged {
+    lines: Vec<string>;
+    tag: Tag;
+}
+
+fn lengthened(value: Tagged) -> i64 {
+    var lines = value.lines;
+    lines.push("t");
+    lines.len() + value.tag.id
+}
+
+#[resource]
+type Seat {
+    id: i64;
+}
+
+impl Seat {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+type Row {
+    seat: Rc<Seat>;
+    count: i64;
+}
+
+type Hall {
+    row: Row;
+    size: i64;
+}
+
+enum Place {
+    Free;
+    Taken(Row);
+}
+
+fn free(place: Place) -> bool {
+    match place {
+        .Free => true,
+        .Taken(_) => false,
+    }
+}
+
+// A part that shares a resource stays with the value that holds it.
+fn shared() {
+    let hall = Hall { row: Row { seat: Rc.new(Seat { id: 1 }), count: 2 }, size: 3 };
+    {
+        let row = hall.row;
+        println(f"row {row.count}");
+    };
+    println(f"hall {hall.size}");
+    let place: Place = .Taken(Row { seat: Rc.new(Seat { id: 2 }), count: 4 });
+    match place {
+        .Taken(row) => println(f"row {row.count}"),
+        .Free => println(free(place)),
+    }
+    println("done");
+}
+
+actor Keeper {
+    var log: Log = Log { lines: ["k"], last: 0 };
+
+    receive fn grow() -> string {
+        let before = log;
+        log = added(log, "l");
+        f"{text(before)} {text(log)}"
+    }
+
+    receive fn fail(at: i64) -> i64 {
+        var mine = Log { lines: ["m"], last: 0 };
+        var lines = mine.lines;
+        lines.push("n");
+        let picked = lines[at];
+        mine.lines = lines;
+        picked.len() + mine.lines.len()
+    }
+}
+
+fn main() {
+    let start = Log { lines: ["a"], last: 0 };
+    let next = added(start, "b");
+    let other = added(next, "c");
+    println(f"{text(start)} {text(next)} {text(other)}");
+    let pair = Pair { left: start, right: next };
+    let grown = added_left(pair, "z");
+    println(f"{text(pair.left)} {text(grown.left)} {text(grown.right)}");
+    println(match checked(next, 1) {
+        .Ok(log) => text(log),
+        .Err(why) => why,
+    });
+    println(match checked(next, 5) {
+        .Ok(log) => text(log),
+        .Err(why) => why,
+    });
+    println(text(next));
+    var stage: Stage = .Idle;
+    var seen: Vec<Stage> = [];
+    for i in 0..6 {
+        seen.push(stage);
+        stage = step(stage, i);
+    }
+    println(f"{seen.map(show).join("; ")}; {show(stage)}");
+    println(deferred());
+    println(f"{branches(true)} {branches(false)}");
+    locals();
+    var tuple = (["p"], 1);
+    let kept = tuple;
+    var items = tuple.0;
+    items.push("q");
+    tuple = (items, 2);
+    println(f"{kept.0.len()} {tuple.0.len()} {tuple.1}");
+    let tagged = Tagged { lines: ["s"], tag: Tag { id: 7 } };
+    println(f"{lengthened(tagged)} {lengthened(tagged)}");
+    shared();
+    let keeper = spawn Keeper;
+    println(keeper.grow().expect("grows"));
+    println(keeper.fail(1).expect("in range"));
+    println(keeper.fail(7).is_err());
+    var log = Log { lines: [], last: 0 };
+    let before = detaches();
+    for _ in 0..50 {
+        log = added(log, "x");
+    }
+    println(f"{log.lines.len()} {detaches() - before}");
+}

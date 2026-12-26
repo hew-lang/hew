@@ -366,7 +366,7 @@ fn frame_relay_stays_within_its_budget() {
     assert_sites(
         "frame_relay",
         &SiteBudget {
-            copies: 19,
+            copies: 17,
             detaches: 14,
         },
     );
@@ -393,7 +393,7 @@ fn query_loop_stays_within_its_budget() {
     assert_sites(
         "query_loop",
         &SiteBudget {
-            copies: 12,
+            copies: 11,
             detaches: 18,
         },
     );
@@ -443,6 +443,31 @@ fn row_loops_stay_within_their_budgets() {
             ("read_rows", 48, budget(0, 17)),
             ("move_rows", 16, budget(40, 0)),
             ("edit_rows", 4, budget(40, 0)),
+        ],
+    );
+}
+
+#[test]
+fn rebuilding_a_value_changes_its_parts_in_place() {
+    // Sixteen steps per round. A step that copied the collection it changes
+    // would show here as a detach, and would make the loop quadratic.
+    let budget = |allocations| RoundBudget {
+        allocations,
+        string_bytes: 0,
+        string_retains: 0,
+        slots: 0,
+        retains: 0,
+        detaches: 0,
+    };
+    assert_rounds(
+        "value_rebuilds",
+        &[
+            ("field", 16, budget(4)),
+            ("parameter", 16, budget(4)),
+            ("chained", 16, budget(4)),
+            ("nested", 16, budget(5)),
+            ("enum_parameter", 16, budget(4)),
+            ("matched_local", 16, budget(4)),
         ],
     );
 }

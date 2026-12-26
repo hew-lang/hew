@@ -1441,6 +1441,30 @@ fn main() {
 When `v` is unique, each call can reuse its storage. The same applies to
 `s = s + t`, which grows a unique string like `s += t`. A later read, even
 from a deferred action or a later argument, preserves the value it needs.
+
+The same holds for a part of a value. A function that takes a vector out of a
+record or an enum payload, changes it and builds the value again reuses that
+vector when the caller is finished with the old value.
+
+```hew
+type Log {
+    lines: Vec<string>;
+    count: i64;
+}
+
+fn added(log: Log, line: string) -> Log {
+    var lines = log.lines;
+    lines.push(line);
+    Log { lines: lines, count: log.count + 1 }
+}
+
+fn main() {
+    var log = Log { lines: [], count: 0 };
+    for i in 0..1000 { log = added(log, f"line {i}"); }
+    println(log.count);
+}
+```
+
 Inference leaves callable types and explicit `consume` contracts unchanged.
 
 ### Avoid repeated copies in a loop

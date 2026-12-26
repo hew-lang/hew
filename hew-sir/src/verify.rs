@@ -599,6 +599,8 @@ impl VerifiedModule {
         crate::canonicalize_module_constant_cfg(&mut self.lowered.module)?;
         crate::element_loans::lend_module_elements(&mut self.lowered.module);
         crate::transfer_module_dead_local_reads(&mut self.lowered.module);
+        crate::optimize::transfer_module_matched_locals(&mut self.lowered.module);
+        crate::optimize::transfer_module_dead_field_reads(&mut self.lowered.module);
         self.functions = check_module_impl(
             &self.lowered.module,
             &self.lowered.module.release_effects,
@@ -1520,26 +1522,71 @@ pub(crate) fn verify_function_with_context(
     .0
 }
 
-/// Every check of its module that one rewritten body fails.
-pub(crate) fn verify_body(
-    defs: &hew_types::DefTable,
-    function: &SemFunction,
-    callables: &CallableContext<'_>,
-    facts: &TypeFactTable,
-    aggregate_shapes: &[SemAggregateShape],
-    variant_shapes: &[SemVariantShape],
-    resources: &BTreeMap<ResolvedTy, crate::ResourceRelease>,
-) -> Vec<SirDiagnostic> {
-    check_function_with_context(
-        defs,
-        function,
-        Some(callables),
-        facts,
-        aggregate_shapes,
-        variant_shapes,
-        resources,
-    )
-    .0
+/// What verifying a rewritten body needs from the rest of its module.
+pub(crate) struct BodyChecks<'a> {
+    pub(crate) defs: &'a hew_types::DefTable,
+    pub(crate) facts: &'a TypeFactTable,
+    pub(crate) aggregates: &'a [SemAggregateShape],
+    pub(crate) variants: &'a [SemVariantShape],
+    pub(crate) resources: &'a BTreeMap<ResolvedTy, crate::ResourceRelease>,
+    pub(crate) clone_impls: &'a BTreeMap<ResolvedTy, CallableId>,
+    context: CallableContext<'a>,
+}
+
+impl<'a> BodyChecks<'a> {
+    /// Separate the bodies a pass rewrites from the facts that judge them.
+    pub(crate) fn split(module: &'a mut SemModule) -> (Self, &'a mut [SemFunction]) {
+        let context = callable_context(
+            &module.defs,
+            &module.callables,
+            &module.closures,
+            &module.callable_specializations,
+            &module.actors,
+            &module.supervisors,
+            &module.vtables,
+            &module.offloads,
+            &module.release_effects,
+        );
+        let checks = Self {
+            defs: &module.defs,
+            facts: &module.type_facts,
+            aggregates: &module.aggregate_shapes,
+            variants: &module.variant_shapes,
+            resources: &module.resources,
+            clone_impls: &module.clone_impls,
+            context,
+        };
+        (checks, &mut module.functions)
+    }
+
+    /// Which types a program cannot observe being copied or released.
+    pub(crate) fn silent_types(&self) -> crate::element_loans::SilentTypes<'a> {
+        crate::element_loans::SilentTypes::new(
+            self.facts,
+            self.aggregates,
+            self.variants,
+            self.clone_impls,
+        )
+    }
+
+    /// Whether a rewritten body still passes every check of its module.
+    pub(crate) fn accept(&self, function: &SemFunction) -> bool {
+        self.refusals(function).is_empty()
+    }
+
+    /// Every check of its module that a rewritten body fails.
+    pub(crate) fn refusals(&self, function: &SemFunction) -> Vec<SirDiagnostic> {
+        check_function_with_context(
+            self.defs,
+            function,
+            Some(&self.context),
+            self.facts,
+            self.aggregates,
+            self.variants,
+            self.resources,
+        )
+        .0
+    }
 }
 
 #[allow(

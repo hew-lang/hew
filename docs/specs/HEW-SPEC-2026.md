@@ -2259,7 +2259,18 @@ the caller's value instead. A receive handler already owns the copy of the
 message it was sent, so its body moves its parameters without a `Clone`;
 sending a value the caller keeps runs that `Clone` once, at the send. For
 such a type the in-place `v = add(v, x)` above therefore holds only when the
-parameter is declared `consume`; a borrowed one copies on every call. A
+parameter is declared `consume`; a borrowed one copies on every call. This
+exact placement applies to a value whose static type runs an authored `Clone`.
+A value held in a copy-on-write container or shared box (`Vec`, `HashMap`,
+`dyn (Trait + Clone)`) is copied with its holder: a copy of the
+holder, including a collection's own `.clone()`, shares the storage, and each
+held value's `Clone` runs once, when a write or consuming call detaches that
+copy. An explicit `.clone()` of a `dyn (Trait + Clone)` is the one exception:
+it runs the implementor's `Clone` at the call (§3.8.2), wherever the `dyn`
+value is reached, so `r.d.clone()`, `v[0].clone()` and a `.clone()` of the
+value `m.get(k)` yields each run it. A copy of a holder still shares: a
+derived `r.clone()`, `v.clone()` of a `Vec<dyn (Trait + Clone)>` and
+`.clone()` of an `Option<dyn (Trait + Clone)>` share the box. A
 parameter's declared contract, borrowed or `consume`, is what callers and
 callable types see, and inference never changes it (§3.7.2).
 
@@ -4395,8 +4406,10 @@ generators, tasks and once-callables that have no copy. `dyn (Trait + Clone)`
 is the shared form: copies of it share one reference-counted value, reads
 borrow that value without copying it, and a write through one copy first
 gives that copy its own value through the implementor's `Clone`, exactly as
-other copy-on-write values behave. Only an implementor that is `Clone` can
-become a `dyn (Trait + Clone)`.
+other copy-on-write values behave. An explicit `.clone()` is not a sharing
+copy: it runs the implementor's `Clone` at the call and gives the result a
+value of its own. §3.4.3 states where a held value's `Clone` runs. Only an implementor that is `Clone` can become a
+`dyn (Trait + Clone)`.
 
 ```hew,ignore
 fn render_all(shapes: Vec<dyn (Shape + Clone)>) {

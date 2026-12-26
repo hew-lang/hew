@@ -136,6 +136,12 @@
 
 ### Fixed
 
+- A `Clone` that recurses through trait objects, by cloning or by writing to
+  the next link, fails with a recoverable `StackOverflow` once the chain is
+  too deep. It used to crash the process natively and under WASI. The
+  playground runs such a `Clone` as an ordinary call, so it reaches the same
+  depth as a direct recursion. It used to stop with an internal error after a
+  few hundred links.
 - `math.min`, `math.max` and `math.abs` work inside a generic body such as
   `fn bigger<T: Num>(a: T, b: T) -> T { math.max(a, b) }`, where they failed
   inside the compiler, and at every `Num` type: all integer widths, signed
@@ -483,6 +489,10 @@
 
 ### Changed (breaking)
 
+- An explicit `.clone()` of a `dyn (Trait + Clone)` runs the implementor's
+  `Clone` at the call and gives the copy a box of its own, so the copy counts
+  against `#[max_heap]` at once. It used to share the box, and a copy that was
+  only read never ran the `Clone`.
 - A written `impl Send` or `impl Sync` is refused with
   `E_DERIVED_PREDICATE_IMPL`. The compiler derives both from a type's fields,
   and a written impl let a type holding an `Rc` cross an actor boundary.

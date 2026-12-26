@@ -2377,6 +2377,29 @@
           "type": "object"
         },
         {
+          "description": "The source's `.clone()` of a shared trait object: a box of its own\nholding the payload's Clone, never a share of the source's box.",
+          "properties": {
+            "dst": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "dyn.clone",
+              "type": "string"
+            },
+            "source": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": ["op", "dst", "source"],
+          "type": "object"
+        },
+        {
           "properties": {
             "dst": {
               "format": "uint32",

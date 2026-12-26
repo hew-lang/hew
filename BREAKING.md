@@ -497,6 +497,13 @@ Old spellings and layouts quoted below are history, not current guidance.
   value, so a loop over a record with such a field becomes quadratic (about
   1.5 million instructions growing to 140 million at 5,000 calls), and
   declaring the parameter `consume` restores the in-place cost exactly.
+- An explicit `.clone()` of a `dyn (Trait + Clone)` runs the implementor's
+  `Clone` at the call and gives the copy a box of its own. It used to share
+  the box, so the `Clone` ran only if the copy was later written or consumed.
+  A `Clone` that prints or counts now runs once per `.clone()`, and the copy
+  counts against `#[max_heap]` at once: an actor that clones a large payload
+  close to its limit can now be refused where it ran before. Assign the value
+  (`let copy = original;`) to keep sharing the box until a write.
 - `encode` in `std.encoding.json`, `yaml`, `toml`, `cbor` and `msgpack` faults
   for a value nested more than 127 levels deep, the limit that `decode` already
   had. In TOML, tables and the arrays of one value are also limited to 80 levels
@@ -762,6 +769,12 @@ Old spellings and layouts quoted below are history, not current guidance.
 - `hew_compile::FrontendOptions` has no `companion` field, and
   `hew_wasm::sandbox::compile_tests_to_sandbox_bytecode` no longer takes one.
   The frontend finds the file a `_test.hew` file tests from its path.
+- **Rust tools and sandbox hosts matching ownership operations** handle an
+  explicit trait-object clone: `hew_sir::SemOpKind` adds `DynClone`,
+  `hew_mir::CloneAction` adds `TraitObjectDetach`, and
+  `hew_wasm::sandbox::bytecode::OpKind` adds `DynClone`, encoded as the
+  sandbox opcode `dyn.clone`. The runtime adds the export
+  `hew_dyn_shared_clone`.
 - **Rust tools matching `hew_sir::SirOwnershipError`** handle the new
   `ExternOwnership` variant. No Hew program that compiled is newly refused.
 - **Rust tools constructing `HirExternFn` or `SirRefusalDetail` literals**

@@ -4,6 +4,9 @@
 # enough that these pass there (bin/hew-wasm-run.mjs, hew-cli/src/wasmtime.rs).
 # In a browser each must end as a trap that names the exhausted stack, never
 # as wrong output or a hang.
+dyn-clone-chain-long
+dyn-clone-deep-stack
+dyn-detach-deep-stack
 linear-abandon-recursion-actor
 linear-abandon-recursion-root
 resource-close-recursion-actor

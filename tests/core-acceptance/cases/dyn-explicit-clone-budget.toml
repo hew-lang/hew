@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-explicit-clone-budget"
+intent = "An explicit trait-object clone needs its second box at once: two payloads fit at 16 bytes, and at 15 the refused copy keeps every owner."
+source = "cases/dyn-explicit-clone-budget.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "explicit clone admission\n"
+exit = 0

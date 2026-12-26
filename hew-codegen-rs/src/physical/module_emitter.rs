@@ -814,6 +814,11 @@ fn value_clone_symbol(
                 "bitwise clone has no value clone callback".into(),
             ));
         }
+        CloneAction::TraitObjectDetach => {
+            return Err(CodegenError::FailClosed(
+                "only an explicit clone detaches a trait object".into(),
+            ));
+        }
         CloneAction::StringRetain => "hew.val.clone.string".to_string(),
         CloneAction::BytesRetain => "hew.val.clone.bytes".to_string(),
         CloneAction::ActorRetain => "hew.val.clone.actor".to_string(),

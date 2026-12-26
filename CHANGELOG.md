@@ -575,6 +575,9 @@
   accepted, so a default could send an `Rc` to another actor or fail inside
   the compiler. A clause on an associated type or on the trait's own parameter,
   such as `where Self.Item: Display`, is proved the same way.
+- A trait method's `where` clause binds an impl's written body as it binds an
+  inherited default. A receiver that does not satisfy it can no longer call the
+  method or become a trait object of the trait.
 - A borrowed parameter whose type has an authored `Clone` runs it where the
   body copies the parameter, even when the caller does not use the argument
   again. Declare the parameter `consume` to take the caller's value instead.

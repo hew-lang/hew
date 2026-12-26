@@ -1,0 +1,36 @@
+#[max_heap(288)]
+actor Edge {
+    receive fn churn(v: Vec<i64>) -> i64 {
+        var big: Vec<i64> = Vec.new();
+        var j = 0;
+        while j < 30 { big.push(j); j = j + 1; }
+        big.len() + v.len() - 4
+    }
+}
+
+#[max_heap(287)]
+actor Below {
+    receive fn churn(v: Vec<i64>) -> i64 {
+        var big: Vec<i64> = Vec.new();
+        var j = 0;
+        while j < 30 { big.push(j); j = j + 1; }
+        big.len() + v.len() - 4
+    }
+}
+
+fn main() {
+    let edge = spawn Edge;
+    match edge.churn([1, 2, 3, 4]) {
+        .Ok(n) => println(f"edge completed {n}"),
+        .Err(_) => println("edge refused"),
+    }
+    stop(edge);
+    stopped(edge);
+
+    let below = spawn Below;
+    match below.churn([1, 2, 3, 4]) {
+        .Ok(n) => println(f"below completed {n}"),
+        .Err(_) => println("below refused"),
+    }
+    stopped(below);
+}

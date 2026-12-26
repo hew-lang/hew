@@ -4529,7 +4529,9 @@ A `where` clause on a trait method can ask more of `Self`, of an associated type
 or of the trait's own parameters
 (`fn less(self, other: Self) -> bool where Self: PartialOrd`). The clause holds
 of every receiver the method is called on and of every type coerced to a `dyn` of
-the trait. A call through a type parameter, or from another default, needs the
+the trait, whether the impl inherits the trait's body or writes its own. An
+impl's body is checked without the clause, so it can rely only on what the
+impl's own bounds give it. A call through a type parameter, or from another default, needs the
 bound where the call is written: `fn f<T: Compare + PartialOrd>(a: T, b: T)` may
 call `a.less(b)`, and `fn f<T: Compare>(a: T, b: T)` may not. A type that does
 not satisfy the clause still implements the trait's other methods.

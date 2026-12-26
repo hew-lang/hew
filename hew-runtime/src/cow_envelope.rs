@@ -70,6 +70,10 @@ pub struct HewMsgEnvelope {
     pub(crate) transfer: Option<Box<EnvelopeTransfer>>,
     pub(crate) transfer_waker: Option<crate::wake::OwnedWaker>,
     code: Option<crate::code_owner::CodeRoot>,
+    /// True once dispatch handed the payload's slots to the handler's frame.
+    /// Frame slots are outside the budget; only the payload's descendants
+    /// stay charged to their owner.
+    pub(crate) slots_released: bool,
     /// True when `payload` points into `inline_payload` rather than a heap block.
     pub(crate) payload_is_inline: bool,
     /// Inline SBO storage for `<= 64B` message wrappers and raw payloads.
@@ -98,6 +102,9 @@ pub(crate) unsafe extern "C" fn visit_managed(
             return 0;
         }
         let layout = &*envelope.layout;
+        if envelope.slots_released {
+            return hew_cabi::managed::visit_value(layout, envelope.payload, visitor);
+        }
         let bytes = match crate::owned_value_budget::visit::slot_bytes(layout) {
             Ok(bytes) => bytes,
             Err(status) => return status,
@@ -211,6 +218,7 @@ pub unsafe fn new(
         ptr::write(&raw mut (*env).transfer, None);
         ptr::write(&raw mut (*env).transfer_waker, None);
         ptr::write(&raw mut (*env).code, None);
+        (*env).slots_released = false;
         (*env).payload_is_inline = false;
     }
     env
@@ -415,6 +423,61 @@ pub(crate) unsafe fn return_fields(env: *mut HewMsgEnvelope) {
     }
 }
 
+/// Hand the payload's slots to the handler about to run. They become frame
+/// slots, which the budget does not charge, so their admission charge ends
+/// here. The payload's descendants stay charged until their owners end, and
+/// final release then frees the slot storage without a second refund.
+/// # Safety
+/// The dispatching worker exclusively owns this admitted envelope.
+pub(crate) unsafe fn release_slots_at_dispatch(env: *mut HewMsgEnvelope) {
+    // SAFETY: dispatch owns the envelope and its retained descriptor.
+    unsafe {
+        let Some(layout) = (*env).layout.as_ref() else {
+            return;
+        };
+        if (*env).payload.is_null() || (*env).slots_released {
+            return;
+        }
+        (*env).slots_released = true;
+        if let Some(owner) = &(*env).value_owner {
+            let bytes = crate::owned_value_budget::visit::slot_bytes(layout)
+                .unwrap_or_else(|_| std::process::abort());
+            owner.release_backing((*env).payload, bytes);
+        }
+    }
+}
+
+/// The release step that retires a described payload's slot storage, refunding
+/// its admission charge unless dispatch already ended it.
+/// # Safety
+/// The envelope is exclusive and carries a layout.
+unsafe fn payload_backing(
+    env: *const HewMsgEnvelope,
+    free: unsafe fn(*mut c_void),
+) -> crate::release_walker::ReleaseItem {
+    // SAFETY: the caller retains the envelope and its descriptor.
+    unsafe {
+        let pointer = (*env).payload;
+        if (*env).slots_released {
+            return crate::release_walker::ReleaseItem::Storage {
+                owner: pointer,
+                free,
+            };
+        }
+        let bytes = if (*env).value_owner.is_some() {
+            crate::owned_value_budget::visit::slot_bytes(&*(*env).layout)
+                .unwrap_or_else(|_| std::process::abort())
+        } else {
+            0
+        };
+        crate::release_walker::ReleaseItem::ManagedBacking {
+            pointer,
+            bytes,
+            free,
+        }
+    }
+}
+
 /// Preserve canonical payload capacity until its children finish authored close.
 /// Returns `(cursor, free_env_now)`. When `free_env_now` is `false`, `env` owns
 /// inline payload storage and will be freed by the cursor after value cleanup.
@@ -449,18 +512,8 @@ unsafe fn payload_cursor(
             let release_start = (*env).release_start;
             let value_owner = (*env).value_owner.clone();
             if let Some(layout) = (*env).layout.as_ref().copied() {
-                let bytes = if value_owner.is_some() {
-                    crate::owned_value_budget::visit::slot_bytes(&layout)
-                        .unwrap_or_else(|_| std::process::abort())
-                } else {
-                    0
-                };
                 let cursor = crate::release_walker::HewReleaseCursor::new(vec![
-                    crate::release_walker::ReleaseItem::ManagedBacking {
-                        pointer: payload,
-                        bytes,
-                        free: free_inline_envelope,
-                    },
+                    payload_backing(env, free_inline_envelope),
                     crate::release_walker::ReleaseItem::Value {
                         slot: payload,
                         layout,
@@ -487,18 +540,8 @@ unsafe fn payload_cursor(
 
         let envelope = &*env;
         let cursor = if let Some(layout) = envelope.layout.as_ref() {
-            let bytes = if envelope.value_owner.is_some() {
-                crate::owned_value_budget::visit::slot_bytes(layout)
-                    .unwrap_or_else(|_| std::process::abort())
-            } else {
-                0
-            };
             let cursor = crate::release_walker::HewReleaseCursor::new(vec![
-                crate::release_walker::ReleaseItem::ManagedBacking {
-                    pointer: envelope.payload,
-                    bytes,
-                    free: free_payload,
-                },
+                payload_backing(env, free_payload),
                 crate::release_walker::ReleaseItem::Value {
                     slot: envelope.payload,
                     layout: *layout,

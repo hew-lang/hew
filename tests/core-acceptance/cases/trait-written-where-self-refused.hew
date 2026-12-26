@@ -1,0 +1,56 @@
+// A trait method's `where` clause binds the impl's own body as it binds an
+// inherited default: a receiver that does not satisfy it cannot call the
+// method, directly, qualified or through a bound parameter, and cannot become
+// a trait object whose table holds it.
+trait Shout {
+    fn val(self) -> i64;
+    fn shout(self) -> i64 where Self: Send;
+}
+
+trait It {
+    type Item;
+    fn show(self) -> string where Self.Item: Display;
+}
+
+type Holder {
+    r: Rc<i64>;
+}
+
+impl Shout for Holder {
+    fn val(self) -> i64 {
+        self.r.get()
+    }
+
+    fn shout(self) -> i64 {
+        self.r.get()
+    }
+}
+
+type Plain {
+    n: i64;
+}
+
+type Rows {
+    n: i64;
+}
+
+impl It for Rows {
+    type Item = Plain;
+
+    fn show(self) -> string {
+        "rows"
+    }
+}
+
+fn any<T: Shout>(t: T) -> i64 {
+    t.shout()
+}
+
+fn main() {
+    let shared = Rc.new(41);
+    println(Holder { r: shared.clone() }.shout());
+    println(Shout.shout(Holder { r: shared.clone() }));
+    let d: dyn Shout = Holder { r: shared };
+    println(d.val());
+    println(Rows { n: 1 }.show());
+}

@@ -3563,12 +3563,53 @@ impl Checker {
         }
     }
 
+    /// Note that the trait default being checked renders a value of `ty`
+    /// through its `Display` bound, when `ty` is built from the trait's
+    /// `Self`: HIR must then select the receiver's `Display` impl in the one
+    /// body each inheriting impl lowers.
+    pub(super) fn note_default_renders(&mut self, ty: &Ty) {
+        fn mentions_receiver(ty: &Ty) -> bool {
+            matches!(
+                ty,
+                Ty::Named {
+                    head: crate::TypeHead::Param(parameter),
+                    ..
+                } if parameter.is_receiver()
+            ) || ty.any_child(&mentions_receiver)
+        }
+        let Some(slot) = self.checking_trait_default else {
+            return;
+        };
+        if !mentions_receiver(&self.subst.resolve(ty)) {
+            return;
+        }
+        if let Some(display) = self.lang_trait(crate::LangItem::Display) {
+            self.default_clause_uses.insert((slot, display));
+        }
+    }
+
+    /// HIR renders the argument of `println`, `print` and `to_string`
+    /// itself, selecting its `Display` impl.
+    pub(super) fn note_display_builtin_call(&mut self, callee: crate::DefId, type_args: &[Ty]) {
+        if self.checking_trait_default.is_none()
+            || !self.defs.builtin_callables().any(|(name, id)| {
+                id == callee && matches!(name.as_str(), "println" | "print" | "to_string")
+            })
+        {
+            return;
+        }
+        for ty in type_args {
+            self.note_default_renders(ty);
+        }
+    }
+
     /// A default body is lowered once for each impl that inherits it, so a
-    /// body that uses a `where Self: ..` clause needs the impl of that trait
-    /// selected for the impl's receiver. When only a conditional impl the
-    /// inheriting impl's bounds do not meet provides it, there is none to
-    /// select: refuse the impl. A body that never uses the clause lowers as
-    /// it is. Runs after every default body has been checked.
+    /// body that renders through a `where Self: ..` clause needs the `Display`
+    /// impl selected for the impl's receiver. When only a conditional impl
+    /// the inheriting impl's bounds do not meet provides it, there is none to
+    /// select: refuse the impl. A body that never renders through the clause
+    /// lowers as it is; calls through the bound select per instance. Runs
+    /// after every default body has been checked.
     pub(super) fn refuse_conditional_defaults(&mut self) {
         for pending in std::mem::take(&mut self.conditional_defaults) {
             let wanted = pending.obligation.bound.trait_id;

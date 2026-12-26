@@ -202,7 +202,6 @@ impl Checker {
                 if let Some((_, signature)) =
                     self.lookup_trait_method_with_origin(declaring, method)
                 {
-                    self.note_default_clause_use(bound.trait_id);
                     hits.push((declaring, signature));
                 }
             }

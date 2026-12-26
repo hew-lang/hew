@@ -2956,12 +2956,14 @@ called on and of every type coerced to a `dyn` of the trait; a type that does
 not satisfy it still implements the trait's other methods. An impl's bounds on
 its own parameters hold in every body it encloses, trait defaults it inherits
 included, so `impl<T: Display> Show for Wrap<T>` renders `self` through
-`impl<T: Display> Display for Wrap<T>`. An impl that inherits a default whose
-body uses its clause on a written trait the receiver has only through a
-conditional impl those bounds do not meet is refused
+`impl<T: Display> Display for Wrap<T>`. A default is lowered once for each
+impl that inherits it, so one whose body renders `self` through its
+`where Self: Display` clause, as `f"{self}"` and `println(self)` do, needs the receiver's
+`Display` impl selected there. An impl whose receiver has it only through a
+conditional impl its bounds do not meet is refused
 (`E_DEFAULT_CONDITIONAL_IMPL`): `impl<T> Show for Wrap<T>` must bound `T` or
-write the method itself. A default that never uses the clause is inherited as
-written.
+write the method itself. A default that does not render `self`, including one
+that passes it to a bounded function or calls `fmt`, is inherited as written.
 
 **Trait declaration:**
 

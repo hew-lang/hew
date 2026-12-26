@@ -92,7 +92,13 @@ impl Checker {
         // So does an associated projection whose declared bounds include it.
         let wanted = TraitRef::bare(display);
         let bounds = self.active_bounds_for_type(resolved);
-        self.bounds_provide(&bounds, &wanted)
+        if !self.bounds_provide(&bounds, &wanted) {
+            return false;
+        }
+        // HIR renders this value by selecting the `Display` impl of the type
+        // the binder stands for.
+        self.note_default_renders(resolved);
+        true
     }
 
     /// Whether `ty` has a structural rendering: a value `f"{v:?}"` can spell

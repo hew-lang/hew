@@ -1,6 +1,6 @@
 [[case]]
 id = "trait-default-conditional-impl-refused"
-intent = "An impl that inherits a trait default needing a conditional impl its own bounds do not meet is refused at the impl, called or not."
+intent = "An impl that inherits a trait default needing a conditional impl its own bounds do not meet is refused at the impl when the default renders `self`, called or not."
 source = "cases/trait-default-conditional-impl-refused.hew"
 suites = ["acceptance"]
 kind = "reject"
@@ -9,11 +9,17 @@ timeout_seconds = 30
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_DEFAULT_CONDITIONAL_IMPL"
-line = 22
+line = 29
 column = 1
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_DEFAULT_CONDITIONAL_IMPL"
-line = 38
+line = 45
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_DEFAULT_CONDITIONAL_IMPL"
+line = 51
 column = 1

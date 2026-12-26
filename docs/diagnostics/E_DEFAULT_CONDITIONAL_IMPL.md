@@ -4,10 +4,12 @@ An impl inherits a trait default that needs a trait its type has only
 conditionally.
 
 A trait default is compiled once for each impl that inherits it. When its body
-uses a `where Self: Display` clause, and the impl's type has `Display` only
-through a conditional impl, such as `impl<T: Display> Display for Wrap<T>`,
-that the inheriting impl does not bound `T` for, the body has no `Display` to
-call. A default that never uses the clause is not affected.
+renders `self` through a `where Self: Display` clause, as `f"{self}"` and
+`println(self)` do, and
+the impl's type has `Display` only through a conditional impl, such as
+`impl<T: Display> Display for Wrap<T>`, that the inheriting impl does not bound
+`T` for, the body has no `Display` to call. A default that does not render
+`self` is not affected.
 
 ## Example
 

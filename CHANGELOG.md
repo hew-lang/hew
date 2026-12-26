@@ -141,8 +141,9 @@
   inherited trait default, an override or an inherent method of
   `impl<T: Display> .. Wrap<T>`, or in a method with `where T: Display`, no
   longer fails inside the compiler. An unbounded `impl<T> .. for Wrap<T>` that
-  inherits a default using `Display` on `Self` is refused at the impl with
-  `E_DEFAULT_CONDITIONAL_IMPL`, with a note at the default, instead.
+  inherits a default rendering `self` through `where Self: Display` is refused
+  at the impl with `E_DEFAULT_CONDITIONAL_IMPL`, with a note at the default,
+  instead.
 - `math.min`, `math.max` and `math.abs` work inside a generic body such as
   `fn bigger<T: Num>(a: T, b: T) -> T { math.max(a, b) }`, where they failed
   inside the compiler, and at every `Num` type: all integer widths, signed

@@ -1103,6 +1103,9 @@ impl Checker {
 
         self.reject_interceptor_return(&freshened_ret, span);
         self.enforce_signature_bounds(sig, &resolved_type_args, span);
+        if let Some(GenericCallee::Function { declaration }) = &callee {
+            self.note_display_builtin_call(*declaration, &resolved_type_args);
+        }
         if let Some(GenericCallee::Method {
             type_name, method, ..
         }) = &callee

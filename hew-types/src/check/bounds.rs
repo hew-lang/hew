@@ -666,22 +666,9 @@ impl Checker {
     }
 
     pub(super) fn bounds_provide(&mut self, bounds: &[TraitRef], wanted: &TraitRef) -> bool {
-        let Some(carried) = bounds
+        bounds
             .iter()
-            .find(|carried| self.bound_arguments_agree(carried, wanted))
-        else {
-            return false;
-        };
-        self.note_default_clause_use(carried.trait_id);
-        true
-    }
-
-    /// Record that the trait default being checked relies on a bound of
-    /// `trait_id`, as its `where Self: ..` clause may provide.
-    pub(in crate::check) fn note_default_clause_use(&mut self, trait_id: crate::DefId) {
-        if let Some(slot) = self.checking_trait_default {
-            self.default_clause_uses.insert((slot, trait_id));
-        }
+            .any(|carried| self.bound_arguments_agree(carried, wanted))
     }
 
     fn bound_arguments_agree(&mut self, carried: &TraitRef, wanted: &TraitRef) -> bool {

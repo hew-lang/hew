@@ -1,0 +1,62 @@
+// An unbounded generic impl inherits trait defaults with a
+// `where Self: Display` clause when its receiver is `Display` only through a
+// conditional impl, as long as the body does not render `self` itself: the
+// clause is proved at each call, a body that never uses it or renders only
+// other values needs nothing, and a call through the bound selects the impl
+// per instance.
+fn bracketed<U: Display>(u: U) -> string {
+    f"[{u}]"
+}
+
+trait Tag {
+    fn get(self) -> i64;
+
+    fn tag(self) -> string where Self: Display {
+        "x"
+    }
+
+    fn counted(self) -> i64 where Self: Display {
+        self.get() + 1
+    }
+
+    fn passed(self) -> string where Self: Display {
+        bracketed(self)
+    }
+
+    fn called(self) -> string where Self: Display {
+        self.fmt()
+    }
+
+    fn printed(self) where Self: Display {
+        println(self.get());
+    }
+
+    fn other<U: Display>(self, u: U) -> string where Self: Display {
+        f"<{u}>"
+    }
+}
+
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Wrap<T> {
+    fn fmt(self) -> string {
+        f"W({self.v})"
+    }
+}
+
+impl<T> Tag for Wrap<T> {
+    fn get(self) -> i64 {
+        1
+    }
+}
+
+fn main() {
+    println(Wrap { v: 3 }.tag());
+    println(Wrap { v: "s" }.counted());
+    println(Wrap { v: 4 }.passed());
+    println(Wrap { v: 5 }.called());
+    Wrap { v: 6 }.printed();
+    println(Wrap { v: 7 }.other(8));
+}

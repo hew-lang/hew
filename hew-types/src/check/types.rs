@@ -4756,8 +4756,8 @@ pub struct Checker {
     /// The trait method whose default body is being checked: its lambda
     /// actors take one identity per impl that inherits the default.
     pub(super) checking_trait_default: Option<crate::DefId>,
-    /// Traits whose bounds a trait default's body relied on, keyed by the
-    /// trait method: which `where Self: ..` clauses the body uses.
+    /// Traits a trait default's body needs selected for its `Self`, keyed by
+    /// the trait method: `Display` when it renders `Self` through a bound.
     pub(super) default_clause_uses: HashSet<(crate::DefId, crate::DefId)>,
     /// Inherited defaults whose clause the impl's receiver satisfies only
     /// through a conditional impl, decided once every body is checked.

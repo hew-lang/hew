@@ -1038,6 +1038,7 @@ impl Checker {
                 }
             }
             if is_structural_value {
+                self.require_element_copy("clone", "value", &resolved, span);
                 self.record_method_call_rewrite(
                     span,
                     MethodCallRewrite::RecordCloneInplace {
@@ -2647,6 +2648,7 @@ impl Checker {
                         let name = head.registry_key();
                         match self.record_clone_admissibility(*head, type_args, span) {
                             RecordCloneAdmissibility::Admissible => {
+                                self.require_element_copy("clone", "value", &resolved, span);
                                 self.record_method_call_rewrite(
                                     span,
                                     MethodCallRewrite::RecordCloneInplace {
@@ -2721,6 +2723,7 @@ impl Checker {
                                 // Bare type param `x: T` with `T: Clone`; defer
                                 // the concrete copy path to monomorphization. No
                                 // seed: `T` names no monomorphic record layout.
+                                self.require_element_copy("clone", "value", &resolved, span);
                                 self.record_method_call_rewrite(
                                     span,
                                     MethodCallRewrite::RecordCloneInplace {
@@ -2735,6 +2738,7 @@ impl Checker {
                                 // emits `EnumCloneInplace`. No bare-name seed —
                                 // the MIR thunk registry's `collect_enum_clone_inplace_seeds`
                                 // keys the per-mono helper.
+                                self.require_element_copy("clone", "value", &resolved, span);
                                 self.record_method_call_rewrite(
                                     span,
                                     MethodCallRewrite::RecordCloneInplace {
@@ -2914,6 +2918,7 @@ impl Checker {
                             );
                             return Ty::Error;
                         }
+                        self.require_element_copy("clone", "value", &resolved, span);
                         self.record_method_call_rewrite(
                             span,
                             MethodCallRewrite::RecordCloneInplace {

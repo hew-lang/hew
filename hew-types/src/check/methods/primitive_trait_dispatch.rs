@@ -308,6 +308,7 @@ impl Checker {
     ) {
         if receiver.has_inference_var() {
             self.deferred_bound_checks.push(DeferredBoundCheck {
+                owner: self.current_callable_declaration(),
                 type_param: crate::ParamHead::receiver(trait_id),
                 bounds: vec![TraitRef::bare(trait_id)],
                 type_arg: receiver.clone(),

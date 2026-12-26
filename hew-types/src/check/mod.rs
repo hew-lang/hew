@@ -3386,6 +3386,7 @@ impl Checker {
             active_trait_proofs: self.active_trait_proofs.clone(),
             proven_conformance: self.proven_conformance.clone(),
             trait_proof_limit_reached: self.trait_proof_limit_reached,
+            assumed_clones: None,
             trait_proof_site: self.trait_proof_site.clone(),
             source_impl_declarations: self.source_impl_declarations.clone(),
             rejected_impl_declarations: self.rejected_impl_declarations.clone(),

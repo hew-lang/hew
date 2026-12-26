@@ -409,6 +409,15 @@ impl Checker {
         self.record_owned_generic_requirement(self.current_callable_declaration(), kind, ty, span);
     }
 
+    /// Owe `Clone` for `ty` at each instantiation, when a type parameter decides
+    /// whether it has one.
+    pub(in crate::check) fn require_clone(&mut self, ty: &Ty, span: &Span) {
+        let ty = self.subst.resolve(ty);
+        if ty.has_inference_var() || ty.has_type_parameters() {
+            self.record_generic_requirement(GenericRequirementKind::Clone, &ty, span);
+        }
+    }
+
     /// Owe a copy of `ty` at each instantiation, when a type parameter decides
     /// whether `operation` can copy the `part` of its receiver.
     pub(in crate::check) fn require_element_copy(
@@ -419,7 +428,7 @@ impl Checker {
         span: &Span,
     ) {
         let ty = self.subst.resolve(ty);
-        if ty.has_inference_var() || !ty.has_type_parameters() {
+        if !ty.has_inference_var() && !ty.has_type_parameters() {
             return;
         }
         let bounded = self.promises_copy(&ty);
@@ -476,6 +485,18 @@ impl Checker {
             }
         }
         let params = owner.map_or_else(Vec::new, |id| self.generic_body_parameters(id));
+        let clone = crate::DefTable::predicate(crate::Predicate::Clone);
+        let clone_params = self
+            .registry
+            .associated_types
+            .binders(&params)
+            .into_iter()
+            .filter(|parameter| {
+                self.written_bounds_of(parameter.id)
+                    .iter()
+                    .any(|bound| self.bound_provides(bound.trait_id, clone))
+            })
+            .collect();
         // A span is file-relative: peer files of one directory module can
         // align, so the requirement names its file, not only its module.
         let source_module = self.current_diagnostic_source_module();
@@ -492,6 +513,7 @@ impl Checker {
             kind,
             ty: ty.clone(),
             owner_type_params: params,
+            clone_params,
             span: span.clone(),
             source_module,
         });
@@ -1222,10 +1244,21 @@ impl Checker {
             {
                 continue;
             }
-            if let Some(error) =
-                self.generic_requirement_error(requirement, &concrete, service, None)
-            {
-                new_errors.push(error);
+            // The operation can already refuse a receiver whose type settled
+            // after the demand was recorded.
+            let refused = matches!(
+                requirement.kind,
+                GenericRequirementKind::ElementCopy { .. } | GenericRequirementKind::Clone
+            ) && self.errors.iter().any(|error| {
+                error.span == requirement.span && error.source_module == requirement.source_module
+            });
+            if !refused {
+                new_errors.extend(self.generic_requirement_error(
+                    requirement,
+                    &concrete,
+                    service,
+                    None,
+                ));
             }
             resource_roots.extend(self.resource_close_pending(requirement, &concrete, None));
         }
@@ -1330,11 +1363,7 @@ impl Checker {
             }
             GenericRequirementKind::CaptureCopy { name, bounded }
                 if self.place_read_transfers_ownership(concrete)
-                    && (!bounded
-                        || self.type_satisfies_trait(
-                            concrete,
-                            crate::DefTable::predicate(crate::Predicate::Clone),
-                        )) =>
+                    && !(*bounded && self.clone_refused_at_call(requirement, pending)) =>
             {
                 self.capture_copy_error(requirement, name, concrete, pending, *bounded)
             }
@@ -1342,8 +1371,16 @@ impl Checker {
                 operation,
                 part,
                 bounded,
-            } if self.instance_lacks_copy(concrete, *bounded) => {
+            } if self.instance_lacks_copy(concrete)
+                && !(*bounded && self.clone_refused_at_call(requirement, pending)) =>
+            {
                 self.element_copy_error(requirement, operation, part, concrete, pending, *bounded)
+            }
+            GenericRequirementKind::Clone
+                if !self.instance_is_clone(concrete)
+                    && !self.clone_refused_at_call(requirement, pending) =>
+            {
+                self.instance_clone_error(requirement, concrete, pending)
             }
             GenericRequirementKind::Service(operation) => {
                 self.check_service_contract(concrete, *operation, span, service)?
@@ -1364,6 +1401,7 @@ impl Checker {
                 }
             }
             GenericRequirementKind::Eq
+            | GenericRequirementKind::Clone
             | GenericRequirementKind::CaptureSnapshot { .. }
             | GenericRequirementKind::CaptureCopy { .. }
             | GenericRequirementKind::ElementCopy { .. }
@@ -1444,21 +1482,72 @@ impl Checker {
         let bounds = requirement
             .owner_type_params
             .iter()
-            .filter(|parameter| Self::ty_mentions_type_params(&requirement.ty, &[**parameter]))
+            .filter(|parameter| {
+                !requirement.clone_params.contains(parameter)
+                    && Self::ty_mentions_type_params(&requirement.ty, &[**parameter])
+            })
             .map(|parameter| format!("`{}: Clone`", parameter.spelling))
             .collect::<Vec<_>>()
             .join(" and ");
-        Some(format!("bound {bounds} to accept only types with a copy"))
+        (!bounds.is_empty()).then(|| format!("bound {bounds} to accept only types with a copy"))
     }
 
-    /// Whether `concrete` has no copy and no `Clone` bound reports it.
-    fn instance_lacks_copy(&mut self, concrete: &Ty, bounded: bool) -> bool {
+    fn instance_lacks_copy(&self, concrete: &Ty) -> bool {
         self.parameter_clone_kind(concrete) == Some(crate::type_facts::CloneKind::None)
-            && (!bounded
-                || self.type_satisfies_trait(
-                    concrete,
-                    crate::DefTable::predicate(crate::Predicate::Clone),
-                ))
+    }
+
+    fn instance_is_clone(&mut self, concrete: &Ty) -> bool {
+        self.type_satisfies_trait(
+            concrete,
+            crate::DefTable::predicate(crate::Predicate::Clone),
+        )
+    }
+
+    /// Whether the call that makes this instance breaks a written `Clone`
+    /// bound, which is reported for the bound.
+    fn clone_refused_at_call(
+        &mut self,
+        requirement: &GenericRequirement,
+        pending: Option<&PendingInstantiation>,
+    ) -> bool {
+        pending.is_some_and(|pending| {
+            requirement.clone_params.iter().any(|parameter| {
+                let supplied =
+                    self.instantiate_schema_type(&Ty::param(*parameter), &pending.substitution);
+                let supplied = self.project_assoc_types(&supplied);
+                !supplied.has_type_parameters() && !self.instance_is_clone(&supplied)
+            })
+        })
+    }
+
+    /// The refusal for an instance that needs `Clone` for a type without it.
+    fn instance_clone_error(
+        &self,
+        requirement: &GenericRequirement,
+        concrete: &Ty,
+        pending: Option<&PendingInstantiation>,
+    ) -> TypeError {
+        let shown = concrete.user_facing();
+        let Some(pending) = pending else {
+            return TypeError::new(
+                TypeErrorKind::BoundsNotSatisfied,
+                requirement.span.clone(),
+                format!("type `{shown}` does not implement trait `Clone`"),
+            );
+        };
+        TypeError::new(
+            TypeErrorKind::BoundsNotSatisfied,
+            pending.report_span.clone(),
+            format!(
+                "in this instantiation `{shown}` does not implement `Clone`, which {} needs",
+                self.instantiated_body(pending)
+            ),
+        )
+        .with_note_source(
+            requirement.span.clone(),
+            format!("`{}` must be `Clone` here", requirement.ty.user_facing()),
+            requirement.source_module.clone(),
+        )
     }
 
     /// The refusal for an instance whose elements a collection operation
@@ -1688,9 +1777,8 @@ impl Checker {
             GenericRequirementKind::CaptureCopy { .. } => {
                 self.place_read_transfers_ownership(&concrete)
             }
-            GenericRequirementKind::ElementCopy { bounded, .. } => {
-                self.instance_lacks_copy(&concrete, bounded)
-            }
+            GenericRequirementKind::ElementCopy { .. } => self.instance_lacks_copy(&concrete),
+            GenericRequirementKind::Clone => !self.instance_is_clone(&concrete),
             GenericRequirementKind::ResourceClose => {
                 !self.resource_close_instances(&concrete).is_empty()
             }
@@ -2223,13 +2311,15 @@ impl Checker {
                         service,
                         Some(&pending),
                     ) {
-                        let repeated =
-                            matches!(requirement.kind, GenericRequirementKind::ElementCopy { .. })
-                                && !refused_copies.insert((
-                                    pending.report_span.clone(),
-                                    pending.report_module.clone(),
-                                    concrete.clone(),
-                                ));
+                        let repeated = matches!(
+                            requirement.kind,
+                            GenericRequirementKind::ElementCopy { .. }
+                                | GenericRequirementKind::Clone
+                        ) && !refused_copies.insert((
+                            pending.report_span.clone(),
+                            pending.report_module.clone(),
+                            concrete.clone(),
+                        ));
                         if !repeated {
                             new_errors.push(error);
                         }

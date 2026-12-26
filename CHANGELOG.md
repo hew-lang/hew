@@ -152,6 +152,8 @@
   `math.replaces_max` give the same answer for a running minimum or maximum
   in a generic fold.
 - `"-0.0".to_float()` returns `-0.0`. It returned `+0.0`.
+- `vec.min` and `vec.max` clone each element they look at once. An element
+  that became the new minimum or maximum was cloned twice.
 - A parameter or receiver whose type has its own `Clone` is copied where the
   body copies it, and only then. Through `dyn`, a direct call or a generic
   bound, the compiler could copy it before the call instead, so a default

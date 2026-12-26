@@ -466,6 +466,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   is NaN, where a leading NaN used to win. Of the two zeros, `vec.min` returns
   `-0.0` and `vec.max` returns `+0.0`, where they returned whichever came
   first.
+- `vec.min` and `vec.max` run an element type's authored `Clone` once per
+  element they look at. Each element that became the new minimum or maximum
+  used to be cloned a second time. A `Clone` that prints or counts sees one
+  call fewer per replacement.
+- `"-0.0".to_float()` returns `-0.0`, where it returned `+0.0`. Code that
+  tests the sign of a parsed zero, or prints it, sees `-0`.
 - A borrowed parameter whose type has an authored `Clone`, directly or through
   a field, variant, tuple or array element or closure capture, runs that
   `Clone` wherever the body copies it, as in `var rest = t`. The compiler used

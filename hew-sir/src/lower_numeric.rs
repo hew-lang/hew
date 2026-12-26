@@ -312,6 +312,9 @@ impl Builder<'_, '_> {
             operands[index] = Some(self.lower_read_operand(&args[index], "math operand")?.value);
         }
         let operands: Vec<ValueId> = operands.into_iter().flatten().collect();
+        // The operation, and an overflow it reports, belong to the call
+        // rather than to its last operand.
+        self.current_site = Some(expr.site);
         if ty.is_float() {
             return self.float_math(expr, op, &ty, &operands);
         }
@@ -365,8 +368,7 @@ impl Builder<'_, '_> {
     /// operation's result differs from `best` bit for bit, so a NaN `best`
     /// loses, a NaN candidate never wins and `-0.0` replaces `+0.0`. Any other
     /// `PartialOrd` instance answers with `ordered`, the caller's own `<` or
-    /// `>`, and leaves the operands untouched, so owned elements are never
-    /// read here.
+    /// `>`, after reading each operand in evaluation order.
     fn lower_replaces_extreme(
         &mut self,
         op: MathGenericOp,
@@ -380,13 +382,16 @@ impl Builder<'_, '_> {
             return Err(format!("math {op:?} operands have mismatched types").into());
         }
         if !ty.is_float() {
-            if ![candidate, best]
-                .iter()
-                .all(|operand| matches!(operand.kind, HirExprKind::BindingRef { .. }))
-            {
-                return Err(format!("math {op:?} compares named bindings only").into());
+            // Every operand is evaluated in order for its effects; the answer
+            // is the caller's own comparison.
+            let mut answer = None;
+            for index in crate::lower::evaluation_sequence(evaluation_order, args.len()) {
+                let value = self.lower_read_operand(&args[index], "math operand")?.value;
+                if index == 2 {
+                    answer = Some(value);
+                }
             }
-            return Ok(self.lower_read_operand(ordered, "math order")?.value);
+            return answer.ok_or_else(|| SirLoweringError::from("math order was not evaluated"));
         }
         let mut operands = [None, None];
         for index in crate::lower::evaluation_sequence(evaluation_order, args.len()) {

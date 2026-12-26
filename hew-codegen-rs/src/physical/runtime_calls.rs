@@ -1519,7 +1519,34 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         };
         let arguments: Vec<BasicMetadataValueEnum<'ctx>> =
             arguments.into_iter().map(Into::into).collect();
-        let value = self.runtime_call_value(declaration, &arguments, "math.result")?;
+        let mut value = self.runtime_call_value(declaration, &arguments, "math.result")?;
+        if matches!(kind, M::MinF64 | M::MaxF64) {
+            // Of two NaNs the second comes back exactly. LLVM leaves which
+            // NaN `minimumnum` returns to the target, and its expansion and
+            // its constant folding disagree.
+            let (
+                BasicMetadataValueEnum::FloatValue(first),
+                BasicMetadataValueEnum::FloatValue(second),
+            ) = (arguments[0], arguments[1])
+            else {
+                return Err(CodegenError::FailClosed(
+                    "float min or max operands are not floats".into(),
+                ));
+            };
+            let first_nan = self
+                .builder
+                .build_float_compare(FloatPredicate::UNO, first, first, "math.first_nan")
+                .llvm_ctx("test the first float operand for NaN")?;
+            value = self
+                .builder
+                .build_select(
+                    first_nan,
+                    second,
+                    value.into_float_value(),
+                    "math.nan_second",
+                )
+                .llvm_ctx("return the second operand after a NaN first")?;
+        }
         if failure.is_some() {
             return Err(CodegenError::FailClosed(
                 "infallible math intrinsic carries a failure edge".into(),

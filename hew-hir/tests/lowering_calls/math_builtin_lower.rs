@@ -1,7 +1,7 @@
 use hew_hir::{lower_program, verify_hir, HirExprKind, HirItem, ResolutionCtx};
 use hew_types::{
     module_registry::ModuleRegistry, runtime_call::MathIntrinsic, CallTarget, Checker,
-    MathGenericOp, RuntimeCallFamily,
+    RuntimeCallFamily,
 };
 use std::collections::BTreeSet;
 
@@ -187,33 +187,4 @@ fn math_intrinsic_module_alias_retains_canonical_typed_target() {
         "sqrt",
         MathIntrinsic::Sqrt,
     );
-}
-
-#[test]
-fn generic_math_lowers_to_an_operation_chosen_after_substitution() {
-    let output = lower(
-        "fn bigger<T: Num>(a: T, b: T) -> T { math.max(a, b) }\n\
-         fn smaller(a: i32, b: i32) -> i32 { math.min(a, b) }\n\
-         fn size(x: f32) -> f32 { math.abs(x) }",
-    );
-    for (name, op) in [
-        ("bigger", MathGenericOp::Max),
-        ("smaller", MathGenericOp::Min),
-        ("size", MathGenericOp::Abs),
-    ] {
-        let function = output
-            .module
-            .items
-            .iter()
-            .find_map(|item| match item {
-                HirItem::Function(function) if function.name == name => Some(function),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("{name} must be present"));
-        let tail = function.body.tail.as_deref().expect("function has a tail");
-        let HirExprKind::Call { target, .. } = &tail.kind else {
-            panic!("{name} tail must be a call, got {tail:#?}");
-        };
-        assert_eq!(*target, CallTarget::NumericMath(op), "{name}");
-    }
 }

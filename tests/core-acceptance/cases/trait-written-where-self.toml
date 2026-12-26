@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-written-where-self"
+intent = "A trait method with `where Self: ..` that the impl writes runs on receivers that satisfy the clause, directly, through a bound and `dyn`, and a receiver that does not still has the other methods."
+source = "cases/trait-written-where-self.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "2\n6\n15\nrows 7\n41\n"
+exit = 0

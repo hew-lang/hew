@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-owned-budget-frame-slots-vector"
+intent = "A handler taking a Vec<i64> parameter runs at the same max_heap edge on every engine: its slots stop counting at dispatch and only the payload's own heap stays charged, so one byte less refuses the handler."
+source = "cases/actor-owned-budget-frame-slots-vector.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+workers = [2]
+
+[case.expected]
+stdout = "edge completed 30\nbelow refused\n"
+exit = 1

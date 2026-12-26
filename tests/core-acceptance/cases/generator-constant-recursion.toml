@@ -1,0 +1,10 @@
+[[case]]
+id = "generator-constant-recursion"
+intent = "A generator that recurses at a constant type argument has finitely many instances and runs."
+source = "cases/generator-constant-recursion.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+
+[case.expected]
+stdout = "2\n1\n0\n"
+exit = 0

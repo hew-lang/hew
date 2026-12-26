@@ -1334,6 +1334,58 @@ impl Checker {
         obligations
     }
 
+    /// What the trait declaration of a method this impl writes asks of the
+    /// impl's receiver and trait arguments (`where Self: Send`,
+    /// `where Self.Item: Display`). A written body answers to the trait's
+    /// clauses exactly as an inherited default does: each call on the
+    /// receiver, and each trait object whose table holds the body, proves
+    /// them.
+    fn written_method_trait_obligations(
+        &self,
+        implemented: &TraitRef,
+        receiver: &Ty,
+        method: &str,
+    ) -> Vec<ReceiverObligation> {
+        let Some((declaring, slot)) = self.trait_method_ids_of(implemented.trait_id, method) else {
+            return Vec::new();
+        };
+        let Some(clauses) = self.fn_sigs.get(&slot).map(|sig| sig.bounds.clone()) else {
+            return Vec::new();
+        };
+        let mut bindings: HashMap<crate::ParamHead, Ty> = HashMap::new();
+        if declaring == implemented.trait_id {
+            if let Some(info) = self.trait_info(declaring) {
+                bindings.extend(
+                    info.type_params
+                        .iter()
+                        .copied()
+                        .zip(implemented.args.iter().cloned()),
+                );
+            }
+        }
+        bindings.insert(crate::ParamHead::receiver(declaring), receiver.clone());
+        let mut obligations = Vec::new();
+        for (parameter, bound) in clauses.iter() {
+            let Some((head, arg)) = bindings.iter().find(|(head, _)| head.id == *parameter) else {
+                continue;
+            };
+            let mut bound = bound.clone();
+            for argument in &mut bound.args {
+                *argument = argument.substitute_type_params_parallel(&bindings);
+            }
+            for (_, ty) in &mut bound.assoc {
+                *ty = ty.substitute_type_params_parallel(&bindings);
+            }
+            obligations.push(ReceiverObligation {
+                param: *head,
+                arg: arg.clone(),
+                bound,
+            });
+        }
+        obligations.extend(self.associated_type_obligations(&clauses, &bindings));
+        obligations
+    }
+
     /// Bounds outside the immutable capability services need a live proof.
     fn value_bound_obligations(
         &self,
@@ -1559,7 +1611,7 @@ impl Checker {
                 impl_params: impl_parameters,
                 method_params: method_parameters,
                 checked_receivers: HashSet::new(),
-                implemented_trait: implemented_trait_ref,
+                implemented_trait: implemented_trait_ref.clone(),
                 default_bindings: Vec::new(),
             },
         );
@@ -1628,6 +1680,13 @@ impl Checker {
             ..FnSig::default()
         };
         self.inherit_trait_declaration(&mut sig, implemented_trait, &receiver);
+        if let Some(implemented) = implemented_trait_ref.as_ref() {
+            sig.receiver_obligations = self.written_method_trait_obligations(
+                implemented,
+                &receiver,
+                method.name.name.as_str(),
+            );
+        }
         // Keep the primary signature's tracked inference variables. In
         // particular, an impl return annotation `-> _` must share the same
         // `Ty::Var` with body checking and every method-table mirror. Rebuilding

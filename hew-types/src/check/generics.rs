@@ -781,6 +781,18 @@ impl Checker {
             })
     }
 
+    /// A trait's name qualified by its module, as a type from another module
+    /// is: two modules can each declare a `Shown`. A standard trait keeps its
+    /// short name.
+    fn qualified_trait_name(&self, trait_id: crate::DefId) -> String {
+        let path = self.defs.path(trait_id);
+        if path.starts_with("std.") {
+            self.defs.display(trait_id).to_string()
+        } else {
+            path.to_string()
+        }
+    }
+
     /// Each strict supertrait `bound` reaches for `ty`, with its arguments,
     /// and the trait that lists it.
     fn declared_supertraits(&self, bound: &TraitRef, ty: &Ty) -> Vec<(crate::DefId, TraitRef)> {
@@ -818,8 +830,12 @@ impl Checker {
             return None;
         }
         let shown = ty.user_facing();
-        let declaring = self.defs.display(declaring).to_string();
-        let supertrait = self.trait_ref_display(supertrait);
+        let declaring = self.qualified_trait_name(declaring);
+        let supertrait = {
+            let short = self.trait_ref_display(supertrait);
+            let name = self.defs.display(supertrait.trait_id).to_string();
+            short.replacen(&name, &self.qualified_trait_name(supertrait.trait_id), 1)
+        };
         Some(
             TypeError::new(
                 TypeErrorKind::BoundsNotSatisfied,

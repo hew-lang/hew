@@ -557,11 +557,12 @@
 - A type is a `Shown` only where its own impls of `Shown`'s supertraits apply.
   With `trait Shown: Display`, `impl<T> Shown for Wrap<T>` and
   `impl<T: Display> Display for Wrap<T>`, a `Wrap<Plain>` passed to a
-  `U: Shown` bound, coerced to `dyn Shown`, given a `Shown` default to call, or
-  meeting an impl condition `U: Shown` is refused with `E_TRAIT_BOUND`, directly
-  or at each instance of a generic caller. Rendering a `Wrap<T>` through the
-  `Shown` impl alone is refused too. These used to fail inside the compiler, or
-  compiled when nothing rendered the value.
+  `U: Shown` bound, coerced to `dyn Shown` or given a `Shown` default to call
+  is refused with `E_TRAIT_BOUND`, directly or at each instance of a generic
+  caller, and so is a concrete `Wrap<Plain>` meeting an impl condition
+  `U: Shown`. Rendering a `Wrap<T>` through the `Shown` impl alone is refused
+  too. These used to fail inside the compiler, or compiled when nothing
+  rendered the value.
 - `instant` does not satisfy a `Num` bound, matching its operators:
   `math.max(a, b)` and `fn total<T: Num>(a: T, b: T) -> T` refuse two
   instants with `E_TRAIT_BOUND`.

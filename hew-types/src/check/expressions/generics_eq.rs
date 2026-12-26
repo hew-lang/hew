@@ -1324,7 +1324,11 @@ impl Checker {
         pending: Option<&PendingInstantiation>,
     ) -> Option<TypeError> {
         let span = pending.map_or(&requirement.span, |site| &site.report_span);
-        let error = self.supertrait_unmet_error(declaring, supertrait, concrete, span)?;
+        let supertrait = match pending {
+            Some(site) => self.instance_supertrait(requirement, supertrait, &site.substitution)?,
+            None => supertrait.clone(),
+        };
+        let error = self.supertrait_unmet_error(declaring, &supertrait, concrete, span)?;
         Some(match pending {
             Some(_) => error.with_note_source(
                 requirement.span.clone(),
@@ -1715,6 +1719,39 @@ impl Checker {
         .then_some(concrete)
     }
 
+    /// The supertrait a requirement names, at the types of one instance. Its
+    /// arguments can name the requiring body's parameters, as `Conv<T>` does
+    /// under `fn f<T, U: Sub<T>>`; one still open is undecidable.
+    fn instance_supertrait(
+        &self,
+        requirement: &GenericRequirement,
+        supertrait: &TraitRef,
+        substitution: &HashMap<crate::ParamHead, Ty>,
+    ) -> Option<TraitRef> {
+        let instantiate = |ty: &Ty| {
+            let concrete =
+                self.project_assoc_types(&self.instantiate_schema_type(ty, substitution));
+            (!concrete.contains_error()
+                && !concrete.has_inference_var()
+                && !concrete.contains_assoc_type()
+                && !Self::ty_mentions_type_params(&concrete, &requirement.owner_type_params))
+            .then_some(concrete)
+        };
+        Some(TraitRef {
+            trait_id: supertrait.trait_id,
+            args: supertrait
+                .args
+                .iter()
+                .map(instantiate)
+                .collect::<Option<_>>()?,
+            assoc: supertrait
+                .assoc
+                .iter()
+                .map(|(name, ty)| Some((*name, instantiate(ty)?)))
+                .collect::<Option<_>>()?,
+        })
+    }
+
     /// Prove a concrete application has a demand before walking its calls.
     /// Potential close/transfer demands can be trivial after substitution, even
     /// along a long generic call chain. A cycle back to the same instance is
@@ -1806,9 +1843,9 @@ impl Checker {
             | GenericRequirementKind::Ordering(..)
             | GenericRequirementKind::MachinePayload(_)
             | GenericRequirementKind::Service(_) => true,
-            GenericRequirementKind::Supertrait { ref supertrait, .. } => {
-                !self.type_satisfies_bound(&concrete, supertrait)
-            }
+            GenericRequirementKind::Supertrait { ref supertrait, .. } => self
+                .instance_supertrait(requirement, supertrait, substitution)
+                .is_some_and(|supertrait| !self.type_satisfies_bound(&concrete, &supertrait)),
             GenericRequirementKind::CaptureSnapshot { .. } => !self.capture_is_cloneable(&concrete),
             GenericRequirementKind::CaptureCopy { .. } => {
                 self.place_read_transfers_ownership(&concrete)

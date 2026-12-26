@@ -1,0 +1,73 @@
+// A tuple or array impl whose body copies its receiver or a part of it runs for
+// every instance that has a copy.
+trait Hold1 {
+    fn dup(self) -> i64;
+    fn twice(self) -> i64 where Self: Clone {
+        let _a = self.clone();
+        2
+    }
+}
+
+impl<A: Clone, B> Hold1 for (A, B) {
+    fn dup(self) -> i64 {
+        let _x = self.0.clone();
+        1
+    }
+}
+
+impl<T: Clone> Hold1 for [T; 2] {
+    fn dup(self) -> i64 {
+        let _x = self[0];
+        1
+    }
+}
+
+trait Twin: Clone {
+}
+
+impl<A: Clone> Twin for (A, i64) {}
+
+impl<T: Clone> Twin for [T; 2] {}
+
+type Wrap<T> {
+    v: T;
+}
+
+trait Whole {
+    fn whole(self) -> i64;
+}
+
+impl<A: Clone> Whole for (A, i64) {
+    fn whole(self) -> i64 {
+        let _y = self.clone();
+        1
+    }
+}
+
+impl<A: Clone> Whole for [A; 2] {
+    fn whole(self) -> i64 {
+        let _y = Wrap { v: self }.clone();
+        1
+    }
+}
+
+fn w<X: Whole>(x: X) -> i64 {
+    x.whole()
+}
+
+fn twin<X: Twin>(x: X) -> X {
+    x.clone()
+}
+
+fn main() {
+    println(("a", 1).dup());
+    println(("a", 1).twice());
+    let a: [string; 2] = ["a", "b"];
+    println(a.dup());
+    println(a.twice());
+    println(("a", 1).whole());
+    println(a.whole());
+    println(w(("a", 1)) + w(a));
+    println(twin(("a", 1)).1);
+    println(twin(a)[1]);
+}

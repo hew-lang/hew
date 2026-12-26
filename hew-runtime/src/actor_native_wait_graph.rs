@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 mod sync {
     pub(super) use std::hint::spin_loop;
     pub(super) use std::sync::atomic::{
-        fence, AtomicBool, AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+        fence, AtomicBool, AtomicI32, AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Ordering,
     };
     pub(super) use std::sync::{Mutex, MutexGuard};
 }

@@ -70,7 +70,12 @@ advertises the publication when the session opens. The coordinator waits
 for the name to appear and calls `Node.lookup<Worker>(name)`. At
 lookup the worker checks the coordinator's contract before granting a
 handle. The launcher expects `LookupError.TypeMismatch` for incompatible
-contracts. Other lookup failures fail the example. The schema differences in
+contracts. A worker that stops answering for a few seconds is declared dead,
+and a lookup in flight reports `LookupError.Partition`. Both coordinators look
+workers up through [`workers.acquire`](workers.hew). After a `Partition` it
+watches membership until the worker is Alive again, pauses briefly and repeats
+the lookup. Each coordinator's 60-second deadline bounds that wait. Other lookup failures fail
+the example. The schema differences in
 the table come from the local files supplied to `hew wire check`.
 
 ## What to look for

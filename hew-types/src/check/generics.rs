@@ -665,7 +665,11 @@ impl Checker {
                     shown_arg = resolved_arg.user_facing()
                 )]
             } else if required_by.is_some() && marker == Some(MarkerTrait::Display) {
-                let shown = resolved_arg.user_facing();
+                // An impl that covers the type can lack it only for a part.
+                let part = self
+                    .unmet_impl_condition(resolved_arg, bound)
+                    .map_or_else(|| resolved_arg.clone(), |(part, _)| part);
+                let shown = part.user_facing();
                 vec![format!(
                     "implement `{bound_display}` for `{shown}`, or `impl Error for {shown}` \
                      (which requires `{bound_display}`), or use `handle`/`match` instead"

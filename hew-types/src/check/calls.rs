@@ -1107,7 +1107,7 @@ impl Checker {
             type_name, method, ..
         }) = &callee
         {
-            self.enforce_receiver_obligations(sig, method, type_name, span);
+            self.enforce_receiver_obligations(sig, &resolved_type_args, method, type_name, span);
         }
 
         if record_call_type_args && !sig.type_params.is_empty() {
@@ -3516,12 +3516,12 @@ impl Checker {
         {
             // A defer body is checked again at each exit, each time with a
             // fresh variable: one requirement stands for the operand.
-            let module = &self.current_module;
+            let module = self.current_diagnostic_source_module();
             for requirements in self.generic_requirements.values_mut() {
                 requirements.retain(|requirement| {
                     requirement.kind != super::types::GenericRequirementKind::ActorOperand(operand)
                         || requirement.span != *span
-                        || requirement.source_module != *module
+                        || requirement.source_module != module
                 });
             }
             self.record_generic_requirement(

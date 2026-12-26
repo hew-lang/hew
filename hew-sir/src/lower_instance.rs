@@ -1130,10 +1130,14 @@ impl<'a> InstanceService<'a> {
         self.demand_lambda_actors(callable);
     }
 
-    /// The generic lambda actor declaration at this path.
-    pub(super) fn lambda_template(&self, path: &str) -> Option<&'a hew_hir::HirActorDecl> {
-        self.lambda_templates()
-            .find(|actor| self.module.defs.path(actor.declaration) == path)
+    /// The generic lambda actor template with this identity, if the actor is
+    /// one.
+    pub(super) fn lambda_template(
+        &self,
+        declaration: DefId,
+    ) -> Result<Option<&'a hew_hir::HirActorDecl>, SirLoweringError> {
+        let actor = super::actor::actor_item(self.module, declaration)?;
+        Ok((actor.lambda_handle_ty.is_some() && !actor.type_params.is_empty()).then_some(actor))
     }
 
     pub(super) fn lambda_templates(&self) -> impl Iterator<Item = &'a hew_hir::HirActorDecl> {

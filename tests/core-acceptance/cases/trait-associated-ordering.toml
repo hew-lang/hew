@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-associated-ordering"
+intent = "An associated type bounded by `Ord` orders its values inside a trait default."
+source = "cases/trait-associated-ordering.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "apple < banana\n9 >= 3\n"
+exit = 0

@@ -178,7 +178,7 @@ fn pipe_result_preserves_endpoint_type_parameter() {
             ),
         );
         assert_eq!(
-            output.expr_types.get(&SpanKey::from(&call_span)),
+            output.expr_types.get(&SpanKey::in_module(&call_span, 0)),
             Some(&expected),
             "stream.pipe should record the complete resolved {element_source} Result type: {:?}",
             output.expr_types
@@ -227,7 +227,7 @@ fn literal_coercion_array_literal_to_fixed_array() {
         checker.errors
     );
     assert_eq!(
-        checker.expr_types.get(&SpanKey::from(&span)),
+        checker.expr_types.get(&SpanKey::in_module(&span, 0)),
         Some(&expected)
     );
 }
@@ -444,7 +444,7 @@ fn tuple_field(pair: (HashSet<i64>, i64)) {
     for (function_name, iterable_span) in iterable_spans {
         let iterable_ty = output
             .expr_types
-            .get(&SpanKey::from(&iterable_span))
+            .get(&SpanKey::in_module(&iterable_span, 0))
             .unwrap_or_else(|| panic!("missing real iterable type for `{function_name}`"));
         assert!(
             matches!(
@@ -475,7 +475,7 @@ fn vec_new_with_error_element_remains_error_typed() {
 
     assert_eq!(result, Ty::Error);
     assert_eq!(
-        checker.expr_types.get(&SpanKey::from(&span)),
+        checker.expr_types.get(&SpanKey::in_module(&span, 0)),
         Some(&Ty::Error),
         "Ty::Error element should record the call as error-typed"
     );
@@ -3072,7 +3072,7 @@ fn hashset_len_method_records_lowering_fact() {
 
     let fact = output
         .lowering_facts
-        .get(&SpanKey::from(&call_span))
+        .get(&SpanKey::in_module(&call_span, 0))
         .expect("expected s.len() to record a lowering fact");
     assert_eq!(fact.kind, crate::LoweringKind::HashSet);
     assert_eq!(fact.element_type, crate::HashSetElementType::I64);

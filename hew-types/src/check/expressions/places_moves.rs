@@ -847,9 +847,9 @@ impl Checker {
         self.consume_captured_operand(expr, span, &ty);
         if self.type_is_send(&ty)
             || self.ty_message_payload_contains_opaque(&ty).is_none()
-            || !self.registry.spawn_transfer(&ty, &|param, marker| {
-                self.param_carries_marker(param.id, marker)
-            })
+            || !self
+                .registry
+                .spawn_transfer(&ty, &|leaf, marker| self.leaf_carries_marker(leaf, marker))
         {
             self.enforce_actor_boundary_send(expr, span, span, &ty);
             return;

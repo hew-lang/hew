@@ -35,6 +35,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_BARE_VARIANT_EXPR`](E_BARE_VARIANT_EXPR.md)                                     | An enum variant was named on its own, without `.` or its enum's name.                                                     |
 | [`E_BARE_VARIANT_PATTERN`](E_BARE_VARIANT_PATTERN.md)                               | A pattern named an enum variant on its own, without `.` or its enum's name.                                               |
 | [`E_BINARY_OPERAND_TYPES`](E_BINARY_OPERAND_TYPES.md)                               | An operator was applied to operands of types it does not accept together.                                                 |
+| [`E_BLANKET_IMPL`](E_BLANKET_IMPL.md)                                               | An impl targets a bare type parameter.                                                                                    |
 | [`E_BLOCKING_ON_SIGNATURE`](E_BLOCKING_ON_SIGNATURE.md)                             | A blocking C call must borrow exactly one opaque resource.                                                                |
 | [`E_BLOCK_STATEMENT_OPERAND`](E_BLOCK_STATEMENT_OPERAND.md)                         | A block at the start of a statement was used as the left side of an operator.                                             |
 | [`E_BLOCK_STATEMENT_VALUE`](E_BLOCK_STATEMENT_VALUE.md)                             | A block at the start of a statement produced a value that is thrown away.                                                 |
@@ -69,6 +70,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_DEFER_ESCAPE`](E_DEFER_ESCAPE.md)                                               | `return`, `break`, `continue` or `?` tries to leave a `defer` body.                                                       |
 | [`E_DEFER_SUSPENDS`](E_DEFER_SUSPENDS.md)                                           | A `defer` body might suspend.                                                                                             |
 | [`E_DEPENDENCY_INSTALL`](E_DEPENDENCY_INSTALL.md)                                   | The package's dependencies could not be installed.                                                                        |
+| [`E_DERIVED_PREDICATE_IMPL`](E_DERIVED_PREDICATE_IMPL.md)                           | `Send` or `Sync` was implemented by hand.                                                                                 |
 | [`E_DETERMINISTIC_ENTRY`](E_DETERMINISTIC_ENTRY.md)                                 | The entry point selected for a deterministic run could not be found.                                                      |
 | [`E_DETERMINISTIC_HOST_OPERATION`](E_DETERMINISTIC_HOST_OPERATION.md)               | A program run with `--deterministic` uses an operation that cannot be replayed.                                           |
 | [`E_DETERMINISTIC_INDIRECT_CALL`](E_DETERMINISTIC_INDIRECT_CALL.md)                 | A program run with `--deterministic` calls a function value whose target the compiler cannot see.                         |

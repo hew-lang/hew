@@ -583,13 +583,13 @@ fn every_index_widens_after_the_peer_selects_storage_width() {
             assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
             let literal = source.find("= 0;").unwrap() + 2;
             assert_eq!(
-                output.expr_types[&SpanKey::from(&(literal..literal + 1))],
+                output.expr_types[&SpanKey::in_module(&(literal..literal + 1), 0)],
                 Ty::I16,
                 "{source}"
             );
             let index = source.find(index).unwrap() + 1;
             assert_eq!(
-                output.numeric_operand_coercions[&SpanKey::from(&(index..index + 1))],
+                output.numeric_operand_coercions[&SpanKey::in_module(&(index..index + 1), 0)],
                 Ty::I64,
                 "{source}"
             );

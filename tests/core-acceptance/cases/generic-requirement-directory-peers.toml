@@ -1,0 +1,21 @@
+[[case]]
+id = "generic-requirement-directory-peers"
+intent = "Two files of one directory module instantiate a generic function at the same span without `Eq`; each call is refused in its own file."
+source = "fixtures/generic-requirement-directory-peers/main.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_NOT_COMPARABLE"
+line = 4
+column = 5
+file = "eqs/eqs.hew"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_NOT_COMPARABLE"
+line = 4
+column = 5
+file = "eqs/eqs_more.hew"

@@ -810,6 +810,7 @@ impl Checker {
             active_trait_proofs: self.active_trait_proofs.clone(),
             current_type_param_bounds: self.current_type_param_bounds.clone(),
             serial_layouts: self.serial_layouts.clone(),
+            trait_method_selections: Some(types::TraitMethodSelections::default()),
             ..Self::new(self.module_registry.clone())
         }
     }
@@ -3383,8 +3384,10 @@ impl Checker {
             trait_super: self.trait_super.clone(),
             trait_impls: self.trait_impls.clone(),
             trait_selection: None,
+            trait_method_selections: None,
             active_trait_proofs: self.active_trait_proofs.clone(),
-            proven_conformance: self.proven_conformance.clone(),
+            conformance: self.conformance.clone(),
+            provisional_trait_proofs: 0,
             trait_proof_limit_reached: self.trait_proof_limit_reached,
             assumed_clones: None,
             trait_proof_site: self.trait_proof_site.clone(),

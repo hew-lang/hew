@@ -904,10 +904,12 @@ impl Checker {
             self.trait_proof_limit_reached = false;
         }
         if self.trait_proof_limit_reached {
+            self.provisional_trait_proofs += 1;
             return T::default();
         }
         // Bound strictly growing chains as well as equal cycles.
         if self.active_trait_proofs.len() >= MAX_TRAIT_PROOF_QUERIES {
+            self.provisional_trait_proofs += 1;
             self.trait_proof_limit_reached = true;
             let span = self.trait_proof_site.clone().unwrap_or_else(|| {
                 self.checking_declaration
@@ -951,6 +953,7 @@ impl Checker {
         };
         let query = (kind, receiver.clone(), bound.clone());
         if self.active_trait_proofs.contains(&query) {
+            self.provisional_trait_proofs += 1;
             return T::default();
         }
         self.active_trait_proofs.push(query);
@@ -1261,9 +1264,52 @@ impl Checker {
         })
     }
 
+    /// Whether each type parameter's bounds come from its declaration alone,
+    /// with no enclosing frame or signature adding to them. A proof about a
+    /// parameter then means the same wherever it is asked.
+    fn binders_answer_alone(&self) -> bool {
+        self.current_type_param_bounds.is_empty() && self.checking_signature().is_none()
+    }
+
     /// Resolve one statically dispatched trait slot, including the bindings
     /// established while proving the receiver and applied trait together.
     pub(crate) fn select_trait_method(
+        &mut self,
+        declaring_trait: crate::DefId,
+        method: crate::DefId,
+        receiver: &ResolvedTy,
+        trait_args: &[ResolvedTy],
+    ) -> Option<crate::type_facts::SelectedTraitMethod> {
+        // A selection snapshot never changes, so each answer is computed once.
+        // A chain of nested receivers then proves each level once rather than
+        // once per instance that reaches it.
+        let key = (
+            declaring_trait,
+            method,
+            receiver.clone(),
+            trait_args.to_vec(),
+        );
+        let closed = self.binders_answer_alone();
+        if let Some(selected) = self
+            .trait_method_selections
+            .as_ref()
+            .filter(|_| closed)
+            .and_then(|memo| memo.methods.get(&key))
+        {
+            return selected.clone();
+        }
+        let provisional = self.provisional_trait_proofs;
+        let selected =
+            self.select_trait_method_uncached(declaring_trait, method, receiver, trait_args);
+        if closed && self.provisional_trait_proofs == provisional {
+            if let Some(memo) = &mut self.trait_method_selections {
+                memo.methods.insert(key, selected.clone());
+            }
+        }
+        selected
+    }
+
+    fn select_trait_method_uncached(
         &mut self,
         declaring_trait: crate::DefId,
         method: crate::DefId,
@@ -1846,17 +1892,49 @@ impl Checker {
         if marker.is_some() {
             return self.type_satisfies_registered_bound(ty, bound);
         }
+        self.prove_conformance(ty, bound)
+    }
+
+    /// Prove a declared trait bound once per settled question. One record
+    /// keeps each settled conformance answer: a root proof drops what only
+    /// it established, and a selection snapshot also keeps answers that no
+    /// provisional result decided, so nested receivers are proven once each
+    /// across its queries.
+    fn prove_conformance(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
         if self.active_trait_proofs.is_empty() {
-            self.proven_conformance.clear();
+            self.conformance.retain(|_, answer| answer.lasting);
         }
-        let settled = !ty.has_inference_var() && !bound.args.iter().any(Ty::has_inference_var);
-        let query = settled.then(|| (ty.clone(), bound.clone()));
-        if query
-            .as_ref()
-            .is_some_and(|query| self.proven_conformance.contains(query))
+        let key = (
+            self.subst.resolve(ty),
+            TraitRef {
+                trait_id: bound.trait_id,
+                args: bound.args.iter().map(|ty| self.subst.resolve(ty)).collect(),
+                assoc: bound
+                    .assoc
+                    .iter()
+                    .map(|(name, ty)| (*name, self.subst.resolve(ty)))
+                    .collect(),
+            },
+        );
+        // An inference variable's binding can still change, so only a
+        // settled question has one answer.
+        let settled = !key.0.has_inference_var()
+            && !key.1.args.iter().any(Ty::has_inference_var)
+            && !key.1.assoc.iter().any(|(_, ty)| ty.has_inference_var());
+        // A lasting answer must mean the same wherever it is asked, and must
+        // not stand in for a proof that would owe a `Clone` at the use.
+        let lasting = settled
+            && self.trait_method_selections.is_some()
+            && self.assumed_clones.is_none()
+            && self.binders_answer_alone();
+        if let Some(answer) = self
+            .conformance
+            .get(&key)
+            .filter(|answer| settled && (lasting || !answer.lasting))
         {
-            return true;
+            return answer.holds;
         }
+        let provisional = self.provisional_trait_proofs;
         let assumed = self.assumed_clones.as_ref().map_or(0, Vec::len);
         let satisfied = self.with_trait_proof(
             TraitProofKind::Conformance,
@@ -1864,10 +1942,26 @@ impl Checker {
             bound,
             Self::type_satisfies_registered_bound,
         );
-        if satisfied {
-            self.proven_conformance.extend(query);
-        } else if let Some(clones) = &mut self.assumed_clones {
-            clones.truncate(assumed);
+        if lasting && self.provisional_trait_proofs == provisional {
+            self.conformance.insert(
+                key,
+                super::types::ConformanceAnswer {
+                    holds: satisfied,
+                    lasting: true,
+                },
+            );
+        } else if satisfied && settled {
+            self.conformance
+                .entry(key)
+                .or_insert(super::types::ConformanceAnswer {
+                    holds: true,
+                    lasting: false,
+                });
+        }
+        if !satisfied {
+            if let Some(clones) = &mut self.assumed_clones {
+                clones.truncate(assumed);
+            }
         }
         satisfied
     }
@@ -1882,11 +1976,14 @@ impl Checker {
         }
         match ty {
             // `instant` has the capabilities of the i64 it becomes. A trait
-            // the program implements for i64 is not one of them.
+            // the program implements for i64 is not one of them, and neither is
+            // `Num`: `instant + instant` is refused, so a numeric bound is too.
             Ty::Named {
                 head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
                 ..
-            } if marker.is_some() => self.type_satisfies_bound(&Ty::I64, bound),
+            } if marker.is_some_and(|marker| marker != MarkerTrait::Num) => {
+                self.type_satisfies_bound(&Ty::I64, bound)
+            }
             Ty::Named {
                 head: crate::TypeHead::Builtin(_) | crate::TypeHead::Actor(_),
                 ..

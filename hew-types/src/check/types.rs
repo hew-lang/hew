@@ -165,6 +165,27 @@ pub(super) struct SourceExternDeclaration {
 /// Resource parameter and optional hook, before signature resolution.
 pub(super) type BlockingOnArgs = Result<(String, Option<String>), &'static str>;
 
+/// Answers a trait selection snapshot keeps. Only answers that no enclosing
+/// proof's provisional result decided are kept.
+#[derive(Debug, Clone, Default)]
+pub(super) struct TraitMethodSelections {
+    /// By declaring trait, method, receiver and trait arguments.
+    pub(super) methods: HashMap<
+        (crate::DefId, crate::DefId, ResolvedTy, Vec<ResolvedTy>),
+        Option<crate::type_facts::SelectedTraitMethod>,
+    >,
+}
+
+/// Whether a settled type satisfies a bound, and whether the answer
+/// outlives the root proof that found it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ConformanceAnswer {
+    pub(super) holds: bool,
+    /// Kept by a selection snapshot across its queries; otherwise dropped
+    /// when the next root proof starts.
+    pub(super) lasting: bool,
+}
+
 /// A pool function awaiting signature validation, which
 /// runs once every declared type has its class facts.
 #[derive(Debug, Clone)]
@@ -4420,11 +4441,17 @@ pub struct Checker {
     pub(super) trait_impls: BTreeMap<(ResolvedTy, crate::DefId), Vec<TraitImplArgs>>,
     /// Settled declaration authority shared by effect solving and IR consumers.
     pub(super) trait_selection: Option<crate::type_facts::TraitSelection>,
+    /// Trait method selections a selection snapshot has answered. Only a
+    /// snapshot keeps them: the checker that admits the program still changes.
+    pub(super) trait_method_selections: Option<TraitMethodSelections>,
     /// Ordinary trait obligations currently being proven, with applied arguments.
     pub(super) active_trait_proofs: Vec<(TraitProofKind, Ty, TraitRef)>,
-    /// Types without inference variables that the current root proof has shown
-    /// to satisfy a bound. A type can repeat a member many times.
-    pub(super) proven_conformance: HashSet<(Ty, TraitRef)>,
+    /// Conformance answers for types without inference variables, by receiver
+    /// and bound. A type can repeat a member many times.
+    pub(super) conformance: HashMap<(Ty, TraitRef), ConformanceAnswer>,
+    /// How many proofs have answered with a provisional default, for a cycle
+    /// or the query budget. An answer computed while this changed is not kept.
+    pub(super) provisional_trait_proofs: usize,
     /// Abort remaining candidates after this root proof exhausts its budget.
     pub(super) trait_proof_limit_reached: bool,
     /// The types that the bound being proved takes for `Clone` because their
@@ -5319,8 +5346,10 @@ impl Checker {
             trait_super: HashMap::new(),
             trait_impls: BTreeMap::new(),
             trait_selection: None,
+            trait_method_selections: None,
             active_trait_proofs: Vec::new(),
-            proven_conformance: HashSet::new(),
+            conformance: HashMap::new(),
+            provisional_trait_proofs: 0,
             trait_proof_limit_reached: false,
             assumed_clones: None,
             trait_proof_site: None,

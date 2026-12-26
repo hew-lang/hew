@@ -1073,6 +1073,14 @@ impl TypeFactService {
             .query(ty, &ClassContext::new(&self.context))
     }
 
+    /// Whether a declaration reaches itself at a growing instantiation.
+    #[must_use]
+    pub fn declaration_grows(&self, id: crate::NominalId) -> bool {
+        self.classes
+            .borrow_mut()
+            .is_polymorphic(id, &ClassContext::new(&self.context))
+    }
+
     /// The declaration table the service's identities index.
     #[must_use]
     pub fn defs(&self) -> &crate::DefTable {

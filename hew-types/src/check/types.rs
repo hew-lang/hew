@@ -2935,11 +2935,12 @@ pub(super) enum GenericRequirementKind {
     ActorOperand(super::calls::ActorOperand),
     /// An import or offer whose actor is supplied by a generic caller.
     Service(crate::runtime_call::ServiceOp),
-    /// A type satisfies a bound whose trait lists `supertrait`, and has an
-    /// impl of `supertrait` of its own that may apply only conditionally.
+    /// A type satisfies a bound whose trait reaches `supertrait`, which
+    /// `declaring` lists, and has an impl of `supertrait` of its own that may
+    /// apply only conditionally.
     Supertrait {
-        bound: crate::DefId,
-        supertrait: crate::DefId,
+        declaring: crate::DefId,
+        supertrait: TraitRef,
     },
 }
 

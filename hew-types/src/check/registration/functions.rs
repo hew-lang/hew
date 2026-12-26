@@ -707,7 +707,11 @@ impl Checker {
                                     .map(|(declaring, _)| ReceiverObligation {
                                         param: crate::ParamHead::receiver(declaring),
                                         arg: target.clone(),
-                                        bound: TraitRef::bare(declaring),
+                                        bound: if declaring == trait_id {
+                                            trait_ref.clone()
+                                        } else {
+                                            TraitRef::bare(declaring)
+                                        },
                                     });
                                 if let Some(declaration) = default_body {
                                     self.insert_fn_sig(declaration, sig.clone());

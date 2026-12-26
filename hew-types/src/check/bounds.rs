@@ -1453,7 +1453,8 @@ impl Checker {
                 .is_some_and(|argument| {
                     (permit_open && argument.has_inference_var())
                         || (self.type_satisfies_bound(&argument, condition)
-                            && self.bound_associated_types_agree(&argument, condition))
+                            && self.bound_associated_types_agree(&argument, condition)
+                            && self.declared_supertraits_apply(&argument, condition))
                 })
         });
         matched

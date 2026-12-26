@@ -1319,12 +1319,12 @@ impl Checker {
     fn supertrait_instance_error(
         &mut self,
         requirement: &GenericRequirement,
-        (bound, supertrait): (crate::DefId, crate::DefId),
+        (declaring, supertrait): (crate::DefId, &TraitRef),
         concrete: &Ty,
         pending: Option<&PendingInstantiation>,
     ) -> Option<TypeError> {
         let span = pending.map_or(&requirement.span, |site| &site.report_span);
-        let error = self.supertrait_unmet_error(bound, supertrait, concrete, span)?;
+        let error = self.supertrait_unmet_error(declaring, supertrait, concrete, span)?;
         Some(match pending {
             Some(_) => error.with_note_source(
                 requirement.span.clone(),
@@ -1409,8 +1409,15 @@ impl Checker {
             GenericRequirementKind::Service(operation) => {
                 self.check_service_contract(concrete, *operation, span, service)?
             }
-            GenericRequirementKind::Supertrait { bound, supertrait } => self
-                .supertrait_instance_error(requirement, (*bound, *supertrait), concrete, pending)?,
+            GenericRequirementKind::Supertrait {
+                declaring,
+                supertrait,
+            } => self.supertrait_instance_error(
+                requirement,
+                (*declaring, supertrait),
+                concrete,
+                pending,
+            )?,
             GenericRequirementKind::ActorOperand(operand) => {
                 let error = self.actor_operand_error(concrete, *operand, span.clone())?;
                 match pending {
@@ -1799,8 +1806,8 @@ impl Checker {
             | GenericRequirementKind::Ordering(..)
             | GenericRequirementKind::MachinePayload(_)
             | GenericRequirementKind::Service(_) => true,
-            GenericRequirementKind::Supertrait { supertrait, .. } => {
-                !self.type_satisfies_bound(&concrete, &TraitRef::bare(supertrait))
+            GenericRequirementKind::Supertrait { ref supertrait, .. } => {
+                !self.type_satisfies_bound(&concrete, supertrait)
             }
             GenericRequirementKind::CaptureSnapshot { .. } => !self.capture_is_cloneable(&concrete),
             GenericRequirementKind::CaptureCopy { .. } => {

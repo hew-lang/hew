@@ -1,0 +1,46 @@
+// A supertrait with arguments is proved with them: `Sub: Conv<i64>` needs
+// `G<T>: Conv<i64>`, which holds only for a `Display` `T`, even though
+// `G<T>: Conv<string>` always holds. A `Sub` default called on `G<Plain>` is
+// refused, naming `Conv<i64>`, while `G<i64>` runs it.
+trait Conv<X> {
+    fn conv(self) -> X;
+}
+
+trait Sub: Conv<i64> {
+    fn tag(self) -> i64;
+
+    fn both(self) -> i64 {
+        self.conv() + self.tag()
+    }
+}
+
+type G<T> {
+    v: T;
+}
+
+impl<T: Display> Conv<i64> for G<T> {
+    fn conv(self) -> i64 {
+        5
+    }
+}
+
+impl<T> Conv<string> for G<T> {
+    fn conv(self) -> string {
+        "s"
+    }
+}
+
+impl<T> Sub for G<T> {
+    fn tag(self) -> i64 {
+        6
+    }
+}
+
+type Plain {
+    n: i64;
+}
+
+fn main() {
+    println(G { v: 1 }.both());
+    println(G { v: Plain { n: 1 } }.both());
+}

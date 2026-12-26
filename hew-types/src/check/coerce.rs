@@ -1085,6 +1085,13 @@ impl Checker {
         for bound in traits {
             self.validate_dyn_trait_bound(bound, concrete_type, span)?;
         }
+        // The object can call each supertrait's methods, so their impls must
+        // apply to the type. A refusal leaves the coercion standing.
+        for bound in traits {
+            if let Some(bound) = TraitRef::from_object_bound(bound) {
+                self.require_bound_supertraits(&bound, concrete_type, span);
+            }
+        }
 
         // Fill the slot-effect obligations with the same concrete selections
         // that SIR queries when it builds a vtable.
@@ -1186,7 +1193,6 @@ impl Checker {
             return true;
         };
         let obligations = signature.receiver_obligations.clone();
-        let signature_supertraits = signature.default_supertraits.clone();
         let method = signature.impl_method.as_ref().map_or_else(
             || self.defs.name(body).to_string(),
             |implementation| implementation.name.clone(),
@@ -1214,13 +1220,6 @@ impl Checker {
                 ),
             );
             return false;
-        }
-        if let Some(obligation) = &signature_supertraits {
-            let subject = obligation.arg.substitute_type_params_parallel(substitution);
-            let subject = self.normalize_for_use(&subject);
-            let errors = self.errors.len();
-            self.require_bound_supertraits(obligation.bound.trait_id, &subject, span);
-            return self.errors.len() == errors;
         }
         true
     }

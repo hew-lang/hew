@@ -145,12 +145,6 @@
   inherited trait default, an override or an inherent method of
   `impl<T: Display> .. Wrap<T>`, or in a method with `where T: Display`, no
   longer fails inside the compiler.
-- An impl of a subtrait no longer proves a supertrait the type implements
-  itself: with `trait Shown: Display` and `impl<T> Shown for Wrap<T>`,
-  rendering a `Wrap<T>` whose `Display` impl is conditional reports
-  `E_TRAIT_BOUND` instead of failing inside the compiler. So do passing a
-  `Wrap<Plain>` to a `U: Shown` bound, coercing it to `dyn Shown` and calling
-  a `Shown` default on it, directly or through a generic caller.
 - `to_string` renders a value whose `Display` comes from a generic impl, such
   as `impl<T: Display> Display for Wrap<T>`, called on an instance or from a
   generic function. It used to fail inside the compiler.
@@ -560,6 +554,14 @@
 
 ### Changed (breaking)
 
+- A type is a `Shown` only where its own impls of `Shown`'s supertraits apply.
+  With `trait Shown: Display`, `impl<T> Shown for Wrap<T>` and
+  `impl<T: Display> Display for Wrap<T>`, a `Wrap<Plain>` passed to a
+  `U: Shown` bound, coerced to `dyn Shown`, given a `Shown` default to call, or
+  meeting an impl condition `U: Shown` is refused with `E_TRAIT_BOUND`, directly
+  or at each instance of a generic caller. Rendering a `Wrap<T>` through the
+  `Shown` impl alone is refused too. These used to fail inside the compiler, or
+  compiled when nothing rendered the value.
 - `instant` does not satisfy a `Num` bound, matching its operators:
   `math.max(a, b)` and `fn total<T: Num>(a: T, b: T) -> T` refuse two
   instants with `E_TRAIT_BOUND`.

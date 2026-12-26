@@ -1,0 +1,36 @@
+// A trait object can call its trait's supertraits, so coercing a type to one
+// needs the type's own supertrait impls to apply, whether or not the trait has
+// a default. `Wrap<Plain>` is not `Display` under the conditional impl, so it
+// coerces neither to `dyn Shown` nor to `dyn Error`.
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Wrap<T> {
+    fn fmt(self) -> string {
+        f"W({self.v})"
+    }
+}
+
+type Plain {
+    n: i64;
+}
+
+trait Shown: Display {
+    fn shown(self) -> string;
+}
+
+impl<T> Shown for Wrap<T> {
+    fn shown(self) -> string {
+        "s"
+    }
+}
+
+impl Error for Wrap<Plain> {}
+
+fn main() {
+    let shown: dyn Shown = Wrap { v: Plain { n: 1 } };
+    println(shown.shown());
+    let error: dyn Error = Wrap { v: Plain { n: 2 } };
+    println(f"{error}");
+}

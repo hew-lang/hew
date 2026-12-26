@@ -2259,6 +2259,35 @@ fn main() {
     );
 }
 
+/// A growing declaration whose arguments are not settled enough to classify
+/// (an open literal, or a hole that inference reports) still stops the cleanup
+/// walk: expanding its members never repeats a type.
+#[test]
+fn cleanup_of_a_growing_declaration_with_unsettled_arguments_terminates() {
+    let output = check_source(
+        "type Grow<T> { v: T; next: Vec<Grow<Vec<T>>>; }\n\
+         fn main() { let g = Grow { v: 1, next: [] }; println(g.next.len()); }\n",
+    );
+    let [error] = output.errors.as_slice() else {
+        panic!("expected one error, got: {:#?}", output.errors);
+    };
+    assert_eq!(error.kind, TypeErrorKind::ClassRecursion);
+    assert!(error.message.contains("`Grow`"), "{}", error.message);
+
+    let output = check_source(
+        "type Grow<T> { v: Option<T>; next: Vec<Grow<Vec<T>>>; }\n\
+         fn main() { let g = Grow { v: .None, next: [] }; println(g.next.len()); }\n",
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| error.kind == TypeErrorKind::InferenceFailed),
+        "{:#?}",
+        output.errors
+    );
+}
+
 /// A closure payload inside a positional record leaves the record without a
 /// clone, so the cursor drains it rather than copying each element out.
 #[test]

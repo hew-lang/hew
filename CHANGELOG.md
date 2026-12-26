@@ -546,6 +546,9 @@
 
 ### Changed (breaking)
 
+- `instant` does not satisfy a `Num` bound, matching its operators:
+  `math.max(a, b)` and `fn total<T: Num>(a: T, b: T) -> T` refuse two
+  instants with `E_TRAIT_BOUND`.
 - An explicit `.clone()` of a `dyn (Trait + Clone)` runs the implementor's
   `Clone` at the call and gives the copy a box of its own, so the copy counts
   against `#[max_heap]` at once. It used to share the box, and a copy that was

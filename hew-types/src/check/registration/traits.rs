@@ -874,6 +874,17 @@ impl Checker {
                 );
             }
         }
+        // `Num` holds for no record either, so the record advice would only
+        // lead to another refusal.
+        if ty.is_instant() && self.trait_marker(bound.trait_id) == Some(MarkerTrait::Num) {
+            return (
+                "; `instant + instant` and the other scalar operations are refused".to_string(),
+                vec!["pick the later of two instants with a comparison, \
+                     `if a > b { a } else { b }`, and measure between them with `b - a`, \
+                     a `duration`"
+                    .to_string()],
+            );
+        }
         if self.bound_needs_i64_impl(ty, bound) {
             (
                 INSTANT_SELECTION_REASON.to_string(),

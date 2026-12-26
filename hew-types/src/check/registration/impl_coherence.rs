@@ -55,7 +55,7 @@ impl Checker {
         }
     }
 
-    fn declaration_package(&self, declaration: DefId) -> PackageOrigin {
+    pub(super) fn declaration_package(&self, declaration: DefId) -> PackageOrigin {
         self.defs
             .module(declaration)
             .map_or(PackageOrigin::StandardLibrary, |module| {
@@ -163,18 +163,35 @@ impl Checker {
         if let Some(trait_id) = owner {
             let trait_name = self.defs.display(trait_id).to_string();
             let type_name = self.impl_target_display(&head.target);
+            let instant = head
+                .args
+                .iter()
+                .chain(&previous.head.args)
+                .any(crate::Ty::contains_instant);
+            let same_when_selected = instant && !head.same_head(&previous.head);
+            let reason = if same_when_selected {
+                super::super::types::INSTANT_SELECTION_REASON
+            } else {
+                ""
+            };
             let first = self
                 .defs
                 .site(previous.declaration)
                 .expect("admitted source impl has an occurrence");
-            TypeError::new(
+            let error = TypeError::new(
                 TypeErrorKind::ConflictingTraitImpl {
                     trait_name: trait_name.clone(),
                     type_name: type_name.clone(),
                 },
                 span.clone(),
-                format!("conflicting implementation of trait `{trait_name}` for `{type_name}`: the impl heads overlap"),
-            ).with_note_source(first.span(), "previous implementation here", previous.source_module)
+                format!("conflicting implementation of trait `{trait_name}` for `{type_name}`: the impl heads overlap{reason}"),
+            )
+            .with_note_source(first.span(), "previous implementation here", previous.source_module);
+            if same_when_selected {
+                error.with_suggestion(super::super::types::INSTANT_SELECTION_HELP)
+            } else {
+                error
+            }
         } else {
             let method = id
                 .methods
@@ -313,7 +330,6 @@ impl Checker {
             id.where_clause.as_ref(),
             &mut Vec::new(),
         );
-        self.impl_param_bounds.insert(declaration, bounds.clone());
         let head = TraitImplArgs {
             target,
             args: trait_ref.as_ref().map_or_else(Vec::new, |bound| {

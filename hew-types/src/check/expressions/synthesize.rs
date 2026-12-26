@@ -1076,7 +1076,9 @@ impl Checker {
         // same answer a range slice and cloning iteration get. A plain
         // trait object and a `Stream` are drop-only in the class table
         // (`CloneKind::None`), so they refuse here without a second rule.
-        if let Some(blocker) = self.element_clone_blocker(&elem_ty) {
+        if let Some(blocker) =
+            self.copied_element_blocker(&elem_ty, "[T; N]", "repeated element", span)
+        {
             if let Some(param) = blocker.unbounded_param() {
                 let param = param.to_string();
                 self.report_unbounded_param_copy(&param, "[T; N]", span);
@@ -1900,7 +1902,7 @@ impl Checker {
             };
         }
 
-        let resolved_obj = self.subst.resolve(&obj_ty);
+        let resolved_obj = self.normalize_for_use(&obj_ty);
         if resolved_obj.named_builtin() == Some(BuiltinType::Children) {
             self.report_error(
                 TypeErrorKind::InvalidOperation,
@@ -1976,7 +1978,9 @@ impl Checker {
                             self.borrowed_element_index_reads
                                 .insert(SpanKey::in_module(span, self.current_module_idx));
                         }
-                        Some(super::types::VecIterationMode::Clone) => {}
+                        Some(super::types::VecIterationMode::Clone) => {
+                            self.require_element_copy("xs[i]", "element", &args[0], span);
+                        }
                         None => return Ty::Error,
                     }
                 }
@@ -2107,7 +2111,9 @@ impl Checker {
                             self.borrowed_element_index_reads
                                 .insert(SpanKey::in_module(span, self.current_module_idx));
                         }
-                        Some(super::types::VecIterationMode::Clone) => {}
+                        Some(super::types::VecIterationMode::Clone) => {
+                            self.require_element_copy("xs[i]", "element", elem, span);
+                        }
                         None => return Ty::Error,
                     }
                 }
@@ -2182,6 +2188,11 @@ impl Checker {
                 span,
                 "Call and Outcome cannot be stored in another value".to_string(),
             );
+        }
+        // Value facts are keyed by binder, so a projection takes its binder
+        // when a value first has it.
+        if ty.contains_assoc_type() {
+            self.intern_associated_schema_type(ty);
         }
         let key = SpanKey::in_module(span, self.current_module_idx);
         self.expr_type_source_modules

@@ -754,12 +754,6 @@ impl Checker {
         let (Some(owner), Some(definition)) = (head.nominal(), self.ty_type_def(&ty)) else {
             return source.clone();
         };
-        let substitutions: HashMap<_, _> = definition
-            .type_params
-            .iter()
-            .copied()
-            .zip(args.iter().cloned())
-            .collect();
         let mut retained = Vec::new();
         for (index, name) in definition.field_order.iter().enumerate() {
             let selected: Vec<_> = moved
@@ -779,7 +773,7 @@ impl Checker {
                 .collect();
             if let Some(field) = definition.fields.get(name) {
                 retained.push(self.live_task_value_candidates(
-                    &field.substitute_type_params_parallel(&substitutions),
+                    &self.instantiate_type_def_member(field, &definition.type_params, args),
                     &candidates,
                     &nested,
                 ));
@@ -1069,7 +1063,7 @@ impl Checker {
                         .members
                         .iter()
                         .map(|field| {
-                            Self::instantiate_type_def_member(
+                            self.instantiate_type_def_member(
                                 &field.to_ty(),
                                 &declaration.type_params,
                                 args,
@@ -1224,7 +1218,7 @@ impl Checker {
                             return false;
                         };
                         let ty =
-                            Self::instantiate_type_def_member(ty, &definition.type_params, args);
+                            self.instantiate_type_def_member(ty, &definition.type_params, args);
                         let projected = candidates.project_member(Some(owner), index);
                         self.value_marker(
                             &ty,

@@ -694,18 +694,55 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .runtime_call_value(detach, &[slot.into()], "dyn.detach")?
                 .into_int_value())
         };
+        if self.authored_shared_clone() {
+            self.value_emitter().emit_release_in_sink(emit)
+        } else {
+            emit()
+        }
+    }
+
+    /// Initialize `dest` with a box of its own holding the payload's Clone,
+    /// copied from the borrowed `source`. Returns the runtime status.
+    pub(super) fn clone_dyn_payload(
+        &self,
+        source: StorageId,
+        dest: StorageId,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let clone = get_or_declare_external(
+            self.llvm,
+            "hew_dyn_shared_clone",
+            self.ctx
+                .i32_type()
+                .fn_type(&[pointer.into(), pointer.into()], false),
+        )?;
+        let args = [
+            self.slots[source.0 as usize].into(),
+            self.slots[dest.0 as usize].into(),
+        ];
+        let emit = || {
+            Ok(self
+                .runtime_call_value(clone, &args, "dyn.clone")?
+                .into_int_value())
+        };
+        if self.authored_shared_clone() {
+            self.value_emitter().emit_release_in_sink(emit)
+        } else {
+            emit()
+        }
+    }
+
+    /// Whether copying some shared payload runs an authored Clone, whose
+    /// rollback can release values and raise a fault.
+    fn authored_shared_clone(&self) -> bool {
         let emitter = self.value_emitter();
-        if self.module.vtables.iter().any(|table| {
+        self.module.vtables.iter().any(|table| {
             table.shared
                 && table
                     .concrete
                     .clone
                     .is_some_and(|action| emitter.calls_clone(action))
-        }) {
-            emitter.emit_release_in_sink(emit)
-        } else {
-            emit()
-        }
+        })
     }
 
     fn prepare_dyn_receiver(

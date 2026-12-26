@@ -1,0 +1,26 @@
+// A borrowing default cannot give its receiver away, and the refusal points
+// into the default body.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {}
+}
+
+trait Release {
+    fn release(consume self) -> i64 {
+        1
+    }
+    fn borrow(self) -> i64 {
+        self.release()
+    }
+}
+
+impl Release for Lock {}
+
+fn main() {
+    println(Lock { n: 1 }.borrow());
+}

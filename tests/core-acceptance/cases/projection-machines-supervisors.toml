@@ -1,0 +1,11 @@
+[[case]]
+id = "projection-machines-supervisors"
+intent = "An associated type can be a machine payload, a supervised actor's message and a supervisor's seed"
+source = "cases/projection-machines-supervisors.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "2 g4 g4\n2\ng41\nnew\ng7\n3\n"
+exit = 0

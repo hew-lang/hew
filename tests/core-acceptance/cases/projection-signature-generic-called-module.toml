@@ -1,0 +1,11 @@
+[[case]]
+id = "projection-signature-generic-called-module"
+intent = "An associated type in position signature works through a generic receiver, with the trait's default called and its traits in another module"
+source = "cases/projection-signature-generic-called-module.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "3i7\n3i4\n"
+exit = 0

@@ -2259,7 +2259,18 @@ the caller's value instead. A receive handler already owns the copy of the
 message it was sent, so its body moves its parameters without a `Clone`;
 sending a value the caller keeps runs that `Clone` once, at the send. For
 such a type the in-place `v = add(v, x)` above therefore holds only when the
-parameter is declared `consume`; a borrowed one copies on every call. A
+parameter is declared `consume`; a borrowed one copies on every call. This
+exact placement applies to a value whose static type runs an authored `Clone`.
+A value held in a copy-on-write container or shared box (`Vec`, `HashMap`,
+`dyn (Trait + Clone)`) is copied with its holder: a copy of the
+holder, including a collection's own `.clone()`, shares the storage, and each
+held value's `Clone` runs once, when a write or consuming call detaches that
+copy. An explicit `.clone()` of a `dyn (Trait + Clone)` is the one exception:
+it runs the implementor's `Clone` at the call (§3.8.2), wherever the `dyn`
+value is reached, so `r.d.clone()`, `v[0].clone()` and a `.clone()` of the
+value `m.get(k)` yields each run it. A copy of a holder still shares: a
+derived `r.clone()`, `v.clone()` of a `Vec<dyn (Trait + Clone)>` and
+`.clone()` of an `Option<dyn (Trait + Clone)>` share the box. A
 parameter's declared contract, borrowed or `consume`, is what callers and
 callable types see, and inference never changes it (§3.7.2).
 
@@ -2926,7 +2937,11 @@ semantics from their spelling.
 
 For `value.method()`, an inherent method takes precedence. Otherwise exactly
 one applicable trait method must be available; multiple candidates are an
-ambiguity error. A call through a generic trait bound or `dyn Trait` uses that
+ambiguity error. `Trait.method(value, ...)` names the trait and means the same
+call restricted to that trait's method, so it also reaches a trait method behind
+an inherent one. The value is the method's receiver and follows its mode: a
+`var self` method needs a `var` binding and a `consume self` method takes the
+value. A call through a generic trait bound or `dyn Trait` uses that
 trait's method identity. Structural trait satisfaction selects an inherent
 method first, then a unique compatible trait implementation; it must not choose
 between multiple witnesses by declaration order. Distinct traits retain their
@@ -2936,49 +2951,30 @@ match.
 Traits define shared behaviour that types can implement. Hew has built-in marker traits and supports user-defined traits.
 
 An explicit trait impl must belong to the package defining the trait or the
-outer receiver type. A local type argument does not make a foreign receiver
-local: `Vec<Local>` still belongs to the standard library. Package identity is
-the canonical `hew.toml` anchor, independent of module depth or import aliases;
-sources without a manifest share the compilation package. The authenticated
-standard library is a distinct package. Explicit replacements of implicit
-prelude impls retain their existing override behaviour.
+outer receiver type. An impl for a tuple, an array, a function type, `()`,
+`dyn Trait`, or a type that is or holds an `instant` is not supported yet and
+is refused with `E_IMPL_RECEIVER`; a named record holding the value can have
+one. A local type argument does not
+make a foreign receiver local: `Vec<Local>` still belongs to the standard
+library. Package identity is the canonical `hew.toml` anchor, independent of
+module depth or import aliases; sources without a manifest share the
+compilation package. The authenticated standard library is a distinct package.
+Explicit replacements of implicit prelude impls retain their existing override
+behaviour.
 
 Two impl heads for the same trait must not overlap.
 The checker freshens their generic parameters and compares both receiver and
 trait arguments by unification. Bounds do not establish disjointness. Thus
 `impl<T> Render for Wrapped<T>` conflicts with `impl Render for Wrapped<i64>`,
 while `impl Render for Wrapped<i64>` and `impl Render for Wrapped<string>` are
-permitted. Hew has no specialization or declaration-order tie breaker.
+permitted. Trait arguments that differ only in `instant` and `i64` overlap,
+because impl selection treats the two as the same type. An impl for `i64` does
+not serve an `instant`: a bound that only such an impl could meet is refused
+with `E_TRAIT_BOUND`. Hew has no specialization or declaration-order tie
+breaker.
 An impl's receiver must name a type: `impl<T> Trait for T` and `impl<T> T`
 are refused (`E_BLANKET_IMPL`), since a method call selects its impl by the
-receiver's type. A trait method's `where Self: ..` clause holds of every receiver it is
-called on and of every type coerced to a `dyn` of the trait; a type that does
-not satisfy it still implements the trait's other methods. An impl's bounds on
-its own parameters hold in every body it encloses, trait defaults it inherits
-included, so `impl<T: Display> Show for Wrap<T>` renders `self` through
-`impl<T: Display> Display for Wrap<T>`. A default is lowered once for each
-impl that inherits it, so one whose body renders a value (an f-string
-interpolant, or the argument of `println`, `print` or `to_string`) whose
-`Display` rests on `Self` satisfying a trait needs that trait's impl selected
-there. That covers `self` itself, through a `where Self: ..` clause or a
-supertrait, and a value such as `Wrap { v: self }` whose `Display` impl is
-conditional on `Self`. An impl whose receiver has the trait only through a
-conditional impl its bounds do not meet is refused
-(`E_DEFAULT_CONDITIONAL_IMPL`): `impl<T> Show for Wrap<T>` must bound `T` or
-write the method itself. Any other default is inherited as written: one that
-passes `self` to a bounded function or calls `fmt`, one that renders only
-values whose `Display` does not rest on `Self`, such as an associated type
-bound to `Display`, and one whose receiver has `Display` unconditionally even
-when its clause names a trait it has only conditionally.
-A type with its own impl of a trait satisfies the trait only through that
-impl, never through an impl of a subtrait: with `trait Shown: Display` and
-`impl<T> Shown for Wrap<T>`, `Wrap<T>` is `Display` only where
-`impl<T: Display> Display for Wrap<T>` applies. A call that satisfies a
-bound through an impl of the bound's trait also needs each supertrait impl of
-the argument's own type to apply: passing `Wrap<Plain>` to `fn g<U: Shown>` is
-refused at the argument (`E_TRAIT_BOUND`), and a generic caller that passes
-`Wrap<T>` on is checked at each of its instances, while `Wrap<i64>` is
-accepted.
+receiver's type.
 
 **Trait declaration:**
 
@@ -3035,6 +3031,10 @@ impl PointRenderer for Point {
 `Eq`, `Ord`, `PartialOrd`, and `Hash` are **derived by default**, and a user
 `impl` is allowed and is what `==`, the ordering operators, and hashing dispatch
 to for that type.
+
+An `Eq` override supplies `eq` with `(self, other: Self) -> bool`, and a `Hash`
+override supplies `hash` with `(self) -> i64`. Another signature is refused with
+`E_TRAIT_IMPL_SIGNATURE`.
 
 An `Ord` or `PartialOrd` override supplies `lt`, `le`, `gt`, and `ge`, each
 with `(self, other: Self) -> bool`. Keeping the four predicates explicit lets a
@@ -3989,12 +3989,15 @@ Semantics:
    field must author its `close`.
 5. **A consuming method finishes its receiver.** Inside a method that takes
    `consume self` of its own linear type, an inherent method or a trait
-   impl's, the receiver is already being consumed. While the method's own
-   frame holds the receiver itself, in `self` or another local it was moved
-   to, a fault or cancellation inside the method, the abandonment action
-   included, releases the receiver's fields without abandoning it a second
-   time. `abandon(self)` in an ordinary consuming method runs the action, as
-   it does anywhere else. The abandonment action may borrow, rebind or
+   impl's, the receiver is already being consumed. A trait default is written
+   for any type, so for a linear one it must itself consume `self`, as by a
+   call of a required `consume self` method; a program that calls one that
+   does not is refused with `E_MUST_CONSUME`. While the method's own frame
+   holds the receiver itself, in `self` or another local it was moved to, a
+   fault or cancellation inside the method, the abandonment action included,
+   releases the receiver's fields without abandoning it a second time.
+   `abandon(self)` in an ordinary consuming method runs the action, as it
+   does anywhere else. The abandonment action may borrow, rebind or
    destructure `self` but may not move it whole, into a call, another value,
    another consuming method or `abandon`: that is `E_ABANDON_MOVES_SELF`,
    since the moved receiver would be abandoned again by the action it is
@@ -4420,8 +4423,10 @@ generators, tasks and once-callables that have no copy. `dyn (Trait + Clone)`
 is the shared form: copies of it share one reference-counted value, reads
 borrow that value without copying it, and a write through one copy first
 gives that copy its own value through the implementor's `Clone`, exactly as
-other copy-on-write values behave. Only an implementor that is `Clone` can
-become a `dyn (Trait + Clone)`.
+other copy-on-write values behave. An explicit `.clone()` is not a sharing
+copy: it runs the implementor's `Clone` at the call and gives the result a
+value of its own. §3.4.3 states where a held value's `Clone` runs. Only an implementor that is `Clone` can become a
+`dyn (Trait + Clone)`.
 
 ```hew,ignore
 fn render_all(shapes: Vec<dyn (Shape + Clone)>) {
@@ -4449,6 +4454,48 @@ Trait arguments compose through inherited bounds. For `trait Child<U>:
 Parent<U>`, a `Child<i64>` bound provides `Parent<i64>`. Inherited method
 signatures use those arguments for structural satisfaction, generic calls
 and dynamic dispatch.
+
+A default method may use what its trait declares of an abstract type: the
+bounds on the trait's own parameters (`trait Holder<K: Clone>`), on an
+associated type (`type Item: Display`) and on `Self` through supertraits. An
+impl whose trait arguments do not meet the parameter bounds is refused.
+Equality needs no declared bound in a default, as in any generic body: each
+impl that inherits a default using `==` or `!=` on an abstract type must supply
+a type with `Eq`, and is refused otherwise.
+
+A `where` clause on a trait method can ask more of `Self`, of an associated type
+or of the trait's own parameters
+(`fn less(self, other: Self) -> bool where Self: PartialOrd`). The clause holds
+of every receiver the method is called on and of every type coerced to a `dyn` of
+the trait. A call through a type parameter, or from another default, needs the
+bound where the call is written: `fn f<T: Compare + PartialOrd>(a: T, b: T)` may
+call `a.less(b)`, and `fn f<T: Compare>(a: T, b: T)` may not. A type that does
+not satisfy the clause still implements the trait's other methods.
+
+An impl's bounds on its own parameters hold in every body it encloses, trait
+defaults it inherits included, so `impl<T: Display> Show for Wrap<T>` renders
+`self` through `impl<T: Display> Display for Wrap<T>`. A default is lowered once
+for each impl that inherits it, so one whose body renders a value (an f-string
+interpolant, or the argument of `println`, `print` or `to_string`) whose
+`Display` rests on `Self` satisfying a trait needs that trait's impl selected
+there. That covers `self` itself, through a `where Self: ..` clause or a
+supertrait, and a value such as `Wrap { v: self }` whose `Display` impl is
+conditional on `Self`. An impl whose receiver has the trait only through a
+conditional impl its bounds do not meet is refused
+(`E_DEFAULT_CONDITIONAL_IMPL`): `impl<T> Show for Wrap<T>` must bound `T` or
+write the method itself. Any other default is inherited as written: one that
+passes `self` to a bounded function or calls `fmt`, one that renders only values
+whose `Display` does not rest on `Self`, such as an associated type bound to
+`Display`, and one whose receiver has `Display` unconditionally even when its
+clause names a trait it has only conditionally. A type with its own impl of a
+trait satisfies the trait only through that impl, never through an impl of a
+subtrait: with `trait Shown: Display` and `impl<T> Shown for Wrap<T>`, `Wrap<T>`
+is `Display` only where `impl<T: Display> Display for Wrap<T>` applies. A call
+that satisfies a bound through an impl of the bound's trait also needs each
+supertrait impl of the argument's own type to apply: passing `Wrap<Plain>` to
+`fn g<U: Shown>` is refused at the argument (`E_TRAIT_BOUND`), and a generic
+caller that passes `Wrap<T>` on is checked at each of its instances, while
+`Wrap<i64>` is accepted.
 
 #### 3.8.3 Trait Bounds
 
@@ -6873,7 +6920,7 @@ fn retry<T>(times: i64, attempt: fn() -> Option<T>) -> Option<T> {
 }
 
 impl Hash for Key {
-    fn hash(self) -> u64 {
+    fn hash(self) -> i64 {
         // The argument does not wait, so neither does this call, and a
         // runtime-called hook may make it.
         match retry(1, || .Some(self.id)) {

@@ -1,0 +1,22 @@
+trait Tag {
+    fn tag(self) -> i64;
+    fn pick<U>(self, other: U) -> U;
+}
+
+type Point {
+    x: i64;
+}
+
+impl Tag for Point {
+    fn tag<U>(self) -> i64 {
+        self.x
+    }
+
+    fn pick(self, other: i64) -> i64 {
+        other
+    }
+}
+
+fn main() {
+    println(Point { x: 1 }.tag());
+}

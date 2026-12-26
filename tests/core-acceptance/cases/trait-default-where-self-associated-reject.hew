@@ -1,0 +1,57 @@
+// A clause on an associated type or on the trait's own parameter is proved at each
+// call and at each coercion to `dyn`, as one on `Self` is.
+trait Walk<K> {
+    type Item;
+    fn at(self) -> Self.Item;
+    fn key(self) -> K;
+    fn show_item(self) -> string where Self.Item: Display {
+        f"[{self.at()}]"
+    }
+    fn show_key(self) -> string where K: Display {
+        f"({self.key()})"
+    }
+}
+
+type Bare {
+    n: i64;
+}
+
+type Pass<T> {
+    inner: T;
+}
+
+impl<T: Clone> Walk<T> for Pass<T> {
+    type Item = T;
+    fn at(self) -> T {
+        self.inner.clone()
+    }
+    fn key(self) -> T {
+        self.inner.clone()
+    }
+}
+
+impl Walk<Bare> for i64 {
+    type Item = Bare;
+    fn at(self) -> Bare {
+        Bare { n: self }
+    }
+    fn key(self) -> Bare {
+        Bare { n: self }
+    }
+}
+
+fn item<W: Walk<K>, K>(w: W) -> string {
+    w.show_item()
+}
+
+fn key<W: Walk<K>, K>(w: W) -> string {
+    w.show_key()
+}
+
+fn main() {
+    println(1.show_item());
+    println(1.show_key());
+    println(Pass { inner: Bare { n: 1 } }.show_item());
+    println(Pass { inner: Bare { n: 1 } }.show_key());
+    let held: dyn Walk<Bare, Item = Bare> = 1;
+}

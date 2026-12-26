@@ -21,9 +21,7 @@
 //! The result is the missing shapes rendered as arm patterns, so both the
 //! diagnostic text and its editor quick fix can name what to add.
 
-use super::patterns::{
-    nominal_path_leaf, range_bound_value, substitute_pattern_field_ty, VariantPayloadShape,
-};
+use super::patterns::{nominal_path_leaf, range_bound_value, VariantPayloadShape};
 #[allow(
     clippy::wildcard_imports,
     reason = "submodules mirror the legacy check namespace during the split"
@@ -465,7 +463,7 @@ impl Checker {
                     .map(|field| {
                         td.fields
                             .get(field)
-                            .map(|ty| substitute_pattern_field_ty(ty, &td.type_params, &args))
+                            .map(|ty| self.instantiate_type_def_member(ty, &td.type_params, &args))
                     })
                     .collect::<Option<Vec<_>>>()?;
                 Some(vec![CtorInfo {

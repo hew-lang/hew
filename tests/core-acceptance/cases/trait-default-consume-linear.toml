@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-consume-linear"
+intent = "A consuming trait default hands a linear receiver to a method of its impl"
+source = "cases/trait-default-consume-linear.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "redeeming 7\nfinished\n7\nredeeming 8\nfinished\n8\nend\n"
+exit = 0

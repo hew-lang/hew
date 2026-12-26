@@ -495,6 +495,33 @@ impl Checker {
         );
     }
 
+    /// The impl method an implicit call on a concrete receiver runs, with its
+    /// applied signature and impl arguments.
+    fn checked_for_implementation(
+        &mut self,
+        receiver: &Ty,
+        required_trait: crate::DefId,
+        method: &str,
+    ) -> Option<(crate::DefId, crate::FnSig, Vec<Ty>)> {
+        if Self::canonical_primitive_or_builtin_key(receiver).is_some() {
+            let (declaring, signature, arguments) = self
+                .select_primitive_trait_method(receiver, method, Some(required_trait))
+                .ok()??;
+            if declaring != required_trait {
+                return None;
+            }
+            let declaration = signature.impl_method.as_ref()?.declaration;
+            return Some((declaration, signature, arguments));
+        }
+        let super::dispatch_table::MethodSelection::Unique(_, declaration, Some(arguments)) =
+            self.select_trait_method_by_name(receiver, required_trait, method)
+        else {
+            return None;
+        };
+        let signature = self.selected_dot_method_sig(receiver, declaration, Some(&arguments))?;
+        Some((declaration, signature, arguments))
+    }
+
     /// Select an implicit receiver call through the same bound/impl selectors
     /// ordinary method calls use, without manufacturing an AST call site.
     fn checked_for_method(
@@ -506,85 +533,68 @@ impl Checker {
     ) -> Option<super::types::CheckedForMethod> {
         let receiver = self.method_receiver_type(&self.normalize_for_use(receiver), method, span);
         let mut impl_args = Vec::new();
-        let (signature, target, parameter, trait_args) = if let Some(parameter) =
-            self.register_projection_bound_subject(&receiver)
-        {
-            let (bounds, hits) = self.bound_receiver_method_candidates(
-                parameter,
-                &receiver,
-                method,
-                Some(required_trait),
-            );
-            let [(declaring, signature)] = hits.as_slice() else {
-                return None;
-            };
-            let selected: Vec<_> = bounds
-                .into_iter()
-                .filter(|bound| bound.trait_id == *declaring)
-                .collect();
-            let [bound] = selected.as_slice() else {
-                return None;
-            };
-            let (signature, _, _) = self.instantiate_bound_method_signature(
-                receiver.clone(),
-                *declaring,
-                signature.clone(),
-                &selected,
-            );
-            let ids = self.record_bound_call(&receiver, *declaring, method, bound, &[], span)?;
-            (
-                signature,
-                CallTarget::static_trait(ids.0, ids.1),
-                Some(parameter),
-                bound.args.clone(),
-            )
-        } else if let Ty::TraitObject { traits } = &receiver {
-            let slot = self.dyn_layout_slot_of(traits, required_trait, method, span)?;
-            let bound = &traits[slot.bound];
-            let mut signature = self.lookup_trait_method(slot.trait_id, method)?;
-            self.apply_trait_object_bound_substitutions(&mut signature, bound);
-            (
-                signature,
-                CallTarget::DynamicVtable {
-                    declaring_trait: slot.declaring_trait,
-                    method: slot.method,
-                    slot: slot.slot,
-                },
-                None,
-                bound.args.clone(),
-            )
-        } else {
-            let (declaration, signature, arguments) =
-                if Self::canonical_primitive_or_builtin_key(&receiver).is_some() {
-                    let (declaring, signature, arguments) = self
-                        .select_primitive_trait_method(&receiver, method, Some(required_trait))
-                        .ok()??;
-                    if declaring != required_trait {
-                        return None;
-                    }
-                    let declaration = signature.impl_method.as_ref()?.declaration;
-                    (declaration, signature, arguments)
-                } else {
-                    let super::dispatch_table::MethodSelection::Unique(
-                        _,
-                        declaration,
-                        Some(arguments),
-                    ) = self.select_trait_method_by_name(&receiver, required_trait, method)
-                    else {
-                        return None;
-                    };
-                    let signature =
-                        self.selected_dot_method_sig(&receiver, declaration, Some(&arguments))?;
-                    (declaration, signature, arguments)
+        let (signature, target, parameter, trait_args) =
+            if let Some(parameter) = self.register_projection_bound_subject(&receiver) {
+                let (bounds, hits) = self.bound_receiver_method_candidates(
+                    parameter,
+                    &receiver,
+                    method,
+                    Some(required_trait),
+                );
+                let [(declaring, signature)] = hits.as_slice() else {
+                    return None;
                 };
-            impl_args = arguments;
-            (
-                signature,
-                CallTarget::ImplMethod(declaration),
-                None,
-                Vec::new(),
-            )
-        };
+                let selected: Vec<_> = bounds
+                    .into_iter()
+                    .filter(|bound| bound.trait_id == *declaring)
+                    .collect();
+                let [bound] = selected.as_slice() else {
+                    return None;
+                };
+                let (signature, _, _) = self.instantiate_bound_method_signature(
+                    receiver.clone(),
+                    *declaring,
+                    signature.clone(),
+                    &selected,
+                );
+                let (declaring_trait, method) = self.trait_method_ids_of(*declaring, method)?;
+                self.record_trait_dispatch_site(&receiver, bound, method, &[], span);
+                (
+                    signature,
+                    CallTarget::StaticTraitMethod {
+                        declaring_trait,
+                        method,
+                    },
+                    Some(parameter),
+                    bound.args.clone(),
+                )
+            } else if let Ty::TraitObject { traits } = &receiver {
+                let slot = self.dyn_layout_slot_of(traits, required_trait, method, span)?;
+                let bound = &traits[slot.bound];
+                let mut signature = self.lookup_trait_method(slot.trait_id, method)?;
+                self.apply_trait_object_bound_substitutions(&mut signature, bound);
+                (
+                    signature,
+                    CallTarget::DynamicVtable {
+                        declaring_trait: slot.declaring_trait,
+                        method: slot.method,
+                        slot: slot.slot,
+                    },
+                    None,
+                    bound.args.clone(),
+                )
+            } else {
+                let (declaration, signature, arguments) =
+                    self.checked_for_implementation(&receiver, required_trait, method)?;
+                self.record_selected_implementation(declaration, arguments.iter().cloned(), span);
+                impl_args = arguments;
+                (
+                    signature,
+                    CallTarget::ImplMethod(declaration),
+                    None,
+                    Vec::new(),
+                )
+            };
         if !signature.params.is_empty() || !signature.type_params.is_empty() {
             return None;
         }
@@ -646,7 +656,9 @@ impl Checker {
         into_iterator: crate::DefId,
         span: &Span,
     ) -> Option<super::types::CheckedForLoop> {
-        let into_iter = if self.type_satisfies_trait(receiver, into_iterator) {
+        let into_iter = if self.prove_with_clones(span, |checker| {
+            checker.type_satisfies_trait(receiver, into_iterator)
+        }) {
             self.defer_inferred_receiver_bound(receiver, into_iterator, span);
             Some(self.checked_for_method(receiver, into_iterator, "into_iter", span)?)
         } else {
@@ -655,7 +667,9 @@ impl Checker {
         let cursor_type = into_iter
             .as_ref()
             .map_or_else(|| receiver.clone(), |call| call.return_type.clone());
-        if !self.type_satisfies_trait(&cursor_type, iterator) {
+        if !self.prove_with_clones(span, |checker| {
+            checker.type_satisfies_trait(&cursor_type, iterator)
+        }) {
             return None;
         }
         let next = self.checked_for_method(&cursor_type, iterator, "next", span)?;
@@ -830,15 +844,36 @@ impl Checker {
             self.record_value_transfer(&iterable.0, &iterable.1);
         }
         if item_type != Ty::Error {
-            self.for_loop_plans.insert(
-                SpanKey::in_module(span, self.current_module_idx),
-                super::types::CheckedForLoop {
-                    item_type: item_type.clone(),
-                    kind,
-                },
-            );
+            self.record_direct_loop(&item_type, kind, &iterable.1, span);
         }
         Some(item_type)
+    }
+
+    /// Record the plan of a loop that needs no iterator. One that steps by
+    /// index and does not borrow copies each element.
+    fn record_direct_loop(
+        &mut self,
+        item_type: &Ty,
+        kind: super::types::CheckedForLoopKind,
+        source: &Span,
+        span: &Span,
+    ) {
+        if matches!(
+            kind,
+            super::types::CheckedForLoopKind::Sequence {
+                borrowed: false,
+                ..
+            }
+        ) {
+            self.require_element_copy("for", "element", item_type, source);
+        }
+        self.for_loop_plans.insert(
+            SpanKey::in_module(span, self.current_module_idx),
+            super::types::CheckedForLoop {
+                item_type: item_type.clone(),
+                kind,
+            },
+        );
     }
 
     fn check_for_stream_item(&mut self, iterable: &Spanned<Expr>, args: &[Ty]) -> Ty {

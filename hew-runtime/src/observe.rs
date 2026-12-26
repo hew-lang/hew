@@ -459,6 +459,25 @@ impl DispatchShard {
             attributed: PoisonSafe::new(None),
         }
     }
+
+    fn now(&self) -> DispatchNow {
+        DispatchNow {
+            actor: self.actor.load(Ordering::Relaxed),
+            dispatch: self.dispatch.load(Ordering::Relaxed),
+            msg_type: self.msg_type.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Show `now` as this shard's turn and return the one shown before.
+    fn swap_now(&self, now: DispatchNow) -> DispatchNow {
+        let before = self.now();
+        if before != now {
+            self.actor.store(now.actor, Ordering::Relaxed);
+            self.dispatch.store(now.dispatch, Ordering::Relaxed);
+            self.msg_type.store(now.msg_type, Ordering::Relaxed);
+        }
+        before
+    }
 }
 
 static DISPATCH_SHARDS: [DispatchShard; SHARD_COUNT] =
@@ -492,6 +511,37 @@ fn dispatch_barrier_lock() -> std::sync::MutexGuard<'static, ()> {
     DISPATCH_BARRIER.lock.lock_or_recover()
 }
 
+/// The turn a shard runs now: its actor, dispatch function and message.
+/// Zero while the shard runs no turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DispatchNow {
+    actor: u64,
+    dispatch: u64,
+    msg_type: i32,
+}
+
+impl DispatchNow {
+    pub(crate) fn new(actor: u64, dispatch: usize, msg_type: i32) -> Self {
+        Self {
+            actor,
+            dispatch: dispatch as u64,
+            msg_type,
+        }
+    }
+}
+
+/// The turn the calling thread shows as running.
+pub(crate) fn dispatch_now() -> DispatchNow {
+    DISPATCH_SHARDS[current_shard()].now()
+}
+
+/// Show `now` as the turn the calling thread runs and return the one shown
+/// before. A turn that parks and resumes puts itself back with this, since a
+/// turn that ran on the shard in between has replaced or cleared it.
+pub(crate) fn swap_dispatch_now(now: DispatchNow) -> DispatchNow {
+    DISPATCH_SHARDS[current_shard()].swap_now(now)
+}
+
 /// Publish a dispatch start on the calling thread's shard.
 ///
 /// The count needs no ordering of its own: whatever lets a barrier caller
@@ -504,9 +554,7 @@ pub(crate) fn observe_dispatch_begin(
 ) -> ObserveDispatchTicket {
     let shard = current_shard();
     let record = &DISPATCH_SHARDS[shard];
-    record.actor.store(actor_id, Ordering::Relaxed);
-    record.dispatch.store(dispatch as u64, Ordering::Relaxed);
-    record.msg_type.store(msg_type, Ordering::Relaxed);
+    let _ = record.swap_now(DispatchNow::new(actor_id, dispatch, msg_type));
     let seq = record.begun.fetch_add(1, Ordering::Relaxed) + 1;
     ObserveDispatchTicket { shard, seq }
 }

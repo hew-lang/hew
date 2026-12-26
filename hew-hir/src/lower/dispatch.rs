@@ -327,6 +327,27 @@ impl LowerCtx<'_> {
         if self.display_facts.has_explicit_display_impl(&ty) {
             return self.dispatch_display_to_named_impl(&ty, value, span);
         }
+        // An impl can inherit a default that renders `Self` only `where Self:
+        // Display`. The instance that calls the default selects the impl.
+        let conditional = !self.default_bindings.parameters.is_empty()
+            && !matches!(
+                ty,
+                ResolvedTy::TraitObject { .. }
+                    | ResolvedTy::TypeParam { .. }
+                    | ResolvedTy::Named {
+                        head: hew_types::TypeHead::Param(_),
+                        ..
+                    }
+            )
+            && !matches!(
+                self.display_facts
+                    .display_method_for_checked_type(&value.ty, &ty),
+                Ok(Some(_))
+            );
+        if conditional {
+            let parameter = hew_types::ParamHead::receiver(display_trait);
+            return self.build_display_static_dispatch(value, display_target, parameter, span);
+        }
         match &ty {
             // `duration`'s `impl Display` is Hew source in `std/builtins.hew`.
             ResolvedTy::Duration => self.dispatch_display_to_named_impl(&ty, value, span),
@@ -457,7 +478,13 @@ impl LowerCtx<'_> {
                 if let Some(call) =
                     self.build_impl_method_call(*method, &symbol, vec![value], span.clone())
                 {
-                    self.record_display_call_type_args(&symbol, type_args, &span, call.site);
+                    // The f-string spine synthesizes its own call site, so the
+                    // checker recorded no type arguments for it. The selection
+                    // carries the impl's.
+                    if !type_args.is_empty() {
+                        self.call_site_type_args
+                            .insert(call.site, type_args.clone());
+                    }
                     return call;
                 }
             }
@@ -471,45 +498,6 @@ impl LowerCtx<'_> {
             "checker accepted a Display interpolant but HIR has no corresponding impl body",
         ));
         self.unsupported_expr(span, "display dispatch: missing implementation")
-    }
-
-    /// Interpolating a value whose `impl Display` block is generic
-    /// (`impl<E> Display for ActorError<E>`) needs the same
-    /// checked type arguments an ordinary `value.fmt()` call gets.
-    /// The f-string spine synthesizes its own call site, so no checker
-    /// `call_type_args` entry exists for it; the concrete type's own arguments
-    /// are the substitution, taken positionally against the impl block's
-    /// declared parameters.
-    pub(super) fn record_display_call_type_args(
-        &mut self,
-        symbol: &str,
-        type_args: &[ResolvedTy],
-        span: &Span,
-        call_site: SiteId,
-    ) {
-        let Some(entry) = self.fn_registry.get(symbol) else {
-            return;
-        };
-        if entry.type_params.is_empty() {
-            return;
-        }
-        if entry.type_params.len() != type_args.len() {
-            self.diagnostics.push(HirDiagnostic::new(
-                HirDiagnosticKind::CheckerBoundaryViolation {
-                    name: symbol.to_string(),
-                    reason: format!(
-                        "generic Display impl declares {} parameters, interpolated type carries {}",
-                        entry.type_params.len(),
-                        type_args.len()
-                    ),
-                },
-                span.clone(),
-                "a generic Display impl must be parameterised by its own self type's arguments",
-            ));
-            return;
-        }
-        let type_args = type_args.to_vec();
-        self.call_site_type_args.insert(call_site, type_args);
     }
 
     /// `println`, `print` or `to_string` of a value with no concrete-ABI
@@ -916,10 +904,25 @@ impl LowerCtx<'_> {
                     let anchor_site = self.ids.site();
                     let value =
                         self.subsumed_value(anchor_site, expr_span, IntentKind::Read, authored);
-                    let dispatch_ty = self
+                    let dispatch_ty = match self
                         .interpolation_display_types
                         .get(&self.mk_key(expr_span))
-                        .and_then(|ty| self.checked_fact_type(ty).ok());
+                        .map(|ty| self.checked_fact_type(ty))
+                        .transpose()
+                    {
+                        Ok(dispatch_ty) => dispatch_ty,
+                        Err(error) => {
+                            self.diagnostics.push(HirDiagnostic::new(
+                                HirDiagnosticKind::CheckerBoundaryViolation {
+                                    name: "interpolation".to_string(),
+                                    reason: error.to_string(),
+                                },
+                                expr_span.clone(),
+                                "the type this interpolation displays is not settled",
+                            ));
+                            None
+                        }
+                    };
                     let segment = if let Some(dispatch_ty) = dispatch_ty {
                         if segments.is_empty() {
                             HirInterpolationSegment::Append {

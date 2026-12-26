@@ -301,23 +301,40 @@ impl LowerCtx<'_> {
         Some((owner.to_string(), index, &variant.kind))
     }
 
-    /// Instantiate the declaration's payload types using the checked enum
-    /// owner. Literal syntax must not supply a replacement type for a generic
-    /// field; the same substitution also owns the enum's concrete layout.
+    /// The types of a tuple variant's payload at the checked enum instance.
     pub(super) fn instantiated_pattern_payload_types(
         &self,
         name: &str,
         owner_ty: &ResolvedTy,
         arity: usize,
     ) -> Result<Vec<ResolvedTy>, String> {
+        let fields = self.instantiated_variant_fields(name, owner_ty)?;
+        if fields.len() != arity {
+            return Err("variant pattern disagrees with its checked payload arity".into());
+        }
+        Ok(fields.into_iter().map(|(_, ty)| ty).collect())
+    }
+
+    /// Instantiate the declaration's payload types using the checked enum
+    /// owner. Literal syntax must not supply a replacement type for a generic
+    /// field; the same substitution also owns the enum's concrete layout.
+    pub(super) fn instantiated_variant_fields(
+        &self,
+        name: &str,
+        owner_ty: &ResolvedTy,
+    ) -> Result<Vec<(String, ResolvedTy)>, String> {
         let (owner, _, kind) = self
             .lookup_variant_ctor(name, Some(owner_ty))
             .ok_or_else(|| format!("missing checked variant constructor for {owner_ty:?}"))?;
         let fields = match kind {
-            HirVariantKind::Tuple(fields) => fields.as_slice(),
-            HirVariantKind::Unit => &[],
-            HirVariantKind::Struct(_) => {
-                return Err("tuple variant pattern has a record declaration".into());
+            HirVariantKind::Unit => Vec::new(),
+            HirVariantKind::Tuple(fields) => fields
+                .iter()
+                .enumerate()
+                .map(|(index, ty)| (index.to_string(), ty))
+                .collect(),
+            HirVariantKind::Struct(fields) => {
+                fields.iter().map(|(name, ty)| (name.clone(), ty)).collect()
             }
         };
         let ResolvedTy::Named { args, .. } = owner_ty else {
@@ -327,15 +344,19 @@ impl LowerCtx<'_> {
             .enum_type_params
             .get(&owner)
             .map_or(&[][..], Vec::as_slice);
-        if params.len() != args.len() || fields.len() != arity {
-            return Err(
-                "variant pattern disagrees with its checked generic or payload arity".into(),
-            );
+        if params.len() != args.len() {
+            return Err("variant pattern disagrees with its checked generic arity".into());
         }
-        Ok(fields
-            .iter()
-            .map(|ty| substitute_type_params(ty, params, args))
-            .collect())
+        fields
+            .into_iter()
+            .map(|(name, ty)| {
+                self.display_facts
+                    .context()
+                    .instantiate_member(ty, params, args)
+                    .map(|ty| (name, ty))
+                    .map_err(|error| error.to_string())
+            })
+            .collect()
     }
 
     pub(super) fn resolved_option_inner(ty: &ResolvedTy) -> Option<&ResolvedTy> {

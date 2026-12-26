@@ -2435,7 +2435,7 @@ impl Checker {
     fn resolve_callee_trait_qualifier(
         &mut self,
         expr: Option<&Spanned<Expr>>,
-    ) -> Option<(crate::DefId, String, String)> {
+    ) -> Option<(crate::DefId, String)> {
         let expr = expr?;
         let (path, method) = match &expr.0 {
             Expr::FieldAccess { object, field } => {
@@ -2469,7 +2469,7 @@ impl Checker {
         let trait_id = self
             .resolve_trait_path(&path)
             .filter(|trait_id| self.trait_info(*trait_id).is_some())?;
-        Some((trait_id, path.to_string(), method))
+        Some((trait_id, method))
     }
 
     #[expect(
@@ -3000,23 +3000,8 @@ impl Checker {
             _ => {}
         }
 
-        // UFCS-style trait-qualified call against a primitive or builtin
-        // generic receiver: `Display::fmt(x)` where `x: int`.  The trait
-        // method sig in `fn_sigs` has the receiver param stripped (because
-        // it was registered through `register_fn_sig_with_name` with a
-        // `Trait::method` key), so the existing path at the `fn_sigs`
-        // lookup below would mis-arity the call (0 expected vs 1 supplied).
-        // Intercept here and route through the side table populated for
-        // primitive / builtin-generic receivers; this preserves the
-        // receiver param on the resolved sig so arity matches and the
-        // first arg is type-checked against the canonical receiver.
-        let resolved_trait = self.resolve_callee_trait_qualifier(callee.expr());
-        if let Some((trait_id, _, method_name)) = resolved_trait.as_ref() {
-            if let Some(ret_ty) =
-                self.try_dispatch_ufcs_primitive_trait_method(*trait_id, method_name, args, span)
-            {
-                return ret_ty;
-            }
+        if let Some((trait_id, method_name)) = self.resolve_callee_trait_qualifier(callee.expr()) {
+            return self.check_trait_qualified_call(trait_id, &method_name, type_args, args, span);
         }
 
         let declaration = resolved_declaration.or(visible_declaration);
@@ -3346,35 +3331,6 @@ impl Checker {
             }
         }
 
-        // Qualified trait method call: e.g. `Measurable::measure(item)`.
-        // If the function name has the form `TraitName::method` and TraitName
-        // is a known trait, resolve the method from the trait definition.
-        if let Some((trait_id, trait_name, method_name)) = resolved_trait.as_ref() {
-            // Use the full signature (receiver included) for qualified calls.
-            if let Some(sig) = self.lookup_trait_method_inner(*trait_id, method_name, false) {
-                // The trait sig includes all non-receiver params.
-                // For qualified calls the first positional arg is the receiver.
-                if self.refuse_named_arguments(args, &format!("`{func_name}`"), span) {
-                    self.synthesize_call_arguments(args);
-                    return sig.return_type;
-                }
-                self.check_arity(args, sig.params.len(), &format!("`{func_name}`"), span);
-                for (i, arg) in args.iter().enumerate() {
-                    if let Some(param_ty) = sig.params.get(i) {
-                        let (expr, sp) = arg.expr();
-                        self.check_against(expr, sp, &param_ty.ty);
-                    }
-                }
-                return sig.return_type;
-            }
-            self.report_error(
-                TypeErrorKind::UndefinedMethod,
-                span,
-                format!("no method `{method_name}` in trait `{trait_name}`"),
-            );
-            return Ty::Error;
-        }
-
         // Namespaced module-qualified call: `module::fn(args)` parses as a
         // `FieldAccess` callee and arrives here as `func_name = "module::fn"`.
         // The dot form `module.fn(args)` already resolves through the
@@ -3384,12 +3340,9 @@ impl Checker {
         // same signature, records the same module-qualified rewrite for HIR,
         // and applies the associated-type binding pins. The dot key is the
         // canonical registry identity for both surfaces.
-        if resolved_trait.is_none() {
-            if let Some(ret) =
-                self.try_check_namespaced_module_call(&func_name, type_args, args, span)
-            {
-                return ret;
-            }
+        if let Some(ret) = self.try_check_namespaced_module_call(&func_name, type_args, args, span)
+        {
+            return ret;
         }
 
         // Detect recursive closure self-reference in call position: if we are
@@ -4030,6 +3983,8 @@ impl Checker {
                 .map(|call| call.signature.clone())
                 .or_else(|| declaration.and_then(|id| self.fn_sigs.get(&id)).cloned());
             let argument_slots = self.call_argument_slots.get(&key).cloned();
+            let method_call = self.as_method_call(operand, operand_span);
+            let operand = method_call.as_ref().unwrap_or(operand);
             match operand {
                 Expr::MethodCall {
                     receiver,

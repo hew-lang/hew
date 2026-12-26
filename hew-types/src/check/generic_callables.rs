@@ -237,9 +237,10 @@ impl Checker {
                     .values()
                     .any(|ty| Self::ty_mentions_type_params(ty, parameters))
             {
-                self.record_generic_instantiation_site(
+                self.record_instantiation_site(
                     site.caller,
                     site.callee,
+                    site.dispatch,
                     substitution,
                     &site.span,
                 );

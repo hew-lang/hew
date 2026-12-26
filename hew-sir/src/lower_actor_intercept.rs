@@ -66,10 +66,11 @@ impl InstanceService<'_> {
                     "supervisor interceptor type arguments differ from its declaration".into(),
                 );
             }
-            let specialized = TypeSubstitution {
-                params: method.type_params.clone(),
-                args: arguments,
-            };
+            let specialized = TypeSubstitution::for_declaration(
+                &self.checked_facts,
+                &method.type_params,
+                &arguments,
+            )?;
             let interceptor = self.register_actor_body(
                 actor,
                 source,

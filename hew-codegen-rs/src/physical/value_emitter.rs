@@ -1079,6 +1079,9 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     .basic()
                     .ok_or_else(|| CodegenError::FailClosed("encoding clone returned void".into()))
             }
+            CloneAction::TraitObjectDetach => Err(CodegenError::FailClosed(
+                "a trait object's explicit clone is a checked materialization".into(),
+            )),
             CloneAction::TraitObjectRetain => {
                 self.shared_dyn_op(value, "hew_dyn_shared_retain")?;
                 Ok(value)

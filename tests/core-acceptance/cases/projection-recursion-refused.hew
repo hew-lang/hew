@@ -1,0 +1,68 @@
+trait Node {
+    type Next: Node;
+    fn next(self) -> Self.Next;
+    fn depth(self) -> i64;
+}
+
+type Ring {
+    n: i64;
+}
+
+impl Node for Ring {
+    type Next = Ring;
+    fn next(self) -> Ring {
+        Ring { n: self.n + 1 }
+    }
+    fn depth(self) -> i64 {
+        self.n
+    }
+}
+
+type Wrap<T> {
+    inner: T;
+}
+
+impl<T: Node> Node for Wrap<T> {
+    type Next = T.Next;
+    fn next(self) -> T.Next {
+        self.inner.next()
+    }
+    fn depth(self) -> i64 {
+        self.inner.depth()
+    }
+}
+
+fn wrapped<N: Node>(node: N) {
+    wrapped(Wrap { inner: node.next() })
+}
+
+fn ping<N: Node>(node: N) {
+    pong(node.next())
+}
+
+fn pong<N: Node>(node: N) {
+    ping(Wrap { inner: node })
+}
+
+trait Walk {
+    type Next: Walk;
+    fn next(self) -> Self.Next;
+    fn walk(self, n: i64) -> i64 {
+        if n == 0 { 0 } else { Held { inner: self.next() }.walk(n - 1) + 1 }
+    }
+}
+
+type Held<T> {
+    inner: T;
+}
+
+impl<T: Walk> Walk for Held<T> {
+    type Next = Held<T.Next>;
+    fn next(self) -> Held<T.Next> {
+        Held { inner: self.inner.next() }
+    }
+}
+
+fn main() {
+    println(1);
+}

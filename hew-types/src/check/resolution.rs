@@ -2224,6 +2224,24 @@ impl Checker {
                     expanding,
                 )
             }
+            // A binder minted for a projection is the same type as the
+            // projection, which is the form every comparison uses.
+            Ty::Named {
+                head: crate::TypeHead::Param(parameter),
+                ..
+            } => self
+                .registry
+                .associated_types
+                .projection_for_id(parameter.id)
+                .map_or_else(
+                    || ty.clone(),
+                    |((base, trait_id, associated), args)| {
+                        let base = self.project_assoc_types_inner(&Ty::param(base), expanding);
+                        self.project_associated_type_inner(
+                            &base, trait_id, args, associated, expanding,
+                        )
+                    },
+                ),
             _ => ty.map_children(&mut |child| self.project_assoc_types_inner(child, expanding)),
         }
     }
@@ -2307,7 +2325,7 @@ impl Checker {
             if args.iter().any(Ty::has_inference_var) {
                 None
             } else {
-                self.associated_schema_parameters.implementation(
+                self.registry.associated_types.implementation(
                     &resolved_base,
                     trait_id,
                     (!args.is_empty()).then_some(args.as_slice()),
@@ -2463,6 +2481,8 @@ impl Checker {
                 }) {
                     return Ty::Error;
                 }
+                // The arguments can settle the target's associated types.
+                let target = self.project_assoc_types(&target);
                 active.push(ty.clone());
                 let expanded = self.expand_type_aliases(&target, active, completed);
                 active.pop();

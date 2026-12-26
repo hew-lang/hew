@@ -251,11 +251,52 @@ impl ValueMethodSelection {
         &self.plan
     }
 
+    /// Extend the selected impl's arguments to all of `parameters`, the type
+    /// parameters of its lowered body.
+    ///
+    /// # Errors
+    /// Refuses an associated type that is not settled at this instance.
+    pub fn complete_arguments(
+        &mut self,
+        context: &TypeFactContext,
+        parameters: &[crate::ParamHead],
+    ) -> Result<(), String> {
+        if let ValueMethodPlan::User { type_args, .. } = &mut self.plan {
+            *type_args =
+                context.complete_instance_arguments(parameters, std::mem::take(type_args))?;
+        }
+        Ok(())
+    }
+
     /// User bodies selected by this operation, including structural members.
     #[must_use]
     pub fn calls(&self) -> &[(crate::DefId, Vec<ResolvedTy>)] {
         &self.calls
     }
+}
+
+/// How a diagnostic names the default `method` and the impl that inherits it.
+pub(crate) fn inherited_default_display(
+    defs: &crate::DefTable,
+    implemented: &crate::check::TraitRef,
+    method: hew_parser::ast::Symbol,
+    receiver: &crate::Ty,
+) -> String {
+    let declaring = defs.display(implemented.trait_id);
+    let arguments: Vec<_> = implemented
+        .args
+        .iter()
+        .map(|argument| argument.user_facing().to_string())
+        .collect();
+    let arguments = if arguments.is_empty() {
+        String::new()
+    } else {
+        format!("<{}>", arguments.join(", "))
+    };
+    format!(
+        "`{declaring}.{method}` (inherited by `impl {declaring}{arguments} for {}`)",
+        receiver.user_facing()
+    )
 }
 
 /// Registration-time receiver and binder order, keyed by the selected `DefId`.
@@ -267,6 +308,9 @@ pub(crate) struct ImplMethodBinders {
     pub obligations: Vec<(crate::TypeParamId, ImplMethodObligation)>,
     pub checked_receivers: HashSet<ResolvedTy>,
     pub implemented_trait: Option<crate::check::TraitRef>,
+    /// For an inherited trait default, what each of the trait's binders means
+    /// in this impl.
+    pub default_bindings: Vec<(crate::ParamHead, crate::Ty)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -498,7 +542,6 @@ pub(crate) type TraitSelection = std::sync::Arc<std::sync::Mutex<crate::Checker>
 #[derive(Debug, Clone, Default)]
 pub struct TypeFactContext {
     declarations: BTreeMap<crate::NominalId, DeclaredType>,
-    associated_types: crate::check::AssociatedTypeSchemas,
     registry: TraitRegistry,
     type_defs: HashMap<crate::NominalId, TypeDef>,
     method_binders: HashMap<crate::DefId, ImplMethodBinders>,
@@ -663,12 +706,62 @@ impl TypeFactContext {
         }
         let mut arguments = selection.impl_arguments;
         arguments.extend_from_slice(method_arguments);
-        let parameters = binders.source_parameters();
-        self.associated_types
-            .binders(&parameters)
+        let bindings = self.instance_bindings(&binders.source_parameters(), &arguments)?;
+        Ok(bindings.into_iter().map(|(_, ty)| ty).collect())
+    }
+
+    /// `arguments` for all of `parameters`, when they supply only the ones
+    /// the declaration writes and not the associated types it names.
+    ///
+    /// # Errors
+    /// Refuses an associated type that is not settled at this instance.
+    pub fn complete_instance_arguments(
+        &self,
+        parameters: &[crate::ParamHead],
+        arguments: Vec<ResolvedTy>,
+    ) -> Result<Vec<ResolvedTy>, String> {
+        let written: Vec<_> = parameters
+            .iter()
+            .copied()
+            .filter(|parameter| !self.registry.associated_types.is_projection(*parameter))
+            .collect();
+        if written.len() == parameters.len() || arguments.len() != written.len() {
+            return Ok(arguments);
+        }
+        let bindings: BTreeMap<_, _> = self
+            .instance_bindings(&written, &arguments)?
+            .into_iter()
+            .map(|(parameter, ty)| (parameter.id, ty))
+            .collect();
+        parameters
+            .iter()
+            .map(|parameter| {
+                bindings
+                    .get(&parameter.id)
+                    .cloned()
+                    .ok_or_else(|| format!("associated type `{parameter:?}` has no binding"))
+            })
+            .collect()
+    }
+
+    /// Everything a body of a declaration with `parameters` can name at the
+    /// instance `arguments` select: each parameter, then the associated types
+    /// the body projects from them.
+    ///
+    /// # Errors
+    /// Refuses an associated type that is not settled at this instance.
+    pub fn instance_bindings(
+        &self,
+        parameters: &[crate::ParamHead],
+        arguments: &[ResolvedTy],
+    ) -> Result<Vec<(crate::ParamHead, ResolvedTy)>, String> {
+        self.registry
+            .associated_types
+            .binders(parameters)
             .into_iter()
             .map(|parameter| {
-                self.instantiate_member(&ResolvedTy::param(parameter), &parameters, &arguments)
+                self.instantiate_member(&ResolvedTy::param(parameter), parameters, arguments)
+                    .map(|ty| (parameter, ty))
                     .map_err(|error| error.to_string())
             })
             .collect()
@@ -676,60 +769,50 @@ impl TypeFactContext {
 
     /// What a trait default's binders mean in the body one impl materializes:
     /// the receiver, the trait's parameters, and the associated types both
-    /// project to. A binder whose meaning is not settled is `None`: an
-    /// associated type can project the impl's own parameter, as in
-    /// `type Item = W.Item`, and only a body that uses it needs it.
+    /// project to.
     ///
     /// # Errors
-    /// Refuses a body without checked binder metadata.
+    /// Refuses a body without checked bindings, or a binding that is not a
+    /// settled type.
     pub fn default_body_bindings(
         &self,
         body: crate::DefId,
-        trait_id: crate::DefId,
-        trait_params: &[crate::ParamHead],
-        receiver: &ResolvedTy,
-    ) -> Result<Vec<(crate::ParamHead, Option<ResolvedTy>)>, String> {
-        let implemented = self
+    ) -> Result<Vec<(crate::ParamHead, ResolvedTy)>, String> {
+        let binders = self
             .method_binders
             .get(&body)
-            .and_then(|binders| binders.implemented_trait.as_ref())
+            .filter(|binders| !binders.default_bindings.is_empty())
             .ok_or_else(|| {
                 format!(
                     "trait default `{}` has no checked implementation",
                     self.defs.path(body)
                 )
             })?;
-        if implemented.args.len() != trait_params.len() {
-            return Err(format!(
-                "`{}` takes {} type argument(s), its implementation supplies {}",
-                self.defs.path(trait_id),
-                trait_params.len(),
-                implemented.args.len()
-            ));
+        binders
+            .default_bindings
+            .iter()
+            .map(|(parameter, ty)| {
+                let resolved = ResolvedTy::from_ty(ty).map_err(|error| error.to_string())?;
+                Ok((*parameter, self.restore_opacity(resolved)))
+            })
+            .collect()
+    }
+
+    /// Names an inherited trait default and the impl it runs for, as in
+    /// "`R.both` (inherited by `impl R for Lock`)".
+    #[must_use]
+    pub fn inherited_default(&self, body: crate::DefId) -> Option<String> {
+        if self.defs.kind(body) != crate::DeclarationKind::DefaultImplMethod {
+            return None;
         }
-        let mut parameters = vec![crate::ParamHead::receiver(trait_id)];
-        let mut arguments = vec![receiver.clone()];
-        let mut bindings = Vec::new();
-        for (parameter, argument) in trait_params.iter().zip(&implemented.args) {
-            match ResolvedTy::from_ty(argument) {
-                Ok(argument) => {
-                    parameters.push(*parameter);
-                    arguments.push(argument);
-                }
-                Err(_) => bindings.push((*parameter, None)),
-            }
-        }
-        bindings.extend(
-            self.associated_types
-                .binders(&parameters)
-                .into_iter()
-                .map(|parameter| {
-                    let ty = ResolvedTy::param(parameter);
-                    let settled = self.instantiate_member(&ty, &parameters, &arguments);
-                    (parameter, settled.ok())
-                }),
-        );
-        Ok(bindings)
+        let binders = self.method_binders.get(&body)?;
+        let implemented = binders.implemented_trait.as_ref()?;
+        Some(inherited_default_display(
+            &self.defs,
+            implemented,
+            self.defs.name(body),
+            &binders.receiver,
+        ))
     }
 
     pub(crate) fn impl_method_arguments(
@@ -746,7 +829,7 @@ impl TypeFactContext {
     /// The type definitions, read by declaration.
     #[must_use]
     pub fn types(&self) -> crate::check::TypeDefView<'_> {
-        crate::check::TypeDefView::new(&self.defs, &self.type_defs)
+        crate::check::TypeDefView::new(&self.defs, &self.type_defs, &self.registry.associated_types)
     }
 
     #[must_use]
@@ -757,7 +840,6 @@ impl TypeFactContext {
     ) -> Self {
         Self {
             declarations,
-            associated_types: crate::check::AssociatedTypeSchemas::default(),
             registry,
             type_defs,
             method_binders: HashMap::new(),
@@ -771,32 +853,48 @@ impl TypeFactContext {
         }
     }
 
-    pub(crate) fn with_associated_types(
-        mut self,
-        associated: crate::check::AssociatedTypeSchemas,
-    ) -> Self {
-        self.associated_types = associated;
-        self
-    }
-
-    fn instantiate_member(
+    /// The type of a declaration's member at one instance, each associated type
+    /// it names projected through that instance's impls.
+    ///
+    /// # Errors
+    /// Refuses a member whose type still contains inference variables.
+    pub fn instantiate_member(
         &self,
         member: &ResolvedTy,
         parameters: &[crate::ParamHead],
         arguments: &[ResolvedTy],
     ) -> Result<ResolvedTy, ClassError> {
         let member = self
+            .registry
             .associated_types
-            .instantiate_resolved_member(member, parameters, arguments, &self.defs)?;
-        Ok(crate::check::restore_member_opacity(
-            member,
-            &self.defs,
-            &|id| {
-                self.declarations
-                    .get(&id)
-                    .is_some_and(|declaration| declaration.is_opaque)
-            },
-        ))
+            .instantiate_resolved_member(member, parameters, arguments)?;
+        Ok(self.restore_opacity(member))
+    }
+
+    /// [`Self::instantiate_member`] for a member still in the declaration's
+    /// source form, where an associated type is a projection.
+    ///
+    /// # Errors
+    /// Refuses a member whose type still contains inference variables.
+    pub(crate) fn instantiate_declared_member(
+        &self,
+        member: &crate::Ty,
+        parameters: &[crate::ParamHead],
+        arguments: &[ResolvedTy],
+    ) -> Result<ResolvedTy, crate::resolved_ty::BoundaryError> {
+        let member = self
+            .registry
+            .associated_types
+            .instantiate_member(member, parameters, arguments);
+        Ok(self.restore_opacity(ResolvedTy::from_ty(&member)?))
+    }
+
+    fn restore_opacity(&self, ty: ResolvedTy) -> ResolvedTy {
+        crate::check::restore_member_opacity(ty, &self.defs, &|id| {
+            self.declarations
+                .get(&id)
+                .is_some_and(|declaration| declaration.is_opaque)
+        })
     }
 
     pub(crate) fn with_impl_method_binders(
@@ -900,7 +998,7 @@ impl crate::value_class::ClassDeclarations for TypeFactContext {
     }
 
     fn parameter_source(&self, parameter: crate::ParamHead) -> crate::ParamHead {
-        self.associated_types.parameter_source(parameter)
+        self.registry.associated_types.parameter_source(parameter)
     }
 
     fn generator_frame(
@@ -934,6 +1032,32 @@ impl TypeFactService {
             classes: std::cell::RefCell::default(),
             value_methods: std::cell::RefCell::default(),
         }
+    }
+
+    /// See [`TypeFactContext::instance_bindings`].
+    ///
+    /// # Errors
+    /// Refuses an associated type that is not settled at this instance.
+    pub fn instance_bindings(
+        &self,
+        parameters: &[crate::ParamHead],
+        arguments: &[ResolvedTy],
+    ) -> Result<Vec<(crate::ParamHead, ResolvedTy)>, String> {
+        self.context.instance_bindings(parameters, arguments)
+    }
+
+    /// See [`TypeFactContext::instantiate_member`].
+    ///
+    /// # Errors
+    /// Refuses a member whose type still contains inference variables.
+    pub fn instantiate_member(
+        &self,
+        member: &ResolvedTy,
+        parameters: &[crate::ParamHead],
+        arguments: &[ResolvedTy],
+    ) -> Result<ResolvedTy, ClassError> {
+        self.context
+            .instantiate_member(member, parameters, arguments)
     }
 
     /// Classify an exact type against this service's immutable declarations.
@@ -1292,7 +1416,10 @@ impl TypeFactService {
             let target = alias
                 .instantiate(&args.iter().map(ResolvedTy::to_ty).collect::<Vec<_>>())
                 .ok_or_else(|| "rendering alias has inconsistent type arguments".to_string())?;
-            source = ResolvedTy::from_ty(&target).map_err(|error| error.to_string())?;
+            source = self
+                .context
+                .instantiate_declared_member(&target, &[], &[])
+                .map_err(|error| error.to_string())?;
         }
         Ok(source)
     }
@@ -1332,12 +1459,9 @@ impl TypeFactService {
             definition.fields.get(field)
         };
         ty.map(|ty| {
-            let source = ResolvedTy::from_ty(ty).map_err(|error| error.to_string())?;
-            Ok(crate::resolved_ty::substitute_type_params(
-                &source,
-                &definition.type_params,
-                args,
-            ))
+            self.context
+                .instantiate_declared_member(ty, &definition.type_params, args)
+                .map_err(|error| error.to_string())
         })
         .transpose()
     }
@@ -1721,24 +1845,11 @@ impl TypeFactService {
         types
             .into_iter()
             .map(|member| {
-                let member = self.context.associated_types.instantiate_member(
-                    member,
-                    &declaration.type_params,
-                    args,
-                    &self.context.defs,
-                );
-                let member =
-                    ResolvedTy::from_ty(&member).map_err(|_| ClassError::UnknownDeclaration {
+                self.context
+                    .instantiate_declared_member(member, &declaration.type_params, args)
+                    .map_err(|_| ClassError::UnknownDeclaration {
                         name: name.to_string(),
-                    })?;
-                let member =
-                    crate::check::restore_member_opacity(member, &self.context.defs, &|name| {
-                        self.context
-                            .declarations
-                            .get(&name)
-                            .is_some_and(|decl| decl.is_opaque)
-                    });
-                Ok(member)
+                    })
             })
             .collect()
     }
@@ -2166,6 +2277,7 @@ mod tests {
             obligations: vec![],
             checked_receivers: HashSet::new(),
             implemented_trait: None,
+            default_bindings: Vec::new(),
         }
     }
 

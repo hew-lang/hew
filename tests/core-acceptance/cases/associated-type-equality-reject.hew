@@ -1,0 +1,40 @@
+trait Same {
+    fn same(self, other: Self) -> bool {
+        self == other
+    }
+}
+
+type Callback {
+    call: fn(i64) -> i64;
+}
+
+type Held<T> {
+    item: T;
+}
+
+impl<T> Same for Held<T> {}
+
+impl Same for Callback {}
+
+trait Out {
+    type Item: Same;
+    fn item(self) -> Self.Item;
+    fn check(self) -> bool {
+        self.item().same(self.item())
+    }
+}
+
+type Source {
+    n: i64;
+}
+
+impl Out for Source {
+    type Item = Held<Callback>;
+    fn item(self) -> Held<Callback> {
+        Held { item: Callback { call: |x| x } }
+    }
+}
+
+fn main() {
+    println(Source { n: 1 }.check());
+}

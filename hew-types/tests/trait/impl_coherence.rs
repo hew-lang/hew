@@ -413,11 +413,13 @@ fn repeated_registration_of_one_physical_impl_is_idempotent() {
     let output = common::isolated_checker().check_program(&program);
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
     let declarations: HashSet<_> = output
-        .impl_method_declaration_ids
-        .values()
-        .filter(|declaration| {
-            output.defs.module(**declaration) == output.defs.module_for_path("lib")
+        .fn_sigs
+        .iter()
+        .filter(|(declaration, signature)| {
+            signature.impl_method.is_some()
+                && output.defs.module(**declaration) == output.defs.module_for_path("lib")
         })
+        .map(|(declaration, _)| declaration)
         .collect();
     assert_eq!(declarations.len(), 1);
 }

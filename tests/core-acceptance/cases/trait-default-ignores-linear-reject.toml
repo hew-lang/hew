@@ -1,0 +1,12 @@
+[[case]]
+id = "trait-default-ignores-linear-reject"
+intent = "A consuming default that ignores a linear receiver is refused in its body"
+source = "cases/trait-default-ignores-linear-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "E_MUST_CONSUME"
+line = 5
+column = 27

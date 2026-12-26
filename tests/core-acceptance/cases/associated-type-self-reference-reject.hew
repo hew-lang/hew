@@ -1,0 +1,19 @@
+trait Node {
+    type Next;
+}
+
+type Next<T: Node> = T.Next;
+
+impl Node for i64 {
+    type Next = Next<i64>;
+}
+
+impl Node for bool {
+    type Next = Vec<Next<string>>;
+}
+
+impl Node for string {
+    type Next = Next<bool>;
+}
+
+fn main() {}

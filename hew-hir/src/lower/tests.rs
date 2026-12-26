@@ -579,9 +579,8 @@ fn main() {}
         type_output.errors
     );
     let alpha = type_output
-        .impl_method_declaration_ids
-        .get("Alpha::run")
-        .copied()
+        .sigs()
+        .test_declaration("Alpha::run")
         .expect("checker must publish Alpha's implementation declaration");
     let mut ctx = LowerCtx::new(&type_output, TargetArch::host());
     assert!(merge_planned_impl_body_symbols(
@@ -619,16 +618,10 @@ fn two_import_paths_select_one_declaration_owned_impl_body_symbol() {
         ["Widget", "fixture.owner.Widget"],
         ["fixture.owner.Widget", "Widget"],
     ] {
-        let mut output = TypeCheckOutput {
+        let output = TypeCheckOutput {
             defs: hew_types::DefTable::fixture(),
             ..TypeCheckOutput::default()
         };
-        output
-            .impl_method_declaration_ids
-            .insert("Widget::run".to_string(), declaration);
-        output
-            .impl_method_declaration_ids
-            .insert("fixture.owner.Widget::run".to_string(), declaration);
         let mut ctx = LowerCtx::new(&output, TargetArch::host());
         for path in paths {
             assert!(merge_planned_impl_body_symbols(
@@ -900,8 +893,8 @@ fn main() {}
         })
         .unwrap();
     let expected_close = tco
-        .impl_method_declaration_ids
-        .get("Connection::close")
+        .sigs()
+        .test_declaration("Connection::close")
         .expect("checker close identity");
     let lifecycle = lowered
         .module
@@ -909,11 +902,11 @@ fn main() {}
         .lifecycle_registry()
         .resource_record(&resource_declaration)
         .expect("HIR lifecycle admission");
-    assert_eq!(&lifecycle.close_declaration, expected_close);
+    assert_eq!(lifecycle.close_declaration, expected_close);
 
     let mut items = lowered.module.items.clone();
     items.retain(|item| {
-            !matches!(item, HirItem::Function(function) if &function.declaration == expected_close)
+            !matches!(item, HirItem::Function(function) if function.declaration == expected_close)
         });
     let mut table = crate::TypeClassTable::default();
     let mut diagnostics = Vec::new();

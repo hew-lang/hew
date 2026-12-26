@@ -503,6 +503,18 @@ impl Checker {
             SpanKey::in_module(span, self.current_module_idx),
             ty.clone(),
         );
+        self.record_display_site(ty, span);
+    }
+
+    /// Record the `Display.fmt` that rendering a `ty` calls without naming it.
+    pub(super) fn record_display_site(&mut self, ty: &Ty, span: &Span) {
+        let slot = self
+            .lang_trait(crate::LangItem::Display)
+            .and_then(|display| self.trait_method_ids_of(display, "fmt"));
+        if let Some((display, fmt)) = slot {
+            let bound = super::TraitRef::bare(display);
+            self.record_trait_dispatch_site(ty, &bound, fmt, &[], span);
+        }
     }
 
     pub(super) fn record_constructed_effect_body(&mut self, body: &EffectBody) {
@@ -1108,7 +1120,7 @@ impl Checker {
             return None;
         };
         let definition = self.head_type_def(head)?;
-        Some(Self::instantiate_type_def_member(
+        Some(self.instantiate_type_def_member(
             definition.fields.get(field)?,
             &definition.type_params,
             &args,
@@ -1515,10 +1527,8 @@ impl Checker {
         else {
             return HashMap::new();
         };
-        let Ty::Named { args, .. } = self
-            .subst
-            .resolve(receiver)
-            .substitute_type_params_parallel(enclosing)
+        let Ty::Named { args, .. } =
+            self.instantiate_schema_type(&self.subst.resolve(receiver), enclosing)
         else {
             return HashMap::new();
         };
@@ -1565,11 +1575,13 @@ impl Checker {
                 .copied()
                 .filter(|parameter| complete || !substitutions.contains_key(parameter))
                 .collect();
-            substitutions.extend(parameters.into_iter().zip(arguments.iter().map(|ty| {
-                self.subst
-                    .resolve(ty)
-                    .substitute_type_params_parallel(enclosing)
-            })));
+            substitutions.extend(
+                parameters.into_iter().zip(
+                    arguments
+                        .iter()
+                        .map(|ty| self.instantiate_schema_type(&self.subst.resolve(ty), enclosing)),
+                ),
+            );
         }
         // A checked `for` can call `next` on an associated cursor such as
         // `I.IntoIter`. Its binder belongs to the same generic declaration;

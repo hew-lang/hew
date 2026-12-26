@@ -7,6 +7,7 @@ use super::{
     SpanKey,
 };
 use crate::check::cleanup_effects::{CleanupSession, CleanupTarget};
+use crate::check::expressions::ty_specialization_bound_violation;
 use crate::{ParamHead, Ty};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -30,6 +31,10 @@ pub(in crate::check) fn contains_type(ty: &Ty, needle: &Ty) -> bool {
     }
     false
 }
+
+/// How many times one chain of instances may ask for a larger instance of the
+/// same body before it counts as polymorphic recursion.
+const MAX_INSTANCE_GROWTH: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Demand {
@@ -675,11 +680,31 @@ impl<'a> EffectSolver<'a> {
         }
     }
 
+    fn instance_size(&self, instance: &Instance) -> usize {
+        let schemas = &self.checker.registry.associated_types;
+        instance
+            .arguments
+            .iter()
+            .map(|(_, ty)| schemas.type_size(ty))
+            .sum()
+    }
+
     fn intern(&mut self, instance: Instance) -> usize {
         self.intern_dependency(instance, None)
     }
 
     fn intern_dependency(&mut self, mut instance: Instance, parent: Option<usize>) -> usize {
+        // The program is refused for a type this large, and classifying it
+        // takes time that grows with it.
+        let oversized = instance
+            .arguments
+            .iter()
+            .any(|(_, ty)| ty_specialization_bound_violation(ty).is_some());
+        if oversized {
+            instance.arguments.clear();
+            instance.values = 0;
+            instance.unknown = true;
+        }
         instance.arguments.retain_mut(|(parameter, ty)| {
             match self
                 .parameters
@@ -721,7 +746,9 @@ impl<'a> EffectSolver<'a> {
         } else {
             None
         };
-        let mut expanding = false;
+        let mut expanding = oversized;
+        // The sizes of this body's instances on the way here, newest first.
+        let mut sizes = vec![self.instance_size(&instance)];
         while let Some(id) = ancestor {
             let previous = &self.instances[id];
             if previous.body == instance.body
@@ -749,8 +776,22 @@ impl<'a> EffectSolver<'a> {
                 expanding = true;
                 break;
             }
+            if previous.body == instance.body {
+                sizes.push(self.instance_size(previous));
+            }
             ancestor = self.nodes[id].parent;
         }
+        // The arguments of an endless recursion need not contain the previous
+        // ones, but their size has no limit.
+        let growth = crate::check::generic_schema::count_growth(sizes.into_iter().rev());
+        expanding |= growth > MAX_INSTANCE_GROWTH;
+        // The program is already refused, and following every call of an
+        // endless recursion takes exponential time.
+        expanding |= matches!(
+            &instance.body,
+            EffectBody::Declaration(body)
+                if self.checker.registry.associated_types.unbounded.contains(body)
+        );
         let id = self.nodes.len();
         self.identities.insert(instance.clone(), id);
         self.instances.push(instance);
@@ -1119,11 +1160,12 @@ impl<'a> EffectSolver<'a> {
         }
         if let Some((source, substitutions)) = self.graph.defaults.get(&instance.body) {
             let mut applied = actuals.clone();
-            applied.extend(
-                substitutions.iter().map(|(parameter, ty)| {
-                    (*parameter, ty.substitute_type_params_parallel(&actuals))
-                }),
-            );
+            applied.extend(substitutions.iter().map(|(parameter, ty)| {
+                (
+                    *parameter,
+                    self.checker.instantiate_schema_type(ty, &actuals),
+                )
+            }));
             let mut body = Self::instance(source, &applied, instance.unknown, instance.scope);
             body.values = instance.values;
             sink.at(None).forward_body(body);
@@ -1495,9 +1537,7 @@ impl<'a> EffectSolver<'a> {
         } = application;
         match invocation.callee.as_ref().map(|ty| {
             self.checker
-                .subst
-                .resolve(ty)
-                .substitute_type_params_parallel(actuals)
+                .instantiate_schema_type(&self.checker.subst.resolve(ty), actuals)
                 .callable_body()
                 .clone()
         }) {
@@ -1603,9 +1643,10 @@ impl<'a> EffectSolver<'a> {
                     .chain(self.checker.effect_trait_args(site).into_iter().flatten())
                     .any(|ty| {
                         self.checker
-                            .subst
-                            .resolve(ty)
-                            .substitute_type_params_parallel(application.types)
+                            .instantiate_schema_type(
+                                &self.checker.subst.resolve(ty),
+                                application.types,
+                            )
                             .has_type_parameters()
                     })
             {

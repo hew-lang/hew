@@ -1,0 +1,64 @@
+type Point {
+    x: i64;
+}
+
+type Same = Point;
+
+impl Hash for Point {
+    fn hash(self) -> Code {
+        self.x
+    }
+}
+
+impl Eq for Point {
+    fn eq(self, other: Same) -> Answer {
+        self.x == other.x
+    }
+}
+
+impl Ord for Point {
+    fn lt(self, other: Same) -> Answer {
+        self.x < other.x
+    }
+
+    fn le(self, other: Self) -> bool {
+        self.x <= other.x
+    }
+
+    fn gt(self, other: Self) -> bool {
+        self.x > other.x
+    }
+
+    fn ge(self, other: Self) -> bool {
+        self.x >= other.x
+    }
+}
+
+impl Clone for Point {
+    fn clone(self) -> Same {
+        Point { x: self.x + 10 }
+    }
+}
+
+impl Display for Point {
+    fn fmt(self) -> Text {
+        f"P{self.x}"
+    }
+}
+
+type Code = i64;
+
+type Answer = bool;
+
+type Text = string;
+
+fn main() {
+    let one = Point { x: 1 };
+    let two = Point { x: 2 };
+    println(one == two);
+    println(one < two);
+    println(one.clone());
+    var seen: HashMap<Point, i64> = HashMap.new();
+    seen.insert(one, 5);
+    println(seen.len());
+}

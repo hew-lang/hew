@@ -1,0 +1,32 @@
+// A default that takes its receiver and never consumes it cannot run for a
+// linear type, through a direct call or a generic one.
+
+trait Ledger {
+    fn drop_entry(consume self) -> i64 {
+        7
+    }
+}
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    #[on(abandon)]
+    fn discard(consume self) {}
+}
+
+impl Ledger for Txn {}
+
+impl Ledger for i64 {}
+
+fn drop_of<L: Ledger>(consume entry: L) -> i64 {
+    entry.drop_entry()
+}
+
+fn main() {
+    println(4.drop_entry());
+    println((Txn { id: 1 }).drop_entry());
+    println(drop_of(Txn { id: 2 }));
+}

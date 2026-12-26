@@ -1,0 +1,81 @@
+trait Tag {
+    fn tag(self) -> i64;
+}
+
+trait Other {
+    fn other(self) -> i64;
+}
+
+type Alias = (i64, string);
+
+impl Tag for (i64, i64) {
+    fn tag(self) -> i64 {
+        1
+    }
+}
+
+impl Tag for [i64; 2] {
+    fn tag(self) -> i64 {
+        2
+    }
+}
+
+impl Tag for fn(i64) -> i64 {
+    fn tag(self) -> i64 {
+        3
+    }
+}
+
+impl Tag for () {
+    fn tag(self) -> i64 {
+        4
+    }
+}
+
+impl Tag for dyn Other {
+    fn tag(self) -> i64 {
+        5
+    }
+}
+
+impl Tag for instant {
+    fn tag(self) -> i64 {
+        6
+    }
+}
+
+impl Tag for Alias {
+    fn tag(self) -> i64 {
+        7
+    }
+}
+
+impl<T> Tag for (T, T) {
+    fn tag(self) -> i64 {
+        8
+    }
+}
+
+fn main() {}
+
+type Held<T> {
+    value: T;
+}
+
+impl Tag for Vec<instant> {
+    fn tag(self) -> i64 {
+        9
+    }
+}
+
+impl Tag for Vec<i64> {
+    fn tag(self) -> i64 {
+        10
+    }
+}
+
+impl Held<Option<instant>> {
+    fn tag(self) -> i64 {
+        11
+    }
+}

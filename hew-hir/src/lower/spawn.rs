@@ -333,6 +333,23 @@ impl LowerCtx<'_> {
                 .filter(|(key, _)| within(key))
                 .flat_map(|(_, args)| args.iter().cloned()),
         );
+        // `T.make()` names its binder nowhere else.
+        named.extend(
+            self.method_call_rewrites
+                .iter()
+                .filter(|(key, _)| within(key))
+                .filter_map(|(_, rewrite)| match rewrite {
+                    hew_types::MethodCallRewrite::BinderStaticCall(call) => {
+                        Some(Ty::param(call.self_param))
+                    }
+                    _ => None,
+                }),
+        );
+        // A trait default writes `Self`, which stands for a type that can name
+        // the binders of the impl that inherits it.
+        for ty in &mut named {
+            *ty = ty.substitute_type_params_parallel(&self.default_bindings.checker);
+        }
         let mut type_params: Vec<_> = self
             .current_fn_type_params
             .iter()

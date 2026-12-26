@@ -476,7 +476,7 @@ fn unbound_where_clause_assoc_projection_remains_type_error() {
     );
 
     assert!(
-        errors.iter().any(|error| error.message.contains("I::Item")),
+        errors.iter().any(|error| error.message.contains("I.Item")),
         "unbound I::Item must remain unresolved/fail-closed; got {errors:?}"
     );
 }
@@ -3897,17 +3897,16 @@ fn primitive_trait_dispatch_dotted_ufcs_records_method_rewrite() {
         "expected clean typecheck, got: {:?}",
         output.errors
     );
-    assert!(
-        super::root_values(&output.method_call_rewrites).any(|rewrite| matches!(
-            rewrite,
-            MethodCallRewrite::RewriteModuleQualifiedToFunction {
-                target: crate::CallTarget::ImplMethod(_),
-                c_symbol,
-            } if c_symbol == "Renderable::fmt"
-        )),
-        "dotted trait UFCS on primitive receiver must promote its method rewrite, got: {:?}",
-        output.method_call_rewrites
-    );
+    let called: Vec<_> = super::root_values(&output.method_call_rewrites)
+        .filter_map(|rewrite| match rewrite {
+            MethodCallRewrite::RewriteToFunction {
+                target: crate::CallTarget::ImplMethod(declaration),
+                ..
+            } => Some(output.defs.path(*declaration)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(called, ["i64::<impl Renderable for i64>::fmt"]);
 }
 
 #[test]
@@ -4156,9 +4155,7 @@ fn duplicate_stdlib_import_with_same_resolved_source_does_not_reregister_items()
     );
     assert!(output.type_def_at_path("Bencher").is_none());
     assert!(
-        output
-            .impl_method_declaration_ids
-            .contains_key("std.bench.Bencher::iter"),
+        output.sigs().contains("std.bench.Bencher::iter"),
         "stdlib Hew items should still register qualified methods"
     );
     assert!(

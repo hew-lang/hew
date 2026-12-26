@@ -213,8 +213,6 @@ impl Checker {
         Some(self.project_assoc_types(&applied_sig.return_type))
     }
 
-    /// Apply the selected impl binders to the declaration signature during
-    /// call checking, after replacing the trait receiver in any Self positions.
     /// A `var self` method an impl gives a builtin type writes its receiver
     /// back, so the receiver must be a mutable place.
     pub(in crate::check) fn check_builtin_impl_receiver_mutability(
@@ -242,6 +240,8 @@ impl Checker {
         }
     }
 
+    /// Apply the selected impl binders to the declaration signature during
+    /// call checking, after replacing the trait receiver in any Self positions.
     fn primitive_trait_call_sig(
         &self,
         selected: &FnSig,
@@ -267,7 +267,10 @@ impl Checker {
         let mut candidates: Vec<_> = self
             .primitive_trait_impls
             .iter()
-            .filter(|((owner, _), _)| owner == &canonical)
+            .filter(|((owner, trait_id), _)| {
+                owner == &canonical
+                    && (!receiver.is_structural_impl_receiver() || self.trait_in_reach(*trait_id))
+            })
             .flat_map(|((_, trait_id), methods)| {
                 methods
                     .get(method)
@@ -351,12 +354,15 @@ impl Checker {
         let subst_snapshot = self.subst.snapshot();
         // Clone out of the side table so the structural match can take `&mut
         // self` (it unifies unbound receiver vars against concrete `Self` args).
-        if let Ty::Named {
-            args: self_args, ..
-        } = receiver_pattern
-        {
+        let self_args = receiver_pattern.impl_receiver_args();
+        if matches!(
+            receiver_pattern,
+            Ty::Named { .. } | Ty::Tuple(_) | Ty::Array(..)
+        ) {
             let receiver_args: Vec<Ty> = match receiver_ty {
-                Ty::Named { args, .. } => args.clone(),
+                Ty::Named { .. } | Ty::Tuple(_) | Ty::Array(..) => {
+                    receiver_ty.impl_receiver_args().to_vec()
+                }
                 Ty::Generator {
                     yields, returns, ..
                 } => vec![(**yields).clone(), (**returns).clone()],
@@ -503,6 +509,19 @@ impl Checker {
                     .zip(r_args.iter())
                     .all(|(s, r)| self.match_self_arg_param(s, r, impl_params, subst))
             }
+            Ty::Tuple(_) | Ty::Array(..) if Self::ty_contains_impl_param(self_arg, impl_params) => {
+                let same_shape = match (self_arg, &receiver_resolved) {
+                    (Ty::Tuple(s), Ty::Tuple(r)) => s.len() == r.len(),
+                    (Ty::Array(_, s), Ty::Array(_, r)) => s == r,
+                    _ => false,
+                };
+                same_shape
+                    && self_arg
+                        .impl_receiver_args()
+                        .iter()
+                        .zip(receiver_resolved.impl_receiver_args())
+                        .all(|(s, r)| self.match_self_arg_param(s, r, impl_params, subst))
+            }
             // Concrete non-`Named` leaf (`i64`, `string`, `bool`, …): require
             // equality, or unify an unbound receiver var with the concrete leaf.
             concrete => {
@@ -526,7 +545,7 @@ impl Checker {
                         .iter()
                         .any(|a| Self::ty_contains_impl_param(a, impl_params))
             }
-            _ => false,
+            _ => ty.any_child(&|child| Self::ty_contains_impl_param(child, impl_params)),
         }
     }
 }

@@ -4,6 +4,10 @@
 
 ### Added
 
+- Traits can be implemented for tuples and fixed arrays, so `(1, 2).area()`
+  works, and `impl<A: Area, B: Area> Area for (A, B)` gives a pair the trait
+  when both parts have it. Only the package that declares the trait can do
+  this, and its methods appear only in files that can see the trait.
 - `hew live app.hew` runs a program and replaces its code each time you save.
   Running actors keep their state, open connections stay open, and an edit
   that does not compile leaves the program as it was. An edit to an actor's
@@ -136,6 +140,8 @@
 
 ### Fixed
 
+- A dot call on a value declared with an alias of a primitive, such as
+  `type Num = i64`, finds the trait methods of the primitive.
 - A `Clone` that recurses through trait objects, by cloning or by writing to
   the next link, fails with a recoverable `StackOverflow` once the chain is
   too deep. It used to crash the process natively and under WASI. The
@@ -614,10 +620,10 @@
 - A call inside a trait's default method runs that trait's own method. It
   previously ran a same-named method from another trait the type implements,
   or the type's inherent method of that name.
-- An `impl` for a tuple, an array, a function type, `()`, `dyn Trait` or
-  `instant` is refused with `E_IMPL_RECEIVER`: these impls are not supported
-  yet. Declare a named record that holds the value. A type that holds an
-  `instant`, such as `Vec<instant>`, is refused too.
+- An `impl` for a function type, `()`, `dyn Trait` or `instant` is refused with
+  `E_IMPL_RECEIVER`: these impls are not supported yet. Declare a named
+  record that holds the value. A type that holds an `instant`, such as
+  `Vec<instant>`, is refused too.
 - Two impls of one trait whose arguments differ only in `instant` and `i64`
   conflict (`E_CONFLICTING_IMPL`). Direct calls chose the right impl, but a
   generic call ran the `i64` impl for both. Use a record that holds the

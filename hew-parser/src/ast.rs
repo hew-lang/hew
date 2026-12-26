@@ -967,6 +967,19 @@ pub enum TypeExpr {
     Infer,
 }
 
+impl TypeExpr {
+    /// Whether an impl block may target this type: a named type, a tuple or
+    /// a fixed array.
+    #[must_use]
+    pub fn is_impl_target(&self) -> bool {
+        match self {
+            Self::Named { .. } | Self::Array { .. } => true,
+            Self::Tuple(elements) => !elements.is_empty(),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QualifiedAssocPath {
     pub base: Box<Spanned<TypeExpr>>,

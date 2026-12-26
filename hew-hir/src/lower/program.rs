@@ -204,11 +204,11 @@ pub fn lower_program(
             }
             Item::Impl(impl_decl) => {
                 // Impl methods are registered as `<SelfType>::<method>`.
-                if let TypeExpr::Named {
-                    type_args: target_type_args,
-                    ..
-                } = &impl_decl.target_type.0
-                {
+                if impl_decl.target_type.0.is_impl_target() {
+                    let target_type_args = match &impl_decl.target_type.0 {
+                        TypeExpr::Named { type_args, .. } => type_args.as_deref(),
+                        _ => None,
+                    };
                     let Some(name) = ctx.impl_target_symbol_owner(&impl_decl.target_type) else {
                         continue;
                     };
@@ -217,7 +217,6 @@ pub fn lower_program(
                     // `lower_impl_block`.
                     let symbol_name: std::borrow::Cow<str> = if impl_type_params.is_empty() {
                         let concrete_args: Vec<hew_types::ResolvedTy> = target_type_args
-                            .as_deref()
                             .unwrap_or(&[])
                             .iter()
                             .map(|a| ctx.lower_type(a))
@@ -1722,7 +1721,7 @@ pub fn lower_program(
                             ) {
                                 continue;
                             }
-                            if matches!(&impl_decl.target_type.0, TypeExpr::Named { .. }) {
+                            if impl_decl.target_type.0.is_impl_target() {
                                 let self_type_name = ctx
                                     .impl_target_symbol_owner(&impl_decl.target_type)
                                     .unwrap_or_else(|| "<unresolved>".to_string());

@@ -1,0 +1,6 @@
+import "../spans/through.hew";
+
+fn main() {
+    println(through((3, 4)));
+    println((3, 4).measure());
+}

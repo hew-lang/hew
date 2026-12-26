@@ -5281,6 +5281,47 @@ fn main() {
 
 You may add trait impls for builtin nominal types like `Vec`. (A bare inherent `impl Vec<T> { ... }` is reserved for stdlib and not available.)
 
+### Trait impl for a tuple or a fixed array
+
+A tuple or fixed array can have a trait, and a generic impl builds it from the
+parts:
+
+```hew
+trait Area {
+    fn area(self) -> i64;
+}
+
+impl Area for i64 {
+    fn area(self) -> i64 { self * self }
+}
+
+impl<A: Area, B: Area> Area for (A, B) {
+    fn area(self) -> i64 { self.0.area() + self.1.area() }
+}
+
+impl<T: Area> Area for [T; 3] {
+    fn area(self) -> i64 { self[0].area() + self[1].area() + self[2].area() }
+}
+
+fn main() {
+    println((1, 2).area());           // 5
+    println(((1, 2), 3).area());      // 14
+    let sides: [i64; 3] = [1, 2, 3];
+    println(sides.area());            // 14
+}
+```
+
+`(1, true).area()` is refused, because `bool` has no `Area`. Write one impl for
+each arity or length you need. `[1, 2, 3]` alone is a `Vec`, so an array needs
+its type written, as `sides` has. A value declared with an alias, such as
+`type Sides = [i64; 3]`, has the same methods.
+
+Nobody owns these types, so only the package that declares the trait can
+implement it for them. To give a tuple methods of your own, declare a trait of
+your own. Leave out `pub` and the methods stay inside the module; with `pub`,
+another package sees them once it imports the trait or its module. If two
+imported traits give a tuple the same method name, call `Area.area(value)`.
+
 ### Builtin Option/Result via match (no import)
 
 ```hew

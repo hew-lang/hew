@@ -39,8 +39,8 @@ Old spellings and layouts quoted below are history, not current guidance.
   supported yet. An `impl` for `instant` compiled, but its methods could not be
   called. An `impl` for `Vec<instant>` worked. Declare a record that holds the
   value, such as `type Deadline { at: instant; }`, and write the impl for the
-  record. An `impl` for a tuple, an array, a function type, `()` or `dyn Trait`
-  was already refused and now reports the same error.
+  record. An `impl` for a function type, `()` or `dyn Trait` was already refused
+  and now reports the same error.
 - Two impls of one trait for one type conflict when their trait arguments
   differ only in `instant` and `i64`, as `From<instant>` and `From<i64>` do
   (`E_CONFLICTING_IMPL`). A program that only made direct calls, such as

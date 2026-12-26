@@ -2951,8 +2951,7 @@ match.
 Traits define shared behaviour that types can implement. Hew has built-in marker traits and supports user-defined traits.
 
 An explicit trait impl must belong to the package defining the trait or the
-outer receiver type. An impl for a tuple, an array, a function type, `()`,
-`dyn Trait`, or a type that is or holds an `instant` is not supported yet and
+outer receiver type. An impl for a function type, `()`, `dyn Trait`, or a type that is or holds an `instant` is not supported yet and
 is refused with `E_IMPL_RECEIVER`; a named record holding the value can have
 one. A local type argument does not
 make a foreign receiver local: `Vec<Local>` still belongs to the standard
@@ -2975,6 +2974,69 @@ breaker.
 An impl's receiver must name a type: `impl<T> Trait for T` and `impl<T> T`
 are refused (`E_BLANKET_IMPL`), since a method call selects its impl by the
 receiver's type.
+
+**Tuples and fixed arrays.** A trait may be implemented for a tuple type or a
+fixed array type, whose element types may be the impl's own parameters. The
+arity and the length are part of the head, so `(A, B)`, `(A, B, C)` and
+`[T; 2]` are three disjoint receivers. The impl's bounds decide which values
+have the trait:
+
+```hew
+trait Encode {
+    fn encode(self) -> string;
+}
+
+impl Encode for i64 {
+    fn encode(self) -> string { f"{self}" }
+}
+
+impl<A: Encode, B: Encode> Encode for (A, B) {
+    fn encode(self) -> string { f"({self.0.encode()} {self.1.encode()})" }
+}
+
+fn main() {
+    println((1, (2, 3)).encode()); // (1 (2 3))
+}
+```
+
+No package owns a tuple or an array, whatever its elements. Three rules follow:
+
+- Only the package that defines the trait may implement it for one
+  (`E_ORPHAN_IMPL` otherwise). Every program therefore sees the same impls, and
+  overlapping heads are found where they are written.
+- An inherent `impl` on one is `E_ORPHAN_IMPL`. Methods come from a trait.
+- A dot call sees the traits of its own package, of the standard library, and
+  those its file imports by name or through their module. A trait private to a
+  module adds no methods outside it, and a trait reached only through a
+  dependency adds none until it is imported. When two visible traits provide
+  the name, the call is `E_AMBIGUOUS_METHOD`; `Trait.method(value)` or a
+  generic bound chooses.
+
+**Aliases.** A value declared with a type alias has the target's impls as well
+as those written on the alias:
+
+```hew
+type Point = (i64, i64);
+
+trait Named {
+    fn name(self) -> string;
+}
+
+impl Named for (i64, i64) {
+    fn name(self) -> string { f"{self.0}, {self.1}" }
+}
+
+fn main() {
+    let p: Point = (1, 2);
+    println(p.name()); // 1, 2
+}
+```
+
+An impl written on the alias itself answers method calls on values declared with
+the alias, ahead of the target's method of the same name. It does not apply to the target type, and it does not satisfy a bound
+or a `dyn Trait` conversion, because both see the target. An alias and its target
+are one type, so implementing a trait for both is `E_CONFLICTING_IMPL`. Write the
+impl on the target unless only the alias should have the methods.
 
 **Trait declaration:**
 

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use hew_parser::ast::Symbol;
 
-use crate::{DefId, ReceiverInstance, Ty, TypeHead};
+use crate::{DefId, ReceiverHead, ReceiverInstance, Ty};
 
 /// Whose method a declaration is: the receiver type's own (`impl T`, a type
 /// body method) or a trait's (`impl Trait for T`, a materialized default).
@@ -31,7 +31,7 @@ pub enum MethodSelection {
 /// proves applicability against its impl rows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DispatchTable {
-    by_head: HashMap<(TypeHead, Symbol), Vec<(MethodOwner, DefId)>>,
+    by_head: HashMap<(ReceiverHead, Symbol), Vec<(MethodOwner, DefId)>>,
     specialized: HashMap<(ReceiverInstance, Symbol), Vec<(MethodOwner, DefId)>>,
 }
 
@@ -64,12 +64,16 @@ impl DispatchTable {
     /// File a method serving every instance of `head`.
     pub fn insert_generic(
         &mut self,
-        head: TypeHead,
+        head: impl Into<ReceiverHead>,
         owner: MethodOwner,
         name: Symbol,
         method: DefId,
     ) {
-        file(self.by_head.entry((head, name)).or_default(), owner, method);
+        file(
+            self.by_head.entry((head.into(), name)).or_default(),
+            owner,
+            method,
+        );
     }
 
     /// File a method with an explicit receiver pattern or exact instance.
@@ -89,9 +93,10 @@ impl DispatchTable {
 
     pub(super) fn instances(
         &self,
-        head: TypeHead,
+        head: impl Into<ReceiverHead>,
         method: Symbol,
     ) -> impl Iterator<Item = &ReceiverInstance> {
+        let head = head.into();
         self.specialized.keys().filter_map(move |(instance, name)| {
             (instance.head == head && *name == method).then_some(instance)
         })
@@ -101,7 +106,7 @@ impl DispatchTable {
     #[must_use]
     pub fn inherent_method(
         &self,
-        head: TypeHead,
+        head: impl Into<ReceiverHead>,
         instance: Option<&ReceiverInstance>,
         name: Symbol,
     ) -> Option<DefId> {
@@ -110,7 +115,7 @@ impl DispatchTable {
         specialized
             .into_iter()
             .flatten()
-            .chain(self.by_head.get(&(head, name)).into_iter().flatten())
+            .chain(self.by_head.get(&(head.into(), name)).into_iter().flatten())
             .find_map(|(owner, method)| (*owner == MethodOwner::Inherent).then_some(*method))
     }
 
@@ -118,8 +123,9 @@ impl DispatchTable {
     /// included.
     pub fn methods_of(
         &self,
-        head: TypeHead,
+        head: impl Into<ReceiverHead>,
     ) -> impl Iterator<Item = (Symbol, MethodOwner, DefId)> + '_ {
+        let head = head.into();
         let generic = self
             .by_head
             .iter()
@@ -160,6 +166,7 @@ impl DispatchTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TypeHead;
 
     fn ids() -> (TypeHead, DefId, DefId, DefId, DefId) {
         (
@@ -193,11 +200,11 @@ mod tests {
         let special = DefId::for_test("dispatch.T$$i64::show");
         let name = Symbol::intern("show");
         let i64_box = ReceiverInstance {
-            head,
+            head: head.into(),
             args: vec![crate::ResolvedTy::I64],
         };
         let bool_box = ReceiverInstance {
-            head,
+            head: head.into(),
             args: vec![crate::ResolvedTy::Bool],
         };
         let mut table = DispatchTable::default();

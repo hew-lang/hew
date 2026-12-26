@@ -1,0 +1,11 @@
+[[case]]
+id = "alias-structural-receivers"
+intent = "A value declared with an alias of a tuple, array or primitive has the target's trait methods, called directly, by trait name, through a bound, as a trait object, from a trait default and with `var self`; the alias's own impl answers first."
+source = "cases/alias-structural-receivers.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "pair 1, pair 3, row 5\npair 1 pair 1, pair 3 pair 3, row 5 row 5, num 7 num 7\npair 1, pair 3, row 5, num 7\npair 1, pair 3, row 5, num 7\npair 1\npair 3\nrow 5\nnum 7\nnum 9, num 8\nnum 8, num 9\nlabel, label, num 7\n"
+exit = 0

@@ -1,0 +1,5 @@
+import "../shapes/area.hew";
+
+fn main() {
+    println((3, 4).hidden());
+}

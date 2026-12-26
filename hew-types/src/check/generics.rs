@@ -690,6 +690,10 @@ impl Checker {
             if marker == Some(MarkerTrait::Send) {
                 self.explain_written_generator(resolved_arg, &mut msg, &mut suggestions);
             }
+            let on_alias = self.alias_impls_of_bound(resolved_arg, bound);
+            if !on_alias.is_empty() {
+                suggestions = on_alias;
+            }
             self.report_error_with_suggestions(
                 TypeErrorKind::BoundsNotSatisfied,
                 span,
@@ -1434,10 +1438,7 @@ impl Checker {
         let Some(origin) = &sig.impl_method else {
             return true;
         };
-        let args = match receiver {
-            Ty::Named { args, .. } => args.as_slice(),
-            _ => &[],
-        };
+        let args = receiver.impl_receiver_args();
         let Some(mut substitutions) = crate::method_resolution::impl_receiver_substitution(
             &origin.receiver_parameters,
             &origin.receiver_args,

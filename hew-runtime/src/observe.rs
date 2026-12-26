@@ -530,7 +530,9 @@ impl DispatchNow {
     }
 }
 
-/// The turn the calling thread shows as running.
+/// The turn the calling thread shows as running. Only stack-switching fiber
+/// runs read it, to start as part of the turn that starts them.
+#[cfg(hew_stack_switch)]
 pub(crate) fn dispatch_now() -> DispatchNow {
     DISPATCH_SHARDS[current_shard()].now()
 }

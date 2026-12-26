@@ -64,6 +64,11 @@ jobs:
       - name: Install LLVM
         uses: ./.github/actions/setup-llvm
 
+      # native_manifest_e2e reads a relocated object's line table back with gdb.
+      - name: Install debugger
+        timeout-minutes: 5
+        run: .github/scripts/install-ubuntu-packages.sh gdb
+
       - name: Compile, run, and measure the runtime corpus
         env:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only

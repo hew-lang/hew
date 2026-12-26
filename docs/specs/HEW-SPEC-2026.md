@@ -2973,7 +2973,12 @@ when its clause names a trait it has only conditionally.
 A type with its own impl of a trait satisfies the trait only through that
 impl, never through an impl of a subtrait: with `trait Shown: Display` and
 `impl<T> Shown for Wrap<T>`, `Wrap<T>` is `Display` only where
-`impl<T: Display> Display for Wrap<T>` applies.
+`impl<T: Display> Display for Wrap<T>` applies. A call that satisfies a
+bound through an impl of the bound's trait also needs each supertrait impl of
+the argument's own type to apply: passing `Wrap<Plain>` to `fn g<U: Shown>` is
+refused at the argument (`E_TRAIT_BOUND`), and a generic caller that passes
+`Wrap<T>` on is checked at each of its instances, while `Wrap<i64>` is
+accepted.
 
 **Trait declaration:**
 

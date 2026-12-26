@@ -1088,6 +1088,20 @@ impl Checker {
             GenericRequirementKind::Service(operation) => {
                 self.check_service_contract(concrete, *operation, span, service)?
             }
+            GenericRequirementKind::Supertrait { bound, supertrait } => {
+                let error = self.supertrait_unmet_error(*bound, *supertrait, concrete, span)?;
+                match pending {
+                    Some(_) => error.with_note_source(
+                        requirement.span.clone(),
+                        format!(
+                            "in this instantiation this argument is a `{}`",
+                            concrete.user_facing()
+                        ),
+                        requirement.source_module.clone(),
+                    ),
+                    None => error,
+                }
+            }
             GenericRequirementKind::ActorOperand(operand) => {
                 let error = self.actor_operand_error(concrete, *operand, span.clone())?;
                 match pending {
@@ -1346,6 +1360,9 @@ impl Checker {
             | GenericRequirementKind::Ordering(..)
             | GenericRequirementKind::MachinePayload(_)
             | GenericRequirementKind::Service(_) => true,
+            GenericRequirementKind::Supertrait { supertrait, .. } => {
+                !self.type_satisfies_bound(concrete, &TraitRef::bare(supertrait))
+            }
             GenericRequirementKind::CaptureSnapshot { .. } => !self.capture_is_cloneable(concrete),
             GenericRequirementKind::CaptureCopy { .. } => {
                 self.place_read_transfers_ownership(concrete)

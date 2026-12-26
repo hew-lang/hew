@@ -1029,6 +1029,7 @@ impl Checker {
 
         let prepared_depth = self.prepared_inputs.len();
         let enclosing_projections = self.deferred_argument_projections.replace(Vec::new());
+        let mut argument_spans = Vec::new();
         match arg_application {
             SignatureArgApplication::PositionalOnly { arity_context }
             | SignatureArgApplication::FunctionLike { arity_context, .. }
@@ -1052,6 +1053,7 @@ impl Checker {
                     for (i, arg) in args.iter().enumerate() {
                         if let Some(param_ty) = freshened_params.get(i) {
                             let (expr, sp) = arg.expr();
+                            argument_spans.push((i, sp.clone()));
                             self.check_positional_argument(sig, i, (expr, sp), param_ty);
                             self.record_declared_argument_consumption(sig, i, expr, sp);
                         }
@@ -1079,6 +1081,7 @@ impl Checker {
                     let (expr, sp) = arg.expr();
                     match slots.get(i).copied().flatten() {
                         Some(slot) => {
+                            argument_spans.push((slot, sp.clone()));
                             self.check_against(expr, sp, &freshened_params[slot]);
                             self.record_declared_argument_consumption(sig, slot, expr, sp);
                         }
@@ -1102,7 +1105,9 @@ impl Checker {
         self.deferred_argument_projections = enclosing_projections;
 
         self.reject_interceptor_return(&freshened_ret, span);
+        let enclosing_arguments = std::mem::replace(&mut self.bound_argument_spans, argument_spans);
         self.enforce_signature_bounds(sig, &resolved_type_args, span);
+        self.bound_argument_spans = enclosing_arguments;
         if let Some(GenericCallee::Function { declaration }) = &callee {
             self.note_display_builtin_call(*declaration, &resolved_type_args);
         }

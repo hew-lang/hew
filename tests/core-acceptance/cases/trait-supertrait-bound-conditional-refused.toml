@@ -1,0 +1,19 @@
+[[case]]
+id = "trait-supertrait-bound-conditional-refused"
+intent = "A call whose type satisfies a `Shown: Display` bound through an unbounded `impl<T> Shown for Wrap<T>`, but whose own `Display` impl does not apply, is refused at the argument, directly or at the generic caller's instance."
+source = "cases/trait-supertrait-bound-conditional-refused.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 39
+column = 20
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 40
+column = 13

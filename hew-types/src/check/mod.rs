@@ -3450,6 +3450,7 @@ impl Checker {
             checking_trait_default: self.checking_trait_default,
             default_receiver_uses: self.default_receiver_uses.clone(),
             rendering_display: self.rendering_display,
+            bound_argument_spans: self.bound_argument_spans.clone(),
             conditional_defaults: self.conditional_defaults.clone(),
             unavailable_default_bodies: self.unavailable_default_bodies.clone(),
             impl_alias_scopes: self.impl_alias_scopes.clone(),

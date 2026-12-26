@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-supertrait-bound-conditional"
+intent = "A `Shown: Display` bound accepts `Wrap<i64>` through an unbounded `impl<T> Shown for Wrap<T>` because its conditional `Display` impl applies, directly and through a generic caller."
+source = "cases/trait-supertrait-bound-conditional.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "W(1)/s\nW(2)/s\nW(x)/s\n"
+exit = 0

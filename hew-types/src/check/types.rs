@@ -2911,6 +2911,12 @@ pub(super) enum GenericRequirementKind {
     ActorOperand(super::calls::ActorOperand),
     /// An import or offer whose actor is supplied by a generic caller.
     Service(crate::runtime_call::ServiceOp),
+    /// A type satisfies a bound whose trait lists `supertrait`, and has an
+    /// impl of `supertrait` of its own that may apply only conditionally.
+    Supertrait {
+        bound: crate::DefId,
+        supertrait: crate::DefId,
+    },
 }
 
 /// A closure body taking a `ty` out of the capture `binding`, where a type
@@ -4762,6 +4768,9 @@ pub struct Checker {
     /// Nesting depth of `Display` rendering checks, during which such proofs
     /// are recorded.
     pub(super) rendering_display: u32,
+    /// The formal slot and span of each argument of the call whose bounds
+    /// are being enforced.
+    pub(super) bound_argument_spans: Vec<(usize, Span)>,
     /// Inherited defaults lowered for a receiver that names the impl's
     /// parameters, decided once every body is checked.
     pub(super) conditional_defaults: Vec<ConditionalDefault>,
@@ -5320,6 +5329,7 @@ impl Checker {
             checking_trait_default: None,
             default_receiver_uses: HashSet::new(),
             rendering_display: 0,
+            bound_argument_spans: Vec::new(),
             conditional_defaults: Vec::new(),
             unavailable_default_bodies: HashSet::new(),
             impl_alias_scopes: Vec::new(),

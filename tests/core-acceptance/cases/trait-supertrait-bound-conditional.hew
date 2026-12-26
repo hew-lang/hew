@@ -1,0 +1,37 @@
+// A `Shown: Display` bound accepts a type whose `Shown` impl is unbounded
+// wherever its conditional `Display` impl applies: `Wrap<i64>` renders through
+// `impl<T: Display> Display for Wrap<T>`, directly and through a generic
+// caller.
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Wrap<T> {
+    fn fmt(self) -> string {
+        f"W({self.v})"
+    }
+}
+
+trait Shown: Display {
+    fn shown(self) -> string;
+}
+
+impl<T> Shown for Wrap<T> {
+    fn shown(self) -> string {
+        "s"
+    }
+}
+
+fn render<U: Shown>(u: U) -> string {
+    f"{u}/{u.shown()}"
+}
+
+fn forward<T>(w: Wrap<T>) -> string {
+    render(w)
+}
+
+fn main() {
+    println(render(Wrap { v: 1 }));
+    println(forward(Wrap { v: 2 }));
+    println(forward(Wrap { v: "x" }));
+}

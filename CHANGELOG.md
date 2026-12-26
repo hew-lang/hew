@@ -147,7 +147,8 @@
 - An impl of a subtrait no longer proves a supertrait the type implements
   itself: with `trait Shown: Display` and `impl<T> Shown for Wrap<T>`,
   rendering a `Wrap<T>` whose `Display` impl is conditional reports
-  `E_TRAIT_BOUND` instead of failing inside the compiler.
+  `E_TRAIT_BOUND` instead of failing inside the compiler, as does passing a
+  `Wrap<Plain>` to a `U: Shown` bound, directly or through a generic caller.
 - `math.min`, `math.max` and `math.abs` work inside a generic body such as
   `fn bigger<T: Num>(a: T, b: T) -> T { math.max(a, b) }`, where they failed
   inside the compiler, and at every `Num` type: all integer widths, signed

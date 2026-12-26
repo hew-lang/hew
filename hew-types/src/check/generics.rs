@@ -1,5 +1,5 @@
 use super::effects::{SendOperand, SendProjection};
-use super::types::MethodReceiver;
+use super::types::{GenericRequirementKind, MethodReceiver};
 #[allow(
     clippy::wildcard_imports,
     reason = "submodules mirror the legacy check namespace during the split"
@@ -570,15 +570,35 @@ impl Checker {
                 });
                 continue;
             }
+            let argument = self.bound_argument_span(params, param, span);
             self.report_unsatisfied_type_param_bounds(
                 param,
                 &param_bounds,
                 &resolved_arg,
-                span,
+                (span, &argument),
                 required_by,
                 &send_operands,
             );
         }
+    }
+
+    /// The argument whose type `param` came from, where the call names one.
+    fn bound_argument_span(
+        &self,
+        params: &[crate::CallableParameter<Ty>],
+        param: crate::ParamHead,
+        call: &Span,
+    ) -> Span {
+        params
+            .iter()
+            .position(|formal| Self::ty_mentions_type_params(&formal.ty, &[param]))
+            .and_then(|slot| {
+                self.bound_argument_spans
+                    .iter()
+                    .find(|(known, _)| *known == slot)
+                    .map(|(_, argument)| argument.clone())
+            })
+            .unwrap_or_else(|| call.clone())
     }
 
     pub(super) fn drain_deferred_bound_checks(&mut self) {
@@ -598,7 +618,7 @@ impl Checker {
                 entry.type_param,
                 &entry.bounds,
                 &resolved_arg,
-                &entry.span,
+                (&entry.span, &entry.span),
                 entry.required_by.as_deref(),
                 &entry.send_operands,
             );
@@ -613,7 +633,7 @@ impl Checker {
         param: crate::ParamHead,
         bounds: &[TraitRef],
         resolved_arg: &Ty,
-        span: &Span,
+        (span, argument): (&Span, &Span),
         required_by: Option<&str>,
         send_operands: &[SendOperand],
     ) {
@@ -644,6 +664,7 @@ impl Checker {
                     resolved_arg,
                     span,
                 );
+                self.require_bound_supertraits(bound.trait_id, resolved_arg, argument);
                 self.report_unsatisfied_assoc_type_bindings(param, bound, resolved_arg, span);
                 continue;
             }
@@ -708,6 +729,61 @@ impl Checker {
                 suggestions,
             );
         }
+    }
+
+    /// A type satisfies a bound through its impl of the bound's trait, which
+    /// is accepted whenever the type has an impl of each supertrait at all.
+    /// The callee relies on the supertraits too, so each one the type
+    /// implements itself must apply to it: now for a concrete type, and at
+    /// each instance for one that names the caller's parameters.
+    fn require_bound_supertraits(&mut self, bound: crate::DefId, ty: &Ty, span: &Span) {
+        for supertrait in self.trait_closure(bound).into_iter().skip(1) {
+            if crate::DefTable::as_predicate(supertrait).is_some()
+                || !self.has_trait_impl(ty, supertrait)
+            {
+                continue;
+            }
+            if ty.has_type_parameters() {
+                self.record_generic_requirement(
+                    GenericRequirementKind::Supertrait { bound, supertrait },
+                    ty,
+                    span,
+                );
+            } else if let Some(error) = self.supertrait_unmet_error(bound, supertrait, ty, span) {
+                self.errors.push(error);
+            }
+        }
+    }
+
+    /// The refusal of a concrete `ty` that satisfies `bound` but not the
+    /// impl of its `supertrait` it has.
+    pub(super) fn supertrait_unmet_error(
+        &mut self,
+        bound: crate::DefId,
+        supertrait: crate::DefId,
+        ty: &Ty,
+        span: &Span,
+    ) -> Option<TypeError> {
+        if self.type_satisfies_bound(ty, &TraitRef::bare(supertrait)) {
+            return None;
+        }
+        let shown = ty.user_facing();
+        let bound = self.defs.display(bound).to_string();
+        let supertrait = self.defs.display(supertrait).to_string();
+        Some(
+            TypeError::new(
+                TypeErrorKind::BoundsNotSatisfied,
+                span.clone(),
+                format!(
+                    "type `{shown}` does not implement `{supertrait}`, which its `{bound}` \
+                     bound requires: `{shown}: {supertrait}` holds only conditionally"
+                ),
+            )
+            .with_suggestion(format!(
+                "pass a type whose `{supertrait}` impl applies, or bound the impl of \
+                 `{bound}` so that `{shown}: {supertrait}` holds wherever it applies"
+            )),
+        )
     }
 
     fn report_missing_dispatchable_supertrait_impls(

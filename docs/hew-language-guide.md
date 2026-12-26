@@ -4137,7 +4137,7 @@ fn main() {
 } // Bob
 ```
 
-Declare the impl as `impl Trait for Type`, bound the parameter `<T: Trait>`, and call the method on the param. Monomorphized per concrete type. A bare `impl Type { ... }` does not satisfy the bound — always write `impl Trait for Type`.
+Declare the impl as `impl Trait for Type`, bound the parameter `<T: Trait>`, and call the method on the param. Monomorphized per concrete type. A type whose own `impl Type { ... }` declares the trait's methods with its signatures satisfies the bound too, but only `impl Trait for Type` states the intent, inherits default methods, and works for a trait with associated types, generic methods or no required method.
 
 ### Arithmetic traits (experimental)
 

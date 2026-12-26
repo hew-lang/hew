@@ -1988,6 +1988,11 @@ pub fn lower_program(
         );
     }
 
+    // A materialized trait default sits in its impl's module but indexes the
+    // trait's file.
+    diagnostic_source_modules.retain(|id, _| !ctx.root_item_ids.contains(id));
+    diagnostic_source_modules.extend(std::mem::take(&mut ctx.default_body_modules));
+
     // An `#[extern_symbol]` method declares its C boundary with its own Hew
     // signature. Emit one extern declaration per dispatched method so later
     // stages read the declared parameters, their `consume` dispositions and
@@ -2109,11 +2114,7 @@ pub fn lower_program(
         checked_sites: ctx.checked_sites,
         indexed_place_operations: ctx.indexed_place_operations,
         items,
-        diagnostic_source_modules: {
-            let mut modules = diagnostic_source_modules;
-            modules.extend(ctx.default_source_modules);
-            modules
-        },
+        diagnostic_source_modules,
         item_files: ctx.item_files,
         item_receivers: ctx.item_receivers,
         root_item_ids: ctx.root_item_ids,

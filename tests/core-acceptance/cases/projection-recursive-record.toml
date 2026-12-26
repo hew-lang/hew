@@ -1,0 +1,11 @@
+[[case]]
+id = "projection-recursive-record"
+intent = "A record may hold itself through its own associated type when a heap container bounds its size"
+source = "cases/projection-recursive-record.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "false\n1\n4\n5\n"
+exit = 0

@@ -1,0 +1,19 @@
+trait Source {
+    type Item;
+}
+
+type Held<S: Source> {
+    item: S.Item;
+}
+
+type Endless {
+    held: Held<i64>;
+}
+
+impl Source for i64 {
+    type Item = Endless;
+}
+
+fn main() {
+    println(1);
+}

@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-parameter-bounds"
+intent = "Bounds declared on a trait's own parameters hold in its defaults"
+source = "cases/trait-default-parameter-bounds.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "key\n<key> i1\ntrue\n2\n8\n<8> i2\nfalse\n1\n"
+exit = 0

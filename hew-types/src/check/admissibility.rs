@@ -317,13 +317,7 @@ fn primitive_copy_layout_member_on_path(
             Some((elem_size.checked_mul(count)?, elem_align))
         }
         _ => {
-            let subst: HashMap<crate::ParamHead, Ty> = type_def
-                .type_params
-                .iter()
-                .zip(type_args.iter())
-                .map(|(param, arg)| (*param, arg.clone()))
-                .collect();
-            let instantiated = ty.substitute_type_params_parallel(&subst);
+            let instantiated = types.member(ty, &type_def.type_params, type_args);
             primitive_copy_layout_on_path(&instantiated, types, visiting, walk)
         }
     }
@@ -977,7 +971,7 @@ impl Checker {
         type_defs: &HashMap<crate::NominalId, TypeDef>,
         fn_sigs: &HashMap<crate::DefId, FnSig>,
     ) {
-        let types = TypeDefView::new(&self.defs, type_defs);
+        let types = TypeDefView::new(&self.defs, type_defs, &self.registry.associated_types);
         // Collect known trait names before the mutable borrow on
         // `method_call_receiver_kinds` to avoid a split-borrow conflict.
         let known_trait_names: HashSet<String> = self
@@ -1100,17 +1094,10 @@ impl Checker {
             MarkerTrait::Eq => crate::ValueCapability::Eq,
             _ => return self.registry.implements_marker(ty, marker),
         };
-        if let Ty::Named {
-            head: crate::TypeHead::Param(param),
-            args,
-        } = ty
-        {
-            if args.is_empty() {
-                return self.param_carries_marker(param.id, marker);
-            }
+        if let Some(available) = self.abstract_type_carries_marker(ty, marker) {
+            return available;
         }
-        let ty = self.subst.resolve(ty).materialize_literal_defaults();
-        let Ok(resolved) = crate::ResolvedTy::from_ty(&ty) else {
+        let Some(resolved) = self.resolved_value_type(ty) else {
             return false;
         };
         crate::TypeFactService::new(self.type_fact_context_with_selection(), BTreeMap::new())
@@ -1221,15 +1208,15 @@ impl Checker {
         &self,
         ty: &Ty,
     ) -> Result<(ValueClass, CloneKind), ClassError> {
-        let resolved = self.subst.resolve(ty).materialize_literal_defaults();
-        // The enclosing item's own parameters render as abstract parameters
-        // rather than as user nominals, so an in-scope `T` reaches the class
-        // rule as the parameter it is and refuses with `TypeParam` instead of
-        // as a declaration nobody wrote.
+        // The enclosing item's own parameters and their associated types
+        // render as abstract parameters rather than as user nominals, so an
+        // in-scope `T` reaches the class rule as the parameter it is and
+        // refuses with `TypeParam` instead of as a declaration nobody wrote.
         let rendered =
-            ResolvedTy::from_ty(&resolved).map_err(|_| ClassError::UnknownDeclaration {
-                name: resolved.user_facing().to_string(),
-            })?;
+            self.resolved_value_type(ty)
+                .ok_or_else(|| ClassError::UnknownDeclaration {
+                    name: self.subst.resolve(ty).user_facing().to_string(),
+                })?;
         crate::value_class::classify_ty(
             &rendered,
             &crate::value_class::ClassContext::new(&self.class_declarations()),
@@ -1317,6 +1304,22 @@ impl Checker {
         }
     }
 
+    /// What stops `operation` from copying the `part` of type `ty`. When a type
+    /// parameter's bound answers, each instantiation owes the copy.
+    pub(super) fn copied_element_blocker(
+        &mut self,
+        ty: &Ty,
+        operation: &str,
+        part: &'static str,
+        span: &Span,
+    ) -> Option<ElementCopyBlocker> {
+        let blocker = self.element_clone_blocker(ty);
+        if blocker.is_none() {
+            self.require_element_copy(operation, part, ty, span);
+        }
+        blocker
+    }
+
     /// A copy-requiring operation reached a value whose type is a type
     /// parameter with no `Clone` bound. The declaration, not whichever
     /// instantiation happens to be copyable, owns that obligation (spec
@@ -1380,15 +1383,11 @@ impl Checker {
     /// A parameter without a `Clone` bound therefore iterates by borrow at
     /// every instantiation; copy-requiring APIs report the missing bound.
     fn clone_proven_element(&self, ty: &Ty) -> bool {
+        if let Some(proven) = self.abstract_type_carries_marker(ty, MarkerTrait::Clone) {
+            return proven;
+        }
         match ty {
-            Ty::Named { head, args } => {
-                if let crate::TypeHead::Param(param) = head {
-                    if !self.param_carries_marker(param.id, MarkerTrait::Clone) {
-                        return false;
-                    }
-                }
-                args.iter().all(|arg| self.clone_proven_element(arg))
-            }
+            Ty::Named { args, .. } => args.iter().all(|arg| self.clone_proven_element(arg)),
             Ty::Tuple(items) => items.iter().all(|item| self.clone_proven_element(item)),
             Ty::Array(elem, _) | Ty::Slice(elem) => self.clone_proven_element(elem),
             _ => true,
@@ -1405,7 +1404,9 @@ impl Checker {
         if matches!(resolved, Ty::Error) {
             return false;
         }
-        let Some(blocker) = self.element_clone_blocker(&resolved) else {
+        let Some(blocker) =
+            self.copied_element_blocker(&resolved, "xs[a..b]", "vector's elements", span)
+        else {
             return true;
         };
         if let Some(param) = blocker.unbounded_param() {
@@ -1433,7 +1434,9 @@ impl Checker {
     /// so an element with no clone has no `append`; moving the elements one
     /// by one with the consuming iterator is the way to join them.
     pub(super) fn validate_vec_append_element_clone_type(&mut self, ty: &Ty, span: &Span) -> bool {
-        let Some(blocker) = self.element_clone_blocker(ty) else {
+        let Some(blocker) =
+            self.copied_element_blocker(ty, "Vec.append", "vector's elements", span)
+        else {
             return true;
         };
         if let Some(param) = blocker.unbounded_param() {
@@ -1473,11 +1476,11 @@ impl Checker {
             return self.vec_iteration_element_mode(&resolved, span);
         }
         let Some(blocker) = self.element_clone_blocker(&resolved) else {
-            return Some(if self.clone_proven_element(&resolved) {
-                VecIterationMode::Clone
-            } else {
-                VecIterationMode::Borrow
-            });
+            if !self.clone_proven_element(&resolved) {
+                return Some(VecIterationMode::Borrow);
+            }
+            self.require_element_copy("Vec.get", "element", &resolved, span);
+            return Some(VecIterationMode::Clone);
         };
         if let Some(param) = blocker.unbounded_param() {
             let param = param.to_string();
@@ -1509,9 +1512,11 @@ impl Checker {
         span: &Span,
     ) {
         let type_param_bounds = self.active_param_bounds();
+        let owner = self.current_callable_declaration();
         self.deferred_collection_value_copy
             .entry(SpanKey::in_module(span, self.current_module_idx))
             .or_insert_with(|| super::types::DeferredCollectionValueCopy {
+                owner,
                 span: span.clone(),
                 val_ty: ty.clone(),
                 collection,
@@ -1541,7 +1546,14 @@ impl Checker {
             self.defer_collection_value_copy(ty, collection, operation, span);
             return true;
         }
-        if let Some(blocker) = self.element_clone_blocker(ty) {
+        let part = if collection == BuiltinType::HashMap {
+            "map's values"
+        } else {
+            "set's elements"
+        };
+        if let Some(blocker) =
+            self.copied_element_blocker(ty, operation.trim_end_matches("()"), part, span)
+        {
             if let Some(param) = blocker.unbounded_param() {
                 let param = param.to_string();
                 let operation = operation.to_string();
@@ -1704,7 +1716,10 @@ impl Checker {
         self.validate_hashset_element_type(elem_ty, span)
     }
 
+    /// The type of a declaration's member at one instance, each associated type
+    /// it names projected where an impl answers it.
     pub(super) fn instantiate_type_def_member(
+        &self,
         ty: &Ty,
         type_params: &[crate::ParamHead],
         type_args: &[Ty],
@@ -1714,7 +1729,7 @@ impl Checker {
             .zip(type_args.iter())
             .map(|(p, a)| (*p, a.clone()))
             .collect();
-        ty.substitute_type_params_parallel(&map)
+        self.project_assoc_types(&ty.substitute_type_params_parallel(&map))
     }
 
     pub(super) fn vec_element_has_copy_layout(&self, elem_ty: &Ty) -> bool {
@@ -1787,16 +1802,16 @@ impl Checker {
                 };
                 let result = type_def.fields.values().any(|field_ty| {
                     let field_ty =
-                        Self::instantiate_type_def_member(field_ty, &type_def.type_params, args);
+                        self.instantiate_type_def_member(field_ty, &type_def.type_params, args);
                     self.vec_element_contains_fn_value_on_graph(&field_ty, walk)
                 }) || type_def.variants.values().any(|variant| match variant {
                     VariantDef::Unit => false,
                     VariantDef::Tuple(tys) => tys.iter().any(|ty| {
-                        let ty = Self::instantiate_type_def_member(ty, &type_def.type_params, args);
+                        let ty = self.instantiate_type_def_member(ty, &type_def.type_params, args);
                         self.vec_element_contains_fn_value_on_graph(&ty, walk)
                     }),
                     VariantDef::Struct(fields) => fields.iter().any(|(_, ty)| {
-                        let ty = Self::instantiate_type_def_member(ty, &type_def.type_params, args);
+                        let ty = self.instantiate_type_def_member(ty, &type_def.type_params, args);
                         self.vec_element_contains_fn_value_on_graph(&ty, walk)
                     }),
                 });
@@ -2084,7 +2099,7 @@ impl Checker {
                     }
                     let fields_ok = type_def.fields.values().all(|field| {
                         let supplied = matches!(field, Ty::Named { head: crate::TypeHead::Param(_), args } if args.is_empty());
-                        let field = Self::instantiate_type_def_member(field, &type_def.type_params, args);
+                        let field = self.instantiate_type_def_member(field, &type_def.type_params, args);
                         self.rc_payload_clone_drop_supported_member(&field, supplied, walk)
                     });
                     let variants_ok = fields_ok
@@ -2092,14 +2107,14 @@ impl Checker {
                             VariantDef::Unit => true,
                             VariantDef::Tuple(fields) => fields.iter().all(|field| {
                                 let supplied = matches!(field, Ty::Named { head: crate::TypeHead::Param(_), args } if args.is_empty());
-                                let field = Self::instantiate_type_def_member(field, &type_def.type_params, args);
+                                let field = self.instantiate_type_def_member(field, &type_def.type_params, args);
                                 self.rc_payload_clone_drop_supported_member(
                                     &field, supplied, walk,
                                 )
                             }),
                             VariantDef::Struct(fields) => fields.iter().all(|(_, field)| {
                                 let supplied = matches!(field, Ty::Named { head: crate::TypeHead::Param(_), args } if args.is_empty());
-                                let field = Self::instantiate_type_def_member(field, &type_def.type_params, args);
+                                let field = self.instantiate_type_def_member(field, &type_def.type_params, args);
                                 self.rc_payload_clone_drop_supported_member(
                                     &field, supplied, walk,
                                 )
@@ -2860,6 +2875,7 @@ mod tests {
                 methods: vec![],
                 associated_types: vec![],
                 type_params: vec![],
+                bounds: ParamBounds::default(),
             },
         );
 

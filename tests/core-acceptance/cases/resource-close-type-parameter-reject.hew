@@ -1,0 +1,15 @@
+#[resource]
+type Handle {
+    id: i64;
+}
+
+impl Handle {
+    fn close<T>(consume self) {
+        println(self.id);
+    }
+}
+
+fn main() {
+    let handle = Handle { id: 1 };
+    println(handle.id);
+}

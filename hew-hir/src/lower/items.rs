@@ -376,8 +376,7 @@ impl LowerCtx<'_> {
                 continue;
             };
             // Injected builtin impls are lowered at index 0 but their bodies
-            // index `std/builtins.hew`, so they are not root items. Default
-            // methods (below) take the origin of the trait's source.
+            // index `std/builtins.hew`, so they are not root items.
             if self.current_module_idx == 0 && !self.lowering_injected_items {
                 self.root_item_ids.insert(hir_method.id);
             }
@@ -466,26 +465,30 @@ impl LowerCtx<'_> {
                                 ));
                             }
                         }
-                        let receiver = self.current_impl_self_ty.clone().expect("impl receiver");
                         let previous_default = self.current_default_body.replace(body);
-                        let hir_method =
-                            self.with_default_bindings(default_method, body, &receiver, |ctx| {
-                                ctx.lower_fn_with_name_and_impl_params(
-                                    &fn_decl,
-                                    &symbol,
-                                    default_method.method.span.clone(),
-                                    &type_params,
-                                    Some(body),
-                                )
-                            });
+                        let hir_method = self.with_default_bindings(default_method, body, |ctx| {
+                            ctx.lower_fn_with_name_and_impl_params(
+                                &fn_decl,
+                                &symbol,
+                                default_method.method.span.clone(),
+                                &type_params,
+                                Some(body),
+                            )
+                        });
                         self.current_default_body = previous_default;
                         let Some(hir_method) = hir_method else {
                             continue;
                         };
-                        // The body and its span belong to the trait's file.
+                        if self.validate_impl_body_plan(body, &symbol, &span) {
+                            self.impl_method_body_symbols
+                                .entry(body)
+                                .or_insert_with(|| symbol.clone());
+                        }
+                        // The body and its spans index the trait's file, not
+                        // the impl's.
                         match &default_method.source_module {
                             Some(module) => {
-                                self.default_source_modules
+                                self.default_body_modules
                                     .insert(hir_method.id, module.clone());
                             }
                             None if default_method.file_index == 0
@@ -494,11 +497,6 @@ impl LowerCtx<'_> {
                                 self.root_item_ids.insert(hir_method.id);
                             }
                             None => {}
-                        }
-                        if self.validate_impl_body_plan(body, &symbol, &span) {
-                            self.impl_method_body_symbols
-                                .entry(body)
-                                .or_insert_with(|| symbol.clone());
                         }
                         self.note_item_receiver(hir_method.id);
                         method_item_ids.push(hir_method.id);

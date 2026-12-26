@@ -1399,6 +1399,8 @@ pub enum TypeErrorKind {
     ForbiddenShadowing,
     /// Impl block violates the orphan rule: neither the type nor the trait is local
     OrphanImpl,
+    /// An impl for a type that cannot have one yet, such as a tuple
+    ImplReceiver,
     /// A written impl of `Send` or `Sync`, which the compiler derives
     DerivedPredicateImpl,
     /// An impl whose receiver is a bare type parameter
@@ -1992,6 +1994,7 @@ impl TypeErrorKind {
             Self::Shadowing => "Shadowing",
             Self::ForbiddenShadowing => "E_FORBIDDEN_SHADOWING",
             Self::OrphanImpl => "E_ORPHAN_IMPL",
+            Self::ImplReceiver => "E_IMPL_RECEIVER",
             Self::DerivedPredicateImpl => "E_DERIVED_PREDICATE_IMPL",
             Self::BlanketImpl => "E_BLANKET_IMPL",
             Self::PlatformLimitation => "E_TARGET_UNSUPPORTED",
@@ -2275,6 +2278,9 @@ impl TypeErrorKind {
                 "Local binding reuses the name of an actor field or module constant."
             }
             Self::OrphanImpl => "Trait `impl` violates the orphan rule: neither trait nor type is local.",
+            Self::ImplReceiver => {
+                "An `impl` was written for a type that cannot have one yet, such as a tuple."
+            }
             Self::DerivedPredicateImpl => {
                 "`Send`, `Sync` or `Num` was implemented by hand; the compiler decides them."
             }
@@ -2546,6 +2552,7 @@ impl TypeErrorKind {
             Self::Shadowing,
             Self::ForbiddenShadowing,
             Self::OrphanImpl,
+            Self::ImplReceiver,
             Self::DerivedPredicateImpl,
             Self::BlanketImpl,
             Self::PlatformLimitation,

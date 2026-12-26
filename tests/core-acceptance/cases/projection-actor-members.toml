@@ -1,0 +1,11 @@
+[[case]]
+id = "projection-actor-members"
+intent = "A generic actor keeps associated types in its fields, takes them as messages and replies with them"
+source = "cases/projection-actor-members.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "2\ng3\nh\nnone\n1\n8\n"
+exit = 0

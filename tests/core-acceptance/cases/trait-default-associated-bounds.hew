@@ -1,0 +1,128 @@
+// The bounds an associated type declares hold wherever the type is abstract:
+// in a trait default, in a generic function and through a nested projection.
+
+trait Source {
+    type Item: Display + Clone + Ord + Hash + Eq + Send;
+    fn get(self) -> Self.Item;
+    fn show(self) -> string {
+        f"<{self.get()}>"
+    }
+    fn twice(self) -> (Self.Item, Self.Item) {
+        let first = self.get();
+        let second = first.clone();
+        (first, second)
+    }
+    fn larger(self, other: Self.Item) -> Self.Item {
+        if self.get() < other { other } else { self.get() }
+    }
+    fn same(self, other: Self.Item) -> bool {
+        self.get() == other
+    }
+    fn distinct(self, other: Self.Item) -> i64 {
+        var seen: HashSet<Self.Item> = HashSet.new();
+        seen.insert(self.get());
+        seen.insert(self.get());
+        seen.insert(other);
+        seen.len()
+    }
+    fn first(self) -> Option<Self.Item> {
+        let items = [self.get()];
+        items.get(0)
+    }
+    fn captured(self) -> string {
+        let item = self.get();
+        let render = || f"[{item.clone()}]";
+        render() + render()
+    }
+    fn sent(self) -> i64 {
+        let item = self.get();
+        let steps = gen {
+            yield 1;
+            println(item);
+            yield 2;
+        };
+        drain(steps)
+    }
+}
+
+fn drain<G: Iterator<Item = i64> + Send>(consume steps: G) -> i64 {
+    var total = 0;
+    for step in steps {
+        total += step;
+    }
+    total
+}
+
+impl Source for i64 {
+    type Item = string;
+    fn get(self) -> string {
+        f"s{self}"
+    }
+}
+
+type Cell<T> {
+    value: T;
+}
+
+impl<T: Display + Clone + Ord + Hash + Eq + Send> Source for Cell<T> {
+    type Item = T;
+    fn get(self) -> T {
+        self.value.clone()
+    }
+}
+
+trait Outer {
+    type Inner: Source;
+    fn inner(self) -> Self.Inner;
+    fn nested(self) -> string {
+        let item = self.inner().get();
+        let copy = item.clone();
+        if item <= copy { f"{item}{copy}" } else { "unordered" }
+    }
+}
+
+impl Outer for bool {
+    type Inner = i64;
+    fn inner(self) -> i64 {
+        9
+    }
+}
+
+fn pair<S: Source>(source: S) -> (S.Item, S.Item) {
+    let first = source.get();
+    let second = first.clone();
+    (first, second)
+}
+
+fn count<S: Source>(source: S) -> i64 {
+    var counts: HashMap<S.Item, i64> = HashMap.new();
+    counts.insert(source.get(), 1);
+    counts.insert(source.get(), 2);
+    if source.get() >= source.get() { counts.len() } else { 0 }
+}
+
+fn nested<O: Outer>(outer: O) -> string {
+    let item = outer.inner().get();
+    f"{item.clone()}{item}"
+}
+
+fn main() {
+    println(3.show());
+    let (first, second) = 3.twice();
+    println(first + second);
+    println(3.larger("z"));
+    println(3.same("s3"));
+    println(3.distinct("s3"));
+    println(3.first() ?? "none");
+    println(3.captured());
+    println(3.sent());
+    let cell = Cell { value: 5 };
+    println(cell.show());
+    println(cell.larger(4));
+    println(cell.distinct(6));
+    println(true.nested());
+    let (left, right) = pair(4);
+    println(left + right);
+    println(count(cell));
+    println(nested(false));
+}

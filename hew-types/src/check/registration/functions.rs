@@ -567,6 +567,7 @@ impl Checker {
                                     obligations,
                                     checked_receivers: HashSet::new(),
                                     implemented_trait: Some(trait_ref.clone()),
+                                    default_bindings: Vec::new(),
                                 };
                                 let type_parameters = default_binders.source_parameters();
                                 let requires_mutable_receiver = registered
@@ -694,17 +695,35 @@ impl Checker {
                                 // The trait's binders are fixed in this impl: a
                                 // `where Self: ..` on the default becomes an
                                 // obligation each call on the receiver proves.
-                                let sig =
+                                let clauses = sig.bounds.clone();
+                                let mut sig =
                                     crate::method_resolution::apply_method_receiver_substitution(
                                         sig, &bindings,
                                     );
+                                sig.receiver_obligations
+                                    .extend(self.associated_type_obligations(&clauses, &bindings));
                                 if let Some(declaration) = default_body {
                                     self.insert_fn_sig(declaration, sig.clone());
                                     self.impl_method_binders
                                         .insert(declaration, default_binders);
-                                    if let Some((declaring_trait, _)) =
+                                    if let Some((declaring_trait, slot)) =
                                         self.trait_method_ids_of(trait_id, m.name.name.as_str())
                                     {
+                                        // The impl instantiates the default,
+                                        // so it answers for what the body
+                                        // demands of the trait's binders.
+                                        let mut substitution = bindings.clone();
+                                        if let Some(signature) = self.fn_sigs.get(&slot) {
+                                            substitution.extend(signature.type_params.iter().map(
+                                                |parameter| (*parameter, Ty::param(*parameter)),
+                                            ));
+                                        }
+                                        self.record_generic_instantiation_site(
+                                            Some(declaration),
+                                            slot,
+                                            substitution,
+                                            &id.target_type.1,
+                                        );
                                         self.file_dispatch_method(
                                             &target,
                                             id.type_params
@@ -1290,6 +1309,31 @@ impl Checker {
         // declaration must not become a live intrinsic dispatch target.
     }
 
+    /// What `clauses` ask of the associated types of the trait binders that
+    /// `bindings` fixes (`where Self.Item: Display`).
+    fn associated_type_obligations(
+        &self,
+        clauses: &ParamBounds,
+        bindings: &HashMap<crate::ParamHead, Ty>,
+    ) -> Vec<ReceiverObligation> {
+        let clauses = clauses.map_types(|ty| self.instantiate_schema_type(ty, bindings));
+        let mut supplied: Vec<_> = bindings.keys().copied().collect();
+        supplied.sort_unstable_by_key(|parameter| parameter.id);
+        let binders = self.registry.associated_types.binders(&supplied);
+        let mut obligations = Vec::new();
+        for param in binders {
+            if bindings.contains_key(&param) {
+                continue;
+            }
+            obligations.extend(clauses.of(param.id).map(|bound| ReceiverObligation {
+                param,
+                arg: self.instantiate_schema_type(&Ty::param(param), bindings),
+                bound: bound.clone(),
+            }));
+        }
+        obligations
+    }
+
     /// Bounds outside the immutable capability services need a live proof.
     fn value_bound_obligations(
         &self,
@@ -1355,7 +1399,12 @@ impl Checker {
         let receiver = self
             .current_impl_target()
             .expect("impl registration publishes its resolved target");
-        if let Some(owner) = self.impl_method_owner(trait_bound) {
+        // Only the standard library gives a built-in type inherent methods.
+        let reserved = trait_bound.is_none()
+            && matches!(receiver.head(), Some(crate::TypeHead::Builtin(_)))
+            && self.declaration_package(declaration_id)
+                != crate::def_table::PackageOrigin::StandardLibrary;
+        if let Some(owner) = self.impl_method_owner(trait_bound).filter(|_| !reserved) {
             self.file_dispatch_method(
                 &receiver,
                 impl_type_params.is_some_and(|params| !params.is_empty()),
@@ -1511,6 +1560,7 @@ impl Checker {
                 method_params: method_parameters,
                 checked_receivers: HashSet::new(),
                 implemented_trait: implemented_trait_ref,
+                default_bindings: Vec::new(),
             },
         );
 

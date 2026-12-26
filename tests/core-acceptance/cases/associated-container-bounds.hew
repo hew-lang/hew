@@ -1,0 +1,113 @@
+// A container of an associated type has the capabilities the trait declares for
+// the associated type, in another impl's binding as in a call.
+trait Src {
+    type Item: Clone;
+    fn get(self) -> Self.Item;
+}
+
+impl Src for i64 {
+    type Item = string;
+    fn get(self) -> string {
+        f"a{self}"
+    }
+}
+
+type List<W> {
+    inner: W;
+}
+
+impl<W: Src> Src for List<W> {
+    type Item = Vec<W.Item>;
+    fn get(self) -> Vec<W.Item> {
+        [self.inner.get(), self.inner.get()]
+    }
+}
+
+type Maybe<W> {
+    inner: W;
+}
+
+impl<W: Src> Src for Maybe<W> {
+    type Item = Option<W.Item>;
+    fn get(self) -> Option<W.Item> {
+        .Some(self.inner.get())
+    }
+}
+
+type Table<W> {
+    inner: W;
+}
+
+impl<W: Src> Src for Table<W> {
+    type Item = HashMap<string, W.Item>;
+    fn get(self) -> HashMap<string, W.Item> {
+        var items: HashMap<string, W.Item> = HashMap.new();
+        items.insert("k", self.inner.get());
+        items
+    }
+}
+
+type Pair<W> {
+    inner: W;
+}
+
+impl<W: Src> Src for Pair<W> {
+    type Item = (W.Item, Vec<Option<W.Item>>);
+    fn get(self) -> (W.Item, Vec<Option<W.Item>>) {
+        (self.inner.get(), [.Some(self.inner.get())])
+    }
+}
+
+fn twice<S: Src>(s: S) -> (S.Item, S.Item) {
+    let item = s.get();
+    (item.clone(), item)
+}
+
+trait Keyed {
+    type Key: Eq + Hash + PartialOrd + Send + Clone;
+    fn key(self) -> Self.Key;
+}
+
+impl Keyed for i64 {
+    type Key = i64;
+    fn key(self) -> i64 {
+        self
+    }
+}
+
+type Both<W> {
+    inner: W;
+}
+
+impl<W: Keyed> Keyed for Both<W> {
+    type Key = (W.Key, Option<W.Key>);
+    fn key(self) -> (W.Key, Option<W.Key>) {
+        (self.inner.key(), .Some(self.inner.key()))
+    }
+}
+
+fn count<K: Keyed>(a: K, b: K) -> i64 {
+    var seen: HashMap<K.Key, i64> = HashMap.new();
+    let (x, y) = (a.key(), b.key());
+    if x < y {
+        println("less");
+    }
+    seen.insert(x, 1);
+    seen.insert(y, 2);
+    seen.len()
+}
+
+fn main() {
+    let (a, b) = twice(List { inner: 1 });
+    println(f"{a[0]} {b.len()}");
+    let (c, d) = twice(Maybe { inner: 2 });
+    println(f"{c ?? "none"} {d ?? "none"}");
+    let (e, f) = twice(Table { inner: 3 });
+    println(f"{e.get("k") ?? "none"} {f.len()}");
+    let (g, h) = twice(Pair { inner: 4 });
+    println(f"{g.0} {h.1.len()}");
+    let (i, _) = twice(List { inner: Table { inner: 5 } });
+    println(i[1].get("k") ?? "none");
+    println(count(Both { inner: 1 }, Both { inner: 2 }));
+    println(count(Both { inner: 3 }, Both { inner: 3 }));
+}

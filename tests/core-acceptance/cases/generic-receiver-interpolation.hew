@@ -1,0 +1,37 @@
+// Interpolating a generic value selects its Display impl from the bounds in
+// scope: in a trait default, an inherent method and a generic function.
+
+type Wrap<T> {
+    value: T;
+}
+
+impl<T: Display> Display for Wrap<T> {
+    fn fmt(self) -> string {
+        f"W{self.value}"
+    }
+}
+
+trait Bracket: Display {
+    fn bracket(self) -> string {
+        f"<{self}>"
+    }
+}
+
+impl<T: Display> Bracket for Wrap<T> {}
+
+impl<T: Display> Wrap<T> {
+    fn quote(self) -> string {
+        f"'{self}'"
+    }
+}
+
+fn show<T: Display>(value: Wrap<T>) -> string {
+    f"[{value}]"
+}
+
+fn main() {
+    println(Wrap { value: 1 }.bracket());
+    println(Wrap { value: "a" }.bracket());
+    println(Wrap { value: 2 }.quote());
+    println(show(Wrap { value: Wrap { value: 3 } }));
+}

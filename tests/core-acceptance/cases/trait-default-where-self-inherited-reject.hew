@@ -1,0 +1,50 @@
+// A default that calls a `where Self:` default needs the bound itself, and its
+// own clause is then proved for the type that calls it.
+trait Base {
+    fn key(self) -> i64;
+    fn twice(self) -> i64 where Self: Display {
+        println(f"twice {self}");
+        self.key() * 2
+    }
+}
+
+trait Sub: Base {
+    fn sub(self) -> i64 where Self: Display {
+        self.twice() + 1
+    }
+    fn unproved(self) -> i64 {
+        self.twice() + 2
+    }
+}
+
+trait Leaf: Sub {
+    fn leaf(self) -> i64 where Self: Display {
+        self.sub() + 1
+    }
+}
+
+type A {
+    n: i64;
+}
+
+impl Base for A {
+    fn key(self) -> i64 {
+        self.n
+    }
+}
+
+impl Sub for A {}
+
+impl Leaf for A {}
+
+fn run<T: Leaf + Display>(t: T) -> i64 {
+    t.leaf()
+}
+
+fn main() {
+    println(A { n: 2 }.key());
+    println(A { n: 2 }.sub());
+    println(A { n: 2 }.leaf());
+    println(Sub.sub(A { n: 2 }));
+    println(run(A { n: 2 }));
+}

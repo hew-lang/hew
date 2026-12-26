@@ -553,26 +553,7 @@ impl ResolvedTy {
                 args,
                 head: TypeHead::Builtin(kind),
                 ..
-            } => match kind {
-                BuiltinType::VecIter
-                | BuiltinType::HashMapIter
-                | BuiltinType::Generator
-                | BuiltinType::Vec
-                | BuiltinType::HashMap
-                | BuiltinType::HashSet
-                | BuiltinType::Stream
-                | BuiltinType::Sink
-                | BuiltinType::NodeId
-                | BuiltinType::Location => builtin(*kind, args.clone()),
-                other
-                    if other.is_encoding_value()
-                        || other.source_owned_path().is_some()
-                        || crate::builtin_enums::monomorphic_canonical_name(*other).is_some() =>
-                {
-                    builtin(*kind, args.clone())
-                }
-                _ => None,
-            },
+            } => builtin(*kind, args.clone()),
             Self::Named {
                 head: TypeHead::Nominal(head) | TypeHead::Actor(head),
                 args,

@@ -119,6 +119,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_GEN_RETURN_SPELLING`](E_GEN_RETURN_SPELLING.md)                                 | A `gen fn` declares `Generator<Y, R>` as its return type.                                                                 |
 | [`E_HOST_EXPORT`](E_HOST_EXPORT.md)                                                 | A function cannot be exported to C as requested.                                                                          |
 | [`E_IMPL_PARAM_NAME_MISMATCH`](E_IMPL_PARAM_NAME_MISMATCH.md)                       | An `impl` method renamed a parameter that the trait declares.                                                             |
+| [`E_IMPL_RECEIVER`](E_IMPL_RECEIVER.md)                                             | An `impl` was written for a type that cannot have one yet.                                                                |
 | [`E_IMPORT_AMBIGUOUS`](E_IMPORT_AMBIGUOUS.md)                                       | An import matches more than one file.                                                                                     |
 | [`E_IMPORT_BINDING_COLLISION`](E_IMPORT_BINDING_COLLISION.md)                       | Two imports bind the same name.                                                                                           |
 | [`E_IMPORT_CYCLE`](E_IMPORT_CYCLE.md)                                               | Modules import each other in a loop.                                                                                      |

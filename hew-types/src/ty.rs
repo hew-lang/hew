@@ -1302,7 +1302,7 @@ impl Ty {
                 base, assoc_name, ..
             } => {
                 base.render(f, spelling)?;
-                write!(f, "::{assoc_name}")
+                write!(f, ".{assoc_name}")
             }
             Ty::Error => write!(f, "<error>"),
         }
@@ -1375,6 +1375,17 @@ impl Ty {
     #[must_use]
     pub fn contains_task(&self) -> bool {
         matches!(self, Ty::Task(_)) || self.any_child(&Ty::contains_task)
+    }
+
+    #[must_use]
+    pub fn contains_instant(&self) -> bool {
+        matches!(
+            self,
+            Ty::Named {
+                head: TypeHead::Builtin(BuiltinType::Instant),
+                ..
+            }
+        ) || self.any_child(&Ty::contains_instant)
     }
 
     #[must_use]

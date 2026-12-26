@@ -1026,6 +1026,9 @@ impl Checker {
         );
         self.record_call_edge(&key);
         self.current_function = Some(key);
+        if let Some(enclosing) = self.current_callable_declaration() {
+            self.enclosing_bodies.insert(owner, enclosing);
+        }
         let previous_declaration = self.checking_declaration.replace(owner);
 
         self.env.push_scope();

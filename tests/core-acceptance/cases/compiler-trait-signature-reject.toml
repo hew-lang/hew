@@ -1,0 +1,152 @@
+[[case]]
+id = "compiler-trait-signature-reject"
+intent = "An impl of Hash, Eq, Ord, PartialOrd, Display or Clone whose return type, parameters or receiver differs is refused at the method"
+source = "cases/compiler-trait-signature-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 8
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 18
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 28
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 38
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 48
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 58
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 68
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 78
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 88
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 98
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 108
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 118
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 140
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 162
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 184
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 206
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 228
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 250
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 272
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 294
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 304
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 314
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 324
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 334
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 344
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 354
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 364
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 374
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 384
+column = 8

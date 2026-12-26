@@ -45,7 +45,6 @@ use crate::node::{
 };
 use crate::stdlib_catalog::{self, BuiltinEntry};
 use crate::{IntentKind, ResourceMarker};
-use hew_types::substitute_type_params;
 
 mod actors;
 mod binary_chain;
@@ -588,10 +587,6 @@ struct DefaultBindings {
     parameters: Vec<hew_types::ParamHead>,
     resolved: Vec<ResolvedTy>,
     checker: HashMap<hew_types::ParamHead, Ty>,
-    /// Binders this impl leaves unsettled, which the body must not use.
-    unsettled: Vec<hew_types::ParamHead>,
-    /// The first unsettled binder the body used.
-    used_unsettled: std::cell::Cell<Option<hew_types::ParamHead>>,
 }
 
 /// Lazy adapter over the checker's immutable [`hew_types::TypeFactContext`].
@@ -713,6 +708,7 @@ struct LowerCtx<'checked> {
     /// Checker-proven affine close calls. Their receiver release obligation is
     /// discharged, but their closed handle storage remains readable.
     method_call_discharges_receiver: &'checked HashSet<SpanKey>,
+    trait_qualified_calls: &'checked HashSet<SpanKey>,
     /// Check before method rewrites so width conversions lower to casts.
     width_cast_lowerings: &'checked HashMap<SpanKey, hew_types::WidthCastLowering>,
     /// Checker-owned exact numeric conversion decisions keyed by method-call
@@ -973,9 +969,9 @@ struct LowerCtx<'checked> {
     current_item_ordinal: usize,
     /// See [`HirModule::root_item_ids`].
     root_item_ids: HashSet<ItemId>,
-    /// A trait default's body indexes the trait's file, not the impl's, so
-    /// each one lowered from an imported trait names that module here.
-    default_source_modules: HashMap<ItemId, String>,
+    /// The module whose file each materialized trait default's body indexes:
+    /// the trait's, whichever module holds the impl.
+    default_body_modules: HashMap<ItemId, String>,
     /// Lowering `std/builtins.hew` impls, which run at module index 0 but whose
     /// spans index that file, so they must stay out of `root_item_ids`.
     lowering_injected_items: bool,

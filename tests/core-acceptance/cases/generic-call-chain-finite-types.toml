@@ -1,0 +1,15 @@
+[[case]]
+id = "generic-call-chain-finite-types"
+intent = "A long chain of generic calls over nested types runs, and only types that keep growing are refused"
+source = "cases/generic-call-chain-finite-types.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+exit = 0
+stdout = """
+7
+35
+38
+"""

@@ -1,0 +1,20 @@
+[[case]]
+id = "associated-container-bounds"
+intent = "A container of an associated type meets the bounds its trait declares for the associated type"
+source = "cases/associated-container-bounds.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+exit = 0
+stdout = """
+a1 2
+a2 a2
+a3 1
+a4 1
+a5
+less
+2
+1
+"""

@@ -1,0 +1,11 @@
+[[case]]
+id = "clone-bound-written-instance"
+intent = "A type that holds a Clone parameter copies at arguments that have a copy, and a written Clone on the holder runs"
+source = "cases/clone-bound-written-instance.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "9\ntext\ncloning\nloud\n3\n1\n4\n"
+exit = 0

@@ -52,6 +52,7 @@ impl Checker {
         }
         let implementation = if self.bounds_provide(&self.active_bounds_for_type(receiver), &bound)
         {
+            self.record_trait_dispatch_site(receiver, &bound, method, &[], span);
             None
         } else {
             let args = bound
@@ -62,24 +63,14 @@ impl Checker {
                 .ok()?;
             let concrete = ResolvedTy::from_ty(&receiver.materialize_literal_defaults()).ok()?;
             let selection = self.select_trait_method(declaring_trait, method, &concrete, &args)?;
-            let declaration = selection.declaration;
             // These arguments belong to the impl, not to the method. SIR
             // recovers them from the receiver when it instantiates the slot.
-            if !selection.impl_arguments.is_empty() {
-                let params = &self.fn_sigs.get(&declaration)?.type_params;
-                let substitution = params
-                    .iter()
-                    .copied()
-                    .zip(selection.impl_arguments.iter().map(ResolvedTy::to_ty))
-                    .collect();
-                self.record_generic_instantiation_site(
-                    self.current_callable_declaration(),
-                    declaration,
-                    substitution,
-                    span,
-                );
-            }
-            Some(declaration)
+            self.record_selected_implementation(
+                selection.declaration,
+                selection.impl_arguments.iter().map(ResolvedTy::to_ty),
+                span,
+            );
+            Some(selection.declaration)
         };
         self.arithmetic_dispatch.insert(
             SpanKey::in_module(span, self.current_module_idx),

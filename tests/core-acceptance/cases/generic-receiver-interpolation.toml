@@ -1,0 +1,11 @@
+[[case]]
+id = "generic-receiver-interpolation"
+intent = "Interpolating a generic receiver selects its Display impl from the bounds in scope"
+source = "cases/generic-receiver-interpolation.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "<W1>\n<Wa>\n'W2'\n[WW3]\n"
+exit = 0

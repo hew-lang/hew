@@ -2584,6 +2584,10 @@ mod tests {
 
     #[test]
     fn playground_and_sandbox_report_the_same_specialization_limits() {
+        let deep = format!("{}i64{}", "Vec<".repeat(65), ">".repeat(65));
+        let deep_local = format!(
+            "fn f() -> i64 {{\n    let v: {deep} = [];\n    v.len()\n}}\nfn main() {{ println(f()); }}\n"
+        );
         let cases = [
             (
                 "fn f<T>(x: T, n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f((x, x), n - 1)\n}\nfn main() { println(f(1, 3)); }\n",
@@ -2591,8 +2595,9 @@ mod tests {
             ),
             (
                 "fn f<T>(n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f<(T, T)>(n - 1)\n}\nfn main() { println(f<i64>(3)); }\n",
-                "sir",
+                "typecheck",
             ),
+            (deep_local.as_str(), "sir"),
         ];
 
         for (source, expected_phase) in cases {
@@ -2621,6 +2626,7 @@ mod tests {
 
             assert_eq!(pg_diag["channel"], "limitation");
             assert_eq!(sb_diag.channel, "limitation");
+            assert_eq!(pg_diag["message"], sb_diag.message);
             assert_eq!(pg_diag["phase"], expected_phase);
             assert_eq!(sb_diag.phase, expected_phase);
             let pg_start = usize::try_from(pg_diag["start_offset"].as_u64().unwrap()).unwrap();

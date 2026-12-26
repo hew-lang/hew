@@ -187,7 +187,7 @@ pub fn lookup_named_method_sig(
     type_args: &[Ty],
     method: &str,
 ) -> Option<FnSig> {
-    let user = crate::check::TypeDefView::new(defs, type_defs).of(head);
+    let user = head.declaration(defs).and_then(|id| type_defs.get(&id));
     if let Some(td) = user {
         if let Some(sig) = td.methods.get(method) {
             return Some(instantiate_named_method_sig(
@@ -283,7 +283,7 @@ pub fn lookup_type_def(
     head: TypeHead,
 ) -> Option<TypeDef> {
     type_def_with_builtin(
-        crate::check::TypeDefView::new(defs, type_defs).of(head),
+        head.declaration(defs).and_then(|id| type_defs.get(&id)),
         head.builtin(),
     )
 }
@@ -471,7 +471,7 @@ mod tests {
         let methods = collect_method_sigs_for_receiver(
             &defs,
             &type_defs,
-            FnSigView::new(&defs, &fn_sigs, &HashMap::new(), &dispatch),
+            FnSigView::new(&defs, &fn_sigs, &dispatch),
             &Ty::named_head(head, vec![Ty::String]),
         );
         let (_, value_sig) = methods

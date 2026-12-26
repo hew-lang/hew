@@ -1,0 +1,74 @@
+// The same holders at arguments that have a copy, and a written `impl Clone` on
+// the holder itself, whose body runs.
+type Inner {
+    v: i64;
+}
+
+type Hold<T> {
+    it: T;
+}
+
+type Loud<T> {
+    it: T;
+}
+
+impl<T: Clone> Clone for Loud<T> {
+    fn clone(self) -> Loud<T> {
+        println("cloning");
+        Loud { it: self.it.clone() }
+    }
+}
+
+trait Twin: Clone {}
+
+impl<T: Clone> Twin for Hold<T> {}
+
+fn copy<X: Clone>(x: X) -> X {
+    x.clone()
+}
+
+fn twin<X: Twin>(x: X) -> X {
+    x.clone()
+}
+
+fn hold<T: Clone>(consume t: T) -> T {
+    copy(Hold { it: t }).it
+}
+
+fn loud<T: Clone>(consume t: T) -> T {
+    copy(Loud { it: t }).it
+}
+
+fn paired<T: Clone>(consume t: T) -> T {
+    twin(Hold { it: t }).it
+}
+
+fn list<T: Clone>(consume t: T) -> i64 {
+    let list = [Hold { it: t }];
+    list.clone().len()
+}
+
+fn reads<T: Clone>(consume t: T) -> i64 {
+    let list = [Hold { it: t }];
+    let first = list[0];
+    let map = {"k": first};
+    let value = map["k"];
+    var count = list[0..1].len() + map.clone().len();
+    if list.get(0).is_some() {
+        count += 1;
+    }
+    for _entry in map {
+        count += 1;
+    }
+    let _pair = copy((value, 1));
+    count
+}
+
+fn main() {
+    println(hold(Inner { v: 9 }).v);
+    println(hold("text"));
+    println(loud("loud"));
+    println(paired(3));
+    println(list("one"));
+    println(reads("one"));
+}

@@ -1,0 +1,30 @@
+// An `instant` is an `i64` once checked, so two impls whose trait arguments
+// differ only there would both run the same body.
+trait Convert<T> {
+    fn convert(self, value: T) -> i64;
+}
+
+type Unit {
+    n: i64;
+}
+
+impl Convert<instant> for Unit {
+    fn convert(self, value: instant) -> i64 {
+        1
+    }
+}
+
+impl Convert<i64> for Unit {
+    fn convert(self, value: i64) -> i64 {
+        2
+    }
+}
+
+fn through<T, C: Convert<T>>(converter: C, value: T) -> i64 {
+    converter.convert(value)
+}
+
+fn main() {
+    println(through(Unit { n: 1 }, instant.now()));
+    println(through(Unit { n: 1 }, 3));
+}

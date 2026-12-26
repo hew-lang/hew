@@ -75,8 +75,10 @@ impl Checker {
             return None;
         };
         let name = parameter.spelling.as_str();
-        let (bounds, hits) =
-            self.bound_receiver_method_candidates(*parameter, receiver_ty, method, required_trait);
+        let (bounds, mut hits) =
+            self.bound_receiver_method_candidates(*parameter, receiver_ty, method, None);
+        // A bound on a subtrait reaches the required trait's method as well.
+        hits.retain(|(declaring, _)| required_trait.is_none_or(|required| *declaring == required));
         if hits.len() == 1 {
             let (declaring_id, trait_sig) = hits.into_iter().next().unwrap();
             let declaring_trait = self.defs.path(declaring_id).to_string();
@@ -97,7 +99,7 @@ impl Checker {
                 .cloned()
                 .collect();
             let Some((applied_sig, selected)) = self.apply_call_over_bounds(
-                self_ty.clone(),
+                &self_ty,
                 (name, "bounds"),
                 (declaring_id, trait_sig.clone(), &selected_bounds),
                 (method, &declaring_trait),
@@ -106,7 +108,6 @@ impl Checker {
             ) else {
                 return Some(Ty::Error);
             };
-            self.enforce_trait_receiver_clauses(declaring_id, &trait_sig, &self_ty, method, span);
             let trait_args = selected_bounds[selected]
                 .args
                 .iter()
@@ -143,7 +144,8 @@ impl Checker {
                 span,
                 format!(
                     "ambiguous trait method `{method}` on `{}`: method is declared by \
-                     multiple traits ({}); qualify the call to disambiguate",
+                     multiple traits ({}); call it as `Trait.{method}(value)`, naming the one \
+                     you mean",
                     resolved.user_facing(),
                     declaring_traits.join(", ")
                 ),
@@ -151,37 +153,6 @@ impl Checker {
             return Some(Ty::Error);
         }
         None
-    }
-    /// A trait method's `where Self: ..` holds of the receiver it is called
-    /// on: a parameter's own bounds or a trait object's traits must give it.
-    pub(in crate::check) fn enforce_trait_receiver_clauses(
-        &mut self,
-        declaring_trait: crate::DefId,
-        signature: &FnSig,
-        receiver: &Ty,
-        method: &str,
-        span: &Span,
-    ) {
-        let receiver_param = crate::ParamHead::receiver(declaring_trait);
-        let mut clauses = super::super::types::ParamBounds::default();
-        for bound in signature.bounds.of(receiver_param.id) {
-            if bound.trait_id != declaring_trait {
-                clauses.push(receiver_param.id, bound.clone());
-            }
-        }
-        if clauses.is_empty() {
-            return;
-        }
-        let substitution = std::collections::HashMap::from([(receiver_param, receiver.clone())]);
-        let clauses = clauses.map_types(|ty| ty.substitute_type_params_parallel(&substitution));
-        let origin = format!("{}::{method}", self.defs.path(declaring_trait));
-        self.enforce_named_type_param_bounds(
-            &[receiver_param],
-            &clauses,
-            std::slice::from_ref(receiver),
-            span,
-            Some(&origin),
-        );
     }
 
     pub(in crate::check) fn bound_receiver_method_candidates(

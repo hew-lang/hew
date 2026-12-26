@@ -2212,6 +2212,18 @@ class ExecutorV1 {
       case "fork":
         this.define(act, op.dst, cloneValue(this.read(act, op.source)));
         return;
+      case "dyn.clone": {
+        const source = this.read(act, op.source);
+        if (source.kind !== "dyn" || source.closed)
+          throw new Error("missing trait object to clone");
+        const copy = this.cloneDynamic(act, source);
+        this.define(act, op.dst, copy);
+        if (this.host.observe.hot) {
+          const type = act.managedTypes.get(op.source);
+          if (type != null) this.managed.produced({ value: copy, type });
+        }
+        return;
+      }
       case "move":
         this.define(act, op.dst, this.read(act, op.source));
         this.invalidate(act, op.source);
@@ -2968,6 +2980,7 @@ class ExecutorV1 {
           this.takeEdge(act, term.failure);
           return;
         }
+        if (this.materializeInFrame(act, term)) return;
         try {
           this.execute(act, term.operation);
         } catch (error) {
@@ -3082,6 +3095,17 @@ class ExecutorV1 {
           if (detached && !this.checkRuntimePayload(act, term, 0n, [detached]))
             return;
         }
+        const shared = this.read(act, term.receiver.value);
+        if (
+          shared.kind === "dyn" &&
+          !shared.closed &&
+          shared.storage.owners > 1 &&
+          ["borrow_mut", "move"].includes(
+            this.dynamicEntry(shared, term.slot).receiver,
+          ) &&
+          this.detachInFrame(act, term, shared)
+        )
+          return;
         let prepared;
         try {
           prepared = this.dynamicBoundary(act, term.receiver, term.slot);
@@ -3668,6 +3692,7 @@ class ExecutorV1 {
     const read = (id: number) => this.read(act, id);
     const copy = (value: VmValue) => this.managed.copy(value, type);
     let value: VmValue;
+    const copied = this.copiedSource(act, op);
     switch (op.op) {
       case "const.str":
         value = literalValue(this.pkg.strings[op.str] ?? "");
@@ -3676,20 +3701,19 @@ class ExecutorV1 {
         value = bytesValue(this.pkg.bytes[op.bytes] ?? []);
         break;
       case "copy_value":
-        value = copy(read(op.source));
-        break;
       case "load.copy":
-        value = copy(readRef(this.placeRef(act, op.place)));
-        break;
       case "tuple.get":
-        value = copy(fieldsOf(read(op.tuple))[op.index]!);
-        break;
       case "aggregate.project_copy":
-        value = copy(fieldsOf(read(op.aggregate))[op.field]!);
-        break;
       case "variant.project_copy":
-        value = copy(payloadOf(read(op.source))[op.field]!);
+        value = copy(copied!);
         break;
+      case "dyn.clone": {
+        const source = read(op.source);
+        if (source.kind !== "dyn")
+          throw new Error("missing trait object to clone");
+        value = this.managed.detachedDynamic(source).value;
+        break;
+      }
       case "array.make":
         value = {
           kind: "vector",
@@ -4498,6 +4522,204 @@ class ExecutorV1 {
     return entry;
   }
 
+  /** Reserve the new slot while an authored clone constructs its own child
+   * graph. That graph may differ in size from the source. */
+  private withPayloadReservation<T>(
+    act: Activation,
+    owner: VmDyn,
+    build: () => T,
+  ): T {
+    const reservation = this.payloadReservation(act, owner);
+    let built: T;
+    try {
+      built = build();
+    } finally {
+      reservation?.release();
+    }
+    act.context.actor?.budget?.changed();
+    return built;
+  }
+
+  private payloadReservation(
+    act: Activation,
+    owner: VmDyn,
+  ): ManagedLease | undefined {
+    const payload = owner.storage.managedPayload;
+    return act.context.actor?.budget && payload != null
+      ? this.retainCleanup(act, [{ value: UNIT, type: payload, slots: true }])
+      : undefined;
+  }
+
+  /** The source's `.clone()` of a trait object: a box of its own holding
+   * the payload's Clone. A failed clone leaves the source untouched. */
+  private cloneDynamic(act: Activation, source: VmDyn): VmDyn {
+    const value = this.withPayloadReservation(act, source, () =>
+      cloneValue(source.storage.value),
+    );
+    return {
+      kind: "dyn",
+      vtable: source.vtable,
+      storage: { ...source.storage, owners: 1, value },
+    };
+  }
+
+  /** The authored Clone a copy of `value` runs first, if any. */
+  private authoredClone(value: VmValue): number | undefined {
+    if ((value.kind !== "record" && value.kind !== "enum") || !value.cloneImpl)
+      return undefined;
+    return this.managed.row(this.managed.type(value)).clone_impl ?? undefined;
+  }
+
+  /** Run an authored Clone as an ordinary frame called by `act`, so a
+   * recursion through Clone reaches the frame limit as a direct recursion
+   * does, rather than nesting on the host's stack. `act` stops here and
+   * resumes once `done` or `failed` has settled where it goes next; `failed`
+   * reports whether `act` itself still runs. */
+  private cloneInFrame(
+    act: Activation,
+    implementation: number,
+    source: VmValue,
+    done: (value: VmValue) => void,
+    failed: (fault: Fault) => boolean,
+  ): void {
+    this.running = false;
+    const resume = () =>
+      this.resumeContext(act.context, () => this.runFrame(act));
+    const context = this.invokeFrame(
+      act.context.actor,
+      implementation,
+      [source],
+      (value) => {
+        const budget = act.context.actor?.budget;
+        if (budget)
+          this.building.push(
+            budget.retain({ value, type: this.managed.type(source) }),
+          );
+        done(value);
+        resume();
+      },
+      (fault) => {
+        if (failed(fault)) resume();
+      },
+      act.rcOwner,
+      true,
+      act,
+    );
+    // Its polls answer to the copying function's deferred regions and
+    // cancellation, as the copy belongs to that function.
+    context.copiedFor = act;
+  }
+
+  /** The value a copying materialization copies, for those that copy one
+   * existing value whole. */
+  private copiedSource(act: Activation, op: OpV1): VmValue | undefined {
+    switch (op.op) {
+      case "copy_value":
+        return this.read(act, op.source);
+      case "load.copy":
+        return readRef(this.placeRef(act, op.place));
+      case "tuple.get":
+        return fieldsOf(this.read(act, op.tuple))[op.index];
+      case "aggregate.project_copy":
+        return fieldsOf(this.read(act, op.aggregate))[op.field];
+      case "variant.project_copy":
+        return payloadOf(this.read(act, op.source))[op.field];
+      default:
+        return undefined;
+    }
+  }
+
+  /** A checked copy whose value has an authored Clone runs it as a frame of
+   * its own. Returns false when the copy runs none first and completes
+   * inline. */
+  private materializeInFrame(
+    act: Activation,
+    term: Extract<TermV1, { op: "materialize" }>,
+  ): boolean {
+    const op = term.operation;
+    const dynamic = op.op === "dyn.clone" ? this.read(act, op.source) : null;
+    if (dynamic && (dynamic.kind !== "dyn" || dynamic.closed))
+      throw new Error("missing trait object to clone");
+    const source =
+      dynamic?.kind === "dyn"
+        ? dynamic.storage.value
+        : this.copiedSource(act, op);
+    const implementation = source && this.authoredClone(source);
+    if (implementation == null || !("dst" in op)) return false;
+    const reservation =
+      dynamic?.kind === "dyn" ? this.payloadReservation(act, dynamic) : null;
+    this.cloneInFrame(
+      act,
+      implementation,
+      source!,
+      (value) => {
+        reservation?.release();
+        let result = value;
+        if (dynamic?.kind === "dyn") {
+          act.context.actor?.budget?.changed();
+          result = {
+            kind: "dyn",
+            vtable: dynamic.vtable,
+            storage: { ...dynamic.storage, owners: 1, value },
+          };
+        }
+        this.define(act, op.dst, result);
+        if (op.op === "dyn.clone" && this.host.observe.hot) {
+          const type = act.managedTypes.get(op.source);
+          if (type != null) this.managed.produced({ value: result, type });
+        }
+        this.takeEdge(act, term.normal);
+      },
+      (fault) => {
+        reservation?.release();
+        // As when the copy is refused before taking its inputs: the clone
+        // body supplied the fault the checked failure block would raise.
+        const failure = this.blockAt(act.fn, term.failure.to).term;
+        if (failure.op !== "checked_raise")
+          throw new Error("checked copy has no raising failure block");
+        this.raiseFault(act, fault, failure.cleanup);
+        return failure.cleanup != null;
+      },
+    );
+    return true;
+  }
+
+  /** Detach a shared receiver whose payload has an authored Clone by
+   * running it as a frame of its own. The call's terminator runs again once
+   * the receiver is unique. Returns false when the detach runs no authored
+   * Clone first and completes inline. */
+  private detachInFrame(
+    act: Activation,
+    term: Extract<TermV1, { op: "dyn.call" }>,
+    owner: VmDyn,
+  ): boolean {
+    const implementation = this.authoredClone(owner.storage.value);
+    if (implementation == null) return false;
+    const reservation = this.payloadReservation(act, owner);
+    const old = owner.storage;
+    this.cloneInFrame(
+      act,
+      implementation,
+      old.value,
+      (value) => {
+        reservation?.release();
+        owner.storage = { ...old, owners: 1, value };
+        old.owners--;
+        act.context.actor?.budget?.changed();
+        if (this.host.observe.hot) {
+          const type = act.managedTypes.get(term.receiver.value);
+          if (type != null) this.managed.produced({ value: owner, type });
+        }
+      },
+      (fault) => {
+        reservation?.release();
+        this.failRuntimePayload(act, term, fault);
+        return false;
+      },
+    );
+    return true;
+  }
+
   /** Establish uniqueness before moving the receiver or its arguments.
    * A failed concrete clone leaves the original owners untouched. */
   private dynamicBoundary(
@@ -4513,21 +4735,7 @@ class ExecutorV1 {
       (entry.receiver === "borrow_mut" || entry.receiver === "move") &&
       owner.storage.owners > 1
     ) {
-      // Reserve the new slot while an authored clone constructs its own
-      // child graph. That graph may differ in size from the source.
-      const payload = owner.storage.managedPayload;
-      const reservation =
-        act.context.actor?.budget && payload != null
-          ? this.retainCleanup(act, [
-              { value: UNIT, type: payload, slots: true },
-            ])
-          : undefined;
-      try {
-        mutableDynamic(owner);
-      } finally {
-        reservation?.release();
-      }
-      act.context.actor?.budget?.changed();
+      this.withPayloadReservation(act, owner, () => mutableDynamic(owner));
       if (this.host.observe.hot) {
         const type = act.managedTypes.get(operand.value);
         if (type != null) this.managed.produced({ value: owner, type });
@@ -8272,31 +8480,40 @@ class ExecutorV1 {
   /// A Clone that a copy runs belongs to the function that makes the copy, so
   /// its polls answer to that function's deferred regions and cancellation. So
   /// do those of a callback that the Clone runs.
+  /// The chain of makers is walked in a loop: a recursion through Clone
+  /// nests one maker per level, as deep as the frame limit.
   private pollsSuppressed(context: FrameContext): boolean {
-    if (context.pollSuppression) return true;
-    const maker = context.copiedFor;
-    return maker !== undefined && this.pollsSuppressed(maker.context);
+    for (let at: FrameContext | undefined = context; at; ) {
+      if (at.pollSuppression) return true;
+      at = at.copiedFor?.context;
+    }
+    return false;
   }
 
   private observedCancellation(act: Activation): Fault | undefined {
-    const maker = act.context.copiedFor;
-    return (
-      act.context.pendingCancellation ??
-      this.scopeDeadline(act) ??
-      (maker && this.observedCancellation(maker))
-    );
+    for (let at: Activation | undefined = act; at; at = at.context.copiedFor) {
+      const fault = at.context.pendingCancellation ?? this.scopeDeadline(at);
+      if (fault) return fault;
+    }
+    return undefined;
   }
 
   /// Whether a scope around `act`, or around the work it runs for, issued
   /// this deadline and is still unwinding to it.
   private deadlineIsOpen(act: Activation, deadline: Fault): boolean {
     if (this.scopeDeadline(act, deadline)) return true;
-    const maker = act.context.copiedFor;
-    return (
-      maker !== undefined &&
-      (maker.context.pendingCancellation === deadline ||
-        this.deadlineIsOpen(maker, deadline))
-    );
+    for (
+      let maker = act.context.copiedFor;
+      maker;
+      maker = maker.context.copiedFor
+    ) {
+      if (
+        maker.context.pendingCancellation === deadline ||
+        this.scopeDeadline(maker, deadline)
+      )
+        return true;
+    }
+    return false;
   }
 
   private scopeDeadline(act: Activation, expected?: Fault): Fault | undefined {
@@ -8313,18 +8530,19 @@ class ExecutorV1 {
   }
 
   private requestDeadline(act: Activation): number | undefined {
-    const maker = act.context.copiedFor;
-    let deadline = maker
-      ? this.requestDeadline(maker)
-      : act.context.requestDeadline;
-    for (
-      let frame: Activation | null = act;
-      frame?.context === act.context;
-      frame = frame.caller
-    ) {
-      for (const group of frame.scopes.values()) {
-        if (group.expiresAt !== undefined)
-          deadline = Math.min(deadline ?? Infinity, group.expiresAt);
+    let root = act;
+    while (root.context.copiedFor) root = root.context.copiedFor;
+    let deadline = root.context.requestDeadline;
+    for (let at: Activation | undefined = act; at; at = at.context.copiedFor) {
+      for (
+        let frame: Activation | null = at;
+        frame?.context === at.context;
+        frame = frame.caller
+      ) {
+        for (const group of frame.scopes.values()) {
+          if (group.expiresAt !== undefined)
+            deadline = Math.min(deadline ?? Infinity, group.expiresAt);
+        }
       }
     }
     return deadline;

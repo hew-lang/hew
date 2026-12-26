@@ -1,0 +1,97 @@
+trait Node {
+    type Next: Node;
+    fn next(self) -> Self.Next;
+    fn depth(self) -> i64;
+}
+
+type Ring {
+    n: i64;
+}
+
+impl Node for Ring {
+    type Next = Ring;
+    fn next(self) -> Ring {
+        Ring { n: self.n + 1 }
+    }
+    fn depth(self) -> i64 {
+        self.n
+    }
+}
+
+type Wrap<T> {
+    inner: T;
+}
+
+impl<T: Node> Node for Wrap<T> {
+    type Next = T.Next;
+    fn next(self) -> T.Next {
+        self.inner.next()
+    }
+    fn depth(self) -> i64 {
+        self.inner.depth()
+    }
+}
+
+fn start<N: Node>(node: N) -> i64 {
+    middle(Wrap { inner: node.next() })
+}
+
+fn middle<N: Node>(node: N) -> i64 {
+    end(Wrap { inner: node.next() })
+}
+
+fn end<N: Node>(node: N) -> i64 {
+    let a = node.next();
+    let b = a.next();
+    b.depth() + last(b)
+}
+
+fn last<N: Node>(node: N) -> i64 {
+    node.next().depth()
+}
+
+trait Walk {
+    type Next: Walk;
+    fn next(self) -> Self.Next;
+    fn walk(self, n: i64) -> i64 {
+        if n == 0 { 0 } else { 1 + self.next().walk(n - 1) }
+    }
+}
+
+impl Walk for i64 {
+    type Next = i64;
+    fn next(self) -> i64 {
+        self
+    }
+}
+
+fn sort<T: PartialOrd + Clone>(items: Vec<T>) -> Vec<T> {
+    if items.len() < 2 {
+        return items;
+    }
+    let half = items.len() / 2;
+    merge(sort(items[0..half]), sort(items[half..items.len()]))
+}
+
+fn merge<T: PartialOrd + Clone>(left: Vec<T>, right: Vec<T>) -> Vec<T> {
+    var out: Vec<T> = [];
+    var i = 0;
+    var j = 0;
+    while i < left.len() || j < right.len() {
+        if j == right.len() || (i < left.len() && left[i] <= right[j]) {
+            out.push(left[i]);
+            i += 1;
+        } else {
+            out.push(right[j]);
+            j += 1;
+        }
+    }
+    out
+}
+
+fn main() {
+    println(start(Ring { n: 0 }));
+    println(start(Wrap { inner: Ring { n: 5 } }));
+    println(8.walk(3));
+    println(f"{sort([3, 1, 2]):?}");
+}

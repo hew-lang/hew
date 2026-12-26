@@ -1,0 +1,12 @@
+[[case]]
+id = "projection-recursive-record-reject"
+intent = "A record that contains itself by value through its own associated type has no finite size"
+source = "cases/projection-recursive-record-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_RECURSIVE_TYPE"
+line = 9
+column = 1

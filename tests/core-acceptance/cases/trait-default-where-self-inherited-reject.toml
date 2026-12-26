@@ -1,0 +1,32 @@
+[[case]]
+id = "trait-default-where-self-inherited-reject"
+intent = "A default that calls a where-bounded supertrait default is refused without the bound, and refused at the call with it"
+source = "cases/trait-default-where-self-inherited-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 16
+column = 9
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 46
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 47
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 48
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 49
+column = 13

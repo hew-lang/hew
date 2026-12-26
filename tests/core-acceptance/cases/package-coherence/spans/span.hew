@@ -1,0 +1,13 @@
+pub trait Span {
+    fn measure(self) -> i64;
+}
+
+impl Span for (i64, i64) {
+    pub fn measure(self) -> i64 {
+        self.0 + self.1
+    }
+}
+
+pub fn span_of<T: Span>(value: T) -> i64 {
+    value.measure()
+}

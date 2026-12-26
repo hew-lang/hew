@@ -1,0 +1,97 @@
+// An associated type can be the payload of a machine event, state and output,
+// and the state, message and seed of a supervised actor.
+trait Source {
+    type Item: Clone + Send;
+    fn get(self) -> Self.Item;
+}
+
+type Pair {
+    n: i64;
+}
+
+impl Source for i64 {
+    type Item = string;
+    fn get(self) -> string { f"g{self}" }
+}
+
+impl Source for Pair {
+    type Item = Vec<i64>;
+    fn get(self) -> Vec<i64> { [self.n, 2] }
+}
+
+machine Slot<T: Source> {
+    events {
+        Put { value: T.Item; }
+        Clear;
+    }
+    emits {
+        Stored { note: T.Item; }
+    }
+    state Empty;
+    state Full { value: T.Item; }
+    on Put: Empty => Full {
+        emit Stored { note: event.value.clone() };
+        Full { value: event.value }
+    }
+    on Clear: Full => Empty;
+    default { state }
+}
+
+fn held<S: Source>(source: S) -> Vec<S.Item> {
+    var slot: Slot<S> = .Empty;
+    let report = slot.step(.Put { value: source.get() }).expect("step");
+    var seen: Vec<S.Item> = [];
+    for output in report.outputs {
+        match output {
+            .Stored { note } => seen.push(note),
+        }
+    }
+    match slot {
+        .Full { value } => seen.push(value),
+        .Empty => {}
+    }
+    seen
+}
+
+actor Worker<T: Source + Clone + Send> {
+    var value: Option<T.Item> = .None;
+    init(seed: T) { value = .Some(seed.get()); }
+    receive fn put(next: T.Item) { value = .Some(next); }
+    receive fn get() -> T.Item {
+        let snapshot = value;
+        snapshot.expect("worker")
+    }
+}
+
+supervisor Group<T: Source + Clone + Send>(seed: T) {
+    child worker: Worker<T> { seed: seed };
+}
+
+actor Hold<V: Clone + Send> {
+    var value: V;
+    init(seed: V) { value = seed; }
+    receive fn get() -> V { value }
+}
+
+supervisor Holding<T: Source>(seeds: Vec<T.Item>) {
+    child worker: Hold<Vec<T.Item>> { seed: seeds };
+}
+
+fn supervised<S: Source + Clone + Send>(source: S) -> S.Item {
+    let group = spawn Holding<S> { seeds: [source.get()] };
+    group.worker.get().expect("get")[0].clone()
+}
+
+fn main() {
+    let words = held(4);
+    println(f"{words.len()} {words[0]} {words[1]}");
+    println(held(Pair { n: 5 })[1].len());
+
+    let numbers = spawn Group<i64> { seed: 41 };
+    println(numbers.worker.get().expect("get"));
+    numbers.worker.put("new").expect("put");
+    println(numbers.worker.get().expect("get"));
+
+    println(supervised(7));
+    println(supervised(Pair { n: 3 })[0]);
+}

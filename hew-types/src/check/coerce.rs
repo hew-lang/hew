@@ -142,6 +142,9 @@ impl Checker {
         for (assoc_name, binding_ty) in &bound.assoc {
             let Some(projected) = self
                 .bound_associated_type(concrete_type, bound, *assoc_name)
+                // `W.Item` is a type of its own while `W` is a parameter. Any
+                // other projection found no impl to answer it.
+                .map(|ty| self.intern_associated_schema_type(&ty))
                 .filter(|ty| !matches!(ty, Ty::AssocType { .. }))
             else {
                 self.report_error(
@@ -160,7 +163,7 @@ impl Checker {
                 );
                 return false;
             };
-            if projected != *binding_ty {
+            if projected != self.intern_associated_schema_type(binding_ty) {
                 self.report_error(
                     TypeErrorKind::Mismatch {
                         expected: projected.user_facing().to_string(),
@@ -969,7 +972,10 @@ impl Checker {
             // Clone requires a concrete copy recipe. A resource may have
             // entirely copyable fields and still have only one owner.
             let satisfied = if predicate == crate::Predicate::Clone {
-                self.type_satisfies_bound(concrete_type, &TraitRef::from_object_bound(bound)?)
+                let clone = TraitRef::from_object_bound(bound)?;
+                self.prove_with_clones(span, |checker| {
+                    checker.type_satisfies_bound(concrete_type, &clone)
+                })
             } else {
                 self.type_has_marker(
                     concrete_type,
@@ -1011,7 +1017,9 @@ impl Checker {
         // match path so a bare `impl T { fn ... }` that structurally
         // satisfies a trait also fills the table.
         let predicate = TraitRef::from_object_bound(bound)?;
-        let nominal_impl = self.type_implements_trait_ref(concrete_type, &predicate);
+        let nominal_impl = self.prove_with_clones(span, |checker| {
+            checker.type_implements_trait_ref(concrete_type, &predicate)
+        });
         let structural_ok =
             !nominal_impl && self.type_structurally_satisfies_bound(concrete_type, &predicate);
         if !nominal_impl && !structural_ok {
@@ -1045,7 +1053,10 @@ impl Checker {
         concrete_type: &Ty,
         span: &Span,
     ) -> bool {
-        let Some(coercion) = self.build_dyn_trait_coercion(traits, concrete_type, span) else {
+        let coercion = self.at_proof_site(span, |checker| {
+            checker.build_dyn_trait_coercion(traits, concrete_type, span)
+        });
+        let Some(coercion) = coercion else {
             return false;
         };
         self.dyn_trait_coercions
@@ -1062,7 +1073,10 @@ impl Checker {
         span: &Span,
     ) -> Option<DynCoercion> {
         if concrete_type.canonical_lowering_name().is_none()
-            && !matches!(concrete_type, Ty::Named { .. } | Ty::Generator { .. })
+            && !matches!(
+                concrete_type,
+                Ty::Named { .. } | Ty::Generator { .. } | Ty::Tuple(_) | Ty::Array(..)
+            )
         {
             return None;
         }
@@ -1076,8 +1090,11 @@ impl Checker {
         // that SIR queries when it builds a vtable.
         let layout = self.dyn_layout(traits, span)?;
         let mut fillers = Vec::new();
-        if let Ok(receiver) = ResolvedTy::from_ty(&self.normalize_preserving_aliases(concrete_type))
-        {
+        if let Ok(receiver) = ResolvedTy::from_ty(
+            &self
+                .intern_associated_schema_type(concrete_type)
+                .materialize_literal_defaults(),
+        ) {
             for slot in layout {
                 let written = TraitRef::from_object_bound(&traits[slot.bound])?;
                 let Some(application) = self
@@ -1090,7 +1107,10 @@ impl Checker {
                 let Some(trait_args) = application
                     .args
                     .iter()
-                    .map(|ty| ResolvedTy::from_ty(&self.normalize_for_use(ty)).ok())
+                    .map(|ty| {
+                        let ty = self.intern_associated_schema_type(&self.normalize_for_use(ty));
+                        ResolvedTy::from_ty(&ty.materialize_literal_defaults()).ok()
+                    })
                     .collect::<Option<Vec<_>>>()
                 else {
                     continue;
@@ -1101,6 +1121,12 @@ impl Checker {
                     &receiver,
                     &trait_args,
                 ) {
+                    // The vtable builds every slot, called or not.
+                    self.record_selected_implementation(
+                        selection.declaration,
+                        selection.impl_arguments.iter().map(ResolvedTy::to_ty),
+                        span,
+                    );
                     fillers.push((slot.method, selection.declaration));
                     // The object's table holds this body, so it is
                     // instantiated here whether or not a call reaches it.
@@ -1116,6 +1142,18 @@ impl Checker {
                                 .collect::<HashMap<_, _>>()
                         })
                         .unwrap_or_default();
+                    // The table holds the body whether or not a call reaches
+                    // it, so its `where Self: ..` must hold of this type.
+                    // A refusal is reported here; the coercion itself stands so
+                    // no second mismatch is reported for it.
+                    if !self.dyn_slot_clauses_hold(
+                        selection.declaration,
+                        concrete_type,
+                        &substitution,
+                        span,
+                    ) {
+                        continue;
+                    }
                     self.record_generic_instantiation_site(
                         self.current_callable_declaration(),
                         selection.declaration,
@@ -1131,6 +1169,52 @@ impl Checker {
             target,
             concrete_type: concrete_type.clone(),
         })
+    }
+}
+
+impl Checker {
+    /// Prove the clauses of the method `body` for `concrete`, which is coerced
+    /// at `span` to a trait object whose table holds `body`.
+    fn dyn_slot_clauses_hold(
+        &mut self,
+        body: crate::DefId,
+        concrete: &Ty,
+        substitution: &HashMap<crate::ParamHead, Ty>,
+        span: &Span,
+    ) -> bool {
+        let Some(signature) = self.fn_sigs.get(&body) else {
+            return true;
+        };
+        let obligations = signature.receiver_obligations.clone();
+        let method = signature.impl_method.as_ref().map_or_else(
+            || self.defs.name(body).to_string(),
+            |implementation| implementation.name.clone(),
+        );
+        for obligation in obligations {
+            let subject = obligation.arg.substitute_type_params_parallel(substitution);
+            let subject = self.normalize_for_use(&subject);
+            let mut bound = obligation.bound.clone();
+            for argument in &mut bound.args {
+                *argument = argument.substitute_type_params_parallel(substitution);
+            }
+            if self.type_satisfies_bound(&subject, &bound) {
+                continue;
+            }
+            self.report_error(
+                TypeErrorKind::BoundsNotSatisfied,
+                span,
+                format!(
+                    "`{}` cannot be a trait object here: its method `{method}` requires `{}: {}`, \
+                     which `{}` does not implement",
+                    concrete.user_facing(),
+                    obligation.param.spelling,
+                    self.trait_ref_display(&bound),
+                    subject.user_facing(),
+                ),
+            );
+            return false;
+        }
+        true
     }
 }
 
@@ -1413,7 +1497,7 @@ impl Checker {
                 match definition.variants.get(name.as_str())? {
                     VariantDef::Tuple(payloads) => match payloads.as_slice() {
                         [payload] if Self::bare_param(payload).is_none() => {
-                            let payload = Self::instantiate_type_def_member(
+                            let payload = self.instantiate_type_def_member(
                                 payload,
                                 &definition.type_params,
                                 args,

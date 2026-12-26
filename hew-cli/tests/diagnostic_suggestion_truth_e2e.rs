@@ -53,24 +53,24 @@ fn bare_machine_transition_compiles_without_variant_suggestion() {
 /// twice.
 #[test]
 fn a_payload_moved_out_of_a_capture_names_the_move_and_the_read() {
-    let run = |command: &str, file: &std::path::Path| {
-        Command::new(hew_binary())
-            .args([command, file.to_str().expect("path must be UTF-8")])
-            .current_dir(file.parent().expect("fixture has a directory"))
-            .output()
-            .expect("hew must run")
-    };
     let fixture = repo_root()
         .join("hew-cli/tests/fixtures/diagnostic_suggestions/call_once_payload_moved.hew");
     let source = std::fs::read_to_string(&fixture).expect("read fixture");
     let dir = tempfile::tempdir().expect("temp dir");
     let file = dir.path().join("closure.hew");
+    // Diagnostics name the file as the command spells it.
+    let run = |command: &str| {
+        Command::new(hew_binary())
+            .args([command, "closure.hew"])
+            .current_dir(dir.path())
+            .output()
+            .expect("hew must run")
+    };
     let error = |source: &str| {
         std::fs::write(&file, source).expect("write program");
-        let output = run("check", &file);
+        let output = run("check");
         assert_eq!(output.status.code(), Some(1));
         strip_ansi(&String::from_utf8_lossy(&output.stderr))
-            .replace(&format!("{}/", dir.path().display()), "")
     };
     assert_eq!(
         error(&source),
@@ -108,7 +108,7 @@ borrows it
         cloneable.replace("let kept = lock;", "let kept = lock.clone();"),
     ] {
         std::fs::write(&file, fixed).expect("write program");
-        let output = run("run", &file);
+        let output = run("run");
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.lines().any(|line| line == "14"),

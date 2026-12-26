@@ -19,7 +19,6 @@
 use crate::check::{TypeDef, TypeDefKind, TypeDefView, VariantDef};
 use crate::ty::Ty;
 use crate::BuiltinType;
-use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EqEligibility {
@@ -186,18 +185,6 @@ fn eq_ineligibility_inner(
     }
 }
 
-fn instantiate_type_def_member(ty: &Ty, type_params: &[crate::ParamHead], type_args: &[Ty]) -> Ty {
-    if type_params.is_empty() || type_params.len() != type_args.len() {
-        return ty.clone();
-    }
-    let substitutions: HashMap<crate::ParamHead, Ty> = type_params
-        .iter()
-        .copied()
-        .zip(type_args.iter().cloned())
-        .collect();
-    ty.substitute_type_params_parallel(&substitutions)
-}
-
 fn walk_instantiated_fields_for_eq_eligibility(
     type_def: &TypeDef,
     type_args: &[Ty],
@@ -216,7 +203,7 @@ fn walk_instantiated_fields_for_eq_eligibility(
     field_names.sort();
     field_names.into_iter().find_map(|name| {
         let field_ty = type_def.fields.get(name)?;
-        let field_ty = instantiate_type_def_member(field_ty, &type_def.type_params, type_args);
+        let field_ty = types.member(field_ty, &type_def.type_params, type_args);
         eq_ineligibility(&field_ty, types, walk).map(|failure| failure.at_member(name.clone()))
     })
 }
@@ -234,14 +221,12 @@ fn walk_variants_for_eq_eligibility(
         match variant {
             VariantDef::Unit => None,
             VariantDef::Tuple(fields) => fields.iter().enumerate().find_map(|(index, field_ty)| {
-                let field_ty =
-                    instantiate_type_def_member(field_ty, &type_def.type_params, type_args);
+                let field_ty = types.member(field_ty, &type_def.type_params, type_args);
                 eq_ineligibility(&field_ty, types, walk)
                     .map(|failure| failure.at_member(format!("{name}.{index}")))
             }),
             VariantDef::Struct(fields) => fields.iter().find_map(|(field_name, field_ty)| {
-                let field_ty =
-                    instantiate_type_def_member(field_ty, &type_def.type_params, type_args);
+                let field_ty = types.member(field_ty, &type_def.type_params, type_args);
                 eq_ineligibility(&field_ty, types, walk)
                     .map(|failure| failure.at_member(format!("{name}.{field_name}")))
             }),

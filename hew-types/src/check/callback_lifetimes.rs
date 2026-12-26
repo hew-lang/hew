@@ -175,10 +175,12 @@ impl Checker {
                 }
                 continue;
             };
-            let forwarded = uses
-                .forwarded
-                .get(&span.start)
-                .map(|(s, n)| (SpanKey::in_module(s, self.current_module_idx), *n));
+            let forwarded = uses.forwarded.get(&span.start).and_then(|(site, index)| {
+                let site = SpanKey::in_module(site, self.current_module_idx);
+                // The first argument of `Trait.method(value, ...)` is its receiver.
+                let receiver = usize::from(self.trait_qualified_calls.contains(&site));
+                Some((site, index.checked_sub(receiver)?))
+            });
             let destination = uses.destinations.get(&span.start).copied().or_else(|| {
                 forwarded
                     .as_ref()

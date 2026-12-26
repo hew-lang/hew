@@ -1,0 +1,37 @@
+[[case]]
+id = "trait-predicate-supertrait-refused"
+intent = "An impl of a trait whose supertrait is `Clone`, `Eq`, `Ord` or `Copy` is refused for a type the predicate does not hold of, and the refused impl does not make the type satisfy the predicate as a bound."
+source = "cases/trait-predicate-supertrait-refused.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 36
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 38
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 40
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 42
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 49
+column = 13

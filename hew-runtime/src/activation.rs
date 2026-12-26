@@ -340,7 +340,8 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
     let (message_type, link_target, caller, request_deadline, trace, incoming) =
         if invocation.is_null() {
             (
-                0,
+                // Dispatch recorded the message the parked handler handles.
+                a.turn().message(),
                 None,
                 crate::actor_caller::HewCallerStamp::default(),
                 crate::request_deadline::RequestDeadline::default(),
@@ -413,12 +414,19 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
     }
 
     crate::observe::record_coroutine_resume();
+    // The suspension closed the dispatch; the resumed handler runs here.
+    let outer_dispatch = crate::observe::swap_dispatch_now(crate::observe::DispatchNow::new(
+        a.id,
+        a.dispatch.map_or(0, |dispatch| dispatch as usize),
+        message_type,
+    ));
     // SAFETY: the parked handle is the executor-owned frame; `resume_park`
     // enforces FG2/FG4 internally (refuses a null slot or non-Parked tag).
     let poll = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: the parked handle is owned by this activation.
         unsafe { crate::coro_exec::resume_park(a) }
     }));
+    crate::observe::swap_dispatch_now(outer_dispatch);
     let poll = match poll {
         Ok(poll) => {
             let fault = resume_context.checked_fault.take().and_then(|fault| {
@@ -795,6 +803,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 let timer = unsafe { (*msg_ref.envelope).timer.take() };
                 let _delivery = DeliveryGuard(a);
                 a.turn().set_began_ns(began_ns);
+                a.turn().set_message(msg_ref.msg_type);
                 a.turn().set_dispatch(match timer.as_deref() {
                     Some(crate::timer_actor::TimerDelivery::Periodic(_)) => DispatchKind::Periodic,
                     _ => DispatchKind::Ordinary,

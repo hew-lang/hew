@@ -1,0 +1,11 @@
+trait Show { fn show(self) -> i64; }
+impl Show for i64 { fn show(self) -> i64 { self } }
+
+type Pass<W> { inner: W; }
+impl<W: Show> Show for Pass<W> { fn show(self) -> i64 { self.inner.show() + 1 } }
+
+fn main() {
+    let deep = Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: 5 } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } };
+    let shown: dyn Show = deep;
+    println(shown.show());
+}

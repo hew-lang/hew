@@ -126,13 +126,14 @@ impl Checker {
         args: &[CallArg],
         span: &Span,
     ) -> Option<Ty> {
-        self.dispatch_primitive_trait_with_types(receiver, method, None, args, span)
+        self.dispatch_primitive_trait_with_types(receiver, method, None, None, args, span)
     }
 
     pub(super) fn dispatch_primitive_trait_with_types(
         &mut self,
         receiver: &Ty,
         method: &str,
+        required_trait: Option<crate::DefId>,
         type_args: Option<&[Spanned<TypeExpr>]>,
         args: &[CallArg],
         span: &Span,
@@ -141,7 +142,7 @@ impl Checker {
         let resolved_receiver = &self.method_receiver_type(&open, method, span);
         let canonical = Checker::canonical_primitive_or_builtin_key(resolved_receiver)?;
         let (trait_id, selected_sig, impl_arguments) =
-            match self.lookup_primitive_trait_method(resolved_receiver, method) {
+            match self.select_primitive_trait_method(resolved_receiver, method, required_trait) {
                 Ok(Some(selection)) => selection,
                 Ok(None) => {
                     if self.report_primitive_trait_method_bounds(resolved_receiver, method, span) {
@@ -212,6 +213,33 @@ impl Checker {
         Some(self.project_assoc_types(&applied_sig.return_type))
     }
 
+    /// A `var self` method an impl gives a builtin type writes its receiver
+    /// back, so the receiver must be a mutable place.
+    pub(in crate::check) fn check_builtin_impl_receiver_mutability(
+        &mut self,
+        receiver: &Spanned<Expr>,
+        method: &str,
+        span: &Span,
+    ) {
+        let key = SpanKey::in_module(span, self.current_module_idx);
+        let Some(MethodCallReceiverKind::PrimitiveTraitImpl {
+            canonical_receiver, ..
+        }) = self.method_call_receiver_kinds.get(&key)
+        else {
+            return;
+        };
+        if matches!(
+            self.method_call_rewrites.get(&key),
+            Some(MethodCallRewrite::RewriteToFunction {
+                requires_mutable_receiver: true,
+                ..
+            })
+        ) {
+            let what = format!("method `{method}` on `{canonical_receiver}`");
+            self.check_mutable_method_receiver(receiver, &what, span);
+        }
+    }
+
     /// Apply the selected impl binders to the declaration signature during
     /// call checking, after replacing the trait receiver in any Self positions.
     fn primitive_trait_call_sig(
@@ -239,7 +267,10 @@ impl Checker {
         let mut candidates: Vec<_> = self
             .primitive_trait_impls
             .iter()
-            .filter(|((owner, _), _)| owner == &canonical)
+            .filter(|((owner, trait_id), _)| {
+                owner == &canonical
+                    && (!receiver.is_structural_impl_receiver() || self.trait_in_reach(*trait_id))
+            })
             .flat_map(|((_, trait_id), methods)| {
                 methods
                     .get(method)
@@ -280,6 +311,7 @@ impl Checker {
     ) {
         if receiver.has_inference_var() {
             self.deferred_bound_checks.push(DeferredBoundCheck {
+                owner: self.current_callable_declaration(),
                 type_param: crate::ParamHead::receiver(trait_id),
                 bounds: vec![TraitRef::bare(trait_id)],
                 type_arg: receiver.clone(),
@@ -322,12 +354,15 @@ impl Checker {
         let subst_snapshot = self.subst.snapshot();
         // Clone out of the side table so the structural match can take `&mut
         // self` (it unifies unbound receiver vars against concrete `Self` args).
-        if let Ty::Named {
-            args: self_args, ..
-        } = receiver_pattern
-        {
+        let self_args = receiver_pattern.impl_receiver_args();
+        if matches!(
+            receiver_pattern,
+            Ty::Named { .. } | Ty::Tuple(_) | Ty::Array(..)
+        ) {
             let receiver_args: Vec<Ty> = match receiver_ty {
-                Ty::Named { args, .. } => args.clone(),
+                Ty::Named { .. } | Ty::Tuple(_) | Ty::Array(..) => {
+                    receiver_ty.impl_receiver_args().to_vec()
+                }
                 Ty::Generator {
                     yields, returns, ..
                 } => vec![(**yields).clone(), (**returns).clone()],
@@ -474,6 +509,19 @@ impl Checker {
                     .zip(r_args.iter())
                     .all(|(s, r)| self.match_self_arg_param(s, r, impl_params, subst))
             }
+            Ty::Tuple(_) | Ty::Array(..) if Self::ty_contains_impl_param(self_arg, impl_params) => {
+                let same_shape = match (self_arg, &receiver_resolved) {
+                    (Ty::Tuple(s), Ty::Tuple(r)) => s.len() == r.len(),
+                    (Ty::Array(_, s), Ty::Array(_, r)) => s == r,
+                    _ => false,
+                };
+                same_shape
+                    && self_arg
+                        .impl_receiver_args()
+                        .iter()
+                        .zip(receiver_resolved.impl_receiver_args())
+                        .all(|(s, r)| self.match_self_arg_param(s, r, impl_params, subst))
+            }
             // Concrete non-`Named` leaf (`i64`, `string`, `bool`, …): require
             // equality, or unify an unbound receiver var with the concrete leaf.
             concrete => {
@@ -497,130 +545,7 @@ impl Checker {
                         .iter()
                         .any(|a| Self::ty_contains_impl_param(a, impl_params))
             }
-            _ => false,
+            _ => ty.any_child(&|child| Self::ty_contains_impl_param(child, impl_params)),
         }
-    }
-
-    /// UFCS form of [`Self::try_dispatch_primitive_trait_method`].
-    ///
-    /// `Display::fmt(x)` registers `Display::fmt` in `fn_sigs` with the
-    /// receiver param stripped (the `Trait::method` key triggers the
-    /// is-method branch in `register_fn_sig_with_name`), so the call site
-    /// would mis-arity (sig.params=[] vs args=[x]).  This helper detects
-    /// the trait-qualified form, synthesizes the first arg as the
-    /// receiver, and consults the same side table that powers
-    /// receiver-form dispatch.  The first arg is type-checked against the
-    /// canonical receiver kind itself; remaining args are type-checked
-    /// against the registered sig's params (already receiver-stripped at
-    /// registration time).
-    ///
-    /// Returns `None` when the receiver is not a primitive or builtin
-    /// generic, or when no impl exists for the (kind, trait, method)
-    /// triple.  The caller falls through to the existing trait-qualified
-    /// dispatch in `calls.rs`, which keeps emitting today's diagnostics.
-    pub(in crate::check) fn try_dispatch_ufcs_primitive_trait_method(
-        &mut self,
-        trait_id: crate::DefId,
-        method_name: &str,
-        args: &[CallArg],
-        span: &Span,
-    ) -> Option<Ty> {
-        let first_arg = args.first()?;
-        // Short-circuit before synthesizing first_arg: if trait_name has no
-        // primitive impls registered at all, return immediately.  This
-        // prevents the fallback trait-qualified path from synthesizing
-        // first_arg a second time when the helper was never going to handle
-        // the dispatch.  Synthesis of first_arg is deferred to after this
-        // guard so it only happens when there is a real chance we will own
-        // the call.
-        let has_primitive_impl = self
-            .primitive_trait_impls
-            .keys()
-            .any(|(_, implemented)| *implemented == trait_id);
-        if !has_primitive_impl {
-            return None;
-        }
-        let (first_expr, first_sp) = first_arg.expr();
-        // Synthesize the receiver arg's type so we can route to the
-        // canonical primitive/builtin-generic key.
-        let receiver_ty = self.synthesize(first_expr, first_sp);
-        // `Display.fmt(42)` selects the impl of its operand's width, as the
-        // method form does.
-        let open_receiver = if receiver_ty.is_numeric_literal() {
-            self.numeric_operation(&[(&receiver_ty, first_sp)], false, span)
-        } else {
-            self.subst.resolve(&receiver_ty)
-        };
-        if self.width_dependent_receiver(&open_receiver, method_name) {
-            return Some(self.defer_numeric_method(
-                first_arg.expr(),
-                &open_receiver,
-                method_name,
-                &args[1..],
-                MethodForm::Qualified {
-                    trait_id,
-                    dotted_symbol: None,
-                },
-                span,
-            ));
-        }
-        let resolved_receiver = self.method_receiver_type(&open_receiver, method_name, span);
-        let canonical = Checker::canonical_primitive_or_builtin_key(&resolved_receiver)?;
-        let (_, selected_sig, impl_arguments) = match self.select_primitive_trait_method(
-            &resolved_receiver,
-            method_name,
-            Some(trait_id),
-        ) {
-            Ok(Some(selection)) => selection,
-            Ok(None) => return None,
-            Err(traits) => {
-                self.synthesize_call_arguments(&args[1..]);
-                self.report_ambiguous_method(&resolved_receiver, method_name, &traits, span);
-                return Some(Ty::Error);
-            }
-        };
-        let mut sig = self.primitive_trait_call_sig(&selected_sig, trait_id, &resolved_receiver)?;
-        self.relate_literal_self(&open_receiver, &resolved_receiver, &mut sig);
-        self.defer_inferred_receiver_bound(&resolved_receiver, trait_id, span);
-        // Do not add an outer check_arity here.  apply_instantiated_call_signature
-        // already calls check_arity on trailing_args via PositionalOnly, matching
-        // the receiver-form path at try_dispatch_primitive_trait_method.  An
-        // outer check on all args (receiver + trailing) would fire a second
-        // arity diagnostic for the same call — e.g. Display::fmt(x, extra)
-        // would emit both "expected 1 arg" and "expected 0 trailing args".
-        // Type-check remaining args against the (receiver-stripped)
-        // params using the same machinery as method-form dispatch.
-        let trailing_args = &args[1.min(args.len())..];
-        let applied = self.apply_instantiated_call_signature_with_assoc(
-            &sig,
-            None,
-            trailing_args,
-            span,
-            SignatureArgApplication::PositionalOnly {
-                arity_context: format!("method `{}.{method_name}`", self.defs.display(trait_id)),
-            },
-            true,
-            Some(GenericCallee::Method {
-                declaration: None,
-                type_name: &canonical,
-                method: method_name,
-                receiver: crate::check::types::MethodReceiver::ImplArguments(&impl_arguments),
-            }),
-        );
-        let target = sig.impl_method.as_ref().map_or_else(
-            || CallTarget::Unsupported {
-                reason: "primitive trait method has no registered declaration identity".into(),
-            },
-            |method| CallTarget::impl_method(method.declaration),
-        );
-        self.record_direct_call_target(span, target);
-        self.record_method_call_receiver_kind(
-            span,
-            MethodCallReceiverKind::PrimitiveTraitImpl {
-                trait_name: self.defs.path(trait_id).to_string(),
-                canonical_receiver: canonical,
-            },
-        );
-        Some(self.project_assoc_types(&applied.return_type))
     }
 }

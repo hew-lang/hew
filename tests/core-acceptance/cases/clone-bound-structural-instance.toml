@@ -1,0 +1,11 @@
+[[case]]
+id = "clone-bound-structural-instance"
+intent = "A tuple or array impl whose body copies its receiver or a part of it runs for every instance that has a copy."
+source = "cases/clone-bound-structural-instance.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "1\n2\n1\n2\n1\n1\n2\n1\nb\n"
+exit = 0

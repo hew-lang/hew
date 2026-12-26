@@ -147,8 +147,8 @@ fn encoding_values_select_only_explicit_eq_methods() {
             .defs
             .module_for_path(&format!("std.encoding.{format}"));
         let expected = output
-            .impl_method_declaration_ids
-            .values()
+            .fn_sigs
+            .keys()
             .copied()
             .find(|id| output.defs.module(*id) == module && output.defs.name(*id).as_str() == "eq")
             .expect("the source Eq method keeps its declaration");
@@ -679,9 +679,12 @@ fn selected_encoding_import_preserves_result_and_option_try_payload_identity() {
             assert_eq!(output.sigs()[function].return_type, container);
             let start = source.rfind(call).unwrap();
             let end = start + call.len();
-            assert_eq!(output.expr_types[&SpanKey::from(&(start..end))], container);
             assert_eq!(
-                output.expr_types[&SpanKey::from(&(start..end + 1))],
+                output.expr_types[&SpanKey::in_module(&(start..end), 0)],
+                container
+            );
+            assert_eq!(
+                output.expr_types[&SpanKey::in_module(&(start..end + 1), 0)],
                 expected
             );
         }

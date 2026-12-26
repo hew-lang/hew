@@ -1,0 +1,57 @@
+// Each call needs two versions of the next one, so `main` reaches thousands of
+// versions although no type is large.
+fn step0<T>(n: i64) -> i64 {
+    n
+}
+
+fn step1<T>(n: i64) -> i64 {
+    step0<(T, i64)>(n) + step0<(i64, T)>(n)
+}
+
+fn step2<T>(n: i64) -> i64 {
+    step1<(T, i64)>(n) + step1<(i64, T)>(n)
+}
+
+fn step3<T>(n: i64) -> i64 {
+    step2<(T, i64)>(n) + step2<(i64, T)>(n)
+}
+
+fn step4<T>(n: i64) -> i64 {
+    step3<(T, i64)>(n) + step3<(i64, T)>(n)
+}
+
+fn step5<T>(n: i64) -> i64 {
+    step4<(T, i64)>(n) + step4<(i64, T)>(n)
+}
+
+fn step6<T>(n: i64) -> i64 {
+    step5<(T, i64)>(n) + step5<(i64, T)>(n)
+}
+
+fn step7<T>(n: i64) -> i64 {
+    step6<(T, i64)>(n) + step6<(i64, T)>(n)
+}
+
+fn step8<T>(n: i64) -> i64 {
+    step7<(T, i64)>(n) + step7<(i64, T)>(n)
+}
+
+fn step9<T>(n: i64) -> i64 {
+    step8<(T, i64)>(n) + step8<(i64, T)>(n)
+}
+
+fn step10<T>(n: i64) -> i64 {
+    step9<(T, i64)>(n) + step9<(i64, T)>(n)
+}
+
+fn step11<T>(n: i64) -> i64 {
+    step10<(T, i64)>(n) + step10<(i64, T)>(n)
+}
+
+fn step12<T>(n: i64) -> i64 {
+    step11<(T, i64)>(n) + step11<(i64, T)>(n)
+}
+
+fn main() {
+    println(step12<i64>(1));
+}

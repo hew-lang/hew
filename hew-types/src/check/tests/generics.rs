@@ -47,9 +47,9 @@ fn contextual_lambda_binding_records_lambda_expr_type() {
     );
 
     assert_eq!(
-        output.expr_types.get(&SpanKey::from(&lambda_span)),
+        output.expr_types.get(&SpanKey::in_module(&lambda_span, 0)),
         Some(&Ty::Closure {
-            identity: crate::ty::EffectBody::Closure(SpanKey::from(&lambda_span)),
+            identity: crate::ty::EffectBody::Closure(SpanKey::in_module(&lambda_span, 0)),
             capabilities: crate::CallableCapabilities::FUNCTION_ITEM,
             params: vec![crate::CallableParameter::borrowed(Ty::I64)],
             ret: Box::new(Ty::I64),
@@ -230,7 +230,9 @@ fn turbofish_generic_call_records_call_type_args() {
         output.errors
     );
     assert_eq!(
-        output.call_type_args.get(&SpanKey::from(&call_span)),
+        output
+            .call_type_args
+            .get(&SpanKey::in_module(&call_span, 0)),
         Some(&vec![Ty::I64]),
         "turbofish `id<i64>(5)` must record T=i64; got {:?}",
         output.call_type_args
@@ -346,14 +348,18 @@ fn main() {
 
     // assoc-fn `Stack.new()` records T=i64 from the `let` annotation.
     assert_eq!(
-        output.call_type_args.get(&SpanKey::from(&call_spans[0])),
+        output
+            .call_type_args
+            .get(&SpanKey::in_module(&call_spans[0], 0)),
         Some(&vec![Ty::I64]),
         "return-type-polymorphic `Stack.new()` must record T=i64; got {:?}",
         output.call_type_args
     );
     // free-fn `new_stack()` records T=string from the `let` annotation.
     assert_eq!(
-        output.call_type_args.get(&SpanKey::from(&call_spans[1])),
+        output
+            .call_type_args
+            .get(&SpanKey::in_module(&call_spans[1], 0)),
         Some(&vec![Ty::String]),
         "return-type-polymorphic `new_stack()` must record T=string; got {:?}",
         output.call_type_args
@@ -1457,7 +1463,7 @@ fn unconstrained_range_defaults_to_i64() {
         output.errors
     );
     assert_eq!(
-        output.expr_types.get(&SpanKey::from(&iterable.1)),
+        output.expr_types.get(&SpanKey::in_module(&iterable.1, 0)),
         Some(&Ty::range(Ty::I64)),
         "unconstrained range literal should default to Range<i64>: {:?}",
         output.expr_types
@@ -2077,7 +2083,7 @@ fn arithmetic_operands_and_result_share_the_required_width() {
         assert!(output.errors.is_empty(), "{:?}", output.errors);
         for expr in ["3", "2;", "3 + 2"] {
             let start = source.rfind(expr).unwrap();
-            let key = SpanKey::from(&(start..start + expr.trim_end_matches(';').len()));
+            let key = SpanKey::in_module(&(start..start + expr.trim_end_matches(';').len()), 0);
             assert_eq!(output.expr_types[&key], ty, "{expr}");
         }
     }
@@ -2109,12 +2115,12 @@ fn immutable_literal_reads_choose_the_narrowest_required_width() {
         assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
         let start = source.find("51").unwrap();
         assert_eq!(
-            output.expr_types[&SpanKey::from(&(start..start + 2))],
+            output.expr_types[&SpanKey::in_module(&(start..start + 2), 0)],
             Ty::U8
         );
         let start = source.find(wide).unwrap() + wide.find("= k").unwrap() + 2;
         assert_eq!(
-            output.numeric_operand_coercions[&SpanKey::from(&(start..start + 1))],
+            output.numeric_operand_coercions[&SpanKey::in_module(&(start..start + 1), 0)],
             Ty::I32
         );
         assert!(output
@@ -2174,7 +2180,7 @@ fn a_trait_self_slot_relates_its_argument_and_result_to_the_literal_receiver() {
     for written in ["17", "23"] {
         let start = source.find(written).unwrap();
         assert_eq!(
-            output.expr_types[&SpanKey::from(&(start..start + 2))],
+            output.expr_types[&SpanKey::in_module(&(start..start + 2), 0)],
             Ty::I32
         );
     }
@@ -2194,7 +2200,7 @@ fn arithmetic_propagates_width_through_open_operands() {
         for expr in ["3", "4", "5", "k + j", "j + h"] {
             let start = source.find(expr).unwrap();
             assert_eq!(
-                output.expr_types[&SpanKey::from(&(start..start + expr.len()))],
+                output.expr_types[&SpanKey::in_module(&(start..start + expr.len()), 0)],
                 Ty::I16,
                 "{expr}"
             );
@@ -2215,12 +2221,12 @@ fn an_arithmetic_peer_does_not_fix_a_mutable_binding_before_its_exact_uses() {
         assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
         let start = source.find('5').unwrap();
         assert_eq!(
-            output.expr_types[&SpanKey::from(&(start..start + 1))],
+            output.expr_types[&SpanKey::in_module(&(start..start + 1), 0)],
             Ty::I32
         );
         let start = source.find("m + wide").unwrap();
         assert_eq!(
-            output.numeric_operand_coercions[&SpanKey::from(&(start..start + 1))],
+            output.numeric_operand_coercions[&SpanKey::in_module(&(start..start + 1), 0)],
             Ty::I64
         );
     }
@@ -2233,7 +2239,7 @@ fn a_wider_enclosing_operation_preserves_its_narrow_prefix() {
     let output = check_source(source);
     assert!(output.errors.is_empty(), "{:?}", output.errors);
     let start = source.find("k + 1").unwrap();
-    let key = SpanKey::from(&(start..start + 5));
+    let key = SpanKey::in_module(&(start..start + 5), 0);
     assert_eq!(output.expr_types[&key], Ty::I8);
     assert_eq!(output.numeric_operand_coercions[&key], Ty::I64);
 }
@@ -3971,40 +3977,19 @@ fn generic_forwarder_chain(hops: usize) -> String {
 }
 
 #[test]
-fn generic_instantiation_chain_within_the_hop_budget_still_checks_eq() {
-    let output = check_source(&generic_forwarder_chain(40));
-    assert!(
-        output.errors.iter().any(|e| {
-            e.kind == TypeErrorKind::NotComparable
-                && e.message.contains("has no selected Eq implementation")
-                && e.message.contains("[i64; 2]")
-        }),
-        "a chain inside the budget must be discharged normally; got: {:?}",
-        output.errors
-    );
-}
-
-#[test]
-fn generic_instantiation_chain_past_the_hop_budget_fails_closed_naming_the_chain() {
-    // Past the budget the obligation cannot be discharged. Dropping it would
-    // hand the un-analyzed instantiation to codegen, so the checker refuses and
-    // names the chain that hit the limit.
-    let output = check_source(&generic_forwarder_chain(70));
-    let depth_error = output.errors.iter().find(|e| {
-        e.message
-            .contains("generic instantiation chain exceeded 64 hops")
-    });
-    let depth_error = depth_error.unwrap_or_else(|| {
-        panic!(
-            "a chain past the hop budget must be refused, never silently dropped; got: {:?}",
+fn generic_instantiation_chain_of_any_length_checks_eq() {
+    for hops in [40, 300] {
+        let output = check_source(&generic_forwarder_chain(hops));
+        assert!(
+            output.errors.iter().any(|e| {
+                e.kind == TypeErrorKind::NotComparable
+                    && e.message.contains("has no selected Eq implementation")
+                    && e.message.contains("[i64; 2]")
+            }),
+            "a chain of {hops} forwarders must reach the comparison; got: {:?}",
             output.errors
-        )
-    });
-    assert!(
-        depth_error.message.contains("hop_70") && depth_error.message.contains("hop_6"),
-        "the diagnostic must name the chain that hit the budget; got: {}",
-        depth_error.message
-    );
+        );
+    }
 }
 
 #[test]
@@ -4019,6 +4004,7 @@ fn generic_structural_eq_dedup_distinguishes_equal_spans_in_different_modules() 
         Some(declaration),
         vec![crate::check::types::GenericRequirement {
             kind: crate::check::types::GenericRequirementKind::Eq,
+            clone_params: vec![],
             ty: Ty::builtin_named(crate::BuiltinType::Option, vec![type_param]),
             owner_type_params: vec![crate::ParamHead::for_test("T")],
             span: 0..1,
@@ -4033,6 +4019,7 @@ fn generic_structural_eq_dedup_distinguishes_equal_spans_in_different_modules() 
                 caller: None,
                 caller_type_params: Vec::new(),
                 callee: declaration,
+                dispatch: crate::check::types::Dispatch::Direct,
                 substitution: std::collections::HashMap::from([(
                     crate::ParamHead::for_test("T"),
                     ineligible.clone(),
@@ -4660,24 +4647,6 @@ fn selected_eq_demand_does_not_walk_an_unrelated_branch_of_the_same_root() {
 }
 
 #[test]
-fn selected_eq_demand_does_not_make_unrelated_polymorphic_recursion_relevant() {
-    let output = check_source(
-        r"
-        fn unrelated_growth<T>(n: i64) {
-            if n > 0 { unrelated_growth<Vec<T>>(n - 1); }
-        }
-        fn same<T>(left: T, right: T) -> bool { left == right }
-        fn branches<T>(left: T, right: T) -> bool {
-            unrelated_growth<T>(1);
-            same(left, right)
-        }
-        fn main() { let result = branches(1, 1); }
-    ",
-    );
-    assert!(output.errors.is_empty(), "{:?}", output.errors);
-}
-
-#[test]
 fn selected_eq_relevant_polymorphic_recursion_still_fails_closed() {
     let output = check_source(
         r"
@@ -4689,9 +4658,10 @@ fn selected_eq_relevant_polymorphic_recursion_still_fails_closed() {
     ",
     );
     assert!(
-        output.errors.iter().any(|error| error
-            .message
-            .contains("generic instantiation chain exceeded 64 hops")),
+        output
+            .errors
+            .iter()
+            .any(|error| error.kind == TypeErrorKind::SpecializationLimit),
         "a growing relevant instantiation must still be refused: {:?}",
         output.errors
     );
@@ -5099,13 +5069,148 @@ fn main() {
         .unwrap_or_else(|| panic!("expected E_LIMIT_SPECIALIZATION, got: {:?}", output.errors));
     assert_eq!(error.kind.as_kind_str(), "E_LIMIT_SPECIALIZATION");
     assert_eq!(error.kind.channel(), crate::error::DiagChannel::Limitation);
+}
+
+/// The specialization limits, checked without a value of the growing type or a
+/// demand on it.
+#[test]
+fn unbounded_specialization_is_refused_at_the_call() {
+    for body in [
+        "f<(T, T)>(n - 1)",
+        "f<Option<T>>(n - 1)",
+        "f<(T, i64)>(n - 1) + f<(i64, T)>(n - 1)",
+    ] {
+        let source = format!(
+            "fn f<T>(n: i64) -> i64 {{ if n == 0 {{ return 0; }} {body} }}\n\
+             fn main() {{ println(f<i64>(3)); }}\n"
+        );
+        let output = check_source(&source);
+        let [error] = output.errors.as_slice() else {
+            panic!("expected one error for `{body}`, got: {:?}", output.errors);
+        };
+        assert_eq!(error.kind, TypeErrorKind::SpecializationLimit, "{body}");
+        assert_eq!(&source[error.span.clone()], "f<i64>(3)", "{body}");
+    }
+}
+
+/// `h{levels}<i64>` reaches `2^levels` instances, none with a large type.
+fn fan_out(levels: usize) -> String {
+    use std::fmt::Write as _;
+
+    let mut source = String::from("fn h0<T>(n: i64) -> i64 { n }\n");
+    for level in 1..=levels {
+        let next = level - 1;
+        writeln!(
+            source,
+            "fn h{level}<T>(n: i64) -> i64 {{ h{next}<(T, i64)>(n) + h{next}<(i64, T)>(n) }}"
+        )
+        .unwrap();
+    }
+    writeln!(source, "fn main() {{ println(h{levels}<i64>(1)); }}").unwrap();
+    source
+}
+
+#[test]
+fn a_call_that_fans_out_is_bounded_by_its_instance_count() {
+    let output = check_source(&fan_out(10));
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+
+    let source = fan_out(11);
+    let output = check_source(&source);
+    let [error] = output.errors.as_slice() else {
+        panic!("expected one error, got: {:?}", output.errors);
+    };
+    assert_eq!(error.kind, TypeErrorKind::SpecializationLimit);
+    assert_eq!(&source[error.span.clone()], "h11<i64>(1)");
+}
+
+#[test]
+fn an_operator_bound_on_instant_names_the_operators_it_has() {
+    let output = check_source(
+        "fn diff<T: Sub>(a: T, b: T) -> T { a - b }\n\
+         fn main() { let a = instant.now(); let _ = diff(a, a); }\n",
+    );
+    let [error] = output.errors.as_slice() else {
+        panic!("expected one error, got: {:?}", output.errors);
+    };
+    assert_eq!(error.kind, TypeErrorKind::BoundsNotSatisfied);
+    assert!(!error.message.contains("i64"), "{}", error.message);
     assert!(
         error
-            .message
-            .contains("exceeded 1024 concrete instantiations"),
-        "{}",
-        error.message
+            .suggestions
+            .iter()
+            .any(|help| help.contains("`instant - instant` gives a `duration`")),
+        "{:?}",
+        error.suggestions
     );
+}
+
+#[test]
+fn an_unmet_condition_of_an_impl_is_named_where_it_fails() {
+    let conditional_display = "trait Base { fn n(self) -> i64; \
+         fn twice(self) -> i64 where Self: Display { self.n() * 2 } }\n\
+         type B<T> { t: T; }\n\
+         impl<T: Display> Display for B<T> { fn fmt(self) -> string { \"b\" } }\n\
+         impl<T> Base for B<T> { fn n(self) -> i64 { 3 } }\n\
+         type Z { }\n";
+    let conditional_width = "type P { x: i64; }\n\
+         type Span<T> { low: T; high: T; }\n\
+         trait Width { fn width(self) -> i64; }\n\
+         impl<T: Sub> Width for Span<T> { fn width(self) -> i64 { 1 } }\n\
+         fn wide<T: Width>(t: T) -> i64 { t.width() }\n";
+    let instant_operators = "`instant - instant` gives a `duration`";
+    for (declarations, call, advice) in [
+        (
+            conditional_display,
+            "B { t: B { t: Z {} } }.twice()",
+            "implement `Display` for `Z`",
+        ),
+        (
+            "trait Base { fn n(self) -> i64; \
+             fn twice(self) -> i64 where Self: Display { self.n() * 2 } }\n\
+             type B<T> { t: T; }\n\
+             impl<T: Display> Display for B<T> { fn fmt(self) -> string { \"b\" } }\n\
+             impl<T> Base for B<T> { fn n(self) -> i64 { 3 } }\n\
+             fn both<U>(b: B<U>) -> i64 { b.twice() }\n",
+            "both(B { t: 1 })",
+            "add the bound `U: Display`",
+        ),
+        (
+            conditional_display,
+            "B { t: B { t: Z {} } }",
+            "impl Display for Z ",
+        ),
+        (
+            conditional_width,
+            "Span { low: P { x: 1 }, high: P { x: 2 } }.width()",
+            "only when `P: Sub`",
+        ),
+        (
+            conditional_width,
+            "Span { low: instant.now(), high: instant.now() }.width()",
+            instant_operators,
+        ),
+        (
+            conditional_width,
+            "wide(Span { low: instant.now(), high: instant.now() })",
+            instant_operators,
+        ),
+        (
+            "fn diff<T: Sub>(a: T, b: T) -> i64 { let _ = a - b; 1 }\n",
+            "diff([instant.now()], [instant.now()])",
+            "use a record that holds the value",
+        ),
+    ] {
+        let output = check_source(&format!("{declarations}fn main() {{ println({call}); }}\n"));
+        let [error] = output.errors.as_slice() else {
+            panic!("expected one error for `{call}`, got: {:?}", output.errors);
+        };
+        assert!(
+            error.suggestions.iter().any(|help| help.contains(advice)),
+            "`{call}`: {:?}",
+            error.suggestions
+        );
+    }
 }
 
 /// Explicit type arguments must match a nominal declaration's parameters. A

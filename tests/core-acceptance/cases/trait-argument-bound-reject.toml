@@ -1,0 +1,17 @@
+[[case]]
+id = "trait-argument-bound-reject"
+intent = "An impl supplies trait arguments that meet the bounds the trait declares on its parameters"
+source = "cases/trait-argument-bound-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 18
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 28
+column = 23

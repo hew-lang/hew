@@ -605,7 +605,8 @@ fn collect_instantiated_value_type_fields(
                     VariantDef::Unit => {}
                     VariantDef::Tuple(fields) => {
                         for field_ty in fields {
-                            let instantiated = instantiate_value_field_ty(field_ty, td, args);
+                            let instantiated =
+                                instantiate_value_field_ty(field_ty, td, args, types);
                             collect_value_type_refs(
                                 &instantiated,
                                 types,
@@ -622,7 +623,8 @@ fn collect_instantiated_value_type_fields(
                     }
                     VariantDef::Struct(fields) => {
                         for (_, field_ty) in fields {
-                            let instantiated = instantiate_value_field_ty(field_ty, td, args);
+                            let instantiated =
+                                instantiate_value_field_ty(field_ty, td, args, types);
                             collect_value_type_refs(
                                 &instantiated,
                                 types,
@@ -642,7 +644,7 @@ fn collect_instantiated_value_type_fields(
         }
         TypeDefKind::Struct | TypeDefKind::Record => {
             for (_, field_ty) in ordered_type_fields(td) {
-                let instantiated = instantiate_value_field_ty(field_ty, td, args);
+                let instantiated = instantiate_value_field_ty(field_ty, td, args, types);
                 collect_value_type_refs(
                     &instantiated,
                     types,
@@ -661,14 +663,13 @@ fn collect_instantiated_value_type_fields(
     }
 }
 
-fn instantiate_value_field_ty(field_ty: &Ty, td: &TypeDef, args: &[Ty]) -> Ty {
-    let map: HashMap<crate::ParamHead, Ty> = td
-        .type_params
-        .iter()
-        .zip(args.iter())
-        .map(|(p, a)| (*p, a.clone()))
-        .collect();
-    field_ty.substitute_type_params_parallel(&map)
+fn instantiate_value_field_ty(
+    field_ty: &Ty,
+    td: &TypeDef,
+    args: &[Ty],
+    types: TypeDefView<'_>,
+) -> Ty {
+    types.member(field_ty, &td.type_params, args)
 }
 
 fn is_value_type_node(td: &TypeDef) -> bool {
@@ -848,12 +849,20 @@ mod tests {
         type_defs: &HashMap<NominalId, TypeDef>,
     ) -> (HashSet<String>, Vec<Vec<String>>) {
         let defs = DefTable::fixture();
-        detect_actor_ref_cycles(TypeDefView::new(&defs, type_defs))
+        detect_actor_ref_cycles(TypeDefView::new(
+            &defs,
+            type_defs,
+            &crate::AssociatedTypeSchemas::default(),
+        ))
     }
 
     fn value_cycles(type_defs: &HashMap<NominalId, TypeDef>) -> Vec<ValueTypeCycle> {
         let defs = DefTable::fixture();
-        detect_recursive_value_type_cycles(TypeDefView::new(&defs, type_defs))
+        detect_recursive_value_type_cycles(TypeDefView::new(
+            &defs,
+            type_defs,
+            &crate::AssociatedTypeSchemas::default(),
+        ))
     }
 
     #[test]
@@ -1071,7 +1080,11 @@ mod tests {
 
     fn strong_cycles(type_defs: &HashMap<NominalId, TypeDef>) -> Vec<Vec<String>> {
         let defs = DefTable::fixture();
-        detect_strong_rc_cycles(TypeDefView::new(&defs, type_defs))
+        detect_strong_rc_cycles(TypeDefView::new(
+            &defs,
+            type_defs,
+            &crate::AssociatedTypeSchemas::default(),
+        ))
     }
 
     #[test]
@@ -1095,7 +1108,11 @@ mod tests {
             definitions.insert(id, definition);
         }
         let defs = DefTable::fixture();
-        let summaries = strong_rc_summaries(TypeDefView::new(&defs, &definitions));
+        let summaries = strong_rc_summaries(TypeDefView::new(
+            &defs,
+            &definitions,
+            &crate::AssociatedTypeSchemas::default(),
+        ));
         let root = &summaries[&NominalId::for_test("T28")];
         assert_eq!(root.references.len(), 28);
         assert!(root.references.values().all(|strong| !strong));

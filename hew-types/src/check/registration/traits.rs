@@ -550,6 +550,7 @@ impl Checker {
             methods,
             associated_types,
             type_params,
+            bounds: ParamBounds::default(),
         }
     }
 
@@ -569,6 +570,9 @@ impl Checker {
             id.where_clause.as_ref(),
             &mut Vec::new(),
         );
+        if let Some(implementation) = self.source_impl_declaration(span) {
+            self.impl_bounds.insert(implementation, impl_bounds.clone());
+        }
         let pushed_impl_bounds = !impl_bounds.is_empty();
         if pushed_impl_bounds {
             self.current_type_param_bounds.push(impl_bounds);
@@ -620,7 +624,8 @@ impl Checker {
                             );
                             let receiver = self.resolve_impl_target_type(id);
                             let bindings = self
-                                .associated_schema_parameters
+                                .registry
+                                .associated_types
                                 .implementations
                                 .entry(binding_key)
                                 .or_default();
@@ -683,13 +688,15 @@ impl Checker {
                 "required associated type declared here".to_string(),
             );
         }
-        let trait_args: Vec<Ty> = id
+        let trait_args: Vec<Spanned<Ty>> = id
             .trait_bound
             .as_ref()
             .into_iter()
             .flat_map(|bound| bound.type_args.iter().flatten())
-            .map(|arg| self.resolve_type_expr(arg))
+            .map(|arg| (self.resolve_type_expr(arg), arg.1.clone()))
             .collect();
+        self.check_trait_argument_bounds(trait_id, target_name, &trait_args);
+        let trait_args: Vec<Ty> = trait_args.into_iter().map(|(ty, _)| ty).collect();
         self.check_assoc_type_bounds(&associated_types, trait_id, target_name, &trait_args);
     }
 
@@ -757,11 +764,125 @@ impl Checker {
         })
     }
 
-    /// The type arguments an impl's resolved target carries.
-    pub(super) fn impl_target_args(target: &Ty) -> Vec<Ty> {
-        match target {
-            Ty::Named { args, .. } => args.clone(),
-            _ => Vec::new(),
+    /// What a trait's `Self` and type parameters mean in the impl being
+    /// entered, whose trait arguments are `trait_args`.
+    fn impl_bound_substitutions(
+        &self,
+        trait_id: crate::DefId,
+        trait_args: &[Ty],
+    ) -> HashMap<crate::ParamHead, Ty> {
+        let mut substitutions: HashMap<_, _> = self
+            .trait_info(trait_id)
+            .into_iter()
+            .flat_map(|info| info.type_params.iter().copied())
+            .zip(trait_args.iter().cloned())
+            .collect();
+        if let Some(target) = self.current_impl_target() {
+            substitutions.insert(crate::ParamHead::receiver(trait_id), target);
+        }
+        substitutions
+    }
+
+    /// A bound the trait declares, at the impl's own types.
+    fn instantiate_impl_bound(
+        &self,
+        bound: &TraitRef,
+        substitutions: &HashMap<crate::ParamHead, Ty>,
+    ) -> TraitRef {
+        let instantiate =
+            |ty: &Ty| self.normalize_for_use(&ty.substitute_type_params_parallel(substitutions));
+        TraitRef {
+            trait_id: bound.trait_id,
+            args: bound.args.iter().map(instantiate).collect(),
+            assoc: bound
+                .assoc
+                .iter()
+                .map(|(name, ty)| (*name, instantiate(ty)))
+                .collect(),
+        }
+    }
+
+    /// Enforce the bounds a trait declares on its own type parameters
+    /// (`trait K<T: Display>`) on an impl's trait arguments. The trait's
+    /// default bodies rely on them.
+    fn check_trait_argument_bounds(
+        &mut self,
+        trait_id: crate::DefId,
+        target_name: &str,
+        trait_args: &[Spanned<Ty>],
+    ) {
+        let Some((parameters, declared)) = self
+            .trait_info(trait_id)
+            .map(|info| (info.type_params.clone(), info.bounds.clone()))
+        else {
+            return;
+        };
+        let arguments: Vec<_> = trait_args.iter().map(|(ty, _)| ty.clone()).collect();
+        let substitutions = self.impl_bound_substitutions(trait_id, &arguments);
+        let trait_display = self.defs.display(trait_id).to_string();
+        for (parameter, (argument, span)) in parameters.iter().zip(trait_args) {
+            if argument.contains_error() {
+                continue;
+            }
+            for bound in declared.of(parameter.id) {
+                let bound = self.instantiate_impl_bound(bound, &substitutions);
+                if self.type_satisfies_bound(argument, &bound)
+                    && self.bound_associated_types_agree(argument, &bound)
+                {
+                    continue;
+                }
+                let bound_display = self.trait_ref_display(&bound);
+                let (reason, suggestions) = self.instant_bound_advice(argument, &bound);
+                self.report_error_with_suggestions(
+                    TypeErrorKind::BoundsNotSatisfied,
+                    span,
+                    format!(
+                        "type parameter `{}` of trait `{trait_display}` in impl for \
+                         `{target_name}` is bound by trait `{bound_display}` but `{}` does not \
+                         implement `{bound_display}`{reason}",
+                        parameter.spelling,
+                        argument.user_facing(),
+                    ),
+                    suggestions,
+                );
+            }
+        }
+    }
+
+    /// Why a type that holds an `instant` does not meet `bound`, and what to
+    /// write instead. Empty when the `instant` is not the reason.
+    pub(in crate::check) fn instant_bound_advice(
+        &mut self,
+        ty: &Ty,
+        bound: &TraitRef,
+    ) -> (String, Vec<String>) {
+        use crate::check::types::{
+            INSTANT_OPERATOR_HELP, INSTANT_SELECTION_HELP, INSTANT_SELECTION_REASON,
+        };
+        if !ty.contains_instant() {
+            return (String::new(), Vec::new());
+        }
+        let condition = self.unmet_impl_condition(ty, bound);
+        if let Some((part, condition)) = &condition {
+            if part.is_instant() && self.arithmetic_trait(condition.trait_id) {
+                return (
+                    format!(
+                        "; its impl needs `instant: {}`",
+                        self.trait_ref_display(condition)
+                    ),
+                    vec![INSTANT_OPERATOR_HELP.to_string()],
+                );
+            }
+        }
+        if self.bound_needs_i64_impl(ty, bound) {
+            (
+                INSTANT_SELECTION_REASON.to_string(),
+                vec![INSTANT_SELECTION_HELP.to_string()],
+            )
+        } else if ty.is_instant() && self.arithmetic_trait(bound.trait_id) {
+            (String::new(), vec![INSTANT_OPERATOR_HELP.to_string()])
+        } else {
+            (String::new(), Vec::new())
         }
     }
 
@@ -777,20 +898,9 @@ impl Checker {
         target_name: &str,
         trait_args: &[Ty],
     ) {
-        let mut substitutions: HashMap<_, _> = self
-            .trait_info(trait_id)
-            .into_iter()
-            .flat_map(|info| info.type_params.iter().copied())
-            .zip(trait_args.iter().cloned())
-            .collect();
-        if let Some(target) = self.current_impl_target() {
-            substitutions.insert(crate::ParamHead::receiver(trait_id), target);
-        }
+        let substitutions = self.impl_bound_substitutions(trait_id, trait_args);
         let trait_display = self.defs.display(trait_id).to_string();
         for assoc in associated_types {
-            if assoc.bounds.is_empty() {
-                continue;
-            }
             let Some(entry_span) = self
                 .impl_alias_scopes
                 .last()
@@ -807,45 +917,66 @@ impl Checker {
             if matches!(resolved, Ty::Error) {
                 continue;
             }
+            let settled = self.normalize_for_use(&resolved);
+            if (settled.contains_error() && !resolved.contains_error())
+                || self.leaves_supplied_projection(&settled)
+            {
+                self.report_error(
+                    TypeErrorKind::InvalidOperation,
+                    &entry_span,
+                    format!(
+                        "associated type `Self.{}` recursively references itself",
+                        assoc.name
+                    ),
+                );
+                continue;
+            }
             for bound in &assoc.bounds {
-                let mut bound = bound.clone();
-                bound.args = bound
-                    .args
-                    .iter()
-                    .map(|ty| {
-                        self.normalize_for_use(&ty.substitute_type_params_parallel(&substitutions))
-                    })
-                    .collect();
-                bound.assoc = bound
-                    .assoc
-                    .iter()
-                    .map(|(name, ty)| {
-                        (
-                            *name,
-                            self.normalize_for_use(
-                                &ty.substitute_type_params_parallel(&substitutions),
-                            ),
-                        )
-                    })
-                    .collect();
+                let bound = self.instantiate_impl_bound(bound, &substitutions);
                 if self.type_satisfies_bound(&resolved, &bound)
                     && self.bound_associated_types_agree(&resolved, &bound)
                 {
                     continue;
                 }
                 let bound_display = self.trait_ref_display(&bound);
-                self.report_error(
+                let (reason, suggestions) = self.instant_bound_advice(&settled, &bound);
+                self.report_error_with_suggestions(
                     TypeErrorKind::BoundsNotSatisfied,
                     &entry_span,
                     format!(
                         "associated type `{trait_display}.{}` in impl for `{target_name}` is bound by trait \
-                         `{bound_display}` but `{}` does not implement `{bound_display}`",
+                         `{bound_display}` but `{}` does not implement `{bound_display}`{reason}",
                         assoc.name,
                         resolved.user_facing(),
                     ),
+                    suggestions,
                 );
             }
         }
+    }
+
+    /// Whether a settled type still projects a type that an impl supplies,
+    /// which only a definition that comes back to itself leaves.
+    fn leaves_supplied_projection(&self, ty: &Ty) -> bool {
+        if let Ty::AssocType {
+            base,
+            trait_id,
+            trait_args,
+            assoc_name,
+            ..
+        } = ty
+        {
+            let supplied = self.registry.associated_types.implementation(
+                base,
+                *trait_id,
+                (!trait_args.is_empty()).then_some(trait_args),
+                Symbol::intern(assoc_name),
+            );
+            if Checker::bare_param(base).is_none() && supplied.is_some() {
+                return true;
+            }
+        }
+        ty.any_child(&|child| self.leaves_supplied_projection(child))
     }
 
     pub(in crate::check) fn resolve_impl_associated_type(&mut self, alias: &str) -> Option<Ty> {
@@ -895,8 +1026,8 @@ impl Checker {
         Some(ty)
     }
 
-    /// Record trait `trait_id`'s super-traits, resolved where `td` declares
-    /// them.
+    /// Record trait `trait_id`'s super-traits and the bounds on its type
+    /// parameters and associated types, resolved where `td` declares them.
     pub(in crate::check) fn register_trait_supers(
         &mut self,
         trait_id: crate::DefId,
@@ -906,6 +1037,8 @@ impl Checker {
         // members have identities, so `Self.Item` in super-trait arguments
         // (`trait Sub: Super<Item = Self.Item>`) and associated bounds refers
         // to this declaration rather than an enclosing impl.
+        let parameter_bounds =
+            self.collect_type_param_bounds(td.type_params.as_ref(), None, &mut Vec::new());
         let scope = self.enter_primary_sig_scope(&[(td.type_params.as_ref(), None)]);
         let previous = self.current_trait_for_self_projection.replace(trait_id);
         let previous_self_type = self.current_self_type.take();
@@ -947,6 +1080,7 @@ impl Checker {
         self.current_self_type = previous_self_type;
         self.exit_primary_sig_scope(scope);
         if let Some(info) = self.trait_defs.get_mut(&trait_id) {
+            info.bounds = parameter_bounds;
             for associated in &mut info.associated_types {
                 if let Some((_, bounds)) =
                     resolved.iter().find(|(name, _)| name == &associated.name)
@@ -1084,7 +1218,7 @@ impl Checker {
                     && self.lang_trait(crate::LangItem::Index) == Some(*trait_id)
                     && **base == Ty::param(crate::ParamHead::receiver(*trait_id))
                 {
-                    if let Some(binding) = self.associated_schema_parameters.implementation(
+                    if let Some(binding) = self.registry.associated_types.implementation(
                         impl_self,
                         *trait_id,
                         Some(&[]),
@@ -1153,7 +1287,6 @@ impl Checker {
                         self.trait_method_ids_of(trait_id, method.name.name.as_str())?;
                     Some(super::types::ResolvedTraitDefault {
                         trait_id,
-                        trait_params: info.type_params.clone(),
                         method_id,
                         method,
                         source_module: info.source_module.clone(),
@@ -1379,6 +1512,81 @@ impl Checker {
         }
     }
 
+    /// Check a method of a predicate trait's impl against the one signature the
+    /// compiler and the collections call it with. Returns `false` when
+    /// `primary` gives the method no such signature.
+    fn check_predicate_impl_signature(
+        &mut self,
+        type_name: &str,
+        trait_name: &str,
+        primary: crate::DefId,
+        method: &FnDecl,
+        impl_sig: &FnSig,
+    ) -> bool {
+        let expected = match (
+            crate::DefTable::as_predicate(primary),
+            method.name.name.as_str(),
+        ) {
+            (Some(crate::Predicate::Ord | crate::Predicate::PartialOrd), _) => Some((
+                1,
+                Some(Ty::Bool),
+                "(self, other: Self) -> bool",
+                "ordering predicate signature",
+            )),
+            (Some(crate::Predicate::Eq), "eq") => Some((
+                1,
+                Some(Ty::Bool),
+                "(self, other: Self) -> bool",
+                "equality signature",
+            )),
+            (Some(crate::Predicate::Hash), "hash") => {
+                Some((0, Some(Ty::I64), "(self) -> i64", "hash signature"))
+            }
+            (Some(crate::Predicate::Clone), "clone") => {
+                Some((0, None, "(self) -> Self", "clone signature"))
+            }
+            _ => None,
+        };
+        if let Some((arity, result, signature, detail)) = expected {
+            let Some(receiver) = self.current_impl_target() else {
+                return true;
+            };
+            let receiver = self.normalize_for_use(&receiver);
+            let result = result.unwrap_or_else(|| receiver.clone());
+            let valid = !impl_sig.associated
+                && !impl_sig.requires_mutable_receiver
+                && !impl_sig.consumes_receiver
+                && method.type_params.as_ref().is_none_or(Vec::is_empty)
+                && impl_sig.params.len() == arity
+                && impl_sig.params.iter().all(|other| {
+                    self.normalize_for_use(&other.ty) == receiver
+                        && other.ownership == crate::ParameterOwnership::Borrow
+                })
+                && self.normalize_for_use(&impl_sig.return_type) == result;
+            if !valid {
+                let report_span = if method.decl_span.start == method.decl_span.end {
+                    &method.fn_span
+                } else {
+                    &method.decl_span
+                };
+                self.report_error(
+                    TypeErrorKind::TraitImplSignatureMismatch {
+                        trait_name: trait_name.to_string(),
+                        method_name: method.name.to_string(),
+                        detail,
+                    },
+                    report_span,
+                    format!(
+                        "impl method `{type_name}.{}` must have signature `{signature}`",
+                        method.name
+                    ),
+                );
+            }
+            return true;
+        }
+        false
+    }
+
     /// Enforce that an impl method's signature matches the declared trait
     /// method's signature, after substituting `Self`, trait type parameters,
     /// and the impl's associated-type aliases. Emits at the impl method's
@@ -1408,70 +1616,7 @@ impl Checker {
     ) {
         let trait_name = trait_bound.path.to_string();
         let primary = implemented_trait.trait_id;
-        if crate::DefTable::as_predicate(primary) == Some(crate::Predicate::Clone)
-            && method.name.name.as_str() == "clone"
-        {
-            let Some(receiver) = self.current_impl_target() else {
-                return;
-            };
-            if impl_sig.associated
-                || impl_sig.requires_mutable_receiver
-                || impl_sig.consumes_receiver
-                || method
-                    .type_params
-                    .as_ref()
-                    .is_some_and(|params| !params.is_empty())
-                || !impl_sig.params.is_empty()
-                || self.subst.resolve(&impl_sig.return_type) != self.subst.resolve(&receiver)
-            {
-                self.report_error(
-                    TypeErrorKind::TraitImplSignatureMismatch {
-                        trait_name,
-                        method_name: method.name.to_string(),
-                        detail: "clone signature",
-                    },
-                    &method.fn_span,
-                    format!("impl method `{type_name}.clone` must have signature `(self) -> Self`"),
-                );
-            }
-            return;
-        }
-        if matches!(
-            crate::DefTable::as_predicate(primary),
-            Some(crate::Predicate::Ord | crate::Predicate::PartialOrd)
-        ) {
-            let Some(receiver) = self.current_impl_target() else {
-                return;
-            };
-            let receiver = self.subst.resolve(&receiver);
-            let valid = !impl_sig.associated
-                && !impl_sig.requires_mutable_receiver
-                && !impl_sig.consumes_receiver
-                && method.type_params.as_ref().is_none_or(Vec::is_empty)
-                && impl_sig.params.len() == 1
-                && self.subst.resolve(&impl_sig.params[0].ty) == receiver
-                && impl_sig.params[0].ownership == crate::ParameterOwnership::Borrow
-                && self.subst.resolve(&impl_sig.return_type) == Ty::Bool;
-            if !valid {
-                let report_span = if method.decl_span.start == method.decl_span.end {
-                    &method.fn_span
-                } else {
-                    &method.decl_span
-                };
-                self.report_error(
-                    TypeErrorKind::TraitImplSignatureMismatch {
-                        trait_name: trait_name.clone(),
-                        method_name: method.name.to_string(),
-                        detail: "ordering predicate signature",
-                    },
-                    report_span,
-                    format!(
-                        "impl method `{type_name}.{}` must have signature \
-                         `(self, other: Self) -> bool`",
-                        method.name
-                    ),
-                );
-            }
+        if self.check_predicate_impl_signature(type_name, &trait_name, primary, method, impl_sig) {
             return;
         }
         // An `impl Sub for T` (where `trait Sub: Base`) may provide an inherited
@@ -1680,6 +1825,28 @@ impl Checker {
                     "trait method `{trait_name}.{}` declared here",
                     method.name
                 ),
+            );
+            return;
+        }
+
+        let written =
+            |params: &Option<Vec<hew_parser::ast::TypeParam>>| params.as_ref().map_or(0, Vec::len);
+        let expected_type_params = written(&trait_method.type_params);
+        let actual_type_params = written(&method.type_params);
+        if expected_type_params != actual_type_params {
+            self.report_error_with_note(
+                TypeErrorKind::TraitImplSignatureMismatch {
+                    trait_name: trait_name.clone(),
+                    method_name: method.name.to_string(),
+                    detail: "type parameters",
+                },
+                &report_span,
+                format!(
+                    "impl method `{type_name}.{}` has {actual_type_params} type parameter(s) but trait `{trait_name}` declares {expected_type_params}",
+                    method.name,
+                ),
+                &trait_method.span,
+                format!("trait method `{trait_name}.{}` declared here", method.name),
             );
             return;
         }
@@ -1973,16 +2140,54 @@ impl Checker {
         }
     }
 
-    #[expect(
-        clippy::type_complexity,
-        reason = "returns the selected declaration and signature or ambiguous implementation owners"
-    )]
-    pub(in crate::check) fn lookup_primitive_trait_method(
+    /// Whether a dot call in the current file may use this trait's methods on
+    /// a tuple or array. Nobody declares those types, so any package can give
+    /// them methods; a file sees the ones from its own package and from the
+    /// traits it imports.
+    pub(in crate::check) fn trait_in_reach(&self, trait_id: crate::DefId) -> bool {
+        let (Some(site), Some(owner)) = (self.scope_site(), self.defs.module(trait_id)) else {
+            return true;
+        };
+        self.declaration_is_visible_from(trait_id, site.file)
+            && (self.defs.same_package(owner, site.file)
+                || self.defs.is_standard_library(owner)
+                || self.scopes.imports_trait(site.file, trait_id, owner))
+    }
+
+    /// Help for a method that a public trait outside this file's imports
+    /// provides on a tuple or array.
+    pub(in crate::check) fn unimported_trait_methods(
         &mut self,
-        receiver_ty: &Ty,
+        receiver: &Ty,
         method: &str,
-    ) -> Result<Option<(crate::DefId, FnSig, Vec<Ty>)>, Vec<(crate::DefId, crate::DefId)>> {
-        self.select_primitive_trait_method(receiver_ty, method, None)
+    ) -> Vec<String> {
+        if !receiver.is_structural_impl_receiver() {
+            return Vec::new();
+        }
+        let Some(canonical) = Self::canonical_primitive_or_builtin_key(receiver) else {
+            return Vec::new();
+        };
+        let mut traits: Vec<_> = self
+            .primitive_trait_impls
+            .iter()
+            .filter(|((head, trait_id), methods)| {
+                *head == canonical
+                    && methods.contains_key(method)
+                    && self.defs.visibility(*trait_id).is_pub()
+                    && !self.trait_in_reach(*trait_id)
+            })
+            .map(|((_, trait_id), _)| *trait_id)
+            .collect();
+        traits.sort_unstable();
+        traits.retain(|trait_id| self.type_implements_trait(receiver, *trait_id));
+        traits
+            .into_iter()
+            .map(|trait_id| {
+                let path = self.defs.path(trait_id);
+                let module = path.rsplit_once('.').map_or(path, |(module, _)| module);
+                format!("`{path}` provides `{method}` for this type; import `{module}` to use it")
+            })
+            .collect()
     }
 
     /// Look up a method on the primitive/builtin-generic impl table.
@@ -2009,6 +2214,11 @@ impl Checker {
                     && required_trait.is_none_or(|required| *owner == required)
                     && methods.contains_key(method))
                 .then_some(*owner)
+            })
+            .filter(|owner| {
+                required_trait.is_some()
+                    || !receiver_ty.is_structural_impl_receiver()
+                    || self.trait_in_reach(*owner)
             })
             .collect();
         owners.sort_unstable();

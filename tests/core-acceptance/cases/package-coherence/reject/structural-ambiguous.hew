@@ -1,0 +1,7 @@
+import "../shapes/area.hew";
+
+import "../spans/span.hew";
+
+fn main() {
+    println((3, 4).measure());
+}

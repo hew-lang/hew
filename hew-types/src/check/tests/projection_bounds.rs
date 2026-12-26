@@ -250,9 +250,8 @@ fn strictly_growing_trait_obligations_report_a_finite_limit() {
         output
             .errors
             .iter()
-            .any(|error| error.kind == TypeErrorKind::InvalidOperation
-                && error.message.contains("trait proof")
-                && error.message.contains("nested queries")),
+            .any(|error| error.kind == TypeErrorKind::SpecializationLimit
+                && error.message.contains("nested trait proofs")),
         "{:?}",
         output.errors
     );

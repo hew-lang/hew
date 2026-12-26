@@ -1,0 +1,5 @@
+import "../shapes/area.hew";
+
+pub fn through(value: (i64, i64)) -> i64 {
+    area_of(value)
+}

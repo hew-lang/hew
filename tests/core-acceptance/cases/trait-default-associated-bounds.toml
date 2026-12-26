@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-associated-bounds"
+intent = "Bounds declared on an associated type hold in trait defaults, generic functions and nested projections"
+source = "cases/trait-default-associated-bounds.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "<s3>\ns3s3\nz\ntrue\n1\ns3\n[s3][s3]\ns3\n3\n<5>\n5\n2\ns9s9\ns4s4\n1\ns9s9\n"
+exit = 0

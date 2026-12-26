@@ -385,6 +385,9 @@ struct Header {
     /// switch.
     panic: Option<Box<dyn std::any::Any + Send>>,
     sanitizer: sanitizer::Fiber,
+    /// The turn this run shows as running on its shard while it is parked;
+    /// work run on the shard in between shows itself instead.
+    dispatch: crate::observe::DispatchNow,
 }
 
 /// A run's header and body, placed at the top of its stack.
@@ -480,12 +483,14 @@ fn drive<'a>(mut stack: Stack, header: *mut Header, start: Option<*mut u8>) -> T
     run.phase = Phase::Running;
     let saved = Handoff::enter(&stack);
     let outer = CURRENT.with(|current| current.replace(header));
+    let outer_dispatch = crate::observe::swap_dispatch_now(run.dispatch);
     run.sanitizer.enter(&stack);
     // SAFETY: `to` is a prepared or parked stack pointer on `stack`. The run
     // switches back to `back` when it parks or finishes.
     unsafe { hew_fiber_switch(&raw mut run.back, to) };
     run.sanitizer
         .returned(&mut stack, run.phase == Phase::Finished);
+    run.dispatch = crate::observe::swap_dispatch_now(outer_dispatch);
     CURRENT.with(|current| current.set(outer));
     saved.leave();
     match run.phase {
@@ -527,6 +532,8 @@ fn start<'a, F: FnOnce() + 'a>(body: F, yields: bool) -> Turn<'a> {
                 yields,
                 panic: None,
                 sanitizer: sanitizer::Fiber::new(&mut stack),
+                // A run starts as part of whatever turn starts it.
+                dispatch: crate::observe::dispatch_now(),
             },
             body: Some(body),
         });

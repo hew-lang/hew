@@ -75,6 +75,7 @@ impl<'checked> LowerCtx<'checked> {
             impl_body_plan: ImplBodyPlan::default(),
             method_call_rewrites: &tc_output.method_call_rewrites,
             method_call_discharges_receiver: &tc_output.method_call_discharges_receiver,
+            trait_qualified_calls: &tc_output.trait_qualified_calls,
             width_cast_lowerings: &tc_output.width_cast_lowerings,
             try_width_cast_lowerings: &tc_output.try_width_cast_lowerings,
             actor_method_dispatch: &tc_output.actor_method_dispatch,
@@ -152,6 +153,8 @@ impl<'checked> LowerCtx<'checked> {
             cycle_capable_actors: &tc_output.cycle_capable_actors,
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: &tc_output.lambda_actor_declarations,
+            current_default_body: None,
+            unavailable_default_bodies: &tc_output.unavailable_default_bodies,
             pending_lambda_actors: Vec::new(),
             actor_method_inputs: &tc_output.suspension_effects.actor_method_inputs,
             snapshot_methods: Vec::new(),
@@ -200,7 +203,7 @@ impl<'checked> LowerCtx<'checked> {
             item_receivers: HashMap::new(),
             current_item_ordinal: 0,
             root_item_ids: HashSet::new(),
-            default_source_modules: HashMap::new(),
+            default_body_modules: HashMap::new(),
             lowering_injected_items: false,
             current_module_name: None,
             declaration_module_by_file_index: HashMap::new(),
@@ -284,15 +287,9 @@ impl<'checked> LowerCtx<'checked> {
         &mut self,
         default: &hew_types::ResolvedTraitDefault,
         body: hew_types::DefId,
-        receiver: &ResolvedTy,
         f: impl FnOnce(&mut Self) -> Option<T>,
     ) -> Option<T> {
-        let bindings = match self.display_facts.context().default_body_bindings(
-            body,
-            default.trait_id,
-            &default.trait_params,
-            receiver,
-        ) {
+        let bindings = match self.display_facts.context().default_body_bindings(body) {
             Ok(bindings) => bindings,
             Err(reason) => {
                 self.diagnostics.push(HirDiagnostic::new(
@@ -306,30 +303,19 @@ impl<'checked> LowerCtx<'checked> {
                 return None;
             }
         };
-        let mut active = DefaultBindings::default();
-        for (parameter, resolved) in bindings {
-            if let Some(resolved) = resolved {
-                active.checker.insert(parameter, resolved.to_ty());
-                active.parameters.push(parameter);
-                active.resolved.push(resolved);
-            } else {
-                active.unsettled.push(parameter);
-            }
-        }
-        let previous = std::mem::replace(&mut self.default_bindings, active);
+        let checker = bindings
+            .iter()
+            .map(|(parameter, resolved)| (*parameter, resolved.to_ty()))
+            .collect();
+        let (parameters, resolved) = bindings.into_iter().unzip();
+        let bindings = DefaultBindings {
+            parameters,
+            resolved,
+            checker,
+        };
+        let previous = std::mem::replace(&mut self.default_bindings, bindings);
         let result = f(self);
-        let active = std::mem::replace(&mut self.default_bindings, previous);
-        if let Some(parameter) = active.used_unsettled.get() {
-            self.diagnostics.push(HirDiagnostic::new(
-                HirDiagnosticKind::CheckerBoundaryViolation {
-                    name: self.defs.path(body).to_string(),
-                    reason: format!("`{}` is not settled in this impl", parameter.spelling),
-                },
-                default.method.span.clone(),
-                "cannot materialize a trait default that uses an unsettled associated type",
-            ));
-            return None;
-        }
+        self.default_bindings = previous;
         result
     }
 
@@ -390,16 +376,8 @@ impl<'checked> LowerCtx<'checked> {
         let DefaultBindings {
             parameters,
             resolved,
-            unsettled,
-            used_unsettled,
             ..
         } = &self.default_bindings;
-        let used = |parameter: &&hew_types::ParamHead| {
-            ty.substitute_type_params(&[**parameter], &[ResolvedTy::Never]) != *ty
-        };
-        if let Some(parameter) = unsettled.iter().find(used) {
-            used_unsettled.set(Some(*parameter));
-        }
         if parameters.is_empty() {
             Cow::Borrowed(ty)
         } else {
@@ -542,7 +520,7 @@ impl<'checked> LowerCtx<'checked> {
     /// so that two stdlib files with expressions at the same byte offset do not
     /// collide in the flat `expr_types` map (L23 defect root cause). Every HIR
     /// lookup into `expr_types` / `resolved_expr_types` / `method_call_rewrites`
-    /// / etc. must use this instead of bare `self.mk_key(span)`.
+    /// / etc. must use this instead of a key without its module.
     #[inline]
     pub(super) fn mk_key(&self, span: &Span) -> SpanKey {
         SpanKey::in_module(span, self.current_module_idx)

@@ -124,7 +124,6 @@ async function math(key, args, printKind = "F64") {
 
 const f = (value) => ({ kind: "float", value });
 const i = (value) => ({ kind: "int", value: String(value) });
-const int64 = async (key, args) => await math(key, args, "I64");
 
 test("the elementary f64 intrinsics match native", async () => {
   assert.equal(await math("Sqrt", [f(16)]), "4");
@@ -180,9 +179,9 @@ test("rounding follows the IEEE operation, not the JS one of the same name", asy
   assert.equal(await math("Round", [f(0.49999999999999994)]), "0");
 });
 
-test("min and max let a NaN operand lose, as minnum and maxnum do", async () => {
-  // `Math.min`/`Math.max` propagate NaN; the LLVM intrinsics return the other
-  // operand, which is what native prints.
+test("min and max let a NaN operand lose, as minimumNumber and maximumNumber do", async () => {
+  // `Math.min`/`Math.max` propagate NaN; IEEE 754-2019 minimumNumber and
+  // maximumNumber return the other operand, as native does.
   assert.equal(await math("MinF64", [f(NaN), f(3)]), "3");
   assert.equal(await math("MaxF64", [f(NaN), f(3)]), "3");
   assert.equal(await math("MinF64", [f(3), f(NaN)]), "3");
@@ -199,29 +198,13 @@ test("copysign and the signed zeros match native", async () => {
   assert.equal(await math("Copysign", [f(0), f(-1)]), "-0");
   assert.equal(await math("Round", [f(-0)]), "-0");
   assert.equal(await math("Trunc", [f(-0.5)]), "-0");
-  // Operands that compare equal resolve to the first, so the sign of a zero
-  // travels through min and max the way native's does.
-  assert.equal(await math("MinF64", [f(0), f(-0)]), "0");
+  // -0 orders below +0 whichever operand it is.
+  assert.equal(await math("MinF64", [f(0), f(-0)]), "-0");
   assert.equal(await math("MinF64", [f(-0), f(0)]), "-0");
   assert.equal(await math("MaxF64", [f(0), f(-0)]), "0");
-  assert.equal(await math("MaxF64", [f(-0), f(0)]), "-0");
-});
-
-test("the integer intrinsics work in the integer domain", async () => {
-  assert.equal(await int64("AbsI64", [i(-5)]), "5");
-  assert.equal(await int64("AbsI64", [i(5)]), "5");
-  assert.equal(
-    await int64("AbsI64", [i("-9223372036854775807")]),
-    "9223372036854775807",
-  );
-  assert.equal(await int64("MinI64", [i(3), i(7)]), "3");
-  assert.equal(await int64("MaxI64", [i(3), i(7)]), "7");
-  // Beyond the JS safe range, so a float-domain implementation would lose
-  // digits here.
-  assert.equal(
-    await int64("MaxI64", [i("9007199254740993"), i("9007199254740992")]),
-    "9007199254740993",
-  );
+  assert.equal(await math("MaxF64", [f(-0), f(0)]), "0");
+  assert.equal(await math("MinF64", [f(-0), f(-0)]), "-0");
+  assert.equal(await math("MaxF64", [f(0), f(0)]), "0");
 });
 
 test("fma is fused: the product is not rounded before the addend arrives", async () => {

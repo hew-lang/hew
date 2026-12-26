@@ -240,27 +240,22 @@ impl Checker {
         let Some(definition) = self.head_type_def(crate::TypeHead::Actor(*head)) else {
             return;
         };
-        let substitutions = definition
-            .type_params
-            .iter()
-            .copied()
-            .zip(args.iter().cloned())
-            .collect();
+        let type_params = definition.type_params.clone();
         let actor_key = self.defs.path(head.id.declaration()).to_owned();
         let Some(protocol) = self.actor_protocol_descriptors.get(&actor_key) else {
             return;
         };
         let mut valid = protocol.handlers.iter().any(|handler| handler.wire);
+        let mut unsettled = None;
         for handler in protocol.handlers.iter().filter(|handler| handler.wire) {
             for ty in handler
                 .param_tys
                 .iter()
                 .chain(std::iter::once(&handler.return_ty))
             {
-                let ty = self
-                    .normalize_for_use(&ty.to_ty().substitute_type_params_parallel(&substitutions));
-                let Ok(ty) = ResolvedTy::from_ty(&ty) else {
+                let Some(ty) = self.instantiate_handler_type(ty, &type_params, args) else {
                     valid = false;
+                    unsettled = Some(ty.to_ty());
                     continue;
                 };
                 if let Some(reason) = self.remote_payload_error(&ty) {
@@ -282,6 +277,10 @@ impl Checker {
                 }
             }
         }
+        if let Some(ty) = unsettled {
+            let module = indices.module_name(site.module_idx).map(str::to_owned);
+            self.report_unsettled_type(&ty, site.start..site.end, module);
+        }
         if !valid {
             return;
         }
@@ -294,6 +293,8 @@ impl Checker {
             .map(ResolvedTy::from_ty)
             .collect::<Result<Vec<_>, _>>()
         else {
+            let module = indices.module_name(site.module_idx).map(str::to_owned);
+            self.report_unsettled_type(instance, site.start..site.end, module);
             return;
         };
         let protocol = self
@@ -313,6 +314,47 @@ impl Checker {
 }
 
 impl Checker {
+    /// Report a type the compiler failed to settle. A program that already has
+    /// an error can leave one unsettled.
+    fn report_unsettled_type(
+        &mut self,
+        ty: &Ty,
+        span: hew_parser::ast::Span,
+        module: Option<String>,
+    ) {
+        if self
+            .errors
+            .iter()
+            .any(|error| error.severity == crate::error::Severity::Error)
+        {
+            return;
+        }
+        let mut error = crate::TypeError::new(
+            super::TypeErrorKind::InvalidOperation,
+            span,
+            format!(
+                "internal compiler error: `{}` was not settled for the wire protocol",
+                ty.user_facing()
+            ),
+        );
+        error.source_module = module;
+        self.errors.push(error);
+    }
+
+    /// A published handler type at the actor instance `args` select.
+    fn instantiate_handler_type(
+        &self,
+        ty: &ResolvedTy,
+        parameters: &[crate::ParamHead],
+        args: &[Ty],
+    ) -> Option<ResolvedTy> {
+        // A protocol names an associated type by its binder, which an instance
+        // of the parameter it projects from does not reach.
+        let projected = self.project_assoc_types(&ty.to_ty());
+        let instance = self.instantiate_type_def_member(&projected, parameters, args);
+        ResolvedTy::from_ty(&self.finalize_type_for_handoff(&instance)).ok()
+    }
+
     /// An actor can publish a composed interface without forwarding its
     /// messages. Keep the implementation's local indices and private members.
     pub(super) fn bind_service_interface(
@@ -336,6 +378,18 @@ impl Checker {
                 continue;
             };
             let parameters = &self.type_defs[&owner].type_params;
+            let actuals: Vec<_> = arguments.iter().map(ResolvedTy::to_ty).collect();
+            let signatures: Vec<_> = contract
+                .handlers
+                .iter()
+                .map(|required| {
+                    let instantiate =
+                        |ty: &ResolvedTy| self.instantiate_handler_type(ty, parameters, &actuals);
+                    let params: Option<Vec<_>> =
+                        required.param_tys.iter().map(instantiate).collect();
+                    params.zip(instantiate(&required.return_ty))
+                })
+                .collect();
             let Some(provider) = self.actor_protocol_descriptors.get_mut(identity) else {
                 continue;
             };
@@ -351,7 +405,7 @@ impl Checker {
             for handler in &mut provider.handlers {
                 handler.wire = false;
             }
-            for required in &contract.handlers {
+            for (required, signature) in contract.handlers.iter().zip(signatures) {
                 let Some(handler) = provider
                     .handlers
                     .iter_mut()
@@ -363,16 +417,10 @@ impl Checker {
                     ));
                     continue;
                 };
-                let substitute =
-                    |ty: &ResolvedTy| ty.substitute_type_params(parameters, &arguments);
-                if !handler
-                    .param_tys
-                    .iter()
-                    .cloned()
-                    .eq(required.param_tys.iter().map(substitute))
-                    || handler.return_ty != substitute(&required.return_ty)
-                    || self.receive_fails_methods.contains(&handler.declaration)
-                        != self.receive_fails_methods.contains(&required.declaration)
+                if signature.is_none_or(|(params, return_ty)| {
+                    handler.param_tys != params || handler.return_ty != return_ty
+                }) || self.receive_fails_methods.contains(&handler.declaration)
+                    != self.receive_fails_methods.contains(&required.declaration)
                 {
                     errors.push(format!(
                         "receive handler `{identity}.{}` has a different signature from `{}`",
@@ -456,13 +504,15 @@ impl Checker {
             return None;
         }
         self.enforce_nominal_instantiation_bounds(owner, &arguments, span);
-        let Ok(arguments) = arguments
-            .iter()
-            .map(ResolvedTy::from_ty)
-            .collect::<Result<Vec<_>, _>>()
-        else {
-            return None;
-        };
-        Some((owner, contract, arguments))
+        let mut resolved = Vec::with_capacity(arguments.len());
+        for argument in &arguments {
+            let argument = self.intern_associated_schema_type(argument);
+            let Ok(argument) = ResolvedTy::from_ty(&argument) else {
+                self.report_unsettled_type(&argument, span.clone(), self.current_module.clone());
+                return None;
+            };
+            resolved.push(argument);
+        }
+        Some((owner, contract, resolved))
     }
 }

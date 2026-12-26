@@ -1,0 +1,11 @@
+import "shapes/area.hew";
+
+import "spans/span.hew";
+
+fn main() {
+    println(area_of((3, 4)));
+    println(span_of((3, 4)));
+    println(Area.measure((3, 4)));
+    println(Span.measure((3, 4)));
+    println(difference((9, 4)));
+}

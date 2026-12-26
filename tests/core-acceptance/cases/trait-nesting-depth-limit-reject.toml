@@ -1,0 +1,12 @@
+[[case]]
+id = "trait-nesting-depth-limit-reject"
+intent = "A generic call chain one level past the deepest nesting is refused at the call"
+source = "cases/trait-nesting-depth-limit-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 52
+column = 13

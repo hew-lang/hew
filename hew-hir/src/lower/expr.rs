@@ -101,6 +101,15 @@ impl LowerCtx<'_> {
         lowered
     }
 
+    /// The method call a checked `Trait.method(value, ...)` makes.
+    fn trait_qualified_method_call(&self, expr: &Spanned<Expr>) -> Option<Spanned<Expr>> {
+        if !self.trait_qualified_calls.contains(&self.mk_key(&expr.1)) {
+            return None;
+        }
+        let call = hew_types::trait_qualified_method_call(&expr.0)?;
+        Some((call, expr.1.clone()))
+    }
+
     pub(super) fn subsumed_value(
         &mut self,
         site: SiteId,
@@ -128,6 +137,8 @@ impl LowerCtx<'_> {
     )]
     pub(super) fn lower_expr_inner(&mut self, expr: &Spanned<Expr>, intent: IntentKind) -> HirExpr {
         let span = expr.1.clone();
+        let method_call = self.trait_qualified_method_call(expr);
+        let expr = method_call.as_ref().unwrap_or(expr);
         if let Some(input) = self.fork_input(&span, intent) {
             return input;
         }

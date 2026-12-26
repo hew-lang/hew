@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-structural-receivers"
+intent = "A tuple or fixed array gets a trait from its parts, nested to any depth, and calls it directly, by trait name, through a bound, as a trait object, with an associated type, and with `var self` and `consume self`."
+source = "cases/trait-structural-receivers.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "(1 2)\n(3 x)\n'((1 2) in)'\n'(1 b (2 c))'\n'[(1 a) (2 b)]'\n'<(3 c)(4 d)>'\n3.5\nabcd\n'(5 6)'\n'leaf'\n32\n21\nfinishing\nclose 4\n7\n(job 9)\n"
+exit = 0

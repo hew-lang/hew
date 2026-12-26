@@ -1,0 +1,61 @@
+[[case]]
+id = "trait-qualified-calls-reject"
+intent = "A trait-qualified call follows the receiver, arity, ownership and mutability rules of the call it stands for"
+source = "cases/trait-qualified-calls-reject.hew"
+kind = "check"
+suites = ["acceptance"]
+timeout_seconds = 15
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_NOT_MUTABLE"
+line = 76
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 77
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ARGUMENT_COUNT"
+line = 78
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_UNDEFINED_METHOD"
+line = 79
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ARGUMENT_COUNT"
+line = 80
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_UNDEFINED_METHOD"
+line = 81
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_NOT_MUTABLE"
+line = 84
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_USE_AFTER_MOVE"
+line = 87
+column = 12
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_NOT_MUTABLE"
+line = 83
+column = 5

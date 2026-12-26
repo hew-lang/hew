@@ -1560,9 +1560,9 @@ fn confined_primitive_refusal(
         CallTarget::Runtime(family) | CallTarget::DeclaredRuntime { family, .. } => {
             Some(family.row().authority)
         }
-        CallTarget::RuntimeCollection(_) | CallTarget::RecordConstructor(_) => {
-            Some(RuntimeAuthority::Value)
-        }
+        CallTarget::RuntimeCollection(_)
+        | CallTarget::RecordConstructor(_)
+        | CallTarget::NumericMath(_) => Some(RuntimeAuthority::Value),
         CallTarget::Extern {
             trusted_compiled_stdlib: false,
             ..

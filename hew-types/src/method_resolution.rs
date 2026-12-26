@@ -14,7 +14,7 @@ use crate::resolved_ty::ResolvedTy;
 use crate::BuiltinType;
 use crate::DeclarationKind;
 use crate::Ty;
-use crate::{DefTable, NominalId, TypeHead};
+use crate::{DefTable, NominalId, ReceiverHead, TypeHead};
 use hew_parser::ast::Symbol;
 
 pub(crate) fn instantiate_named_method_sig(
@@ -56,6 +56,18 @@ pub(crate) fn apply_method_receiver_substitution(
     }
     sig.return_type = sig.return_type.substitute_type_params_parallel(subst_map);
 
+    // Obligations an earlier substitution fixed name the remaining binders,
+    // which this one may fix in turn.
+    for obligation in &mut sig.receiver_obligations {
+        obligation.arg = obligation.arg.substitute_type_params_parallel(subst_map);
+        let bound = &mut obligation.bound;
+        for argument in &mut bound.args {
+            *argument = argument.substitute_type_params_parallel(subst_map);
+        }
+        for (_, ty) in &mut bound.assoc {
+            *ty = ty.substitute_type_params_parallel(subst_map);
+        }
+    }
     let substituted_params: HashSet<_> = subst_map.keys().copied().collect();
     sig.type_params
         .retain(|type_param| !substituted_params.contains(type_param));
@@ -118,12 +130,17 @@ fn merge_builtin_type_def(mut type_def: TypeDef, builtin: TypeDef) -> TypeDef {
     type_def
 }
 
+/// The named head a method lookup starts from. Tuples and arrays have only
+/// trait methods, which the checker selects from its impl rows.
 fn receiver_head_and_args(ty: &Ty) -> Option<(TypeHead, &[Ty])> {
     if let Ty::Named { head, args } = ty {
         return Some((*head, args));
     }
     let instance = ResolvedTy::from_ty(ty).ok()?.impl_receiver_instance()?;
-    Some((instance.head, &[]))
+    let ReceiverHead::Type(head) = instance.head else {
+        return None;
+    };
+    Some((head, &[]))
 }
 
 const MEMBER_METHOD_KINDS: [DeclarationKind; 3] = [
@@ -175,7 +192,7 @@ pub fn lookup_named_method_sig(
     type_args: &[Ty],
     method: &str,
 ) -> Option<FnSig> {
-    let user = crate::check::TypeDefView::new(defs, type_defs).of(head);
+    let user = head.declaration(defs).and_then(|id| type_defs.get(&id));
     if let Some(td) = user {
         if let Some(sig) = td.methods.get(method) {
             return Some(instantiate_named_method_sig(
@@ -271,7 +288,7 @@ pub fn lookup_type_def(
     head: TypeHead,
 ) -> Option<TypeDef> {
     type_def_with_builtin(
-        crate::check::TypeDefView::new(defs, type_defs).of(head),
+        head.declaration(defs).and_then(|id| type_defs.get(&id)),
         head.builtin(),
     )
 }
@@ -459,7 +476,7 @@ mod tests {
         let methods = collect_method_sigs_for_receiver(
             &defs,
             &type_defs,
-            FnSigView::new(&defs, &fn_sigs, &HashMap::new(), &dispatch),
+            FnSigView::new(&defs, &fn_sigs, &dispatch),
             &Ty::named_head(head, vec![Ty::String]),
         );
         let (_, value_sig) = methods

@@ -60,6 +60,7 @@ pub mod effects;
 mod error_display;
 mod exhaustiveness;
 mod expressions;
+pub use expressions::specialization_bound_violation;
 mod generic_callables;
 mod generic_schema;
 pub use generic_schema::AssociatedTypeSchemas;
@@ -228,6 +229,8 @@ fn patch_builtin_result_output_type(_ty: Ty, ok_ty: &Ty, err_ty: &Ty) -> Ty {
 /// than through a second table.
 pub(crate) struct CheckerClassDeclarations<'a> {
     checker: &'a Checker,
+    /// Classify a parameter bound by `Clone` as having a copy operation.
+    assume_clone_bounds: bool,
 }
 
 impl CheckerClassDeclarations<'_> {
@@ -370,13 +373,9 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
             .map(|member| {
                 let member = self
                     .checker
-                    .associated_schema_parameters
-                    .instantiate_resolved_member(
-                        member,
-                        &declaration.type_params,
-                        arguments,
-                        &self.checker.defs,
-                    )?;
+                    .registry
+                    .associated_types
+                    .instantiate_resolved_member(member, &declaration.type_params, arguments)?;
                 Ok(restore_member_opacity(member, &self.checker.defs, &|id| {
                     self.is_opaque_type(id)
                 }))
@@ -384,9 +383,17 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
             .collect()
     }
 
+    fn parameter_is_cloneable(&self, parameter: crate::ParamHead) -> bool {
+        self.assume_clone_bounds
+            && self
+                .checker
+                .param_carries_marker(parameter.id, crate::traits::MarkerTrait::Clone)
+    }
+
     fn parameter_source(&self, parameter: crate::ParamHead) -> crate::ParamHead {
         self.checker
-            .associated_schema_parameters
+            .registry
+            .associated_types
             .parameter_source(parameter)
     }
 }
@@ -612,6 +619,26 @@ pub(crate) fn declaration_walk_terminates(
         .all(|root| visit(*root, types, &mut stack, &mut done))
 }
 
+/// The method call `Trait.method(value, ...)` makes. Every checked fact about
+/// one is recorded as for `value.method(...)`, under the same span.
+#[must_use]
+pub fn trait_qualified_method_call(expr: &Expr) -> Option<Expr> {
+    let (method, args) = match expr {
+        Expr::MethodCall { method, args, .. } => (method, args),
+        Expr::Call { function, args, .. } => match &function.0 {
+            Expr::FieldAccess { field, .. } => (field, args),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let (receiver, args) = args.split_first()?;
+    Some(Expr::MethodCall {
+        receiver: hew_parser::chain::Chain::new(receiver.expr().clone()),
+        method: method.clone(),
+        args: args.to_vec(),
+    })
+}
+
 impl Checker {
     /// Select one exact root declaration for the process entry plan.
     pub fn set_entry_selection(&mut self, selection: crate::DeclarationOccurrence) {
@@ -778,7 +805,7 @@ impl Checker {
             fn_sigs: self.fn_sigs.clone(),
             impl_method_declaration_ids: self.impl_method_declaration_ids.clone(),
             impl_method_binders: self.impl_method_binders.clone(),
-            associated_schema_parameters: self.associated_schema_parameters.clone(),
+            impl_bounds: self.impl_bounds.clone(),
             structural_witnesses: self.structural_witnesses.clone(),
             active_trait_proofs: self.active_trait_proofs.clone(),
             current_type_param_bounds: self.current_type_param_bounds.clone(),
@@ -815,7 +842,6 @@ impl Checker {
             })
             .collect();
         TypeFactContext::new(rendered, self.registry.clone(), self.type_defs.clone())
-            .with_associated_types(self.associated_schema_parameters.clone())
             .with_defs(std::sync::Arc::new(self.defs.clone()))
             .with_aliases(
                 self.type_aliases
@@ -854,13 +880,33 @@ impl Checker {
 
     /// The §1.1 declaration lookup backed by this checker's tables.
     pub(crate) fn class_declarations(&self) -> CheckerClassDeclarations<'_> {
-        CheckerClassDeclarations { checker: self }
+        CheckerClassDeclarations {
+            checker: self,
+            assume_clone_bounds: false,
+        }
     }
 
     pub(super) fn record_root_value_binding(&mut self, name: &str) {
         if self.current_module.is_none() {
             self.root_value_bindings.insert(name.to_string());
         }
+    }
+
+    /// The peer file the current item sits in, when it is not its module's
+    /// entry file. A directory module assembles several files whose spans are
+    /// file-relative, so a declaration identified only by its span names its
+    /// peer file as well; the entry file keeps the bare span.
+    pub(super) fn peer_file_tag(&self) -> Option<String> {
+        let file = self.item_file_routing_token(
+            self.current_module.as_deref(),
+            self.current_item_source.as_ref(),
+        )?;
+        Some(
+            std::path::Path::new(&file)
+                .file_stem()?
+                .to_string_lossy()
+                .into_owned(),
+        )
     }
 
     /// The canonical module identity that owns items registered/checked in the
@@ -1478,12 +1524,47 @@ impl Checker {
     ///
     /// The `actor |msg| { .. }` expression has no source name, so its exact
     /// span is its occurrence key. Both identities are established here, in
-    /// the resolver that owns declaration minting; HIR looks them up by
-    /// re-deriving the same paths from the same span.
+    /// the resolver that owns declaration minting; HIR looks them up by the
+    /// same site.
+    ///
+    /// A trait default is checked once but lowered once per impl that
+    /// inherits it, each copy with its own `Self`, so a lambda actor in one
+    /// gets one identity per inheriting body instead.
     pub(super) fn declare_lambda_actor(&mut self, span: &std::ops::Range<usize>) {
+        let key = SpanKey::in_module(span, self.current_module_idx);
+        let Some(slot) = self.checking_trait_default else {
+            let path = crate::def_table::lambda_actor_declaration_path(
+                self.current_module.as_deref(),
+                self.peer_file_tag().as_deref(),
+                span,
+            );
+            self.mint_lambda_actor(span, 0, path, key, None);
+            return;
+        };
+        for (ordinal, body) in self
+            .defs
+            .default_impl_bodies_of(slot)
+            .into_iter()
+            .enumerate()
+        {
+            let path = crate::def_table::lambda_actor_declaration_path(
+                Some(self.defs.path(body)),
+                None,
+                span,
+            );
+            self.mint_lambda_actor(span, ordinal, path, key.clone(), Some(body));
+        }
+    }
+
+    fn mint_lambda_actor(
+        &mut self,
+        span: &std::ops::Range<usize>,
+        ordinal: usize,
+        actor_path: String,
+        key: SpanKey,
+        default_body: Option<crate::DefId>,
+    ) {
         let module = self.current_declaration_module();
-        let actor_path =
-            crate::def_table::lambda_actor_declaration_path(self.current_module.as_deref(), span);
         let handler_path = crate::def_table::lambda_actor_handler_path(&actor_path);
         let mut minted: Vec<crate::DefId> = Vec::new();
         for (kind, name, path) in [
@@ -1498,7 +1579,7 @@ impl Checker {
                 handler_path,
             ),
         ] {
-            let occurrence = crate::DeclarationOccurrence::new(module, span, kind, 0);
+            let occurrence = crate::DeclarationOccurrence::new(module, span, kind, ordinal);
             match self.defs.declare(
                 occurrence,
                 Ident::from_symbol(name),
@@ -1521,7 +1602,10 @@ impl Checker {
         let [actor, handler] = <[crate::DefId; 2]>::try_from(minted)
             .expect("one actor and one handler identity per lambda actor");
         self.lambda_actor_declarations.insert(
-            SpanKey::from(span),
+            crate::actor_protocol::LambdaActorSite {
+                span: key,
+                default_body,
+            },
             crate::actor_protocol::LambdaActorIdentity {
                 actor,
                 handler,
@@ -3167,6 +3251,7 @@ impl Checker {
             expr_type_source_modules: self.expr_type_source_modules.clone(),
             method_call_receiver_kinds: self.method_call_receiver_kinds.clone(),
             method_call_discharges_receiver: self.method_call_discharges_receiver.clone(),
+            trait_qualified_calls: self.trait_qualified_calls.clone(),
             resource_close: self.resource_close.clone(),
             linear_abandon: self.linear_abandon.clone(),
             source_extern_declarations: self.source_extern_declarations.clone(),
@@ -3293,17 +3378,22 @@ impl Checker {
             type_aliases: self.type_aliases.clone(),
             dispatch: self.dispatch.clone(),
             checking_declaration: self.checking_declaration.clone(),
+            enclosing_bodies: self.enclosing_bodies.clone(),
             trait_defs: self.trait_defs.clone(),
             trait_super: self.trait_super.clone(),
             trait_impls: self.trait_impls.clone(),
             trait_selection: None,
             active_trait_proofs: self.active_trait_proofs.clone(),
+            proven_conformance: self.proven_conformance.clone(),
             trait_proof_limit_reached: self.trait_proof_limit_reached,
+            assumed_clones: None,
+            trait_proof_site: self.trait_proof_site.clone(),
             source_impl_declarations: self.source_impl_declarations.clone(),
             rejected_impl_declarations: self.rejected_impl_declarations.clone(),
             reported_unknown_bounds: self.reported_unknown_bounds.clone(),
             trait_impl_method_names: self.trait_impl_method_names.clone(),
             impl_method_binders: self.impl_method_binders.clone(),
+            impl_bounds: self.impl_bounds.clone(),
             primitive_trait_impls: self.primitive_trait_impls.clone(),
             supervisor_children: self.supervisor_children.clone(),
             supervisor_child_slots: self.supervisor_child_slots.clone(),
@@ -3390,9 +3480,10 @@ impl Checker {
             opened_owner: self.opened_owner.clone(),
             actor_protocol_descriptors: self.actor_protocol_descriptors.clone(),
             lambda_actor_declarations: self.lambda_actor_declarations.clone(),
+            checking_trait_default: self.checking_trait_default,
+            unavailable_default_bodies: self.unavailable_default_bodies.clone(),
             impl_alias_scopes: self.impl_alias_scopes.clone(),
             current_trait_for_self_projection: self.current_trait_for_self_projection.clone(),
-            associated_schema_parameters: self.associated_schema_parameters.clone(),
             wasm_target: self.wasm_target,
             sandbox_target: self.sandbox_target,
             pointer_width: self.pointer_width,
@@ -3548,6 +3639,7 @@ impl Checker {
         self.cross_module_colliding_record_names =
             Self::compute_cross_module_colliding_record_names(program);
         self.collect_declarations(program);
+        self.intern_member_projections();
         // Validate the full `#[resource]` close contract and `#[linear]`
         // consuming-method rule once at registration, publishing
         // `self.resource_close: NominalId -> DefId` before any body check runs.
@@ -3562,18 +3654,71 @@ impl Checker {
         // Build the actor protocol descriptor side-table BEFORE body checking.
         //
         // Calls and coercions consume the checked handler protocol during body checking.
-        self.actor_protocol_descriptors = build_actor_protocol_descriptors(
-            program,
-            &self.defs,
-            FnSigView::new(
-                &self.defs,
-                &self.fn_sigs,
-                &self.impl_method_declaration_ids,
-                &self.dispatch,
-            ),
-            |ty| self.normalize_for_use(ty),
-        );
+        self.intern_handler_projections(program);
+        self.actor_protocol_descriptors =
+            build_actor_protocol_descriptors(program, &self.defs, self.sigs(), |ty| {
+                self.bind_associated_schema_type(&self.normalize_for_use(ty))
+            });
         self.register_actor_intercept_types(program);
+    }
+
+    /// Mint the binder of every associated type a declared member names. A
+    /// type is classified, compared and released before, and without, a body
+    /// that reads the member.
+    fn intern_member_projections(&mut self) {
+        let mut members: Vec<_> = self
+            .type_defs
+            .iter()
+            .flat_map(|(id, definition)| {
+                let fields = definition.fields.iter().map(|(name, ty)| (name, 0, ty));
+                let payloads = definition.variants.iter().flat_map(|(name, variant)| {
+                    let payload: Vec<&Ty> = match variant {
+                        VariantDef::Unit => Vec::new(),
+                        VariantDef::Tuple(payload) => payload.iter().collect(),
+                        VariantDef::Struct(fields) => fields.iter().map(|(_, ty)| ty).collect(),
+                    };
+                    let positions = 1..;
+                    positions
+                        .zip(payload)
+                        .map(move |(position, ty)| (name, position, ty))
+                });
+                fields
+                    .chain(payloads)
+                    .filter(|(_, _, ty)| ty.contains_assoc_type())
+                    .map(|(name, position, ty)| ((*id, name.clone(), position), ty.clone()))
+            })
+            .collect();
+        members.sort_by(|(left, _), (right, _)| left.cmp(right));
+        for (_, ty) in members {
+            self.intern_associated_schema_type(&self.normalize_for_use(&ty));
+        }
+    }
+
+    /// Mint the binder of every associated type a handler signature names. A
+    /// protocol is published before the bodies that also name them are checked.
+    fn intern_handler_projections(&mut self, program: &Program) {
+        let mut types = Vec::new();
+        for (actor, declaration) in collect_program_actors(program, &self.defs) {
+            for handler in &declaration.receive_fns {
+                let kind = crate::DeclarationKind::ActorReceive;
+                let signature = self
+                    .defs
+                    .member_of_kind(actor, handler.name.name, kind)
+                    .and_then(|handler| self.fn_sigs.get(&handler));
+                if let Some(signature) = signature {
+                    types.extend(
+                        signature
+                            .params
+                            .iter()
+                            .map(|parameter| parameter.ty.clone()),
+                    );
+                    types.push(signature.return_type.clone());
+                }
+            }
+        }
+        for ty in types {
+            self.intern_associated_schema_type(&ty);
+        }
     }
 
     fn check_dependency_bodies(&mut self, program: &Program) {
@@ -4069,9 +4214,13 @@ impl Checker {
             self.classify_entry_exit_plan(program, &resolved_fn_sigs)
         };
         self.attach_receive_failure_displays(&resolved_fn_sigs);
-        for cycle in crate::cycle::detect_recursive_value_type_cycles(
-            crate::check::TypeDefView::new(&self.defs, &resolved_type_defs),
-        ) {
+        for cycle in
+            crate::cycle::detect_recursive_value_type_cycles(crate::check::TypeDefView::new(
+                &self.defs,
+                &resolved_type_defs,
+                &self.registry.associated_types,
+            ))
+        {
             let span = self
                 .type_def_spans
                 .get(&cycle.edge.from)
@@ -4265,10 +4414,7 @@ impl Checker {
                         if let Some(expanded) =
                             self.expand_associated_schema_arguments(declaration, &call.impl_args)
                         {
-                            call.impl_args = expanded
-                                .iter()
-                                .map(|ty| self.finalize_type_for_handoff(ty))
-                                .collect();
+                            call.impl_args = expanded;
                         }
                     }
                 };
@@ -4341,7 +4487,7 @@ impl Checker {
             typed_constants: std::mem::take(&mut self.typed_constants),
             metadata_keys: std::mem::take(&mut self.metadata_keys),
             declaration_type_parameters: self.scopes.declaration_parameter_facts(),
-            associated_type_schemas: self.associated_schema_parameters.clone(),
+            associated_type_schemas: self.registry.associated_types.clone(),
             resolved_annotation_types,
             resolved_binding_types,
             normalized_program: normalized_program.clone(),
@@ -4389,6 +4535,7 @@ impl Checker {
             generator_views,
             is_type_patterns: std::mem::take(&mut self.is_type_patterns),
             method_call_receiver_kinds: std::mem::take(&mut self.method_call_receiver_kinds),
+            trait_qualified_calls: std::mem::take(&mut self.trait_qualified_calls),
             method_call_discharges_receiver: std::mem::take(
                 &mut self.method_call_discharges_receiver,
             ),
@@ -4457,7 +4604,6 @@ impl Checker {
             callable_receiver_outputs: std::mem::take(&mut self.callable_receiver_outputs),
             trait_method_ids: std::mem::take(&mut self.trait_method_ids),
             trait_defaults,
-            impl_method_declaration_ids: std::mem::take(&mut self.impl_method_declaration_ids),
             consuming_methods: std::mem::take(&mut self.consuming_methods),
             root_value_bindings: std::mem::take(&mut self.root_value_bindings),
             handle_bearing_structs: std::mem::take(&mut self.handle_bearing_structs),
@@ -4503,6 +4649,7 @@ impl Checker {
             } else {
                 HashMap::new()
             },
+            unavailable_default_bodies: std::mem::take(&mut self.unavailable_default_bodies),
             pattern_resolutions: std::mem::take(&mut self.pending_pattern_resolutions)
                 .into_iter()
                 .map(|(k, mut arm)| {
@@ -5184,6 +5331,14 @@ impl Checker {
         }
     }
 
+    /// The method call a checked `Trait.method(value, ...)` at `span` makes.
+    fn as_method_call(&self, expr: &Expr, span: &Span) -> Option<Expr> {
+        self.trait_qualified_calls
+            .contains(&SpanKey::in_module(span, self.current_module_idx))
+            .then(|| trait_qualified_method_call(expr))
+            .flatten()
+    }
+
     fn classify_escapes_in_expr(
         &mut self,
         expr: &Expr,
@@ -5191,6 +5346,8 @@ impl Checker {
         in_fork: bool,
         ctx: AnonContext,
     ) {
+        let method_call = self.as_method_call(expr, expr_span);
+        let expr = method_call.as_ref().unwrap_or(expr);
         hew_parser::stack::ensure_sufficient_stack(|| {
             self.classify_escapes_in_expr_inner(expr, expr_span, in_fork, ctx);
         });

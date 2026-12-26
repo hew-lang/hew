@@ -4137,7 +4137,7 @@ fn main() {
 } // Bob
 ```
 
-Declare the impl as `impl Trait for Type`, bound the parameter `<T: Trait>`, and call the method on the param. Monomorphized per concrete type. A bare `impl Type { ... }` does not satisfy the bound — always write `impl Trait for Type`.
+Declare the impl as `impl Trait for Type`, bound the parameter `<T: Trait>`, and call the method on the param. Monomorphized per concrete type. A type whose own `impl Type { ... }` declares the trait's methods with its signatures satisfies the bound too, but only `impl Trait for Type` states the intent, inherits default methods, and works for a trait with associated types, generic methods or no required method.
 
 ### Arithmetic traits (experimental)
 
@@ -5281,6 +5281,47 @@ fn main() {
 
 You may add trait impls for builtin nominal types like `Vec`. (A bare inherent `impl Vec<T> { ... }` is reserved for stdlib and not available.)
 
+### Trait impl for a tuple or a fixed array
+
+A tuple or fixed array can have a trait, and a generic impl builds it from the
+parts:
+
+```hew
+trait Area {
+    fn area(self) -> i64;
+}
+
+impl Area for i64 {
+    fn area(self) -> i64 { self * self }
+}
+
+impl<A: Area, B: Area> Area for (A, B) {
+    fn area(self) -> i64 { self.0.area() + self.1.area() }
+}
+
+impl<T: Area> Area for [T; 3] {
+    fn area(self) -> i64 { self[0].area() + self[1].area() + self[2].area() }
+}
+
+fn main() {
+    println((1, 2).area());           // 5
+    println(((1, 2), 3).area());      // 14
+    let sides: [i64; 3] = [1, 2, 3];
+    println(sides.area());            // 14
+}
+```
+
+`(1, true).area()` is refused, because `bool` has no `Area`. Write one impl for
+each arity or length you need. `[1, 2, 3]` alone is a `Vec`, so an array needs
+its type written, as `sides` has. A value declared with an alias, such as
+`type Sides = [i64; 3]`, has the same methods.
+
+Nobody owns these types, so only the package that declares the trait can
+implement it for them. To give a tuple methods of your own, declare a trait of
+your own. Leave out `pub` and the methods stay inside the module; with `pub`,
+another package sees them once it imports the trait or its module. If two
+imported traits give a tuple the same method name, call `Area.area(value)`.
+
 ### Builtin Option/Result via match (no import)
 
 ```hew
@@ -6102,13 +6143,15 @@ Use `hew check --show-costs program.hew` to inspect every verified wait, copy
 and resource close chosen by the compiler for each source line:
 
 - **Copy kinds:** bit copy (`bit_copy`), atomic reference-count retain
-  (`retain` — strings, `bytes`, actor handles, `Rc`/`Weak`, shared trait
-  objects, and descriptor-backed `Vec`/`HashMap`/`HashSet`/`[T; N]` values),
+  (`retain` — strings, `bytes`, actor handles, `Rc`/`Weak`, ordinary copies
+  of shared trait objects, and descriptor-backed `Vec`/`HashMap`/`HashSet`/`[T; N]` values),
   field-by-field structural copy (`structural_copy`), element copy
   (`element_copy` — collection slices, vector appends, map/set projections and
   owned-element cursors), deep copy (`deep_copy` — `bytes` concatenation,
   literal-prefix `string` concatenation such as `"a" + x`, and encoding
-  clones), authored `impl Clone` (`user_clone`) and conditional CoW detach on
+  clones), authored `impl Clone` (`user_clone` — including an explicit
+  `.clone()` of a shared trait object, which runs its payload's Clone
+  whatever that payload is) and conditional CoW detach on
   write (`conditional_detach` — including variable-prefix `string`
   concatenation such as `x + "!"`, paired with a `retain` when `x` stays
   live).
@@ -7018,7 +7061,10 @@ To wait for a server that publishes `"kv"` with `.Cluster`, first call
 `cluster.wait_registered("kv")` from `std.net.cluster`. Then call
 `Node.lookup<store.KeyValue>("kv")` to acquire a handle. The name can
 change between these operations, so handle the lookup result even after
-the wait succeeds. See the [closed worker](../examples/distributed/closed_worker/README.md)
+the wait succeeds. `LookupError.Partition` means the route failed: the
+failure detector declared the publisher dead, which a stalled process can
+cause, or the request timed out. Wait on `cluster.watch()` until that node
+is Alive again, pause briefly, then repeat the lookup inside a deadline. See the [closed worker](../examples/distributed/closed_worker/README.md)
 for separately compiled providers and recovery after an interrupted job.
 
 You can also write the interface by hand. For example, publish

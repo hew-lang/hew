@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-structural-ownership"
+intent = "A trait default on a tuple borrows or consumes a resource it holds exactly once, an array becomes a trait object, and impls on differently nested tuples, alone or inside `Option` and `Vec`, stay distinct."
+source = "cases/trait-structural-ownership.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "size 5\nfinish\nclose 1\n5\nsize 6\nfinish\nclose 2\n6\nsize 5\nsize 5\nfinish\n5\nleft\nright\noption\nvec of strings\nvec of numbers\n"
+exit = 0

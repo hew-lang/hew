@@ -1,0 +1,55 @@
+// An authored Clone that clones the next link of a trait-object chain
+// recurses once per link. A chain too deep for the stack fails with
+// StackOverflow, which the actor's scope recovers like any other fault.
+trait Link {
+    fn depth(self) -> i64;
+}
+
+type Node {
+    next: Option<dyn (Link + Clone + Send)>;
+}
+
+impl Clone for Node {
+    fn clone(self) -> Node {
+        match self.next {
+            .Some(n) => Node { next: .Some(n.clone()) },
+            .None => Node { next: .None },
+        }
+    }
+}
+
+impl Link for Node {
+    fn depth(self) -> i64 {
+        match self.next {
+            .Some(_) => 2,
+            .None => 1,
+        }
+    }
+}
+
+actor Cloner {
+    receive fn go(links: i64) -> i64 {
+        var cur: dyn (Link + Clone + Send) = Node { next: .None };
+        var i = 1;
+        while i < links {
+            cur = Node { next: .Some(cur) };
+            i = i + 1;
+        }
+        scope {
+            let c = cur.clone();
+            c.depth()
+        } handle failure { -1 }
+    }
+}
+
+fn main() {
+    let a = spawn Cloner;
+    match a.go(1) {
+        .Ok(n) => println(n),
+        .Err(_) => println("err"),
+    }
+    match a.go(200000) {
+        .Ok(n) => println(n),
+        .Err(_) => println("err"),
+    }
+}

@@ -33,21 +33,21 @@ impl LowerCtx<'_> {
         pub_only: bool,
         imported: Option<&ImportedImplLowering<'_>>,
     ) {
-        let TypeExpr::Named {
-            path: named_path,
-            type_args: target_type_args,
-        } = &decl.target_type.0
-        else {
+        if !decl.target_type.0.is_impl_target() {
             self.diagnostics.push(HirDiagnostic::new(
                 HirDiagnosticKind::ImplBlockShapeNotLowered {
-                    shape: "impl on non-nominal target".to_string(),
+                    shape: "impl on unsupported target".to_string(),
                 },
                 span,
-                "unsupported impl block: impl target must be a named \
-                 nominal type (e.g. `impl Trait for VecIter<T>`); tuple, array, \
-                 function, and trait-object targets are unsupported",
+                "unsupported impl block: impl target must be a named type, a \
+                 tuple or a fixed array; function, unit and trait-object \
+                 targets are unsupported",
             ));
             return;
+        }
+        let (target_path, target_type_args) = match &decl.target_type.0 {
+            TypeExpr::Named { path, type_args } => (Some(path), type_args.as_deref()),
+            _ => (None, None),
         };
         let Some(self_type_name) = self.impl_target_symbol_owner(&decl.target_type) else {
             let _ = self.lower_type(&decl.target_type);
@@ -95,7 +95,6 @@ impl LowerCtx<'_> {
         // `impl Describe for Wrapper<string>` on `Wrapper::describe`. Generic
         // impls keep the bare name; monomorphization suffixes them.
         let self_type_args: Vec<hew_types::ResolvedTy> = target_type_args
-            .as_deref()
             .unwrap_or(&[])
             .iter()
             .map(|a| self.lower_type(a))
@@ -128,34 +127,12 @@ impl LowerCtx<'_> {
                 self_type_concrete_args,
             ))
         };
-        // Blanket-impl guard: reject `impl<T> Trait for T` (target name is
-        // itself one of the outer type parameters) — V0b does not handle the
-        // monomorphization of blanket impls.
-        if matches!(
-            self.lower_type(&decl.target_type),
-            ResolvedTy::TypeParam { .. }
-                | ResolvedTy::Named {
-                    head: hew_types::TypeHead::Param(_),
-                    ..
-                }
-        ) {
-            self.diagnostics.push(HirDiagnostic::new(
-                HirDiagnosticKind::ImplBlockShapeNotLowered {
-                    shape: format!(
-                        "blanket impl `impl<{self_type_name}> ... for {self_type_name}`"
-                    ),
-                },
-                span,
-                "unsupported impl block: a blanket impl cannot target a bare \
-                 type parameter; restrict the target to a concrete nominal type",
-            ));
-            return;
-        }
         // The checker-resolved target type is the authority for every
         // compiler-reserved inherent-impl exception below. Source spellings
         // such as `Vec`, `Option`, and `Result` are ordinary user nominals
         // unless they carry the corresponding builtin discriminator.
-        let target_is_alias = named_path.segments.last().is_some_and(|(_, span)| {
+        let target_name = target_path.and_then(|path| path.segments.last());
+        let target_is_alias = target_name.is_some_and(|(_, span)| {
             matches!(self.resolutions.get(&self.mk_key(span)),
                 Some(Resolution::Nominal(id))
                     if self.defs.kind(id.declaration()) == hew_types::DeclarationKind::TypeAlias)
@@ -399,8 +376,7 @@ impl LowerCtx<'_> {
                 continue;
             };
             // Injected builtin impls are lowered at index 0 but their bodies
-            // index `std/builtins.hew`, so they are not root items. Default
-            // methods (below) take the origin of the trait's source.
+            // index `std/builtins.hew`, so they are not root items.
             if self.current_module_idx == 0 && !self.lowering_injected_items {
                 self.root_item_ids.insert(hir_method.id);
             }
@@ -464,6 +440,9 @@ impl LowerCtx<'_> {
                             ));
                             continue;
                         };
+                        if self.unavailable_default_bodies.contains(&body) {
+                            continue;
+                        }
                         let symbol = self.emitted_impl_method_symbol(
                             body,
                             &symbol_self_name,
@@ -486,24 +465,30 @@ impl LowerCtx<'_> {
                                 ));
                             }
                         }
-                        let receiver = self.current_impl_self_ty.clone().expect("impl receiver");
-                        let hir_method =
-                            self.with_default_bindings(default_method, body, &receiver, |ctx| {
-                                ctx.lower_fn_with_name_and_impl_params(
-                                    &fn_decl,
-                                    &symbol,
-                                    default_method.method.span.clone(),
-                                    &type_params,
-                                    Some(body),
-                                )
-                            });
+                        let previous_default = self.current_default_body.replace(body);
+                        let hir_method = self.with_default_bindings(default_method, body, |ctx| {
+                            ctx.lower_fn_with_name_and_impl_params(
+                                &fn_decl,
+                                &symbol,
+                                default_method.method.span.clone(),
+                                &type_params,
+                                Some(body),
+                            )
+                        });
+                        self.current_default_body = previous_default;
                         let Some(hir_method) = hir_method else {
                             continue;
                         };
-                        // The body and its span belong to the trait's file.
+                        if self.validate_impl_body_plan(body, &symbol, &span) {
+                            self.impl_method_body_symbols
+                                .entry(body)
+                                .or_insert_with(|| symbol.clone());
+                        }
+                        // The body and its spans index the trait's file, not
+                        // the impl's.
                         match &default_method.source_module {
                             Some(module) => {
-                                self.default_source_modules
+                                self.default_body_modules
                                     .insert(hir_method.id, module.clone());
                             }
                             None if default_method.file_index == 0
@@ -512,11 +497,6 @@ impl LowerCtx<'_> {
                                 self.root_item_ids.insert(hir_method.id);
                             }
                             None => {}
-                        }
-                        if self.validate_impl_body_plan(body, &symbol, &span) {
-                            self.impl_method_body_symbols
-                                .entry(body)
-                                .or_insert_with(|| symbol.clone());
                         }
                         self.note_item_receiver(hir_method.id);
                         method_item_ids.push(hir_method.id);

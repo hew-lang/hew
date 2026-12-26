@@ -202,19 +202,6 @@ impl Checker {
     }
 }
 
-pub(super) fn substitute_pattern_field_ty(
-    raw_field_ty: &Ty,
-    type_params: &[crate::ParamHead],
-    type_args: &[Ty],
-) -> Ty {
-    let map: HashMap<crate::ParamHead, Ty> = type_params
-        .iter()
-        .zip(type_args.iter())
-        .map(|(p, a)| (*p, a.clone()))
-        .collect();
-    raw_field_ty.substitute_type_params_parallel(&map)
-}
-
 /// Extract the single binding name introduced by a sub-pattern, if any.
 ///
 /// Returns `Some(name)` for any plain unqualified `Identifier` — both
@@ -472,7 +459,8 @@ impl Checker {
         fields.iter().find_map(|field| {
             let (pattern, _) = field.pattern.as_ref()?;
             let field_ty = definition.fields.get(field.name.name.as_str())?;
-            let field_ty = substitute_pattern_field_ty(field_ty, &definition.type_params, args);
+            let field_ty =
+                self.instantiate_type_def_member(field_ty, &definition.type_params, args);
             self.binding_refutable_kind(pattern, &field_ty)
         })
     }
@@ -679,7 +667,9 @@ impl Checker {
                         VariantDef::Tuple(fields) => VariantPayloadShape::Tuple(
                             fields
                                 .iter()
-                                .map(|f| substitute_pattern_field_ty(f, &type_params, &type_args))
+                                .map(|f| {
+                                    self.instantiate_type_def_member(f, &type_params, &type_args)
+                                })
                                 .collect(),
                         ),
                         VariantDef::Struct(fields) => VariantPayloadShape::Struct(
@@ -688,7 +678,11 @@ impl Checker {
                                 .map(|(name, f)| {
                                     (
                                         name.clone(),
-                                        substitute_pattern_field_ty(f, &type_params, &type_args),
+                                        self.instantiate_type_def_member(
+                                            f,
+                                            &type_params,
+                                            &type_args,
+                                        ),
                                     )
                                 })
                                 .collect(),
@@ -1064,7 +1058,8 @@ impl Checker {
         let canonical_fields: Vec<(String, Ty)> = declared
             .into_iter()
             .map(|(name, field_ty)| {
-                let field_ty = substitute_pattern_field_ty(&field_ty, &td.type_params, &type_args);
+                let field_ty =
+                    self.instantiate_type_def_member(&field_ty, &td.type_params, &type_args);
                 (name, field_ty)
             })
             .collect();
@@ -1876,7 +1871,7 @@ impl Checker {
                                     .iter()
                                     .find(|(field_name, _)| field_name == pf.name.name.as_str())
                                 {
-                                    let field_ty = substitute_pattern_field_ty(
+                                    let field_ty = self.instantiate_type_def_member(
                                         raw_field_ty,
                                         &type_params,
                                         &type_args,
@@ -1915,7 +1910,7 @@ impl Checker {
                             };
                             for pf in fields {
                                 if let Some(raw_field_ty) = td.fields.get(pf.name.name.as_str()) {
-                                    let field_ty = substitute_pattern_field_ty(
+                                    let field_ty = self.instantiate_type_def_member(
                                         raw_field_ty,
                                         &type_params,
                                         &type_args,
@@ -1994,7 +1989,7 @@ impl Checker {
                         };
                         for pf in fields {
                             if let Some(raw_field_ty) = td.fields.get(pf.name.name.as_str()) {
-                                let field_ty = substitute_pattern_field_ty(
+                                let field_ty = self.instantiate_type_def_member(
                                     raw_field_ty,
                                     &type_params,
                                     &type_args,
@@ -2487,7 +2482,11 @@ impl Checker {
                                 .map(|(fname, fty)| {
                                     (
                                         fname.clone(),
-                                        substitute_pattern_field_ty(fty, &type_params, &type_args),
+                                        self.instantiate_type_def_member(
+                                            fty,
+                                            &type_params,
+                                            &type_args,
+                                        ),
                                     )
                                 })
                                 .collect();
@@ -3182,7 +3181,7 @@ impl Checker {
                 let subst_fields = |fields: &[Ty]| -> Vec<Ty> {
                     fields
                         .iter()
-                        .map(|f| substitute_pattern_field_ty(f, &type_params, &type_args))
+                        .map(|f| self.instantiate_type_def_member(f, &type_params, &type_args))
                         .collect()
                 };
                 if let Some(v) = td.variants.get(short_name) {

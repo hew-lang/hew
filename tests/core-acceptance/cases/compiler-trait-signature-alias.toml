@@ -1,0 +1,11 @@
+[[case]]
+id = "compiler-trait-signature-alias"
+intent = "An impl may spell a compiler trait signature through a type alias, declared before or after it"
+source = "cases/compiler-trait-signature-alias.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "false\ntrue\nP11\n1\n"
+exit = 0

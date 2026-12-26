@@ -133,55 +133,7 @@ impl Checker {
         };
 
         let (canonical_type, receiver_head, trait_id) = match &target.0 {
-            Expr::Ident(surface) => {
-                if self.env.lookup_ref(*surface).is_some()
-                    || self.module_binding_in_current_file(*surface)
-                {
-                    return None;
-                }
-                let binding = self
-                    .scope_site()
-                    .and_then(|site| self.scopes.type_head(&self.env, site, *surface));
-                let nominal = match binding {
-                    Some(scope::Resolution::Nominal(id)) => Some(id),
-                    // A compiler type such as Vec can have a scope binding
-                    // without a source declaration. Keep that binding so the
-                    // fallback cannot pick up a same-named root declaration
-                    // while checking an embedded stdlib body.
-                    Some(scope::Resolution::Builtin(builtin)) => {
-                        self.defs.builtin_declaration(builtin)
-                    }
-                    _ => self
-                        .source_nominal_declaration(surface.name.as_str())
-                        .and_then(|canonical| self.nominal_at_path(&canonical)),
-                };
-                let nominal = nominal.filter(|id| self.type_defs.contains_key(id));
-                if let Some(id) = nominal {
-                    let head = self.head_of_declaration(id);
-                    (
-                        self.defs.path(id.declaration()).to_string(),
-                        Some(head),
-                        None,
-                    )
-                } else if let Some(builtin) = self.resolved_builtin_type(surface.name.as_str()) {
-                    (
-                        surface.to_string(),
-                        Some(crate::TypeHead::Builtin(builtin)),
-                        None,
-                    )
-                } else if let Some(trait_id) = self
-                    .resolve_trait_path(&hew_parser::ast::Path::single(*surface, target.1.clone()))
-                    .filter(|id| self.trait_info(*id).is_some())
-                {
-                    (surface.to_string(), None, Some(trait_id))
-                } else {
-                    self.defs
-                        .lookup_builtin_callable(Symbol::intern(&format!("{surface}::{member}")))?;
-                    let canonical = surface.to_string();
-                    let builtin = self.resolved_builtin_type(&canonical);
-                    (canonical, builtin.map(crate::TypeHead::Builtin), None)
-                }
-            }
+            Expr::Ident(surface) => self.resolve_type_head_name(*surface, target, member)?,
             Expr::FieldAccess { object, field } => {
                 if let Some(event) = self.machine_event_type_head(object, field.0) {
                     return Some(ResolvedDottedTypeHead::event(
@@ -230,6 +182,65 @@ impl Checker {
             trait_id,
             type_args,
             span: target.1.clone(),
+        })
+    }
+
+    /// The type or trait a bare name selects before `.member(...)`: its
+    /// canonical path and which of the two it is.
+    fn resolve_type_head_name(
+        &mut self,
+        surface: Ident,
+        target: &Spanned<Expr>,
+        member: &str,
+    ) -> Option<(String, Option<crate::TypeHead>, Option<crate::DefId>)> {
+        if self.env.lookup_ref(surface).is_some() || self.module_binding_in_current_file(surface) {
+            return None;
+        }
+        let binding = self
+            .scope_site()
+            .and_then(|site| self.scopes.type_head(&self.env, site, surface));
+        // A trait in scope owns its name, ahead of a type elsewhere in
+        // the program that shares it.
+        let trait_id = (!matches!(binding, Some(scope::Resolution::Nominal(_))))
+            .then(|| {
+                self.resolve_trait_path(&hew_parser::ast::Path::single(surface, target.1.clone()))
+            })
+            .flatten()
+            .filter(|id| self.trait_info(*id).is_some());
+        let nominal = match binding {
+            _ if trait_id.is_some() => None,
+            Some(scope::Resolution::Nominal(id)) => Some(id),
+            // A compiler type such as Vec can have a scope binding
+            // without a source declaration. Keep that binding so the
+            // fallback cannot pick up a same-named root declaration
+            // while checking an embedded stdlib body.
+            Some(scope::Resolution::Builtin(builtin)) => self.defs.builtin_declaration(builtin),
+            _ => self
+                .source_nominal_declaration(surface.name.as_str())
+                .and_then(|canonical| self.nominal_at_path(&canonical)),
+        };
+        let nominal = nominal.filter(|id| self.type_defs.contains_key(id));
+        Some(if trait_id.is_some() {
+            (surface.to_string(), None, trait_id)
+        } else if let Some(id) = nominal {
+            let head = self.head_of_declaration(id);
+            (
+                self.defs.path(id.declaration()).to_string(),
+                Some(head),
+                None,
+            )
+        } else if let Some(builtin) = self.resolved_builtin_type(surface.name.as_str()) {
+            (
+                surface.to_string(),
+                Some(crate::TypeHead::Builtin(builtin)),
+                None,
+            )
+        } else {
+            self.defs
+                .lookup_builtin_callable(Symbol::intern(&format!("{surface}::{member}")))?;
+            let canonical = surface.to_string();
+            let builtin = self.resolved_builtin_type(&canonical);
+            (canonical, builtin.map(crate::TypeHead::Builtin), None)
         })
     }
 
@@ -297,13 +308,7 @@ impl Checker {
             }
         };
         if let Some(trait_id) = head.trait_id {
-            return Some(self.dispatch_trait_static_member(
-                trait_id,
-                &head.canonical_type,
-                member,
-                args,
-                span,
-            ));
+            return Some(self.check_trait_qualified_call(trait_id, member, None, args, span));
         }
         self.dispatch_static_type_member(head, member, args, *expected, span)
     }
@@ -545,8 +550,6 @@ impl Checker {
                     c_symbol: c_symbol.to_string(),
                 },
             );
-        } else {
-            self.defer_dotted_symbol(span, c_symbol);
         }
     }
 
@@ -617,48 +620,6 @@ impl Checker {
             return Some(result);
         }
         None
-    }
-
-    fn dispatch_trait_static_member(
-        &mut self,
-        trait_id: crate::DefId,
-        trait_name: &str,
-        method: &str,
-        args: &[CallArg],
-        span: &Span,
-    ) -> Ty {
-        if let Some(ret_ty) =
-            self.try_dispatch_ufcs_primitive_trait_method(trait_id, method, args, span)
-        {
-            let trait_path = self.defs.path(trait_id).to_string();
-            self.promote_dotted_static_call_rewrite(span, &format!("{trait_path}::{method}"));
-            return ret_ty;
-        }
-        if let Some(sig) = self.lookup_trait_method_inner(trait_id, method, false) {
-            let trait_call = format!("`{trait_name}::{method}`");
-            if self.refuse_named_arguments(args, &trait_call, span) {
-                self.synthesize_call_arguments(args);
-                return sig.return_type;
-            }
-            self.check_arity(args, sig.params.len(), &trait_call, span);
-            for (i, arg) in args.iter().enumerate() {
-                if let Some(param_ty) = sig.params.get(i) {
-                    let (expr, sp) = arg.expr();
-                    self.check_against(expr, sp, &param_ty.ty);
-                }
-            }
-            return sig.return_type;
-        }
-        for arg in args {
-            let (expr, sp) = arg.expr();
-            self.synthesize(expr, sp);
-        }
-        self.report_error(
-            TypeErrorKind::UndefinedMethod,
-            span,
-            format!("no method `{method}` in trait `{trait_name}`"),
-        );
-        Ty::Error
     }
 
     fn reject_main_mailbox_call(

@@ -1241,14 +1241,17 @@ fn assert_wasi_shard(shard: usize, shards: usize, level: &str, engine: WasiEngin
             run.arg("--dir").arg(".");
         }
         run.arg(&binary).args(&case.argv).current_dir(inputs.path());
+        let program = run.get_program().to_owned();
+        let started = std::time::SystemTime::now();
         let output = support::try_run_bounded_command(run, format!("run {label}"), case.timeout)
             .unwrap_or_else(|error| panic!("{error}"));
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         if output.status.code().map(i64::from) != Some(case.exit) {
             failures.push(format!(
-                "{label}: exit {:?}\n{stderr}",
-                output.status.code()
+                "{label}: {}, expected exit {}\n{stderr}",
+                hew_testutil::exit::describe(output.status, &program, started),
+                case.exit
             ));
         } else if stdout != case.stdout {
             failures.push(format!(

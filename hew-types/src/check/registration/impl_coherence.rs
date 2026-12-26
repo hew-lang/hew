@@ -270,6 +270,16 @@ impl Checker {
             );
             return self.reject_source_impl(declaration, error);
         }
+        if owner.and_then(crate::DefTable::as_predicate) == Some(crate::Predicate::Num) {
+            let error = TypeError::new(
+                TypeErrorKind::DerivedPredicateImpl,
+                span.clone(),
+                "`Num` cannot be implemented: it holds exactly for the built-in integer and \
+                 float types"
+                    .to_string(),
+            );
+            return self.reject_source_impl(declaration, error);
+        }
         let key = (receiver, owner);
         if self
             .source_impl_declarations

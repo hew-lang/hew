@@ -2276,7 +2276,7 @@ impl TypeErrorKind {
             }
             Self::OrphanImpl => "Trait `impl` violates the orphan rule: neither trait nor type is local.",
             Self::DerivedPredicateImpl => {
-                "`Send` or `Sync` was implemented by hand; the compiler derives them."
+                "`Send`, `Sync` or `Num` was implemented by hand; the compiler decides them."
             }
             Self::BlanketImpl => "An impl targets a bare type parameter.",
             Self::PlatformLimitation => {

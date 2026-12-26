@@ -142,6 +142,24 @@
   playground runs such a `Clone` as an ordinary call, so it reaches the same
   depth as a direct recursion. It used to stop with an internal error after a
   few hundred links.
+- `math.min`, `math.max` and `math.abs` work inside a generic body such as
+  `fn bigger<T: Num>(a: T, b: T) -> T { math.max(a, b) }`, where they failed
+  inside the compiler, and at every `Num` type: all integer widths, signed
+  and unsigned, and `f32`. Before, only `i64` and `f64` compiled. `abs` of a
+  narrow signed minimum, such as `-128 as i8`, traps as an integer overflow.
+- Float `math.min` and `math.max` follow IEEE 754-2019 `minimumNumber` and
+  `maximumNumber` on every engine and at every optimisation level: a NaN loses
+  to the other operand, two NaNs give NaN, `min` of the two zeros is `-0.0`
+  and `max` is `+0.0`, whichever order they come in.
+- `vec.min` and `vec.max` over `f64` or `f32` follow the same rule whatever
+  the element order: a NaN element loses to numbers, so `[NaN, 1.0]` and
+  `[1.0, NaN]` both give `1.0`, and all-NaN gives NaN. Other ordered types
+  keep their order and the first of equal elements. `math.replaces_min` and
+  `math.replaces_max` give the same answer for a running minimum or maximum
+  in a generic fold.
+- `"-0.0".to_float()` returns `-0.0`. It returned `+0.0`.
+- `vec.min` and `vec.max` clone each element they look at once. An element
+  that became the new minimum or maximum was cloned twice.
 - Lambda actors at the same position in two modules each run their own body.
   The second one ran the first one's body, or failed inside the compiler when
   their captures differed. Two files of one directory module can also hold

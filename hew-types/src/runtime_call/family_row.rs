@@ -978,66 +978,6 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::Direct,
                 c_return: RuntimeCReturn::Storage,
             },
-            Self::MathIntrinsic(MathIntrinsic::AbsI64) => RuntimeOpRow {
-                authority: RuntimeAuthority::Value,
-                symbol: "abs",
-                contract: Some(RuntimeSemanticContract {
-                    arguments: &[A {
-                        ty: K::I64,
-                        effect: E::Copy,
-                    }],
-                    result: R::BitCopy(K::I64),
-                    failures: &[RuntimeLogicalFailure::IntegerOverflow],
-                }),
-                staging: RuntimeStaging::PreStaged,
-                abi_shape: RuntimeCallAbiShape::Other,
-                physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::Storage,
-            },
-            Self::MathIntrinsic(MathIntrinsic::MinI64) => RuntimeOpRow {
-                authority: RuntimeAuthority::Value,
-                symbol: "min",
-                contract: Some(RuntimeSemanticContract {
-                    arguments: &[
-                        A {
-                            ty: K::I64,
-                            effect: E::Copy,
-                        },
-                        A {
-                            ty: K::I64,
-                            effect: E::Copy,
-                        },
-                    ],
-                    result: R::BitCopy(K::I64),
-                    failures: &[],
-                }),
-                staging: RuntimeStaging::PreStaged,
-                abi_shape: RuntimeCallAbiShape::Other,
-                physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::Storage,
-            },
-            Self::MathIntrinsic(MathIntrinsic::MaxI64) => RuntimeOpRow {
-                authority: RuntimeAuthority::Value,
-                symbol: "max",
-                contract: Some(RuntimeSemanticContract {
-                    arguments: &[
-                        A {
-                            ty: K::I64,
-                            effect: E::Copy,
-                        },
-                        A {
-                            ty: K::I64,
-                            effect: E::Copy,
-                        },
-                    ],
-                    result: R::BitCopy(K::I64),
-                    failures: &[],
-                }),
-                staging: RuntimeStaging::PreStaged,
-                abi_shape: RuntimeCallAbiShape::Other,
-                physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::Storage,
-            },
             Self::MathIntrinsic(MathIntrinsic::AbsF64) => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
                 symbol: "abs_f",

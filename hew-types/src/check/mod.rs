@@ -110,11 +110,11 @@ mod visibility;
 #[cfg(any(test, feature = "test"))]
 pub use self::types::FnSigFixture;
 use self::types::{
-    ActorFieldInfo, ConditionalDefault, DeferredBoundCheck, DeferredCastCheck,
-    DeferredHashMapAdmission, DeferredHashSetAdmission, DeferredInferenceHole,
-    DeferredMonomorphicSite, DeferredNegateCheck, DeferredRangeBoundCheck, DeferredVecAdmission,
-    ImplAliasEntry, ImplAliasScope, IndexContext, IntegerTypeInfo, PendingLoweringFact,
-    SourceExternDeclaration, TraitAssociatedTypeInfo, TraitImplArgs, TraitInfo, TraitProofKind,
+    ActorFieldInfo, DeferredBoundCheck, DeferredCastCheck, DeferredHashMapAdmission,
+    DeferredHashSetAdmission, DeferredInferenceHole, DeferredMonomorphicSite, DeferredNegateCheck,
+    DeferredRangeBoundCheck, DeferredVecAdmission, ImplAliasEntry, ImplAliasScope, IndexContext,
+    IntegerTypeInfo, PendingLoweringFact, SourceExternDeclaration, TraitAssociatedTypeInfo,
+    TraitImplArgs, TraitInfo, TraitProofKind,
 };
 pub use self::types::{
     ActorMethodKind, ActorStateGuard, AllocationClass, ArithmeticDispatch, ArmResolution,
@@ -3481,10 +3481,7 @@ impl Checker {
             actor_protocol_descriptors: self.actor_protocol_descriptors.clone(),
             lambda_actor_declarations: self.lambda_actor_declarations.clone(),
             checking_trait_default: self.checking_trait_default,
-            default_receiver_uses: self.default_receiver_uses.clone(),
-            rendering_display: self.rendering_display,
             bound_argument_spans: self.bound_argument_spans.clone(),
-            conditional_defaults: self.conditional_defaults.clone(),
             unavailable_default_bodies: self.unavailable_default_bodies.clone(),
             impl_alias_scopes: self.impl_alias_scopes.clone(),
             current_trait_for_self_projection: self.current_trait_for_self_projection.clone(),
@@ -4259,7 +4256,6 @@ impl Checker {
             self.check_machine_payloads(&normalized.payloads, &resolved_expr_types);
         }
         self.finalize_generic_requirements();
-        self.refuse_conditional_defaults();
         // Different calls can instantiate the same invalid payload. Report
         // each distinct declaration error once at its authored field.
         if normalized_program

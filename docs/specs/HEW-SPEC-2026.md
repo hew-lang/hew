@@ -4536,28 +4536,15 @@ not satisfy the clause still implements the trait's other methods.
 
 An impl's bounds on its own parameters hold in every body it encloses, trait
 defaults it inherits included, so `impl<T: Display> Show for Wrap<T>` renders
-`self` through `impl<T: Display> Display for Wrap<T>`. A default is lowered once
-for each impl that inherits it, so one whose body renders a value (an f-string
-interpolant, or the argument of `println`, `print` or `to_string`) whose
-`Display` rests on `Self` satisfying a trait needs that trait's impl selected
-there. That covers `self` itself, through a `where Self: ..` clause or a
-supertrait, and a value such as `Wrap { v: self }` whose `Display` impl is
-conditional on `Self`. An impl whose receiver has the trait only through a
-conditional impl its bounds do not meet is refused
-(`E_DEFAULT_CONDITIONAL_IMPL`): `impl<T> Show for Wrap<T>` must bound `T` or
-write the method itself. Any other default is inherited as written: one that
-passes `self` to a bounded function or calls `fmt`, one that renders only values
-whose `Display` does not rest on `Self`, such as an associated type bound to
-`Display`, and one whose receiver has `Display` unconditionally even when its
-clause names a trait it has only conditionally. A type with its own impl of a
-trait satisfies the trait only through that impl, never through an impl of a
-subtrait: with `trait Shown: Display` and `impl<T> Shown for Wrap<T>`, `Wrap<T>`
-is `Display` only where `impl<T: Display> Display for Wrap<T>` applies. A call
-that satisfies a bound through an impl of the bound's trait also needs each
-supertrait impl of the argument's own type to apply: passing `Wrap<Plain>` to
-`fn g<U: Shown>` is refused at the argument (`E_TRAIT_BOUND`), and a generic
-caller that passes `Wrap<T>` on is checked at each of its instances, while
-`Wrap<i64>` is accepted.
+`self` through `impl<T: Display> Display for Wrap<T>`. A type with its own impl
+of a trait satisfies the trait only through that impl, never through an impl of
+a subtrait: with `trait Shown: Display` and `impl<T> Shown for Wrap<T>`,
+`Wrap<T>` is `Display` only where `impl<T: Display> Display for Wrap<T>`
+applies. A call that satisfies a bound through an impl of the bound's trait also
+needs each supertrait impl of the argument's own type to apply: passing
+`Wrap<Plain>` to `fn g<U: Shown>` is refused at the argument (`E_TRAIT_BOUND`),
+and a generic caller that passes `Wrap<T>` on is checked at each of its
+instances, while `Wrap<i64>` is accepted.
 
 #### 3.8.3 Trait Bounds
 

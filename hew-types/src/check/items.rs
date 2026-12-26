@@ -3521,19 +3521,12 @@ impl Checker {
     /// parameters may satisfy a derived predicate or a conditional impl at
     /// some arguments, and a clause on one of those parameters holds where the
     /// argument meets it, so both are decided per call instead; with no impl of
-    /// a written trait for its type at all, it satisfies the clause at none. A
-    /// body lowered for a receiver that names the impl's parameters is kept
-    /// for `refuse_conditional_defaults`.
-    fn withhold_unsatisfiable_defaults(
-        &mut self,
-        trait_id: crate::DefId,
-        receiver: &Ty,
-        span: &Span,
-    ) {
+    /// a written trait for its type at all, it satisfies the clause at none.
+    fn withhold_unsatisfiable_defaults(&mut self, span: &Span) {
         let Some(implementation) = self.source_impl_declaration(span) else {
             return;
         };
-        for (slot, body) in self.defs.default_impl_bodies_in(implementation) {
+        for body in self.defs.default_impl_bodies_in(implementation) {
             let Some(obligations) = self
                 .fn_sigs
                 .get(&body)
@@ -3551,123 +3544,8 @@ impl Checker {
             });
             if unsatisfied {
                 self.unavailable_default_bodies.insert(body);
-            } else if receiver.has_type_parameters() {
-                self.conditional_defaults.push(ConditionalDefault {
-                    trait_id,
-                    slot,
-                    receiver: receiver.clone(),
-                    span: span.clone(),
-                    source_module: self.current_module.clone(),
-                });
             }
         }
-    }
-
-    /// Note that the trait default being checked renders a value whose
-    /// `Display` rests on its own `Self` satisfying `trait_id`: `Self` itself,
-    /// or `Self` as a condition of the impl that renders the value. HIR
-    /// renders it by selecting that impl in the default's one body per impl.
-    pub(in crate::check) fn note_default_receiver_use(&mut self, ty: &Ty, trait_id: crate::DefId) {
-        let Some(slot) = self.checking_trait_default else {
-            return;
-        };
-        let receiver = matches!(
-            self.subst.resolve(ty),
-            Ty::Named {
-                head: crate::TypeHead::Param(parameter),
-                args,
-            } if parameter.is_receiver() && args.is_empty()
-        );
-        if receiver {
-            self.default_receiver_uses.insert((slot, trait_id));
-        }
-    }
-
-    /// `println`, `print` and `to_string` render their argument through
-    /// `Display` the way an f-string does.
-    pub(super) fn note_display_builtin_call(&mut self, callee: crate::DefId, type_args: &[Ty]) {
-        if self.checking_trait_default.is_none()
-            || !self.defs.builtin_callables().any(|(name, id)| {
-                id == callee && matches!(name.as_str(), "println" | "print" | "to_string")
-            })
-        {
-            return;
-        }
-        for ty in type_args {
-            let resolved = self.subst.resolve(ty).materialize_literal_defaults();
-            self.implements_display(&resolved);
-        }
-    }
-
-    /// A default body is lowered once for each impl that inherits it, so a
-    /// body that renders a value whose `Display` rests on `Self` satisfying a
-    /// trait needs that trait's impl selected for the impl's receiver. When
-    /// the receiver satisfies it only through a conditional impl the
-    /// inheriting impl's bounds do not meet, there is none to select: refuse
-    /// the impl. Any other body lowers as it is. Runs after every default body
-    /// has been checked, with each impl's bounds in force through its
-    /// parameters.
-    pub(super) fn refuse_conditional_defaults(&mut self) {
-        let mut uses: Vec<_> = self.default_receiver_uses.iter().copied().collect();
-        uses.sort_unstable();
-        for pending in std::mem::take(&mut self.conditional_defaults) {
-            for &(slot, used) in &uses {
-                if slot != pending.slot {
-                    continue;
-                }
-                let holds = self.type_satisfies_bound(&pending.receiver, &TraitRef::bare(used));
-                if holds {
-                    continue;
-                }
-                self.refuse_conditional_default(&pending, used);
-                break;
-            }
-        }
-    }
-
-    fn refuse_conditional_default(&mut self, pending: &ConditionalDefault, used: crate::DefId) {
-        let ConditionalDefault {
-            trait_id,
-            slot,
-            receiver,
-            span,
-            source_module,
-        } = pending;
-        let method = self.defs.name(*slot).to_string();
-        let trait_name = self.defs.display(*trait_id).to_string();
-        let receiver = receiver.user_facing().to_string();
-        let needed = self.defs.display(used).to_string();
-        let mut error = TypeError::new(
-            TypeErrorKind::DefaultConditionalImpl,
-            span.clone(),
-            format!(
-                "default method `{method}` of `{trait_name}` renders a value that needs \
-                 `{receiver}: {needed}`, which holds only conditionally for this impl"
-            ),
-        )
-        .with_suggestion(format!(
-            "write `{method}` in this impl, or bound the impl's parameters so that \
-             `{receiver}: {needed}` holds"
-        ));
-        error.source_module.clone_from(source_module);
-        let declared = self.trait_info(*trait_id).and_then(|info| {
-            info.methods
-                .iter()
-                .find(|declared| declared.name.name.as_str() == method)
-                .map(|declared| declared.span.clone())
-        });
-        if let (Some(declared), Some(site)) = (declared, self.defs.site(*trait_id)) {
-            let source = site
-                .module()
-                .and_then(|module| self.defs.module_source(module))
-                .map(|source| source.display().to_string());
-            error = error.with_note_source(
-                declared,
-                format!("default `{method}` declared here"),
-                source,
-            );
-        }
-        self.errors.push(error);
     }
 
     /// Whether `bound` names the prelude `From` trait, by the same trait
@@ -3819,7 +3697,7 @@ impl Checker {
                 );
                 self.current_type_param_bounds.push(bounds);
                 self.require_supertrait_impls(type_name, &self_ty, trait_id, span);
-                self.withhold_unsatisfiable_defaults(trait_id, &self_ty, span);
+                self.withhold_unsatisfiable_defaults(span);
                 self.current_type_param_bounds.pop();
             }
 

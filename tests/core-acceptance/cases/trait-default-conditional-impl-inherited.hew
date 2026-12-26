@@ -1,9 +1,8 @@
 // An unbounded generic impl inherits trait defaults with a
 // `where Self: Display` clause when its receiver is `Display` only through a
-// conditional impl, as long as the body does not render `self` itself: the
-// clause is proved at each call, a body that never uses it or renders only
-// other values needs nothing, and a call through the bound selects the impl
-// per instance.
+// conditional impl: the clause is proved at each call, a body that never uses
+// it or renders only other values needs nothing, and a call through the bound
+// selects the impl per instance.
 fn bracketed<U: Display>(u: U) -> string {
     f"[{u}]"
 }

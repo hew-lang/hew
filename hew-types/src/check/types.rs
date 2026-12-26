@@ -3567,17 +3567,6 @@ pub struct CheckedDefaultArgument {
     pub span: Span,
 }
 
-/// An inherited trait default lowered for a receiver that names the impl's
-/// own parameters.
-#[derive(Debug, Clone)]
-pub(super) struct ConditionalDefault {
-    pub(super) trait_id: crate::DefId,
-    pub(super) slot: crate::DefId,
-    pub(super) receiver: Ty,
-    pub(super) span: Span,
-    pub(super) source_module: Option<String>,
-}
-
 /// One impl-level bound on a receiver type argument: `param` of the impl is
 /// instantiated to `arg` for this receiver and must satisfy `bound`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4868,18 +4857,9 @@ pub struct Checker {
     /// The trait method whose default body is being checked: its lambda
     /// actors take one identity per impl that inherits the default.
     pub(super) checking_trait_default: Option<crate::DefId>,
-    /// Traits a trait default's body proved its own `Self` satisfies while
-    /// rendering a value, keyed by the trait method.
-    pub(super) default_receiver_uses: HashSet<(crate::DefId, crate::DefId)>,
-    /// Nesting depth of `Display` rendering checks, during which such proofs
-    /// are recorded.
-    pub(super) rendering_display: u32,
     /// The formal slot and span of each argument of the call whose bounds
     /// are being enforced.
     pub(super) bound_argument_spans: Vec<(usize, Span)>,
-    /// Inherited defaults lowered for a receiver that names the impl's
-    /// parameters, decided once every body is checked.
-    pub(super) conditional_defaults: Vec<ConditionalDefault>,
     pub(super) unavailable_default_bodies: HashSet<crate::DefId>,
     pub(super) impl_alias_scopes: Vec<ImplAliasScope>,
     /// When set, the resolver is inside a trait-body context that gives
@@ -5437,10 +5417,7 @@ impl Checker {
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: HashMap::new(),
             checking_trait_default: None,
-            default_receiver_uses: HashSet::new(),
-            rendering_display: 0,
             bound_argument_spans: Vec::new(),
-            conditional_defaults: Vec::new(),
             unavailable_default_bodies: HashSet::new(),
             impl_alias_scopes: Vec::new(),
             current_trait_for_self_projection: None,

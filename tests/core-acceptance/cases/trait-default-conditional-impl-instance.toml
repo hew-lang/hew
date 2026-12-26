@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-conditional-impl-instance"
+intent = "An unbounded generic impl inherits defaults that render `self`, `self` under a supertrait, or a value built from `self` through a conditional impl, and each instance that meets the condition renders."
+source = "cases/trait-default-conditional-impl-instance.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "<W(3)>\n<Q(4)>\nW(5)\n<W(6)>\nW(Q(q))\n"
+exit = 0

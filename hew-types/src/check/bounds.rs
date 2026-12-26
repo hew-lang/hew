@@ -1787,11 +1787,6 @@ impl Checker {
     /// argument-free trait), and a binder by its own bounds.
     pub(in crate::check) fn type_satisfies_bound(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
         if self.bounds_provide(&self.active_bounds_for_type(ty), bound) {
-            // A condition of the impl that renders a value, as `T: Display`
-            // is for `Wrap<T>`.
-            if self.rendering_display > 0 {
-                self.note_default_receiver_use(ty, bound.trait_id);
-            }
             return true;
         }
         let marker = self.trait_marker(bound.trait_id);

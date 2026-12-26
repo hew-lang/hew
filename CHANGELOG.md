@@ -144,10 +144,7 @@
   bounds satisfy: with `impl<T: Display> Display for Wrap<T>`, `f"{self}"` in an
   inherited trait default, an override or an inherent method of
   `impl<T: Display> .. Wrap<T>`, or in a method with `where T: Display`, no
-  longer fails inside the compiler. An unbounded `impl<T> .. for Wrap<T>` that
-  inherits a default rendering `self`, or a value whose `Display` needs it,
-  through `where Self: Display` or a `Display` supertrait is refused at the
-  impl with `E_DEFAULT_CONDITIONAL_IMPL`, with a note at the default, instead.
+  longer fails inside the compiler.
 - An impl of a subtrait no longer proves a supertrait the type implements
   itself: with `trait Shown: Display` and `impl<T> Shown for Wrap<T>`,
   rendering a `Wrap<T>` whose `Display` impl is conditional reports

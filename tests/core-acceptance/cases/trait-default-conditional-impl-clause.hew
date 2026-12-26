@@ -1,8 +1,7 @@
 // A `where Self: ..` default that renders a value inherits into an unbounded
-// generic impl whenever the rendering itself holds for every instance: the
-// receiver's `Display` is unconditional even though the clause's trait is
-// not, or the rendered value is an associated type whose binding is
-// `Display`.
+// generic impl where the rendering holds for every instance: the receiver's
+// `Display` is unconditional though the clause's trait is not, or the
+// rendered value is an associated type whose binding is `Display`.
 type Wrap<T> {
     v: T;
 }

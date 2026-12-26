@@ -1729,16 +1729,16 @@ impl DefTable {
         id
     }
 
-    /// Every trait default body minted for this source impl, with its slot.
+    /// Every trait default body minted for this source impl.
     #[must_use]
-    pub fn default_impl_bodies_in(&self, implementation: DefId) -> Vec<(DefId, DefId)> {
-        let mut bodies: Vec<(DefId, DefId)> = self
+    pub fn default_impl_bodies_in(&self, implementation: DefId) -> Vec<DefId> {
+        let mut bodies: Vec<DefId> = self
             .default_bodies
             .iter()
             .filter(|((owner, _), _)| *owner == implementation)
-            .map(|((_, slot), body)| (*slot, *body))
+            .map(|(_, body)| *body)
             .collect();
-        bodies.sort_unstable_by_key(|(_, body)| body.0);
+        bodies.sort_unstable_by_key(|body| body.0);
         bodies
     }
 

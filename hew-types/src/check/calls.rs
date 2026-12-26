@@ -1108,9 +1108,6 @@ impl Checker {
         let enclosing_arguments = std::mem::replace(&mut self.bound_argument_spans, argument_spans);
         self.enforce_signature_bounds(sig, &resolved_type_args, span);
         self.bound_argument_spans = enclosing_arguments;
-        if let Some(GenericCallee::Function { declaration }) = &callee {
-            self.note_display_builtin_call(*declaration, &resolved_type_args);
-        }
         if let Some(GenericCallee::Method {
             type_name, method, ..
         }) = &callee

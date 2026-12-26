@@ -1,6 +1,6 @@
 [[case]]
 id = "trait-default-conditional-impl-inherited"
-intent = "An unbounded generic impl whose receiver is `Display` only conditionally inherits `where Self: Display` defaults that do not render `self`: one that never uses the clause, ones that render only other values, and ones that pass `self` to a bounded function or call `fmt`."
+intent = "An unbounded generic impl whose receiver is `Display` only conditionally inherits `where Self: Display` defaults: one that never uses the clause, ones that render only other values, and ones that pass `self` to a bounded function or call `fmt`."
 source = "cases/trait-default-conditional-impl-inherited.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15

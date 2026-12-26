@@ -65,7 +65,6 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_CONTEXT_READER_OUTSIDE_HANDLER`](E_CONTEXT_READER_OUTSIDE_HANDLER.md)           | A context reader such as `@actor_id` was used outside an actor's handler.                                                 |
 | [`E_CONTEXT_VARIANT_AMBIGUOUS`](E_CONTEXT_VARIANT_AMBIGUOUS.md)                     | A `.Variant` shorthand could belong to more than one imported type.                                                       |
 | [`E_CONTEXT_VARIANT_NO_TYPE`](E_CONTEXT_VARIANT_NO_TYPE.md)                         | A `.Variant` shorthand was used where no enum type is expected.                                                           |
-| [`E_DEFAULT_CONDITIONAL_IMPL`](E_DEFAULT_CONDITIONAL_IMPL.md)                       | An impl inherits a trait default that needs a trait its type has only conditionally.                                      |
 | [`E_DEFERRED_DECL_PATTERN`](E_DEFERRED_DECL_PATTERN.md)                             | A declaration without a value used a pattern instead of a single name.                                                    |
 | [`E_DEFERRED_DECL_TYPE`](E_DEFERRED_DECL_TYPE.md)                                   | A declaration without a value did not name its type.                                                                      |
 | [`E_DEFER_ESCAPE`](E_DEFER_ESCAPE.md)                                               | `return`, `break`, `continue` or `?` tries to leave a `defer` body.                                                       |

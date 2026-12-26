@@ -1,0 +1,13 @@
+[[case]]
+id = "trait-supertrait-impl-proves-nothing"
+intent = "An impl of a subtrait does not prove its supertrait for the type: rendering a `Wrap<T>` whose `Display` impl is conditional, under an unbounded `T`, is a bound error rather than a compiler failure."
+source = "cases/trait-supertrait-impl-proves-nothing.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 25
+column = 8

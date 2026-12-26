@@ -31,7 +31,22 @@ impl Checker {
             .then_some(open)
     }
 
-    fn implements_display(&mut self, resolved: &Ty) -> bool {
+    /// Whether `resolved` renders through `Display`. HIR renders it by
+    /// selecting that impl, so a trait default's proof that its `Self` is
+    /// `Display` made here is a use `refuse_conditional_defaults` reads.
+    pub(in crate::check) fn implements_display(&mut self, resolved: &Ty) -> bool {
+        self.rendering_display += 1;
+        let renders = self.implements_display_inner(resolved);
+        self.rendering_display -= 1;
+        if renders {
+            if let Some(display) = self.lang_trait(crate::LangItem::Display) {
+                self.note_default_receiver_use(resolved, display);
+            }
+        }
+        renders
+    }
+
+    fn implements_display_inner(&mut self, resolved: &Ty) -> bool {
         if matches!(resolved, Ty::String) {
             return true;
         }
@@ -95,9 +110,6 @@ impl Checker {
         if !self.bounds_provide(&bounds, &wanted) {
             return false;
         }
-        // HIR renders this value by selecting the `Display` impl of the type
-        // the binder stands for.
-        self.note_default_renders(resolved);
         true
     }
 

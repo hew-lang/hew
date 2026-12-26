@@ -4,12 +4,20 @@ An impl inherits a trait default that needs a trait its type has only
 conditionally.
 
 A trait default is compiled once for each impl that inherits it. When its body
-renders `self` through a `where Self: Display` clause, as `f"{self}"` and
-`println(self)` do, and
-the impl's type has `Display` only through a conditional impl, such as
-`impl<T: Display> Display for Wrap<T>`, that the inheriting impl does not bound
-`T` for, the body has no `Display` to call. A default that does not render
-`self` is not affected.
+renders a value whose `Display` rests on `Self` satisfying a trait, and the
+impl's type has that trait only through a conditional impl the inheriting
+impl's bounds do not meet, the body has no impl to call. Rendering means an
+f-string interpolant or the argument of `println`, `print` or `to_string`. The
+value is `self` itself, through a `where Self: Display` clause or a `Display`
+supertrait, or a value such as `Wrap { v: self }` whose `Display` impl needs
+`Self: Display`. With `impl<T: Display> Display for Wrap<T>`, an
+`impl<T> Show for Wrap<T>` does not bound `T`, so `Wrap<T>` is not always
+`Display`.
+
+A default that renders nothing that rests on `Self`, passes `self` to a bounded
+function, or calls `fmt` is not affected. Neither is one whose receiver has
+`Display` unconditionally, even when its clause names a trait the receiver has
+only conditionally.
 
 ## Example
 

@@ -977,15 +977,21 @@ impl Checker {
         key: &ResolvedTy,
         required: crate::DefId,
     ) -> Vec<(crate::DefId, TraitImplArgs)> {
-        // A compiler predicate holds by derivation or by its own impl, never
-        // through an impl of a trait that lists it as a supertrait: that
-        // impl is accepted only because the predicate already holds.
-        let predicate = crate::DefTable::as_predicate(required).is_some();
+        // A trait the type implements itself holds only by that impl: an
+        // impl of a subtrait is accepted when an impl of the supertrait
+        // exists at all, conditional or not, so it proves nothing more. Only
+        // a type with no impl of its own, such as one whose `impl Error`
+        // supplies its `Display`, holds through the subtrait. A compiler
+        // predicate holds by derivation or by its own impl, never through a
+        // subtrait: that impl is accepted only because the predicate already
+        // holds.
+        let direct = crate::DefTable::as_predicate(required).is_some()
+            || self.trait_impls.contains_key(&(key.clone(), required));
         self.trait_impls
             .iter()
             .filter(|((implemented, declared), _)| {
                 implemented == key
-                    && if predicate {
+                    && if direct {
                         *declared == required
                     } else {
                         self.bound_provides(*declared, required)
@@ -1626,6 +1632,11 @@ impl Checker {
     /// argument-free trait), and a binder by its own bounds.
     pub(in crate::check) fn type_satisfies_bound(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
         if self.bounds_provide(&self.active_bounds_for_type(ty), bound) {
+            // A condition of the impl that renders a value, as `T: Display`
+            // is for `Wrap<T>`.
+            if self.rendering_display > 0 {
+                self.note_default_receiver_use(ty, bound.trait_id);
+            }
             return true;
         }
         let marker = self.trait_marker(bound.trait_id);

@@ -3498,13 +3498,13 @@ pub struct CheckedDefaultArgument {
     pub span: Span,
 }
 
-/// An inherited trait default whose clause the impl's receiver satisfies
-/// only through a conditional impl the impl's bounds do not meet.
+/// An inherited trait default lowered for a receiver that names the impl's
+/// own parameters.
 #[derive(Debug, Clone)]
 pub(super) struct ConditionalDefault {
     pub(super) trait_id: crate::DefId,
     pub(super) slot: crate::DefId,
-    pub(super) obligation: ReceiverObligation,
+    pub(super) receiver: Ty,
     pub(super) span: Span,
     pub(super) source_module: Option<String>,
 }
@@ -4756,11 +4756,14 @@ pub struct Checker {
     /// The trait method whose default body is being checked: its lambda
     /// actors take one identity per impl that inherits the default.
     pub(super) checking_trait_default: Option<crate::DefId>,
-    /// Traits a trait default's body needs selected for its `Self`, keyed by
-    /// the trait method: `Display` when it renders `Self` through a bound.
-    pub(super) default_clause_uses: HashSet<(crate::DefId, crate::DefId)>,
-    /// Inherited defaults whose clause the impl's receiver satisfies only
-    /// through a conditional impl, decided once every body is checked.
+    /// Traits a trait default's body proved its own `Self` satisfies while
+    /// rendering a value, keyed by the trait method.
+    pub(super) default_receiver_uses: HashSet<(crate::DefId, crate::DefId)>,
+    /// Nesting depth of `Display` rendering checks, during which such proofs
+    /// are recorded.
+    pub(super) rendering_display: u32,
+    /// Inherited defaults lowered for a receiver that names the impl's
+    /// parameters, decided once every body is checked.
     pub(super) conditional_defaults: Vec<ConditionalDefault>,
     pub(super) unavailable_default_bodies: HashSet<crate::DefId>,
     pub(super) impl_alias_scopes: Vec<ImplAliasScope>,
@@ -5315,7 +5318,8 @@ impl Checker {
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: HashMap::new(),
             checking_trait_default: None,
-            default_clause_uses: HashSet::new(),
+            default_receiver_uses: HashSet::new(),
+            rendering_display: 0,
             conditional_defaults: Vec::new(),
             unavailable_default_bodies: HashSet::new(),
             impl_alias_scopes: Vec::new(),

@@ -2957,13 +2957,23 @@ not satisfy it still implements the trait's other methods. An impl's bounds on
 its own parameters hold in every body it encloses, trait defaults it inherits
 included, so `impl<T: Display> Show for Wrap<T>` renders `self` through
 `impl<T: Display> Display for Wrap<T>`. A default is lowered once for each
-impl that inherits it, so one whose body renders `self` through its
-`where Self: Display` clause, as `f"{self}"` and `println(self)` do, needs the receiver's
-`Display` impl selected there. An impl whose receiver has it only through a
+impl that inherits it, so one whose body renders a value (an f-string
+interpolant, or the argument of `println`, `print` or `to_string`) whose
+`Display` rests on `Self` satisfying a trait needs that trait's impl selected
+there. That covers `self` itself, through a `where Self: ..` clause or a
+supertrait, and a value such as `Wrap { v: self }` whose `Display` impl is
+conditional on `Self`. An impl whose receiver has the trait only through a
 conditional impl its bounds do not meet is refused
 (`E_DEFAULT_CONDITIONAL_IMPL`): `impl<T> Show for Wrap<T>` must bound `T` or
-write the method itself. A default that does not render `self`, including one
-that passes it to a bounded function or calls `fmt`, is inherited as written.
+write the method itself. Any other default is inherited as written: one that
+passes `self` to a bounded function or calls `fmt`, one that renders only
+values whose `Display` does not rest on `Self`, such as an associated type
+bound to `Display`, and one whose receiver has `Display` unconditionally even
+when its clause names a trait it has only conditionally.
+A type with its own impl of a trait satisfies the trait only through that
+impl, never through an impl of a subtrait: with `trait Shown: Display` and
+`impl<T> Shown for Wrap<T>`, `Wrap<T>` is `Display` only where
+`impl<T: Display> Display for Wrap<T>` applies.
 
 **Trait declaration:**
 

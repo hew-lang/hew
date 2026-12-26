@@ -213,12 +213,15 @@ impl Checker {
     /// How to print a value of `ty`, which has no `Display`.
     pub(super) fn printing_advice(&mut self, ty: &Ty) -> String {
         // An impl that covers the type can lack it only for a part.
-        let shown = self
+        let part = self
             .lang_trait(crate::LangItem::Display)
             .and_then(|display| self.unmet_impl_condition(ty, &TraitRef::bare(display)))
-            .map_or_else(|| ty.clone(), |(part, _)| part)
-            .user_facing()
-            .to_string();
+            .map_or_else(|| ty.clone(), |(part, _)| part);
+        // A parameter of the surrounding generic code takes a bound instead.
+        if part != *ty && Self::is_abstract_leaf(&part) {
+            return Self::add_bound_advice(&part, "Display");
+        }
+        let shown = part.user_facing().to_string();
         if matches!(ty, Ty::Task(_)) {
             return "wait for the task's result with `await`, and print that".to_string();
         }

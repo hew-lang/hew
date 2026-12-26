@@ -1,0 +1,73 @@
+// A supertrait with arguments is proved with them: `Sub: Conv<i64>` needs
+// `G<T>: Conv<i64>`, which holds only for a `Display` `T`, even though
+// `G<T>: Conv<string>` always holds. A `Sub` default called on `G<Plain>` is
+// refused, naming `Conv<i64>`, while `G<i64>` runs it. `Pick<X>: Conv<X>` is
+// proved at a generic caller's instance with `X` filled in: `G<Plain>` is not
+// `Conv<Plain>`, because that impl needs `T: Display`.
+trait Conv<X> {
+    fn conv(self) -> X;
+}
+
+trait Sub: Conv<i64> {
+    fn tag(self) -> i64;
+
+    fn both(self) -> i64 {
+        self.conv() + self.tag()
+    }
+}
+
+type G<T> {
+    v: T;
+}
+
+impl<T: Display> Conv<i64> for G<T> {
+    fn conv(self) -> i64 {
+        5
+    }
+}
+
+impl<T> Conv<string> for G<T> {
+    fn conv(self) -> string {
+        "s"
+    }
+}
+
+impl<T> Sub for G<T> {
+    fn tag(self) -> i64 {
+        6
+    }
+}
+
+type Plain {
+    n: i64;
+}
+
+type H<T> {
+    v: T;
+}
+
+impl<T: Display> Conv<T> for H<T> {
+    fn conv(self) -> T {
+        self.v
+    }
+}
+
+trait Pick<X>: Conv<X> {
+    fn pick(self) -> X {
+        self.conv()
+    }
+}
+
+impl<T> Pick<T> for H<T> {}
+
+fn pick_of<T>(t: T) -> T {
+    H { v: t }.pick()
+}
+
+fn main() {
+    println(G { v: 1 }.both());
+    println(G { v: Plain { n: 1 } }.both());
+    println(pick_of(2));
+    let plain = pick_of(Plain { n: 3 });
+    println(plain.n);
+}

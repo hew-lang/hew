@@ -4536,6 +4536,20 @@ bound where the call is written: `fn f<T: Compare + PartialOrd>(a: T, b: T)` may
 call `a.less(b)`, and `fn f<T: Compare>(a: T, b: T)` may not. A type that does
 not satisfy the clause still implements the trait's other methods.
 
+An impl's bounds on its own parameters hold in every body it encloses, trait
+defaults it inherits included, so `impl<T: Display> Show for Wrap<T>` renders
+`self` through `impl<T: Display> Display for Wrap<T>`. A type with its own impl
+of a trait satisfies the trait only through that impl, never through an impl of
+a subtrait: with `trait Shown: Display` and `impl<T> Shown for Wrap<T>`,
+`Wrap<T>` is `Display` only where `impl<T: Display> Display for Wrap<T>`
+applies. A type is a `Shown` only where each supertrait impl of its own applies
+too: passing `Wrap<Plain>` to `fn g<U: Shown>`, coercing it to `dyn Shown`, or
+calling a `Shown` default on it, whose body assumes `Self: Display`, is refused
+(`E_TRAIT_BOUND`). A generic caller that does so with `Wrap<T>` is checked at
+each of its instances, and `Wrap<i64>` is accepted. A concrete `Wrap<Plain>`
+does not meet an impl condition `U: Shown`, so `Holder<Wrap<Plain>>` is not
+`Display` under `impl<U: Shown> Display for Holder<U>`.
+
 #### 3.8.3 Trait Bounds
 
 **Inline bounds:**

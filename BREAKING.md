@@ -536,6 +536,16 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E_TRAIT_BOUND`. Pick the later instant with a comparison,
   `if a > b { a } else { b }`, and measure between instants with `b - a`, a
   `duration`.
+- A type satisfies a trait only where its own impls of the trait's supertraits
+  apply. With `trait Shown: Display`, `impl<T> Shown for Wrap<T>` and the
+  conditional `impl<T: Display> Display for Wrap<T>`, a `Wrap<Plain>` is not a
+  `Shown`. `fn use_s<U: Shown>(u: U)` called with one, a `Shown` default called
+  on one and `let d: dyn Shown = w;` are refused with `E_TRAIT_BOUND`, at each
+  instance when a generic caller passes `Wrap<T>` on, and so is a concrete
+  `Wrap<Plain>` meeting an impl condition `U: Shown`. Hew 0.14.0 compiled and
+  ran the bound form when the callee did not render the value, and failed inside
+  the compiler for a default called on one. Bound the impl as the supertrait's
+  is, `impl<T: Display> Shown for Wrap<T>`, or give `Plain` a `Display` impl.
 
 ### Behaviour changes
 

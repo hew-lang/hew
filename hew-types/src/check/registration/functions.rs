@@ -702,6 +702,17 @@ impl Checker {
                                     );
                                 sig.receiver_obligations
                                     .extend(self.associated_type_obligations(&clauses, &bindings));
+                                sig.default_supertraits = self
+                                    .trait_method_ids_of(trait_id, m.name.name.as_str())
+                                    .map(|(declaring, _)| ReceiverObligation {
+                                        param: crate::ParamHead::receiver(declaring),
+                                        arg: target.clone(),
+                                        bound: if declaring == trait_id {
+                                            trait_ref.clone()
+                                        } else {
+                                            TraitRef::bare(declaring)
+                                        },
+                                    });
                                 if let Some(declaration) = default_body {
                                     self.insert_fn_sig(declaration, sig.clone());
                                     self.impl_method_binders

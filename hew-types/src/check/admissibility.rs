@@ -2942,6 +2942,7 @@ mod tests {
                 impl_method: None,
                 type_params: vec![crate::ParamHead::for_test("T")],
                 receiver_obligations: vec![],
+                default_supertraits: None,
                 bounds: crate::check::ParamBounds::default(),
                 param_names: vec!["item".to_string()],
                 params: vec![crate::CallableParameter::borrowed(Ty::param(

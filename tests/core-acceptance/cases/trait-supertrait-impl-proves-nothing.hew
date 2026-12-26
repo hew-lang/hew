@@ -1,0 +1,30 @@
+// An impl of a subtrait does not prove its supertrait for the type: `Wrap<T>`
+// is `Display` only where its own conditional impl applies, so rendering one
+// under an unbounded `T` is refused.
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Wrap<T> {
+    fn fmt(self) -> string {
+        f"W({self.v})"
+    }
+}
+
+trait Shown: Display {
+    fn shown(self) -> string;
+}
+
+impl<T> Shown for Wrap<T> {
+    fn shown(self) -> string {
+        "s"
+    }
+}
+
+fn show<T>(w: Wrap<T>) -> string {
+    f"{w}"
+}
+
+fn main() {
+    println(show(Wrap { v: 1 }));
+}

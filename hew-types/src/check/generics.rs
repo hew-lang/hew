@@ -1,5 +1,5 @@
 use super::effects::{SendOperand, SendProjection};
-use super::types::MethodReceiver;
+use super::types::{GenericRequirementKind, MethodReceiver};
 #[allow(
     clippy::wildcard_imports,
     reason = "submodules mirror the legacy check namespace during the split"
@@ -362,6 +362,17 @@ impl Checker {
                 Some(&origin),
             );
         }
+        if let Some(obligation) = &sig.default_supertraits {
+            let receiver = obligation.arg.substitute_type_params_parallel(&subst_map);
+            let receiver = self.subst.resolve(&receiver);
+            let mut bound = obligation.bound.clone();
+            for argument in &mut bound.args {
+                *argument = self
+                    .subst
+                    .resolve(&argument.substitute_type_params_parallel(&subst_map));
+            }
+            self.require_bound_supertraits(&bound, &receiver, span);
+        }
     }
 
     pub(super) fn instantiate_bounds(
@@ -545,15 +556,35 @@ impl Checker {
                 });
                 continue;
             }
+            let argument = self.bound_argument_span(params, param, span);
             self.report_unsatisfied_type_param_bounds(
                 param,
                 &param_bounds,
                 &resolved_arg,
-                span,
+                (span, &argument),
                 required_by,
                 &send_operands,
             );
         }
+    }
+
+    /// The argument whose type `param` came from, where the call names one.
+    fn bound_argument_span(
+        &self,
+        params: &[crate::CallableParameter<Ty>],
+        param: crate::ParamHead,
+        call: &Span,
+    ) -> Span {
+        params
+            .iter()
+            .position(|formal| Self::ty_mentions_type_params(&formal.ty, &[param]))
+            .and_then(|slot| {
+                self.bound_argument_spans
+                    .iter()
+                    .find(|(known, _)| *known == slot)
+                    .map(|(_, argument)| argument.clone())
+            })
+            .unwrap_or_else(|| call.clone())
     }
 
     pub(super) fn drain_deferred_bound_checks(&mut self) {
@@ -574,7 +605,7 @@ impl Checker {
                 entry.type_param,
                 &entry.bounds,
                 &resolved_arg,
-                &entry.span,
+                (&entry.span, &entry.span),
                 entry.required_by.as_deref(),
                 &entry.send_operands,
             );
@@ -590,7 +621,7 @@ impl Checker {
         param: crate::ParamHead,
         bounds: &[TraitRef],
         resolved_arg: &Ty,
-        span: &Span,
+        (span, argument): (&Span, &Span),
         required_by: Option<&str>,
         send_operands: &[SendOperand],
     ) {
@@ -631,6 +662,7 @@ impl Checker {
                     resolved_arg,
                     span,
                 );
+                self.require_bound_supertraits(bound, resolved_arg, argument);
                 self.report_unsatisfied_assoc_type_bindings(param, bound, resolved_arg, span);
                 continue;
             }
@@ -703,6 +735,123 @@ impl Checker {
         }
     }
 
+    /// A type satisfies a bound through its impl of the bound's trait, which
+    /// is accepted whenever the type has an impl of each supertrait at all.
+    /// The callee relies on the supertraits too, so each one the type
+    /// implements itself must apply to it: now for a concrete type, and at
+    /// each instance for one that names the caller's parameters.
+    pub(super) fn require_bound_supertraits(&mut self, bound: &TraitRef, ty: &Ty, span: &Span) {
+        for (declaring, supertrait) in self.declared_supertraits(bound, ty) {
+            if crate::DefTable::as_predicate(supertrait.trait_id).is_some()
+                || !self.has_trait_impl(ty, supertrait.trait_id)
+            {
+                continue;
+            }
+            if ty.has_type_parameters() {
+                self.record_generic_requirement(
+                    GenericRequirementKind::Supertrait {
+                        declaring,
+                        supertrait,
+                    },
+                    ty,
+                    span,
+                );
+            } else if let Some(error) =
+                self.supertrait_unmet_error(declaring, &supertrait, ty, span)
+            {
+                self.errors.push(error);
+            }
+        }
+    }
+
+    /// Whether each supertrait `bound` reaches that a concrete `ty` has an
+    /// impl of its own applies to it, as an impl condition needs: under
+    /// `impl<U: Shown> Display for Holder<U>`, `Holder<Wrap<Plain>>` is not
+    /// `Display` when `Wrap<Plain>` is not.
+    pub(super) fn declared_supertraits_apply(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
+        if ty.has_type_parameters() || ty.has_inference_var() {
+            return true;
+        }
+        self.declared_supertraits(bound, ty)
+            .into_iter()
+            .all(|(_, supertrait)| {
+                crate::DefTable::as_predicate(supertrait.trait_id).is_some()
+                    || !self.has_trait_impl(ty, supertrait.trait_id)
+                    || self.type_satisfies_bound(ty, &supertrait)
+            })
+    }
+
+    /// A trait's name qualified by its module, as a type from another module
+    /// is: two modules can each declare a `Shown`. A standard trait keeps its
+    /// short name.
+    fn qualified_trait_name(&self, trait_id: crate::DefId) -> String {
+        let path = self.defs.path(trait_id);
+        if path.starts_with("std.") {
+            self.defs.display(trait_id).to_string()
+        } else {
+            path.to_string()
+        }
+    }
+
+    /// Each strict supertrait `bound` reaches for `ty`, with its arguments,
+    /// and the trait that lists it.
+    fn declared_supertraits(&self, bound: &TraitRef, ty: &Ty) -> Vec<(crate::DefId, TraitRef)> {
+        let mut found: Vec<(crate::DefId, TraitRef)> = Vec::new();
+        for applied in self.applied_trait_closure(bound, Some(ty)) {
+            let parents: Vec<crate::DefId> = self
+                .trait_super
+                .get(&applied.trait_id)
+                .into_iter()
+                .flatten()
+                .map(|parent| parent.trait_id)
+                .collect();
+            for parent in self.applied_trait_closure(&applied, Some(ty)) {
+                if parents.contains(&parent.trait_id)
+                    && !found.iter().any(|(_, known)| *known == parent)
+                {
+                    found.push((applied.trait_id, parent));
+                }
+            }
+        }
+        found
+    }
+
+    /// The refusal of a concrete `ty` that satisfies a bound reaching
+    /// `supertrait`, which `declaring` lists, but not the impl of
+    /// `supertrait` it has.
+    pub(super) fn supertrait_unmet_error(
+        &mut self,
+        declaring: crate::DefId,
+        supertrait: &TraitRef,
+        ty: &Ty,
+        span: &Span,
+    ) -> Option<TypeError> {
+        if self.type_satisfies_bound(ty, supertrait) {
+            return None;
+        }
+        let shown = ty.user_facing();
+        let declaring = self.qualified_trait_name(declaring);
+        let supertrait = {
+            let short = self.trait_ref_display(supertrait);
+            let name = self.defs.display(supertrait.trait_id).to_string();
+            short.replacen(&name, &self.qualified_trait_name(supertrait.trait_id), 1)
+        };
+        Some(
+            TypeError::new(
+                TypeErrorKind::BoundsNotSatisfied,
+                span.clone(),
+                format!(
+                    "type `{shown}` does not implement `{supertrait}`, which `{declaring}` \
+                     requires: `{shown}: {supertrait}` holds only conditionally"
+                ),
+            )
+            .with_suggestion(format!(
+                "use a type whose `{supertrait}` impl applies, or bound the impl of \
+                 `{declaring}` so that `{shown}: {supertrait}` holds wherever it applies"
+            )),
+        )
+    }
+
     /// Prove the `Clone` that `declared` extends. An impl of `declared` can
     /// cover a type at arguments that leave the type without a copy.
     fn prove_supertrait_clone(&mut self, declared: crate::DefId, ty: &Ty, span: &Span) {
@@ -725,7 +874,7 @@ impl Checker {
         }
     }
 
-    fn add_bound_advice(leaf: &Ty, bound: &str) -> String {
+    pub(super) fn add_bound_advice(leaf: &Ty, bound: &str) -> String {
         format!("add the bound `{}: {bound}`", leaf.user_facing())
     }
 

@@ -1085,6 +1085,13 @@ impl Checker {
         for bound in traits {
             self.validate_dyn_trait_bound(bound, concrete_type, span)?;
         }
+        // The object can call each supertrait's methods, so their impls must
+        // apply to the type. A refusal leaves the coercion standing.
+        for bound in traits {
+            if let Some(bound) = TraitRef::from_object_bound(bound) {
+                self.require_bound_supertraits(&bound, concrete_type, span);
+            }
+        }
 
         // Fill the slot-effect obligations with the same concrete selections
         // that SIR queries when it builds a vtable.

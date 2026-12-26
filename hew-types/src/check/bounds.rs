@@ -295,6 +295,14 @@ impl Checker {
         self.report_error(TypeErrorKind::ArityMismatch, span, message);
     }
 
+    /// Enter another body for later selections, returning the one it replaces.
+    pub(crate) fn replace_checking_declaration(
+        &mut self,
+        body: Option<crate::DefId>,
+    ) -> Option<crate::DefId> {
+        std::mem::replace(&mut self.checking_declaration, body)
+    }
+
     /// The declaration of the callable body currently being checked.
     pub(super) fn current_callable_declaration(&self) -> Option<crate::DefId> {
         self.checking_declaration
@@ -1014,15 +1022,21 @@ impl Checker {
         key: &ResolvedTy,
         required: crate::DefId,
     ) -> Vec<(crate::DefId, TraitImplArgs)> {
-        // A compiler predicate holds by derivation or by its own impl, never
-        // through an impl of a trait that lists it as a supertrait: that
-        // impl is accepted only because the predicate already holds.
-        let predicate = crate::DefTable::as_predicate(required).is_some();
+        // A trait the type implements itself holds only by that impl: an
+        // impl of a subtrait is accepted when an impl of the supertrait
+        // exists at all, conditional or not, so it proves nothing more. Only
+        // a type with no impl of its own, such as one whose `impl Error`
+        // supplies its `Display`, holds through the subtrait. A compiler
+        // predicate holds by derivation or by its own impl, never through a
+        // subtrait: that impl is accepted only because the predicate already
+        // holds.
+        let direct = crate::DefTable::as_predicate(required).is_some()
+            || self.trait_impls.contains_key(&(key.clone(), required));
         self.trait_impls
             .iter()
             .filter(|((implemented, declared), _)| {
                 implemented == key
-                    && if predicate {
+                    && if direct {
                         *declared == required
                     } else {
                         self.bound_provides(*declared, required)
@@ -1439,7 +1453,8 @@ impl Checker {
                 .is_some_and(|argument| {
                     (permit_open && argument.has_inference_var())
                         || (self.type_satisfies_bound(&argument, condition)
-                            && self.bound_associated_types_agree(&argument, condition))
+                            && self.bound_associated_types_agree(&argument, condition)
+                            && self.declared_supertraits_apply(&argument, condition))
                 })
         });
         matched

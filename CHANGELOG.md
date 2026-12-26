@@ -140,6 +140,14 @@
 
 ### Fixed
 
+- A body in a generic impl renders or dispatches through a conditional impl its
+  bounds satisfy: with `impl<T: Display> Display for Wrap<T>`, `f"{self}"` in an
+  inherited trait default, an override or an inherent method of
+  `impl<T: Display> .. Wrap<T>`, or in a method with `where T: Display`, no
+  longer fails inside the compiler.
+- `to_string` renders a value whose `Display` comes from a generic impl, such
+  as `impl<T: Display> Display for Wrap<T>`, called on an instance or from a
+  generic function. It used to fail inside the compiler.
 - A dot call on a value declared with an alias of a primitive, such as
   `type Num = i64`, finds the trait methods of the primitive.
 - A `Clone` that recurses through trait objects, by cloning or by writing to
@@ -546,6 +554,15 @@
 
 ### Changed (breaking)
 
+- A type is a `Shown` only where its own impls of `Shown`'s supertraits apply.
+  With `trait Shown: Display`, `impl<T> Shown for Wrap<T>` and
+  `impl<T: Display> Display for Wrap<T>`, a `Wrap<Plain>` passed to a
+  `U: Shown` bound, coerced to `dyn Shown` or given a `Shown` default to call
+  is refused with `E_TRAIT_BOUND`, directly or at each instance of a generic
+  caller, and so is a concrete `Wrap<Plain>` meeting an impl condition
+  `U: Shown`. Rendering a `Wrap<T>` through the `Shown` impl alone is refused
+  too. These used to fail inside the compiler, or compiled when nothing
+  rendered the value.
 - `instant` does not satisfy a `Num` bound, matching its operators:
   `math.max(a, b)` and `fn total<T: Num>(a: T, b: T) -> T` refuse two
   instants with `E_TRAIT_BOUND`.

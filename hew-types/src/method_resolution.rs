@@ -68,6 +68,12 @@ pub(crate) fn apply_method_receiver_substitution(
             *ty = ty.substitute_type_params_parallel(subst_map);
         }
     }
+    if let Some(obligation) = &mut sig.default_supertraits {
+        obligation.arg = obligation.arg.substitute_type_params_parallel(subst_map);
+        for argument in &mut obligation.bound.args {
+            *argument = argument.substitute_type_params_parallel(subst_map);
+        }
+    }
     let substituted_params: HashSet<_> = subst_map.keys().copied().collect();
     sig.type_params
         .retain(|type_param| !substituted_params.contains(type_param));

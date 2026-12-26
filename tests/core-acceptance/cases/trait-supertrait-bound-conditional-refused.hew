@@ -1,0 +1,55 @@
+// A bound whose trait lists a supertrait holds for a type only when the
+// type's own impl of the supertrait applies to it. `impl<T> Shown for Wrap<T>`
+// is accepted beside the conditional `impl<T: Display> Display for Wrap<T>`,
+// so a call passing `Wrap<Plain>` to a `Shown` bound is refused at the
+// argument, directly or through a generic caller's instance. A default of
+// `Shown` assumes `Self: Display`, so calling one on `Wrap<Plain>`, directly,
+// through a generic caller or as a trait object, is refused the same way.
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Wrap<T> {
+    fn fmt(self) -> string {
+        f"W({self.v})"
+    }
+}
+
+type Plain {
+    n: i64;
+}
+
+trait Shown: Display {
+    fn shown(self) -> string;
+
+    fn framed(self) -> string {
+        f"<{self}>"
+    }
+}
+
+impl<T> Shown for Wrap<T> {
+    fn shown(self) -> string {
+        "s"
+    }
+}
+
+fn render<U: Shown>(u: U) -> string {
+    f"{u}"
+}
+
+fn forward<T>(w: Wrap<T>) -> string {
+    render(w)
+}
+
+fn frame<T>(t: T) -> string {
+    Wrap { v: t }.framed()
+}
+
+fn main() {
+    println(render(Wrap { v: Plain { n: 1 } }));
+    println(forward(Wrap { v: Plain { n: 2 } }));
+    println(Wrap { v: Plain { n: 3 } }.framed());
+    println(frame(Plain { n: 4 }));
+    let shown: dyn Shown = Wrap { v: Plain { n: 5 } };
+    println(shown.shown());
+}

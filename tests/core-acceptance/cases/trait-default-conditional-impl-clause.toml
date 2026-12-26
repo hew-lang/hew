@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-conditional-impl-clause"
+intent = "A rendering `where Self: ..` default inherits into an unbounded generic impl when the rendering holds for every instance: the receiver's `Display` is unconditional though the clause's trait is not, or the rendered value is an associated type bound to `Display`."
+source = "cases/trait-default-conditional-impl-clause.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "<W>\n!W!\n<5>\n5\n"
+exit = 0

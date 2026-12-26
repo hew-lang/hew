@@ -7018,7 +7018,10 @@ To wait for a server that publishes `"kv"` with `.Cluster`, first call
 `cluster.wait_registered("kv")` from `std.net.cluster`. Then call
 `Node.lookup<store.KeyValue>("kv")` to acquire a handle. The name can
 change between these operations, so handle the lookup result even after
-the wait succeeds. See the [closed worker](../examples/distributed/closed_worker/README.md)
+the wait succeeds. `LookupError.Partition` means the route failed: the
+failure detector declared the publisher dead, which a stalled process can
+cause, or the request timed out. Wait on `cluster.watch()` until that node
+is Alive again, pause briefly, then repeat the lookup inside a deadline. See the [closed worker](../examples/distributed/closed_worker/README.md)
 for separately compiled providers and recovery after an interrupted job.
 
 You can also write the interface by hand. For example, publish

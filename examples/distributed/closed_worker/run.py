@@ -203,6 +203,8 @@ def build(hew, root, *, scenario=None, provider_hew=None):
             command(package, "pkg", "install", "--offline")
         entry = "worker.hew" if engine else f"{role}.hew"
         shutil.copyfile(HERE / entry, package / "main.hew")
+        if not engine:
+            shutil.copyfile(HERE / "workers.hew", package / "workers.hew")
         if engine:
             shutil.copyfile(HERE / engine, package / "engine.hew")
         compile_package(package)

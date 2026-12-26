@@ -682,6 +682,23 @@ impl Checker {
         agree
     }
 
+    /// Whether `ty` is a bare parameter or an associated projection.
+    pub(in crate::check) fn is_abstract_leaf(ty: &Ty) -> bool {
+        matches!(ty, Ty::Named { head: crate::TypeHead::Param(_), args } if args.is_empty())
+            || matches!(ty, Ty::AssocType { .. })
+    }
+
+    /// Whether an abstract leaf, a bare parameter or an associated
+    /// projection, carries `marker` through its bounds in scope.
+    pub(in crate::check) fn leaf_carries_marker(&self, leaf: &Ty, marker: MarkerTrait) -> bool {
+        self.active_bounds_for_type(leaf).iter().any(|bound| {
+            let carried = self.trait_marker(bound.trait_id);
+            // A total order is a partial one.
+            carried == Some(marker)
+                || (marker == MarkerTrait::PartialOrd && carried == Some(MarkerTrait::Ord))
+        })
+    }
+
     /// Whether a binder in scope carries a bound that is `marker`.
     pub(in crate::check) fn param_carries_marker(
         &self,
@@ -984,10 +1001,19 @@ impl Checker {
         key: &ResolvedTy,
         required: crate::DefId,
     ) -> Vec<(crate::DefId, TraitImplArgs)> {
+        // A compiler predicate holds by derivation or by its own impl, never
+        // through an impl of a trait that lists it as a supertrait: that
+        // impl is accepted only because the predicate already holds.
+        let predicate = crate::DefTable::as_predicate(required).is_some();
         self.trait_impls
             .iter()
             .filter(|((implemented, declared), _)| {
-                implemented == key && self.bound_provides(*declared, required)
+                implemented == key
+                    && if predicate {
+                        *declared == required
+                    } else {
+                        self.bound_provides(*declared, required)
+                    }
             })
             .flat_map(|((_, declared), rows)| rows.iter().cloned().map(move |row| (*declared, row)))
             .collect()
@@ -1742,15 +1768,11 @@ impl Checker {
                 if unknown {
                     return true;
                 }
-                if let Ty::Named {
-                    head: crate::TypeHead::Param(param),
-                    args,
-                } = &self.subst.resolve(ty)
-                {
-                    if args.is_empty() && self.param_carries_trait(param.id, bound.trait_id) {
-                        return true;
-                    }
+                // A written impl, conditions proved under the bounds in scope.
+                if self.type_implements_trait_ref(ty, bound) {
+                    return true;
                 }
+                // Otherwise the type's own copy operation.
                 return self.has_declared_clone(ty);
             }
             Some(MarkerTrait::Serializable) => return self.satisfies_serializable(ty),
@@ -1896,8 +1918,8 @@ impl Checker {
         }
         let ty = bound_type(self, &self.normalize_for_use(ty));
         self.registry
-            .implements_marker_with_bounds(&ty, requested, &|param, marker| {
-                self.param_carries_marker(param.id, marker)
+            .implements_marker_with_bounds(&ty, requested, &|leaf, marker| {
+                self.leaf_carries_marker(leaf, marker)
             })
     }
 

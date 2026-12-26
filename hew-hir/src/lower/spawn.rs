@@ -345,6 +345,11 @@ impl LowerCtx<'_> {
                     _ => None,
                 }),
         );
+        // A trait default writes `Self`, which stands for a type that can name
+        // the binders of the impl that inherits it.
+        for ty in &mut named {
+            *ty = ty.substitute_type_params_parallel(&self.default_bindings.checker);
+        }
         let mut type_params: Vec<_> = self
             .current_fn_type_params
             .iter()
@@ -576,7 +581,10 @@ impl LowerCtx<'_> {
     ) -> (HirExprKind, ResolvedTy) {
         let Some(identity) = self
             .lambda_actor_declarations
-            .get(&SpanKey::from(span))
+            .get(&hew_types::actor_protocol::LambdaActorSite {
+                span: self.mk_key(span),
+                default_body: self.current_default_body,
+            })
             .cloned()
         else {
             self.diagnostics.push(HirDiagnostic::new(

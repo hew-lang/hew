@@ -1,0 +1,10 @@
+// The sibling module holds a lambda actor at this same span that
+// captures a value of another type.
+pub fn text(consume value: string) {
+    let a = actor move |n: i64| {
+        println(f"ALPHA {n} {value}");
+    };
+    let _ = a(1);
+    stop(a);
+    stopped(a);
+}

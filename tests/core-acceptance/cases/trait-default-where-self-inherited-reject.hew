@@ -1,5 +1,5 @@
-// A call that reaches a `where Self:` default through another default is refused
-// for a type that does not meet the bound.
+// A default that calls a `where Self:` default needs the bound itself, and its
+// own clause is then proved for the type that calls it.
 trait Base {
     fn key(self) -> i64;
     fn twice(self) -> i64 where Self: Display {
@@ -9,13 +9,16 @@ trait Base {
 }
 
 trait Sub: Base {
-    fn sub(self) -> i64 {
+    fn sub(self) -> i64 where Self: Display {
         self.twice() + 1
+    }
+    fn unproved(self) -> i64 {
+        self.twice() + 2
     }
 }
 
 trait Leaf: Sub {
-    fn leaf(self) -> i64 {
+    fn leaf(self) -> i64 where Self: Display {
         self.sub() + 1
     }
 }
@@ -34,7 +37,7 @@ impl Sub for A {}
 
 impl Leaf for A {}
 
-fn run<T: Leaf>(t: T) -> i64 {
+fn run<T: Leaf + Display>(t: T) -> i64 {
     t.leaf()
 }
 

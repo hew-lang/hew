@@ -2002,7 +2002,7 @@ This is the central compile-time guarantee: **no data races without locks**, ali
 
 #### 3.3.1 Automatic Derivation Rules
 
-The compiler automatically determines `Send` for user-defined types. Users do NOT manually implement it.
+The compiler automatically determines `Send` and `Sync` for user-defined types. Users do NOT implement them: a written `impl Send` or `impl Sync` is refused (`E_DERIVED_PREDICATE_IMPL`).
 
 **Send derivation:**
 
@@ -2961,6 +2961,9 @@ because impl selection treats the two as the same type. An impl for `i64` does
 not serve an `instant`: a bound that only such an impl could meet is refused
 with `E_TRAIT_BOUND`. Hew has no specialization or declaration-order tie
 breaker.
+An impl's receiver must name a type: `impl<T> Trait for T` and `impl<T> T`
+are refused (`E_BLANKET_IMPL`), since a method call selects its impl by the
+receiver's type.
 
 **Trait declaration:**
 
@@ -4447,12 +4450,14 @@ Equality needs no declared bound in a default, as in any generic body: each
 impl that inherits a default using `==` or `!=` on an abstract type must supply
 a type with `Eq`, and is refused otherwise.
 
-A `where` clause on a default can ask more of `Self` or of an associated type
-(`fn less(self, other: Self) -> bool where Self: PartialOrd`). A type that does
-not meet the bound can still implement the trait. A call of the default for that
-type is refused, also through another default, through generic code and in a
-coercion to `dyn Trait`. An impl that writes the method itself does not need the
-bound.
+A `where` clause on a trait method can ask more of `Self`, of an associated type
+or of the trait's own parameters
+(`fn less(self, other: Self) -> bool where Self: PartialOrd`). The clause holds
+of every receiver the method is called on and of every type coerced to a `dyn` of
+the trait. A call through a type parameter, or from another default, needs the
+bound where the call is written: `fn f<T: Compare + PartialOrd>(a: T, b: T)` may
+call `a.less(b)`, and `fn f<T: Compare>(a: T, b: T)` may not. A type that does
+not satisfy the clause still implements the trait's other methods.
 
 #### 3.8.3 Trait Bounds
 

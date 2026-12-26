@@ -56,6 +56,18 @@ pub(crate) fn apply_method_receiver_substitution(
     }
     sig.return_type = sig.return_type.substitute_type_params_parallel(subst_map);
 
+    // Obligations an earlier substitution fixed name the remaining binders,
+    // which this one may fix in turn.
+    for obligation in &mut sig.receiver_obligations {
+        obligation.arg = obligation.arg.substitute_type_params_parallel(subst_map);
+        let bound = &mut obligation.bound;
+        for argument in &mut bound.args {
+            *argument = argument.substitute_type_params_parallel(subst_map);
+        }
+        for (_, ty) in &mut bound.assoc {
+            *ty = ty.substitute_type_params_parallel(subst_map);
+        }
+    }
     let substituted_params: HashSet<_> = subst_map.keys().copied().collect();
     sig.type_params
         .retain(|type_param| !substituted_params.contains(type_param));

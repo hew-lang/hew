@@ -31,7 +31,7 @@ fn main() {}
     assert_eq!(
         output
             .actor_handler_state_guards
-            .get(&SpanKey::from(&receive.span)),
+            .get(&SpanKey::in_module(&receive.span, 0)),
         Some(&ActorStateGuard::Exclusive),
         "checker must produce the exclusive state-lock fact for receive handlers"
     );

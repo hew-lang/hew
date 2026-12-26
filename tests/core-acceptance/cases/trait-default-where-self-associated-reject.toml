@@ -1,0 +1,47 @@
+[[case]]
+id = "trait-default-where-self-associated-reject"
+intent = "A default bounded by a clause on an associated type or the trait's own parameter is refused at each call and coercion that does not meet it"
+source = "cases/trait-default-where-self-associated-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 44
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 48
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 52
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 53
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 54
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 55
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 56
+column = 45
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 56
+column = 45

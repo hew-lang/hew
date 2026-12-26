@@ -18,7 +18,7 @@ trait Base {
 
 trait Sub: Base {
     fn sub(self) -> i64 {
-        self.twice() + 1
+        self.key() + 1
     }
 }
 
@@ -35,7 +35,7 @@ impl Base for A {
 impl Sub for A {}
 
 fn run<T: Sub>(t: T) -> i64 {
-    t.sub()
+    t.sub() + t.twice()
 }
 
 fn main() {

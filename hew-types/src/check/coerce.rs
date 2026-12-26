@@ -1134,6 +1134,18 @@ impl Checker {
                                 .collect::<HashMap<_, _>>()
                         })
                         .unwrap_or_default();
+                    // The table holds the body whether or not a call reaches
+                    // it, so its `where Self: ..` must hold of this type.
+                    // A refusal is reported here; the coercion itself stands so
+                    // no second mismatch is reported for it.
+                    if !self.dyn_slot_clauses_hold(
+                        selection.declaration,
+                        concrete_type,
+                        &substitution,
+                        span,
+                    ) {
+                        continue;
+                    }
                     self.record_generic_instantiation_site(
                         self.current_callable_declaration(),
                         selection.declaration,
@@ -1149,6 +1161,52 @@ impl Checker {
             target,
             concrete_type: concrete_type.clone(),
         })
+    }
+}
+
+impl Checker {
+    /// Prove the clauses of the method `body` for `concrete`, which is coerced
+    /// at `span` to a trait object whose table holds `body`.
+    fn dyn_slot_clauses_hold(
+        &mut self,
+        body: crate::DefId,
+        concrete: &Ty,
+        substitution: &HashMap<crate::ParamHead, Ty>,
+        span: &Span,
+    ) -> bool {
+        let Some(signature) = self.fn_sigs.get(&body) else {
+            return true;
+        };
+        let obligations = signature.receiver_obligations.clone();
+        let method = signature.impl_method.as_ref().map_or_else(
+            || self.defs.name(body).to_string(),
+            |implementation| implementation.name.clone(),
+        );
+        for obligation in obligations {
+            let subject = obligation.arg.substitute_type_params_parallel(substitution);
+            let subject = self.normalize_for_use(&subject);
+            let mut bound = obligation.bound.clone();
+            for argument in &mut bound.args {
+                *argument = argument.substitute_type_params_parallel(substitution);
+            }
+            if self.type_satisfies_bound(&subject, &bound) {
+                continue;
+            }
+            self.report_error(
+                TypeErrorKind::BoundsNotSatisfied,
+                span,
+                format!(
+                    "`{}` cannot be a trait object here: its method `{method}` requires `{}: {}`, \
+                     which `{}` does not implement",
+                    concrete.user_facing(),
+                    obligation.param.spelling,
+                    self.trait_ref_display(&bound),
+                    subject.user_facing(),
+                ),
+            );
+            return false;
+        }
+        true
     }
 }
 

@@ -1,0 +1,25 @@
+[[case]]
+id = "derived-predicate-impl-refused"
+intent = "A written `impl Send` or `impl Sync` is refused, so a type holding an `Rc` cannot satisfy a trait with a `Send` supertrait and cross an actor boundary."
+source = "cases/derived-predicate-impl-refused.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_DERIVED_PREDICATE_IMPL"
+line = 20
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_DERIVED_PREDICATE_IMPL"
+line = 22
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 24
+column = 1

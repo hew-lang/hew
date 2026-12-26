@@ -1697,23 +1697,17 @@ impl Checker {
                         continue;
                     };
                     let qualified = self.defs.path(declaration).to_string();
-                    if self.default_is_conditional(declaration) {
-                        self.record_owned_generic_requirement(
-                            Some(declaration),
-                            super::types::GenericRequirementKind::DefaultBounds,
-                            &Ty::param(crate::ParamHead::receiver(trait_declaration)),
-                            &method.span,
-                        );
-                    }
 
                     // `Self` and `Self.Item` in the body mean this trait's own
                     // receiver, exactly as in its signatures.
                     let previous = self.checking_declaration.replace(declaration);
+                    let previous_default = self.checking_trait_default.replace(declaration);
                     let previous_trait = self
                         .current_trait_for_self_projection
                         .replace(trait_declaration);
                     self.check_function_as(&fn_decl, &qualified);
                     self.current_trait_for_self_projection = previous_trait;
+                    self.checking_trait_default = previous_default;
                     self.checking_declaration = previous;
                 }
             }
@@ -3487,15 +3481,26 @@ impl Checker {
         let trait_display = self.defs.display(trait_id).to_string();
         let target = self.normalize_for_use(target);
         for super_trait in self.trait_closure(trait_id).into_iter().skip(1) {
-            // The compiler answers the marker traits: `i64` is `PartialOrd` with
-            // no impl to find.
-            if self.has_trait_impl(&target, super_trait)
-                || (self.trait_marker(super_trait).is_some()
-                    && self.type_satisfies_trait(&target, super_trait))
-            {
+            let super_display = self.defs.display(super_trait).to_string();
+            // A compiler predicate supertrait holds exactly when the type
+            // would satisfy it as a bound, under the impl's own bounds: the
+            // call through the subtrait relies on it.
+            if crate::DefTable::as_predicate(super_trait).is_some() {
+                if !self.type_satisfies_bound(&target, &TraitRef::bare(super_trait)) {
+                    self.report_error(
+                        TypeErrorKind::BoundsNotSatisfied,
+                        span,
+                        format!(
+                            "`impl {trait_display} for {type_name}` requires its supertrait \
+                             `{super_display}`, which `{type_name}` does not satisfy"
+                        ),
+                    );
+                }
                 continue;
             }
-            let super_display = self.defs.display(super_trait).to_string();
+            if self.has_trait_impl(&target, super_trait) {
+                continue;
+            }
             self.report_error_with_suggestions(
                 TypeErrorKind::BoundsNotSatisfied,
                 span,
@@ -3507,6 +3512,39 @@ impl Checker {
                     "write `impl {super_display} for {type_name}` as well"
                 )],
             );
+        }
+    }
+
+    /// A trait default whose `where Self: ..` clause this impl's receiver
+    /// does not satisfy is never callable on it; its body, checked only under
+    /// that clause, is not lowered. A receiver that names the impl's own
+    /// parameters may satisfy a derived predicate or a conditional impl at
+    /// some arguments, and a clause on one of those parameters holds where the
+    /// argument meets it, so both are decided per call instead; with no impl of
+    /// a written trait for its type at all, it satisfies the clause at none.
+    fn withhold_unsatisfiable_defaults(&mut self, span: &Span) {
+        let Some(implementation) = self.source_impl_declaration(span) else {
+            return;
+        };
+        for body in self.defs.default_impl_bodies_in(implementation) {
+            let Some(obligations) = self
+                .fn_sigs
+                .get(&body)
+                .map(|sig| sig.receiver_obligations.clone())
+            else {
+                continue;
+            };
+            let unsatisfied = obligations.iter().any(|obligation| {
+                let subject = self.normalize_for_use(&obligation.arg);
+                !self.type_satisfies_bound(&subject, &obligation.bound)
+                    && (!subject.has_type_parameters()
+                        || (crate::DefTable::as_predicate(obligation.bound.trait_id).is_none()
+                            && !Self::is_abstract_leaf(&subject)
+                            && !self.has_trait_impl(&subject, obligation.bound.trait_id)))
+            });
+            if unsatisfied {
+                self.unavailable_default_bodies.insert(body);
+            }
         }
     }
 
@@ -3664,7 +3702,15 @@ impl Checker {
                 .as_ref()
                 .and_then(|tb| self.resolve_trait_path(&tb.path));
             if let Some(trait_id) = trait_id {
+                let bounds = self.collect_type_param_bounds(
+                    id.type_params.as_ref(),
+                    id.where_clause.as_ref(),
+                    &mut Vec::new(),
+                );
+                self.current_type_param_bounds.push(bounds);
                 self.require_supertrait_impls(type_name, &self_ty, trait_id, span);
+                self.withhold_unsatisfiable_defaults(span);
+                self.current_type_param_bounds.pop();
             }
 
             // Bind impl-level type params (e.g. T in `impl<T> Wrapper<T>`)

@@ -1,0 +1,11 @@
+[[case]]
+id = "lambda-actor-enclosing-bounds"
+intent = "Closure and lambda actor bodies see an enclosing impl's type parameter bounds and a trait's associated type bounds, for `Display` and `Send`."
+source = "cases/lambda-actor-enclosing-bounds.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "5 1\nw 2\nitem 4 3\n"
+exit = 0

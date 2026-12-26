@@ -1,0 +1,9 @@
+// Two modules hold lambda actors at the same span with different capture
+// types. Each keeps its own state layout and body.
+import alpha;
+import beta;
+
+fn main() {
+    alpha.text("a");
+    beta.integer(7);
+}

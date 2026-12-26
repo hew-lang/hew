@@ -3246,7 +3246,7 @@ pub fn describe<T: Describable>(item: T) -> string {
     );
     let inferred = output
         .call_type_args
-        .get(&SpanKey::from(&call_span))
+        .get(&SpanKey::in_module(&call_span, 0))
         .expect("stdlib imported generic call should record inferred type args");
     assert_eq!(
         inferred,

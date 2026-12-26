@@ -136,6 +136,26 @@
 
 ### Fixed
 
+- Lambda actors at the same position in two modules each run their own body.
+  The second one ran the first one's body, or failed inside the compiler when
+  their captures differed. Two files of one directory module can also hold
+  closures at the same position, which crashed the compiler, and a generic
+  call refused in both files is reported in each.
+- A lambda actor in a trait default runs as its own actor in each impl that
+  inherits the default. Two such impls failed inside the compiler.
+- A trait whose supertrait is a compiler predicate, such as `Send`, `Clone` or
+  `Serializable`, can be implemented for exactly the types the predicate holds
+  of as a bound. Such impls asked for a written `impl Send`, refused
+  `Serializable` records, strings and floats, and accepted a resource for a
+  `Clone` supertrait, which then failed inside the compiler.
+- Closure and lambda actor bodies see the enclosing impl's type parameter
+  bounds and a trait's associated type bounds, so `f"{item}"` on a
+  `T: Display` or `Self.Item: Display` value compiles there as it does in the
+  method body.
+- An associated type bounded by `Ord` orders its values in a trait default.
+- A generic impl of a trait with a `Clone` supertrait is accepted when its
+  receiver clones under the impl's bounds, through a conditional
+  `impl Clone` or the derived copy.
 - A parameter or receiver whose type has its own `Clone` is copied where the
   body copies it, and only then. Through `dyn`, a direct call or a generic
   bound, the compiler could copy it before the call instead, so a default
@@ -488,8 +508,22 @@
   divides a large program and compiles its parts in parallel, unless the build
   uses `-g`, AddressSanitizer, `--emit-llvm` or `--emit-obj`.
 
+### Changed
+
+- An impl that targets a bare type parameter, `impl<T> Trait for T` or
+  `impl<T> T`, is reported by the checker as `E_BLANKET_IMPL`, with the rest of
+  the program's errors, instead of failing later in lowering.
+
 ### Changed (breaking)
 
+- A written `impl Send` or `impl Sync` is refused with
+  `E_DERIVED_PREDICATE_IMPL`. The compiler derives both from a type's fields,
+  and a written impl let a type holding an `Rc` cross an actor boundary.
+- A trait method's `where Self: ..` clause is proved at each call and at each
+  coercion to `dyn` of the trait. A receiver that does not satisfy it was
+  accepted, so a default could send an `Rc` to another actor or fail inside
+  the compiler. A clause on an associated type or on the trait's own parameter,
+  such as `where Self.Item: Display`, is proved the same way.
 - A borrowed parameter whose type has an authored `Clone` runs it where the
   body copies the parameter, even when the caller does not use the argument
   again. Declare the parameter `consume` to take the caller's value instead.
@@ -563,11 +597,6 @@
   with `E_RECURSIVE_TYPE`.
 - A call that needs an unbounded number of versions of a generic function is
   refused in a function that nothing calls, too (`E_LIMIT_SPECIALIZATION`).
-- A call of a trait default with a bound on `Self`, such as
-  `where Self: Display`, is refused with `E_TRAIT_BOUND` for a type that does
-  not meet the bound, also through another default, through generic code and in a
-  coercion to `dyn Trait`. The call compiled and ran when the default's body did
-  not need the bound, and otherwise failed inside the compiler.
 - An `impl Hash` whose `hash` is not `(self) -> i64`, or an `impl Eq` whose `eq`
   is not `(self, other: Self) -> bool`, is refused with
   `E_TRAIT_IMPL_SIGNATURE`. So is an impl method with more or fewer type
@@ -586,6 +615,9 @@
   `--release` still trims paths and writes to `target/release`.
 - On Windows, starting a child with a missing working directory returns
   `ProcessError.NotFound` rather than `LaunchFailed`, matching the other
+  hosts and the `ProcessError` documentation.
+- On macOS 15, starting a child whose working directory is a file returns
+  `ProcessError.LaunchFailed` rather than `NotFound`, matching the other
   hosts and the `ProcessError` documentation.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with

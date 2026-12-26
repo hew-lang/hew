@@ -60,11 +60,6 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E_RECURSIVE_TYPE`, as in `type N { p: P<i64>; }` where `P<i64>` holds
   `i64.Item` and that is `N`. The type has no finite size, so no value of it could
   be built. Recursion through `Vec`, `HashMap` or `Rc` still compiles.
-- A call of a trait default whose `where` clause its type does not meet is
-  refused with `E_TRAIT_BOUND`, also through generic code and in a coercion to
-  `dyn Trait`. It ran when the body did not use the bound, and otherwise failed
-  inside the compiler. Implement the bound for the type, or write the method in
-  the impl.
 - A call that names concrete types and would need an unbounded number of versions
   of a generic function is refused with `E_LIMIT_SPECIALIZATION` also when it is
   in a function that nothing calls, as `wrap<i64>(3)` is with
@@ -78,6 +73,20 @@ Old spellings and layouts quoted below are history, not current guidance.
 - An impl method must have as many type parameters as its trait method
   (`E_TRAIT_IMPL_SIGNATURE`). An impl with extra ones compiled if nothing called
   the method. Remove them.
+- `impl Send for T` and `impl Sync for T` are refused with
+  `E_DERIVED_PREDICATE_IMPL`. The compiler derives both from the type's fields:
+  a type is `Send` when every field is. Delete the impl. If the type is then
+  refused where it crosses an actor boundary, a field holds shared state such
+  as an `Rc`; hold the value itself instead. A user trait that happens to be
+  named `Send` is not affected.
+- A trait method's `where Self: ..` clause is proved for the receiver at each
+  call, `E_TRAIT_BOUND` at the call, and for each type coerced to `dyn` of the
+  trait. A call on a receiver that does not satisfy it, or through a type
+  parameter whose bounds do not give it, was accepted and could send an `Rc`
+  to another actor. Add the bound to the parameter, or call the method only on
+  types that satisfy the clause. A clause on an associated type or on the
+  trait's own parameter, such as `where Self.Item: Display`, is proved the same
+  way.
 - A generic type in an annotation needs its type arguments: `fn f(v: Vec)`,
   and `let b: Box = ...` for your own `type Box<T>`, are refused with
   `E_ARGUMENT_COUNT`. Such a type matched no value, so a program could keep one
@@ -595,6 +604,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   They returned `LaunchFailed`. A working directory that is a file still
   returns `LaunchFailed`. Match `NotFound` where the missing directory was
   handled as `LaunchFailed`.
+- On macOS 15, `process.start_with_options` and
+  `Command.output_with_options` return `ProcessError.LaunchFailed` for a
+  working directory that is a file, as the other hosts do. They returned
+  `NotFound`, because that release's `posix_spawnp` reports the file as
+  missing. Match `LaunchFailed` where the file was handled as `NotFound`.
 - The browser and mobile sandbox ends a run with `budget_exhausted` and
   `allocation budget exhausted` once the program has allocated 512 MiB for
   strings, collections and output. The count includes memory the program has

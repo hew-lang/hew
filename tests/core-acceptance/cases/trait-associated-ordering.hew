@@ -1,0 +1,44 @@
+// An associated type bounded by `Ord` orders its values inside the trait's
+// default methods.
+trait Pair {
+    type Item: Ord + Display;
+
+    fn first(self) -> Self.Item;
+
+    fn second(self) -> Self.Item;
+
+    fn lower(self) -> string {
+        let x = self.first();
+        let y = self.second();
+        if x < y { f"{x} < {y}" } else { f"{x} >= {y}" }
+    }
+}
+
+impl Pair for i64 {
+    type Item = string;
+
+    fn first(self) -> string {
+        "apple"
+    }
+
+    fn second(self) -> string {
+        "banana"
+    }
+}
+
+impl Pair for bool {
+    type Item = i64;
+
+    fn first(self) -> i64 {
+        9
+    }
+
+    fn second(self) -> i64 {
+        3
+    }
+}
+
+fn main() {
+    println(1.lower());
+    println(true.lower());
+}

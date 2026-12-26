@@ -221,7 +221,11 @@ fold_profiles() {
         echo "error: corpus slice $name produced no raw profile" >&2
         exit 1
     fi
-    "$LLVM_PROFDATA" merge -sparse "${raws[@]}" -o "$PROFILE_DIR/$name.profdata"
+    # Tests kill some programs on purpose, and one killed while writing its
+    # profile leaves a truncated file. Drop those and fail only when no
+    # profile in the slice is readable.
+    "$LLVM_PROFDATA" merge -sparse --failure-mode=all "${raws[@]}" \
+        -o "$PROFILE_DIR/$name.profdata"
     rm -f "${raws[@]}"
 }
 

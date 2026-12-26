@@ -34,18 +34,75 @@ pub struct NominalInstance {
 ///
 /// Builtin and primitive receivers key on `TypeHead::Builtin(BuiltinType)`,
 /// avoiding synthetic declaration rows; user nominals and actors key on
-/// `TypeHead::Nominal`.
+/// `TypeHead::Nominal`. A tuple's arguments are its elements and an array's
+/// single argument is its element type.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ReceiverInstance {
-    pub head: TypeHead,
+    pub head: ReceiverHead,
     pub args: Vec<ResolvedTy>,
+}
+
+/// What an impl's receiver type is, apart from its arguments. Tuples and
+/// arrays have no declaration, so they are heads of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReceiverHead {
+    Type(TypeHead),
+    Tuple,
+    /// A fixed array of this length.
+    Array(u64),
+}
+
+impl From<TypeHead> for ReceiverHead {
+    fn from(head: TypeHead) -> Self {
+        Self::Type(head)
+    }
+}
+
+impl ReceiverHead {
+    /// The declaration of a named receiver; a tuple or array has none.
+    #[must_use]
+    pub fn declaration(self, defs: &crate::DefTable) -> Option<crate::NominalId> {
+        match self {
+            Self::Type(head) => head.declaration(defs),
+            Self::Tuple | Self::Array(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn spelling(self) -> &'static str {
+        match self {
+            Self::Type(head) => head.spelling(),
+            Self::Tuple => "tuple",
+            Self::Array(_) => "array",
+        }
+    }
+
+    /// The declaration path or spelling an impl receiver of this head is
+    /// keyed and emitted under.
+    #[must_use]
+    pub fn receiver_path(self, defs: &crate::DefTable) -> &str {
+        self.declaration(defs).map_or_else(
+            || self.spelling(),
+            |nominal| defs.path(nominal.declaration()),
+        )
+    }
 }
 
 impl ReceiverInstance {
     /// Reconstruct the concrete receiver type this impl instance keys.
     #[must_use]
     pub fn to_resolved_ty(&self) -> ResolvedTy {
-        match (self.head, self.args.as_slice()) {
+        let head = match self.head {
+            ReceiverHead::Type(head) => head,
+            ReceiverHead::Tuple => return ResolvedTy::Tuple(self.args.clone()),
+            ReceiverHead::Array(length) => {
+                let [element] = self.args.as_slice() else {
+                    unreachable!("an array receiver has one element type");
+                };
+                return ResolvedTy::Array(Box::new(element.clone()), length);
+            }
+        };
+        match (head, self.args.as_slice()) {
             (TypeHead::Builtin(BuiltinType::I8), []) => ResolvedTy::I8,
             (TypeHead::Builtin(BuiltinType::I16), []) => ResolvedTy::I16,
             (TypeHead::Builtin(BuiltinType::I32), []) => ResolvedTy::I32,
@@ -64,7 +121,7 @@ impl ReceiverInstance {
             (TypeHead::Builtin(BuiltinType::Bytes), []) => ResolvedTy::Bytes,
             (TypeHead::Builtin(BuiltinType::Duration), []) => ResolvedTy::Duration,
             _ => ResolvedTy::Named {
-                head: self.head,
+                head,
                 args: self.args.clone(),
                 is_opaque: false,
             },
@@ -538,7 +595,7 @@ impl ResolvedTy {
     pub fn impl_receiver_instance(&self) -> Option<ReceiverInstance> {
         let builtin = |kind: BuiltinType, args: Vec<ResolvedTy>| {
             Some(ReceiverInstance {
-                head: TypeHead::Builtin(kind),
+                head: TypeHead::Builtin(kind).into(),
                 args,
             })
         };
@@ -559,8 +616,16 @@ impl ResolvedTy {
                 args,
                 ..
             } => Some(ReceiverInstance {
-                head: TypeHead::Nominal(*head),
+                head: TypeHead::Nominal(*head).into(),
                 args: args.clone(),
+            }),
+            Self::Tuple(elements) => Some(ReceiverInstance {
+                head: ReceiverHead::Tuple,
+                args: elements.clone(),
+            }),
+            Self::Array(element, length) => Some(ReceiverInstance {
+                head: ReceiverHead::Array(*length),
+                args: vec![(**element).clone()],
             }),
             Self::I8 => builtin(BuiltinType::I8, Vec::new()),
             Self::I16 => builtin(BuiltinType::I16, Vec::new()),
@@ -1989,7 +2054,7 @@ mod tests {
             .expect("HashSet impl identity");
         assert_eq!(
             instance.head,
-            TypeHead::Builtin(crate::BuiltinType::HashSet)
+            TypeHead::Builtin(crate::BuiltinType::HashSet).into()
         );
         assert_eq!(instance.args, vec![ResolvedTy::I64]);
     }

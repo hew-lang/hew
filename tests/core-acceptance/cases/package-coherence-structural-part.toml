@@ -1,0 +1,12 @@
+[[case]]
+id = "package-coherence-structural-part"
+source = "cases/package-coherence/reject/structural-part.hew"
+intent = "A tuple gets a composed trait only when every part has it."
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 18
+column = 13

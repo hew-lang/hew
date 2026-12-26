@@ -1527,15 +1527,11 @@ impl Checker {
         else {
             return HashMap::new();
         };
-        let Ty::Named { args, .. } =
-            self.instantiate_schema_type(&self.subst.resolve(receiver), enclosing)
-        else {
-            return HashMap::new();
-        };
+        let receiver = self.instantiate_schema_type(&self.subst.resolve(receiver), enclosing);
         crate::method_resolution::impl_receiver_substitution(
             &method.receiver_parameters,
             &method.receiver_args,
-            &args,
+            receiver.impl_receiver_args(),
         )
         .unwrap_or_default()
     }

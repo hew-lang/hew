@@ -1,0 +1,55 @@
+[[case]]
+id = "trait-structural-supertraits-refused"
+intent = "A tuple or array impl is refused where its receiver lacks a supertrait, `Send` cannot be implemented for a tuple, and a default whose `where Self:` clause the receiver does not satisfy is not callable on it."
+source = "cases/trait-structural-supertraits-refused.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 38
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 40
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 42
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 44
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 46
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_DERIVED_PREDICATE_IMPL"
+line = 48
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 63
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 65
+column = 13

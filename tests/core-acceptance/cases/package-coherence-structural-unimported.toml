@@ -1,0 +1,12 @@
+[[case]]
+id = "package-coherence-structural-unimported"
+source = "cases/package-coherence/reject/structural-unimported.hew"
+intent = "A trait reached only through a dependency adds no methods to tuples here."
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_UNDEFINED_METHOD"
+line = 5
+column = 13

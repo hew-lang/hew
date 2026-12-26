@@ -764,14 +764,6 @@ impl Checker {
         })
     }
 
-    /// The type arguments an impl's resolved target carries.
-    pub(super) fn impl_target_args(target: &Ty) -> Vec<Ty> {
-        match target {
-            Ty::Named { args, .. } => args.clone(),
-            _ => Vec::new(),
-        }
-    }
-
     /// What a trait's `Self` and type parameters mean in the impl being
     /// entered, whose trait arguments are `trait_args`.
     fn impl_bound_substitutions(
@@ -2148,6 +2140,56 @@ impl Checker {
         }
     }
 
+    /// Whether a dot call in the current file may use this trait's methods on
+    /// a tuple or array. Nobody declares those types, so any package can give
+    /// them methods; a file sees the ones from its own package and from the
+    /// traits it imports.
+    pub(in crate::check) fn trait_in_reach(&self, trait_id: crate::DefId) -> bool {
+        let (Some(site), Some(owner)) = (self.scope_site(), self.defs.module(trait_id)) else {
+            return true;
+        };
+        self.declaration_is_visible_from(trait_id, site.file)
+            && (self.defs.same_package(owner, site.file)
+                || self.defs.is_standard_library(owner)
+                || self.scopes.imports_trait(site.file, trait_id, owner))
+    }
+
+    /// Help for a method that a public trait outside this file's imports
+    /// provides on a tuple or array.
+    pub(in crate::check) fn unimported_trait_methods(
+        &mut self,
+        receiver: &Ty,
+        method: &str,
+    ) -> Vec<String> {
+        if !receiver.is_structural_impl_receiver() {
+            return Vec::new();
+        }
+        let Some(canonical) = Self::canonical_primitive_or_builtin_key(receiver) else {
+            return Vec::new();
+        };
+        let mut traits: Vec<_> = self
+            .primitive_trait_impls
+            .iter()
+            .filter(|((head, trait_id), methods)| {
+                *head == canonical
+                    && methods.contains_key(method)
+                    && self.defs.visibility(*trait_id).is_pub()
+                    && !self.trait_in_reach(*trait_id)
+            })
+            .map(|((_, trait_id), _)| *trait_id)
+            .collect();
+        traits.sort_unstable();
+        traits.retain(|trait_id| self.type_implements_trait(receiver, *trait_id));
+        traits
+            .into_iter()
+            .map(|trait_id| {
+                let path = self.defs.path(trait_id);
+                let module = path.rsplit_once('.').map_or(path, |(module, _)| module);
+                format!("`{path}` provides `{method}` for this type; import `{module}` to use it")
+            })
+            .collect()
+    }
+
     /// Look up a method on the primitive/builtin-generic impl table.
     ///
     /// Select one applicable trait, retaining explicit prelude overrides.
@@ -2172,6 +2214,11 @@ impl Checker {
                     && required_trait.is_none_or(|required| *owner == required)
                     && methods.contains_key(method))
                 .then_some(*owner)
+            })
+            .filter(|owner| {
+                required_trait.is_some()
+                    || !receiver_ty.is_structural_impl_receiver()
+                    || self.trait_in_reach(*owner)
             })
             .collect();
         owners.sort_unstable();

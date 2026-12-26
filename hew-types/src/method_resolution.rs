@@ -14,7 +14,7 @@ use crate::resolved_ty::ResolvedTy;
 use crate::BuiltinType;
 use crate::DeclarationKind;
 use crate::Ty;
-use crate::{DefTable, NominalId, TypeHead};
+use crate::{DefTable, NominalId, ReceiverHead, TypeHead};
 use hew_parser::ast::Symbol;
 
 pub(crate) fn instantiate_named_method_sig(
@@ -130,12 +130,17 @@ fn merge_builtin_type_def(mut type_def: TypeDef, builtin: TypeDef) -> TypeDef {
     type_def
 }
 
+/// The named head a method lookup starts from. Tuples and arrays have only
+/// trait methods, which the checker selects from its impl rows.
 fn receiver_head_and_args(ty: &Ty) -> Option<(TypeHead, &[Ty])> {
     if let Ty::Named { head, args } = ty {
         return Some((*head, args));
     }
     let instance = ResolvedTy::from_ty(ty).ok()?.impl_receiver_instance()?;
-    Some((instance.head, &[]))
+    let ReceiverHead::Type(head) = instance.head else {
+        return None;
+    };
+    Some((head, &[]))
 }
 
 const MEMBER_METHOD_KINDS: [DeclarationKind; 3] = [

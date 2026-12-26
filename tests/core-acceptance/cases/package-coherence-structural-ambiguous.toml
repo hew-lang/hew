@@ -1,0 +1,12 @@
+[[case]]
+id = "package-coherence-structural-ambiguous"
+source = "cases/package-coherence/reject/structural-ambiguous.hew"
+intent = "Same-named methods of two imported traits on a tuple are never picked by import order."
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_AMBIGUOUS_METHOD"
+line = 6
+column = 13

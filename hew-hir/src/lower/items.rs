@@ -33,21 +33,21 @@ impl LowerCtx<'_> {
         pub_only: bool,
         imported: Option<&ImportedImplLowering<'_>>,
     ) {
-        let TypeExpr::Named {
-            path: named_path,
-            type_args: target_type_args,
-        } = &decl.target_type.0
-        else {
+        if !decl.target_type.0.is_impl_target() {
             self.diagnostics.push(HirDiagnostic::new(
                 HirDiagnosticKind::ImplBlockShapeNotLowered {
-                    shape: "impl on non-nominal target".to_string(),
+                    shape: "impl on unsupported target".to_string(),
                 },
                 span,
-                "unsupported impl block: impl target must be a named \
-                 nominal type (e.g. `impl Trait for VecIter<T>`); tuple, array, \
-                 function, and trait-object targets are unsupported",
+                "unsupported impl block: impl target must be a named type, a \
+                 tuple or a fixed array; function, unit and trait-object \
+                 targets are unsupported",
             ));
             return;
+        }
+        let (target_path, target_type_args) = match &decl.target_type.0 {
+            TypeExpr::Named { path, type_args } => (Some(path), type_args.as_deref()),
+            _ => (None, None),
         };
         let Some(self_type_name) = self.impl_target_symbol_owner(&decl.target_type) else {
             let _ = self.lower_type(&decl.target_type);
@@ -95,7 +95,6 @@ impl LowerCtx<'_> {
         // `impl Describe for Wrapper<string>` on `Wrapper::describe`. Generic
         // impls keep the bare name; monomorphization suffixes them.
         let self_type_args: Vec<hew_types::ResolvedTy> = target_type_args
-            .as_deref()
             .unwrap_or(&[])
             .iter()
             .map(|a| self.lower_type(a))
@@ -132,7 +131,8 @@ impl LowerCtx<'_> {
         // compiler-reserved inherent-impl exception below. Source spellings
         // such as `Vec`, `Option`, and `Result` are ordinary user nominals
         // unless they carry the corresponding builtin discriminator.
-        let target_is_alias = named_path.segments.last().is_some_and(|(_, span)| {
+        let target_name = target_path.and_then(|path| path.segments.last());
+        let target_is_alias = target_name.is_some_and(|(_, span)| {
             matches!(self.resolutions.get(&self.mk_key(span)),
                 Some(Resolution::Nominal(id))
                     if self.defs.kind(id.declaration()) == hew_types::DeclarationKind::TypeAlias)

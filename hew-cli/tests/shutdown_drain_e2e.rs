@@ -3,7 +3,7 @@
 mod support;
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -23,14 +23,6 @@ impl Drop for ChildGuard {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn allocate_loopback_port() -> u16 {
-    TcpListener::bind(("127.0.0.1", 0))
-        .expect("bind ephemeral loopback listener")
-        .local_addr()
-        .expect("read loopback listener address")
-        .port()
 }
 
 fn fixture_source(port: u16) -> String {
@@ -288,7 +280,7 @@ fn main() {
 #[test]
 fn a_handler_waiting_after_main_returns_keeps_serving() {
     require_codegen();
-    let port = allocate_loopback_port();
+    let port = hew_testutil::port::reserve_loopback_port();
     let dir = tempfile::tempdir().expect("create program-end fixture directory");
     let binary = compile_fixture(&fixture_source(port), dir.path(), 0);
     let mut fixture = spawn_fixture(&binary);

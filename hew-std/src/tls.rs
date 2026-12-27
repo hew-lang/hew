@@ -2081,12 +2081,9 @@ pub(crate) mod tests {
     #[test]
     fn connect_refused_reports_os_errno() {
         clear_tls_last_error();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = c_int::from(listener.local_addr().unwrap().port());
-        drop(listener);
         // Windows retries a refused loopback SYN for about two seconds before
         // reporting it, so the deadline stays well clear of that.
-        let ptr = connect_with("127.0.0.1", port, TLS_TRUST_BUNDLED, &[], 10_000);
+        let ptr = connect_with("127.0.0.1", 1, TLS_TRUST_BUNDLED, &[], 10_000);
         assert!(ptr.is_null());
         assert_eq!(hew_tls_connect_failure(), TLS_CONNECT_OS);
         assert!(

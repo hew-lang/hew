@@ -45,6 +45,9 @@ wasi-preview1-component-adapter-provider = { version = "=49.0.6", optional = tru
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[dev-dependencies]
+hew-testutil = { path = "../hew-testutil" }
+
 [features]
 source-bindings = ["dep:wit-bindgen-c", "dep:wit-bindgen-core"]
 component = [

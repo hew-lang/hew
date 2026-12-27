@@ -48,10 +48,7 @@ impl Cluster {
         let credentials = support::distributed::credentials(&roles);
         // The seed needs a port that its members know and that it can bind
         // again after a restart.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("choose the seed port")
-            .port();
+        let port = hew_testutil::port::reserve_loopback_port();
         let (report, reports) = channel();
         let mut cluster = Self {
             binary: binary.to_path_buf(),

@@ -4,7 +4,6 @@
     reason = "submodule split from a single large file; re-exports its parent scope"
 )]
 use super::*;
-use crate::util::MutexExt;
 
 /// Actor spawn options for [`hew_actor_spawn_opts`].
 #[repr(C)]
@@ -806,7 +805,7 @@ pub unsafe extern "C" fn hew_actor_construct_native(
         .state_layout
         .store(state_layout.cast_mut(), Ordering::Relaxed);
     // SAFETY: construction retains its invocation context through admission.
-    *native.cleanup.state_source_owner.lock_or_recover() =
+    *native.cleanup.state_source_owner.lock() =
         Some(unsafe { crate::owned_value_budget::materialize::invocation_owner(construction) });
     native.cleanup.set_state_release(state_release);
     native.cleanup.set_stop_release(stop_release);
@@ -863,7 +862,7 @@ pub unsafe extern "C" fn hew_actor_construct_native(
                 construction.begin(execution.actor_turn);
             }
             if let Some(native) = actor.native.as_ref() {
-                *native.construction.lock_or_recover() =
+                *native.construction.lock() =
                     Some(crate::coro_state::RetainedCancellation::new(construction));
                 if mailbox::mailbox_is_closed(actor.mailbox.cast()) {
                     native.cancel_construction(crate::fault::HEW_FAULT_CANCELLED);
@@ -924,7 +923,7 @@ pub unsafe extern "C" fn hew_actor_publish_native(
         }
         return 1;
     };
-    let mut registration = native.construction.lock_or_recover();
+    let mut registration = native.construction.lock();
     // SAFETY: construction retains its context and the actor retains its mailbox.
     let cancelled = unsafe {
         crate::coro_state::hew_coro_state_is_cancelled(construction) != 0
@@ -1011,8 +1010,8 @@ pub unsafe extern "C" fn hew_actor_abort_construction(
     let Some(native) = actor.native.as_ref() else {
         return;
     };
-    native.construction.lock_or_recover().take();
-    native.construction_budget.lock_or_recover().take();
+    native.construction.lock().take();
+    native.construction_budget.lock().take();
     native.cleanup.set_stop_release(None);
     // SAFETY: construction relinquishes its Rc list and self identity before joining cleanup.
     unsafe {

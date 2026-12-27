@@ -16,7 +16,7 @@ use std::sync::atomic::Ordering;
 #[cfg(test)]
 use crate::lifetime::poison_safe::PoisonSafe;
 #[cfg(test)]
-use crate::scheduler::{ActivationPreTerminalLockHook, SchedulerQueueHandoffHook};
+use crate::scheduler::{ActivationHook, SchedulerQueueHandoffHook};
 
 use crate::set_last_error;
 
@@ -2098,7 +2098,7 @@ impl<'a> ActivationOwnership<'a> {
 impl Drop for ActivationOwnership<'_> {
     fn drop(&mut self) {
         #[cfg(test)]
-        run_activation_pre_terminal_lock_hook(self.actor);
+        run_activation_hook(&ACTIVATION_PRE_TERMINAL_LOCK_HOOK, self.actor);
 
         // The activation's lifetime reference outlives this guard, so the
         // allocation stays live past `dispatch_active = false` for the
@@ -2134,6 +2134,8 @@ impl Drop for ActivationOwnership<'_> {
                     // cleared flag also observes every write and queued-node
                     // retirement this activation made to the actor box.
                     self.actor.dispatch_active.store(false, Ordering::Release);
+                    #[cfg(test)]
+                    run_activation_hook(&ACTIVATION_RELEASED_HOOK, self.actor);
                 },
             );
         }
@@ -2421,8 +2423,8 @@ fn run_enqueue_resume_cas_fail_hook(actor: *mut HewActor) {
     }
 }
 #[cfg(test)]
-pub(crate) fn run_activation_pre_terminal_lock_hook(actor: &HewActor) {
-    let rendezvous = ACTIVATION_PRE_TERMINAL_LOCK_HOOK.access(|hook| {
+pub(crate) fn run_activation_hook(slot: &PoisonSafe<Option<ActivationHook>>, actor: &HewActor) {
+    let rendezvous = slot.access(|hook| {
         hook.as_ref().and_then(|(actor_id, entered, release)| {
             (*actor_id == actor.id).then(|| (entered.clone(), release.clone()))
         })
@@ -2462,6 +2464,10 @@ pub(crate) static ACTIVATE_PRE_CLAIM_HOOK: PoisonSafe<Option<SchedulerQueueHando
 pub(crate) static ACTIVATE_CLAIM_BUSY_HOOK: PoisonSafe<Option<SchedulerQueueHandoffHook>> =
     PoisonSafe::new(None);
 #[cfg(test)]
-pub(crate) static ACTIVATION_PRE_TERMINAL_LOCK_HOOK: PoisonSafe<
-    Option<ActivationPreTerminalLockHook>,
-> = PoisonSafe::new(None);
+pub(crate) static ACTIVATION_PRE_TERMINAL_LOCK_HOOK: PoisonSafe<Option<ActivationHook>> =
+    PoisonSafe::new(None);
+/// Rendezvous after an activation clears `dispatch_active`, while it still
+/// holds the mailbox's terminal-reclaim lock.
+#[cfg(test)]
+pub(crate) static ACTIVATION_RELEASED_HOOK: PoisonSafe<Option<ActivationHook>> =
+    PoisonSafe::new(None);

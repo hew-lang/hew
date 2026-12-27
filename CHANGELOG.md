@@ -378,6 +378,9 @@
   whether the reply was ready when the caller first looked for it.
 - On macOS, a call to an actor under a `scope within` deadline and a call
   whose handler faults each make two fewer heap allocations.
+- On macOS, spawning an actor, failing it and waiting for it to stop make
+  19 fewer heap allocations, the same number as on Linux. The locks in its
+  mailbox, cleanup and fault records no longer allocate.
 - `--trim-paths` and `hew pkg native build` no longer leave local
   directories in a `[native]` Rust crate's library. A `CARGO_TARGET_DIR`
   outside the package, or named through a link or Windows short name, was

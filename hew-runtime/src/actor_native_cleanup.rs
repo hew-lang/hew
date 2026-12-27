@@ -2,11 +2,11 @@
 
 use crate::internal::types::HewActorState;
 use crate::release_walker::{HewReleaseCursor, ReleaseDriver};
-use crate::util::MutexExt;
+use crate::runtime_sync::InlineMutex;
 use crate::{actor::HewActor, coro_state::HewCoroState, fault::HewFault};
 use hew_cabi::value::HewValueReleaseStart;
 use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
-use std::{collections::VecDeque, ffi::c_void, ptr, sync::Mutex};
+use std::{collections::VecDeque, ffi::c_void, ptr};
 
 /// Borrowed crash-hook inputs and output retained until its frame drains.
 #[repr(C)]
@@ -63,8 +63,8 @@ unsafe impl Send for Work {}
 
 #[derive(Debug, Default)]
 pub(crate) struct Cleanup {
-    inbox: Mutex<Inbox>,
-    work: Mutex<Option<Box<Work>>>,
+    inbox: InlineMutex<Inbox>,
+    work: InlineMutex<Option<Box<Work>>>,
     state_release: AtomicPtr<c_void>,
     stop_release: AtomicPtr<c_void>,
     terminal: AtomicI32,
@@ -77,7 +77,8 @@ pub(crate) struct Cleanup {
         clippy::option_option,
         reason = "pending adoption differs from an explicitly unbounded source owner"
     )]
-    pub(crate) state_source_owner: Mutex<Option<Option<crate::owned_value_budget::ValueOwner>>>,
+    pub(crate) state_source_owner:
+        InlineMutex<Option<Option<crate::owned_value_budget::ValueOwner>>>,
     pub(crate) state_layout: AtomicPtr<hew_cabi::value::HewValueLayout>,
     pub(crate) state_backing_charged: std::sync::atomic::AtomicBool,
 }
@@ -98,7 +99,7 @@ impl Cleanup {
     }
 
     pub(crate) fn register(&self) -> bool {
-        let mut inbox = self.inbox.lock_or_recover();
+        let mut inbox = self.inbox.lock();
         if inbox.closed {
             return false;
         }
@@ -110,19 +111,19 @@ impl Cleanup {
     }
 
     pub(crate) fn retire_without_release(&self) {
-        let mut inbox = self.inbox.lock_or_recover();
+        let mut inbox = self.inbox.lock();
         assert!(inbox.owners > 0);
         inbox.owners -= 1;
     }
 
     pub(crate) fn enqueue(&self, cursor: *mut HewReleaseCursor) {
-        self.inbox.lock_or_recover().pending.push_back(cursor);
+        self.inbox.lock().pending.push_back(cursor);
     }
 
     pub(crate) fn has_work(&self) -> bool {
         self.terminal.load(Ordering::Acquire) != 0
-            || self.work.lock_or_recover().is_some()
-            || !self.inbox.lock_or_recover().pending.is_empty()
+            || self.work.lock().is_some()
+            || !self.inbox.lock().pending.is_empty()
     }
 
     pub(crate) fn terminal_in_progress(&self) -> bool {
@@ -130,18 +131,18 @@ impl Cleanup {
     }
 
     pub(crate) fn is_driving(&self) -> bool {
-        self.terminal.load(Ordering::Acquire) != 0 || self.work.lock_or_recover().is_some()
+        self.terminal.load(Ordering::Acquire) != 0 || self.work.lock().is_some()
     }
 
     pub(crate) fn needs_terminal_cleanup(&self) -> bool {
         !self.state_release.load(Ordering::Acquire).is_null()
             || !self.stop_release.load(Ordering::Acquire).is_null()
-            || self.inbox.lock_or_recover().owners != 0
+            || self.inbox.lock().owners != 0
             || !self.rc.is_empty()
     }
 
     pub(crate) unsafe fn begin_terminal(&self, actor: &HewActor, terminal: i32) {
-        self.inbox.lock_or_recover().closed = true;
+        self.inbox.lock().closed = true;
         self.terminal.store(terminal, Ordering::Release);
         // The completion claim precedes this scheduling handoff, so free paths
         // cannot mistake terminal publication for completed state destruction.
@@ -194,7 +195,7 @@ pub(crate) fn cancel_stop_hook(actor: &HewActor) {
     let Some(native) = &actor.native else {
         return;
     };
-    let work = native.cleanup.work.lock_or_recover();
+    let work = native.cleanup.work.lock();
     if let Some(work) = work.as_ref() {
         if matches!(work.releasing, Releasing::Stop | Releasing::Crash) {
             if let Some(driver) = work.driver.as_ref() {
@@ -220,7 +221,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
     if !cleanup.has_work() {
         return false;
     }
-    let mut work = cleanup.work.lock_or_recover().take().unwrap_or_else(|| {
+    let mut work = cleanup.work.lock().take().unwrap_or_else(|| {
         // SAFETY: this activation pins the actor and owns its invocation slot.
         let state = unsafe { super::new_cleanup_state(actor) };
         Box::new(Work {
@@ -304,7 +305,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
                 Releasing::Stop | Releasing::State | Releasing::Rc => {}
             }
         }
-        let cursor = cleanup.inbox.lock_or_recover().pending.pop_front();
+        let cursor = cleanup.inbox.lock().pending.pop_front();
         if let Some(cursor) = cursor {
             work.releasing = Releasing::Payload;
             work.driver = Some(ReleaseDriver::new(cursor));
@@ -314,7 +315,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
         if terminal == 0 {
             break;
         }
-        if cleanup.inbox.lock_or_recover().owners != 0 {
+        if cleanup.inbox.lock().owners != 0 {
             pending = true;
             break;
         }
@@ -392,7 +393,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
                         // SAFETY: this cleanup owns the exact initialized state.
                         let owner = cleanup
                             .state_source_owner
-                            .lock_or_recover()
+                            .lock()
                             .as_ref()
                             .cloned()
                             .unwrap_or_else(|| cleanup.value_owner.clone());
@@ -411,7 +412,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
                     };
                     let owner = cleanup
                         .state_source_owner
-                        .lock_or_recover()
+                        .lock()
                         .as_ref()
                         .cloned()
                         .unwrap_or_else(|| cleanup.value_owner.clone());
@@ -441,7 +442,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
     }
     let _ = crate::execution_context::set_current_context(previous);
     if pending {
-        *cleanup.work.lock_or_recover() = Some(work);
+        *cleanup.work.lock() = Some(work);
         actor
             .actor_state
             .store(HewActorState::Suspended as i32, Ordering::Release);

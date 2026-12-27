@@ -256,3 +256,86 @@ fn net_parameter_surface_fixture_checks_clean_after_resource_qualification() {
         "net parameter surface fixture should pass the frontend typecheck:\n{stderr}",
     );
 }
+
+fn write_one_and_two(dir: &std::path::Path) {
+    for name in ["one", "two"] {
+        std::fs::write(
+            dir.join(format!("{name}.hew")),
+            format!("fn main() {{ println(\"{name}\"); }}\n"),
+        )
+        .unwrap();
+    }
+}
+
+fn build_in(dir: &std::path::Path, args: &[&str]) {
+    let output = support::bounded_hew_command(args, dir, args.join(" "));
+    support::assert_success(&output, "build");
+}
+
+fn assert_no_build_directory_left(dir: &std::path::Path) {
+    let left = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".hew-build-"))
+        .collect::<Vec<_>>();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+fn assert_prints(mut command: Command, expected: &str) {
+    let output = command.output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        expected,
+        "{}",
+        describe_output(&output)
+    );
+}
+
+/// Outputs with one stem, such as `program` and `program.one`, once shared
+/// the intermediate object `program.o`, so one build could link another's
+/// program or delete an object that an earlier `--emit-obj` was asked for.
+#[test]
+fn builds_of_outputs_with_one_stem_keep_each_others_artefacts() {
+    support::require_codegen();
+    let directory = support::tempdir();
+    let dir = directory.path();
+    write_one_and_two(dir);
+    let exe = |stem: &str| format!("{stem}{}", std::env::consts::EXE_SUFFIX);
+    let (two, one) = (exe("program"), exe("program.one"));
+    build_in(dir, &["build", "one.hew", "--emit-obj", "-o", "program.o"]);
+    let object = std::fs::read(dir.join("program.o")).unwrap();
+    build_in(dir, &["build", "two.hew", "-o", &two]);
+    build_in(dir, &["build", "one.hew", "-o", &one]);
+    build_in(
+        dir,
+        &["build", "two.hew", "--emit-obj", "-o", "program.obj"],
+    );
+    assert_eq!(std::fs::read(dir.join("program.o")).unwrap(), object);
+    assert!(dir.join("program.obj").is_file());
+    assert_prints(Command::new(dir.join(&two)), "two\n");
+    assert_prints(Command::new(dir.join(&one)), "one\n");
+    assert_no_build_directory_left(dir);
+}
+
+/// The WASI build named its object `<stem>.wasm.o` beside the module, and
+/// removed it after linking, whatever `--emit-obj` had written there.
+#[test]
+fn wasi_builds_of_outputs_with_one_stem_keep_each_others_artefacts() {
+    support::require_wasi_runner();
+    let directory = support::tempdir();
+    let dir = directory.path();
+    write_one_and_two(dir);
+    let wasi = ["--target", "wasm32-wasip1"];
+    let build = |rest: &[&str]| build_in(dir, &[&["build"][..], &wasi, rest].concat());
+    build(&["one.hew", "--emit-obj", "-o", "program.wasm.o"]);
+    let object = std::fs::read(dir.join("program.wasm.o")).unwrap();
+    build(&["two.hew", "-o", "program.wasm"]);
+    build(&["one.hew", "-o", "program.one.wasm"]);
+    assert_eq!(std::fs::read(dir.join("program.wasm.o")).unwrap(), object);
+    for (module, expected) in [("program.wasm", "two\n"), ("program.one.wasm", "one\n")] {
+        let mut run = support::wasmtime::run_command().unwrap();
+        run.arg(dir.join(module));
+        assert_prints(run, expected);
+    }
+    assert_no_build_directory_left(dir);
+}

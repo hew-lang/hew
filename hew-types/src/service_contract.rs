@@ -6,8 +6,12 @@ use crate::{DefTable, PointerWidth, ResolvedTy, TypeFactService};
 use hew_codec::contract::{Contract, Key, Member, Payload, Shape, Signature, Table};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Flat projections keep their public names. When two declarations share
-/// one spelling, their checked module paths distinguish every graph edge.
+/// The start of the refusal for two payload declarations with one name.
+pub const AMBIGUOUS_NAME: &str = "ambiguous wire name";
+
+/// A contract names each payload by its declared name alone, so adding an
+/// operation never renames the payloads of another. Two declarations with
+/// one name cannot share a contract.
 #[derive(Debug, Default)]
 pub struct Payloads(BTreeMap<hew_parser::ast::Symbol, BTreeSet<crate::NominalId>>);
 
@@ -53,24 +57,14 @@ impl Payloads {
         self.0.contains_key(&name)
     }
 
-    #[must_use]
-    pub fn name(&self, defs: &DefTable, id: crate::NominalId) -> String {
-        let name = defs.name(id.declaration());
-        if self.0.get(&name).is_some_and(|ids| ids.len() > 1) {
-            defs.dotted_declaration_path(id.declaration())
-        } else {
-            name.to_string()
-        }
-    }
-
     /// # Errors
-    /// A standalone module cannot declare two types with one name.
+    /// One contract or standalone module cannot name two types alike.
     pub fn require_flat(&self, defs: &DefTable) -> Result<(), String> {
         for (name, ids) in &self.0 {
             let mut ids = ids.iter();
             if let (Some(a), Some(b)) = (ids.next(), ids.next()) {
                 return Err(format!(
-                    "ambiguous wire name `{name}`: `{}` and `{}`",
+                    "{AMBIGUOUS_NAME} `{name}`: `{}` and `{}`",
                     defs.path(a.declaration()),
                     defs.path(b.declaration())
                 ));
@@ -116,14 +110,15 @@ fn members<T, U>(
     Ok(result)
 }
 
-fn portable(defs: &DefTable, payloads: &Payloads, ty: &crate::Ty) -> crate::Ty {
-    let mut ty = ty.map_children_pub(&|child| portable(defs, payloads, child));
+fn portable(defs: &DefTable, ty: &crate::Ty) -> crate::Ty {
+    let mut ty = ty.map_children_pub(&|child| portable(defs, child));
     if let crate::Ty::Named {
         head: crate::TypeHead::Nominal(nominal) | crate::TypeHead::Actor(nominal),
         ..
     } = &mut ty
     {
-        *nominal = crate::NominalHead::new(nominal.id, &payloads.name(defs, nominal.id));
+        *nominal =
+            crate::NominalHead::new(nominal.id, defs.name(nominal.id.declaration()).as_str());
     }
     ty
 }
@@ -223,8 +218,9 @@ impl TypeFactService {
         width: PointerWidth,
         payloads: &Payloads,
     ) -> Result<Contract, String> {
+        payloads.require_flat(self.defs())?;
         let name = |ty: &ResolvedTy| {
-            ResolvedTy::from_ty(&portable(self.defs(), payloads, &ty.to_ty()))
+            ResolvedTy::from_ty(&portable(self.defs(), &ty.to_ty()))
                 .map(|ty| ty.canonical_string())
                 .map_err(|error| error.to_string())
         };

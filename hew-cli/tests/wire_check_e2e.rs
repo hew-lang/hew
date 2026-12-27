@@ -1044,9 +1044,9 @@ fn wire_check_refuses_unreserved_deletion_and_required_additions_even_with_since
 }
 
 #[test]
-fn service_payloads_with_the_same_leaf_keep_their_declaration_paths() {
+fn service_payloads_are_named_by_their_declaration_alone() {
     let roots = [support::tempdir(), support::tempdir()];
-    let service = |root: &Path, field: &str| {
+    let service = |root: &Path, name: &str, field: &str| {
         std::fs::write(
             root.join("left.hew"),
             "#[wire] pub type Value { n: i64 @1; }",
@@ -1054,24 +1054,30 @@ fn service_payloads_with_the_same_leaf_keep_their_declaration_paths() {
         .unwrap();
         std::fs::write(
             root.join("right.hew"),
-            format!("#[wire] pub type Value {{ s: {field} @1; }}"),
+            format!("#[wire] pub type {name} {{ s: {field} @1; }}"),
         )
         .unwrap();
         let file = root.join("main.hew");
-        std::fs::write(&file, "import left; import right as r; interface Api { receive fn put(a: left.Value, b: r.Value) -> i64; }").unwrap();
+        std::fs::write(&file, format!("import left; import right as r; interface Api {{ receive fn put(a: left.Value, b: r.{name}) -> i64; }}")).unwrap();
         file
     };
-    let baseline = service(roots[0].path(), "string");
-    let current = service(roots[1].path(), "string");
-    support::assert_success(
-        &check_paths(&current, &baseline),
-        "independent Value declarations",
+    // Two payloads with one name cannot share a contract.
+    let baseline = service(roots[0].path(), "Value", "string");
+    let current = service(roots[1].path(), "Value", "string");
+    let ambiguous = check_paths(&current, &baseline);
+    let error = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(
+        !ambiguous.status.success() && error.contains("ambiguous wire name `Value`"),
+        "{error}"
     );
-    service(roots[1].path(), "bytes");
+    let baseline = service(roots[0].path(), "Text", "string");
+    let current = service(roots[1].path(), "Text", "string");
+    support::assert_success(&check_paths(&current, &baseline), "distinct payload names");
+    service(roots[1].path(), "Text", "bytes");
     let changed = check_paths(&current, &baseline);
     let error = String::from_utf8_lossy(&changed.stderr);
     assert!(
-        !changed.status.success() && error.contains("right.Value.s"),
+        !changed.status.success() && error.contains("Text.s"),
         "{error}"
     );
 }

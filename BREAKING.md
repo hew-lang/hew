@@ -264,6 +264,15 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Actors and concurrency
 
+- A service contract that reaches two payload types with one declaration
+  name, such as `orders.Event` and `audit.Event`, is refused with
+  `E_WIRE_SERVICE_CONTRACT` at `Node.publish`, `Node.lookup`, `peer.export` or
+  `peer.receive_service`. A metadata key whose value reaches two such types is
+  refused with `E_META_SCHEMA`. These compiled, and the contract named both
+  types by module path, so adding the second type renamed the first for every
+  existing client and broke its lookup. Give the types distinct names, such as
+  `AuditEvent`. For a dependency's type, declare a `#[wire]` copy of it under
+  another name and convert where it is used.
 - **Mailboxes are bounded by default.** An actor without a `mailbox`
   declaration queues at most 1,024 messages and parks at most 1,024 callers;
   both were unbounded. Keep `mailbox 256;` for equal limits or
@@ -960,6 +969,8 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Rust crates using Hew's libraries
 
+- **`hew-types`:** `service_contract::Payloads::name` is removed; a payload
+  type's contract name is its declaration name.
 - **`hew-codec`:** `contract::Member` equality compares `label`, and a
   contract whose table has an empty or repeated member label is invalid.
 - **`hew-cabi`:** `HewManagedStorageVisitor` has new `leaf_edges` and

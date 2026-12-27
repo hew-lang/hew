@@ -19,6 +19,10 @@
   lookup and the incompatible-offer error at a session offer. They were
   admitted and exchanged the values. Metadata schema fingerprints now cover
   member keys. 0.15.0-rc1 and 0.15.0 nodes do not interoperate.
+- A service contract names each payload type by its declaration name alone,
+  and refuses one that reaches two types with one name, such as
+  `orders.Event` and `audit.Event`, with `E_WIRE_SERVICE_CONTRACT`. Adding such
+  a handler used to rename the existing payload and break existing clients.
 - `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
   follows from `remaining()`, and refuses header lines that other HTTP servers
   can read as different headers.

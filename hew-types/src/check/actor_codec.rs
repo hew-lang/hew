@@ -138,19 +138,24 @@ impl Checker {
                 protocol.service_contracts.insert(args, bytes.into());
                 None
             }
-            Err(reason) => Some(
-                crate::TypeError::new(
-                    super::TypeErrorKind::WireServiceContract,
-                    span.clone(),
-                    format!(
-                        "cannot exchange service `{}`: {reason}",
-                        actor.user_facing()
-                    ),
+            Err(reason) => {
+                let suggestion = if reason.starts_with(crate::service_contract::AMBIGUOUS_NAME) {
+                    "give the payload types distinct declaration names"
+                } else {
+                    "expose a smaller interface or split the service into separate interfaces"
+                };
+                Some(
+                    crate::TypeError::new(
+                        super::TypeErrorKind::WireServiceContract,
+                        span.clone(),
+                        format!(
+                            "cannot exchange service `{}`: {reason}",
+                            actor.user_facing()
+                        ),
+                    )
+                    .with_suggestion(suggestion),
                 )
-                .with_suggestion(
-                    "expose a smaller interface or split the service into separate interfaces",
-                ),
-            ),
+            }
         }
     }
 

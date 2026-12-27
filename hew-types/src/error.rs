@@ -2173,7 +2173,9 @@ impl TypeErrorKind {
             Self::ConstInitializer => {
                 "Module `const` initializer uses an unsupported expression, forms a dependency cycle, or fails compile-time evaluation."
             }
-            Self::WireServiceContract => "A service descriptor cannot be sent in a bounded offer.",
+            Self::WireServiceContract => {
+                "A service descriptor names two payload types alike or does not fit a bounded offer."
+            }
             Self::WireOptionalFieldRequiresOption => {
                 "`#[wire]` field marked `optional` must have type `Option<T>`."
             }

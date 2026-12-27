@@ -7029,8 +7029,11 @@ request, even with the same `compute` signature. If the provider already
 implements a named interface, the generated module preserves that
 interface's identity.
 
-The generated module has one namespace. If the service needs both
+A service contract names each payload type by its declaration name alone, and
+the generated module has one namespace. If the service needs both
 `events.Event` and `audit.Event`, give the types distinct declaration names.
+The compiler refuses a service that reaches both, so adding a handler never
+renames a type an existing client uses.
 Changing an import alias leaves the declaration name unchanged. The compiler
 also rejects private imported types and names hidden by a generic parameter
 before writing any output.

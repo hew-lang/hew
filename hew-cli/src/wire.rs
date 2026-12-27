@@ -993,7 +993,7 @@ fn schema_from_declaration(
         }
     };
     Ok(VersionedWireSchema {
-        name: local.payloads.name(&local.checked.defs, identity),
+        name: local.checked.defs.name(identity.declaration()).to_string(),
         parameters: parameters.len(),
         shape,
         version: wire.version,
@@ -1112,7 +1112,7 @@ fn schema_type_identity(
                     let id = identity.id.declaration();
                     let defs = &local.checked.defs;
                     if local.owns(identity.id) || local.payloads.contains(defs, identity.id) {
-                        local.payloads.name(defs, identity.id)
+                        defs.name(id).to_string()
                     } else {
                         defs.path(id).to_string()
                     }

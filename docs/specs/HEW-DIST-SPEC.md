@@ -689,7 +689,9 @@ authenticated session. The client still needs a compatible grant.
 
 Each operation carries its dotted declaration and its contract: concrete
 type arguments, ordered parameters, reply, declared failure and the graph of
-payload schemas they reach. A tagged field or variant is identified by its
+payload schemas they reach. Each payload type is named by its declaration
+name without its module, so one contract cannot reach two types with one name
+(`E_WIRE_SERVICE_CONTRACT`). A tagged field or variant is identified by its
 number and its name together: a name found at another number on the other
 side is a changed number, even when both numbers are still in use. A named
 payload field is identified by its encoded key. Local dispatch order, actor

@@ -136,3 +136,22 @@ fn a_module_that_is_not_the_runtime_is_refused() {
     let error = Compiler::new(b"\0asm\x01\0\0\0", Path::new(".")).expect_err("no identity");
     assert_eq!(error, "this is not a Hew runtime module");
 }
+
+/// Android's runtime handles SIGSEGV and SIGQUIT itself, so a library that
+/// replaced its handlers would crash the app.
+#[cfg(all(feature = "lld", target_os = "linux"))]
+#[test]
+fn the_app_keeps_its_signal_handlers() {
+    let caught = || {
+        std::fs::read_to_string("/proc/self/status")
+            .expect("process status")
+            .lines()
+            .find(|line| line.starts_with("SigCgt"))
+            .map(str::to_owned)
+    };
+    let before = caught();
+    let scratch = tempfile::tempdir().expect("scratch directory");
+    let compiled = compile(scratch.path(), &[("main.hew", "fn main() {}")]);
+    assert!(compiled.module.is_some(), "{:?}", compiled.diagnostics);
+    assert_eq!(caught(), before);
+}

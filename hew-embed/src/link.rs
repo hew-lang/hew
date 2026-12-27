@@ -7,7 +7,7 @@ pub(crate) fn wasm_ld(arguments: &[&str]) -> Result<(), String> {
     use std::sync::Mutex;
 
     extern "C" {
-        fn hew_embed_wasm_ld(
+        fn hew_lld_wasm(
             args: *const *const c_char,
             count: usize,
             messages: *mut *mut c_char,
@@ -22,7 +22,9 @@ pub(crate) fn wasm_ld(arguments: &[&str]) -> Result<(), String> {
         return Err("the linker stopped after an internal error; restart the app".to_string());
     }
 
-    let arguments = std::iter::once("wasm-ld")
+    // A program is one small object, not worth a thread pool that outlives it.
+    let arguments = ["wasm-ld", "--threads=1"]
+        .into_iter()
         .chain(arguments.iter().copied())
         .map(CString::new)
         .collect::<Result<Vec<_>, _>>()
@@ -31,7 +33,7 @@ pub(crate) fn wasm_ld(arguments: &[&str]) -> Result<(), String> {
     let mut messages = std::ptr::null_mut();
     // SAFETY: `pointers` holds `len` NUL-terminated strings that outlive the
     // call, and the lock keeps other links out of LLD's global context.
-    let status = unsafe { hew_embed_wasm_ld(pointers.as_ptr(), pointers.len(), &raw mut messages) };
+    let status = unsafe { hew_lld_wasm(pointers.as_ptr(), pointers.len(), &raw mut messages) };
     let text = if messages.is_null() {
         String::new()
     } else {
@@ -61,5 +63,18 @@ pub(crate) fn wasm_ld(arguments: &[&str]) -> Result<(), String> {
         Ok(())
     } else {
         Err(String::from_utf8_lossy(&output.stderr).into_owned())
+    }
+}
+
+#[cfg(all(test, feature = "lld"))]
+mod tests {
+    #[test]
+    fn a_fatal_link_error_does_not_end_the_process() {
+        let directory = tempfile::tempdir().expect("scratch directory");
+        let object = directory.path().join("broken.o");
+        std::fs::write(&object, b"\0asm\x01\0\0\0\x01\xff").expect("write the object");
+        let error = super::wasm_ld(&[object.to_str().unwrap(), "-o", "unused.wasm"])
+            .expect_err("a malformed object");
+        assert!(error.contains("broken.o"), "{error}");
     }
 }

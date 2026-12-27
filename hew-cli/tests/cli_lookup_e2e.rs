@@ -180,6 +180,162 @@ fn references_cross_files_and_skip_namesakes() {
     );
 }
 
+const COUNTER: &str = "\
+pub const LIMIT: i64 = 10;
+
+pub actor Counter {
+    var count: i64 = 0;
+    receive fn bump(by: i64) -> i64 {
+        count = count + by;
+        count
+    }
+}
+
+pub type Reading { value: i64; }
+
+pub trait Show { fn show(self) -> string; }
+
+impl Show for Reading {
+    fn show(self) -> string { \"reading\" }
+}
+
+pub fn shown<T: Show>(item: T) -> string { item.show() }
+
+pub fn double(n: i64) -> i64 { n * 2 }
+
+pub fn idle() -> i64 { 0 }
+";
+
+const COUNTER_USES: &str = "\
+import app.counter;
+
+fn main() {
+    let c = spawn counter.Counter;
+    let first = match c.bump(3) { .Ok(n) => n, .Err(_) => 0 };
+    println(f\"{first} {c.bump(by: 1).is_ok()} {counter.LIMIT}\");
+    let reading = counter.Reading { value: 1 };
+    let counter.Reading { value } = reading;
+    println(f\"{value} {counter.shown(reading)}\");
+    let doubled: Vec<i64> = [1, 2].iter().map(counter.double).collect();
+    println(f\"{doubled.len()}\");
+}
+";
+
+fn counter_project() -> Project {
+    let project = Project::new();
+    project.write("counter.hew", COUNTER);
+    project.write("uses.hew", COUNTER_USES);
+    project
+}
+
+fn caller_names(answer: &Value) -> Vec<&str> {
+    answer["function"]["callers"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{answer}"))
+        .iter()
+        .map(|peer| peer["name"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn handler_calls_and_uses_in_strings_are_found() {
+    let project = counter_project();
+    let handler = project.at("counter.hew", "bump", 0);
+    for (declaration, uses) in [
+        (
+            &handler,
+            vec![
+                handler.clone(),
+                project.at("uses.hew", "bump", 0),
+                project.at("uses.hew", "bump", 1),
+            ],
+        ),
+        (
+            &project.at("counter.hew", "LIMIT", 0),
+            vec![
+                project.at("counter.hew", "LIMIT", 0),
+                project.at("uses.hew", "LIMIT", 0),
+            ],
+        ),
+        (
+            &project.at("counter.hew", "by", 0),
+            vec![
+                project.at("counter.hew", "by", 0),
+                project.at("counter.hew", "by;", 0),
+                project.at("uses.hew", "by", 0),
+            ],
+        ),
+        (
+            &project.at("counter.hew", "value", 0),
+            vec![
+                project.at("counter.hew", "value", 0),
+                project.at("uses.hew", "value", 0),
+                project.at("uses.hew", "value", 1),
+            ],
+        ),
+    ] {
+        let answer = project.json(&["query", "refs", declaration]);
+        assert_eq!(places(&answer["references"]), uses, "{answer}");
+        assert_eq!(answer["unresolved"], json!([]), "{answer}");
+    }
+    let calls = project.json(&["query", "calls", &handler]);
+    assert_eq!(caller_names(&calls), ["main"]);
+    assert_eq!(
+        calls["function"]["callers"][0]["calls"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(calls["unresolved"], json!([]));
+}
+
+#[test]
+fn an_incomplete_answer_says_so() {
+    let project = counter_project();
+    // The checker does not know what `lost` is, so neither call has a callee.
+    project.write(
+        "broken.hew",
+        "fn broken() {\n    let lost = missing();\n    println(f\"{lost.idle()} {lost.bump(1)}\");\n}\n",
+    );
+    let handler = project.at("counter.hew", "bump", 0);
+    let guess = project.at("broken.hew", "bump", 0);
+    for question in ["refs", "calls"] {
+        let answer = project.json(&["query", question, &handler]);
+        assert_eq!(places(&answer["unresolved"]), [guess.as_str()], "{answer}");
+        let output = project.run(&["query", question, &handler]);
+        support::assert_success(&output, question);
+        let note = String::from_utf8_lossy(&output.stderr);
+        assert!(note.contains("can be incomplete"), "{note}");
+        assert!(note.contains(&guess), "{note}");
+    }
+    let idle = project.at("counter.hew", "idle", 0);
+    let calls = project.text(&["query", "calls", &idle]);
+    assert!(
+        calls.contains("none that the compiler can confirm"),
+        "{calls}"
+    );
+}
+
+#[test]
+fn calls_that_go_through_a_trait_or_a_value_are_not_denied() {
+    let project = counter_project();
+    // `shown` reaches this method through its trait.
+    let method = project.json(&["query", "calls", &project.at("counter.hew", "show", 1)]);
+    assert_eq!(method["function"]["name"], "Reading.show");
+    assert!(caller_names(&method).is_empty());
+    assert_eq!(
+        places(&method["unresolved"]),
+        [project.at("counter.hew", "show()", 0)]
+    );
+    // `double` is handed to `map`, which calls it.
+    let double = project.json(&["query", "calls", &project.at("counter.hew", "double", 0)]);
+    assert_eq!(
+        places(&double["unresolved"]),
+        [project.at("uses.hew", "double)", 0)]
+    );
+}
+
 #[test]
 fn definition_hover_and_calls_follow_a_qualified_call() {
     let project = Project::new();

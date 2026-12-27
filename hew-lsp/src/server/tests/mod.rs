@@ -9,6 +9,7 @@ mod navigation;
 mod positions;
 mod rename;
 mod rename_disk;
+mod rename_meaning;
 mod semantic_tokens;
 mod v05_fixtures;
 mod workspace;

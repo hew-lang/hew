@@ -5,11 +5,11 @@
 //! without an extra allocation layer.
 
 use crate::ast_visit::{self, AstVisitor};
-use hew_parser::ast::{condition_exprs, Block, Expr, Item, Span, Stmt, StringPart};
+use hew_parser::ast::{condition_exprs, Block, CallArg, Expr, Item, Span, Stmt, StringPart};
 use hew_parser::ParseResult;
 use hew_types::check::dispatch::CallTarget;
 use hew_types::check::scope::Resolution;
-use hew_types::check::SpanKey;
+use hew_types::check::{MethodCallRewrite, SpanKey};
 use hew_types::{DefId, TypeCheckOutput};
 
 /// A single call site found in the AST.
@@ -21,6 +21,15 @@ pub struct CallSite {
     pub span: Span,
     /// The source expression naming the callee; identity rows select its leaf.
     pub callee_span: Span,
+    /// The labels of the arguments written by name.
+    pub labels: Vec<Span>,
+}
+
+fn label_spans(args: &[CallArg]) -> Vec<Span> {
+    args.iter()
+        .filter_map(CallArg::label)
+        .map(|(_, span)| span.clone())
+        .collect()
 }
 
 /// Checker-selected declaration for a call site, when its lowering target is
@@ -59,6 +68,43 @@ pub fn checked_call_target(
         Resolution::Def(id) | Resolution::Member(id) => Some(id),
         _ => None,
     })
+}
+
+/// Whether the checker gave a call to the runtime or the compiler, so that no
+/// source declaration is its callee.
+#[must_use]
+pub fn is_runtime_call(call: &CallSite, output: &TypeCheckOutput) -> bool {
+    let runtime = |target: &CallTarget| {
+        matches!(
+            target,
+            CallTarget::Runtime(_)
+                | CallTarget::RangeAdapter(_)
+                | CallTarget::Builtin { .. }
+                | CallTarget::RuntimeCollection(_)
+                | CallTarget::NumericMath(_)
+        )
+    };
+    let key = SpanKey::in_module(&call.span, 0);
+    output.direct_call_targets.get(&key).is_some_and(runtime)
+        || output
+            .resolved_calls
+            .get(&key)
+            .is_some_and(|call| runtime(&call.target))
+        || output
+            .method_call_rewrites
+            .get(&key)
+            .is_some_and(|rewrite| match rewrite {
+                MethodCallRewrite::RewriteToFunction { target, .. }
+                | MethodCallRewrite::RewriteModuleQualifiedToFunction { target, .. } => {
+                    runtime(target)
+                }
+                MethodCallRewrite::RcIntrinsic { .. }
+                | MethodCallRewrite::GenericMathIntrinsic { .. }
+                | MethodCallRewrite::GeneratorNext { .. }
+                | MethodCallRewrite::BuiltinVecHigherOrder { .. }
+                | MethodCallRewrite::VecFrom => true,
+                _ => false,
+            })
 }
 
 /// Collect all call sites across every item body in the parse result.
@@ -124,20 +170,22 @@ impl<'ast> AstVisitor<'ast> for CallCollector {
         _ctx: crate::ast_visit::VisitContext<'ast>,
     ) {
         match expr {
-            Expr::Call { function, .. } => {
+            Expr::Call { function, args, .. } => {
                 if let Expr::Ident(name) = &function.0 {
                     self.calls.push(CallSite {
                         name: name.to_string(),
                         span: span.clone(),
                         callee_span: function.1.clone(),
+                        labels: label_spans(args),
                     });
                 }
             }
-            Expr::MethodCall { method, .. } => {
+            Expr::MethodCall { method, args, .. } => {
                 self.calls.push(CallSite {
                     name: method.0.to_string(),
                     span: span.clone(),
                     callee_span: method.1.clone(),
+                    labels: label_spans(args),
                 });
             }
             _ => {}
@@ -253,6 +301,7 @@ fn collect_calls_in_expr_inner(spanned: &(Expr, Span), calls: &mut Vec<CallSite>
                     name: name.to_string(),
                     span: expr_span.clone(),
                     callee_span: function.1.clone(),
+                    labels: label_spans(args),
                 });
             }
             collect_calls_in_expr(function.as_ref(), calls);
@@ -295,6 +344,7 @@ fn collect_calls_in_expr_inner(spanned: &(Expr, Span), calls: &mut Vec<CallSite>
                 name: method.0.to_string(),
                 span: expr_span.clone(),
                 callee_span: method.1.clone(),
+                labels: label_spans(args),
             });
             collect_calls_in_expr(receiver.as_ref(), calls);
             for arg in args {

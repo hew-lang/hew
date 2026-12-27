@@ -4,13 +4,13 @@
 //! analysis, so the command line and the editor agree. Lines and columns are
 //! 1-based and count characters, as compiler diagnostics do.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hew_analysis::calls::{collect_calls_in_parse_result, CallSite};
 use hew_analysis::symbols::build_document_symbols;
-use hew_analysis::util::{compute_line_offsets, word_at_offset};
+use hew_analysis::util::compute_line_offsets;
 use hew_analysis::{SymbolInfo, SymbolKind};
 use serde::Serialize;
 use tower_lsp_server::ls_types::{
@@ -20,6 +20,7 @@ use tower_lsp_server::ls_types::{
 };
 use tower_lsp_server::LspService;
 
+use super::handlers::navigation::Uses;
 use super::uri::FileUriExt as _;
 use super::{analysis, handlers, position_to_offset, workspace, HewLanguageServer};
 
@@ -66,6 +67,19 @@ pub struct Calls {
     pub place: Place,
     pub callers: Vec<CallPeer>,
     pub callees: Vec<CallPeer>,
+    /// Where else the function could be called: names the compiler cannot
+    /// explain, and uses that pass the function on instead of calling it.
+    #[serde(skip)]
+    pub unresolved: Vec<Place>,
+}
+
+/// The uses of a name.
+#[derive(Debug, Clone)]
+pub struct References {
+    pub places: Vec<Place>,
+    /// Same-named places that the compiler cannot explain, so that they could
+    /// be uses too.
+    pub unresolved: Vec<Place>,
 }
 
 /// A 1-based line and character column in a file.
@@ -147,11 +161,14 @@ impl Session {
     ///
     /// # Errors
     /// The file cannot be read, or has no such position.
-    pub fn references(&self, cursor: &Cursor) -> Result<Vec<Place>, String> {
+    pub fn references(&self, cursor: &Cursor) -> Result<References, String> {
         let target = self.target(cursor)?;
         self.load_mentions(&target);
-        let locations = self.references_of(target, true);
-        Ok(places(&locations))
+        let uses = self.uses_of(target, true);
+        Ok(References {
+            places: places(&uses.references),
+            unresolved: places(&[uses.guesses, uses.unresolved].concat()),
+        })
     }
 
     /// The declarations in one file.
@@ -204,8 +221,10 @@ impl Session {
             return Ok(None);
         };
         self.load_mentions(&callable.name_position);
+        let (callers, unresolved) = self.callers(&callable);
         Ok(Some(Calls {
-            callers: self.callers(&callable),
+            callers,
+            unresolved,
             callees: self.callees(&callable),
             name: callable.name,
             place: callable.place,
@@ -322,21 +341,23 @@ impl Session {
     /// Analyze every file of the tree that mentions the word at `target`: no
     /// other file can refer to it.
     fn load_mentions(&self, target: &TextDocumentPositionParams) {
-        let word = self
-            .server()
-            .documents
-            .get(&target.text_document.uri)
-            .and_then(|document| {
-                let offset =
-                    position_to_offset(&document.source, &document.line_offsets, target.position);
-                word_at_offset(&document.source, offset)
-            });
-        let Some(word) = word else { return };
-        let name = word.rsplit('.').next().unwrap_or(&word);
+        let declaration = self.definition_of(target.clone()).into_iter().next();
+        if let Some(declaration) = &declaration {
+            self.load(std::slice::from_ref(&declaration.uri));
+        }
+        let names = handlers::navigation::spellings(
+            self.server(),
+            &target.text_document.uri,
+            target.position,
+            declaration.as_ref(),
+        );
         let mentions: Vec<Uri> = self
             .files()
             .into_iter()
-            .filter(|file| std::fs::read_to_string(file).is_ok_and(|source| source.contains(name)))
+            .filter(|file| {
+                std::fs::read_to_string(file)
+                    .is_ok_and(|source| names.iter().any(|name| source.contains(name)))
+            })
             .filter_map(|file| uri_of(&file).ok())
             .collect();
         self.load(&mentions);
@@ -365,12 +386,8 @@ impl Session {
         }
     }
 
-    fn references_of(
-        &self,
-        target: TextDocumentPositionParams,
-        include_declaration: bool,
-    ) -> Vec<Location> {
-        handlers::navigation::references(
+    fn uses_of(&self, target: TextDocumentPositionParams, include_declaration: bool) -> Uses {
+        handlers::navigation::uses(
             self.server(),
             &ReferenceParams {
                 text_document_position: target,
@@ -384,28 +401,33 @@ impl Session {
         .unwrap_or_default()
     }
 
-    fn callers(&self, callable: &Callable) -> Vec<CallPeer> {
-        let mut by_file: HashMap<Uri, Vec<Position>> = HashMap::new();
-        for location in self.references_of(callable.name_position.clone(), false) {
+    /// The functions that call `callable`, and the places that could call it.
+    fn callers(&self, callable: &Callable) -> (Vec<CallPeer>, Vec<Place>) {
+        let uses = self.uses_of(callable.name_position.clone(), false);
+        let mut unresolved = places(&[uses.guesses, uses.unresolved].concat());
+        let mut by_file: HashMap<Uri, Vec<Location>> = HashMap::new();
+        for location in uses.references {
             by_file
-                .entry(location.uri)
+                .entry(location.uri.clone())
                 .or_default()
-                .push(location.range.start);
+                .push(location);
         }
         let mut callers: BTreeMap<Place, CallPeer> = BTreeMap::new();
-        for (uri, positions) in by_file {
+        for (uri, locations) in by_file {
             let Some(file) = Opened::read(&uri) else {
                 continue;
             };
-            let uses: HashSet<usize> = positions
-                .iter()
-                .map(|position| position_to_offset(&file.source, &file.lines, *position))
-                .collect();
-            for call in &file.calls {
-                if !uses.iter().any(|offset| call.callee_span.contains(offset)) {
+            for location in locations {
+                let offset = position_to_offset(&file.source, &file.lines, location.range.start);
+                if file.imports.iter().any(|import| import.contains(&offset)) {
                     continue;
                 }
-                let Some(caller) = file.callable(call.span.start, true) else {
+                let call = file
+                    .calls
+                    .iter()
+                    .find(|call| call.callee_span.contains(&offset));
+                let Some((call, caller)) = call.zip(file.callable(offset, true)) else {
+                    unresolved.extend(places(&[location]));
                     continue;
                 };
                 let place = file.place(caller.selection.start, caller.selection.end);
@@ -420,7 +442,14 @@ impl Session {
                     .push(file.place(call.span.start, call.span.end));
             }
         }
-        callers.into_values().collect()
+        unresolved.sort();
+        unresolved.dedup();
+        let mut callers: Vec<CallPeer> = callers.into_values().collect();
+        for caller in &mut callers {
+            caller.calls.sort();
+            caller.calls.dedup();
+        }
+        (callers, unresolved)
     }
 
     fn callees(&self, callable: &Callable) -> Vec<CallPeer> {
@@ -534,6 +563,7 @@ struct Opened {
     lines: Vec<usize>,
     symbols: Vec<SymbolInfo>,
     calls: Vec<CallSite>,
+    imports: Vec<std::ops::Range<usize>>,
 }
 
 impl Opened {
@@ -546,6 +576,13 @@ impl Opened {
             lines: compute_line_offsets(&source),
             symbols: build_document_symbols(&source, &parsed),
             calls: collect_calls_in_parse_result(&parsed),
+            imports: parsed
+                .program
+                .items
+                .iter()
+                .filter(|(item, _)| matches!(item, hew_parser::ast::Item::Import(_)))
+                .map(|(_, span)| span.clone())
+                .collect(),
             source,
         })
     }

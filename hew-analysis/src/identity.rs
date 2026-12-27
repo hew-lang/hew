@@ -5,7 +5,7 @@
 //! occurrence, and declaration identity comes from the checker rather than
 //! from a rendered name.
 
-use hew_parser::ast::{Item, RecordKind, Symbol, TraitItem, TypeBodyItem};
+use hew_parser::ast::{FnDecl, Item, Param, RecordKind, Symbol, TraitItem, TypeBodyItem};
 use hew_parser::ParseResult;
 use hew_types::check::scope::{Binding, Resolution};
 use hew_types::check::{FnSig, SpanKey};
@@ -77,6 +77,13 @@ pub fn focus_file(output: &mut TypeCheckOutput, file: u32) {
         .map(|(mut key, resolution)| {
             swap(&mut key);
             (key, resolution)
+        })
+        .collect();
+    output.argument_labels = std::mem::take(&mut output.argument_labels)
+        .into_iter()
+        .map(|(mut key, parameter)| {
+            swap(&mut key);
+            (key, parameter)
         })
         .collect();
     output.shorthand_field_labels = std::mem::take(&mut output.shorthand_field_labels)
@@ -286,6 +293,123 @@ pub fn is_shorthand_label(output: &TypeCheckOutput, module_idx: u32, span: Offse
     })
 }
 
+/// The declaration that an argument label's callee names, and the name of the
+/// parameter the label fills.
+#[must_use]
+pub fn argument_label_at(
+    output: &TypeCheckOutput,
+    module_idx: u32,
+    offset: usize,
+) -> Option<(OffsetSpan, DeclarationTarget, &str)> {
+    let (key, (callee, name)) = output.argument_labels.iter().find(|(key, _)| {
+        key.module_idx == module_idx && key.start <= offset && offset <= key.end
+    })?;
+    let target = declaration_target(output, Resolution::Member(*callee))?;
+    Some((span_of(key), target, name))
+}
+
+/// Locate a parameter's name in the source of the callable `target` selects.
+#[must_use]
+pub fn parameter_name_span(
+    parsed: &ParseResult,
+    target: &DeclarationTarget,
+    name: &str,
+) -> Option<OffsetSpan> {
+    let within = target.occurrence.span();
+    let ordinal = target.occurrence.ordinal() as usize;
+    let (item, _) = parsed
+        .program
+        .items
+        .iter()
+        .find(|(_, span)| span.start <= within.start && within.end <= span.end)?;
+    let method = |methods: &'_ [FnDecl]| {
+        methods
+            .iter()
+            .position(|method| method.fn_span == within)
+            .unwrap_or(ordinal)
+    };
+    let params: &[Param] = match (target.occurrence.kind(), item) {
+        (DeclarationKind::Function, Item::Function(decl)) => &decl.params,
+        (DeclarationKind::ExternFunction, Item::ExternBlock(block)) => {
+            &block.functions.get(ordinal)?.params
+        }
+        (DeclarationKind::ImplMethod, Item::Impl(decl)) => {
+            &decl.methods.get(method(&decl.methods))?.params
+        }
+        (DeclarationKind::ActorMethod, Item::Actor(decl)) => {
+            &decl.methods.get(method(&decl.methods))?.params
+        }
+        (DeclarationKind::ActorReceive, Item::Actor(decl)) => {
+            &decl.receive_fns.get(ordinal)?.params
+        }
+        (DeclarationKind::TraitMethod, Item::Trait(decl)) => {
+            &decl
+                .items
+                .iter()
+                .filter_map(|part| match part {
+                    TraitItem::Method(method) => Some(method),
+                    TraitItem::AssociatedType { .. } => None,
+                })
+                .nth(ordinal)?
+                .params
+        }
+        _ => return None,
+    };
+    params
+        .iter()
+        .find(|param| param.name.name.as_str() == name)
+        .map(|param| OffsetSpan {
+            start: param.name_span.start,
+            end: param.name_span.end,
+        })
+}
+
+/// Whether `span` is the name of a parameter that a call can label.
+#[must_use]
+pub fn is_callable_parameter(parsed: &ParseResult, span: OffsetSpan) -> bool {
+    let declares = |params: &[Param]| {
+        params
+            .iter()
+            .any(|param| param.name_span.start == span.start && param.name_span.end == span.end)
+    };
+    parsed.program.items.iter().any(|(item, _)| match item {
+        Item::Function(decl) => declares(&decl.params),
+        Item::ExternBlock(block) => block.functions.iter().any(|decl| declares(&decl.params)),
+        Item::Impl(decl) => decl.methods.iter().any(|method| declares(&method.params)),
+        Item::Actor(decl) => {
+            decl.methods.iter().any(|method| declares(&method.params))
+                || decl.receive_fns.iter().any(|decl| declares(&decl.params))
+        }
+        Item::Trait(decl) => decl
+            .items
+            .iter()
+            .any(|part| matches!(part, TraitItem::Method(method) if declares(&method.params))),
+        _ => false,
+    })
+}
+
+/// The argument labels in this file that name a parameter declared at one of
+/// `declarations` in the same file.
+#[must_use]
+pub fn argument_label_spans(
+    output: &TypeCheckOutput,
+    parsed: &ParseResult,
+    declarations: &[OffsetSpan],
+) -> Vec<OffsetSpan> {
+    output
+        .argument_labels
+        .iter()
+        .filter(|(key, _)| key.module_idx == 0)
+        .filter(|(_, (callee, name))| {
+            declaration_target(output, Resolution::Member(*callee))
+                .filter(|target| target.occurrence.module() == output.viewed_source())
+                .and_then(|target| parameter_name_span(parsed, &target, name))
+                .is_some_and(|parameter| declarations.contains(&parameter))
+        })
+        .map(|(key, _)| span_of(key))
+        .collect()
+}
+
 /// Map a field declaration token to the same nominal/index identity used by
 /// checked projections and initializer labels. Field declarations are not
 /// expressions, so the checker need not duplicate these source tokens in its
@@ -343,6 +467,17 @@ pub fn declaration_at(
             ) =>
             {
                 Resolution::Member(id)
+            }
+            None if matches!(
+                output.defs.kind(id),
+                DeclarationKind::Variant | DeclarationKind::MachineState
+            ) =>
+            {
+                let owner = hew_types::NominalId::of_declaration(output.defs.owner(id)?);
+                Resolution::Variant(
+                    hew_types::TypeHead::of_declaration(&output.defs, owner),
+                    output.defs.site(id)?.ordinal(),
+                )
             }
             Some(Binding::Module(_) | Binding::Builtin(_)) | None => return None,
         };

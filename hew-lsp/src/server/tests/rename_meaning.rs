@@ -1,0 +1,298 @@
+//! A rename changes every use of a declaration and nothing else, or refuses.
+
+use super::*;
+
+const SHAPES: &str = "\
+pub const LIMIT: i64 = 10;
+pub type Point { x: i64; y: i64; }
+impl Point { pub fn total(self) -> i64 { self.x + self.y } }
+pub actor Counter {
+    var count: i64 = 0;
+    receive fn bump(by: i64) -> i64 { count = count + by; count }
+}
+pub fn scaled(value: i64, factor: i64) -> i64 { value * factor }
+";
+
+const MAIN: &str = "\
+import app.shapes;
+fn main() {
+    let p = shapes.Point { x: 1, y: 2 };
+    println(f\"{p.total()} {shapes.LIMIT}\");
+    let c = spawn shapes.Counter;
+    let n = match c.bump(3) { .Ok(v) => v, .Err(_) => -1 };
+    println(f\"{n} {shapes.scaled(value: 2, factor: 3)}\");
+}
+";
+
+struct Workspace {
+    root: PathBuf,
+    service: tower_lsp_server::LspService<HewLanguageServer>,
+}
+
+impl Workspace {
+    fn new(files: &[(&str, &str)]) -> Self {
+        let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n";
+        let mut all = vec![("hew.toml", manifest)];
+        all.extend(files);
+        let root = make_temp_workspace_dir(&all);
+        let (service, _socket) = tower_lsp_server::LspService::new(|client| {
+            HewLanguageServer::new_with_options(client, Vec::new())
+        });
+        *service.inner().workspace_roots.write().unwrap() = vec![root.clone()];
+        Self { root, service }
+    }
+
+    fn text(&self, file: &str) -> String {
+        std::fs::read_to_string(self.root.join(file)).unwrap()
+    }
+
+    /// Rename what `at` starts with in `file`, and give each changed file as
+    /// the edits leave it.
+    async fn rename(
+        &self,
+        file: &str,
+        at: &str,
+        new_name: &str,
+    ) -> std::result::Result<Vec<(String, String)>, String> {
+        let text = self.text(file);
+        let uri = Url::from_checked_file_path(self.root.join(file)).unwrap();
+        let server = self.service.inner();
+        server
+            .did_open(DidOpenTextDocumentParams {
+                text_document: tower_lsp_server::ls_types::TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: "hew".into(),
+                    version: 1,
+                    text: text.clone(),
+                },
+            })
+            .await;
+        let offset = text.find(at).expect("rename position");
+        let lines = compute_line_offsets(&text);
+        let edit = server
+            .rename(RenameParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri },
+                    position: offset_range_to_lsp(&text, &lines, offset, offset).start,
+                },
+                new_name: new_name.into(),
+                work_done_progress_params: WorkDoneProgressParams::default(),
+            })
+            .await
+            .map_err(|error| error.message.to_string())?
+            .expect("a rename without edits");
+        let mut changed: Vec<_> = edit
+            .changes
+            .unwrap()
+            .into_iter()
+            .map(|(uri, mut edits)| {
+                let path = uri.to_checked_file_path().unwrap().into_owned();
+                let mut text = std::fs::read_to_string(&path).unwrap();
+                let lines = compute_line_offsets(&text);
+                edits.sort_by_key(|edit| std::cmp::Reverse(edit.range.start));
+                for edit in edits {
+                    let start = position_to_offset(&text, &lines, edit.range.start);
+                    let end = position_to_offset(&text, &lines, edit.range.end);
+                    text.replace_range(start..end, &edit.new_text);
+                }
+                (
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    text,
+                )
+            })
+            .collect();
+        changed.sort();
+        Ok(changed)
+    }
+
+    async fn refusal(&self, file: &str, at: &str, new_name: &str) -> String {
+        self.rename(file, at, new_name)
+            .await
+            .expect_err("this rename must be refused")
+    }
+}
+
+/// The source of a one-file rename that must succeed.
+async fn renamed(source: &str, at: &str, new_name: &str) -> String {
+    let workspace = Workspace::new(&[("main.hew", source)]);
+    let mut changed = workspace.rename("main.hew", at, new_name).await.unwrap();
+    assert_eq!(changed.len(), 1);
+    changed.remove(0).1
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_use_in_another_file_refuses_the_rename() {
+    let workspace = Workspace::new(&[("shapes.hew", SHAPES), ("main.hew", MAIN)]);
+    for (at, line, name) in [
+        ("bump", 6, "bump"),
+        ("total", 4, "total"),
+        ("LIMIT", 4, "LIMIT"),
+        ("factor", 7, "factor"),
+    ] {
+        let message = workspace.refusal("shapes.hew", at, "renamed").await;
+        let expected = format!("main.hew: line {line} also uses `{name}`");
+        assert!(message.contains(&expected), "{at}: {message}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_actor_handler_is_renamed_at_its_calls() {
+    let source = "\
+actor Counter {
+    var count: i64 = 0;
+    receive fn bump(by: i64) -> i64 { count = count + by; count }
+}
+fn main() {
+    let c = spawn Counter;
+    let n = match c.bump(by: 3) { .Ok(v) => v, .Err(_) => -1 };
+    println(f\"{n} {c.bump(1).is_ok()}\");
+}
+";
+    assert_eq!(
+        renamed(source, "bump", "add").await,
+        source.replace("bump", "add")
+    );
+    assert_eq!(
+        renamed(source, "by", "step").await,
+        source.replace("by", "step")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_field_and_its_binding_are_renamed_in_patterns() {
+    let source = "\
+type Point { x: i64; y: i64; }
+fn sum(p: Point) -> i64 {
+    let Point { x, y } = p;
+    x + y
+}
+fn first(p: Point) -> i64 {
+    match p { Point { x: a, .. } => a }
+}
+fn main() { let p = Point { x: 1, y: 2 }; println(f\"{sum(p)} {first(p)} {p.x}\"); }
+";
+    let field = renamed(source, "x: i64", "left").await;
+    assert_eq!(
+        field,
+        source
+            .replace("{ x: i64", "{ left: i64")
+            .replace("{ x, y }", "{ left: x, y }")
+            .replace("{ x: a", "{ left: a")
+            .replace("{ x: 1", "{ left: 1")
+            .replace("p.x", "p.left")
+    );
+    let binding = renamed(source, "x + y", "left").await;
+    assert_eq!(
+        binding,
+        source
+            .replace("{ x, y }", "{ x: left, y }")
+            .replace("x + y", "left + y")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parameter_is_renamed_at_its_labels() {
+    let source = "\
+type Box { side: i64; }
+impl Box { fn grown(self, by: i64) -> i64 { self.side + by } }
+fn area(width: i64, height: i64) -> i64 { width * height }
+fn main() {
+    let width = 2;
+    let b = Box { side: 1 };
+    println(f\"{area(width: width, height: 3)} {b.grown(by: 2)}\");
+}
+";
+    assert_eq!(
+        renamed(source, "width", "across").await,
+        source
+            .replace("(width: i64", "(across: i64")
+            .replace("{ width *", "{ across *")
+            .replace("width: width", "across: width")
+    );
+    assert_eq!(
+        renamed(source, "by", "extra").await,
+        source.replace("by", "extra")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_that_captures_a_name_is_refused() {
+    let source = "\
+const BASE: i64 = 100;
+fn helper(n: i64) -> i64 { n }
+fn add(width: i64) -> i64 { width + BASE }
+fn call(f: i64) -> i64 { helper(f) }
+fn shown(count: i64) { println(f\"{count}\"); }
+fn wrapped(total: i64) -> string { f\"{total} {BASE}\" }
+fn main() { shown(add(1)); println(f\"{call(2)} {wrapped(3)}\"); }
+";
+    let workspace = Workspace::new(&[("main.hew", source)]);
+    for (at, new_name, line) in [("width", "BASE", 3), ("total", "BASE", 6)] {
+        let message = workspace.refusal("main.hew", at, new_name).await;
+        let expected = format!("would change what `{new_name}` on line {line} means");
+        assert!(message.contains(&expected), "{at}: {message}");
+    }
+    // The call would go through the parameter, which is a type error.
+    let message = workspace.refusal("main.hew", "f: i64", "helper").await;
+    assert!(message.contains("would introduce a conflict"), "{message}");
+    // The parameter would capture the renamed constant.
+    workspace.refusal("main.hew", "BASE", "width").await;
+    // Nothing in `shown` reads `BASE`.
+    assert_eq!(
+        renamed(source, "count", "BASE").await,
+        source.replace("count", "BASE")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_the_checker_cannot_explain_refuses_the_rename() {
+    let source = "\
+actor Feed {
+    mailbox { capacity: 4; overflow: coalesce(id); fallback: drop_new; }
+    receive fn put(id: i64) { println(f\"{id}\"); }
+}
+fn broken(size: i64) -> i64 { missing(size) }
+fn main() { let f = spawn Feed; let _ = f.put(1); }
+";
+    let workspace = Workspace::new(&[("main.hew", source)]);
+    workspace.refusal("main.hew", "id: i64", "key").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_shared_by_unrelated_declarations_stay_apart() {
+    let source = "\
+enum Shape { Circle(i64); Empty; }
+enum Badge { Circle(i64); Full; }
+type P { v: i64; }
+type Q { v: i64; }
+impl P { fn size(self) -> i64 { self.v } }
+impl Q { fn size(self) -> i64 { self.v + 1 } }
+fn area(s: Shape) -> i64 { match s { Shape.Circle(r) => r, .Empty => 0 } }
+fn main() {
+    let b = Badge.Circle(1);
+    if let .Circle(n) = b { println(f\"{n} {area(Shape.Circle(2))}\"); }
+    let q = Q { v: 2 };
+    println(f\"{P { v: 1 }.size()} {q.size()}\");
+}
+";
+    assert_eq!(
+        renamed(source, "Shape", "Form").await,
+        source.replace("Shape", "Form")
+    );
+    assert_eq!(
+        renamed(source, "size(self) -> i64 { self.v + 1", "extent").await,
+        source
+            .replace(
+                "size(self) -> i64 { self.v + 1",
+                "extent(self) -> i64 { self.v + 1"
+            )
+            .replace("q.size", "q.extent")
+    );
+    assert_eq!(
+        renamed(source, "v: i64; }\ntype Q", "w").await,
+        source
+            .replace("v: i64; }\ntype Q", "w: i64; }\ntype Q")
+            .replace("{ self.v }", "{ self.w }")
+            .replace("P { v:", "P { w:")
+    );
+}

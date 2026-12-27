@@ -140,6 +140,17 @@
 
 ### Fixed
 
+- An editor rename changes every use of a name and nothing else, or refuses
+  and names the line it cannot change. Renaming an actor handler, a parameter
+  that calls label, a field that a pattern names, or a method or constant used
+  inside an f-string used to leave uses behind. Renaming a parameter to the
+  name of a constant in the same function used to change what the function
+  computes.
+- `hew query refs`, `hew query calls` and "Find references" include actor
+  handler calls, argument labels, shorthand field patterns and uses inside
+  f-strings. A query lists the places that could be uses but that the compiler
+  cannot confirm, in text and as `unresolved` in JSON, instead of leaving them
+  out.
 - An actor that calls `unlink` no longer crashes from that link when the target
   had already crashed. The notice could be queued behind the running handler
   and arrive after it.

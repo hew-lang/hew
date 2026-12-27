@@ -5809,6 +5809,11 @@ hew query symbols --name parse      # declarations by name
 
 Both take `--format json`.
 
+`refs` and `calls` also list the places that could be a use but that the
+compiler cannot confirm, such as a method call on a value with a type error or
+a call through a trait. In JSON they are in `unresolved`; an empty list there
+means that the compiler could explain every place with that name.
+
 ### Applying diagnostic fixes
 
 Preview safe edits with `hew fix --dry-run main.hew`, then apply them

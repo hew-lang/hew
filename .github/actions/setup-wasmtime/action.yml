@@ -1,7 +1,7 @@
 name: Setup wasmtime
 description: >
-  Install the Linux x86_64 wasmtime release pinned in tools/toolchain.env,
-  with retry and checksum verification.
+  Install the wasmtime release pinned in tools/toolchain.env for this runner's
+  platform, with retry and checksum verification.
 
 runs:
   using: composite
@@ -12,11 +12,25 @@ runs:
         set -euo pipefail
         # shellcheck source=/dev/null
         . "${GITHUB_ACTION_PATH}/../../../tools/toolchain.env"
-        dir="wasmtime-${WASMTIME_VERSION}-x86_64-linux"
+        case "${RUNNER_OS}-${RUNNER_ARCH}" in
+          Linux-X64) platform=x86_64-linux archive=tar.xz sha256="$WASMTIME_SHA256_LINUX_X64" ;;
+          Linux-ARM64) platform=aarch64-linux archive=tar.xz sha256="$WASMTIME_SHA256_LINUX_ARM64" ;;
+          macOS-ARM64) platform=aarch64-macos archive=tar.xz sha256="$WASMTIME_SHA256_MACOS_ARM64" ;;
+          Windows-X64) platform=x86_64-windows archive=zip sha256="$WASMTIME_SHA256_WINDOWS_X64" ;;
+          *) echo "::error::no pinned wasmtime for ${RUNNER_OS}-${RUNNER_ARCH}"; exit 1 ;;
+        esac
+        root="${RUNNER_TEMP//\\//}"
+        dir="wasmtime-${WASMTIME_VERSION}-${platform}"
         "${GITHUB_ACTION_PATH}/../../scripts/retry-download.sh" \
-          curl -fsSL -o "${RUNNER_TEMP}/${dir}.tar.xz" \
-          "https://github.com/bytecodealliance/wasmtime/releases/download/${WASMTIME_VERSION}/${dir}.tar.xz"
-        echo "${WASMTIME_SHA256_LINUX_X64}  ${RUNNER_TEMP}/${dir}.tar.xz" | sha256sum -c -
-        tar -xJf "${RUNNER_TEMP}/${dir}.tar.xz" -C "${RUNNER_TEMP}"
-        echo "${RUNNER_TEMP}/${dir}" >> "${GITHUB_PATH}"
-        "${RUNNER_TEMP}/${dir}/wasmtime" --version
+          curl -fsSL -o "${root}/${dir}.${archive}" \
+          "https://github.com/bytecodealliance/wasmtime/releases/download/${WASMTIME_VERSION}/${dir}.${archive}"
+        if command -v sha256sum >/dev/null; then digest=(sha256sum); else digest=(shasum -a 256); fi
+        actual="$("${digest[@]}" <"${root}/${dir}.${archive}" | awk '{ print $1 }')"
+        [[ "$actual" == "$sha256" ]] || { echo "::error::wasmtime digest is ${actual}, expected ${sha256}"; exit 1; }
+        if [[ "$archive" == zip ]]; then
+          unzip -q "${root}/${dir}.zip" -d "${root}"
+        else
+          tar -xJf "${root}/${dir}.tar.xz" -C "${root}"
+        fi
+        echo "${root}/${dir}" >> "${GITHUB_PATH}"
+        "${root}/${dir}/wasmtime" --version

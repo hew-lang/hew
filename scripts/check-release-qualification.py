@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Check the two runs started by a release branch push before signing its tag."""
+"""Check the three runs started by a release branch push before signing its tag."""
 
 import argparse
 import json
 import subprocess
+
+LEDGER = "tests/expected-failures.tsv"
 
 
 def api(path):
@@ -39,6 +41,40 @@ def check_run(run_id, sha, workflow, required):
             for step in matches[0]["steps"]
         ):
             raise SystemExit(f"Run {run_id} lacks a successful ASan step")
+    return jobs
+
+
+def check_linux(run_id, sha):
+    """Accept ci.yml's push run as the Linux x86_64 qualification.
+
+    A push runs the complete suite. A pull request run skips the jobs its plan
+    leaves out, so a skipped job means that this run was not a complete one.
+    """
+    jobs = check_run(
+        run_id,
+        sha,
+        "ci",
+        (
+            "Clippy & format",
+            "Build tooling and checker tests",
+            "Test plan",
+            "Build & test (Linux)",
+        ),
+    )
+    for job in jobs:
+        if job["conclusion"] != "success":
+            state = job["conclusion"] or job["status"]
+            raise SystemExit(f"Run {run_id} is not complete: {job['name']} is {state}")
+    # The suites accept the failures listed for their platform.
+    for line in ledger(sha).splitlines():
+        row = line.split("\t")
+        if line.strip() and not line.startswith("#"):
+            if {"*", "linux"} & set(row[1].split(",")):
+                raise SystemExit(f"{LEDGER} expects {row[2]} to fail on Linux x86_64")
+
+
+def ledger(sha):
+    return subprocess.check_output(["git", "show", f"{sha}:{LEDGER}"], text=True)
 
 
 def main():
@@ -46,6 +82,7 @@ def main():
     parser.add_argument("sha")
     parser.add_argument("gate", type=int)
     parser.add_argument("dry_run", type=int)
+    parser.add_argument("ci", type=int)
     args = parser.parse_args()
     check_run(
         args.gate,
@@ -54,11 +91,11 @@ def main():
         (
             "Release Gate — Identity and dependencies",
             "Release Gate — Sanitizers",
-            "Release Gate — Linux x86_64",
             "Release Gate — Linux aarch64",
         ),
     )
     check_run(args.dry_run, args.sha, "release", ("release-assets",))
+    check_linux(args.ci, args.sha)
 
 
 if __name__ == "__main__":

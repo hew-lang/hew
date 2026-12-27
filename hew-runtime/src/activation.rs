@@ -754,6 +754,18 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     DispatchTarget::User(dispatch)
                 }
             };
+            let link_target = match dispatch_target {
+                // SAFETY: this worker owns the dequeued node and its payload.
+                DispatchTarget::Sys(_, HewSysMsg::Exit) => unsafe { exit_target(msg) },
+                _ => None,
+            };
+            if link_target.is_some_and(|target| !crate::link::claim_exit(a.id, target)) {
+                // The actor unlinked after its target crashed.
+                // SAFETY: `msg` is exclusively owned by this worker.
+                unsafe { hew_msg_node_free(msg) };
+                msgs_processed += 1;
+                continue;
+            }
 
             {
                 let dispatch = dispatch_target;
@@ -893,18 +905,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 // SAFETY: this dequeued node owns its live envelope.
                 let envelope = unsafe { &*msg_ref.envelope };
                 let (dispatch_data, dispatch_size) = (envelope.payload, envelope.payload_size);
-
-                let link_target = match dispatch {
-                    DispatchTarget::Sys(_, HewSysMsg::Exit)
-                        if !msg_ref.data.is_null()
-                            && msg_ref.data_size
-                                == std::mem::size_of::<crate::link::ExitMessage>() =>
-                    {
-                        // SAFETY: this typed system message owns the validated payload.
-                        Some(unsafe { (*msg_ref.data.cast::<crate::link::ExitMessage>()).target })
-                    }
-                    _ => None,
-                };
 
                 // Snapshot the fields used across dispatch before taking the
                 // sender. No node borrow survives the transfer or restoration.
@@ -2147,6 +2147,23 @@ impl Drop for ActivationOwnership<'_> {
         }
     }
 }
+/// The actor that a dequeued EXIT message reports, if the message carries one.
+///
+/// # Safety
+///
+/// `msg` is a live node owned by the caller, received as [`HewSysMsg::Exit`].
+unsafe fn exit_target(
+    msg: *const mailbox::HewMsgNode,
+) -> Option<crate::monitor::HewNotificationTarget> {
+    // SAFETY: the caller owns the live node.
+    let msg = unsafe { &*msg };
+    if msg.data.is_null() || msg.data_size != std::mem::size_of::<crate::link::ExitMessage>() {
+        return None;
+    }
+    // SAFETY: a typed EXIT node owns a complete payload of this size.
+    Some(unsafe { (*msg.data.cast::<crate::link::ExitMessage>()).target })
+}
+
 /// The dispatch entry point selected for one dequeued message.
 ///
 /// Built from the node's [`Origin`] BEFORE any handler runs, so the choice of

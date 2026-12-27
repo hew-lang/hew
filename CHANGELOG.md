@@ -150,6 +150,9 @@
 - On Linux before 6.13, every coroutine stack has a guard page while the
   process has memory mappings to spare, up to an eighth of
   `vm.max_map_count` stacks. Only the first of each 64 stacks had one.
+- An actor that calls `unlink` no longer crashes from that link when the target
+  had already crashed. The notice could be queued behind the running handler
+  and arrive after it.
 - A chain of generic calls that doubles its type argument is refused in less
   than half the time. The checker used to classify the doubled types at every
   call, up to the bound, before refusing the program.

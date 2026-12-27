@@ -135,7 +135,7 @@ The body shapes (the `wire-body` rule and its parts):
   shapes and fails closed on a multi-entry map or a payload of the wrong
   shape. An unknown tag fails closed for a closed enum; an `#[open]` enum
   decodes it, with its payload, into the enum's built-in unknown-variant
-  value, which only a `_` arm matches (language spec §7.3.1.3).
+  value, which only a `_` arm matches (language spec §7.1).
 - The **leaf floor** is scalars (CBOR int / uint / bool / float), `string`
   (CBOR text), `bytes` (CBOR byte string), `Option<T>` (`null` for `None`,
   the inner encoding for `Some`), `Vec<T>` (a CBOR array), `HashMap<K, V>`

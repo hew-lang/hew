@@ -1,21 +1,17 @@
-# Hew Distributed Runtime Specification
+# Hew Cluster Mesh Specification
 
-> Actor-call surface: ordinary calls wait for completion; `fork` creates a task
-> and `await` joins it. Protocol operations below do not introduce a public
-> send keyword or actor-specific await. See [the actor guide](../hew-language-guide.md#actors)
-> for completion, mailbox, admission and sealed request-recovery views. Protocol
-> descriptions are not native cutover acceptance evidence.
-
-
-**Status:** normative for edition 2026. For a released compiler, read this
+**Version:** protocol version 15, protocol epoch 2. Nodes negotiate the
+protocol version when they connect (§4). For a released compiler, read this
 file at that release's tag, such as
-`https://github.com/hew-lang/hew/blob/v0.12.0/docs/specs/HEW-DIST-SPEC.md`.
-**Protocol epoch:** 2
+`https://github.com/hew-lang/hew/blob/vX.Y.Z/docs/specs/HEW-DIST-SPEC.md`.
+**Status:** normative
 **Targets:** native only
 
 This document defines node identity, peer admission, actor locations, routing,
 registry discovery, messaging, monitors, links, and failure handling for Hew's
-distributed runtime.
+distributed runtime. Calls to a remote actor use the syntax, envelopes and error
+rules of the [language specification](HEW-SPEC-2026.md) ("language spec §N"
+below); no protocol operation adds a call form of its own.
 
 **Scale.** The distributed core serves small clusters of long-lived services:
 tens of nodes, with a design bound of about 64. Membership, failure detection,
@@ -143,6 +139,11 @@ NodeConfig {
 }
 ```
 
+The key's public half determines `Node.id()` across transport changes and TLS
+certificate renewals. An empty `cluster` isolates the node. Only a `spiffe:`
+[workload admission policy](../spiffe.md) permits `key = ":ephemeral:"`, which
+creates a new signing identity on every start.
+
 `NodeConfig.at(uri)` selects a single listener.
 Import `std.net` to use `NodeConfig.load() -> Result<NodeConfig, ConfigError>`.
 The loader reads `[cluster]` from `hew.toml` in the working directory or the
@@ -240,6 +241,9 @@ diagnostic detail (`Display` formats `<Variant>: <detail>`):
   already active in this process;
 - `NodeError.NotRunning(detail)` — `Node.connect` or `Node.peer` called with no
   active node.
+
+`Node.connect(addr) -> Result<(), NodeError>` makes an explicit dial.
+`Node.shutdown()` returns `()`.
 
 `Node.identity_key()` returns the local public credential as lowercase
 hexadecimal for out-of-band exchange. There is no separate `Node.load_keys`,
@@ -517,18 +521,20 @@ length checks and authenticated decoding rules.
 
 ## 7. Registry and names
 
-`Node.publish(name, actor: A, visibility: ...) -> Result<Publication<A>,
-PublishError>` binds a name to a local actor handle, its type and its service
-contract, with or without a running node. The visibility is local (this
-process only), cluster (every admitted member) or a peer filter
+`Node.publish(name, actor: A, visibility: ...) -> Result<Publication<A>, PublishError>`
+binds a name to a local actor handle, its type and its service contract, with
+or without a running node. The visibility is local (this process only),
+cluster (every admitted member) or a peer filter
 (`Visibility.Filter(fn[nowait, send](PeerInfo) -> bool)`), admitting only the
 members for which the predicate returns `true`. `PeerInfo` carries
 `id: NodeId` (the requesting peer's authenticated node identity) and
 `region: string` (the peer's admitted region, or `""` when admission metadata
-is absent). Only cluster visibility announces a direct or stable-role
-`Location` in the authenticated registry, including for names published
-before startup. A filtered name stays private until lookup admission.
-There is no separate registration verb.
+is absent). Publishing fails with `PublishError.InvalidName` for an empty name
+or one holding a NUL, and `PublishError.Dead` for an actor that has ended.
+Only cluster visibility announces a direct or stable-role `Location` in the
+authenticated registry, including for names published before startup. A
+filtered name stays private until lookup admission. There is no separate
+registration verb.
 
 `Node.lookup<A>(name) -> Result<A, LookupError>` returns an ordinary actor
 value. A local name returns the local handle. A remote name sends one
@@ -539,11 +545,9 @@ against the requesting session and the contract against the published one
 refusal. A caller outside the visibility receives `LookupError.NotFound`, the
 same answer as for an unknown name. An incompatible contract receives
 `LookupError.TypeMismatch`. A visible, compatible publication without a free
-grant slot returns `LookupError.AtCapacity`. The per-recipient quota, filter
-budget and local observation of filter failures are defined in the
-[language specification §11](HEW-SPEC-2026.md#11-distributed-computing).
-A grant obtained by lookup has the same authority rules as an export grant
-(§7.1).
+grant slot returns `LookupError.AtCapacity`. A grant obtained by lookup has the
+same authority rules as an export grant (§7.1). `A` must be an actor type or an
+interface, and instantiations of one generic actor are different types.
 
 `CTRL_LOOKUP_REQUEST` carries a request ID, name and required contract.
 `CTRL_LOOKUP_RESULT` echoes that ID and carries status 0 (granted), 1
@@ -581,6 +585,45 @@ Names are discovery aliases, not identity:
 
 Registry gossip from an unauthenticated, unverified, stale, or superseded
 connection MUST be rejected.
+
+### Filter evaluation and grant limits
+
+A filter predicate runs once per lookup on a bounded admission worker on the
+publishing node. It cannot wait or declare a failure, and every capture must
+be `Send`. Do any waiting before publishing and capture the result. A trap or
+an evaluation that exceeds the node's filter budget denies the lookup with
+`LookupError.NotFound`. The budget is the CPU time the predicate uses, counted
+from the call. Waiting for a processor on a busy host is never charged. A
+lookup still undecided 30 seconds plus one budget after it reaches the
+publisher is denied as an overrun, whether its predicate is blocked or it is
+waiting behind other lookups. The publisher queues up to 256 lookups for its
+admission workers and denies more with `LookupError.NotFound`. After a trap or
+an overrun, it abandons the result, records a local publication-filter event
+and continues serving requests. A full queue records one event for each
+publication it denies, and no more for that publication until the queue has
+emptied. The publisher also denies a lookup when it cannot start a thread to
+run the predicate. It records one such event for each publication until a
+worker runs again. `std.net.cluster.watch()` signals the change. The
+publisher's `cluster.snapshot().filter_events` holds the latest 64 events in
+order. Each `PublicationFilterEvent` carries the publication `name`, the
+requesting `peer` in `NodeId.display()` form and a `reason` of `"trap"`,
+`"budget"`, `"queue_full"` or `"no_worker"`.
+
+The node reads these deployment settings once at startup.
+
+- `HEW_NODE_FILTER_BUDGET_MS` sets the per-evaluation budget in milliseconds
+  of CPU time (default 50). Windows measures CPU time in ticks of about
+  16 ms and allows one more tick.
+- `HEW_NODE_GRANT_LIMIT` sets the maximum simultaneous grants per recipient
+  node identity (default 64, capped at 255). Lookup grants and explicit
+  session exports share the node's 256 slots. Opening another connection
+  does not increase a recipient's quota.
+
+Both settings accept positive 32-bit unsigned integers. Missing, malformed
+or zero values select the defaults. Only after visibility and type admission
+can a remote lookup return `LookupError.AtCapacity`, meaning the publication
+exists but the recipient or node has no free grant slot. An excluded peer
+still receives only `LookupError.NotFound`.
 
 ### Membership and naming observation
 

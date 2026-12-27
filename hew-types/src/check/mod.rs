@@ -3271,6 +3271,7 @@ impl Checker {
             shadowed_method_type_param_reports: self.shadowed_method_type_param_reports.clone(),
             generic_requirements: self.generic_requirements.clone(),
             generic_fn_instantiation_sites: self.generic_fn_instantiation_sites.clone(),
+            unbounded_instantiations: self.unbounded_instantiations.clone(),
             method_call_rewrites: self.method_call_rewrites.clone(),
             serial_layouts: self.serial_layouts.clone(),
             resolved_calls: self.resolved_calls.clone(),
@@ -4091,6 +4092,7 @@ impl Checker {
         // Refine the final table while the producer and call environments
         // are still available to the transfer and suspension checks.
         let generator_views = self.settle_generator_types(&mut resolved_expr_types);
+        self.mark_unbounded_instantiations();
         let mut suspension_effects = self.finish_suspension_effects(&callable_argument_flows);
         self.finish_actor_callbacks(&mut suspension_effects);
         let mut resolved_call_type_args = std::mem::take(&mut self.call_type_args);

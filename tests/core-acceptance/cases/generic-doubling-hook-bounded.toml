@@ -1,0 +1,12 @@
+[[case]]
+id = "generic-doubling-hook-bounded"
+intent = "A runtime hook that calls a bounded instance of a function on a refused doubling chain is refused for the chain alone, not reported as suspending"
+source = "cases/generic-doubling-hook-bounded.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 108
+column = 13

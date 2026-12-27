@@ -13,6 +13,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 type Actuals = HashMap<ParamHead, Ty>;
+/// Type arguments by binder, in binder order.
+type Arguments = Vec<(ParamHead, Ty)>;
 
 #[derive(Clone, Copy)]
 struct Application<'a> {
@@ -35,6 +37,10 @@ pub(in crate::check) fn contains_type(ty: &Ty, needle: &Ty) -> bool {
 /// How many times one chain of instances may ask for a larger instance of the
 /// same body before it counts as polymorphic recursion.
 const MAX_INSTANCE_GROWTH: usize = 4;
+
+/// The instances on refused chains whose search for the specialization
+/// bound is kept. Past it, an instance is solved in full.
+const MAX_BOUND_SEARCH: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Demand {
@@ -428,6 +434,8 @@ struct Node {
     witness: Option<String>,
     parent: Option<usize>,
     expanding: bool,
+    /// The size of the instance's arguments.
+    size: usize,
 }
 
 #[derive(Clone, Default)]
@@ -523,6 +531,9 @@ pub(super) struct EffectSolver<'a> {
     expanded: usize,
     changed: VecDeque<usize>,
     values: RefCell<OriginEnvironments>,
+    /// Whether the calls of an instance on a refused chain reach the
+    /// specialization bound, by its body and arguments.
+    reaching: RefCell<HashMap<(crate::DefId, Arguments), bool>>,
 }
 
 impl<'a> EffectSolver<'a> {
@@ -641,6 +652,7 @@ impl<'a> EffectSolver<'a> {
             nodes,
             changed: VecDeque::new(),
             values: RefCell::new(values),
+            reaching: RefCell::default(),
         };
         // Seed roots before answering any query, so hash-map iteration cannot
         // change which suspending dependency supplies a diagnostic witness.
@@ -693,22 +705,12 @@ impl<'a> EffectSolver<'a> {
         self.intern_dependency(instance, None)
     }
 
-    fn intern_dependency(&mut self, mut instance: Instance, parent: Option<usize>) -> usize {
-        // The program is refused for a type this large, and classifying it
-        // takes time that grows with it.
-        let oversized = instance
-            .arguments
-            .iter()
-            .any(|(_, ty)| ty_specialization_bound_violation(ty).is_some());
-        if oversized {
-            instance.arguments.clear();
-            instance.values = 0;
-            instance.unknown = true;
-        }
-        instance.arguments.retain_mut(|(parameter, ty)| {
+    /// Keep the arguments that the effects of `body` depend on.
+    fn demanded_arguments(&self, body: &EffectBody, arguments: &mut Vec<(ParamHead, Ty)>) {
+        arguments.retain_mut(|(parameter, ty)| {
             match self
                 .parameters
-                .get(&instance.body)
+                .get(body)
                 .and_then(|parameters| parameters.get(parameter))
             {
                 Some(Demand::Cleanup) => {
@@ -719,6 +721,95 @@ impl<'a> EffectSolver<'a> {
                 None => false,
             }
         });
+    }
+
+    /// Keep the arguments of `instance` that its body's effects depend on.
+    /// Whether the instance meets the specialization bound, now or through
+    /// the calls of a chain the program is refused for.
+    fn erase_arguments(&self, instance: &mut Instance) -> bool {
+        // The program is refused for a type this large, and classifying it
+        // takes time that grows with it.
+        let mut oversized = instance
+            .arguments
+            .iter()
+            .any(|(_, ty)| ty_specialization_bound_violation(ty).is_some());
+        if !oversized {
+            self.demanded_arguments(&instance.body, &mut instance.arguments);
+            // Following such a chain to the bound classifies types of a
+            // thousand parts at each call; the answer is the one at the bound.
+            oversized = match &instance.body {
+                EffectBody::Declaration(body) => {
+                    !instance.arguments.is_empty()
+                        && self
+                            .checker
+                            .unbounded_instantiations
+                            .declarations
+                            .contains(body)
+                        && self.reaches_bound(*body, {
+                            let mut arguments = instance.arguments.clone();
+                            arguments.sort_by_key(|(parameter, _)| parameter.id);
+                            arguments
+                        })
+                }
+                _ => false,
+            };
+        }
+        if oversized {
+            instance.arguments.clear();
+            instance.values = 0;
+            instance.unknown = true;
+        }
+        oversized
+    }
+
+    /// Whether the generic calls from `body` with `arguments` reach an
+    /// instance past the specialization bound, keeping at each call only
+    /// the arguments its effects depend on, as the solver does. An instance
+    /// still being searched, or one past the search budget, answers no: it
+    /// is then solved in full.
+    fn reaches_bound(&self, body: crate::DefId, arguments: Arguments) -> bool {
+        let key = (body, arguments);
+        if let Some(reaches) = self.reaching.borrow().get(&key) {
+            return *reaches;
+        }
+        if self.reaching.borrow().len() >= MAX_BOUND_SEARCH {
+            return false;
+        }
+        self.reaching.borrow_mut().insert(key.clone(), false);
+        let actuals = key.1.iter().cloned().collect::<Actuals>();
+        // Only the calls this body makes itself: a closure in it is a body
+        // of its own, which need not run.
+        let calls = self
+            .calls
+            .get(&EffectBody::Declaration(body))
+            .into_iter()
+            .flatten()
+            .filter_map(|(site, _)| site.authored_span())
+            .map(|span| (span.start, span.end))
+            .collect::<HashSet<_>>();
+        let reaches = self
+            .checker
+            .unbounded_callees(body, &actuals)
+            .into_iter()
+            .filter(|(call, _)| calls.contains(call))
+            .any(|(_, (callee, substitution))| {
+                let mut arguments: Vec<_> = substitution.into_iter().collect();
+                if arguments
+                    .iter()
+                    .any(|(_, ty)| ty_specialization_bound_violation(ty).is_some())
+                {
+                    return true;
+                }
+                self.demanded_arguments(&EffectBody::Declaration(callee), &mut arguments);
+                arguments.sort_by_key(|(parameter, _)| parameter.id);
+                !arguments.is_empty() && self.reaches_bound(callee, arguments)
+            });
+        self.reaching.borrow_mut().insert(key, reaches);
+        reaches
+    }
+
+    fn intern_dependency(&mut self, mut instance: Instance, parent: Option<usize>) -> usize {
+        let oversized = self.erase_arguments(&mut instance);
         if !self.value_parameters.contains(&instance.body)
             && !instance.arguments.iter().any(|(_, ty)| {
                 self.checker
@@ -748,7 +839,8 @@ impl<'a> EffectSolver<'a> {
         };
         let mut expanding = oversized;
         // The sizes of this body's instances on the way here, newest first.
-        let mut sizes = vec![self.instance_size(&instance)];
+        let size = self.instance_size(&instance);
+        let mut sizes = vec![size];
         while let Some(id) = ancestor {
             let previous = &self.instances[id];
             if previous.body == instance.body
@@ -777,7 +869,7 @@ impl<'a> EffectSolver<'a> {
                 break;
             }
             if previous.body == instance.body {
-                sizes.push(self.instance_size(previous));
+                sizes.push(self.nodes[id].size);
             }
             ancestor = self.nodes[id].parent;
         }
@@ -798,6 +890,7 @@ impl<'a> EffectSolver<'a> {
         self.nodes.push(Node {
             parent,
             expanding,
+            size,
             ..Node::default()
         });
         id

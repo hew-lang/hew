@@ -3032,6 +3032,9 @@ pub(super) struct GenericCallEdge {
     pub(super) callee: crate::DefId,
     pub(super) dispatch: Dispatch,
     pub(super) substitution: HashMap<crate::ParamHead, Ty>,
+    /// The start and end of the call in its caller's source, when one is
+    /// written there.
+    pub(super) call: Option<(usize, usize)>,
     /// The caller is a default inherited by an impl for concrete types, which
     /// answers for the comparisons this call reaches where it is written.
     pub(super) settled: bool,
@@ -4142,6 +4145,9 @@ pub struct Checker {
     /// Every generic function call site observed while checking bodies, in
     /// source order. Consumed alongside `generic_requirements`.
     pub(super) generic_fn_instantiation_sites: Vec<GenericFnInstantiationSite>,
+    /// The generic functions on a call chain whose instances grow past a
+    /// specialization bound. The program is refused for each.
+    pub(super) unbounded_instantiations: super::expressions::UnboundedInstantiations,
     /// Channel method call rewrites deferred until after inference completes.
     /// Keyed by call-site span so repeated traversal of the same site is
     /// idempotent (last write wins, which is fine since the inner type is the
@@ -5238,6 +5244,7 @@ impl Checker {
             shadowed_method_type_param_reports: HashSet::new(),
             generic_requirements: HashMap::new(),
             generic_fn_instantiation_sites: Vec::new(),
+            unbounded_instantiations: super::expressions::UnboundedInstantiations::default(),
             method_call_rewrites: HashMap::new(),
             serial_layouts: HashMap::new(),
             resolved_calls: HashMap::new(),

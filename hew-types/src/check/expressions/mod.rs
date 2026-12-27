@@ -26,7 +26,9 @@ mod binary_chain;
 mod compile_time;
 mod generics_eq;
 pub use generics_eq::specialization_bound_violation;
-pub(super) use generics_eq::{ty_specialization_bound_violation, MAX_TRAIT_PROOF_QUERIES};
+pub(super) use generics_eq::{
+    ty_specialization_bound_violation, UnboundedInstantiations, MAX_TRAIT_PROOF_QUERIES,
+};
 mod places_moves;
 mod stack_hints;
 pub(in crate::check) mod synthesize;

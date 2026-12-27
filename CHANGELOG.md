@@ -140,6 +140,9 @@
 
 ### Fixed
 
+- A chain of generic calls that doubles its type argument is refused in less
+  than half the time. The checker used to classify the doubled types at every
+  call, up to the bound, before refusing the program.
 - A body in a generic impl renders or dispatches through a conditional impl its
   bounds satisfy: with `impl<T: Display> Display for Wrap<T>`, `f"{self}"` in an
   inherited trait default, an override or an inherent method of

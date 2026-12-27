@@ -28,6 +28,15 @@ type GenericInstantiation = (crate::DefId, BTreeMap<crate::ParamHead, Ty>);
 type GenericDemands = HashMap<Option<crate::DefId>, Vec<GenericRequirement>>;
 type GenericEdges = HashMap<crate::DefId, Vec<GenericCallEdge>>;
 
+/// The functions on a call chain whose instances grow past a specialization
+/// bound, and the generic calls that chain was found in. The program is
+/// refused for each chain.
+#[derive(Debug, Clone, Default)]
+pub(in crate::check) struct UnboundedInstantiations {
+    pub(in crate::check) declarations: HashSet<crate::DefId>,
+    edges: GenericEdges,
+}
+
 /// Why a trait call selects no body.
 enum SelectionFailure {
     /// It selects by a type that a concrete application leaves abstract.
@@ -941,6 +950,7 @@ impl Checker {
                     callee: site.callee,
                     dispatch: site.dispatch,
                     substitution: substitution.clone(),
+                    call: Some((site.span.start, site.span.end)),
                     settled: rooted,
                     counted: rooted && inheriting.is_none(),
                 });
@@ -981,6 +991,7 @@ impl Checker {
                             .iter()
                             .map(|param| (*param, Ty::param(*param)))
                             .collect(),
+                        call: None,
                         settled: false,
                         counted: false,
                     });
@@ -2022,16 +2033,7 @@ impl Checker {
         settled: Option<&GenericRequirementMemo>,
     ) -> (GenericDemands, GenericEdges) {
         let mut generic = settled.map_or_else(HashMap::new, |settled| settled.generic.clone());
-        // Every edge stays in the memo: a root's impl can fill a slot that a
-        // dependency dispatches to.
-        let (mut roots, mut edges) =
-            self.partition_generic_instantiation_sites(sites, settled.is_none());
-        for (caller, calls) in settled.into_iter().flat_map(|settled| &settled.edges) {
-            edges
-                .entry(*caller)
-                .or_default()
-                .extend(calls.iter().cloned());
-        }
+        let (mut roots, edges) = self.generic_call_graph(sites, settled);
         let mut requirements = self.settle_generic_requirements(requirements);
         let mut service =
             TypeFactService::new(self.type_fact_context_with_selection(), BTreeMap::new());
@@ -2113,6 +2115,87 @@ impl Checker {
             }
         }
         settled
+    }
+
+    /// The roots and call edges of `sites`, on top of a checkpoint's edges.
+    fn generic_call_graph(
+        &self,
+        sites: Vec<GenericFnInstantiationSite>,
+        settled: Option<&GenericRequirementMemo>,
+    ) -> (Vec<(Dispatch, PendingInstantiation)>, GenericEdges) {
+        // Every edge stays in the memo: a root's impl can fill a slot that a
+        // dependency dispatches to.
+        let (roots, mut edges) =
+            self.partition_generic_instantiation_sites(sites, settled.is_none());
+        for (caller, calls) in settled.into_iter().flat_map(|settled| &settled.edges) {
+            edges
+                .entry(*caller)
+                .or_default()
+                .extend(calls.iter().cloned());
+        }
+        (roots, edges)
+    }
+
+    /// Mark the functions on each call chain whose instances have no practical
+    /// end, before effects are solved. Following such a chain to the type
+    /// bound means classifying types of a thousand parts at every call, and
+    /// [`Self::finalize_generic_requirements`] refuses the program for it.
+    /// The calls of a demand that is only settled there can reach a limit
+    /// this does not, never the reverse.
+    pub(in crate::check) fn mark_unbounded_instantiations(&mut self) {
+        let memo = self.finalization_memo.shared();
+        let settled = memo.as_ref().map(|memo| &memo.generics);
+        let sites = self
+            .generic_fn_instantiation_sites
+            .iter()
+            .filter(|site| settled.is_none_or(|settled| !settled.sites.contains(&site.key())))
+            .cloned()
+            .collect();
+        let (roots, edges) = self.generic_call_graph(sites, settled);
+        let requirements =
+            settled.map_or_else(GenericDemands::new, |settled| settled.generic.clone());
+        let mut graph = InstanceGraph {
+            edges: &edges,
+            requirements: &requirements,
+            ids: HashMap::new(),
+            nodes: Vec::new(),
+        };
+        let declarations: HashSet<_> = roots
+            .iter()
+            .filter_map(|(dispatch, root)| self.instantiation_limit(*dispatch, root, &mut graph))
+            .flat_map(|(chain, _)| chain)
+            .collect();
+        self.unbounded_instantiations = UnboundedInstantiations {
+            edges: if declarations.is_empty() {
+                GenericEdges::new()
+            } else {
+                edges
+            },
+            declarations,
+        };
+    }
+
+    /// The generic instances `declaration` calls under `actuals`, when it is
+    /// on a chain the program is refused for.
+    /// Each is reached through the direct call written at its start and end.
+    pub(in crate::check) fn unbounded_callees(
+        &self,
+        declaration: crate::DefId,
+        actuals: &HashMap<crate::ParamHead, Ty>,
+    ) -> Vec<((usize, usize), Instance)> {
+        self.unbounded_instantiations
+            .edges
+            .get(&declaration)
+            .into_iter()
+            .flatten()
+            // A trait call reaches the body its receiver selects.
+            .filter(|edge| matches!(edge.dispatch, Dispatch::Direct))
+            .filter_map(|edge| {
+                let call = edge.call?;
+                let instance = self.instantiate_call_edge(edge, actuals).ok().flatten()?;
+                Some((call, instance))
+            })
+            .collect()
     }
 
     /// Refuse, at its call, each application whose instances have no practical

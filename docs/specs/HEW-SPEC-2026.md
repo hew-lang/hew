@@ -8102,6 +8102,12 @@ waits for the peer's acknowledgement, and a value of a local actor type can
 name a remote pid, so `link` and `monitor` may suspend and a deferred action
 cannot call them. `unlink` and `MonitorRef.close()` return at once.
 
+A linked crash takes effect between handlers. A handler that is running, or
+parked at a wait, finishes first, and unless it removed the link the linked
+actor then crashes without starting the next one. To act on a failure while a
+handler waits, make that wait depend on the other actor's reply or on a
+deadline.
+
 Once `unlink(pid)` returns, no link the caller had to `pid` can crash it or run
 its `#[on(link)]` hook, even if the target crashed first and the notice is still
 queued. For a supervised role this covers every occupant the caller linked to
@@ -8122,11 +8128,6 @@ removes the link and leaves the actor running. The choice is written at the
 call as a variant of `LinkPartition`, `Crash` being the default, so the link a
 call makes is known where it is made. A crash of the target is fatal under
 either choice, and a local link has no partition.
-
-A linked crash takes effect between handlers. A handler that is running, or
-parked at a wait, finishes first, and the linked actor then crashes without
-starting the next one. To act on a failure while a handler waits, make that
-wait depend on the other actor's reply or on a deadline.
 
 Their operand, and `unlink`'s, is an actor. A supervisor handle, a tree or a
 nested supervisor role, is refused at compile time, directly, through a

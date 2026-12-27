@@ -1603,29 +1603,29 @@ fn notify_parked_worker_inner(sched: &Scheduler, start: usize) -> Option<usize> 
     // parker cache lines.
     if sched.worker_count <= 64 {
         let mut mask = sched.parked_mask.load(Ordering::Acquire);
-        if mask != 0 {
-            while mask != 0 {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "start < worker_count <= 64 fits in u32"
-                )]
-                let rotated = mask.rotate_right(start as u32);
-                let offset = rotated.trailing_zeros() as usize;
-                let idx = (start + offset) % 64;
-                if idx < sched.worker_count && sched.parkers[idx].notify_one_if_parked() {
-                    sched
-                        .parked_mask
-                        .fetch_and(!(1u64 << idx), Ordering::Release);
-                    return Some(idx);
-                }
-                mask &= !(1u64 << idx);
+        while mask != 0 {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "start < worker_count <= 64 fits in u32"
+            )]
+            let rotated = mask.rotate_right(start as u32);
+            let offset = rotated.trailing_zeros() as usize;
+            let idx = (start + offset) % 64;
+            if idx < sched.worker_count && sched.parkers[idx].notify_one_if_parked() {
+                sched
+                    .parked_mask
+                    .fetch_and(!(1u64 << idx), Ordering::Release);
+                return Some(idx);
             }
-            return None;
+            mask &= !(1u64 << idx);
         }
     }
 
-    // Fallback for >64 workers or test-constructed schedulers where
-    // `parker.parked` was set directly without setting `parked_mask`.
+    // The mask is a hint. The clear above runs after the parker's mutex is
+    // released, so it can land on a worker that already ran and parked again,
+    // and a worker woken through its inbox keeps its bit until it runs. A
+    // mask that names nobody parked therefore proves nothing: ask each parker.
+    // This is also the path for more than 64 workers.
     for offset in 0..sched.worker_count {
         let idx = (start + offset) % sched.worker_count;
         if sched.parkers[idx].notify_one_if_parked() {
@@ -3908,6 +3908,21 @@ mod tests {
         sched.parkers[id].parked.store(true, Ordering::SeqCst);
         sched.parked_mask.fetch_or(1 << id, Ordering::SeqCst);
         sched.parked_workers.store(1, Ordering::SeqCst);
+    }
+
+    /// A worker can park again before the notifier that woke it clears its
+    /// mask bit, which leaves it asleep with the bit clear. Another worker's
+    /// stale bit must not then hide it from the next wake.
+    #[test]
+    fn a_parked_worker_is_woken_after_a_late_clear_dropped_its_mask_bit() {
+        let (sched, _local0, _local1) = two_worker_scheduler();
+        // Worker 0 parked again; the late clear took its bit.
+        sched.parkers[0].parked.store(true, Ordering::SeqCst);
+        sched.parked_workers.store(1, Ordering::SeqCst);
+        // Worker 1 was woken through its inbox and has not yet run.
+        sched.parked_mask.fetch_or(1 << 1, Ordering::SeqCst);
+        assert_eq!(notify_parked_worker(&sched, 1), Some(0));
+        assert!(!sched.parkers[0].parked.load(Ordering::SeqCst));
     }
 
     /// A peer's run queue, its LIFO-slot occupant and its deque, is taken

@@ -731,6 +731,9 @@
 - A stalled program cancels a turn that was resuming when the stall asked
   and that then waits again. The request found the turn running, woke
   nobody, and the turn parked for good with its cancellation still pending.
+- A send wakes a parked worker even when the scheduler's record of parked
+  workers is out of date. With spinning off (`HEW_SPIN=0`, or more workers
+  than cores) the work could wait until a busy worker finished its turn.
 
 ### Changed
 

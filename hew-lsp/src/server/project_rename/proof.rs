@@ -91,6 +91,14 @@ impl Names {
         }
     }
 
+    fn spelled(&self, spelling: Spelling) -> &str {
+        match spelling {
+            Spelling::Old => &self.old,
+            Spelling::OldLabel => self.old.trim_start_matches('_'),
+            Spelling::New => &self.new,
+        }
+    }
+
     /// Whether some identifier of `source` has one of the names.
     pub(super) fn occur_in(&self, source: &str) -> bool {
         (source.contains(&self.old)
@@ -119,6 +127,9 @@ pub(super) struct Target {
     parameter: bool,
     /// A trait and its implementations declare a method together.
     in_trait: bool,
+    /// A type satisfies a trait by declaring its methods, so a file can depend
+    /// on this name without writing it.
+    is_method: bool,
 }
 
 impl Target {
@@ -461,7 +472,8 @@ impl Sightings {
                     path,
                     format!(
                         "line {} also uses `{}`, and this rename would not change it",
-                        sighting.line, names.old
+                        sighting.line,
+                        names.spelled(sighting.spelling)
                     ),
                 ));
             }
@@ -515,11 +527,7 @@ impl Sightings {
                 label: moved(&sighting.meaning.label),
             };
             if found != expected {
-                let spelled = if sighting.spelling == Spelling::New {
-                    &names.new
-                } else {
-                    &names.old
-                };
+                let spelled = names.spelled(sighting.spelling);
                 return Err(refused(
                     path,
                     format!(
@@ -587,7 +595,8 @@ pub(super) struct Proof {
     names: Names,
     target: Option<Target>,
     edits: Edits,
-    /// The files to check, all of which have one of the names.
+    /// The files to check: those with one of the names, and for a method
+    /// every file.
     files: BTreeMap<PathBuf, Source>,
     overlay: hew_compile::SourceSet,
     /// Everything a use from another file depends on.
@@ -609,6 +618,7 @@ fn target(
     token: OffsetSpan,
 ) -> Option<Target> {
     let mut reader = Reader::new(&query.path, checked, overlay)?;
+    let output = reader.output;
     let resolution = reader.resolution(token)?;
     let Referent::Written(source, span) = reader.referent(resolution)? else {
         return None;
@@ -641,6 +651,7 @@ fn target(
         }),
         parameter: local && identity::is_callable_parameter(parsed, span),
         in_trait,
+        is_method: is_method(output, resolution),
         source,
         span,
     })
@@ -733,7 +744,9 @@ pub(super) fn prepare(
             .as_ref()
             .is_some_and(|target| target.within.is_some());
         for (path, source) in &sources {
-            if files.contains_key(path) || !names.occur_in(&source.text) {
+            if files.contains_key(path)
+                || !(names.occur_in(&source.text) || target.as_ref().is_some_and(|it| it.is_method))
+            {
                 continue;
             }
             // Only an argument label names a parameter from another file.
@@ -768,7 +781,7 @@ fn labels_an_argument(source: &str, names: &Names) -> bool {
         .any(|label| {
             matches!(
                 names.spelling(source.get(label.clone()).unwrap_or_default()),
-                Some(Spelling::Old | Spelling::OldLabel)
+                Some(_)
             )
         })
 }

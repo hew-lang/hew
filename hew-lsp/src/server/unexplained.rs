@@ -94,8 +94,8 @@ impl Place {
     pub(super) fn can_name_local(self, labelled: bool, beside: bool) -> bool {
         match self {
             Place::ArgumentLabel => labelled,
-            Place::Member | Place::Label => false,
-            Place::Other => beside,
+            Place::Member => false,
+            Place::Label | Place::Other => beside,
         }
     }
 }
@@ -124,6 +124,14 @@ pub(super) fn identifiers(
             labels.extend(starts);
         }
     }
+    // The checker explains every label that a program can use, so the ones it
+    // leaves in a file without errors only declare something: a parameter
+    // without a body, or a field of a variant.
+    let clean = doc.parse_result.errors.is_empty()
+        && doc
+            .type_output
+            .as_ref()
+            .is_some_and(|output| output.errors.is_empty() && !output.resolutions.is_empty());
     let mut found = Vec::new();
     for (index, (role, span)) in tokens.iter().enumerate() {
         let span = *span;
@@ -148,7 +156,7 @@ pub(super) fn identifiers(
             } else if labels.contains(&span.start) {
                 Some(Place::ArgumentLabel)
             } else if matches!(tokens.get(index + 1), Some((TokenRole::Colon, _))) {
-                Some(Place::Label)
+                (!clean).then_some(Place::Label)
             } else {
                 Some(Place::Other)
             };

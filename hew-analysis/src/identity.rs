@@ -5,6 +5,8 @@
 //! occurrence, and declaration identity comes from the checker rather than
 //! from a rendered name.
 
+use std::collections::HashSet;
+
 use hew_parser::ast::{FnDecl, Item, Param, RecordKind, Symbol, TraitItem, TypeBodyItem};
 use hew_parser::ParseResult;
 use hew_types::check::scope::{Binding, Resolution};
@@ -421,8 +423,12 @@ pub fn field_declaration_at(
     parsed: &ParseResult,
     offset: usize,
 ) -> Option<(OffsetSpan, Resolution)> {
+    let (word, _) = crate::util::simple_word_at_offset(source, offset)?;
     for (owner, definition) in &output.type_defs {
-        for index in 0..definition.field_order.len() {
+        for (index, name) in definition.field_order.iter().enumerate() {
+            if *name != word {
+                continue;
+            }
             let resolution = Resolution::Field(*owner, u32::try_from(index).ok()?);
             let Some(target) = declaration_target(output, resolution) else {
                 continue;
@@ -452,41 +458,92 @@ pub fn declaration_at(
     if let Some(field) = field_declaration_at(output, source, parsed, offset) {
         return Some(field);
     }
-    output.defs.ids().find_map(|id| {
-        let resolution = match Binding::of_item(&output.defs, id) {
-            Some(Binding::Type(owner) | Binding::Actor(owner)) => Resolution::Nominal(owner),
-            Some(
-                Binding::Fn(id) | Binding::Const(id) | Binding::Trait(id) | Binding::Predicate(id),
-            ) => Resolution::Def(id),
-            None if matches!(
-                output.defs.kind(id),
-                DeclarationKind::ActorReceive
-                    | DeclarationKind::ActorMethod
-                    | DeclarationKind::ImplMethod
-                    | DeclarationKind::TraitMethod
-            ) =>
-            {
-                Resolution::Member(id)
-            }
-            None if matches!(
-                output.defs.kind(id),
-                DeclarationKind::Variant | DeclarationKind::MachineState
-            ) =>
-            {
-                let owner = hew_types::NominalId::of_declaration(output.defs.owner(id)?);
-                Resolution::Variant(
-                    hew_types::TypeHead::of_declaration(&output.defs, owner),
-                    output.defs.site(id)?.ordinal(),
-                )
-            }
-            Some(Binding::Module(_) | Binding::Builtin(_)) | None => return None,
-        };
+    let (word, _) = crate::util::simple_word_at_offset(source, offset)?;
+    let named = |id: &DefId| output.defs.name(*id).as_str() == word;
+    let declared = |id: DefId, resolution: Resolution| {
         let target = declaration_target(output, resolution)?;
         if target.occurrence.module() != output.defs.root_module() {
             return None;
         }
         let span = declaration_name_span(source, parsed, &target)?;
-        (span.start <= offset && offset <= span.end).then_some((span, resolution))
+        (output.defs.site(id).is_some() && span.start <= offset && offset <= span.end)
+            .then_some((span, resolution))
+    };
+    output
+        .defs
+        .ids()
+        .filter(named)
+        .find_map(|id| {
+            let resolution = match Binding::of_item(&output.defs, id) {
+                Some(Binding::Type(owner) | Binding::Actor(owner)) => Resolution::Nominal(owner),
+                Some(
+                    Binding::Fn(id)
+                    | Binding::Const(id)
+                    | Binding::Trait(id)
+                    | Binding::Predicate(id),
+                ) => Resolution::Def(id),
+                None if matches!(
+                    output.defs.kind(id),
+                    DeclarationKind::ActorReceive
+                        | DeclarationKind::ActorMethod
+                        | DeclarationKind::ImplMethod
+                        | DeclarationKind::TraitMethod
+                ) =>
+                {
+                    Resolution::Member(id)
+                }
+                Some(Binding::Module(_) | Binding::Builtin(_)) | None => return None,
+            };
+            declared(id, resolution)
+        })
+        // A handler's message variant is written where the handler is, so the
+        // handler comes first.
+        .or_else(|| {
+            output.defs.ids().filter(named).find_map(|id| {
+                if !matches!(
+                    output.defs.kind(id),
+                    DeclarationKind::Variant | DeclarationKind::MachineState
+                ) {
+                    return None;
+                }
+                let owner = hew_types::NominalId::of_declaration(output.defs.owner(id)?);
+                let head = hew_types::TypeHead::of_declaration(&output.defs, owner);
+                declared(
+                    id,
+                    Resolution::Variant(head, output.defs.site(id)?.ordinal()),
+                )
+            })
+        })
+}
+
+/// The methods of the type that declares `method`.
+#[must_use]
+pub fn sibling_methods(output: &TypeCheckOutput, method: DefId) -> Option<HashSet<String>> {
+    let owner = output.defs.owner(method)?;
+    let mut names: HashSet<String> = output
+        .defs
+        .members_of_kind(owner, DeclarationKind::ImplMethod)
+        .map(|id| output.defs.name(id).to_string())
+        .collect();
+    if let Some(definition) = output
+        .type_defs
+        .get(&hew_types::NominalId::of_declaration(owner))
+    {
+        names.extend(definition.methods.keys().cloned());
+    }
+    Some(names)
+}
+
+/// Whether a type with these `methods` declares every method of the trait that
+/// `slot` belongs to: such a type satisfies the trait without an `impl`, and a
+/// call through the trait can reach the type's method.
+#[must_use]
+pub fn can_fill_slot(output: &TypeCheckOutput, methods: &HashSet<String>, slot: DefId) -> bool {
+    output.defs.owner(slot).is_some_and(|owner| {
+        output
+            .defs
+            .members_of_kind(owner, DeclarationKind::TraitMethod)
+            .all(|id| methods.contains(output.defs.name(id).as_str()))
     })
 }
 

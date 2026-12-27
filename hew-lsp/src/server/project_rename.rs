@@ -243,6 +243,16 @@ fn check_batched(source: &Source, batch: &mut hew_compile::SourceAnalysisBatch) 
     checked_frontend(source, state)
 }
 
+fn message_of(diagnostic: &hew_compile::FrontendDiagnostic) -> String {
+    use hew_compile::FrontendDiagnosticKind as Kind;
+    match &diagnostic.kind {
+        Kind::Message(error) => error.message.clone(),
+        Kind::Parse(error) => error.message.clone(),
+        Kind::Type(error) => error.message.clone(),
+        Kind::Hir(error) => error.kind.code().to_string(),
+    }
+}
+
 fn checked_frontend(source: &Source, mut state: hew_compile::DocumentFrontendState) -> Checked {
     let dependencies = state
         .program
@@ -296,7 +306,13 @@ fn checked_frontend(source: &Source, mut state: hew_compile::DocumentFrontendSta
             .iter()
             .filter(|diagnostic| !hew_compile::is_warning_diagnostic(diagnostic))
             .count(),
-        failure: state.stopped.map(|failure| failure.message),
+        failure: state.stopped.map(|failure| {
+            state
+                .diagnostics
+                .iter()
+                .find(|diagnostic| !hew_compile::is_warning_diagnostic(diagnostic))
+                .map_or(failure.message, message_of)
+        }),
         resolved,
         dependencies,
         imports,
@@ -1032,6 +1048,12 @@ fn prepare_rename(
             ),
         ));
     }
+    if declares_main(&checked, offset) {
+        return Err(refused(
+            &path,
+            "a program starts at its `main`, so `main` cannot have another name",
+        ));
+    }
     let prepared = if let Some(target) = selected(&checked, uri, offset) {
         PreparedRename::Project(ProjectRenameInputs {
             query,
@@ -1066,6 +1088,32 @@ fn prepare_rename(
         }
     };
     Ok(Some(prepared))
+}
+
+/// Whether the name at `offset` stands for a function `main`.
+fn declares_main(checked: &Checked, offset: usize) -> bool {
+    let Some(output) = &checked.doc.type_output else {
+        return false;
+    };
+    let source = &checked.doc.source;
+    hew_analysis::util::simple_word_at_offset(source, offset)
+        .filter(|(name, _)| name == "main")
+        .and_then(|(_, token)| {
+            hew_analysis::identity::resolution_at(output, 0, offset)
+                .filter(|(span, _)| *span == token)
+                .or_else(|| {
+                    hew_analysis::identity::declaration_at(
+                        output,
+                        source,
+                        &checked.doc.parse_result,
+                        offset,
+                    )
+                })
+        })
+        .is_some_and(|(_, resolution)| {
+            matches!(resolution, Resolution::Def(id)
+                if output.defs.kind(id) == hew_types::DeclarationKind::Function)
+        })
 }
 
 fn plan_project(

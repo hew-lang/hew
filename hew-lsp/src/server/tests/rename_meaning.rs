@@ -296,3 +296,72 @@ fn main() {
             .replace("P { v:", "P { w:")
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_depends_on_a_name_without_writing_it_refuses_the_rename() {
+    let workspace = Workspace::new(&[
+        (
+            "source.hew",
+            "pub trait Read { fn read(self) -> i64; }\n\
+             pub fn both<T: Read>(t: T) -> i64 { t.read() }\n",
+        ),
+        (
+            "item.hew",
+            "pub type Item { v: i64; }\n\
+             impl Item { pub fn read(self) -> i64 { self.v } }\n",
+        ),
+        (
+            "main.hew",
+            "import app.source;\nimport app.item;\n\
+             fn main() { println(source.both(item.Item { v: 4 })); }\n",
+        ),
+    ]);
+    for file in ["item.hew", "source.hew"] {
+        let message = workspace.refusal(file, "read(self)", "get").await;
+        assert!(message.contains("main.hew"), "{file}: {message}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parameter_does_not_take_over_a_label_in_another_file() {
+    let workspace = Workspace::new(&[
+        (
+            "lib.hew",
+            "pub fn first(kept: i64, _spare: i64) -> i64 { kept }\n",
+        ),
+        (
+            "main.hew",
+            "import app.lib;\nfn main() { println(lib.first(5, spare: 1)); }\n",
+        ),
+    ]);
+    let message = workspace.refusal("lib.hew", "kept", "spare").await;
+    assert!(message.contains("main.hew"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_entry_function_keeps_its_name() {
+    let workspace = Workspace::new(&[("main.hew", "fn main() { println(1); }\n")]);
+    let message = workspace.refusal("main.hew", "main", "start").await;
+    assert!(message.contains("starts at its `main`"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn declarations_without_an_identity_do_not_block_a_rename() {
+    let source = "\
+enum Shape { Circle { radius: i64; } Dot; }
+trait Grow { fn grow(self, by: i64) -> i64; }
+type Disc { width: i64; }
+fn main() {
+    let disc = Disc { width: 2 };
+    let shape = Shape.Circle { radius: 1 };
+    let r = match shape { .Circle { radius: r } => r, .Dot => 0 };
+    println(f\"{disc.width} {r}\");
+}
+";
+    for name in ["radius", "by"] {
+        assert_eq!(
+            renamed(source, "width", name).await,
+            source.replace("width", name)
+        );
+    }
+}

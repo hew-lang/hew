@@ -5,12 +5,13 @@ use tower_lsp_server::ls_types::{
     TextDocumentPositionParams, Uri, WorkDoneProgressParams, WorkspaceEdit,
 };
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use hew_analysis::OffsetSpan;
 use hew_parser::ast::Item;
 use hew_types::check::scope::Resolution;
 use hew_types::check::SpanKey;
+use hew_types::DeclarationKind;
 
 use super::super::unexplained::{identifiers, reference_leaf, tokens, Place};
 use super::super::{
@@ -395,6 +396,16 @@ fn local_scope(
     })
 }
 
+/// An identifier spelled like the name a search is about.
+struct Candidate {
+    location: Location,
+    /// The declarations it stands for, as the checker resolved it.
+    declarations: Vec<Location>,
+    /// It calls a trait method that the declaration can implement.
+    through_trait: bool,
+    unexplained: bool,
+}
+
 /// Sort every identifier in the analyzed documents that is spelled like the
 /// name at a position. Each document is checked on its own, so the
 /// declaration's place in its file is the identity that they share. This is
@@ -408,100 +419,208 @@ fn find_by_name(
 ) {
     let names = spellings(server, uri, position, declaration);
     let local = declaration.and_then(|declaration| local_scope(server, uri, position, declaration));
-    let candidates: Vec<(Location, Option<Place>)> = server
+    let methods = declaration.and_then(|declaration| methods_beside(server, declaration));
+    let implemented = declaration.and_then(|declaration| implemented_trait(server, declaration));
+    let uris: Vec<Uri> = server
         .documents
         .iter()
         .filter(|doc| names.iter().any(|name| doc.source.contains(name)))
-        .flat_map(|doc| {
-            let tokens = tokens(&doc.source);
-            let output = doc.type_output.as_ref();
-            let resolved: HashSet<usize> = output
+        .map(|doc| doc.key().clone())
+        .collect();
+    let mut candidates = Vec::new();
+    for uri in uris {
+        let Some(doc) = server.documents.get(&uri) else {
+            continue;
+        };
+        candidates.extend(
+            candidates_in(server, &uri, &doc, &names, methods.as_ref())
                 .into_iter()
-                .flat_map(|output| {
-                    output
-                        .resolutions
-                        .keys()
-                        .chain(output.argument_labels.keys())
-                        .chain(output.shorthand_field_labels.keys())
-                })
-                .filter(|key| key.module_idx == 0)
-                .filter_map(|key| {
-                    let whole = OffsetSpan {
-                        start: key.start,
-                        end: key.end,
-                    };
-                    reference_leaf(&tokens, whole).map(|leaf| leaf.start)
-                })
-                .collect();
-            let declared = |span: OffsetSpan| {
-                output.is_some_and(|output| {
-                    hew_analysis::identity::declaration_at(
-                        output,
-                        &doc.source,
-                        &doc.parse_result,
-                        span.start,
-                    )
-                    .is_some_and(|(declared, _)| declared == span)
-                })
-            };
-            identifiers(
-                &doc,
-                &tokens,
-                |name| names.iter().any(|wanted| wanted == name),
-                |span| resolved.contains(&span.start) || declared(span),
-            )
-            .into_iter()
-            .filter(|(span, place)| {
-                place.is_none_or(|place| {
-                    local.as_ref().is_none_or(|local| {
-                        let beside = local.uri == *doc.key() && local.item.contains(&span.start);
+                .filter(|(_, span, place)| {
+                    place.zip(local.as_ref()).is_none_or(|(place, local)| {
+                        let beside = local.uri == uri && local.item.contains(&span.start);
                         place.can_name_local(local.labelled, beside)
                     })
                 })
-            })
-            .map(|(span, place)| {
-                let range =
-                    offset_range_to_lsp(&doc.source, &doc.line_offsets, span.start, span.end);
-                (
-                    Location {
-                        uri: doc.key().clone(),
-                        range,
-                    },
-                    place,
-                )
-            })
-            .collect::<Vec<_>>()
+                .map(|(candidate, ..)| candidate),
+        );
+    }
+    // What a search by name says about a place that the checker explained
+    // does not count. A use by an import alias is spelled differently, so no
+    // candidate stands for it.
+    let explained: HashSet<_> = candidates
+        .iter()
+        .filter(|candidate| {
+            declaration.is_some()
+                || (!candidate.declarations.is_empty() && candidate.location.uri != *uri)
         })
+        .map(|candidate| key(&candidate.location))
         .collect();
-    let implemented = declaration.and_then(|declaration| implemented_trait(server, declaration));
-    for (candidate, place) in candidates {
-        if declaration == Some(&candidate) || found.references.contains(&candidate) {
-            continue;
-        }
-        let target = declaration
-            .and_then(|_| sole_definition(server, &candidate.uri, candidate.range.start));
-        // `Point { x }` names a field as well as the binding.
-        if declaration.is_some() && shorthand_field(server, &candidate).as_ref() == declaration {
-            found.references.push(candidate);
-            continue;
-        }
-        if target.is_some() && target.as_ref() == declaration {
-            if place.is_none() {
-                found.references.push(candidate);
-            } else {
-                found.guesses.push(candidate);
+    found
+        .references
+        .retain(|location| !explained.contains(&key(location)));
+    for candidate in candidates {
+        let Candidate {
+            location,
+            declarations,
+            through_trait,
+            unexplained,
+        } = candidate;
+        if declaration.is_some_and(|it| *it == location || declarations.contains(it)) {
+            found.references.push(location);
+        } else if unexplained {
+            let guess = declaration.is_some()
+                && sole_definition(server, &location.uri, location.range.start).as_ref()
+                    == declaration;
+            if guess {
+                found.guesses.push(location);
+            } else if !found.references.contains(&location) {
+                found.unresolved.push(location);
             }
-        } else if place.is_some()
-            || target.is_some_and(|target| {
+        } else if through_trait
+            || implemented.as_ref().is_some_and(|(uri, body)| {
                 // A call through the trait can reach this implementation.
-                target != candidate
-                    && implemented
-                        .as_ref()
-                        .is_some_and(|(uri, body)| *uri == target.uri && holds(body, &target.range))
+                declarations
+                    .iter()
+                    .any(|it| *it != location && *uri == it.uri && holds(body, &it.range))
             })
         {
-            found.unresolved.push(candidate);
+            found.unresolved.push(location);
         }
+    }
+}
+
+fn key(location: &Location) -> (String, u32, u32) {
+    let start = location.range.start;
+    (
+        location.uri.as_str().to_string(),
+        start.line,
+        start.character,
+    )
+}
+
+fn candidates_in(
+    server: &HewLanguageServer,
+    uri: &Uri,
+    doc: &DocumentState,
+    names: &[String],
+    methods: Option<&HashSet<String>>,
+) -> Vec<(Candidate, OffsetSpan, Option<Place>)> {
+    let tokens = tokens(&doc.source);
+    let output = doc.type_output.as_ref();
+    let mut resolved: HashMap<usize, (usize, Resolution)> = HashMap::new();
+    for (key, resolution) in output.iter().flat_map(|output| &output.resolutions) {
+        let whole = OffsetSpan {
+            start: key.start,
+            end: key.end,
+        };
+        let length = key.end - key.start;
+        if key.module_idx != 0 {
+            continue;
+        }
+        if let Some(leaf) = reference_leaf(&tokens, whole) {
+            let entry = resolved.entry(leaf.start).or_insert((length, *resolution));
+            if length < entry.0 {
+                *entry = (length, *resolution);
+            }
+        }
+    }
+    let label = |span: OffsetSpan| SpanKey {
+        start: span.start,
+        end: span.end,
+        module_idx: 0,
+    };
+    let declared = |span: OffsetSpan| {
+        let (declared, _) = hew_analysis::identity::declaration_at(
+            output?,
+            &doc.source,
+            &doc.parse_result,
+            span.start,
+        )?;
+        (declared == span).then_some(())
+    };
+    let found = identifiers(
+        doc,
+        &tokens,
+        |name| names.iter().any(|wanted| wanted == name),
+        |span| {
+            resolved.contains_key(&span.start)
+                || output.is_some_and(|output| {
+                    output.argument_labels.contains_key(&label(span))
+                        || output.shorthand_field_labels.contains_key(&label(span))
+                })
+                || declared(span).is_some()
+        },
+    );
+    let imports: Vec<_> = doc
+        .parse_result
+        .program
+        .items
+        .iter()
+        .filter(|(item, _)| matches!(item, Item::Import(_)))
+        .map(|(_, span)| span.clone())
+        .collect();
+    // Many uses share a resolution, and finding a declaration reads its file.
+    let mut known: HashMap<Resolution, Option<Location>> = HashMap::new();
+    let mut declaration_of = |span: OffsetSpan| {
+        let identity = || {
+            super::super::navigation::identity_definition_location(
+                uri,
+                doc,
+                span.start,
+                &server.documents,
+            )
+        };
+        match resolved.get(&span.start) {
+            Some((_, resolution)) => known.entry(*resolution).or_insert_with(identity).clone(),
+            None => identity(),
+        }
+    };
+    found
+        .into_iter()
+        .map(|(span, place)| {
+            let location = Location {
+                uri: uri.clone(),
+                range: offset_range_to_lsp(&doc.source, &doc.line_offsets, span.start, span.end),
+            };
+            let mut declarations = Vec::new();
+            if place.is_none() {
+                if imports.iter().any(|import| import.contains(&span.start)) {
+                    declarations.extend(sole_definition(server, uri, location.range.start));
+                } else {
+                    declarations.extend(declaration_of(span));
+                    // `Point { x }` names a field as well as the binding.
+                    declarations.extend(shorthand_field(server, &location));
+                }
+            }
+            let through_trait = methods.zip(output).is_some_and(|(methods, output)| {
+                matches!(
+                    resolved.get(&span.start),
+                    Some((_, Resolution::Def(slot) | Resolution::Member(slot)))
+                        if output.defs.kind(*slot) == DeclarationKind::TraitMethod
+                            && hew_analysis::identity::can_fill_slot(output, methods, *slot)
+                )
+            });
+            let candidate = Candidate {
+                location,
+                declarations,
+                through_trait,
+                unexplained: place.is_some(),
+            };
+            (candidate, span, place)
+        })
+        .collect()
+}
+
+/// The methods of the type whose method `declaration` names.
+fn methods_beside(server: &HewLanguageServer, declaration: &Location) -> Option<HashSet<String>> {
+    let doc = server.documents.get(&declaration.uri)?;
+    let output = doc.type_output.as_ref()?;
+    let at = position_to_offset(&doc.source, &doc.line_offsets, declaration.range.start);
+    match hew_analysis::identity::declaration_at(output, &doc.source, &doc.parse_result, at)? {
+        (_, Resolution::Member(id)) if output.defs.kind(id) == DeclarationKind::ImplMethod => {
+            hew_analysis::identity::sibling_methods(output, id)
+        }
+        _ => None,
     }
 }
 

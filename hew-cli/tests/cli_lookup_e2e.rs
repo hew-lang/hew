@@ -337,6 +337,46 @@ fn calls_that_go_through_a_trait_or_a_value_are_not_denied() {
 }
 
 #[test]
+fn a_type_that_fits_a_trait_can_be_called_through_it() {
+    let project = Project::new();
+    project.write(
+        "item.hew",
+        "pub trait Read { fn read(self) -> i64; }\n\
+         pub trait Seek { fn read(self) -> i64; fn seek(self) -> i64; }\n\
+         pub type Item { v: i64; }\n\
+         impl Item { pub fn read(self) -> i64 { self.v } }\n\
+         pub fn both<T: Read>(t: T) -> i64 { t.read() }\n\
+         pub fn other<T: Seek>(t: T) -> i64 { t.read() }\n",
+    );
+    let calls = project.json(&["query", "calls", &project.at("item.hew", "read", 2)]);
+    assert!(caller_names(&calls).is_empty());
+    assert_eq!(
+        places(&calls["unresolved"]),
+        [project.at("item.hew", "read", 3)]
+    );
+}
+
+#[test]
+fn answers_leave_out_what_only_shares_the_name() {
+    let project = Project::new();
+    project.write(
+        "bag.hew",
+        "pub type Bag { items: Vec<i64>; }\n\
+         impl Bag { pub fn len(self) -> i64 { self.items.len() } }\n\
+         pub fn by() -> i64 { 1 }\n\
+         pub fn free(by: i64) -> i64 { by }\n\
+         pub fn size(bag: Bag) -> i64 { let len = bag.len(); len + \"ab\".len() }\n",
+    );
+    let calls = project.json(&["query", "calls", &project.at("bag.hew", "len", 0)]);
+    assert_eq!(caller_names(&calls), ["size"]);
+    assert_eq!(calls["unresolved"], json!([]), "{calls}");
+    let by = project.at("bag.hew", "by", 0);
+    let refs = project.json(&["query", "refs", &by]);
+    assert_eq!(places(&refs["references"]), [by.as_str()]);
+    assert_eq!(refs["unresolved"], json!([]), "{refs}");
+}
+
+#[test]
 fn definition_hover_and_calls_follow_a_qualified_call() {
     let project = Project::new();
     let cursor = project.at("main.hew", "area", 0);

@@ -1,0 +1,20 @@
+// An inherent method fills a trait object's slot structurally when the type
+// meets the trait method's `where Self: Send`.
+trait Shout {
+    fn shout(self) -> i64 where Self: Send;
+}
+
+type Plain {
+    x: i64;
+}
+
+impl Plain {
+    fn shout(self) -> i64 {
+        self.x + 1
+    }
+}
+
+fn main() {
+    let d: dyn Shout = Plain { x: 41 };
+    println(d.shout());
+}

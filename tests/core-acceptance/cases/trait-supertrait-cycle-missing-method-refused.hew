@@ -1,0 +1,19 @@
+// A method neither trait of a cyclic supertrait hierarchy declares is
+// reported as missing, qualified, through a bound and on a trait object.
+trait Left: Right {
+    fn left(self) -> i64;
+}
+
+trait Right: Left {}
+
+fn _bound<T: Left>(value: T) -> i64 {
+    value.nope() + value.left()
+}
+
+fn _object(value: dyn Left) -> i64 {
+    value.nope()
+}
+
+fn main() {
+    Left.nope(1);
+}

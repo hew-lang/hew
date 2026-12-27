@@ -1155,6 +1155,7 @@ impl Checker {
                     // no second mismatch is reported for it.
                     if !self.dyn_slot_clauses_hold(
                         selection.declaration,
+                        &application,
                         concrete_type,
                         &substitution,
                         span,
@@ -1181,10 +1182,17 @@ impl Checker {
 
 impl Checker {
     /// Prove the clauses of the method `body` for `concrete`, which is coerced
-    /// at `span` to a trait object whose table holds `body`.
+    /// at `span` to a trait object whose `applied` table holds `body`.
+    ///
+    /// A trait impl's method carries its trait declaration's clauses as
+    /// receiver obligations. An inherent method that fills the slot
+    /// structurally carries none, so the slot's clauses are added here: the
+    /// trait's `where Self: ..` holds of every type coerced to the object,
+    /// whichever declaration supplies the body.
     fn dyn_slot_clauses_hold(
         &mut self,
         body: crate::DefId,
+        applied: &TraitRef,
         concrete: &Ty,
         substitution: &HashMap<crate::ParamHead, Ty>,
         span: &Span,
@@ -1192,11 +1200,18 @@ impl Checker {
         let Some(signature) = self.fn_sigs.get(&body) else {
             return true;
         };
-        let obligations = signature.receiver_obligations.clone();
+        let mut obligations = signature.receiver_obligations.clone();
         let method = signature.impl_method.as_ref().map_or_else(
             || self.defs.name(body).to_string(),
             |implementation| implementation.name.clone(),
         );
+        let fills_structurally = self
+            .impl_method_binders
+            .get(&body)
+            .is_some_and(|binders| binders.implemented_trait.is_none());
+        if fills_structurally {
+            obligations.extend(self.written_method_trait_obligations(applied, concrete, &method));
+        }
         for obligation in obligations {
             let subject = obligation.arg.substitute_type_params_parallel(substitution);
             let subject = self.normalize_for_use(&subject);

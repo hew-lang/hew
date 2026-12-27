@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-structural-where-self"
+intent = "An inherent method fills a `dyn` slot whose trait method declares `where Self: Send` when the type is `Send`."
+source = "cases/trait-structural-where-self.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "42\n"
+exit = 0

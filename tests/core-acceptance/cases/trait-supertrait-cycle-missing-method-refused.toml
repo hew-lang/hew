@@ -1,0 +1,25 @@
+[[case]]
+id = "trait-supertrait-cycle-missing-method-refused"
+intent = "A method that no trait of a cyclic supertrait hierarchy declares is reported missing, qualified, through a bound and on a trait object, and the search ends."
+source = "cases/trait-supertrait-cycle-missing-method-refused.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_UNDEFINED_METHOD"
+line = 10
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_UNDEFINED_METHOD"
+line = 14
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_UNDEFINED_METHOD"
+line = 18
+column = 5

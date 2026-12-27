@@ -792,3 +792,84 @@ fn a_locked_check_refuses_a_changed_requirement_below_the_root() {
         describe_output(&check)
     );
 }
+
+/// A registry package builds from the copy in `.hew/packages`: the package
+/// cache may be cleared, or the project moved, after the install. `--locked`
+/// holds that copy to the checksum in `hew.lock`.
+#[test]
+fn locked_registry_packages_build_from_their_installed_copies() {
+    require_codegen();
+    let workspace = support::tempdir();
+    let home = workspace.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    // Nothing answers here, so a build that needs the network fails.
+    let hew = |project: &Path, args: &[&str]| {
+        let mut command = Command::new(hew_binary());
+        command
+            .args(args)
+            .current_dir(project)
+            .env("HOME", &home)
+            .env("HEW_REGISTRY", "http://127.0.0.1:9/api/v1")
+            .env_remove("USERPROFILE");
+        run_bounded_command(command, format!("hew {}", args.join(" ")))
+    };
+    let succeeds = |project: &Path, args: &[&str]| {
+        let output = hew(project, args);
+        assert!(
+            output.status.success(),
+            "hew {}\n{}",
+            args.join(" "),
+            describe_output(&output)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let util = workspace.path().join("util");
+    std::fs::create_dir_all(&util).unwrap();
+    std::fs::write(
+        util.join("hew.toml"),
+        "[package]\nname = \"acme.util\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\
+         description = \"Answers\"\nlicense = \"MIT\"\nauthors = [\"Acme\"]\n",
+    )
+    .unwrap();
+    std::fs::write(util.join("util.hew"), answer_source(42)).unwrap();
+    succeeds(&util, &["pkg", "key", "generate"]);
+    succeeds(&util, &["pkg", "publish", "--local"]);
+    let app = workspace.path().join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    write_manifest(&app, "\"acme.util\" = \"0.1.0\"\n");
+    std::fs::write(
+        app.join("main.hew"),
+        "import acme.util;\n\nfn main() { println(util.answer()); }\n",
+    )
+    .unwrap();
+    succeeds(&app, &["pkg", "install", "--offline"]);
+
+    // An edited copy is installed again from the lock.
+    let copy = app.join(".hew/packages/acme/util/util.hew");
+    let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "the test edits its own installed copy"
+    )]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&copy, permissions).unwrap();
+    std::fs::write(&copy, answer_source(7)).unwrap();
+    assert_eq!(succeeds(&app, &["run", "--locked"]), "42\n");
+    std::fs::write(&copy, answer_source(7)).unwrap();
+    assert_eq!(succeeds(&app, &["run"]), "42\n");
+
+    std::fs::remove_dir_all(home.join(".hew/packages")).unwrap();
+    assert_eq!(succeeds(&app, &["run"]), "42\n");
+    assert_eq!(succeeds(&app, &["run", "--offline"]), "42\n");
+    succeeds(&app, &["check", "--locked"]);
+    succeeds(&app, &["build", "--locked", "--offline", "-o", "out"]);
+    // Without the cache an edited copy cannot be replaced, so it is refused.
+    std::fs::write(&copy, answer_source(7)).unwrap();
+    let refused = hew(&app, &["run", "--locked", "--offline"]);
+    assert!(!refused.status.success(), "{}", describe_output(&refused));
+    assert!(
+        !String::from_utf8_lossy(&refused.stdout).contains('7'),
+        "{}",
+        describe_output(&refused)
+    );
+}

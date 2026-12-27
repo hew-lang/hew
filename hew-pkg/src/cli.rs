@@ -1212,7 +1212,8 @@ pub fn ensure_installed(
     let cfg = config::load_config().map_err(|error| Failure::new(Kind::File, error))?;
     let sources = configured_sources(&cfg, root)?;
     let registry = registry::Registry::with_root(config::registry_path(&cfg));
-    // `--locked` confirms what `hew pkg install --locked` would.
+    // `--locked` also holds every installed registry package to the checksum
+    // that `hew.lock` records, so it builds only what the lock pins.
     let integrity = if policy.locked {
         Integrity::Checksum
     } else {
@@ -1363,15 +1364,19 @@ fn installed_state(
     else {
         return InstalledState::Unlocked;
     };
-    // A locked registry package that the cache does not hold, or holds
-    // changed, is installed again from the lock, which reports what differs.
-    let Ok(pinned) = verify_locked_registry_packages(&lock, registry, integrity) else {
+    // Registry packages are judged by the copies this project builds, not by
+    // the package cache, which may be gone; `hew pkg install` needs that.
+    let Some(installed) = installed_registry_packages(root, &lock, integrity) else {
         return InstalledState::Missing;
     };
     // A path package changes without the manifest here changing: a new
     // version, path or requirement anywhere below the root needs a new lock.
-    if resolve_locked_graph(root, m, &lock, registry, sources, &pinned).is_err() {
-        return InstalledState::Unlocked;
+    match resolve_locked_graph(root, m, &lock, registry, sources, &installed) {
+        Ok(_) => {}
+        // An installed copy that no longer holds what was published is
+        // installed again from the lock.
+        Err(LockedGraphError::Package(_)) => return InstalledState::Missing,
+        Err(LockedGraphError::Graph(_)) => return InstalledState::Unlocked,
     }
     let packages = project_packages_path(root);
     let complete = lock.packages.iter().all(|entry| {
@@ -1388,6 +1393,48 @@ fn installed_state(
     } else {
         InstalledState::Missing
     }
+}
+
+/// The installed copy of each registry package that `lock` pins, by its
+/// identity, or `None` when one is absent or, under [`Integrity::Checksum`],
+/// differs from the checksum the lock records.
+fn installed_registry_packages(
+    root: &Path,
+    lock: &lockfile::LockFile,
+    integrity: Integrity,
+) -> Option<BTreeMap<(String, String, String), PathBuf>> {
+    let packages = project_packages_path(root);
+    lock.packages
+        .iter()
+        .filter(|entry| matches!(entry.source.as_str(), "registry" | "local"))
+        .map(|entry| {
+            let path = crate::paths::package_link(&packages, &entry.name)
+                .ok()
+                .filter(|path| path.join("hew.toml").is_file())?;
+            if integrity == Integrity::Checksum
+                && checksum::compute_dir_checksum(&path).ok() != entry.checksum
+            {
+                return None;
+            }
+            let identity = (
+                entry.registry.clone()?,
+                entry.name.clone(),
+                entry.version.clone(),
+            );
+            Some((identity, path))
+        })
+        .collect()
+}
+
+/// How closely a build checks the registry packages it builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Integrity {
+    /// The origin each installed copy records, and that it still holds the
+    /// tree published under it.
+    Provenance,
+    /// Its provenance and the checksum `hew.lock` records for it, as
+    /// `--locked` requires.
+    Checksum,
 }
 
 /// Whether the installed `link` still leads to the directory that `entry`
@@ -1426,6 +1473,20 @@ pub use crate::atomic_fs::remove_entry;
 
 /// Whether `.hew/packages` holds a version that admits every requirement of
 /// the package `m` and of everything it depends on.
+/// Whether `packages` holds `name` at a version that `requirement` admits.
+fn installed_package_admits(packages: &Path, name: &str, requirement: &str) -> bool {
+    crate::paths::package_link(packages, name)
+        .ok()
+        .and_then(|link| manifest::parse_manifest(&link.join("hew.toml")).ok())
+        .is_some_and(|installed| {
+            installed.package.name == name
+                && resolver::VersionReq::parse(requirement).is_ok_and(|requirement| {
+                    semver::Version::parse(&installed.package.version)
+                        .is_ok_and(|version| requirement.matches(&version))
+                })
+        })
+}
+
 fn unlocked_packages_satisfy(root: &Path, m: &manifest::HewManifest) -> bool {
     let packages = project_packages_path(root);
     let requirements = |m: &manifest::HewManifest| -> Vec<(String, String)> {
@@ -1582,7 +1643,7 @@ pub(crate) fn install_dependencies(
         if !mode.offline {
             fetch_locked_packages(&lf, registry, registry_sources)?;
         }
-        let pinned = verify_locked_registry_packages(&lf, registry, Integrity::Checksum)?;
+        let pinned = verify_locked_registry_packages(&lf, registry)?;
         (Some(lf), pinned)
     } else {
         (None, BTreeMap::new())
@@ -1626,8 +1687,9 @@ pub(crate) fn install_dependencies(
             lockfile,
             registry,
             registry_sources,
-            &pinned_locked_registry,
-        )?
+            &pinned_registry_paths(&pinned_locked_registry),
+        )
+        .map_err(String::from)?
     } else {
         let mut resolved = loop {
             let pinned_paths = if mode.offline {
@@ -2016,19 +2078,9 @@ fn pin_offline_registry_packages(
     Ok(pinned)
 }
 
-/// How much of a cached registry package a locked graph confirms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Integrity {
-    /// The pinned generation and its recorded origin: a few file reads.
-    Provenance,
-    /// Its provenance and the checksum of its contents, as `--locked` needs.
-    Checksum,
-}
-
 fn verify_locked_registry_packages(
     lockfile: &lockfile::LockFile,
     registry: &registry::Registry,
-    integrity: Integrity,
 ) -> Result<BTreeMap<(String, String, String), VerifiedRegistryPackage>, String> {
     let mut pinned = BTreeMap::new();
     for entry in &lockfile.packages {
@@ -2092,19 +2144,17 @@ fn verify_locked_registry_packages(
                 entry.name, entry.version
             ));
         }
-        if integrity == Integrity::Checksum {
-            let actual = checksum::compute_dir_checksum(path).map_err(|error| {
-                format!(
-                    "cannot verify checksum for {}@{}: {error}",
-                    entry.name, entry.version
-                )
-            })?;
-            if actual != expected {
-                return Err(format!(
-                    "checksum mismatch for {}@{}\n  expected: {expected}\n  actual:   {actual}",
-                    entry.name, entry.version
-                ));
-            }
+        let actual = checksum::compute_dir_checksum(path).map_err(|error| {
+            format!(
+                "cannot verify checksum for {}@{}: {error}",
+                entry.name, entry.version
+            )
+        })?;
+        if actual != expected {
+            return Err(format!(
+                "checksum mismatch for {}@{}\n  expected: {expected}\n  actual:   {actual}",
+                entry.name, entry.version
+            ));
         }
         pinned.insert(
             (
@@ -2114,16 +2164,33 @@ fn verify_locked_registry_packages(
             ),
             VerifiedRegistryPackage {
                 pinned: pin,
-                checksum: expected.to_string(),
+                checksum: actual,
             },
         );
     }
     Ok(pinned)
 }
 
+/// Why a lock does not describe the graph that the manifests at a root do.
+#[derive(Debug)]
+enum LockedGraphError {
+    /// A registry package at its pinned path is not the one it claims to be.
+    Package(String),
+    /// The manifests resolve to another graph.
+    Graph(String),
+}
+
+impl From<LockedGraphError> for String {
+    fn from(error: LockedGraphError) -> Self {
+        match error {
+            LockedGraphError::Package(message) | LockedGraphError::Graph(message) => message,
+        }
+    }
+}
+
 /// The dependency graph that the manifests at `root` describe now, resolved
-/// against the registry packages `pinned` holds for `lock`, provided it is
-/// the graph `lock` records. Every reachable path package is read again, so a
+/// against the registry packages at the `pinned` paths, provided it is the
+/// graph `lock` records. Every reachable path package is read again, so a
 /// changed path, requirement or version anywhere below the root refuses the
 /// lock.
 fn resolve_locked_graph(
@@ -2132,25 +2199,24 @@ fn resolve_locked_graph(
     lock: &lockfile::LockFile,
     registry: &registry::Registry,
     sources: &resolver::RegistrySources,
-    pinned: &BTreeMap<(String, String, String), VerifiedRegistryPackage>,
-) -> Result<BTreeMap<String, resolver::ResolvedPackage>, String> {
+    pinned: &BTreeMap<(String, String, String), PathBuf>,
+) -> Result<BTreeMap<String, resolver::ResolvedPackage>, LockedGraphError> {
     let mut resolved = resolver::resolve_all_pinned_with_sources(
-        m,
-        root,
-        registry,
-        sources,
-        &pinned_registry_paths(pinned),
+        m, root, registry, sources, pinned,
     )
-    .map_err(|error| match error {
-        resolver::ResolveError::UnresolvableDeps { failures } => {
-            unresolved_message("locked graph could not resolve:", &failures, registry)
-        }
-        error => error.to_string(),
+    .map_err(|error| {
+        LockedGraphError::Graph(match error {
+            resolver::ResolveError::UnresolvableDeps { failures } => {
+                unresolved_message("locked graph could not resolve:", &failures, registry)
+            }
+            error => error.to_string(),
+        })
     })?;
     mark_local_publications(&mut resolved, |identity| {
-        pinned.get(identity).map(VerifiedRegistryPackage::path)
-    })?;
-    validate_locked_resolution(root, lock, &resolved)?;
+        pinned.get(identity).map(PathBuf::as_path)
+    })
+    .map_err(LockedGraphError::Package)?;
+    validate_locked_resolution(root, lock, &resolved).map_err(LockedGraphError::Graph)?;
     Ok(resolved)
 }
 
@@ -3649,8 +3715,19 @@ fn collect_manifest_issues(
         issues.push(issue);
     }
 
+    let packages = project_packages_path(root);
     for (name, spec) in &m.dependencies {
         let req = spec.version_req();
+        // The copy a build uses answers for a registry package; the package
+        // cache need not still hold it.
+        let from_registry = matches!(spec, manifest::DepSpec::Version(_))
+            || matches!(spec, manifest::DepSpec::Table(table) if table.path.is_none());
+        if from_registry
+            && sources.workspace_member(name).is_none()
+            && installed_package_admits(&packages, name, req)
+        {
+            continue;
+        }
         if let Err(e) = resolver::resolve_dependency_from_root(
             &m.package.name,
             name,
@@ -4450,12 +4527,23 @@ fn replace_local_package_copy(link: &Path, target: &Path) -> std::io::Result<()>
 /// # Errors
 ///
 /// Returns an `std::io::Error` when any file or directory operation fails.
+/// Copy the package tree at `src`, refusing a symbolic link or junction as
+/// the package checksum does, so that a copy can be compared with its source.
 fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
+        if entry.file_type()?.is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "{} is a link; a copied package holds only files and directories",
+                    entry.path().display()
+                ),
+            ));
+        }
         if package_fs::is_skipped_package_dir(&name_str) {
             continue;
         }
@@ -4595,6 +4683,20 @@ mod tests {
         assert!(!dst.path().join(".git").exists());
         assert!(!dst.path().join("target").exists());
         assert!(dst.path().join("hew.toml").exists());
+    }
+
+    /// The package checksum refuses a link, so a copy that followed one could
+    /// never match its source.
+    #[cfg(unix)]
+    #[test]
+    fn copy_dir_refuses_a_link() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        std::fs::write(src.path().join("real.hew"), "// real").unwrap();
+        std::os::unix::fs::symlink(src.path().join("real.hew"), src.path().join("link.hew"))
+            .unwrap();
+        assert!(copy_dir(src.path(), &dst.path().join("copy")).is_err());
+        assert!(checksum::compute_dir_checksum(src.path()).is_err());
     }
 
     fn local_package(version: &str) -> tempfile::TempDir {
@@ -4909,8 +5011,7 @@ mod tests {
                 },
             ],
         };
-        let pinned =
-            verify_locked_registry_packages(&lockfile, &registry, Integrity::Checksum).unwrap();
+        let pinned = verify_locked_registry_packages(&lockfile, &registry).unwrap();
 
         let ready = Arc::new(Barrier::new(2));
         let writer_ready = Arc::clone(&ready);
@@ -5018,7 +5119,7 @@ mod tests {
                 path: None,
             }],
         };
-        let pinned = verify_locked_registry_packages(&lockfile, &registry, Integrity::Checksum)
+        let pinned = verify_locked_registry_packages(&lockfile, &registry)
             .expect("--locked must resolve the locally published package directly");
 
         let project = tempfile::tempdir().unwrap();
@@ -5271,8 +5372,7 @@ mod tests {
             }],
         };
 
-        let error =
-            verify_locked_registry_packages(&lockfile, &registry, Integrity::Checksum).unwrap_err();
+        let error = verify_locked_registry_packages(&lockfile, &registry).unwrap_err();
         assert!(error.contains("missing from cache"), "{error}");
     }
 

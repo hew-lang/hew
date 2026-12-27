@@ -588,26 +588,27 @@ connection MUST be rejected.
 
 ### Filter evaluation and grant limits
 
-`Visibility.Filter` is experimental (language spec §1.2). A filter predicate runs once per lookup on a bounded admission worker on the
-publishing node. It cannot wait or declare a failure, and every capture must
-be `Send`. Do any waiting before publishing and capture the result. A trap or
-an evaluation that exceeds the node's filter budget denies the lookup with
-`LookupError.NotFound`. The budget is the CPU time the predicate uses, counted
-from the call. Waiting for a processor on a busy host is never charged. A
-lookup still undecided 30 seconds plus one budget after it reaches the
-publisher is denied as an overrun, whether its predicate is blocked or it is
-waiting behind other lookups. The publisher queues up to 256 lookups for its
-admission workers and denies more with `LookupError.NotFound`. After a trap or
-an overrun, it abandons the result, records a local publication-filter event
-and continues serving requests. A full queue records one event for each
-publication it denies, and no more for that publication until the queue has
-emptied. The publisher also denies a lookup when it cannot start a thread to
-run the predicate. It records one such event for each publication until a
-worker runs again. `std.net.cluster.watch()` signals the change. The
-publisher's `cluster.snapshot().filter_events` holds the latest 64 events in
-order. Each `PublicationFilterEvent` carries the publication `name`, the
-requesting `peer` in `NodeId.display()` form and a `reason` of `"trap"`,
-`"budget"`, `"queue_full"` or `"no_worker"`.
+`Visibility.Filter` is experimental (language spec §1.2). A filter predicate
+runs once per lookup on a bounded admission worker on the publishing node. It
+cannot wait or declare a failure, and every capture must be `Send`. Do any
+waiting before publishing and capture the result. A trap or an evaluation that
+exceeds the node's filter budget denies the lookup with `LookupError.NotFound`.
+The budget is the CPU time the predicate uses, counted from the call. Waiting
+for a processor on a busy host is never charged. A lookup still undecided 30
+seconds plus one budget after it reaches the publisher is denied as an overrun,
+whether its predicate is blocked or it is waiting behind other lookups. The
+publisher queues up to 256 lookups for its admission workers and denies more
+with `LookupError.NotFound`. After a trap or an overrun, it abandons the
+result, records a local publication-filter event and continues serving
+requests. A full queue records one event for each publication it denies, and no
+more for that publication until the queue has emptied. The publisher also
+denies a lookup when it cannot start a thread to run the predicate. It records
+one such event for each publication until a worker runs again.
+`std.net.cluster.watch()` signals the change. The publisher's
+`cluster.snapshot().filter_events` holds the latest 64 events in order. Each
+`PublicationFilterEvent` carries the publication `name`, the requesting `peer`
+in `NodeId.display()` form and a `reason` of `"trap"`, `"budget"`,
+`"queue_full"` or `"no_worker"`.
 
 The node reads these deployment settings once at startup.
 

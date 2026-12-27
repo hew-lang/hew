@@ -8117,6 +8117,11 @@ call as a variant of `LinkPartition`, `Crash` being the default, so the link a
 call makes is known where it is made. A crash of the target is fatal under
 either choice, and a local link has no partition.
 
+A linked crash takes effect between handlers. A handler that is running, or
+parked at a wait, finishes first, and the linked actor then crashes without
+starting the next one. To act on a failure while a handler waits, make that
+wait depend on the other actor's reply or on a deadline.
+
 Their operand, and `unlink`'s, is an actor. A supervisor handle, a tree or a
 nested supervisor role, is refused at compile time, directly, through a
 function value or through a closure: link to or monitor one of its actor child
@@ -9379,10 +9384,11 @@ pub fn shed<Req>(consume outcome: Result<Delivery, ActorError<Never, Req>>)
     -> Result<Delivery, ActorError<Never, Req>>
 ```
 
-`shed` is experimental (§1.2). It consumes `outcome`. When `outcome` is `Err(ActorError.Rejected(failure))`
-with `failure.reason == SendError.Full`, `shed` disposes of the rejected
-request payload and returns `Ok(Delivery.Discarded)`. Every other outcome,
-including `Dead` and any other rejected request, passes through unchanged.
+`shed` is experimental (§1.2). It consumes `outcome`. When `outcome` is
+`Err(ActorError.Rejected(failure))` with `failure.reason == SendError.Full`,
+`shed` disposes of the rejected request payload and returns
+`Ok(Delivery.Discarded)`. Every other outcome, including `Dead` and any other
+rejected request, passes through unchanged.
 
 ```hew,ignore
 shed(mailbox(gauge, on_full: .Reject).set(reading))?;

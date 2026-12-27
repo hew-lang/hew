@@ -136,6 +136,12 @@ supervisor stays gone while the program runs, so `hew live` names it with the
 next edit it applies and offers a restart. A supervised actor comes back by
 itself, running the new code.
 
+Policy is a good first thing to change in a running service. In the
+[live policy example](../examples/live_policy.hew), an
+[interceptor](#interceptors) limits how often each client may order from a shop.
+Raise a limit or refuse orders altogether, save, and the next request follows the
+new rule while the stock stays as it is.
+
 `hew live` works on Linux with glibc, FreeBSD and macOS. Elsewhere,
 `hew run --watch` restarts the program on every save.
 

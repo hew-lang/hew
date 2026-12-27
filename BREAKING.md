@@ -549,10 +549,6 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
-- A remote client that stays unreachable until the cluster forgets it, 30
-  seconds after declaring it dead by default, loses its actor handles. Handles
-  from `Node.lookup` then answer `ActorError.Dead`. They used to work again
-  when the same process reconnected. Look the actor up again after an outage.
 - A resource passed to a `consume self` trait default closes when the default
   returns. It used to close when the caller's binding went out of scope, after
   the statements that follow the call. Move work that needs the resource open

@@ -421,11 +421,12 @@ release identity and `make release-checks`, then runs:
 | FreeBSD aarch64 | hew-cli, hew-lib (`release-lib`)  | Emulated compile+run smoke test                                   |
 | Sanitizers      | Rust runtime (ASan, Linux x86_64) | `make asan` (runs under `platforms=all`)                          |
 
-Linux x86-64 runs two suites in parallel. The workspace runner builds and
-checks the release binaries, runs Rust and C ABI tests and exercises the
-browser compiler and VM. The programs runner executes native acceptance,
-documentation examples, compiled Hew tests and the MQTT client. Both must
-pass for the Linux x86-64 result to succeed.
+Linux x86-64 runs in parallel partitions. The release partition builds and
+checks the release binaries, runs formatter fidelity and C ABI tests and
+exercises the browser compiler and VM. Four partitions share the Rust workspace
+tests. The programs partition executes native acceptance, documentation
+examples, compiled Hew tests and the MQTT client. Every partition must pass for
+the Linux x86-64 result to succeed.
 
 FreeBSD x86-64 runs the partitions of `freebsd-suites.yml`, the same ones the
 nightly FreeBSD workflow runs, each in its own guest. Every partition must pass.

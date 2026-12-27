@@ -725,6 +725,9 @@
   returned `.Err(.Stopping(..))` for it, so a caller using `retry()` ran the
   job twice, and a bounded set could answer `.Err(.Full(..))` with no member
   alive. A member now takes its first turn only once its supervisor holds it.
+- A one-way send to a full `drop_old` or `coalesce` mailbox no longer waits
+  for the receiver's next dequeue after it met a parked call being admitted.
+  A receiver whose next handler called the sender back could wait forever.
 
 ### Changed
 

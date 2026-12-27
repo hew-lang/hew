@@ -53,6 +53,9 @@ const { status, exitCode, files } = await result;
 
 `run(options)` does the same on the calling thread.
 
+Runs on one thread or worker take turns, and each run's `timeLimitMs` starts
+when its turn does.
+
 What a program sees:
 
 - **stdin**: the bytes given, then end of input.

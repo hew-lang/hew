@@ -1,7 +1,7 @@
 // Worker entry: runs one program per message and streams its output back.
 // The page stops a run by terminating the worker; see runInWorker.
 
-import { run, RuntimeMismatch } from "./index.js";
+import { runWithStart, RuntimeMismatch } from "./index.js";
 
 const port = globalThis.WorkerGlobalScope
   ? globalThis
@@ -17,16 +17,20 @@ listen(async (envelope) => {
   const options = hasId ? envelope.options : envelope;
   const tag = (payload) => (hasId ? { runId, ...payload } : payload);
   try {
-    if (hasId && Number.isFinite(options?.timeLimitMs)) {
-      port.postMessage(tag({ started: true }));
-    }
-    const result = await run({
-      ...options,
-      stdout: (bytes) =>
-        port.postMessage(tag({ stdout: bytes }), [bytes.buffer]),
-      stderr: (bytes) =>
-        port.postMessage(tag({ stderr: bytes }), [bytes.buffer]),
-    });
+    const result = await runWithStart(
+      {
+        ...options,
+        stdout: (bytes) =>
+          port.postMessage(tag({ stdout: bytes }), [bytes.buffer]),
+        stderr: (bytes) =>
+          port.postMessage(tag({ stderr: bytes }), [bytes.buffer]),
+      },
+      () => {
+        if (hasId && Number.isFinite(options?.timeLimitMs)) {
+          port.postMessage(tag({ started: true }));
+        }
+      },
+    );
     port.postMessage(tag({ result }));
   } catch (error) {
     port.postMessage(

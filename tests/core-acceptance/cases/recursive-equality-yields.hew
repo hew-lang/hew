@@ -1,0 +1,78 @@
+// A slow authored `eq` inside a recursive value still gives other actors
+// their turn: with one worker, the tick sent after each comparison starts is
+// handled before that comparison ends.
+type Slow {
+    id: i64;
+}
+
+impl Eq for Slow {
+    fn eq(self, other: Slow) -> bool {
+        var spent = 0;
+        while spent < 30000000 {
+            spent += self.id;
+        }
+        self.id == other.id
+    }
+}
+
+type Group {
+    id: i64;
+    slow: Vec<Slow>;
+    members: HashSet<Group>;
+}
+
+impl Hash for Group {
+    fn hash(self) -> i64 {
+        self.id
+    }
+}
+
+type Node {
+    slow: Vec<Slow>;
+    rest: Vec<Node>;
+}
+
+fn group() -> Group {
+    var members: HashSet<Group> = HashSet.new();
+    members.insert(Group { id: 1, slow: [Slow { id: 1 }], members: HashSet.new() });
+    Group { id: 2, slow: [], members: members }
+}
+
+fn chain(count: i64) -> Node {
+    var node = Node { slow: [Slow { id: 1 }], rest: [] };
+    for _ in 0..count {
+        node = Node { slow: [], rest: [node] };
+    }
+    node
+}
+
+actor Comparer {
+    receive fn groups() {
+        let same = group() == group();
+        println(f"groups compared: {same}");
+    }
+
+    receive fn chains() {
+        let same = chain(60) == chain(60);
+        println(f"chains compared: {same}");
+    }
+
+    receive fn idle() {}
+}
+
+actor Ticker {
+    receive fn tick(count: i64) {
+        println(f"tick {count}");
+    }
+}
+
+fn main() {
+    let comparer = spawn Comparer;
+    let ticker = spawn Ticker;
+    let _ = mailbox(comparer).groups();
+    ticker.tick(1).expect("tick during the first comparison");
+    comparer.idle().expect("first comparison ends");
+    let _ = mailbox(comparer).chains();
+    ticker.tick(2).expect("tick during the second comparison");
+    comparer.idle().expect("second comparison ends");
+}

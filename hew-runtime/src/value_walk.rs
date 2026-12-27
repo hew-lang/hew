@@ -109,6 +109,8 @@ pub unsafe extern "C-unwind" fn hew_value_walk(
     out: *mut u64,
     fault_out: *mut *mut c_void,
 ) -> i32 {
+    // An authored method in a step may run long enough to give up its worker.
+    let through = crate::turn_poll::ParkThrough::open();
     let mut state = HewValueWalk {
         frames: Vec::with_capacity(16),
     };
@@ -129,7 +131,8 @@ pub unsafe extern "C-unwind" fn hew_value_walk(
                 return 0;
             }
             let mut result = 0;
-            let status = ((*frame).step)(walk, frame, answer, &raw mut result, fault_out);
+            let status =
+                through.call(|| ((*frame).step)(walk, frame, answer, &raw mut result, fault_out));
             if status != 0 {
                 return status;
             }

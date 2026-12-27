@@ -116,12 +116,6 @@ fn members<T, U>(
     Ok(result)
 }
 
-fn clear_labels<T>(members: &mut [Member<T>]) {
-    for member in members {
-        member.label.clear();
-    }
-}
-
 fn portable(defs: &DefTable, payloads: &Payloads, ty: &crate::Ty) -> crate::Ty {
     let mut ty = ty.map_children_pub(&|child| portable(defs, payloads, child));
     if let crate::Ty::Named {
@@ -214,26 +208,10 @@ impl TypeFactService {
     ) -> Result<Vec<u8>, String> {
         let mut payloads = Payloads::default();
         payloads.collect(value, self);
-        let mut contract =
-            self.wire_operation(("hew.meta.v1", false), &[], &[], value, width, &payloads)?;
-        // Service offers retain diagnostic labels. Metadata fingerprints
-        // follow Member equality: only the encoded key, flags and value
-        // identify a member, including fields inside enum variants.
-        for shape in contract.schemas.values_mut() {
-            match shape {
-                Shape::Record(table) => clear_labels(&mut table.members),
-                Shape::Enum(table) => {
-                    clear_labels(&mut table.members);
-                    for case in &mut table.members {
-                        if let Payload::Record(fields) = &mut case.value {
-                            clear_labels(fields);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        contract.encode()
+        // The fingerprint covers each member's name with its number, so two
+        // same-typed fields that exchange numbers name different schemas.
+        self.wire_operation(("hew.meta.v1", false), &[], &[], value, width, &payloads)?
+            .encode()
     }
 
     fn wire_operation(

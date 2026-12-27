@@ -1392,6 +1392,16 @@ fn independent_service_refuses_changed_nested_reply_tag_at_import() {
 }
 
 #[test]
+fn typed_lookup_refuses_same_typed_fields_with_exchanged_numbers() {
+    independent_peers("swapped_lookup");
+}
+
+#[test]
+fn service_offer_refuses_variants_with_exchanged_numbers() {
+    independent_peers("swapped_offer");
+}
+
+#[test]
 fn qualified_service_grants_bind_the_projected_owner_across_aliases() {
     use std::fs;
 

@@ -10568,6 +10568,11 @@ Every other change to a contract a peer uses is breaking: changing a field's
 type or number, adding a required field, changing a field between required
 and `optional`, removing an operation the peer calls, changing an operation's
 parameters, reply or declared failure, and adding a variant to a closed enum.
+A field or variant is matched by its number and its name together. A name
+found at another number on the other side is a changed number, even when both
+numbers are still in use, as when two fields of one type exchange numbers.
+Renaming a member that keeps its number is compatible at admission;
+`hew wire check --against` still reports it.
 A breaking difference is refused with a typed error before any handler or
 interceptor runs: `LookupError.TypeMismatch` at lookup, and the
 incompatible-offer error at a session offer (HEW-DIST-SPEC §7.1). A handle

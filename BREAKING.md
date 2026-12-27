@@ -509,6 +509,17 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 ### Behaviour changes
 
+- Lookup and session-offer admission match each `#[wire]` field and variant
+  by its number and its text key together: the `#[serial(key)]` value or the
+  case-converted name. Two peers that number two same-typed fields, or two
+  unit variants, the other way round are refused with
+  `LookupError.TypeMismatch` or the incompatible-offer error. They used to be
+  admitted, and each side read the other's values in the wrong field. A
+  member whose key changes at the same number is still admitted.
+- A metadata key's schema fingerprint covers each field and variant text key
+  with its number. Renaming a member of the value type, or exchanging two
+  numbers, makes the old and new keys incompatible. Upgrade the peers that
+  share the key together.
 - A remote client that stays unreachable until the cluster forgets it, 30
   seconds after declaring it dead by default, loses its actor handles. Handles
   from `Node.lookup` then answer `ActorError.Dead`. They used to work again
@@ -791,6 +802,9 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Distributed peers
 
+- **0.15.0-rc1 and 0.15.0 nodes do not interoperate.** Final nodes refuse
+  service contracts that rc1 nodes admit, and metadata schema fingerprints
+  changed. Upgrade every rc1 node together.
 - **Wire protocol 15.** The distributed wire protocol moves from version 14 to
   15, and older peers are refused during the handshake: upgrade
   communicating nodes together, rebuild native and WASI programs and
@@ -946,6 +960,8 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Rust crates using Hew's libraries
 
+- **`hew-codec`:** `contract::Member` equality compares `label`, and a
+  contract whose table has an empty or repeated member label is invalid.
 - **`hew-cabi`:** `HewManagedStorageVisitor` has new `leaf_edges` and
   `pending` fields; set them to `None` and null when you build a visitor. A
   visitor handed to `visit_value` still has everything below the slot

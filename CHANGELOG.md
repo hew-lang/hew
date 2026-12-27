@@ -14,6 +14,11 @@
 - A trait that is its own supertrait, directly or through other traits, is
   refused with `E_SUPERTRAIT_CYCLE`, once for each group of traits that reach
   one another, at its earliest-declared trait, naming the cycle.
+- Remote admission refuses two peers that number two same-typed `#[wire]`
+  fields or variants the other way round, with `LookupError.TypeMismatch` at
+  lookup and the incompatible-offer error at a session offer. They were
+  admitted and exchanged the values. Metadata schema fingerprints now cover
+  member keys. 0.15.0-rc1 and 0.15.0 nodes do not interoperate.
 - `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
   follows from `remaining()`, and refuses header lines that other HTTP servers
   can read as different headers.

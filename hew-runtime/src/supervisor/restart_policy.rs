@@ -10,6 +10,11 @@ pub(crate) enum RestartChildRole {
 }
 
 impl RestartChildRole {
+    /// Spent roles cannot restart, even as siblings in a group.
+    pub(crate) fn eligible(self, spent: bool) -> Option<Self> {
+        (!spent).then_some(self)
+    }
+
     pub(crate) fn identity(self) -> u64 {
         match self {
             Self::Actor(identity) | Self::Supervisor { identity, .. } => identity,

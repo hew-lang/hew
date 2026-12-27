@@ -5,9 +5,33 @@ fn unexpected_panic(_: std::fmt::Arguments<'_>) -> ! {
     kani::assume(false);
     loop {}
 }
+// The identity proof can use at most two slots. Give the scan its own
+// unwind bound so that two opens do not expand to two full table searches.
+#[cfg(kani)]
+fn count_two(authority: &ExitStatusAuthority) -> usize {
+    let other = usize::from(kani::any::<u8>()) % MAX_OPEN_RECORDS;
+    if other >= 2 {
+        assert_eq!(authority.slots[other].load(Ordering::Acquire), 0);
+    }
+    usize::from(authority.slots[0].load(Ordering::Acquire) != 0)
+        + usize::from(authority.slots[1].load(Ordering::Acquire) != 0)
+}
+
 #[cfg(kani)]
 #[kani::proof]
 #[kani::unwind(66)]
+#[kani::stub(core::panicking::panic_fmt, unexpected_panic)]
+fn fault_count_two_agrees_with_full_scan() {
+    let authority = ExitStatusAuthority::new();
+    authority.slots[0].store(kani::any(), Ordering::Relaxed);
+    authority.slots[1].store(kani::any(), Ordering::Relaxed);
+    assert_eq!(authority.open_count(), count_two(&authority));
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(3)]
+#[kani::stub(ExitStatusAuthority::open_count, count_two)]
 #[kani::stub(core::panicking::panic_fmt, unexpected_panic)]
 fn fault_record_ids_never_alias_or_become_none() {
     let authority = ExitStatusAuthority::new();

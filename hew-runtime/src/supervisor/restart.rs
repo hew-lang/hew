@@ -22,13 +22,14 @@ pub(super) fn strategy_roles(roster: &SupervisorRoster) -> Vec<restart_policy::D
                     .filter_map(|&index| {
                         if entry.spec.role_kind == ROLE_KIND_SUPERVISOR {
                             let spec = roster.child_supervisor_specs[index].as_ref()?;
-                            (!spec.spent).then_some(RestartChildRole::Supervisor {
+                            RestartChildRole::Supervisor {
                                 index,
                                 identity: spec.identity,
-                            })
+                            }
+                            .eligible(spec.spent)
                         } else {
                             let spec = &roster.child_specs[index];
-                            (!spec.spent).then_some(RestartChildRole::Actor(spec.identity))
+                            RestartChildRole::Actor(spec.identity).eligible(spec.spent)
                         }
                     })
                     .collect();
@@ -43,8 +44,7 @@ pub(super) fn strategy_roles(roster: &SupervisorRoster) -> Vec<restart_policy::D
     let actors = roster
         .child_specs
         .iter()
-        .filter(|spec| !spec.spent)
-        .map(|spec| RestartChildRole::Actor(spec.identity));
+        .filter_map(|spec| RestartChildRole::Actor(spec.identity).eligible(spec.spent));
     let supervisors =
         roster
             .child_supervisor_specs
@@ -52,10 +52,11 @@ pub(super) fn strategy_roles(roster: &SupervisorRoster) -> Vec<restart_policy::D
             .enumerate()
             .filter_map(|(index, spec)| {
                 let spec = spec.as_ref()?;
-                (!spec.spent).then_some(RestartChildRole::Supervisor {
+                RestartChildRole::Supervisor {
                     index,
                     identity: spec.identity,
-                })
+                }
+                .eligible(spec.spent)
             });
     let mut roles = actors.chain(supervisors).collect::<Vec<_>>();
     roles.sort_unstable_by_key(|role| role.identity());

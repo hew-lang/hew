@@ -369,10 +369,25 @@ fn supervisor_pin_count_cannot_wrap_or_reopen_closed_admission() {
     );
 }
 
+// hew_read_slot_new initializes await_cancel to null. This scenario never
+// calls hew_read_slot_set_await_cancel. Prove both edges unreachable without
+// pulling the cancellation tree's thread-local cleanup into Kani.
+#[cfg(feature = "read_slot")]
+unsafe extern "C" fn unexpected_complete(_: *mut crate::await_cancel::HewAwaitCancel) -> i32 {
+    panic!("lifecycle: completed an unattached await")
+}
+
+#[cfg(feature = "read_slot")]
+unsafe extern "C" fn unexpected_free(_: *mut crate::await_cancel::HewAwaitCancel) {
+    panic!("lifecycle: freed an unattached await")
+}
+
 #[cfg(feature = "read_slot")]
 #[kani::proof]
 #[kani::unwind(3)]
 #[kani::stub(core::panicking::panic_fmt, unexpected_panic)]
+#[kani::stub(crate::await_cancel::hew_await_cancel_complete, unexpected_complete)]
+#[kani::stub(crate::await_cancel::hew_await_cancel_free, unexpected_free)]
 fn read_slot_teardown_preserves_terminal_status_and_retained_lifetime() {
     use crate::read_slot::*;
     let cancel_first: bool = kani::any();

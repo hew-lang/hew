@@ -24,6 +24,9 @@ pub(super) enum Bucket {
     Overflow,
 }
 
+#[cfg(all(kani, hew_protocol_host))]
+pub(super) type Live = crate::timer_index::Live<HewTimerEntry>;
+#[cfg(not(all(kani, hew_protocol_host)))]
 pub(super) type Live = Index<*mut HewTimerEntry>;
 
 /// A single timer entry stored inside the wheel.

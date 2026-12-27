@@ -1204,7 +1204,7 @@ MUTATIONS = [
         "restart_window_never_expires",
         "failure_properties",
         "supervisor/restart_history.rs",
-        ".take_while(|time| within_window(now, **time, window_secs))",
+        ".take_while(|time| within_window(now, **time, window_ns))",
         ".take_while(|_| true)",
         "generated_crash_histories",
     ),
@@ -1220,8 +1220,8 @@ MUTATIONS = [
         "restart_spent_resurrection",
         "failure_properties",
         "supervisor/restart_policy.rs",
-        ".filter_map(|(role, spent)| (!spent).then_some(role))",
-        ".filter_map(|(role, spent)| Some(role))",
+        "(!spent).then_some(self)",
+        "Some(self)",
         "generated_restart_groups",
     ),
     (
@@ -1735,7 +1735,7 @@ MUTATIONS = [
         "vec.rs",
         "offset.map_or(source, |offset| (*v).data.add(offset).cast())",
         "source",
-        "vector_interior_inputs",
+        "vector_private_growth",
     ),
     (
         "vector_remove",
@@ -1743,7 +1743,7 @@ MUTATIONS = [
         "vec.rs",
         "((*v).len - index - 1) * width,",
         "0, // Deliberately omit the suffix shift.",
-        "vector_cow_mutations",
+        "vector_private_remove",
     ),
     (
         "vector_get",
@@ -1783,7 +1783,7 @@ MUTATIONS = [
         "vec.rs",
         "checked_range(0, new_len, old_len)",
         "checked_range(0, new_len as u32 as i64, old_len)",
-        "vector_truncate_checks_entire",
+        "vector_private_truncate",
     ),
     (
         "vector_copy",

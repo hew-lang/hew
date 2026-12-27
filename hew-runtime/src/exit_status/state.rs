@@ -145,7 +145,8 @@ impl ExitStatusAuthority {
             self.record_unrecovered();
             return FaultRecord::NONE;
         };
-        for slot in &self.slots {
+        for i in 0..MAX_OPEN_RECORDS {
+            let slot = &self.slots[i];
             if slot
                 .compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
@@ -177,7 +178,8 @@ impl ExitStatusAuthority {
             // A provisional ruling leaves the record open for its new owner.
             return false;
         }
-        for slot in &self.slots {
+        for i in 0..MAX_OPEN_RECORDS {
+            let slot = &self.slots[i];
             if slot
                 .compare_exchange(record.0, 0, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
@@ -198,10 +200,11 @@ impl ExitStatusAuthority {
     }
 
     pub(super) fn open_count(&self) -> usize {
-        self.slots
-            .iter()
-            .filter(|slot| slot.load(Ordering::Acquire) != 0)
-            .count()
+        let mut count = 0;
+        for i in 0..MAX_OPEN_RECORDS {
+            count += usize::from(self.slots[i].load(Ordering::Acquire) != 0);
+        }
+        count
     }
 
     pub(super) fn faulted(&self) -> bool {
@@ -219,7 +222,8 @@ impl ExitStatusAuthority {
 
     pub(super) fn reset(&self) {
         self.terminal.store(false, Ordering::Release);
-        for slot in &self.slots {
+        for i in 0..MAX_OPEN_RECORDS {
+            let slot = &self.slots[i];
             slot.store(0, Ordering::Release);
         }
         self.publishing.store(0, Ordering::Release);

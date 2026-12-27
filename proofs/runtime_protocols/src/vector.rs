@@ -31,6 +31,18 @@ kani::stub_set!(
     stub(crate::vec::abort_vector, unexpected_abort),
     stub(std::process::abort, unexpected_process_abort),
 );
+// These histories start with one private backing and never clone it.
+// Any detach is a proof failure, including one inside a nested operation.
+unsafe fn unexpected_copy(_: *const HewVec, _: usize, _: usize) -> *mut HewVec {
+    panic!("vector: detached a private backing")
+}
+
+kani::stub_set!(
+    private_checks,
+    use_stub_set(normal_checks),
+    stub(crate::vec::copy_vector, unexpected_copy),
+);
+
 fn header(layout: HewValueLayout) -> HewVec {
     HewVec {
         data: ptr::null_mut(),
@@ -83,8 +95,8 @@ impl Scalar for *mut c_void {
 macro_rules! scalar_operations {
     ($proof:ident,$ty:ty) => {
         #[kani::proof]
-        #[kani::unwind(6)]
-        #[kani::use_stub_set(normal_checks)]
+        #[kani::unwind(2)]
+        #[kani::use_stub_set(private_checks)]
         fn $proof() {
             let first = <$ty as Scalar>::arbitrary();
             let second = <$ty as Scalar>::arbitrary();
@@ -175,23 +187,35 @@ unsafe fn seed(v: &mut HewVec, values: &[i32]) {
     v.cap = 4;
     v.len = values.len();
     v.data = allocate_buffer(v, 4);
-    for (i, x) in values.iter().enumerate() {
-        v.data.cast::<i32>().add(i).write(*x);
-    }
+    assert!(values.len() <= 4);
+    let write = |i: usize| {
+        if i < values.len() {
+            v.data.cast::<i32>().add(i).write(values[i]);
+        }
+    };
+    write(0);
+    write(1);
+    write(2);
+    write(3);
 }
 unsafe fn same(v: &mut HewVec, expected: &[i32]) {
     assert_eq!(v.len, expected.len(), "vector: wrong length");
     assert!(v.len <= v.cap, "vector: length exceeds backing");
-    for (i, x) in expected.iter().enumerate() {
+    // The getter borrows storage without modifying it. Prove the
+    // assertion for every position by giving each observation its own
+    // arbitrary index. Empty vectors have no element to inspect.
+    let i = usize::from(kani::any::<u8>());
+    assert!(expected.len() <= 6);
+    if i < expected.len() {
         assert_eq!(
             hew_vec_get_owned(v, i as i64).cast::<i32>().read(),
-            *x,
+            expected[i],
             "vector: wrong element/order"
         );
     }
 }
 #[kani::proof]
-#[kani::unwind(66)]
+#[kani::unwind(65)]
 #[kani::stub(core::panicking::panic_fmt, unexpected_panic)]
 fn vector_capacity_covers_request_without_wrapping() {
     let capacity: usize = kani::any();
@@ -220,9 +244,109 @@ fn vector_capacity_covers_request_without_wrapping() {
     );
 }
 
+// buf_try_alloc reserves a header prefix that is private to hew-cabi.
+// Prove the sized-block contract separately with the real allocator and
+// deallocator, including both release orders and survival of the other block.
 #[kani::proof]
-#[kani::unwind(6)]
 #[kani::use_stub_set(normal_checks)]
+fn vector_sized_headers_are_distinct_and_independently_releasable() {
+    const SIZE: usize = size_of::<HewVec>();
+    const {
+        assert!(align_of::<HewVec>() <= hew_cabi::mem::BUF_ALIGN);
+    }
+    let a = hew_cabi::mem::buf_try_alloc(SIZE);
+    let b = hew_cabi::mem::buf_try_alloc(SIZE);
+    assert!(!a.is_null() && !b.is_null() && a != b);
+    let offset = kani::any::<usize>() % SIZE;
+    let x: u8 = kani::any();
+    let y: u8 = kani::any();
+    unsafe {
+        a.cast::<u8>().add(offset).write(x);
+        b.cast::<u8>().add(offset).write(y);
+        assert_eq!(a.cast::<u8>().add(offset).read(), x);
+        assert_eq!(b.cast::<u8>().add(offset).read(), y);
+        let (first, last, expected) = if kani::any() { (a, b, y) } else { (b, a, x) };
+        hew_cabi::mem::buf_free(first);
+        assert_eq!(last.cast::<u8>().add(offset).read(), expected);
+        hew_cabi::mem::buf_free(last);
+    }
+}
+
+// Each of these histories can own at most two headers. Only the backing
+// headers use fixed slots. The element allocations still move and free.
+#[repr(align(16))]
+struct Slot(std::cell::UnsafeCell<std::mem::MaybeUninit<HewVec>>);
+// SAFETY: the host is single-threaded and allocates each slot once.
+unsafe impl Sync for Slot {}
+static FIRST: Slot = Slot(std::cell::UnsafeCell::new(std::mem::MaybeUninit::uninit()));
+static SECOND: Slot = Slot(std::cell::UnsafeCell::new(std::mem::MaybeUninit::uninit()));
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+static FREED: AtomicUsize = AtomicUsize::new(0);
+static RELEASE: std::sync::atomic::AtomicPtr<HewVec> =
+    std::sync::atomic::AtomicPtr::new(ptr::null_mut());
+
+fn allocate_header(size: usize) -> *mut c_void {
+    assert_eq!(
+        size,
+        size_of::<HewVec>(),
+        "vector: unexpected sized-block request"
+    );
+    match NEXT.fetch_add(1, Ordering::Relaxed) {
+        0 => FIRST.0.get().cast(),
+        1 => SECOND.0.get().cast(),
+        _ => panic!("vector: more than two headers"),
+    }
+}
+
+unsafe fn free_header(p: *mut c_void) {
+    let expected = RELEASE.swap(ptr::null_mut(), Ordering::Relaxed);
+    assert!(
+        !p.is_null() && p.cast::<HewVec>() == expected,
+        "vector: premature, wrong or duplicate free"
+    );
+    let bit = if p == FIRST.0.get().cast() {
+        1
+    } else {
+        assert_eq!(p, SECOND.0.get().cast(), "vector: freed a foreign header");
+        2
+    };
+    assert_eq!(
+        FREED.fetch_or(bit, Ordering::Relaxed) & bit,
+        0,
+        "vector: freed header twice"
+    );
+    assert_eq!(
+        (*expected).owners.load(Ordering::Acquire),
+        0,
+        "vector: freed a live header"
+    );
+}
+
+unsafe fn retire(v: *mut HewVec) {
+    assert!(!v.is_null());
+    RELEASE.store(v, Ordering::Relaxed);
+    hew_vec_free_owned(v);
+    assert!(
+        RELEASE.load(Ordering::Relaxed).is_null(),
+        "vector: missing final release"
+    );
+}
+fn all_released() {
+    assert_eq!(
+        FREED.load(Ordering::Relaxed),
+        (1 << NEXT.load(Ordering::Relaxed)) - 1,
+        "vector: leaked a header"
+    );
+}
+kani::stub_set!(
+    plain_checks,
+    use_stub_set(normal_checks),
+    stub(hew_cabi::mem::buf_try_alloc, allocate_header),
+    stub(hew_cabi::mem::buf_free, free_header),
+);
+#[kani::proof]
+#[kani::unwind(2)]
+#[kani::use_stub_set(plain_checks)]
 fn vector_shared_set_preserves_other_owner() {
     let a: i32 = kani::any();
     let b: i32 = kani::any();
@@ -233,9 +357,10 @@ fn vector_shared_set_preserves_other_owner() {
         hew_vec_set_owned(&mut target, 0, (&raw const b).cast());
         same(&mut *source, &[a]);
         same(&mut *target, &[b]);
-        hew_vec_free_owned(source);
+        retire(source);
         same(&mut *target, &[b]);
-        hew_vec_free_owned(target);
+        retire(target);
+        all_released();
     }
 }
 
@@ -284,16 +409,53 @@ fn vector_buffer_layout_checks_full_width_extents() {
     kani::cover!(valid, "vector cover: representable buffer");
 }
 
-#[kani::proof]
-#[kani::unwind(7)]
-#[kani::use_stub_set(normal_checks)]
-fn vector_cow_mutations_preserve_sequences() {
+macro_rules! cow_case {
+    ($name:ident, $op:literal, $label:literal) => {
+        #[kani::proof]
+        #[kani::unwind(2)]
+        #[kani::use_stub_set(plain_checks)]
+        fn $name() {
+            let detached = cow_mutation($op);
+            kani::cover!(detached, $label);
+        }
+    };
+}
+cow_case!(
+    vector_cow_mutations_preserve_sequences_push,
+    0,
+    "vector cover: shared growth"
+);
+cow_case!(
+    vector_cow_mutations_preserve_sequences_set,
+    1,
+    "vector cover: shared set"
+);
+cow_case!(
+    vector_cow_mutations_preserve_sequences_pop,
+    2,
+    "vector cover: shared pop"
+);
+cow_case!(
+    vector_cow_mutations_preserve_sequences_remove,
+    3,
+    "vector cover: shared remove"
+);
+cow_case!(
+    vector_cow_mutations_preserve_sequences_swap,
+    4,
+    "vector cover: shared swap"
+);
+cow_case!(
+    vector_cow_mutations_preserve_sequences_truncate,
+    5,
+    "vector cover: shared truncate"
+);
+fn cow_mutation(op: u8) -> bool {
     let values: [i32; 4] = kani::any();
     let value: i32 = kani::any();
-    let op: u8 = kani::any();
     let i: usize = kani::any();
     let j: usize = kani::any();
-    kani::assume(op < 6 && i < 4 && j < 4);
+    kani::assume(i < 4 && j < 4);
     unsafe {
         let source = hew_vec_new_with_elem_layout(&plain_layout());
         seed(&mut *source, &values);
@@ -323,8 +485,14 @@ fn vector_cow_mutations_preserve_sequences() {
                     1
                 );
                 assert_eq!(removed, values[i], "vector: wrong removed value");
-                for k in i..3 {
-                    expected[k] = values[k + 1];
+                if i == 0 {
+                    expected[0] = values[1];
+                }
+                if i <= 1 {
+                    expected[1] = values[2];
+                }
+                if i <= 2 {
+                    expected[2] = values[3];
                 }
                 len = 3;
             }
@@ -338,24 +506,39 @@ fn vector_cow_mutations_preserve_sequences() {
                 len = i;
             }
         }
+        let detached = source != target;
         same(&mut *source, &values);
         same(&mut *target, &expected[..len]);
-        hew_vec_free_owned(source);
+        if detached {
+            retire(source);
+        } else {
+            hew_vec_free_owned(source);
+        }
         same(&mut *target, &expected[..len]);
-        hew_vec_free_owned(target);
-        kani::cover!(op == 0, "vector cover: shared growth");
-        kani::cover!(op == 5, "vector cover: shared truncate");
+        retire(target);
+        all_released();
+        detached
     }
 }
 
 #[kani::proof]
-#[kani::unwind(7)]
-#[kani::use_stub_set(normal_checks)]
+#[kani::unwind(2)]
+#[kani::use_stub_set(plain_checks)]
 fn vector_interior_inputs_survive_reallocation() {
+    let grew = interior(false);
+    kani::cover!(grew, "vector cover: relocated interior source");
+}
+#[kani::proof]
+#[kani::unwind(2)]
+#[kani::use_stub_set(plain_checks)]
+fn vector_interior_inputs_shared() {
+    let grew = interior(true);
+    kani::cover!(grew, "vector cover: shared interior source");
+}
+fn interior(shared: bool) -> bool {
     let values: [i32; 4] = kani::any();
     let i: usize = kani::any();
     let j: usize = kani::any();
-    let shared: bool = kani::any();
     kani::assume(i < 4 && j < 5);
     unsafe {
         let mut vector = hew_vec_new_with_elem_layout(&plain_layout());
@@ -367,6 +550,7 @@ fn vector_interior_inputs_survive_reallocation() {
         };
         let source = hew_vec_get_owned(vector, i as i64);
         hew_vec_push_owned(&mut vector, source);
+        let grew = (*vector).len == 5 && (*vector).cap >= 5;
         let mut expected = [values[0], values[1], values[2], values[3], values[i]];
         same(&mut *vector, &expected);
         let source = hew_vec_get_owned(vector, i as i64);
@@ -375,22 +559,41 @@ fn vector_interior_inputs_survive_reallocation() {
         same(&mut *vector, &expected);
         if shared {
             same(&mut *alias, &values);
-            hew_vec_free_owned(alias);
+            retire(alias);
         }
-        hew_vec_free_owned(vector);
-        kani::cover!(shared, "vector cover: shared interior source");
-        kani::cover!(!shared, "vector cover: relocated interior source");
+        retire(vector);
+        all_released();
+        grew
     }
 }
 
 #[kani::proof]
-#[kani::unwind(8)]
-#[kani::use_stub_set(normal_checks)]
+#[kani::unwind(2)]
+#[kani::use_stub_set(plain_checks)]
 fn vector_append_preserves_self_and_shared_sources() {
+    let grown = append(true, kani::any());
+    kani::cover!(grown, "vector cover: self append");
+}
+
+#[kani::proof]
+#[kani::unwind(2)]
+#[kani::use_stub_set(plain_checks)]
+fn vector_append_shared_backing() {
+    let grown = append(false, true);
+    kani::cover!(grown, "vector cover: append shared backing");
+}
+
+#[kani::proof]
+#[kani::unwind(2)]
+#[kani::use_stub_set(plain_checks)]
+fn vector_append_distinct_backings() {
+    let grown = append(false, false);
+    kani::cover!(grown, "vector cover: append distinct backing");
+}
+
+fn append(same_header: bool, shared: bool) -> bool {
     let a: [i32; 3] = kani::any();
     let b: [i32; 3] = kani::any();
-    let shared: bool = kani::any();
-    let same_header: bool = kani::any();
     unsafe {
         let mut dst = hew_vec_new_with_elem_layout(&plain_layout());
         seed(&mut *dst, &a);
@@ -408,20 +611,18 @@ fn vector_append_preserves_self_and_shared_sources() {
         same(&mut *dst, &[a[0], a[1], a[2], tail[0], tail[1], tail[2]]);
         if !same_header {
             same(&mut *src, &tail);
-            hew_vec_free_owned(src);
+            retire(src);
         }
-        hew_vec_free_owned(dst);
-        kani::cover!(same_header, "vector cover: self append");
-        kani::cover!(
-            !same_header && shared,
-            "vector cover: append shared backing"
-        );
+        let grown = (*dst).len == 6;
+        retire(dst);
+        all_released();
+        grown
     }
 }
 
 #[kani::proof]
-#[kani::unwind(5)]
-#[kani::use_stub_set(normal_checks)]
+#[kani::unwind(4)]
+#[kani::use_stub_set(private_checks)]
 fn vector_get_clone_rejects_all_invalid_signed_indices() {
     let values: [i32; 3] = kani::any();
     let index: i64 = kani::any();
@@ -518,8 +719,8 @@ fn element_layout() -> HewValueLayout {
 }
 
 #[kani::proof]
-#[kani::unwind(7)]
-#[kani::use_stub_set(normal_checks)]
+#[kani::unwind(2)]
+#[kani::use_stub_set(private_checks)]
 fn vector_truncate_checks_entire_abi_domain_before_releasing() {
     let new_len: i64 = kani::any();
     let scalar: u64 = kani::any();
@@ -584,8 +785,8 @@ fn vector_truncate_checks_entire_abi_domain_before_releasing() {
 }
 
 #[kani::proof]
-#[kani::unwind(7)]
-#[kani::use_stub_set(normal_checks)]
+#[kani::unwind(2)]
+#[kani::use_stub_set(private_checks)]
 fn vector_failed_owned_reads_preserve_outputs_and_owners() {
     let index: i64 = kani::any();
     let operation: u8 = kani::any();
@@ -667,8 +868,8 @@ fn vector_failed_owned_reads_preserve_outputs_and_owners() {
 }
 
 #[kani::proof]
-#[kani::unwind(7)]
-#[kani::use_stub_set(normal_checks)]
+#[kani::unwind(2)]
+#[kani::use_stub_set(private_checks)]
 fn vector_owned_copy_move_get_pop_preserve_ownership() {
     let scalar: u64 = kani::any();
     let moved: bool = kani::any();
@@ -742,8 +943,8 @@ fn vector_owned_copy_move_get_pop_preserve_ownership() {
 }
 
 #[kani::proof]
-#[kani::unwind(7)]
-#[kani::use_stub_set(normal_checks)]
+#[kani::unwind(2)]
+#[kani::use_stub_set(private_checks)]
 fn vector_owned_self_overwrite_then_clear_releases_once() {
     let scalar: u64 = kani::any();
     let replacement_scalar: u64 = kani::any();
@@ -833,5 +1034,75 @@ fn vector_owned_self_overwrite_then_clear_releases_once() {
         release_buffer(&vector);
         kani::cover!(moved, "vector cover: moved replacement");
         kani::cover!(!moved, "vector cover: copied replacement");
+    }
+}
+
+// Focused witnesses use the production operations on one private backing.
+// The shared and owning histories below still run in full.
+#[kani::proof]
+#[kani::unwind(2)]
+#[kani::use_stub_set(private_checks)]
+fn vector_private_remove_preserves_suffix() {
+    let values: [i32; 4] = kani::any();
+    let index = usize::from(kani::any::<u8>() % 4);
+    unsafe {
+        let mut v = header(plain_layout());
+        seed(&mut v, &values);
+        let mut removed = 0i32;
+        assert_eq!(
+            hew_vec_remove_at_owned(&mut &raw mut v, index as i64, (&raw mut removed).cast()),
+            1
+        );
+        assert_eq!(removed, values[index], "vector: wrong removed value");
+        assert_eq!(v.len, 3, "vector: wrong removal length");
+        let i = usize::from(kani::any::<u8>() % 3);
+        assert_eq!(
+            v.data.cast::<i32>().add(i).read(),
+            values[i + usize::from(i >= index)],
+            "vector: removal lost a sibling"
+        );
+        release_buffer(&v);
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(2)]
+#[kani::use_stub_set(private_checks)]
+fn vector_private_growth_relocates_borrow() {
+    let values: [i32; 4] = kani::any();
+    let index = usize::from(kani::any::<u8>() % 4);
+    unsafe {
+        let mut v = header(plain_layout());
+        seed(&mut v, &values);
+        let source = v.data.cast::<i32>().add(index);
+        let moved = ensure_cap_with_source(&mut v, 5, source.cast());
+        assert_eq!(
+            moved.cast::<i32>().read(),
+            values[index],
+            "vector: relocated borrow lost its value"
+        );
+        release_buffer(&v);
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(2)]
+#[kani::use_stub_set(private_checks)]
+fn vector_private_truncate_checks_abi_length() {
+    let length: i64 = kani::any();
+    unsafe {
+        let mut v = header(plain_layout());
+        seed(&mut v, &[42]);
+        let cursor = hew_vec_truncate_release(&mut &raw mut v, length);
+        assert!(
+            cursor.is_null(),
+            "vector: plain truncation released an owner"
+        );
+        assert_eq!(
+            v.len,
+            usize::from(length != 0),
+            "vector: truncate narrowed ABI length"
+        );
+        release_buffer(&v);
     }
 }

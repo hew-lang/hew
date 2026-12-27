@@ -298,7 +298,19 @@ mod formal {
     #[kani::proof]
     #[kani::unwind(82)]
     fn pipeline_success_requires_global_retirement() {
-        let mut ledger: Ledger = kani::any();
+        // Fill the arrays in place, avoiding an intermediate array of partial
+        // initializations in the generator. Every field is still independent.
+        let mut ledger = Ledger {
+            issued: kani::any(),
+            ended: kani::any(),
+            ..Ledger::default()
+        };
+        for row in &mut ledger.rows {
+            *row = kani::any();
+        }
+        for case in &mut ledger.cases {
+            *case = kani::any();
+        }
         let accepted = ledger.apply(Event::End).is_ok();
         let row: usize = kani::any();
         let case: usize = kani::any();

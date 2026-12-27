@@ -108,6 +108,11 @@ type HewTimerCb = unsafe extern "C" fn(*mut std::ffi::c_void);
 mod request_deadline;
 #[path = "sync.rs"]
 mod runtime_sync;
+#[cfg(all(
+    kani,
+    any(feature = "timer", feature = "read_slot", feature = "semaphore")
+))]
+mod timer_index;
 #[cfg(feature = "timer")]
 #[path = "../../../hew-runtime/src/timer_entry.rs"]
 mod timer_kernel;

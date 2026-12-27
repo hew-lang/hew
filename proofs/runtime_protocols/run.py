@@ -7,6 +7,8 @@ end, so one broken host or harness never hides the next.
 
 from pathlib import Path
 import argparse
+import os
+import signal
 import re
 import subprocess
 import sys
@@ -14,6 +16,9 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 LOGS = ROOT / "target/proof-logs"
+
+# One wall-clock budget for the whole diagnostic, including Cargo and CBMC.
+REPLAY_SECONDS = 30
 
 # Features whose Kani harnesses run.
 KANI = [
@@ -77,7 +82,7 @@ MODELS = {
 FEATURES = KANI + sorted((set(MODELS) | LIFECYCLE) - set(KANI))
 
 
-def command(root, feature, playback=False):
+def command(root, feature, playback=False, exact=()):
     args = [
         "cargo",
         "kani",
@@ -95,9 +100,15 @@ def command(root, feature, playback=False):
         "--harness-timeout",
         "180s",
     ]
-    if feature == "read_slot":
+    if feature in ("timer", "fault_records", "vector") and not playback:
+        args += ["--jobs", "3"]
+    if exact:
+        args.append("--exact")
+        for harness in exact:
+            args += ["--harness", harness]
+    elif feature == "read_slot":
         args += ["--harness", "read_slot_teardown"]
-    if feature in ("vector", "executor", "one_shot"):
+    elif feature in ("vector", "executor", "one_shot"):
         args += ["--harness", feature + "_"]
     if playback:
         args += ["-Z", "concrete-playback", "--concrete-playback", "print"]
@@ -106,9 +117,32 @@ def command(root, feature, playback=False):
     return args
 
 
-def execute(name, args):
+def replay(args):
+    # Terminating only cargo leaves the solver running with our pipes open.
+    with subprocess.Popen(
+        args,
+        start_new_session=True,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=REPLAY_SECONDS)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            stdout, stderr = process.communicate()
+            stderr += f"\nConcrete playback timed out after {REPLAY_SECONDS}s.\n"
+            return subprocess.CompletedProcess(args, 124, stdout, stderr)
+        return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+
+
+def execute(name, args, *, playback=False):
     start = time.monotonic()
-    result = subprocess.run(args, text=True, capture_output=True)
+    result = (
+        replay(args)
+        if playback
+        else subprocess.run(args, text=True, capture_output=True)
+    )
     LOGS.mkdir(parents=True, exist_ok=True)
     log = LOGS / f"{name}.log"
     log.write_text(result.stdout + result.stderr)
@@ -160,10 +194,17 @@ def verify_kani(feature):
     result, log, elapsed = execute(feature, command(ROOT, feature))
     problem = kani_problem(result)
     if problem:
-        replay, replay_log, _ = execute(
-            f"{feature}-counterexample", command(ROOT, feature, playback=True)
+        failure = f"Kani {feature}: {problem}; see {log}"
+        failed = re.findall(r"^Verification failed for - (.+)$", result.stdout, re.M)
+        if not failed:
+            return failure
+        print(f"{failure}. Replaying {len(failed)} failed harness(es).", flush=True)
+        _, replay_log, _ = execute(
+            f"{feature}-counterexample",
+            command(ROOT, feature, playback=True, exact=failed),
+            playback=True,
         )
-        return f"Kani {feature}: {problem}; see {log} and {replay_log}"
+        return f"{failure} and {replay_log}"
     print(f"Verified {feature} with Kani ({elapsed:.1f}s)", flush=True)
     return None
 

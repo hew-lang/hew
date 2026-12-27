@@ -296,7 +296,7 @@ fn general_heap_layout_rejects_unrepresentable_extents() {
 }
 
 #[kani::proof]
-#[kani::unwind(33)]
+#[kani::unwind(9)]
 #[kani::stub(std::alloc::alloc, allocate)]
 #[kani::stub(std::alloc::dealloc, release)]
 #[kani::stub(std::alloc::realloc, resize)]

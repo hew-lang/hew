@@ -1684,6 +1684,89 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
 }
 
 #[test]
+fn linking_to_an_unreachable_peer_crashes_the_linker_unless_it_unlinks() {
+    use crate::lifetime::local_handles::{
+        hew_actor_handle_release, register_current_imported_actor,
+    };
+    const LINK: u8 = 1;
+    const LINK_UNLESS_PARTITIONED: u8 = 2;
+    let _guard = crate::runtime_test_guard();
+    // The two nodes trust each other but never connect.
+    let (client, _, server, _) = start_authorized_tcp_pair(373, 374);
+    crate::pid::hew_pid_set_local_node(373);
+    let linker = spawn_remote_test_actor(noop_dispatch);
+    // SAFETY: this test owns both nodes and the actor, which no worker runs.
+    unsafe {
+        let manager = &*(*client.as_ptr()).conn_mgr;
+        let peer = (*server.as_ptr()).auth.node_identity().unwrap();
+        let target = Location::direct(peer, 7, 1).unwrap();
+        let service = service_api::ImportedService::from_offer(
+            Arc::downgrade(&manager.service_exports),
+            crate::envelope::ServiceOfferPayload {
+                request_id: 1,
+                grant_id: 1,
+                target,
+                recipient: service_api::local_session(manager).unwrap(),
+                contract: super::service_contract("tests.Counter.handle"),
+            },
+        );
+        let token = register_current_imported_actor(service).unwrap();
+        let (_readiness, waker) = crate::wake::blocking::Readiness::new();
+        let mut context = crate::execution_context::HewExecutionContext {
+            actor: linker,
+            actor_id: (*linker).id,
+            ..Default::default()
+        };
+        let previous = crate::execution_context::set_current_context(&raw mut context);
+        (*linker).actor_state.store(
+            crate::internal::types::HewActorState::Running as i32,
+            Ordering::Release,
+        );
+        let mailbox = (*linker).mailbox.cast::<crate::mailbox::HewMailbox>();
+        for (kind, unlink, sent, crashes) in [
+            (LINK, false, true, true),
+            (LINK, true, true, false),
+            (LINK_UNLESS_PARTITIONED, false, false, false),
+        ] {
+            let link =
+                crate::actor_observe::hew_native_actor_observe_new(token, kind, waker.descriptor());
+            assert_eq!(crate::actor_observe::hew_native_actor_observe_poll(link), 0);
+            let mut unused = 0;
+            assert_eq!(
+                crate::actor_observe::hew_native_actor_observe_take(link, &raw mut unused),
+                0
+            );
+            crate::actor_observe::hew_native_actor_observe_free(link);
+            if unlink {
+                crate::link::hew_native_actor_unlink(token);
+            }
+            let exit = crate::mailbox::hew_mailbox_try_recv_sys(mailbox);
+            assert_eq!(!exit.is_null(), sent);
+            if sent {
+                crate::mailbox::hew_msg_node_free(exit);
+            }
+            assert_eq!(
+                crate::link::claim_exit(
+                    (*linker).id,
+                    crate::monitor::HewNotificationTarget::remote(target)
+                ),
+                crashes,
+                "kind {kind}, unlinked {unlink}"
+            );
+        }
+        let _ = crate::execution_context::set_current_context(previous);
+        (*linker).actor_state.store(
+            crate::internal::types::HewActorState::Idle as i32,
+            Ordering::Release,
+        );
+        hew_actor_handle_release(token);
+        crate::actor::hew_actor_free(linker);
+        assert_eq!(hew_node_stop(server.as_ptr()), 0);
+        assert_eq!(hew_node_stop(client.as_ptr()), 0);
+    }
+}
+
+#[test]
 fn silent_inbound_handshake_does_not_stall_other_admissions() {
     use std::io::Read;
     let _guard = crate::runtime_test_guard();

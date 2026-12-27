@@ -249,6 +249,12 @@
 
 ### Fixed
 
+- A build rereads the manifests of every local package below the root. A
+  local package's own path dependency that moves to another directory, or
+  whose requirement or version changes, now reaches the next `hew run`,
+  `hew build` or `hew check`, and `--locked` refuses the old `hew.lock` as
+  `hew pkg install --locked` does. A build used to keep the package the lock
+  had linked.
 - An actor that calls `unlink` no longer crashes from that link when the target
   had already crashed. The notice could be queued behind the running handler
   and arrive after it.

@@ -1211,7 +1211,14 @@ pub fn ensure_installed(
     }
     let cfg = config::load_config().map_err(|error| Failure::new(Kind::File, error))?;
     let sources = configured_sources(&cfg, root)?;
-    if installed_state(root, &m, &sources) == InstalledState::Complete {
+    let registry = registry::Registry::with_root(config::registry_path(&cfg));
+    // `--locked` confirms what `hew pkg install --locked` would.
+    let integrity = if policy.locked {
+        Integrity::Checksum
+    } else {
+        Integrity::Provenance
+    };
+    if installed_state(root, &m, &registry, &sources, integrity) == InstalledState::Complete {
         return Ok(());
     }
     // Packages placed by hand, without a lock, are the author's to manage.
@@ -1244,13 +1251,12 @@ pub fn ensure_installed(
     guard
         .lock()
         .map_err(|error| cannot("lock", &lock_path, &error))?;
-    let lock = match installed_state(root, &m, &sources) {
+    let lock = match installed_state(root, &m, &registry, &sources, integrity) {
         InstalledState::Complete => return Ok(()),
         _ if policy.locked => LockUse::Exact,
         InstalledState::Missing => LockUse::Follow,
         InstalledState::Unlocked => LockUse::Resolve,
     };
-    let registry = registry::Registry::with_root(config::registry_path(&cfg));
     install_dependencies(
         root,
         &m,
@@ -1289,7 +1295,14 @@ pub fn package_state(root: &Path) -> Result<Option<InstalledState>, Failure> {
     }
     let cfg = config::load_config().map_err(|error| Failure::new(Kind::File, error))?;
     let sources = configured_sources(&cfg, root)?;
-    Ok(Some(installed_state(root, &m, &sources)))
+    let registry = registry::Registry::with_root(config::registry_path(&cfg));
+    Ok(Some(installed_state(
+        root,
+        &m,
+        &registry,
+        &sources,
+        Integrity::Provenance,
+    )))
 }
 
 /// Ask the default registry one small question.
@@ -1331,7 +1344,9 @@ pub enum InstalledState {
 fn installed_state(
     root: &Path,
     m: &manifest::HewManifest,
+    registry: &registry::Registry,
     sources: &resolver::RegistrySources,
+    integrity: Integrity,
 ) -> InstalledState {
     let Some(lock) = lockfile::read_lockfile(&root.join(crate::project::LOCK_FILE))
         .ok()
@@ -1348,21 +1363,14 @@ fn installed_state(
     else {
         return InstalledState::Unlocked;
     };
-    // A path dependency changes without the manifest here changing: a new
-    // version or a new requirement of its own needs a new lock.
-    let paths_match = lock.packages.iter().all(|entry| {
-        let Some(path) = entry.path.as_deref() else {
-            return true;
-        };
-        manifest::parse_manifest(&root.join(path).join("hew.toml")).is_ok_and(|source| {
-            source.package.version == entry.version
-                && source
-                    .dependencies
-                    .keys()
-                    .all(|name| lock.packages.iter().any(|locked| locked.name == *name))
-        })
-    });
-    if !paths_match {
+    // A locked registry package that the cache does not hold, or holds
+    // changed, is installed again from the lock, which reports what differs.
+    let Ok(pinned) = verify_locked_registry_packages(&lock, registry, integrity) else {
+        return InstalledState::Missing;
+    };
+    // A path package changes without the manifest here changing: a new
+    // version, path or requirement anywhere below the root needs a new lock.
+    if resolve_locked_graph(root, m, &lock, registry, sources, &pinned).is_err() {
         return InstalledState::Unlocked;
     }
     let packages = project_packages_path(root);
@@ -1388,9 +1396,11 @@ fn links_to_locked_path(root: &Path, link: &Path, entry: &lockfile::LockedPackag
     let Some(path) = entry.path.as_deref() else {
         return true;
     };
-    // A package that could not be linked is a copy, with no target to compare.
+    // A package that could not be linked is a copy, current while it holds
+    // what its source does.
     if std::fs::read_link(link).is_err() {
-        return true;
+        let checksum = |dir: &Path| checksum::compute_dir_checksum(dir).ok();
+        return checksum(link).is_some_and(|copy| checksum(&root.join(path)) == Some(copy));
     }
     match (link.canonicalize(), root.join(path).canonicalize()) {
         (Ok(linked), Ok(locked)) => linked == locked,
@@ -1572,7 +1582,7 @@ pub(crate) fn install_dependencies(
         if !mode.offline {
             fetch_locked_packages(&lf, registry, registry_sources)?;
         }
-        let pinned = verify_locked_registry_packages(&lf, registry)?;
+        let pinned = verify_locked_registry_packages(&lf, registry, Integrity::Checksum)?;
         (Some(lf), pinned)
     } else {
         (None, BTreeMap::new())
@@ -1597,14 +1607,9 @@ pub(crate) fn install_dependencies(
             registry.root().display()
         );
     }
-
     // Locked resolution uses only the immutable paths verified above. Online
     // resolution admits only versions confirmed by this registry session;
     // offline resolution explicitly admits the local cache.
-    let pinned_locked_paths = pinned_locked_registry
-        .iter()
-        .map(|(identity, package)| (identity.clone(), package.path().to_path_buf()))
-        .collect();
     let offline_registry = if mode.offline && locked_lockfile.is_none() {
         pin_offline_registry_packages(registry, registry_sources)?
     } else {
@@ -1614,113 +1619,64 @@ pub(crate) fn install_dependencies(
     let mut confirmed_registry =
         BTreeMap::<(String, String, String), VerifiedRegistryPackage>::new();
     let mut fetch_progress = FetchProgress::default();
-    let resolved = loop {
-        let result = if locked_lockfile.is_some() {
-            resolver::resolve_all_pinned_with_sources(
+    let resolved = if let Some(lockfile) = &locked_lockfile {
+        resolve_locked_graph(
+            root,
+            m,
+            lockfile,
+            registry,
+            registry_sources,
+            &pinned_locked_registry,
+        )?
+    } else {
+        let mut resolved = loop {
+            let pinned_paths = if mode.offline {
+                offline_paths.clone()
+            } else {
+                pinned_registry_paths(&confirmed_registry)
+            };
+            match resolver::resolve_all_pinned_with_sources(
                 m,
                 root,
                 registry,
                 registry_sources,
-                &pinned_locked_paths,
-            )
-        } else if mode.offline {
-            resolver::resolve_all_pinned_with_sources(
-                m,
-                root,
-                registry,
-                registry_sources,
-                &offline_paths,
-            )
-        } else {
-            let pinned_online_paths = pinned_registry_paths(&confirmed_registry);
-            resolver::resolve_all_pinned_with_sources(
-                m,
-                root,
-                registry,
-                registry_sources,
-                &pinned_online_paths,
-            )
-        };
-        match result {
-            Ok(resolved) => break resolved,
-            Err(resolver::ResolveError::UnresolvableDeps { failures })
-                if mode.offline || locked_lockfile.is_some() =>
-            {
-                use std::fmt::Write as _;
-                let mut message = if follows_lock {
-                    "locked graph could not resolve:".to_string()
-                } else {
-                    "offline cache could not resolve:".to_string()
-                };
-                for failure in failures {
-                    let _ = write!(
-                        message,
-                        "\n  {} [{}] in {}",
-                        failure.package,
-                        failure.requirements.join(", "),
-                        registry.root().display()
-                    );
-                }
-                return Err(message.into());
-            }
-            Err(resolver::ResolveError::UnresolvableDeps { failures }) => {
-                fetch_progress.begin_round(&failures)?;
-                let confirmed_before = confirmed_registry.len();
-                fetch_packages(
-                    &failures,
-                    registry,
-                    &mut confirmed_registry,
-                    Select::Best(registry_sources),
-                )?;
-                if confirmed_registry.len() <= confirmed_before {
-                    return Err("registry fetch completed without making progress"
-                        .to_string()
-                        .into());
-                }
-            }
-            Err(e) => return Err(e.to_string().into()),
-        }
-    };
-
-    let mut resolved = resolved;
-    // Resolution selectors name registry scopes. The selected pinned generation
-    // supplies its actual origin; package contents cannot assert this fact.
-    for (name, package) in &mut resolved {
-        if let resolver::PackageSource::Registry {
-            registry: registry_id,
-        } = &package.source
-        {
-            let identity = (registry_id.clone(), name.clone(), package.version.clone());
-            let selected = pinned_locked_registry
-                .get(&identity)
-                .or_else(|| offline_registry.get(&identity))
-                .or_else(|| confirmed_registry.get(&identity))
-                .expect("selected cached package must retain its pin");
-            let manifest = manifest::parse_manifest(&selected.path().join("hew.toml"))
-                .map_err(|error| error.to_string())?;
-            let provenance =
-                registry::source_provenance(selected.path(), &manifest)?.ok_or_else(|| {
-                    format!(
-                        "cached package {name}@{} is missing explicit source provenance",
-                        package.version
+                &pinned_paths,
+            ) {
+                Ok(resolved) => break resolved,
+                Err(resolver::ResolveError::UnresolvableDeps { failures }) if mode.offline => {
+                    return Err(unresolved_message(
+                        "offline cache could not resolve:",
+                        &failures,
+                        registry,
                     )
-                })?;
-            if provenance.registry != *registry_id {
-                return Err(format!(
-                    "cached package {name} source scope does not match resolution"
-                )
-                .into());
+                    .into());
+                }
+                Err(resolver::ResolveError::UnresolvableDeps { failures }) => {
+                    fetch_progress.begin_round(&failures)?;
+                    let confirmed_before = confirmed_registry.len();
+                    fetch_packages(
+                        &failures,
+                        registry,
+                        &mut confirmed_registry,
+                        Select::Best(registry_sources),
+                    )?;
+                    if confirmed_registry.len() <= confirmed_before {
+                        return Err("registry fetch completed without making progress"
+                            .to_string()
+                            .into());
+                    }
+                }
+                Err(e) => return Err(e.to_string().into()),
             }
-            if provenance.origin == registry::CacheOrigin::LocalPublication {
-                package.source = resolver::PackageSource::Local {
-                    registry: registry_id.clone(),
-                };
-            }
-        }
-    }
-    if let Some(lockfile) = &locked_lockfile {
-        validate_locked_resolution(root, lockfile, &resolved)?;
-    }
+        };
+        mark_local_publications(&mut resolved, |identity| {
+            offline_registry
+                .get(identity)
+                .or_else(|| confirmed_registry.get(identity))
+                .map(VerifiedRegistryPackage::path)
+        })?;
+        resolved
+    };
     let local_packages = project_packages_path(root);
     std::fs::create_dir_all(&local_packages)
         .map_err(|e| format!("cannot create .hew/packages/: {e}"))?;
@@ -2060,9 +2016,19 @@ fn pin_offline_registry_packages(
     Ok(pinned)
 }
 
+/// How much of a cached registry package a locked graph confirms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Integrity {
+    /// The pinned generation and its recorded origin: a few file reads.
+    Provenance,
+    /// Its provenance and the checksum of its contents, as `--locked` needs.
+    Checksum,
+}
+
 fn verify_locked_registry_packages(
     lockfile: &lockfile::LockFile,
     registry: &registry::Registry,
+    integrity: Integrity,
 ) -> Result<BTreeMap<(String, String, String), VerifiedRegistryPackage>, String> {
     let mut pinned = BTreeMap::new();
     for entry in &lockfile.packages {
@@ -2126,17 +2092,19 @@ fn verify_locked_registry_packages(
                 entry.name, entry.version
             ));
         }
-        let actual = checksum::compute_dir_checksum(path).map_err(|error| {
-            format!(
-                "cannot verify checksum for {}@{}: {error}",
-                entry.name, entry.version
-            )
-        })?;
-        if actual != expected {
-            return Err(format!(
-                "checksum mismatch for {}@{}\n  expected: {expected}\n  actual:   {actual}",
-                entry.name, entry.version
-            ));
+        if integrity == Integrity::Checksum {
+            let actual = checksum::compute_dir_checksum(path).map_err(|error| {
+                format!(
+                    "cannot verify checksum for {}@{}: {error}",
+                    entry.name, entry.version
+                )
+            })?;
+            if actual != expected {
+                return Err(format!(
+                    "checksum mismatch for {}@{}\n  expected: {expected}\n  actual:   {actual}",
+                    entry.name, entry.version
+                ));
+            }
         }
         pinned.insert(
             (
@@ -2146,11 +2114,101 @@ fn verify_locked_registry_packages(
             ),
             VerifiedRegistryPackage {
                 pinned: pin,
-                checksum: actual,
+                checksum: expected.to_string(),
             },
         );
     }
     Ok(pinned)
+}
+
+/// The dependency graph that the manifests at `root` describe now, resolved
+/// against the registry packages `pinned` holds for `lock`, provided it is
+/// the graph `lock` records. Every reachable path package is read again, so a
+/// changed path, requirement or version anywhere below the root refuses the
+/// lock.
+fn resolve_locked_graph(
+    root: &Path,
+    m: &manifest::HewManifest,
+    lock: &lockfile::LockFile,
+    registry: &registry::Registry,
+    sources: &resolver::RegistrySources,
+    pinned: &BTreeMap<(String, String, String), VerifiedRegistryPackage>,
+) -> Result<BTreeMap<String, resolver::ResolvedPackage>, String> {
+    let mut resolved = resolver::resolve_all_pinned_with_sources(
+        m,
+        root,
+        registry,
+        sources,
+        &pinned_registry_paths(pinned),
+    )
+    .map_err(|error| match error {
+        resolver::ResolveError::UnresolvableDeps { failures } => {
+            unresolved_message("locked graph could not resolve:", &failures, registry)
+        }
+        error => error.to_string(),
+    })?;
+    mark_local_publications(&mut resolved, |identity| {
+        pinned.get(identity).map(VerifiedRegistryPackage::path)
+    })?;
+    validate_locked_resolution(root, lock, &resolved)?;
+    Ok(resolved)
+}
+
+fn unresolved_message(
+    heading: &str,
+    failures: &[resolver::UnresolvedDep],
+    registry: &registry::Registry,
+) -> String {
+    use std::fmt::Write as _;
+    let mut message = heading.to_string();
+    for failure in failures {
+        let _ = write!(
+            message,
+            "\n  {} [{}] in {}",
+            failure.package,
+            failure.requirements.join(", "),
+            registry.root().display()
+        );
+    }
+    message
+}
+
+/// Resolution selectors name registry scopes. The pinned generation `pin`
+/// gives for each selected package supplies its actual origin; package
+/// contents cannot assert this fact.
+fn mark_local_publications<'a>(
+    resolved: &mut BTreeMap<String, resolver::ResolvedPackage>,
+    pin: impl Fn(&(String, String, String)) -> Option<&'a Path>,
+) -> Result<(), String> {
+    for (name, package) in resolved {
+        let resolver::PackageSource::Registry {
+            registry: registry_id,
+        } = &package.source
+        else {
+            continue;
+        };
+        let identity = (registry_id.clone(), name.clone(), package.version.clone());
+        let selected = pin(&identity).expect("selected cached package must retain its pin");
+        let manifest = manifest::parse_manifest(&selected.join("hew.toml"))
+            .map_err(|error| error.to_string())?;
+        let provenance = registry::source_provenance(selected, &manifest)?.ok_or_else(|| {
+            format!(
+                "cached package {name}@{} is missing explicit source provenance",
+                package.version
+            )
+        })?;
+        if provenance.registry != *registry_id {
+            return Err(format!(
+                "cached package {name} source scope does not match resolution"
+            ));
+        }
+        if provenance.origin == registry::CacheOrigin::LocalPublication {
+            package.source = resolver::PackageSource::Local {
+                registry: registry_id.clone(),
+            };
+        }
+    }
+    Ok(())
 }
 
 fn validate_locked_resolution(
@@ -4851,7 +4909,8 @@ mod tests {
                 },
             ],
         };
-        let pinned = verify_locked_registry_packages(&lockfile, &registry).unwrap();
+        let pinned =
+            verify_locked_registry_packages(&lockfile, &registry, Integrity::Checksum).unwrap();
 
         let ready = Arc::new(Barrier::new(2));
         let writer_ready = Arc::clone(&ready);
@@ -4959,7 +5018,7 @@ mod tests {
                 path: None,
             }],
         };
-        let pinned = verify_locked_registry_packages(&lockfile, &registry)
+        let pinned = verify_locked_registry_packages(&lockfile, &registry, Integrity::Checksum)
             .expect("--locked must resolve the locally published package directly");
 
         let project = tempfile::tempdir().unwrap();
@@ -5212,7 +5271,8 @@ mod tests {
             }],
         };
 
-        let error = verify_locked_registry_packages(&lockfile, &registry).unwrap_err();
+        let error =
+            verify_locked_registry_packages(&lockfile, &registry, Integrity::Checksum).unwrap_err();
         assert!(error.contains("missing from cache"), "{error}");
     }
 

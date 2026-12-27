@@ -140,6 +140,18 @@
 
 ### Fixed
 
+- Nested scopes and generators cost the same at every depth. Each level used to
+  subscribe to the cancellation of every enclosing level, so a nest of N levels
+  did N squared work: 400 nested scopes that each fork a task took 147 million
+  instructions and now take 9 million. An authored `Clone` that enters a scope
+  at each link no longer pays for every level it is nested in.
+- A `scope ... handle failure` in a branch that is not taken costs nothing. A
+  function that contained one used to open a scope on every call.
+- Messages to an actor with a memory budget do about a quarter less accounting
+  work.
+- On Linux before 6.13, every coroutine stack has a guard page while the
+  process has memory mappings to spare, up to an eighth of
+  `vm.max_map_count` stacks. Only the first of each 64 stacks had one.
 - A chain of generic calls that doubles its type argument is refused in less
   than half the time. The checker used to classify the doubled types at every
   call, up to the bound, before refusing the program.
@@ -159,18 +171,11 @@
   playground runs such a `Clone` as an ordinary call, so it reaches the same
   depth as a direct recursion. It used to stop with an internal error after a
   few hundred links.
-- Nested scopes, generators and authored `Clone`s cost the same at every depth.
-  Each level used to subscribe to the cancellation of every enclosing level, so
-  a nest of N levels did N squared work: a copy of 8,000 links took 9.6 seconds
-  and now takes a fraction of one, and 400 nested scopes that each fork a task
-  take 9 million instructions instead of 147 million.
-- A `scope ... handle failure` in a branch that is not taken costs nothing. A
-  function that contained one used to open a scope on every call.
-- Messages to an actor with a memory budget do about a quarter less accounting
-  work.
-- On Linux before 6.13, every coroutine stack has a guard page while the
-  process has memory mappings to spare, up to an eighth of
-  `vm.max_map_count` stacks. Only the first of each 64 stacks had one.
+- A deep `Clone` no longer subscribes again to every enclosing level at each
+  link: each nested `Clone` shares the cancellation of the copy it runs in. A
+  copy of 8,000 links took 9.6 seconds and now takes a fraction of one. A
+  `Clone` body that enters `scope ... handle failure` at each link still pays
+  for every level it is nested in.
 - `math.min`, `math.max` and `math.abs` work inside a generic body such as
   `fn bigger<T: Num>(a: T, b: T) -> T { math.max(a, b) }`, where they failed
   inside the compiler, and at every `Num` type: all integer widths, signed

@@ -1,0 +1,43 @@
+[[case]]
+id = "trait-default-where-self-refused"
+intent = "A trait default's `where Self: ..` is proved at each call, through a bound parameter, on a generic receiver's arguments and at each coercion to `dyn`."
+source = "cases/trait-default-where-self-refused.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 44
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 53
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 54
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 55
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 56
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 56
+column = 13

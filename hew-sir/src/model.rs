@@ -1832,6 +1832,12 @@ pub enum SemOpKind {
     CopyValue {
         source: Operand,
     },
+    /// `dyn.clone %v` - the source's `.clone()` of a shared trait object. The
+    /// result owns a new box holding the payload's Clone, run here; it never
+    /// shares the source's payload the way `copy_value` does.
+    DynClone {
+        source: Operand,
+    },
     /// `destroy_value %v` - consumes the obligation. Illegal on a `Linear`
     /// value except within verified trap-only cleanup (rule 6d). Cancellation
     /// does not forgive the consuming obligation.
@@ -1927,6 +1933,7 @@ impl SemOpKind {
             Self::ConstStr(_)
                 | Self::ConstBytes(_)
                 | Self::CopyValue { .. }
+                | Self::DynClone { .. }
                 | Self::LoadCopy { .. }
                 | Self::TupleGet { .. }
                 | Self::AggregateProjectCopy { .. }
@@ -2035,6 +2042,7 @@ impl SemOpKind {
             | Self::CallableCoerce { source: value, .. }
             | Self::DynMake { value, .. }
             | Self::CopyValue { source: value }
+            | Self::DynClone { source: value }
             | Self::Move { source: value }
             | Self::Fork { source: value }
             | Self::DestroyValue { value }
@@ -2142,6 +2150,7 @@ impl SemOpKind {
             | Self::CallableCoerce { source: value, .. }
             | Self::DynMake { value, .. }
             | Self::CopyValue { source: value }
+            | Self::DynClone { source: value }
             | Self::Move { source: value }
             | Self::Fork { source: value }
             | Self::DestroyValue { value }
@@ -2207,6 +2216,7 @@ impl SemOpKind {
             | Self::ConstStr(..)
             | Self::ConstBytes(..)
             | Self::CopyValue { .. }
+            | Self::DynClone { .. }
             | Self::DestroyValue { .. }
             | Self::Abandon { .. }
             | Self::BeginBorrow { .. }
@@ -2258,6 +2268,7 @@ impl SemOpKind {
             | Self::CallableCoerce { .. }
             | Self::DynMake { .. }
             | Self::CopyValue { .. }
+            | Self::DynClone { .. }
             | Self::DestroyValue { .. }
             | Self::Abandon { .. }
             | Self::BeginBorrow { .. }

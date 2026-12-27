@@ -1,0 +1,42 @@
+// A default calls its own trait's method: the waiting `Slow.go` does not make
+// `Quick`'s default wait, though both impls name the method `go`.
+
+trait Quick {
+    fn go(self) -> i64;
+    fn quick(self) -> i64 {
+        self.go()
+    }
+}
+
+trait Slow {
+    fn go(self) -> i64;
+    fn slow(self) -> i64 {
+        self.go()
+    }
+}
+
+type Both {
+}
+
+impl Quick for Both {
+    fn go(self) -> i64 {
+        1
+    }
+}
+
+impl Slow for Both {
+    fn go(self) -> i64 {
+        sleep(1ms);
+        2
+    }
+}
+
+#[nowait]
+fn immediate() -> i64 {
+    Both {}.quick()
+}
+
+fn main() {
+    println(immediate());
+    println(Both {}.slow());
+}

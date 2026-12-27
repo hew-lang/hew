@@ -6,7 +6,7 @@ with the Hew compiler, runtime, and tools. Hew itself is dual-licensed under
 MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE in this archive).
 
 License summary by SPDX identifier:
-  Apache License 2.0 (389 packages)
+  Apache License 2.0 (390 packages)
   MIT License (101 packages)
   Unicode License v3 (19 packages)
   ISC License (9 packages)
@@ -2411,6 +2411,7 @@ Apache License 2.0
   * serde_spanned 1.1.3 — https://github.com/toml-rs/toml
   * toml 1.2.1+spec-1.1.0 — https://github.com/toml-rs/toml
   * toml_datetime 1.1.3+spec-1.1.0 — https://github.com/toml-rs/toml
+  * toml_edit 0.25.19+spec-1.1.0 — https://github.com/toml-rs/toml
   * toml_parser 1.1.5+spec-1.1.0 — https://github.com/toml-rs/toml
   * toml_writer 1.2.0+spec-1.1.0 — https://github.com/toml-rs/toml
 

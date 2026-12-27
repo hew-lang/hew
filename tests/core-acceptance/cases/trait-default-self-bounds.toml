@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-self-bounds"
+intent = "A default compares, orders, hashes and renders Self or an associated type through the bounds its trait declares"
+source = "cases/trait-default-self-bounds.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "true\ntrue\nfalse\ntrue\ntrue\n1\n1\n[n7]\n[n7]\npass!\nn3\n"
+exit = 0

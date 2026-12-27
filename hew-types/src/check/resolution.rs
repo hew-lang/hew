@@ -34,6 +34,16 @@ fn canonical_lifecycle_owner_binding(name: &str) -> Option<&'static str> {
         .map(|_| owner.binding)
 }
 
+/// One projection walk: the projections it is expanding, and those it has
+/// finished. A doubled type names the same projection at each of its leaves.
+#[derive(Default)]
+struct Projecting {
+    active: HashSet<Ty>,
+    projected: HashMap<Ty, Ty>,
+    /// How many times a projection met itself in progress.
+    cuts: usize,
+}
+
 impl Checker {
     /// Return the generated discriminator only when the exact enum owner is
     /// backed by a selected canonical std source (or the equivalent recorded
@@ -2203,10 +2213,10 @@ impl Checker {
     /// the carrier passes through. Qualified projection resolution and
     /// generic bound enforcement diagnose unmet trait requirements.
     pub(super) fn project_assoc_types(&self, ty: &Ty) -> Ty {
-        self.project_assoc_types_inner(ty, &mut HashSet::new())
+        self.project_assoc_types_inner(ty, &mut Projecting::default())
     }
 
-    fn project_assoc_types_inner(&self, ty: &Ty, expanding: &mut HashSet<Ty>) -> Ty {
+    fn project_assoc_types_inner(&self, ty: &Ty, walk: &mut Projecting) -> Ty {
         match ty {
             Ty::AssocType {
                 base,
@@ -2215,16 +2225,32 @@ impl Checker {
                 assoc_name,
                 ..
             } => {
-                let projected_base = self.project_assoc_types_inner(base, expanding);
+                let projected_base = self.project_assoc_types_inner(base, walk);
                 self.project_associated_type_inner(
                     &projected_base,
                     *trait_id,
                     trait_args,
                     Symbol::intern(assoc_name),
-                    expanding,
+                    walk,
                 )
             }
-            _ => ty.map_children(&mut |child| self.project_assoc_types_inner(child, expanding)),
+            // A binder minted for a projection is the same type as the
+            // projection, which is the form every comparison uses.
+            Ty::Named {
+                head: crate::TypeHead::Param(parameter),
+                ..
+            } => self
+                .registry
+                .associated_types
+                .projection_for_id(parameter.id)
+                .map_or_else(
+                    || ty.clone(),
+                    |((base, trait_id, associated), args)| {
+                        let base = self.project_assoc_types_inner(&Ty::param(base), walk);
+                        self.project_associated_type_inner(&base, trait_id, args, associated, walk)
+                    },
+                ),
+            _ => ty.map_children(&mut |child| self.project_assoc_types_inner(child, walk)),
         }
     }
 
@@ -2240,7 +2266,7 @@ impl Checker {
             trait_id,
             trait_args,
             associated,
-            &mut HashSet::new(),
+            &mut Projecting::default(),
         )
     }
 
@@ -2250,7 +2276,7 @@ impl Checker {
         trait_id: crate::DefId,
         trait_args: &[Ty],
         associated: Symbol,
-        expanding: &mut HashSet<Ty>,
+        walk: &mut Projecting,
     ) -> Ty {
         let resolved_base = self.subst.resolve(base);
         let trait_args: Box<[_]> = trait_args
@@ -2267,17 +2293,22 @@ impl Checker {
         // A recursive equality remains an abstract projection until a concrete
         // instantiation can decide it.
         let carrier = projection(trait_args.clone());
-        if !expanding.insert(carrier.clone()) {
+        if let Some(projected) = walk.projected.get(&carrier) {
+            return projected.clone();
+        }
+        if !walk.active.insert(carrier.clone()) {
+            walk.cuts += 1;
             return carrier;
         }
-        let normalize_argument = |arg: &Ty, expanding: &mut HashSet<Ty>| {
-            let projected = self.project_assoc_types_inner(&self.subst.resolve(arg), expanding);
+        let cuts = walk.cuts;
+        let normalize_argument = |arg: &Ty, walk: &mut Projecting| {
+            let projected = self.project_assoc_types_inner(&self.subst.resolve(arg), walk);
             self.expand_type_aliases(&projected, &mut Vec::new(), &mut HashMap::new())
                 .materialize_literal_defaults()
         };
         let args: Vec<_> = trait_args
             .iter()
-            .map(|arg| normalize_argument(arg, expanding))
+            .map(|arg| normalize_argument(arg, walk))
             .collect();
         let bounds = match &resolved_base {
             Ty::TraitObject { traits } => traits
@@ -2288,26 +2319,27 @@ impl Checker {
         };
         let binding = bounds.into_iter().find_map(|bound| {
             let (_, binding) = bound.assoc.iter().find(|(name, _)| *name == associated)?;
-            let matches = if args.is_empty() {
-                self.bound_provides(bound.trait_id, trait_id)
-            } else {
-                self.applied_trait_closure(&bound, Some(&resolved_base))
-                    .into_iter()
-                    .any(|application| {
-                        application.trait_id == trait_id
-                            && application.args.len() == args.len()
-                            && application.args.iter().zip(&args).all(|(arg, expected)| {
-                                normalize_argument(arg, expanding) == *expected
-                            })
-                    })
-            };
+            let matches =
+                if args.is_empty() {
+                    self.bound_provides(bound.trait_id, trait_id)
+                } else {
+                    self.applied_trait_closure(&bound, Some(&resolved_base))
+                        .into_iter()
+                        .any(|application| {
+                            application.trait_id == trait_id
+                                && application.args.len() == args.len()
+                                && application.args.iter().zip(&args).all(|(arg, expected)| {
+                                    normalize_argument(arg, walk) == *expected
+                                })
+                        })
+                };
             matches.then(|| binding.clone())
         });
         let binding = binding.or_else(|| {
             if args.iter().any(Ty::has_inference_var) {
                 None
             } else {
-                self.associated_schema_parameters.implementation(
+                self.registry.associated_types.implementation(
                     &resolved_base,
                     trait_id,
                     (!args.is_empty()).then_some(args.as_slice()),
@@ -2317,9 +2349,14 @@ impl Checker {
         });
         let result = binding.map_or_else(
             || projection(args.into_boxed_slice()),
-            |binding| self.project_assoc_types_inner(&binding, expanding),
+            |binding| self.project_assoc_types_inner(&binding, walk),
         );
-        expanding.remove(&carrier);
+        walk.active.remove(&carrier);
+        // A result cut short by a projection already in progress holds only
+        // on this path.
+        if walk.cuts == cuts {
+            walk.projected.insert(carrier, result.clone());
+        }
         result
     }
 
@@ -2463,6 +2500,8 @@ impl Checker {
                 }) {
                     return Ty::Error;
                 }
+                // The arguments can settle the target's associated types.
+                let target = self.project_assoc_types(&target);
                 active.push(ty.clone());
                 let expanded = self.expand_type_aliases(&target, active, completed);
                 active.pop();

@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-effects"
+intent = "A trait default has the effects of its own trait's selected methods"
+source = "cases/trait-default-effects.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "1\n2\n"
+exit = 0

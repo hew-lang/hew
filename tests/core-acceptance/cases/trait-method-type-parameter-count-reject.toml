@@ -1,0 +1,17 @@
+[[case]]
+id = "trait-method-type-parameter-count-reject"
+intent = "An impl method declares as many type parameters as its trait method"
+source = "cases/trait-method-type-parameter-count-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 11
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 15
+column = 8

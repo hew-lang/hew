@@ -1,0 +1,10 @@
+[[case]]
+id = "instant-later-of-two"
+intent = "Instants compare and subtract to a duration, the replacement for a Num-bounded max of two instants."
+source = "cases/instant-later-of-two.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+
+[case.expected]
+stdout = "5000000\n"
+exit = 0

@@ -98,6 +98,7 @@ impl Checker {
                 continue;
             }
             let before = self.errors.len();
+            let owner = std::mem::replace(&mut self.checking_declaration, check.owner);
             self.current_type_param_bounds.push(check.type_param_bounds);
             self.validate_collection_value_clone_type(
                 &value,
@@ -106,6 +107,7 @@ impl Checker {
                 &check.span,
             );
             self.current_type_param_bounds.pop();
+            self.checking_declaration = owner;
             for error in &mut self.errors[before..] {
                 error.source_module.clone_from(&check.source_module);
             }
@@ -616,7 +618,7 @@ impl Checker {
     }
 
     pub(super) fn hashmap_abstract_key_param(&self, key_ty: &Ty) -> Option<crate::ParamHead> {
-        Self::bare_param(&self.subst.resolve(key_ty).materialize_literal_defaults())
+        self.bound_parameter(&self.normalize_preserving_aliases(key_ty))
     }
 
     pub(super) fn is_hashmap_abstract_key_param(&self, key_ty: &Ty) -> bool {
@@ -1138,10 +1140,13 @@ impl Checker {
             let fields = match kind {
                 CollectionKind::HashMap => {
                     self.record_resolved_hashmap_call(method, &cx.key, &cx.val, span);
+                    self.require_element_copy("next", "map's keys", &cx.key, span);
+                    self.require_element_copy("next", "map's values", &cx.val, span);
                     vec![Ty::I64, cx.key.clone(), cx.val.clone()]
                 }
                 CollectionKind::HashSet => {
                     self.record_resolved_hashset_call(method, &cx.elem, span);
+                    self.require_element_copy("next", "set's elements", &cx.elem, span);
                     vec![Ty::I64, cx.elem.clone()]
                 }
             };

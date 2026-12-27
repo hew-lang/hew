@@ -1453,9 +1453,13 @@ nextest-plan-inventory:
 	@mkdir -p "$(CARGO_TARGET_ROOT)"
 	@$(TEST_RUN_ENV) cargo nextest list $(NEXTEST_PLAN_SELECTION) --filterset '$(NEXTEST_PLAN)' --message-format json > "$(NEXTEST_PLAN_INVENTORY)"
 
-test-weighted: nextest-plan-inventory
+# The strict form requires every test to pass, as release qualification does.
+.PHONY: test-weighted-strict
+test-weighted: NEXTEST_SHARD_TARGET = test
+test-weighted-strict: NEXTEST_SHARD_TARGET = test-strict
+test-weighted test-weighted-strict: nextest-plan-inventory
 	@filter="$$($(PYTHON) scripts/ci-shards.py nextest "$(NEXTEST_SHARD)" "$(NEXTEST_PLAN_INVENTORY)" --shards "$(NEXTEST_SHARDS)")" && \
-		$(MAKE) $(NEXTEST_SHARD_TEST_ARGS) test NEXTEST_WORKSPACE_FILTER="($(NEXTEST_PLAN)) & ($$filter)"
+		$(MAKE) $(NEXTEST_SHARD_TEST_ARGS) $(NEXTEST_SHARD_TARGET) NEXTEST_WORKSPACE_FILTER="($(NEXTEST_PLAN)) & ($$filter)"
 
 # Compares the working tree, untracked files included, with the point where
 # the branch left AFFECTED_BASE.

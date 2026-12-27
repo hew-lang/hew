@@ -223,7 +223,7 @@ fn regex_object_hover(
     span: OffsetSpan,
 ) -> Option<HoverResult> {
     let occurrence = span.start..span.end;
-    let ty = output.expr_types.get(&SpanKey::from(&occurrence));
+    let ty = output.expr_types.get(&SpanKey::in_module(&occurrence, 0));
     let binding = output
         .pattern_resolutions
         .iter()
@@ -812,7 +812,8 @@ fn hover_binding_in_expr(
                 let ConditionItem::Let { pattern, expr } = item else {
                     continue;
                 };
-                let Some(source_ty) = type_output.expr_types.get(&SpanKey::from(&expr.1)) else {
+                let Some(source_ty) = type_output.expr_types.get(&SpanKey::in_module(&expr.1, 0))
+                else {
                     continue;
                 };
                 if let Some(result) = hover_pattern_binding(
@@ -836,7 +837,7 @@ fn hover_binding_in_expr(
         }
         Expr::Match { scrutinee, arms } => type_output
             .expr_types
-            .get(&SpanKey::from(&scrutinee.1))
+            .get(&SpanKey::in_module(&scrutinee.1, 0))
             .and_then(|scrutinee_ty| {
                 arms.iter().find_map(|arm| {
                     hover_pattern_binding(
@@ -962,7 +963,8 @@ fn hover_binding_in_stmt(
                 let ConditionItem::Let { pattern, expr } = item else {
                     continue;
                 };
-                let Some(source_ty) = type_output.expr_types.get(&SpanKey::from(&expr.1)) else {
+                let Some(source_ty) = type_output.expr_types.get(&SpanKey::in_module(&expr.1, 0))
+                else {
                     continue;
                 };
                 if let Some(result) = hover_pattern_binding(
@@ -985,7 +987,10 @@ fn hover_binding_in_stmt(
             })
         }
         Stmt::For { pattern, body, .. } => {
-            if let Some(plan) = type_output.for_loop_plans.get(&SpanKey::from(stmt_span)) {
+            if let Some(plan) = type_output
+                .for_loop_plans
+                .get(&SpanKey::in_module(stmt_span, 0))
+            {
                 if let Some(result) = hover_pattern_binding(
                     pattern,
                     &plan.item_type,
@@ -1009,7 +1014,8 @@ fn hover_binding_in_stmt(
                 let ConditionItem::Let { pattern, expr } = item else {
                     continue;
                 };
-                let Some(source_ty) = type_output.expr_types.get(&SpanKey::from(&expr.1)) else {
+                let Some(source_ty) = type_output.expr_types.get(&SpanKey::in_module(&expr.1, 0))
+                else {
                     continue;
                 };
                 if let Some(result) = hover_pattern_binding(
@@ -1027,7 +1033,7 @@ fn hover_binding_in_stmt(
         }
         Stmt::Match { scrutinee, arms } => type_output
             .expr_types
-            .get(&SpanKey::from(&scrutinee.1))
+            .get(&SpanKey::in_module(&scrutinee.1, 0))
             .and_then(|scrutinee_ty| {
                 arms.iter().find_map(|arm| {
                     hover_pattern_binding(

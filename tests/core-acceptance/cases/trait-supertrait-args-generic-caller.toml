@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-supertrait-args-generic-caller"
+intent = "A supertrait `Conv<X>` of `SubX<X>` is proved at each generic caller's instance with `X` filled in, so a default call, a `U: SubX<X>` bound and a `dyn SubX<T>` built from a generic `T` run through the unconditional `Conv` impl."
+source = "cases/trait-supertrait-args-generic-caller.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "7\neight\n9\n"
+exit = 0

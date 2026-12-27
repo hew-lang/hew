@@ -1005,6 +1005,13 @@ impl Checker {
         let expected = contextual
             .as_ref()
             .map(|signature| (signature.params.as_slice(), &signature.return_type));
+        // The body is checked as the closure's own declaration, so the
+        // enclosing signature's bounds (an impl's `T: Display`, a trait
+        // default's `where Self: ..`) stay in scope as a frame.
+        let enclosing_bounds = self
+            .checking_signature()
+            .map_or_else(ParamBounds::default, |signature| signature.bounds.clone());
+        self.current_type_param_bounds.push(enclosing_bounds);
         self.current_type_param_bounds.push(generic_bounds.clone());
         let previous_function = self.current_function.clone();
         let owner = self.declare_callable_owner(span, crate::DeclarationKind::Closure);
@@ -1019,6 +1026,9 @@ impl Checker {
         );
         self.record_call_edge(&key);
         self.current_function = Some(key);
+        if let Some(enclosing) = self.current_callable_declaration() {
+            self.enclosing_bodies.insert(owner, enclosing);
+        }
         let previous_declaration = self.checking_declaration.replace(owner);
 
         self.env.push_scope();
@@ -1179,6 +1189,7 @@ impl Checker {
         signature.return_type = ret_ty.clone();
         self.current_function = previous_function;
         self.checking_declaration = previous_declaration;
+        self.current_type_param_bounds.pop();
         self.current_type_param_bounds.pop();
         self.generic_ctx.pop();
 

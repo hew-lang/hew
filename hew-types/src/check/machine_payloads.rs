@@ -141,7 +141,11 @@ impl Checker {
                         for member in members {
                             if super::declaration_walk_terminates(
                                 &member,
-                                super::TypeDefView::new(&self.defs, &self.type_defs),
+                                super::TypeDefView::new(
+                                    &self.defs,
+                                    &self.type_defs,
+                                    &self.registry.associated_types,
+                                ),
                             ) {
                                 self.collect_machine_instances(&member, owners, seen, record);
                             } else {
@@ -177,7 +181,11 @@ impl Checker {
             .iter()
             .find(|(name, _)| name == field.name.name.as_str())?;
         let ty = ResolvedTy::from_ty(ty).ok()?;
-        let concrete = crate::resolved_ty::substitute_type_params(&ty, &def.type_params, args);
+        let concrete = self
+            .registry
+            .associated_types
+            .instantiate_resolved_member(&ty, &def.type_params, args)
+            .ok()?;
         let (forbidden, reason) = self.forbidden_payload(&concrete, &mut HashSet::new())?;
         let path = if concrete == forbidden {
             String::new()
@@ -273,7 +281,11 @@ impl Checker {
                 if !args.is_empty()
                     && !super::declaration_walk_terminates(
                         ty,
-                        super::TypeDefView::new(&self.defs, &self.type_defs),
+                        super::TypeDefView::new(
+                            &self.defs,
+                            &self.type_defs,
+                            &self.registry.associated_types,
+                        ),
                     )
                     && matches!(
                         crate::value_class::classify_ty(

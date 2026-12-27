@@ -1,0 +1,69 @@
+// An authored Clone that writes to its next link detaches that link's
+// shared box, which runs the next link's Clone: a recursion once per link
+// through a write. A chain too deep for the stack fails with StackOverflow,
+// which the actor's scope recovers.
+trait Link {
+    fn depth(self) -> i64;
+    fn touch(var self);
+}
+
+type Node {
+    marks: i64;
+    next: Option<dyn (Link + Clone + Send)>;
+}
+
+impl Clone for Node {
+    fn clone(self) -> Node {
+        match self.next {
+            .Some(n) => {
+                var m = n;
+                m.touch();
+                Node { marks: self.marks, next: .Some(m) }
+            }
+            .None => Node { marks: self.marks, next: .None },
+        }
+    }
+}
+
+impl Link for Node {
+    fn depth(self) -> i64 {
+        match self.next {
+            .Some(_) => 2,
+            .None => 1,
+        }
+    }
+    fn touch(var self) {
+        self.marks = self.marks + 1;
+    }
+}
+
+actor Cloner {
+    receive fn go(links: i64) -> i64 {
+        var cur: dyn (Link + Clone + Send) = Node { marks: 0, next: .None };
+        var i = 1;
+        while i < links {
+            cur = Node { marks: 0, next: .Some(cur) };
+            i = i + 1;
+        }
+        // `cur` stays live, so the write detaches the shared box.
+        let result = scope {
+            var c = cur;
+            c.touch();
+            c.depth()
+        } handle failure { -1 };
+        assert(cur.depth() >= 1);
+        result
+    }
+}
+
+fn main() {
+    let a = spawn Cloner;
+    match a.go(1) {
+        .Ok(n) => println(n),
+        .Err(_) => println("err"),
+    }
+    match a.go(200000) {
+        .Ok(n) => println(n),
+        .Err(_) => println("err"),
+    }
+}

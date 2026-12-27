@@ -1,0 +1,32 @@
+[[case]]
+id = "dyn-explicit-clone"
+intent = "An explicit clone of a trait object runs the payload's Clone once, at the call, whatever happens to the copy or the source."
+source = "cases/dyn-explicit-clone.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+-- sole owner
+clone 1
+101
+-- kept source
+clone 2
+104
+-- consumed copy
+clone 3
+103
+3
+-- written copy
+clone 4
+105
+4
+-- borrowed parameter
+clone 5
+105
+clone 6
+106
+6
+"""
+exit = 0

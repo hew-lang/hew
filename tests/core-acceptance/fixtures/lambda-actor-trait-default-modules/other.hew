@@ -1,0 +1,12 @@
+// An impl in a module other than the trait's inherits its default.
+import shapes.{Ident};
+
+pub type Pair {
+    a: i64;
+}
+
+impl Ident for Pair {
+    fn id(self) -> i64 {
+        self.a * 2
+    }
+}

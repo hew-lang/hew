@@ -260,6 +260,15 @@ pub const LAMBDA_ACTOR_MESSAGE_ID: u32 = 0;
 /// Diagnostic render for the shared lambda actor request-protocol declaration.
 pub const LAMBDA_ACTOR_PROTOCOL_PATH: &str = "#lambda::call";
 
+/// Where one lambda actor's identity applies: the span of its `actor`
+/// expression and, inside a trait default, the impl body that inherits the
+/// default. Each inheriting impl lowers its own copy of the default.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LambdaActorSite {
+    pub span: crate::check::SpanKey,
+    pub default_body: Option<crate::DefId>,
+}
+
 /// The resolver-minted identities of one lambda actor (`actor |msg| { .. }`).
 ///
 /// A lambda actor has no source name, so the checker mints its declaration

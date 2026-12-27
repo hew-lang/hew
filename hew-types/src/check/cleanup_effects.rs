@@ -14,7 +14,7 @@ enum PatternDiscardSink<'a> {
     GeneratorCursors(&'a mut Vec<(Ty, super::IndirectCallCandidates)>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CleanupValue {
     ty: Ty,
     absent: Vec<Vec<String>>,
@@ -612,7 +612,7 @@ impl Checker {
                     let concrete = if subst_map.is_empty() {
                         raw_ty
                     } else {
-                        raw_ty.substitute_type_params_parallel(&subst_map)
+                        self.normalize_for_use(&raw_ty.substitute_type_params_parallel(&subst_map))
                     };
                     self.emit_pattern_discard(
                         sink,
@@ -819,41 +819,14 @@ impl Checker {
         }
         effects
     }
-
-    pub(super) fn cleanup_type_targets(
-        &self,
-        ty: &Ty,
-        substitutions: &HashMap<ParamHead, Ty>,
-        unknown: bool,
-    ) -> Vec<CleanupTarget> {
-        cleanup_targets(
-            &CleanupValue::for_type(self.subst.resolve(ty)),
-            substitutions,
-            self,
-            unknown,
-        )
-    }
 }
 
-impl CleanupValue {
-    fn for_type(ty: Ty) -> Self {
-        Self {
-            ty,
-            absent: Vec::new(),
-            owned: None,
-            own_close: false,
-            static_callable: false,
-            candidates: super::IndirectCallCandidates::unknown(),
-        }
-    }
-}
-
-/// The effect solver borrows the checker immutably for this entire snapshot.
-/// Only exact type classification is retained; per-value release state is walked
-/// for each query.
+/// The effect solver borrows the checker immutably for this entire snapshot,
+/// so a value's release targets are walked once and kept.
 pub(super) struct CleanupSession<'a> {
     checker: &'a Checker,
     facts: crate::TypeFactService,
+    walked: std::cell::RefCell<HashMap<(CleanupValue, bool), Vec<CleanupTarget>>>,
 }
 
 impl std::ops::Deref for CleanupSession<'_> {
@@ -871,6 +844,7 @@ impl<'a> CleanupSession<'a> {
                 checker.type_fact_context(),
                 std::collections::BTreeMap::new(),
             ),
+            walked: std::cell::RefCell::default(),
         }
     }
 
@@ -947,8 +921,17 @@ impl<'a> CleanupSession<'a> {
         unknown: bool,
     ) -> Vec<CleanupTarget> {
         let mut value = value.clone();
-        value.ty = self.subst.resolve(&value.ty);
-        cleanup_targets(&value, substitutions, self, unknown)
+        value.ty = self
+            .subst
+            .resolve(&value.ty)
+            .substitute_type_params_parallel(substitutions);
+        let key = (value, unknown);
+        if let Some(targets) = self.walked.borrow().get(&key) {
+            return targets.clone();
+        }
+        let targets = cleanup_targets(&key.0, &HashMap::new(), self, unknown);
+        self.walked.borrow_mut().insert(key, targets.clone());
+        targets
     }
 }
 
@@ -974,6 +957,8 @@ trait CleanupModel {
     fn resource(&self, ty: &Ty) -> bool;
     fn close(&self, ty: &Ty) -> Option<(crate::DefId, Vec<Ty>)>;
     fn definition(&self, id: crate::NominalId) -> Option<&super::TypeDef>;
+    /// The type of a member of `definition` at the instance `args` select.
+    fn member(&self, ty: &Ty, definition: &super::TypeDef, args: &[Ty]) -> Ty;
 }
 
 impl CleanupModel for Checker {
@@ -1000,11 +985,18 @@ impl CleanupModel for Checker {
     fn definition(&self, id: crate::NominalId) -> Option<&super::TypeDef> {
         self.type_defs.get(&id)
     }
+    fn member(&self, ty: &Ty, definition: &super::TypeDef, args: &[Ty]) -> Ty {
+        self.instantiate_type_def_member(ty, &definition.type_params, args)
+    }
 }
 
 impl CleanupModel for CleanupSession<'_> {
     fn trivial(&self, ty: &Ty) -> bool {
-        cleanup_class_is_trivial(ty, |ty| self.facts.classify(ty))
+        cleanup_class_is_trivial(
+            ty,
+            |ty| self.facts.classify(ty),
+            |id| self.facts.declaration_grows(id),
+        )
     }
     fn resource(&self, ty: &Ty) -> bool {
         self.checker.resource(ty)
@@ -1014,6 +1006,9 @@ impl CleanupModel for CleanupSession<'_> {
     }
     fn definition(&self, id: crate::NominalId) -> Option<&super::TypeDef> {
         self.checker.definition(id)
+    }
+    fn member(&self, ty: &Ty, definition: &super::TypeDef, args: &[Ty]) -> Ty {
+        self.checker.member(ty, definition, args)
     }
 }
 
@@ -1031,7 +1026,11 @@ impl std::ops::Deref for OutputCleanup<'_> {
 
 impl CleanupModel for OutputCleanup<'_> {
     fn trivial(&self, ty: &Ty) -> bool {
-        cleanup_class_is_trivial(ty, |ty| self.facts.classify(ty))
+        cleanup_class_is_trivial(
+            ty,
+            |ty| self.facts.classify(ty),
+            |id| self.facts.declaration_grows(id),
+        )
     }
     fn resource(&self, ty: &Ty) -> bool {
         (match ty {
@@ -1056,22 +1055,35 @@ impl CleanupModel for OutputCleanup<'_> {
     fn definition(&self, id: crate::NominalId) -> Option<&super::TypeDef> {
         self.type_defs.get(&id)
     }
+    fn member(&self, ty: &Ty, definition: &super::TypeDef, args: &[Ty]) -> Ty {
+        self.types().member(ty, &definition.type_params, args)
+    }
 }
 
 fn cleanup_is_trivial(ty: &Ty, declarations: &impl crate::value_class::ClassDeclarations) -> bool {
-    cleanup_class_is_trivial(ty, |ty| {
-        crate::value_class::classify_ty(ty, &crate::value_class::ClassContext::new(declarations))
-    })
+    let context = crate::value_class::ClassContext::new(declarations);
+    cleanup_class_is_trivial(
+        ty,
+        |ty| crate::value_class::classify_ty(ty, &context),
+        |id| crate::value_class::declaration_grows(id, &context),
+    )
 }
 
+/// A declaration that reaches itself at a growing instantiation has no class
+/// at any arguments, and `E_LIMIT_CLASS_RECURSION` refuses it. The walk stops
+/// there even when the arguments are not settled enough to classify, because
+/// expanding its members never repeats a type.
 fn cleanup_class_is_trivial(
     ty: &Ty,
     classify: impl FnOnce(
         &crate::ResolvedTy,
     ) -> Result<(crate::ValueClass, crate::CloneKind), crate::ClassError>,
+    grows: impl FnOnce(crate::NominalId) -> bool,
 ) -> bool {
-    crate::ResolvedTy::from_ty(ty).ok().is_some_and(|ty| {
-        matches!(
+    // An open literal settles to a scalar of its kind, and every width has
+    // the same class, so it classifies at its default.
+    match crate::ResolvedTy::from_ty(&ty.materialize_literal_defaults()) {
+        Ok(ty) => matches!(
             classify(&ty),
             Ok((
                 crate::ValueClass::BitCopy
@@ -1080,8 +1092,12 @@ fn cleanup_class_is_trivial(
                     | crate::ValueClass::Linear,
                 _
             )) | Err(crate::ClassError::RecursiveInstantiation { .. })
-        )
-    })
+        ),
+        Err(_) => match ty {
+            Ty::Named { head, .. } => head.nominal().is_some_and(grows),
+            _ => false,
+        },
+    }
 }
 
 impl super::TypeCheckOutput {
@@ -1354,15 +1370,7 @@ fn cleanup_targets(
                                     .map_or_else(super::IndirectCallCandidates::unknown, |index| {
                                         candidates.project_member(Some(owner), index)
                                     });
-                                child(
-                                    label.clone(),
-                                    Checker::instantiate_type_def_member(
-                                        ty,
-                                        &definition.type_params,
-                                        args,
-                                    ),
-                                    projected,
-                                );
+                                child(label.clone(), model.member(ty, definition, args), projected);
                             }
                             for variant in definition.variants.values() {
                                 match variant {
@@ -1371,11 +1379,7 @@ fn cleanup_targets(
                                         for (index, ty) in fields.iter().enumerate() {
                                             child(
                                                 index.to_string(),
-                                                Checker::instantiate_type_def_member(
-                                                    ty,
-                                                    &definition.type_params,
-                                                    args,
-                                                ),
+                                                model.member(ty, definition, args),
                                                 super::IndirectCallCandidates::unknown(),
                                             );
                                         }
@@ -1384,11 +1388,7 @@ fn cleanup_targets(
                                         for (label, ty) in fields {
                                             child(
                                                 label.clone(),
-                                                Checker::instantiate_type_def_member(
-                                                    ty,
-                                                    &definition.type_params,
-                                                    args,
-                                                ),
+                                                model.member(ty, definition, args),
                                                 super::IndirectCallCandidates::unknown(),
                                             );
                                         }

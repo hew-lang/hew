@@ -268,18 +268,23 @@ fn impl_target_name(target: &str) -> &str {
         .trim()
 }
 
-fn add_private_method_references(
+/// Index `Type.method` for every trait method surfaced on a documented type.
+///
+/// A type's own entry carries the `method.Type.name` anchor whatever the
+/// trait's visibility, so a reference to `Type.method` does not depend on
+/// whether the trait that supplies it is public. Only `module.types` entries
+/// list trait methods; a builtin, alias or machine target has no such anchor.
+fn add_trait_method_references(
     index: &mut ReferenceIndex,
     module: &DocModule,
     filename: &str,
     module_name: &str,
     alias: &str,
-    declared: &HashSet<&str>,
 ) {
-    for tr in module.traits.iter().filter(|tr| !tr.is_public) {
+    for tr in &module.traits {
         for target in &tr.implementation_targets {
             let target = impl_target_name(target);
-            if !declared.contains(target) {
+            if !module.types.iter().any(|ty| ty.name == target) {
                 continue;
             }
             for method in &tr.methods {
@@ -373,14 +378,7 @@ pub fn build_reference_index(modules: &[DocModule]) -> ReferenceIndex {
             .chain(module.machines.iter().map(|machine| machine.name.as_str()))
             .chain(module.type_aliases.iter().map(|alias| alias.name.as_str()))
             .collect::<HashSet<_>>();
-        add_private_method_references(
-            &mut index,
-            module,
-            &filename,
-            &module_name,
-            alias,
-            &declared,
-        );
+        add_trait_method_references(&mut index, module, &filename, &module_name, alias);
         for implementation in &module.impls {
             let target = impl_target_name(&implementation.target);
             if !declared.contains(target) {
@@ -419,9 +417,12 @@ fn build_type_index(module: &DocModule, references: &ReferenceIndex) -> TypeInde
     for t in module.traits.iter().filter(|t| t.is_public) {
         index.insert(t.name.clone(), format!("#trait.{}", t.name));
     }
-    for tr in module.traits.iter().filter(|tr| !tr.is_public) {
+    for tr in &module.traits {
         for target in &tr.implementation_targets {
             let target = impl_target_name(target);
+            if !module.types.iter().any(|ty| ty.name == target) {
+                continue;
+            }
             for method in &tr.methods {
                 index.insert(
                     format!("{target}.{}", method.name),
@@ -582,7 +583,12 @@ fn traits_for_type<'a>(traits: &'a [DocTrait], type_name: &str) -> Vec<&'a DocTr
 /// When same-module traits expose methods that take this type as their first
 /// parameter, a "Methods" block is rendered on the type's entry so users do
 /// not need to navigate to a separate `Trait FooMethods` section.
-fn render_type(t: &DocType, index: &TypeIndex, module_traits: &[DocTrait]) -> String {
+fn render_type(
+    t: &DocType,
+    index: &TypeIndex,
+    module_traits: &[DocTrait],
+    method_anchors: &mut HashSet<String>,
+) -> String {
     let mut out = String::from("<div class=\"item\">\n<h3 id=\"type.");
     out.push_str(&html_escape(&t.name));
     out.push_str("\">");
@@ -615,7 +621,6 @@ fn render_type(t: &DocType, index: &TypeIndex, module_traits: &[DocTrait]) -> St
     let implementors = traits_for_type(module_traits, &t.name);
     if !implementors.is_empty() {
         out.push_str("<h4>Methods</h4>\n");
-        let mut method_anchors = HashSet::new();
         for tr in implementors {
             let applicable: Vec<&DocMethod> = tr
                 .methods
@@ -637,11 +642,10 @@ fn render_type(t: &DocType, index: &TypeIndex, module_traits: &[DocTrait]) -> St
                 }
                 for m in applicable {
                     out.push_str("<div class=\"method\">\n<h5 class=\"sig\"");
-                    if !tr.is_public && method_anchors.insert(m.name.as_str()) {
-                        out.push_str(" id=\"method.");
-                        out.push_str(&html_escape(&t.name));
-                        out.push('.');
-                        out.push_str(&html_escape(&m.name));
+                    let anchor = format!("method.{}.{}", t.name, m.name);
+                    if method_anchors.insert(anchor.clone()) {
+                        out.push_str(" id=\"");
+                        out.push_str(&html_escape(&anchor));
                         out.push('"');
                     }
                     out.push('>');
@@ -950,10 +954,13 @@ pub fn render_module_with_index(
         }
     }
 
+    // Type entries and inherent impls share one set so a trait method and an
+    // inherent method of the same name on one type cannot repeat an id.
+    let mut method_anchors = HashSet::new();
     if !module.types.is_empty() {
         body.push_str("<h2>Types</h2>\n");
         for t in &module.types {
-            body.push_str(&render_type(t, &index, &module.traits));
+            body.push_str(&render_type(t, &index, &module.traits, &mut method_anchors));
         }
     }
 
@@ -981,7 +988,6 @@ pub fn render_module_with_index(
     if !module.impls.is_empty() {
         body.push_str("<h2 id=\"implementations\">Inherent methods</h2>\n");
         let mut target_anchors = HashSet::new();
-        let mut method_anchors = HashSet::new();
         for i in &module.impls {
             let target = impl_target_name(&i.target).to_string();
             let include_target_anchor = target_anchors.insert(target);
@@ -1952,6 +1958,48 @@ impl ValueMethods for Value {
         assert!(html.contains("href=\"#method.Value.get\""));
         assert_eq!(html.matches("id=\"method.Value.get\"").count(), 1);
         assert!(html.contains("Read the value."));
+    }
+
+    #[test]
+    fn public_trait_methods_link_from_their_type() {
+        let source = r"/// A value. Call `Value.get()` to read it.
+pub type Value { n: i64; }
+/// Accessors.
+pub trait ValueMethods {
+    /// Read the value.
+    fn get(self) -> i64;
+}
+impl ValueMethods for Value {
+    fn get(self) -> i64 { self.n }
+}
+impl Value {
+    /// Read it again.
+    fn get(self) -> i64 { self.n }
+}
+";
+        let result = hew_parser::parse(source);
+        let module = extract_docs(&result.program, "test");
+        let html = render_module(&module);
+
+        assert!(html.contains("href=\"#method.Value.get\""));
+        assert_eq!(html.matches("id=\"method.Value.get\"").count(), 1);
+        assert_eq!(html.matches("id=\"method.ValueMethods.get\"").count(), 1);
+    }
+
+    /// Only a documented type's entry lists trait methods, so a reference to a
+    /// builtin's or an alias's trait method stays plain code.
+    #[test]
+    fn trait_methods_of_undocumented_targets_do_not_link() {
+        for source in [
+            "//! Use `i64.shout`.\npub trait Shout { fn shout(self) -> string; }\nimpl Shout for i64 { fn shout(self) -> string { \"x\" } }\n",
+            "//! See `Meters.double`.\npub type Meters = f64;\npub trait Double { fn double(self) -> f64; }\nimpl Double for Meters { fn double(self) -> f64 { self * 2.0 } }\n",
+        ] {
+            let result = hew_parser::parse(source);
+            let module = extract_docs(&result.program, "test");
+            let html = render_module(&module);
+            assert!(!html.contains("href=\"#method.i64.shout\""), "{html}");
+            assert!(!html.contains("href=\"#method.Meters.double\""), "{html}");
+        }
     }
 
     /// A trait whose methods do NOT take the type as first param does not

@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-where-self"
+intent = "A trait default with `where Self: ..` runs on receivers that satisfy the clause, directly, through a generic impl, a bound and `dyn`, and a receiver that does not still has the other methods."
+source = "cases/trait-default-where-self.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "2\n6\n10\n21\n<5>\n41\n"
+exit = 0

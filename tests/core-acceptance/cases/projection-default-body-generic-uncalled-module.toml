@@ -1,0 +1,11 @@
+[[case]]
+id = "projection-default-body-generic-uncalled-module"
+intent = "An associated type in position default-body works through a generic receiver, with the trait's default uncalled and its traits in another module"
+source = "cases/projection-default-body-generic-uncalled-module.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "i7\ni4\n"
+exit = 0

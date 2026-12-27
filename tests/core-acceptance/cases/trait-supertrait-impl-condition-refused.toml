@@ -1,0 +1,13 @@
+[[case]]
+id = "trait-supertrait-impl-condition-refused"
+intent = "An impl condition `U: Shown` fails for `Wrap<Plain>`, whose own `Display` impl does not apply, so `Holder<Wrap<Plain>>` does not render while `Holder<Wrap<i64>>` does."
+source = "cases/trait-supertrait-impl-condition-refused.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 40
+column = 16

@@ -1,0 +1,10 @@
+[[case]]
+id = "lambda-actor-directory-peers"
+intent = "Two files of one directory module hold a closure and a lambda actor at the same spans; each file keeps its own declarations."
+source = "fixtures/lambda-actor-directory-peers/main.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+
+[case.expected]
+stdout = "ALPHA 1 a\n101\nBETA_ 1 b\n201\n"
+exit = 0

@@ -1,0 +1,10 @@
+// The sibling module holds a generic lambda actor at this same span, in
+// a function of the same name.
+pub fn captured<T: Display + Send>(consume value: T) {
+    let a = actor move |n: i64| {
+        println(f"ALPHA {n} {value}");
+    };
+    let _ = a(1);
+    stop(a);
+    stopped(a);
+}

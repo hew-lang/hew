@@ -1,0 +1,75 @@
+// A trait default with `where Self: ..` is callable on every receiver that
+// satisfies the clause, directly, through a generic impl, through a bound
+// that carries it and through `dyn`. A receiver that does not satisfy it
+// still implements the trait's other methods.
+trait Ship {
+    fn val(self) -> i64;
+
+    fn[suspends] ship(self) where Self: Send {
+        let me = self;
+        let a = actor move |n: i64| {
+            println(me.val() + n);
+        };
+        let _ = a(1);
+        stop(a);
+        stopped(a);
+    }
+
+    fn show(self) -> string where Self: Display {
+        f"<{self}>"
+    }
+}
+
+type Plain {
+    n: i64;
+}
+
+impl Ship for Plain {
+    fn val(self) -> i64 {
+        self.n
+    }
+}
+
+type Wrap<T> {
+    v: T;
+    n: i64;
+}
+
+impl<T> Ship for Wrap<T> {
+    fn val(self) -> i64 {
+        self.n
+    }
+}
+
+type Holder {
+    r: Rc<i64>;
+}
+
+impl Ship for Holder {
+    fn val(self) -> i64 {
+        self.r.get()
+    }
+}
+
+impl Ship for i64 {
+    fn val(self) -> i64 {
+        self
+    }
+}
+
+fn sent<T: Ship + Send>(t: T) {
+    t.ship();
+}
+
+fn through(d: dyn Ship) {
+    d.ship();
+}
+
+fn main() {
+    Plain { n: 1 }.ship();
+    Wrap { v: 2, n: 5 }.ship();
+    sent(Plain { n: 9 });
+    through(20);
+    println(5.show());
+    println(Holder { r: Rc.new(41) }.val());
+}

@@ -1,0 +1,11 @@
+[[case]]
+id = "clone-container-bounds"
+intent = "A container of a Clone parameter is Clone as a trait argument, a function argument and an associated type"
+source = "cases/clone-container-bounds.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "2\nr\n1\ntrue\nz\n2\nq\n1\ntrue\n"
+exit = 0

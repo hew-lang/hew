@@ -1,0 +1,78 @@
+// A default waits when the method its impl supplies waits, even when another
+// specialization or another application of the trait does not.
+
+trait Act {
+    fn act(self);
+    fn all(self) {
+        self.act();
+    }
+}
+
+type Slot<T> {
+    value: T;
+}
+
+impl Act for Slot<i64> {
+    fn act(self) {}
+}
+
+impl Act for Slot<string> {
+    fn act(self) {
+        sleep(1ms);
+    }
+}
+
+trait Take<K> {
+    fn take(self, key: K);
+    fn forward(self, key: K) {
+        self.take(key);
+    }
+}
+
+type Sink {
+}
+
+impl Take<i64> for Sink {
+    fn take(self, key: i64) {
+        sleep(1ms);
+    }
+}
+
+impl Take<string> for Sink {
+    fn take(self, key: string) {}
+}
+
+fn number<T: Take<i64>>(sink: T) {
+    sink.forward(1);
+}
+
+fn text<T: Take<string>>(sink: T) {
+    sink.forward("1");
+}
+
+#[nowait]
+fn quick_slot() {
+    Slot { value: 1 }.all();
+}
+
+#[nowait]
+fn slow_slot() {
+    Slot { value: "s" }.all();
+}
+
+#[nowait]
+fn quick_sink() {
+    text(Sink {});
+}
+
+#[nowait]
+fn slow_sink() {
+    number(Sink {});
+}
+
+fn main() {
+    quick_slot();
+    slow_slot();
+    quick_sink();
+    slow_sink();
+}

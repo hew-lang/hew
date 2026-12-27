@@ -8094,8 +8094,10 @@ fn cleanup_wakes_a_held_pointer_sender_blocked_for_capacity() {
 /// that message itself, crashes, and its supervisor frees it on the same
 /// worker, so no activation reference is left by then. The sender's pin is
 /// the one reference the free can still find: it must wait for it, and it
-/// finalizes only after the sender returns. Without the pin the free
-/// finalizes first and the sender's wake reads freed memory.
+/// finalizes only after the sender returns. Without the pin the free reaches
+/// `Finalizing` instead of `WaitingForReferences`, which the ordering
+/// assertion catches; the free-progress hook holds it there, so the test
+/// itself never reads freed memory.
 #[test]
 fn held_pointer_send_keeps_a_crashing_supervised_child_until_its_wake() {
     let _guard = crate::runtime_test_guard();

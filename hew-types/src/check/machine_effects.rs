@@ -214,11 +214,10 @@ fn collect_released_resources(
                 }
             }
             for member in &declaration.members {
-                let member = crate::resolved_ty::substitute_type_params(
-                    member,
-                    &declaration.type_params,
-                    args,
-                );
+                let member = output
+                    .type_fact_context
+                    .instantiate_member(member, &declaration.type_params, args)
+                    .expect("a published declaration's members instantiate");
                 collect_released_resources(&member, output, found, seen);
             }
         }
@@ -550,6 +549,13 @@ impl NodeVisitor for EffectVisitor<'_> {
             self.summary.calls.push((*method, span.clone()));
         }
         match expr {
+            Expr::Call { function, .. } if self.output.trait_qualified_calls.contains(&key) => {
+                let method = match &function.0 {
+                    Expr::FieldAccess { field, .. } => field.0.to_string(),
+                    _ => "call".to_string(),
+                };
+                self.method(&key, span, &format!("{method}(...)"));
+            }
             Expr::Call { function, .. } => {
                 let call = match &function.0 {
                     Expr::Ident(name) => format!("{name}(...)"),

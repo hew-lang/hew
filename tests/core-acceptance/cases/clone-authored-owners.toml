@@ -25,7 +25,7 @@ map n' 103 1 1 1
 set true false true
 chain 101 1
 box true true
-dyn 1
+dyn 101
 actor 120 1020
 """
 exit = 0

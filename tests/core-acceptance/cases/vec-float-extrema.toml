@@ -1,0 +1,25 @@
+[[case]]
+id = "vec-float-extrema"
+intent = "vec.min and vec.max over floats follow IEEE 754-2019 minimumNumber and maximumNumber whatever the element order, through generic wrappers and impls and for f32, while other ordered types keep their own order and the first of equal elements."
+source = "cases/vec-float-extrema.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """1 3
+1 3
+nan nan
+nan nan
+-0 0
+-0 0
+99 99
+-0 2
+-0 0
+-0
+0
+-1.5 0
+first one first two
+-2 c
+"""
+exit = 0

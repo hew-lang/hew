@@ -1,0 +1,17 @@
+[[case]]
+id = "trait-default-where-self-inherited"
+intent = "A type inherits a default that reaches a where-bounded supertrait default it cannot call"
+source = "cases/trait-default-where-self-inherited.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+exit = 0
+stdout = """
+2
+twice P3
+7
+twice P4
+10
+"""

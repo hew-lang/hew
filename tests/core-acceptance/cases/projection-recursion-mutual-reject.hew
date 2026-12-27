@@ -1,0 +1,29 @@
+// Mutual recursion through an associated type is refused like a direct call,
+// with a type whose own projection repeats.
+trait Node {
+    type Next: Node;
+    fn next(self) -> Self.Next;
+}
+
+type Ring {
+    n: i64;
+}
+
+impl Node for Ring {
+    type Next = Ring;
+    fn next(self) -> Ring {
+        Ring { n: self.n + 1 }
+    }
+}
+
+fn even<N: Node>(node: N, n: i64) -> bool {
+    if n == 0 { true } else { odd(node.next(), n - 1) }
+}
+
+fn odd<N: Node>(node: N, n: i64) -> bool {
+    if n == 0 { false } else { even(node.next(), n - 1) }
+}
+
+fn main() {
+    println(even(Ring { n: 0 }, 3));
+}

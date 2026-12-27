@@ -1,0 +1,11 @@
+[[case]]
+id = "lambda-actor-module-capture-types"
+intent = "Lambda actors at the same span in two modules capture values of different types; each keeps its own state layout."
+source = "fixtures/lambda-actor-module-capture-types/main.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "ALPHA 1 a\nBETA_ 1 7\n"
+exit = 0

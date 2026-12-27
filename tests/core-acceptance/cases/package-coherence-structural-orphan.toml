@@ -1,0 +1,17 @@
+[[case]]
+id = "package-coherence-structural-orphan"
+source = "cases/package-coherence/reject/structural-orphan.hew"
+intent = "No package owns a tuple, even one holding a local type, so only the trait's package implements for it and it has no inherent methods."
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_ORPHAN_IMPL"
+line = 13
+column = 1
+
+[[case.expected.diagnostics]]
+code = "E_ORPHAN_IMPL"
+line = 19
+column = 1

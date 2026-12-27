@@ -1,0 +1,67 @@
+[[case]]
+id = "trait-default-element-copy-reject"
+intent = "A trait default that copies a collection is refused where its type has no copy operation"
+source = "cases/trait-default-element-copy-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 93
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 94
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 95
+column = 30
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 98
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 99
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 100
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 101
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 102
+column = 32
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 104
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 105
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 106
+column = 36
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 108
+column = 13

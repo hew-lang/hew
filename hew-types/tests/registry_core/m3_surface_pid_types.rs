@@ -44,7 +44,7 @@ fn main() {
             _ => None,
         })
         .expect("no spawn expression in let");
-    let key = hew_types::check::SpanKey::from(&spawn_span);
+    let key = hew_types::check::SpanKey::in_module(&spawn_span, 0);
     // spawn should produce Counter itself, the actor handle. Scan all
     // expr_types for any actor-handle entry if the exact span is off.
     let ty = output.expr_types.get(&key).cloned().unwrap_or_else(|| {

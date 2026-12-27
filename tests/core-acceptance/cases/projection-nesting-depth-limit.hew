@@ -1,0 +1,17 @@
+trait Source { type Item; fn get(self) -> Self.Item; }
+impl Source for i64 { type Item = i64; fn get(self) -> i64 { self } }
+
+type Pass<W> { inner: W; }
+impl<W: Source> Source for Pass<W> {
+    type Item = W.Item;
+    fn get(self) -> W.Item { self.inner.get() }
+}
+
+fn take<S: Source>(source: S) -> S.Item { source.get() }
+fn show<T: Display>(value: T) -> string { f"<{value}>" }
+
+fn main() {
+    let deepest = Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: 5 } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } };
+    println(take(deepest));
+    println(show(take(deepest)));
+}

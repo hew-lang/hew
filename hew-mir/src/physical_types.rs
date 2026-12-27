@@ -436,6 +436,9 @@ pub enum CloneAction {
     RcRetain,
     /// Retain a counted erased value without copying its payload.
     TraitObjectRetain,
+    /// Copy a counted erased payload into a box of its own through the
+    /// concrete Clone. Only the source's `.clone()` selects it.
+    TraitObjectDetach,
     /// Retain one more weak reference to a shared allocation.
     WeakRetain,
     Aggregate(PhysicalAggregateId),

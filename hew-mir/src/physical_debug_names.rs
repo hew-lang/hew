@@ -89,6 +89,17 @@ pub fn display_names(module: &SemModule) -> BTreeMap<CallableId, DisplayName> {
 /// malformed module, and the name stops growing rather than recursing.
 const MAX_CLOSURE_DEPTH: usize = 64;
 
+fn receiver_path(defs: &hew_types::DefTable, receiver: &hew_types::ReceiverInstance) -> String {
+    match receiver.head {
+        hew_types::ReceiverHead::Type(head) => head.declaration(defs).map_or_else(
+            || head.spelling().to_string(),
+            |nominal| defs.dotted_declaration_path(nominal.declaration()),
+        ),
+        // A tuple or array reads as its own type, `(i64, i64).id`.
+        _ => receiver.to_resolved_ty().user_facing().to_string(),
+    }
+}
+
 fn name_of(
     module: &SemModule,
     id: CallableId,
@@ -121,10 +132,7 @@ fn name_of(
         .and_then(hew_types::ResolvedTy::impl_receiver_instance);
     let declared = || match &receiver {
         Some(receiver) => {
-            let receiver_path = receiver.head.declaration(defs).map_or_else(
-                || receiver.head.spelling().to_string(),
-                |nominal| defs.dotted_declaration_path(nominal.declaration()),
-            );
+            let receiver_path = receiver_path(defs, receiver);
             format!("{receiver_path}.{}", defs.name(callable.declaration))
         }
         None => defs.dotted_declaration_path(callable.declaration),

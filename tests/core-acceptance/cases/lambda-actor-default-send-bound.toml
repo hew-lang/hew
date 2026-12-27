@@ -1,0 +1,11 @@
+[[case]]
+id = "lambda-actor-default-send-bound"
+intent = "A lambda actor in a trait default bounded by Send calls the associated functions and methods of each impl that inherits it"
+source = "cases/lambda-actor-default-send-bound.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+exit = 0
+stdout = "41\n51\nint 3 1\ntext x 1\n4001\n5001\nboxed text x 1\n61\n71\nint 3 1\ntext x 1\n"

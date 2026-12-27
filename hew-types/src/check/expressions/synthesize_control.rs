@@ -2190,8 +2190,9 @@ impl Checker {
                     // types agree — a mismatch already produced the more
                     // precise error above.
                     if self.errors.len() == errors_before {
-                        let left_resolved = self.subst.resolve(&left_ty);
-                        let right_resolved = self.subst.resolve(&right_ty);
+                        // An associated type answers through its binder's bounds.
+                        let left_resolved = self.intern_associated_schema_type(&left_ty);
+                        let right_resolved = self.intern_associated_schema_type(&right_ty);
                         self.reject_unbounded_generic_ordering(
                             op,
                             &left_resolved,
@@ -2278,6 +2279,8 @@ impl Checker {
         self.expr_type_source_modules
             .entry(key.clone())
             .or_insert_with(|| self.current_module.clone());
+        let method_call = self.as_method_call(expr, span);
+        let expr = method_call.as_ref().unwrap_or(expr);
         self.expr_types.entry(key).or_insert_with(|| result.clone());
         self.record_expression_effect(expr, span);
         self.record_task_producer(expr, span);

@@ -15,9 +15,39 @@ use super::{
     SIR_GENERIC_INSTANCE_CAP,
 };
 
+/// The one HIR actor declaration that carries `declaration`. A second item
+/// with the same identity would let whichever comes first stand in for the
+/// other's body and state, so the lookup refuses it rather than choosing.
+pub(super) fn actor_item(
+    module: &HirModule,
+    declaration: DefId,
+) -> Result<&HirActorDecl, SirLoweringError> {
+    let mut items = module.items.iter().filter_map(|item| match item {
+        HirItem::Actor(actor) if actor.declaration == declaration => Some(actor),
+        _ => None,
+    });
+    let path = || module.defs.path(declaration);
+    let Some(actor) = items.next() else {
+        return Err(format!("actor `{}` has no lowered declaration", path()).into());
+    };
+    if items.next().is_some() {
+        return Err(format!(
+            "two lowered actor declarations share the identity `{}`",
+            path()
+        )
+        .into());
+    }
+    Ok(actor)
+}
+
+/// The declaration an actor handle type addresses.
+///
+/// A named actor's handle carries its declaration. An anonymous actor's
+/// handle is spelled `actor(M) -> R`, and several lambda actors can share
+/// one: any of them answers for the handle, because the handle type fixes the
+/// message and reply glue they share. Anything that needs one lambda's body
+/// or state selects it by identity through [`actor_item`].
 pub(super) fn declaration<'a>(module: &'a HirModule, ty: &ResolvedTy) -> Option<&'a HirActorDecl> {
-    // An anonymous actor's handle is spelled `actor(M) -> R`, not the actor's
-    // own name: the declaration HIR synthesized for it records that handle.
     if matches!(
         ty,
         ResolvedTy::Named {
@@ -48,7 +78,7 @@ pub(super) fn declaration<'a>(module: &'a HirModule, ty: &ResolvedTy) -> Option<
 }
 
 fn actor_substitution(
-    _defs: &hew_types::DefTable,
+    facts: &hew_types::TypeFactService,
     source: &HirActorDecl,
     ty: &ResolvedTy,
 ) -> Result<TypeSubstitution, SirLoweringError> {
@@ -64,10 +94,7 @@ fn actor_substitution(
     if args.len() != source.type_params.len() {
         return Err("actor instance type arguments differ from its declared parameters".into());
     }
-    Ok(TypeSubstitution {
-        params: source.type_params.clone(),
-        args,
-    })
+    TypeSubstitution::for_declaration(facts, &source.type_params, &args)
 }
 
 fn actor_coalesce(
@@ -130,7 +157,7 @@ impl InstanceService<'_> {
     pub(super) fn require_actor_declaration(
         &mut self,
         ty: &ResolvedTy,
-        exact: Option<&str>,
+        exact: Option<DefId>,
     ) -> Result<crate::ActorId, SirLoweringError> {
         self.require_actor_intercepted(ty, exact, &[])
     }
@@ -138,25 +165,20 @@ impl InstanceService<'_> {
     pub(super) fn require_actor_intercepted(
         &mut self,
         ty: &ResolvedTy,
-        exact: Option<&str>,
+        exact: Option<DefId>,
         chain: &[ResolvedTy],
     ) -> Result<crate::ActorId, SirLoweringError> {
         if let Some(actor) = self.actors.iter().find(|actor| {
             actor.interceptor_chain == chain
                 && exact.map_or_else(
                     || actor.admits_target(ty),
-                    |name| self.module.defs.path(actor.declaration) == name,
+                    |declaration| actor.declaration == declaration,
                 )
         }) {
             return Ok(actor.id);
         }
         let source = match exact {
-            Some(name) => self.module.items.iter().find_map(|item| match item {
-                HirItem::Actor(actor) if self.module.defs.path(actor.declaration) == name => {
-                    Some(actor)
-                }
-                _ => None,
-            }),
+            Some(declaration) => Some(actor_item(self.module, declaration)?),
             None => declaration(self.module, ty),
         };
         let Some(source) = source else {
@@ -185,11 +207,9 @@ impl InstanceService<'_> {
             .lambda_handle_ty
             .as_deref()
             .ok_or(SirLoweringError::from("lambda actor lost its handle type"))?;
-        let handle = TypeSubstitution {
-            params: source.type_params.clone(),
-            args: args.clone(),
-        }
-        .apply(template);
+        let handle =
+            TypeSubstitution::for_declaration(&self.checked_facts, &source.type_params, &args)?
+                .apply(template);
         self.admit_actor(source, &handle, &[], args)
     }
 
@@ -225,12 +245,13 @@ impl InstanceService<'_> {
         // A lambda's arguments come from the body that spawns it: its handle
         // type names the protocol, not the binders.
         let substitution = if source.lambda_handle_ty.is_some() {
-            TypeSubstitution {
-                params: source.type_params.clone(),
-                args: lambda_args,
-            }
+            TypeSubstitution::for_declaration(
+                &self.checked_facts,
+                &source.type_params,
+                &lambda_args,
+            )?
         } else {
-            actor_substitution(&self.module.defs, &source, ty)?
+            actor_substitution(&self.checked_facts, &source, ty)?
         };
         if !substitution.args.is_empty() {
             let actor_name = self.module.defs.path(source.declaration);
@@ -281,11 +302,7 @@ impl InstanceService<'_> {
             id,
             declaration: source.declaration,
             handle_ty: ty.clone(),
-            lambda_args: if source.lambda_handle_ty.is_some() {
-                substitution.args.clone()
-            } else {
-                Vec::new()
-            },
+            lambda_args: lambda_args.clone(),
             service_interface: protocol.service_interface.as_ref().map(|(owner, args)| {
                 hew_types::NominalInstance {
                     nominal: *owner,
@@ -313,10 +330,10 @@ impl InstanceService<'_> {
             max_heap_bytes: source.max_heap_bytes,
             is_background: source.is_background,
         });
-        if source.lambda_handle_ty.is_some() && !substitution.args.is_empty() {
+        if !lambda_args.is_empty() {
             // Recorded before the bodies, which demand the enclosing instance.
             self.lambda_instances
-                .insert((source.declaration, substitution.args.clone()), id);
+                .insert((source.declaration, lambda_args), id);
         }
         self.register_actor_bodies(id, &source, &substitution)?;
         // The key projection names message ids, so it is resolved once the
@@ -647,7 +664,7 @@ impl InstanceService<'_> {
             return Ok(None);
         };
         let mut substitution =
-            actor_substitution(&self.module.defs, &source, &owner.handle_ty.clone())?;
+            actor_substitution(&self.checked_facts, &source, &owner.handle_ty.clone())?;
         let name = self.module.defs.path(declaration);
         if method.type_params.len() != type_args.len() {
             return Err(format!(
@@ -1301,15 +1318,31 @@ impl Builder<'_, '_> {
                 let ty = self.ty(&expression.ty);
                 // A spawn starts one exact declaration's body, so it selects
                 // by the declaration it names rather than by handle type.
-                let exact = ty
-                    .is_builtin(hew_types::BuiltinType::ActorFn)
-                    .then_some(actor_name.as_str());
+                let exact = if ty.is_builtin(hew_types::BuiltinType::ActorFn) {
+                    Some(
+                        self.service
+                            .module
+                            .defs
+                            .lookup_path(actor_name)
+                            .ok_or_else(|| {
+                                SirLoweringError::from(format!(
+                                    "lambda actor spawn names no declared actor `{actor_name}`"
+                                ))
+                            })?,
+                    )
+                } else {
+                    None
+                };
+                let template = match exact {
+                    Some(declaration) => self.service.lambda_template(declaration)?,
+                    None => None,
+                };
                 let id = match self.supervised_spawn_role(expression) {
                     Some(crate::SemSupervisedRole::Actor(id)) => id,
                     Some(crate::SemSupervisedRole::Supervisor(_)) => {
                         return Err("actor spawn has a supervisor child role".into())
                     }
-                    None => match exact.and_then(|name| self.service.lambda_template(name)) {
+                    None => match template {
                         Some(template) => {
                             let args = template
                                 .type_params
@@ -1322,16 +1355,7 @@ impl Builder<'_, '_> {
                     },
                 };
                 let declaration = self.service.actors[id.0 as usize].declaration;
-                let source = self
-                    .service
-                    .module
-                    .items
-                    .iter()
-                    .find_map(|item| match item {
-                        HirItem::Actor(actor) if actor.declaration == declaration => Some(actor),
-                        _ => None,
-                    })
-                    .ok_or(SirLoweringError::from("spawn lost its actor declaration"))?;
+                let source = actor_item(self.service.module, declaration)?;
                 // The checker bound one slot per spawn key: each state field
                 // init does not initialize (D447), then each init parameter.
                 // Written values evaluate in source order; defaults follow.
@@ -1460,7 +1484,7 @@ impl Builder<'_, '_> {
                         SirLoweringError::from("spawn default lacks its actor declaration"),
                     )?;
                     Some(actor_substitution(
-                        &self.service.module.defs,
+                        &self.service.checked_facts,
                         declaration,
                         &actor.handle_ty,
                     )?)
@@ -1675,7 +1699,8 @@ impl Builder<'_, '_> {
         let actor = &self.service.actors[id.0 as usize];
         let source = declaration(self.service.module, &actor.handle_ty)
             .ok_or(SirLoweringError::from("missing mailbox declaration"))?;
-        let substitution = actor_substitution(&self.service.module.defs, source, &actor.handle_ty)?;
+        let substitution =
+            actor_substitution(&self.service.checked_facts, source, &actor.handle_ty)?;
         let bounds = source
             .mailbox_bounds
             .as_ref()

@@ -413,14 +413,14 @@ fn mixed_file_and_package_impls_keep_declaration_owned_dispatch_in_both_import_o
             .expect("declared package impl method");
 
         assert_eq!(
-            tco.impl_method_declaration_ids.get("TestResult::tag"),
-            Some(&root_tag),
+            tco.sigs()
+                .test_declaration("mixed_import_impl_collision_lib.TestResult::tag"),
+            Some(root_tag),
             "the flattened file-import implementation must retain a root declaration ID"
         );
         assert_eq!(
-            tco.impl_method_declaration_ids
-                .get("hew.testffi.TestResult::rows"),
-            Some(&package_rows),
+            tco.sigs().test_declaration("hew.testffi.TestResult::rows"),
+            Some(package_rows),
             "the package implementation must retain its package-qualified declaration ID"
         );
         assert!(
@@ -513,8 +513,8 @@ fn imported_generic_impl_bodies_publish_each_checker_owned_declaration() {
     ];
     for (symbol, declaration) in &expected {
         assert_eq!(
-            tco.impl_method_declaration_ids.get(*symbol),
-            Some(declaration),
+            tco.sigs().test_declaration(symbol),
+            Some(*declaration),
             "checker must publish the canonical full-source symbol key `{symbol}`"
         );
     }
@@ -584,7 +584,7 @@ numbers.get() + numbers.get() + words.get().len() + words.get().len()
     );
     let state = run_file_frontend_to_typecheck(&input, &FrontendOptions::default()).unwrap();
     let tco = state.typecheck_result.tco.as_ref().unwrap();
-    let declaration = tco.impl_method_declaration_ids["Holder::get"];
+    let declaration = tco.sigs().test_declaration("Holder::get").unwrap();
     let output = Session::new(SessionTarget::native(), DiagnosticPolicy::default())
         .lower_program(&state.program, tco)
         .expect("local generic impl calls must complete shared semantic lowering");

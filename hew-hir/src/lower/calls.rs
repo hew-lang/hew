@@ -772,6 +772,7 @@ impl LowerCtx<'_> {
             CallTarget::DynamicVtable { method, .. }
             | CallTarget::StaticTraitMethod { method, .. } => self.defs.path(*method).to_string(),
             CallTarget::IndirectFunctionValue => "indirect function value".to_string(),
+            CallTarget::NumericMath(op) => format!("math::{op:?}"),
             CallTarget::Unsupported { reason } => format!("unsupported call ({reason})"),
         }
     }
@@ -853,7 +854,9 @@ impl LowerCtx<'_> {
         }
     }
 
-    /// Lower the checker-selected generic math operation for either call syntax.
+    /// Lower the checker-selected `math.abs/min/max` call for either call
+    /// syntax. The operation is not chosen here: in a generic body the
+    /// operand is still a type parameter, so SIR selects it per instance.
     pub(super) fn lower_generic_math_intrinsic(
         &mut self,
         op: hew_types::MathGenericOp,
@@ -862,14 +865,12 @@ impl LowerCtx<'_> {
         name: &str,
     ) -> (HirExprKind, ResolvedTy) {
         let key = self.mk_key(span);
-        let lowered_args = self.lower_call_args(args, span);
-        let checked_ret_ty = self.checked_resolved_type(&key).map(Cow::into_owned);
-        let dispatch_ty = checked_ret_ty
-            .as_ref()
-            .filter(|ty| stdlib_catalog::generic_math_intrinsic(op, ty).is_some())
-            .cloned()
-            .or_else(|| lowered_args.args.first().map(|arg| arg.ty.clone()));
-        let Some(dispatch_ty) = dispatch_ty else {
+        let lowered = self.lower_call_args(args, span);
+        let result_ty = self
+            .checked_resolved_type(&key)
+            .map(Cow::into_owned)
+            .or_else(|| lowered.args.first().map(|arg| arg.ty.clone()));
+        let Some(result_ty) = result_ty else {
             self.diagnostics.push(HirDiagnostic::new(
                 HirDiagnosticKind::CheckerBoundaryViolation {
                     name: format!("math.{name}"),
@@ -880,29 +881,26 @@ impl LowerCtx<'_> {
             ));
             return (
                 HirExprKind::Unsupported(format!(
-                    "generic math intrinsic `math.{name}` has no dispatch type"
+                    "generic math intrinsic `math.{name}` has no operand type"
                 )),
                 ResolvedTy::Unit,
             );
         };
-        let Some(entry) = stdlib_catalog::generic_math_intrinsic(op, &dispatch_ty) else {
-            self.diagnostics.push(HirDiagnostic::new(
-                HirDiagnosticKind::CheckerBoundaryViolation {
-                    name: format!("math.{name}"),
-                    reason: format!("no generic math intrinsic for operand type `{dispatch_ty}`"),
-                },
-                span.clone(),
-                "current math intrinsic dispatch supports i64 and f64 operands",
-            ));
-            return (
-                HirExprKind::Unsupported(format!(
-                    "generic math intrinsic `math.{name}` unsupported for `{dispatch_ty}`"
-                )),
-                ResolvedTy::Unit,
-            );
-        };
-        let kind = self.lower_catalog_call(entry, lowered_args, span);
-        (kind, entry.return_ty.to_resolved())
+        let callee = self.make_expr(
+            HirExprKind::Literal(HirLiteral::Unit),
+            ResolvedTy::Unit,
+            IntentKind::Read,
+            span.clone(),
+        );
+        (
+            HirExprKind::Call {
+                target: CallTarget::NumericMath(op),
+                callee: Box::new(callee),
+                args: lowered.args,
+                evaluation_order: lowered.evaluation_order,
+            },
+            result_ty,
+        )
     }
 
     /// Lower a call the checker selected as `assert`. A comparison condition

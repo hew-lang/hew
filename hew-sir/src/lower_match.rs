@@ -1324,7 +1324,11 @@ impl Builder<'_, '_> {
             self.check_whole_arms(scrutinee_ty, arms)?;
             return Ok(MatchShape::Whole);
         }
-        if is_concrete_variant_type(self.service.module, scrutinee_ty) {
+        if is_concrete_variant_type(
+            self.service.module,
+            &self.service.checked_facts,
+            scrutinee_ty,
+        ) {
             return self.resolve_variant_shape(scrutinee_ty, arms);
         }
         // A value with no record, tuple or variant shape, such as a `Vec`,

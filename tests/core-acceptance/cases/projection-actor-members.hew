@@ -1,0 +1,64 @@
+trait Src {
+    type Item;
+    fn get(self) -> Self.Item;
+}
+
+impl Src for i64 {
+    type Item = string;
+    fn get(self) -> string {
+        f"g{self}"
+    }
+}
+
+type Pass<W> {
+    inner: W;
+}
+
+impl<W: Src> Src for Pass<W> {
+    type Item = W.Item;
+    fn get(self) -> W.Item {
+        self.inner.get()
+    }
+}
+
+type Count {
+    n: i64;
+}
+
+impl Src for Count {
+    type Item = i64;
+    fn get(self) -> i64 {
+        self.n
+    }
+}
+
+actor Store<Q: Src> {
+    let from: Q;
+    var all: Vec<Q.Item>;
+    receive fn add(item: Q.Item) {
+        all.push(item);
+    }
+    receive fn keep(pair: (Q.Item, i64)) -> Option<Q.Item> {
+        let (item, count) = pair;
+        if count > 0 { .Some(item) } else { .None }
+    }
+    receive fn size() -> i64 {
+        all.len()
+    }
+    receive fn own() -> Q.Item {
+        from.get()
+    }
+}
+
+fn main() {
+    let words = spawn Store<i64> { from: 3, all: ["f"] };
+    let counts = spawn Store<Count> { from: Count { n: 8 }, all: [] };
+    words.add("k").expect("add");
+    println(words.size().expect("size"));
+    println(words.own().expect("own"));
+    println(words.keep(("h", 1)).expect("keep") ?? "none");
+    println(words.keep(("h", 0)).expect("keep") ?? "none");
+    counts.add(5).expect("add");
+    println(counts.size().expect("size"));
+    println(counts.own().expect("own"));
+}

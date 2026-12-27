@@ -1,0 +1,19 @@
+[[case]]
+id = "trait-supertrait-dyn-coercion-refused"
+intent = "Coercing `Wrap<Plain>` to `dyn Shown`, a trait without defaults, or to `dyn Error` is refused at the coercion because its own conditional `Display` impl does not apply."
+source = "cases/trait-supertrait-dyn-coercion-refused.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 32
+column = 28
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 34
+column = 28

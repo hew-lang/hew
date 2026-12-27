@@ -1,0 +1,65 @@
+// The same calls wait when the associated type's impl does.
+trait Named {
+    fn name(self) -> string;
+}
+
+type Slow {
+    n: i64;
+}
+
+impl Named for Slow {
+    fn name(self) -> string {
+        sleep(1ms);
+        f"s{self.n}"
+    }
+}
+
+trait Source {
+    type Item: Named;
+    fn get(self) -> Self.Item;
+    fn text(self) -> string {
+        self.get().name()
+    }
+}
+
+type Count {
+    n: i64;
+}
+
+impl Source for Count {
+    type Item = Slow;
+    fn get(self) -> Slow {
+        Slow { n: self.n }
+    }
+}
+
+trait Text {
+    fn show(self) -> string;
+}
+
+type Pass<W> {
+    inner: W;
+}
+
+impl<W: Source> Text for Pass<W> {
+    fn show(self) -> string {
+        self.inner.get().name()
+    }
+}
+
+#[nowait]
+fn quick() -> string {
+    Count { n: 5 }.text()
+}
+
+#[nowait]
+fn quick_adaptor() -> string {
+    Pass { inner: Count { n: 6 } }.show()
+}
+
+fn main() {
+    println(quick());
+    println(quick_adaptor());
+    let source: dyn Source<Item = Slow> = Count { n: 7 };
+    println(source.text());
+}

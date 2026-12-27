@@ -145,6 +145,22 @@ thread_local! {
         const { crate::recycle::BoxCache::new() };
 }
 
+/// The tokens in `token`'s ancestry, the subscriptions registered on them,
+/// and the references held on `token` itself.
+#[cfg(test)]
+pub(crate) unsafe fn ancestry_load(mut token: *mut HewCancellationToken) -> (usize, usize, usize) {
+    // SAFETY: the caller retains `token`, which retains its ancestry.
+    let refs = unsafe { token.as_ref() }.map_or(0, |token| token.refs.load(Ordering::Acquire));
+    let (mut tokens, mut subscriptions) = (0, 0);
+    // SAFETY: as above.
+    while let Some(current) = unsafe { token.as_ref() } {
+        tokens += 1;
+        subscriptions += current.observers.lock().len();
+        token = current.parent;
+    }
+    (tokens, subscriptions, refs)
+}
+
 /// Read the minimum explicit scope deadline in this retained ancestry.
 pub(crate) unsafe fn token_deadline(
     mut token: *mut HewCancellationToken,

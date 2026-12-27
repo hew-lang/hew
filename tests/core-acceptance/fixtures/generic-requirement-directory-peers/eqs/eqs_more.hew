@@ -1,0 +1,5 @@
+// A peer file of this directory module makes the same call at this span.
+pub fn beta_() -> bool {
+    let held = Held { run: one };
+    same(held, held)
+}

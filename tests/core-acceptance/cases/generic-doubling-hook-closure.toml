@@ -1,0 +1,12 @@
+[[case]]
+id = "generic-doubling-hook-closure"
+intent = "A runtime hook that reaches a refused doubling chain only through a closure that never runs is refused for the chain, not reported as suspending"
+source = "cases/generic-doubling-hook-closure.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 99
+column = 52

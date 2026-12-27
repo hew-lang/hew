@@ -437,7 +437,7 @@ impl Checker {
                     self.report_unsupported_impl_drop(span);
                     return;
                 }
-                if matches!(&id.target_type.0, TypeExpr::Named { .. }) {
+                if id.target_type.0.is_impl_target() {
                     // Do NOT push generic_ctx here — type params like T should remain
                     // as Ty::Named so that substitute_type_param can replace them
                     // at method call sites with concrete type arguments.
@@ -567,6 +567,7 @@ impl Checker {
                                     obligations,
                                     checked_receivers: HashSet::new(),
                                     implemented_trait: Some(trait_ref.clone()),
+                                    default_bindings: Vec::new(),
                                 };
                                 let type_parameters = default_binders.source_parameters();
                                 let requires_mutable_receiver = registered
@@ -671,7 +672,7 @@ impl Checker {
                                                         self.trait_impl_type_identity(type_name)
                                                     }),
                                             ),
-                                            receiver_args: Self::impl_target_args(&target),
+                                            receiver_args: target.impl_receiver_args().to_vec(),
                                             receiver_parameters: default_binders
                                                 .impl_params
                                                 .clone(),
@@ -691,13 +692,49 @@ impl Checker {
                                     ..FnSig::default()
                                 };
                                 self.inherit_trait_declaration(&mut sig, Some(trait_id), &target);
+                                // The trait's binders are fixed in this impl: a
+                                // `where Self: ..` on the default becomes an
+                                // obligation each call on the receiver proves.
+                                let clauses = sig.bounds.clone();
+                                let mut sig =
+                                    crate::method_resolution::apply_method_receiver_substitution(
+                                        sig, &bindings,
+                                    );
+                                sig.receiver_obligations
+                                    .extend(self.associated_type_obligations(&clauses, &bindings));
+                                sig.default_supertraits = self
+                                    .trait_method_ids_of(trait_id, m.name.name.as_str())
+                                    .map(|(declaring, _)| ReceiverObligation {
+                                        param: crate::ParamHead::receiver(declaring),
+                                        arg: target.clone(),
+                                        bound: if declaring == trait_id {
+                                            trait_ref.clone()
+                                        } else {
+                                            TraitRef::bare(declaring)
+                                        },
+                                    });
                                 if let Some(declaration) = default_body {
                                     self.insert_fn_sig(declaration, sig.clone());
                                     self.impl_method_binders
                                         .insert(declaration, default_binders);
-                                    if let Some((declaring_trait, _)) =
+                                    if let Some((declaring_trait, slot)) =
                                         self.trait_method_ids_of(trait_id, m.name.name.as_str())
                                     {
+                                        // The impl instantiates the default,
+                                        // so it answers for what the body
+                                        // demands of the trait's binders.
+                                        let mut substitution = bindings.clone();
+                                        if let Some(signature) = self.fn_sigs.get(&slot) {
+                                            substitution.extend(signature.type_params.iter().map(
+                                                |parameter| (*parameter, Ty::param(*parameter)),
+                                            ));
+                                        }
+                                        self.record_generic_instantiation_site(
+                                            Some(declaration),
+                                            slot,
+                                            substitution,
+                                            &id.target_type.1,
+                                        );
                                         self.file_dispatch_method(
                                             &target,
                                             id.type_params
@@ -1283,6 +1320,83 @@ impl Checker {
         // declaration must not become a live intrinsic dispatch target.
     }
 
+    /// What `clauses` ask of the associated types of the trait binders that
+    /// `bindings` fixes (`where Self.Item: Display`).
+    fn associated_type_obligations(
+        &self,
+        clauses: &ParamBounds,
+        bindings: &HashMap<crate::ParamHead, Ty>,
+    ) -> Vec<ReceiverObligation> {
+        let clauses = clauses.map_types(|ty| self.instantiate_schema_type(ty, bindings));
+        let mut supplied: Vec<_> = bindings.keys().copied().collect();
+        supplied.sort_unstable_by_key(|parameter| parameter.id);
+        let binders = self.registry.associated_types.binders(&supplied);
+        let mut obligations = Vec::new();
+        for param in binders {
+            if bindings.contains_key(&param) {
+                continue;
+            }
+            obligations.extend(clauses.of(param.id).map(|bound| ReceiverObligation {
+                param,
+                arg: self.instantiate_schema_type(&Ty::param(param), bindings),
+                bound: bound.clone(),
+            }));
+        }
+        obligations
+    }
+
+    /// What the trait declaration of a method this impl writes asks of the
+    /// impl's receiver and trait arguments (`where Self: Send`,
+    /// `where Self.Item: Display`). A written body answers to the trait's
+    /// clauses exactly as an inherited default does: each call on the
+    /// receiver, and each trait object whose table holds the body, proves
+    /// them.
+    fn written_method_trait_obligations(
+        &self,
+        implemented: &TraitRef,
+        receiver: &Ty,
+        method: &str,
+    ) -> Vec<ReceiverObligation> {
+        let Some((declaring, slot)) = self.trait_method_ids_of(implemented.trait_id, method) else {
+            return Vec::new();
+        };
+        let Some(clauses) = self.fn_sigs.get(&slot).map(|sig| sig.bounds.clone()) else {
+            return Vec::new();
+        };
+        let mut bindings: HashMap<crate::ParamHead, Ty> = HashMap::new();
+        if declaring == implemented.trait_id {
+            if let Some(info) = self.trait_info(declaring) {
+                bindings.extend(
+                    info.type_params
+                        .iter()
+                        .copied()
+                        .zip(implemented.args.iter().cloned()),
+                );
+            }
+        }
+        bindings.insert(crate::ParamHead::receiver(declaring), receiver.clone());
+        let mut obligations = Vec::new();
+        for (parameter, bound) in clauses.iter() {
+            let Some((head, arg)) = bindings.iter().find(|(head, _)| head.id == *parameter) else {
+                continue;
+            };
+            let mut bound = bound.clone();
+            for argument in &mut bound.args {
+                *argument = argument.substitute_type_params_parallel(&bindings);
+            }
+            for (_, ty) in &mut bound.assoc {
+                *ty = ty.substitute_type_params_parallel(&bindings);
+            }
+            obligations.push(ReceiverObligation {
+                param: *head,
+                arg: arg.clone(),
+                bound,
+            });
+        }
+        obligations.extend(self.associated_type_obligations(&clauses, &bindings));
+        obligations
+    }
+
     /// Bounds outside the immutable capability services need a live proof.
     fn value_bound_obligations(
         &self,
@@ -1348,7 +1462,12 @@ impl Checker {
         let receiver = self
             .current_impl_target()
             .expect("impl registration publishes its resolved target");
-        if let Some(owner) = self.impl_method_owner(trait_bound) {
+        // Only the standard library gives a built-in type inherent methods.
+        let reserved = trait_bound.is_none()
+            && matches!(receiver.head(), Some(crate::TypeHead::Builtin(_)))
+            && self.declaration_package(declaration_id)
+                != crate::def_table::PackageOrigin::StandardLibrary;
+        if let Some(owner) = self.impl_method_owner(trait_bound).filter(|_| !reserved) {
             self.file_dispatch_method(
                 &receiver,
                 impl_type_params.is_some_and(|params| !params.is_empty()),
@@ -1503,7 +1622,8 @@ impl Checker {
                 impl_params: impl_parameters,
                 method_params: method_parameters,
                 checked_receivers: HashSet::new(),
-                implemented_trait: implemented_trait_ref,
+                implemented_trait: implemented_trait_ref.clone(),
+                default_bindings: Vec::new(),
             },
         );
 
@@ -1518,7 +1638,7 @@ impl Checker {
                         .canonical_nominal_name(type_name)
                         .unwrap_or_else(|| self.trait_impl_type_identity(type_name)),
                 ),
-                receiver_args: Self::impl_target_args(&receiver),
+                receiver_args: receiver.impl_receiver_args().to_vec(),
                 receiver_parameters: all_type_params
                     .iter()
                     .take(impl_type_params.map_or(0, Vec::len))
@@ -1571,6 +1691,13 @@ impl Checker {
             ..FnSig::default()
         };
         self.inherit_trait_declaration(&mut sig, implemented_trait, &receiver);
+        if let Some(implemented) = implemented_trait_ref.as_ref() {
+            sig.receiver_obligations = self.written_method_trait_obligations(
+                implemented,
+                &receiver,
+                method.name.name.as_str(),
+            );
+        }
         // Keep the primary signature's tracked inference variables. In
         // particular, an impl return annotation `-> _` must share the same
         // `Ty::Var` with body checking and every method-table mirror. Rebuilding
@@ -1711,6 +1838,8 @@ impl Checker {
                 crate::TypeHead::Param(param) => param.spelling.to_string(),
             },
             Ty::Generator { .. } => crate::BuiltinType::Generator.canonical_name().to_string(),
+            // The elements are the identity, so they keep their full paths.
+            Ty::Tuple(_) | Ty::Array(..) => self_ty.to_string(),
             _ => self_ty.user_facing().to_string(),
         }
     }
@@ -1771,7 +1900,8 @@ impl Checker {
             .current_self_type
             .as_ref()
             .filter(|(self_type_name, _)| self_type_name == type_name)
-            .map(|(_, self_ty)| Self::impl_target_args(self_ty))
+            .filter(|(_, self_ty)| !self_ty.is_structural_impl_receiver())
+            .map(|(_, self_ty)| self_ty.impl_receiver_args().to_vec())
             .filter(|args| !args.is_empty());
         let Some(self_type_args) = concrete_receiver_args.filter(|_| is_concrete_specialised_impl)
         else {
@@ -1824,6 +1954,30 @@ impl Checker {
         }
     }
 
+    /// The receiver spelling of an impl whose target has no declaration of its
+    /// own in scope.
+    fn undeclared_impl_receiver(&self, type_name: &str) -> String {
+        let structural = self
+            .current_self_type
+            .as_ref()
+            .is_some_and(|(_, self_ty)| self_ty.is_structural_impl_receiver());
+        if structural {
+            self.current_module.as_ref().map_or_else(
+                || type_name.to_string(),
+                |module| format!("{module}.{type_name}"),
+            )
+        } else if type_name.contains('.') {
+            type_name.to_string()
+        } else {
+            self.canonical_nominal_name(type_name).unwrap_or_else(|| {
+                self.current_module.as_ref().map_or_else(
+                    || type_name.to_string(),
+                    |module| format!("{module}.{type_name}"),
+                )
+            })
+        }
+    }
+
     /// Allocate an implementation-method declaration identity while its source
     /// impl is in scope. The declared self pattern distinguishes a generic
     /// `impl<T> Trait for Box<T>` from `impl Trait for Box<i64>`; concrete call
@@ -1840,23 +1994,13 @@ impl Checker {
             .nominal_in_scope(Ident::new(type_name))
             .or_else(|| self.nominal_at_path(type_name));
         let declared_type = receiver_id.map(|id| self.defs.path(id.declaration()).to_string());
-        let receiver = if let Some(declared) = declared_type {
-            declared
-        } else if type_name.contains('.') {
-            type_name.to_string()
-        } else {
-            self.canonical_nominal_name(type_name).unwrap_or_else(|| {
-                self.current_module.as_ref().map_or_else(
-                    || type_name.to_string(),
-                    |module| format!("{module}.{type_name}"),
-                )
-            })
-        };
+        let receiver = declared_type.unwrap_or_else(|| self.undeclared_impl_receiver(type_name));
         let declared_args = self
             .current_self_type
             .as_ref()
             .filter(|(self_type_name, _)| self_type_name == type_name)
-            .map(|(_, self_ty)| Self::impl_target_args(self_ty))
+            .filter(|(_, self_ty)| !self_ty.is_structural_impl_receiver())
+            .map(|(_, self_ty)| self_ty.impl_receiver_args().to_vec())
             .filter(|args| !args.is_empty())
             .map(|args| {
                 args.iter()

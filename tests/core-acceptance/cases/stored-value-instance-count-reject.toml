@@ -1,0 +1,12 @@
+[[case]]
+id = "stored-value-instance-count-reject"
+intent = "Methods that stored values run are bounded when each needs more versions of itself"
+source = "cases/stored-value-instance-count-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 9
+column = 5

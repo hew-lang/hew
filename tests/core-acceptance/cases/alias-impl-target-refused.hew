@@ -1,0 +1,40 @@
+trait Named {
+    fn name(self) -> string;
+}
+
+trait Tagged {
+    fn tag(self) -> string;
+}
+
+type Point = (i64, i64);
+
+impl Named for Point {
+    fn name(self) -> string {
+        "point"
+    }
+}
+
+impl Tagged for Point {
+    fn tag(self) -> string {
+        "alias"
+    }
+}
+
+impl Tagged for (i64, i64) {
+    fn tag(self) -> string {
+        "target"
+    }
+}
+
+fn bound<T: Named>(value: T) -> string {
+    value.name()
+}
+
+fn main() {
+    let point: Point = (1, 2);
+    let plain = (3, 4);
+    println(point.name());
+    println(plain.name());
+    println(bound(plain));
+    println(bound(point));
+}

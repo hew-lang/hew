@@ -1,0 +1,42 @@
+// A generic impl of a trait with a `Clone` supertrait holds when the type is
+// `Clone` under the impl's bounds, through a written conditional `impl Clone`
+// or the copy the compiler derives from the fields.
+trait Dup: Clone {
+}
+
+type Written<T> {
+    v: T;
+}
+
+impl<T: Clone> Clone for Written<T> {
+    fn clone(self) -> Written<T> {
+        println("cloning");
+        Written { v: self.v.clone() }
+    }
+}
+
+impl<T: Clone> Dup for Written<T> {}
+
+type Derived<T> {
+    v: T;
+}
+
+impl<T: Clone> Dup for Derived<T> {}
+
+fn dup<T: Dup>(a: T) -> T {
+    a.clone()
+}
+
+fn copy<T: Clone>(a: T) -> T {
+    a.clone()
+}
+
+fn through<T: Clone>(a: Derived<T>) -> Derived<T> {
+    copy(a)
+}
+
+fn main() {
+    println(dup(Written { v: "q" }).v);
+    println(dup(Derived { v: "r" }).v);
+    println(through(Derived { v: 7 }).v);
+}

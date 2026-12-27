@@ -237,9 +237,10 @@ impl Checker {
                     .values()
                     .any(|ty| Self::ty_mentions_type_params(ty, parameters))
             {
-                self.record_generic_instantiation_site(
+                self.record_instantiation_site(
                     site.caller,
                     site.callee,
+                    site.dispatch,
                     substitution,
                     &site.span,
                 );
@@ -371,7 +372,10 @@ impl Checker {
         let module = self.current_declaration_module();
         let occurrence =
             crate::DeclarationOccurrence::new_with_synthetic_ordinal(module, span, 0, kind, 0);
-        let name = format!("<callable@{}:{}>", span.start, span.end);
+        let name = match self.peer_file_tag() {
+            Some(file) => format!("<callable@{file}:{}:{}>", span.start, span.end),
+            None => format!("<callable@{}:{}>", span.start, span.end),
+        };
         let path = scoped_module_item_name(self.canonical_fn_owner(), &name).unwrap_or(name);
         self.defs
             .declare(

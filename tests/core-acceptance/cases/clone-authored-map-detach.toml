@@ -1,0 +1,26 @@
+[[case]]
+id = "clone-authored-map-detach"
+intent = "A HashMap copy, its own clone included, runs each value's authored Clone once at the detaching write and none if never written."
+source = "cases/clone-authored-map-detach.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+-- plain copy
+copied
+clone 1
+written
+2
+1
+-- read-only clone
+1 1
+-- explicit clone
+cloned
+clone 4
+written
+2
+1
+"""
+exit = 0

@@ -1,0 +1,12 @@
+[[case]]
+id = "generic-doubling-type-reject"
+intent = "A chain of generic calls that doubles its type argument is refused by the size of the type, without a long compile"
+source = "cases/generic-doubling-type-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 89
+column = 13

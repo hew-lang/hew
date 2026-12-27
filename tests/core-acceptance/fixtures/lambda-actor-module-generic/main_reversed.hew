@@ -1,0 +1,10 @@
+// The modules of `main.hew`, imported in the other order.
+import beta;
+import alpha;
+
+fn main() {
+    alpha.captured("a");
+    beta.captured(2);
+    alpha.captured(3);
+    beta.captured("d");
+}

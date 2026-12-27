@@ -196,6 +196,8 @@ rm -f "$PROFRAW_DIR"/build-*.profraw
 cargo build -p hew-cli --bin hew
 cargo build -p xtask
 if corpus_selected cli-e2e; then
+    # The prompt keeps values only through the worker installed beside `hew`.
+    cargo build -p hew-live --bin hew-live-host
     cargo nextest run -p hew-cli --no-run
 fi
 if corpus_selected observe; then
@@ -219,7 +221,11 @@ fold_profiles() {
         echo "error: corpus slice $name produced no raw profile" >&2
         exit 1
     fi
-    "$LLVM_PROFDATA" merge -sparse "${raws[@]}" -o "$PROFILE_DIR/$name.profdata"
+    # Tests kill some programs on purpose, and one killed while writing its
+    # profile leaves a truncated file. Drop those and fail only when no
+    # profile in the slice is readable.
+    "$LLVM_PROFDATA" merge -sparse --failure-mode=all "${raws[@]}" \
+        -o "$PROFILE_DIR/$name.profdata"
     rm -f "${raws[@]}"
 }
 
@@ -331,14 +337,18 @@ if corpus_selected cli-e2e; then
     # WASI and wasm runs execute the uninstrumented wasm runtime. A dynamic
     # link has no instrumented runtime to load, the debugger needs ptrace, a
     # static node image keeps every driver once coverage disables section GC,
-    # and `hew generate` clears the environment, so the profile writer drops
-    # a file into the package and trips its input-change check.
+    # and a coverage link is never stripped, so a plain run keeps the
+    # runtime's line tables. `hew generate` clears the environment, so the
+    # profile writer drops `default_*.profraw` into the package and trips its
+    # input-change check. `hew live` links every generation dynamically, and
+    # its generator cases hit the same profile file first.
     LLVM_PROFILE_FILE="$PROFRAW_DIR/cli-e2e-%m-%p.profraw" \
         cargo nextest run -p hew-cli --no-fail-fast -E 'not (
             test(/wasi|wasm/)
             | binary(wasi_run_e2e) | binary(link_dynamic) | binary(eval_prompt)
-            | binary(dwarf_debugger_locals_e2e)
+            | binary(dwarf_debugger_locals_e2e) | binary(live_reload)
             | test(=static_node_images_only_link_selected_drivers)
+            | test(=only_a_debug_run_carries_debug_information)
             | test(=generation_tracks_package_inputs_and_preserves_checked_output)
         )'
     fold_profiles cli-e2e

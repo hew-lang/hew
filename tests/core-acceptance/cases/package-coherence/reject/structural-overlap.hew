@@ -1,0 +1,45 @@
+trait Tag {
+    fn tag(self) -> i64;
+}
+
+impl<A, B> Tag for (A, B) {
+    fn tag(self) -> i64 {
+        1
+    }
+}
+
+impl Tag for (i64, string) {
+    fn tag(self) -> i64 {
+        2
+    }
+}
+
+type Wrapped<T> {
+    value: T;
+}
+
+impl<A> Tag for Wrapped<(A, i64)> {
+    fn tag(self) -> i64 {
+        3
+    }
+}
+
+impl Tag for Wrapped<(i64, i64)> {
+    fn tag(self) -> i64 {
+        4
+    }
+}
+
+impl<T> Tag for [T; 2] {
+    fn tag(self) -> i64 {
+        5
+    }
+}
+
+impl Tag for [i64; 2] {
+    fn tag(self) -> i64 {
+        6
+    }
+}
+
+fn main() {}

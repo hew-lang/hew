@@ -1,0 +1,11 @@
+[[case]]
+id = "lambda-actor-module-span"
+intent = "Lambda actors at the same span in two modules, inside functions of the same name, keep distinct identities and each runs its own body."
+source = "fixtures/lambda-actor-module-span/main.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "ALPHA 1 a\nBETA_ 1 b\n"
+exit = 0

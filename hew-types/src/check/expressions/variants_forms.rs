@@ -31,6 +31,16 @@ impl Checker {
             .then_some(open)
     }
 
+    /// `display_impl_type` for a value rendered at `span`.
+    pub(super) fn rendered_type(&mut self, ty: &Ty, span: &Span) -> Option<Ty> {
+        let mut rendered = None;
+        self.prove_at_instances(span, |checker| {
+            rendered = checker.display_impl_type(ty);
+            rendered.is_some()
+        });
+        rendered
+    }
+
     fn implements_display(&mut self, resolved: &Ty) -> bool {
         if matches!(resolved, Ty::String) {
             return true;

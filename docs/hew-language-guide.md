@@ -5322,6 +5322,40 @@ your own. Leave out `pub` and the methods stay inside the module; with `pub`,
 another package sees them once it imports the trait or its module. If two
 imported traits give a tuple the same method name, call `Area.area(value)`.
 
+### Trait impl for every type with a trait
+
+An impl can target its own type parameter. It then covers every type that meets
+the bounds:
+
+```hew
+trait Named {
+    fn name(self) -> string;
+}
+
+trait Greeter {
+    fn greet(self) -> string;
+}
+
+impl<T: Named> Greeter for T {
+    fn greet(self) -> string { f"hello, {self.name()}" }
+}
+
+type User { handle: string; }
+
+impl Named for User {
+    fn name(self) -> string { self.handle }
+}
+
+fn main() {
+    println(User { handle: "ada" }.greet());   // hello, ada
+}
+```
+
+Only the package that declares the trait can write such an impl, and it is then
+the trait's only impl: another one for a single type conflicts with it, even
+where the bounds are not met. Another package sees the methods once it imports
+the trait.
+
 ### Builtin Option/Result via match (no import)
 
 ```hew

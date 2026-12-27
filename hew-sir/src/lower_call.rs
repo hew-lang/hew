@@ -1664,6 +1664,53 @@ impl Builder<'_, '_> {
         }))
     }
 
+    /// Clone a value whose type has no copy of its own, such as one that holds
+    /// a closure, by calling the `Clone` its author wrote. A type with a copy
+    /// runs that `Clone` as part of the copy.
+    pub(super) fn lower_authored_clone(
+        &mut self,
+        expr: &HirExpr,
+        source: &HirExpr,
+    ) -> Result<Option<ValueId>, SirLoweringError> {
+        let ty = self.ty(&expr.ty);
+        if self
+            .service
+            .checked_facts
+            .require(&ty)
+            .map_err(|error| SirLoweringError::from(error.to_string()))?
+            .clone
+            != hew_types::CloneKind::None
+        {
+            return Ok(None);
+        }
+        let Some(id) = self.service.authored_clone(&ty)? else {
+            return Ok(None);
+        };
+        self.service.request_body(id);
+        let callee = self.service.table.callables[id.0 as usize].clone();
+        let callee = self.service.direct_body(callee);
+        let signature = callee.signature.clone();
+        let mut loans = Vec::new();
+        let args = self.lower_user_arguments(
+            std::slice::from_ref(source),
+            &[],
+            &signature.params,
+            &mut loans,
+        )?;
+        self.finish_user_call(
+            PreparedCallee::Direct {
+                target: callee.id,
+                site: Some(expr.site),
+            },
+            signature,
+            args,
+            &loans,
+            &[],
+            true,
+            None,
+        )
+    }
+
     /// Lower a trait-method call reached through a where-clause bound.
     ///
     /// Once the implementation is selected the receiver is simply its first

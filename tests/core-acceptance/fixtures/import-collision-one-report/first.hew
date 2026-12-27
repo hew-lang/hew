@@ -1,0 +1,2 @@
+pub type Thing { n: i64; }
+pub const LIMIT: i64 = 4;

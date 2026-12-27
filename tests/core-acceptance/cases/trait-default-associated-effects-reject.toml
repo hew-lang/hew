@@ -7,12 +7,12 @@ timeout_seconds = 15
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOWAIT_SUSPENDS"
 line = 51
 column = 1
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOWAIT_SUSPENDS"
 line = 56
 column = 1
 

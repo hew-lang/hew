@@ -1,5 +1,5 @@
 // A clause on an associated type or on the trait's own parameter is proved at each
-// call and at each coercion to `dyn`, as one on `Self` is.
+// call, through `dyn` too, as one on `Self` is.
 trait Walk<K> {
     type Item;
     fn at(self) -> Self.Item;
@@ -54,4 +54,6 @@ fn main() {
     println(Pass { inner: Bare { n: 1 } }.show_item());
     println(Pass { inner: Bare { n: 1 } }.show_key());
     let held: dyn Walk<Bare, Item = Bare> = 1;
+    println(held.show_item());
+    println(held.show_key());
 }

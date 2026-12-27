@@ -197,7 +197,7 @@ impl Checker {
                         StringPart::Literal(_) => {}
                         StringPart::Expr((expr, expr_span)) => {
                             let part_ty = self.synthesize(expr, expr_span);
-                            if let Some(display_ty) = self.display_impl_type(&part_ty) {
+                            if let Some(display_ty) = self.rendered_type(&part_ty, expr_span) {
                                 self.interpolation_display_types.insert(
                                     SpanKey::in_module(expr_span, self.current_module_idx),
                                     display_ty,
@@ -208,7 +208,7 @@ impl Checker {
                         }
                         StringPart::StructuralExpr((expr, expr_span)) => {
                             let part_ty = self.synthesize(expr, expr_span);
-                            if let Some(display_ty) = self.display_impl_type(&part_ty) {
+                            if let Some(display_ty) = self.rendered_type(&part_ty, expr_span) {
                                 self.interpolation_display_types.insert(
                                     SpanKey::in_module(expr_span, self.current_module_idx),
                                     display_ty,

@@ -1,0 +1,12 @@
+[[case]]
+id = "package-coherence-blanket-unimported"
+source = "cases/package-coherence/reject/blanket-unimported.hew"
+intent = "A blanket impl whose trait is reached only through a dependency adds no methods here."
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_UNDEFINED_METHOD"
+line = 5
+column = 13

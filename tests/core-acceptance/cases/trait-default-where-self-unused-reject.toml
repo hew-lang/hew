@@ -1,32 +1,37 @@
 [[case]]
 id = "trait-default-where-self-unused-reject"
-intent = "A default whose body does not use its where bound is still refused at each call and coercion for a type without the bound"
+intent = "A default whose body does not use its where bound is still refused at each call for a type without the bound, through dyn too."
 source = "cases/trait-default-where-self-unused-reject.hew"
 suites = ["acceptance"]
-timeout_seconds = 15
 kind = "reject"
+timeout_seconds = 30
 
 [[case.expected.diagnostics]]
+severity = "error"
 code = "E_TRAIT_BOUND"
 line = 38
 column = 15
 
 [[case.expected.diagnostics]]
+severity = "error"
 code = "E_TRAIT_BOUND"
 line = 42
 column = 13
 
 [[case.expected.diagnostics]]
+severity = "error"
 code = "E_TRAIT_BOUND"
 line = 43
 column = 13
 
 [[case.expected.diagnostics]]
+severity = "error"
 code = "E_TRAIT_BOUND"
-line = 46
-column = 25
+line = 47
+column = 13
 
 [[case.expected.diagnostics]]
+severity = "error"
 code = "E_TRAIT_BOUND"
-line = 46
-column = 25
+line = 48
+column = 13

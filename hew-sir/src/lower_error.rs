@@ -171,7 +171,8 @@ impl SirLoweringError {
                 span,
                 detail,
             },
-            Self::Limit(_) => Self::Limit(message),
+            // A limit is the program's, not the step's that met it.
+            Self::Limit(limit) => Self::Limit(limit),
         }
     }
 

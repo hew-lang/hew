@@ -48,4 +48,5 @@ fn shown<S: Outer>(source: S) -> string {
 
 fn main() {
     println(shown(true));
+    println(true.show());
 }

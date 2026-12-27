@@ -871,6 +871,187 @@ impl Checker {
         span: &Span,
         receiver_transfer_recorded: &mut bool,
     ) -> Ty {
+        let name = Symbol::intern(method);
+        if self.dispatch.blanket_traits(name).next().is_none() {
+            return self.dispatch_own_method(
+                receiver,
+                receiver_ty,
+                required_trait,
+                method,
+                method_span,
+                explicit_type_args,
+                args,
+                span,
+                receiver_transfer_recorded,
+            );
+        }
+        // A literal stays open: the call's result can still fix its width.
+        let resolved = self.normalize_preserving_aliases(&receiver_ty);
+        let mut blanket = self.blanket_methods(&resolved, name, required_trait);
+        if !blanket.is_empty() {
+            let settled = self.method_receiver_type(&resolved, method, span);
+            let own = self.own_trait_methods(&settled, method, required_trait);
+            let mut methods: Vec<_> = blanket
+                .iter()
+                .map(|(trait_id, declaration, _)| (*trait_id, *declaration))
+                .collect();
+            methods.extend(
+                own.iter()
+                    .filter(|own| !blanket.iter().any(|(trait_id, ..)| *trait_id == own.0)),
+            );
+            self.prefer_visible_traits(&mut methods);
+            if !own.is_empty() && methods.len() > 1 {
+                self.synthesize_call_arguments(args);
+                self.report_ambiguous_method(&resolved, method, &methods, span);
+                return Ty::Error;
+            }
+            blanket
+                .retain(|(_, declaration, _)| methods.iter().any(|(_, kept)| kept == declaration));
+        }
+        // The type's own surface, its built-in methods included, comes first.
+        let errors = self.errors.len();
+        let result = self.dispatch_own_method(
+            receiver,
+            receiver_ty.clone(),
+            required_trait,
+            method,
+            method_span,
+            explicit_type_args,
+            args,
+            span,
+            receiver_transfer_recorded,
+        );
+        let missing = self.errors[errors..]
+            .iter()
+            .any(|error| error.kind == TypeErrorKind::UndefinedMethod && error.span == *span);
+        if !missing {
+            return result;
+        }
+        if blanket.is_empty() {
+            if let Some((refusal, help)) = self.conditional_method_refusal(&resolved, method) {
+                self.errors.truncate(errors);
+                self.report_error_with_suggestions(
+                    TypeErrorKind::BoundsNotSatisfied,
+                    span,
+                    refusal,
+                    vec![help],
+                );
+            } else if !resolved.is_structural_impl_receiver() {
+                let help = self.unimported_trait_methods(&resolved, method);
+                if let Some(error) = self.errors.get_mut(errors) {
+                    for line in help {
+                        if !error.suggestions.contains(&line) {
+                            error.suggestions.push(line);
+                        }
+                    }
+                }
+            }
+            return result;
+        }
+        self.errors.truncate(errors);
+        if let [(trait_id, declaration, impl_arguments)] = blanket.as_slice() {
+            return self
+                .call_trait_impl_method(
+                    (&resolved, &resolved),
+                    (*trait_id, *declaration, impl_arguments),
+                    method,
+                    explicit_type_args,
+                    args,
+                    span,
+                )
+                .unwrap_or(Ty::Error);
+        }
+        let methods: Vec<_> = blanket
+            .iter()
+            .map(|(trait_id, declaration, _)| (*trait_id, *declaration))
+            .collect();
+        self.report_ambiguous_method(&resolved, method, &methods, span);
+        Ty::Error
+    }
+
+    /// The methods blanket impls give `receiver` under this name. A dot call
+    /// sees only the traits in its file's reach, as on a tuple.
+    pub(in crate::check) fn blanket_methods(
+        &mut self,
+        receiver: &Ty,
+        name: Symbol,
+        required_trait: Option<crate::DefId>,
+    ) -> Vec<(crate::DefId, crate::DefId, Vec<Ty>)> {
+        use crate::check::dispatch_table::MethodSelection;
+        let mut traits: Vec<_> = self
+            .dispatch
+            .blanket_traits(name)
+            .filter(|trait_id| {
+                required_trait.map_or_else(
+                    || self.trait_in_reach(*trait_id),
+                    |required| required == *trait_id,
+                )
+            })
+            .collect();
+        traits.sort_unstable();
+        traits.dedup();
+        traits
+            .into_iter()
+            .filter_map(|trait_id| {
+                match self.select_trait_method_by_name(receiver, trait_id, name.as_str()) {
+                    MethodSelection::Unique(_, declaration, Some(arguments)) => {
+                        Some((trait_id, declaration, arguments))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    /// The trait methods of this name that impls for the receiver's own type
+    /// give it; none when an inherent method answers first.
+    fn own_trait_methods(
+        &mut self,
+        receiver: &Ty,
+        method: &str,
+        required_trait: Option<crate::DefId>,
+    ) -> Vec<(crate::DefId, crate::DefId)> {
+        use crate::check::dispatch_table::{MethodOwner, MethodSelection};
+        if required_trait.is_some() {
+            return Vec::new();
+        }
+        match self.select_method(receiver, method) {
+            MethodSelection::Unique(MethodOwner::Trait(trait_id), declaration, _) => {
+                vec![(trait_id, declaration)]
+            }
+            MethodSelection::Ambiguous(methods) => methods,
+            MethodSelection::Unique(MethodOwner::Inherent, ..) => Vec::new(),
+            MethodSelection::Missing => {
+                match self.select_primitive_trait_method(receiver, method, None) {
+                    Ok(Some((trait_id, signature, _))) => signature
+                        .impl_method
+                        .map(|origin| (trait_id, origin.declaration))
+                        .into_iter()
+                        .collect(),
+                    Ok(None) => Vec::new(),
+                    Err(methods) => methods,
+                }
+            }
+        }
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        clippy::too_many_arguments,
+        reason = "dispatches the resolved receiver and its source arguments"
+    )]
+    fn dispatch_own_method(
+        &mut self,
+        receiver: &Spanned<Expr>,
+        receiver_ty: Ty,
+        required_trait: Option<crate::DefId>,
+        method: &str,
+        method_span: Option<&Span>,
+        explicit_type_args: Option<&[Spanned<TypeExpr>]>,
+        args: &[CallArg],
+        span: &Span,
+        receiver_transfer_recorded: &mut bool,
+    ) -> Ty {
         let dispatch_receiver = self.method_receiver_type(&receiver_ty, method, span);
         // Resolve projections before lookup without erasing an alias's own impl.
         let resolved = self.project_assoc_types(&dispatch_receiver);
@@ -1023,7 +1204,7 @@ impl Checker {
                 }
             }
             if is_structural_value {
-                self.require_element_copy("clone", "value", &resolved, span);
+                self.require_value_clone(&resolved, span);
                 self.record_method_call_rewrite(
                     span,
                     MethodCallRewrite::RecordCloneInplace {
@@ -2633,7 +2814,7 @@ impl Checker {
                         let name = head.registry_key();
                         match self.record_clone_admissibility(*head, type_args, span) {
                             RecordCloneAdmissibility::Admissible => {
-                                self.require_element_copy("clone", "value", &resolved, span);
+                                self.require_value_clone(&resolved, span);
                                 self.record_method_call_rewrite(
                                     span,
                                     MethodCallRewrite::RecordCloneInplace {
@@ -2708,7 +2889,7 @@ impl Checker {
                                 // Bare type param `x: T` with `T: Clone`; defer
                                 // the concrete copy path to monomorphization. No
                                 // seed: `T` names no monomorphic record layout.
-                                self.require_element_copy("clone", "value", &resolved, span);
+                                self.require_value_clone(&resolved, span);
                                 self.record_method_call_rewrite(
                                     span,
                                     MethodCallRewrite::RecordCloneInplace {
@@ -2723,7 +2904,7 @@ impl Checker {
                                 // emits `EnumCloneInplace`. No bare-name seed —
                                 // the MIR thunk registry's `collect_enum_clone_inplace_seeds`
                                 // keys the per-mono helper.
-                                self.require_element_copy("clone", "value", &resolved, span);
+                                self.require_value_clone(&resolved, span);
                                 self.record_method_call_rewrite(
                                     span,
                                     MethodCallRewrite::RecordCloneInplace {
@@ -2771,12 +2952,20 @@ impl Checker {
                         self.similar_methods(&resolved, method),
                         crate::check::advice::foreign_method_advice(&resolved, method)
                             .map(str::to_string)
-                            .or_else(|| self.conditional_method_help(&resolved, method))
                             .into_iter()
                             .chain(self.alias_impls_of_method(&resolved, method))
                             .collect(),
                     )
                 };
+                if let Some((refusal, help)) = self.conditional_method_refusal(&resolved, method) {
+                    self.report_error_with_suggestions(
+                        TypeErrorKind::BoundsNotSatisfied,
+                        span,
+                        refusal,
+                        vec![help],
+                    );
+                    return Ty::Error;
+                }
                 self.report_error_with_spelling_suggestions(
                     TypeErrorKind::UndefinedMethod,
                     span,
@@ -2828,6 +3017,14 @@ impl Checker {
                     return Ty::Error;
                 }
                 if let Some(layout_slot) = matching.pop() {
+                    let trait_args = self.trait_object_layouts[traits].slots
+                        [layout_slot.slot as usize]
+                        .trait_args
+                        .clone();
+                    if self.refuse_unmet_dyn_clause(&resolved, &layout_slot, &trait_args, span) {
+                        self.synthesize_call_arguments(args);
+                        return Ty::Error;
+                    }
                     let bound = &traits[layout_slot.bound];
                     let slot = &self.trait_object_layouts[traits].slots[layout_slot.slot as usize];
                     let application = slot.application_signature();
@@ -2904,7 +3101,7 @@ impl Checker {
                             );
                             return Ty::Error;
                         }
-                        self.require_element_copy("clone", "value", &resolved, span);
+                        self.require_value_clone(&resolved, span);
                         self.record_method_call_rewrite(
                             span,
                             MethodCallRewrite::RecordCloneInplace {

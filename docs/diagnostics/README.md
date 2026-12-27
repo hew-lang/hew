@@ -35,7 +35,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_BARE_VARIANT_EXPR`](E_BARE_VARIANT_EXPR.md)                                     | An enum variant was named on its own, without `.` or its enum's name.                                                     |
 | [`E_BARE_VARIANT_PATTERN`](E_BARE_VARIANT_PATTERN.md)                               | A pattern named an enum variant on its own, without `.` or its enum's name.                                               |
 | [`E_BINARY_OPERAND_TYPES`](E_BINARY_OPERAND_TYPES.md)                               | An operator was applied to operands of types it does not accept together.                                                 |
-| [`E_BLANKET_IMPL`](E_BLANKET_IMPL.md)                                               | An impl targets a bare type parameter.                                                                                    |
+| [`E_BLANKET_IMPL`](E_BLANKET_IMPL.md)                                               | An inherent impl targets a bare type parameter.                                                                           |
 | [`E_BLOCKING_ON_SIGNATURE`](E_BLOCKING_ON_SIGNATURE.md)                             | A blocking C call must borrow exactly one opaque resource.                                                                |
 | [`E_BLOCK_STATEMENT_OPERAND`](E_BLOCK_STATEMENT_OPERAND.md)                         | A block at the start of a statement was used as the left side of an operator.                                             |
 | [`E_BLOCK_STATEMENT_VALUE`](E_BLOCK_STATEMENT_VALUE.md)                             | A block at the start of a statement produced a value that is thrown away.                                                 |
@@ -206,6 +206,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_NOT_MUTABLE`](E_NOT_MUTABLE.md)                                                 | A value was changed through a binding that was declared immutable.                                                        |
 | [`E_NOT_SEND`](E_NOT_SEND.md)                                                       | A value lacks the `Send` guarantee required at a transfer or call.                                                        |
 | [`E_NOT_SERIALIZABLE`](E_NOT_SERIALIZABLE.md)                                       | A value that is not plain data was used where data is required.                                                           |
+| [`E_NOWAIT_SUSPENDS`](E_NOWAIT_SUSPENDS.md)                                         | A `#[nowait]` function, or a callback that must not wait, may suspend.                                                    |
 | [`E_NO_COMPILATION_ROOTS`](E_NO_COMPILATION_ROOTS.md)                               | There is nothing to compile: no `fn main` and no public function to export.                                               |
 | [`E_NO_FAILURE_EDGE`](E_NO_FAILURE_EDGE.md)                                         | `return error` or `?` was used in a function that does not declare `fails`.                                               |
 | [`E_NO_MAIN`](E_NO_MAIN.md)                                                         | The file has no `fn main`, so it cannot be built or run as a program.                                                     |

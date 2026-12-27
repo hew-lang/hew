@@ -1351,7 +1351,7 @@ impl Checker {
     /// clauses exactly as an inherited default does: each call on the
     /// receiver, and each trait object whose table holds the body, proves
     /// them.
-    fn written_method_trait_obligations(
+    pub(in crate::check) fn written_method_trait_obligations(
         &self,
         implemented: &TraitRef,
         receiver: &Ty,
@@ -1360,7 +1360,12 @@ impl Checker {
         let Some((declaring, slot)) = self.trait_method_ids_of(implemented.trait_id, method) else {
             return Vec::new();
         };
-        let Some(clauses) = self.fn_sigs.get(&slot).map(|sig| sig.bounds.clone()) else {
+        let Some(clauses) = self
+            .fn_sigs
+            .get(&slot)
+            .map(|sig| sig.bounds.clone())
+            .filter(|clauses| !clauses.is_empty())
+        else {
             return Vec::new();
         };
         let mut bindings: HashMap<crate::ParamHead, Ty> = HashMap::new();
@@ -1569,7 +1574,13 @@ impl Checker {
         if let Some(impl_tps) = impl_type_params {
             let params: Vec<String> = impl_tps.iter().map(|tp| tp.name.to_string()).collect();
             if !params.is_empty() {
-                shadow_owners.push((params, format!("the `impl` block on `{type_name}`")));
+                shadow_owners.push((
+                    params,
+                    format!(
+                        "the `impl` block on `{}`",
+                        self.impl_type_display(type_name)
+                    ),
+                ));
             }
         }
         if let Some(trait_id) = implemented_trait {
@@ -1796,7 +1807,7 @@ impl Checker {
         else {
             return;
         };
-        if instance.args.is_empty() {
+        if instance.args.is_empty() || instance.head == crate::ReceiverHead::Any {
             self.dispatch
                 .insert_generic(instance.head, owner, name, method);
         } else {
@@ -1835,7 +1846,7 @@ impl Checker {
                     self.defs.path(nominal.id.declaration()).to_string()
                 }
                 crate::TypeHead::Builtin(builtin) => builtin.canonical_name().to_string(),
-                crate::TypeHead::Param(param) => param.spelling.to_string(),
+                crate::TypeHead::Param(_) => crate::resolved_ty::ANY_RECEIVER.to_string(),
             },
             Ty::Generator { .. } => crate::BuiltinType::Generator.canonical_name().to_string(),
             // The elements are the identity, so they keep their full paths.

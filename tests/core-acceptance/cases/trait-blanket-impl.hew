@@ -1,0 +1,169 @@
+// `impl<T> Trait for T` gives every type its bounds allow the trait: through
+// dot calls, `Trait.method`, bounds, default methods and trait objects.
+trait Shown {
+    fn shown(self) -> string;
+
+    fn twice(self) -> string {
+        f"{self.shown()}{self.shown()}"
+    }
+}
+
+impl<T: Display> Shown for T {
+    fn shown(self) -> string {
+        f"<{self}>"
+    }
+}
+
+trait Quiet: Shown {
+    fn quiet(self) -> string where Self: Display {
+        f"{self}."
+    }
+}
+
+impl<T: Shown> Quiet for T {}
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+impl Display for Point {
+    fn fmt(self) -> string {
+        f"({self.x}, {self.y})"
+    }
+}
+
+// An inherent method answers the dot call before the trait's.
+type Own {
+    n: i64;
+}
+
+impl Own {
+    fn shown(self) -> string {
+        "inherent"
+    }
+}
+
+impl Display for Own {
+    fn fmt(self) -> string {
+        "own"
+    }
+}
+
+// The parameter of a blanket impl may share its name with a type.
+type T {
+    n: i64;
+}
+
+trait Greets {
+    fn hi(self) -> string;
+}
+
+impl T {
+    fn hi(self) -> string {
+        "T.hi"
+    }
+}
+
+impl<T: Clone> Greets for T {
+    fn hi(self) -> string {
+        "blanket"
+    }
+}
+
+// Two blanket impls build on each other over a recursive shape.
+trait Size {
+    fn size(self) -> i64;
+}
+
+trait Total {
+    fn total(self) -> i64;
+}
+
+impl Size for i64 {
+    fn size(self) -> i64 {
+        8
+    }
+}
+
+impl<T: Size> Total for T {
+    fn total(self) -> i64 {
+        self.size()
+    }
+}
+
+impl<T: Total> Size for Vec<T> {
+    fn size(self) -> i64 {
+        var sum = 0;
+        for item in self {
+            sum = sum + item.total();
+        }
+        sum
+    }
+}
+
+// No bound: every type.
+trait Describe {
+    fn describe(self) -> string;
+}
+
+impl<T> Describe for T {
+    fn describe(self) -> string {
+        "a value"
+    }
+}
+
+actor Counter {
+    var n: i64 = 0;
+
+    receive fn next() -> string {
+        n = n + 1;
+        n.shown()
+    }
+}
+
+fn inner<U: Display>(value: U) -> string {
+    value.shown()
+}
+
+fn outer<U: Shown>(value: U) -> string {
+    value.twice()
+}
+
+fn main() {
+    let point = Point { x: 1, y: 2 };
+    println(point.shown());
+    println(point.twice());
+    println(inner(point));
+    println(outer(point));
+    println(3.quiet());
+    let small: u8 = 7;
+    println(small.shown());
+    let own = Own { n: 1 };
+    println(own.shown());
+    println(Shown.shown(own));
+    println(outer(own));
+    let named = T { n: 1 };
+    println(named.hi());
+    println(Greets.hi(named));
+    println([[1, 2], [3]].total());
+    println(().describe());
+    println((1, "b").describe());
+    println([1, 2].describe());
+    println(Option.Some(3).describe());
+    println((|x: i64| x + 1).describe());
+    let display: dyn Display = point;
+    println(display.shown());
+    let shown: dyn Shown = point;
+    println(shown.twice());
+    let mixed: Vec<dyn Shown> = [1, "two", true];
+    for item in mixed {
+        println(item.shown());
+    }
+    let counter = spawn Counter;
+    println(counter.describe());
+    match counter.next() {
+        .Ok(text) => println(text),
+        .Err(_) => println("failed"),
+    }
+}

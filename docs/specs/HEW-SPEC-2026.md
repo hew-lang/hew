@@ -2971,9 +2971,42 @@ because impl selection treats the two as the same type. An impl for `i64` does
 not serve an `instant`: a bound that only such an impl could meet is refused
 with `E_TRAIT_BOUND`. Hew has no specialization or declaration-order tie
 breaker.
-An impl's receiver must name a type: `impl<T> Trait for T` and `impl<T> T`
-are refused (`E_BLANKET_IMPL`), since a method call selects its impl by the
-receiver's type.
+An inherent impl's receiver must name a type: `impl<T> T` is refused with
+`E_BLANKET_IMPL`.
+
+**Blanket impls.** `impl<T: Bound> Trait for T` implements the trait for every
+type that meets the bounds, function types, `dyn Trait` and other types an impl
+cannot name included:
+
+```hew
+trait Shown {
+    fn shown(self) -> string;
+}
+
+impl<T: Display> Shown for T {
+    fn shown(self) -> string { f"<{self}>" }
+}
+
+fn label<T: Shown>(value: T) -> string { value.shown() }
+
+fn main() {
+    println(5.shown());     // <5>
+    println(label("text")); // <text>
+}
+```
+
+- Only the package that defines the trait may write one (`E_ORPHAN_IMPL`
+  otherwise).
+- Its head overlaps every other head with the same trait arguments, so a trait
+  with a blanket impl has no other impl at those arguments
+  (`E_CONFLICTING_IMPL`), whatever the bounds.
+- Its bounds must supply the trait's supertraits. It implements its own trait
+  alone, never a supertrait.
+- A dot call looks at the type's own methods, its built-in ones included, and
+  then at blanket impls. An own method that comes from another trait's impl is
+  ambiguous with the blanket one. A dot call sees a blanket impl's trait under
+  the visibility rule for tuples below; `Trait.method(value)` and bounds always
+  reach it.
 
 **Tuples and fixed arrays.** A trait may be implemented for a tuple type or a
 fixed array type, whose element types may be the impl's own parameters. The
@@ -4521,20 +4554,25 @@ A default method may use what its trait declares of an abstract type: the
 bounds on the trait's own parameters (`trait Holder<K: Clone>`), on an
 associated type (`type Item: Display`) and on `Self` through supertraits. An
 impl whose trait arguments do not meet the parameter bounds is refused.
-Equality needs no declared bound in a default, as in any generic body: each
-impl that inherits a default using `==` or `!=` on an abstract type must supply
-a type with `Eq`, and is refused otherwise.
+Equality needs no declared bound in a default, as in any generic body: a call of
+a default that uses `==` or `!=` on an abstract type is refused when the
+receiver's impl supplies a type without `Eq` (`E_NOT_COMPARABLE`). The impl
+itself is accepted, and its other methods can be called.
 
 A `where` clause on a trait method can ask more of `Self`, of an associated type
 or of the trait's own parameters
 (`fn less(self, other: Self) -> bool where Self: PartialOrd`). The clause holds
-of every receiver the method is called on and of every type coerced to a `dyn` of
-the trait, whether the impl inherits the trait's body or writes its own. An
-impl's body is checked without the clause, so it can rely only on what the
-impl's own bounds give it. A call through a type parameter, or from another default, needs the
-bound where the call is written: `fn f<T: Compare + PartialOrd>(a: T, b: T)` may
-call `a.less(b)`, and `fn f<T: Compare>(a: T, b: T)` may not. A type that does
-not satisfy the clause still implements the trait's other methods.
+of every receiver the method is called on, whether the impl inherits the trait's
+body or writes its own. An impl's body is checked without the clause, so it can
+rely only on what the impl's own bounds give it. A call through a type
+parameter, or from another default, needs the bound where the call is written:
+`fn f<T: Compare + PartialOrd>(a: T, b: T)` may call `a.less(b)`, and
+`fn f<T: Compare>(a: T, b: T)` may not. A type that does not satisfy the clause
+still implements the trait's other methods, and can still become a `dyn` of the
+trait. A call through `dyn` needs the clause to hold for the `dyn` type itself:
+with `fn shout(self) -> string where Self: Display` in `Named`, a
+`dyn (Named + Display)` can call `shout`, and a `dyn Named` cannot
+(`E_TRAIT_BOUND`), whichever value it holds.
 
 An impl's bounds on its own parameters hold in every body it encloses, trait
 defaults it inherits included, so `impl<T: Display> Show for Wrap<T>` renders

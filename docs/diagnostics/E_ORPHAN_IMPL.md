@@ -12,6 +12,9 @@ No package declares a tuple or a fixed array, even one that holds a type of
 yours. Only the package that declares the trait can implement it for them, and
 they cannot have an inherent `impl`. Declare a trait of your own instead.
 
+The same goes for a blanket impl, `impl<T> Trait for T`, which covers every
+type: only the package that declares the trait can write one.
+
 ## Example
 
 ```hew,compile_fail

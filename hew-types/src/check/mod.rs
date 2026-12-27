@@ -3390,7 +3390,7 @@ impl Checker {
             conformance: self.conformance.clone(),
             provisional_trait_proofs: 0,
             trait_proof_limit_reached: self.trait_proof_limit_reached,
-            assumed_clones: None,
+            assumed_facts: None,
             trait_proof_site: self.trait_proof_site.clone(),
             source_impl_declarations: self.source_impl_declarations.clone(),
             rejected_impl_declarations: self.rejected_impl_declarations.clone(),
@@ -4261,6 +4261,18 @@ impl Checker {
             self.check_machine_payloads(&normalized.payloads, &resolved_expr_types);
         }
         self.finalize_generic_requirements();
+        // A slot whose method has no implementation at this instance was
+        // assumed to wait. The unmet bound is the whole story there.
+        let unmet: HashSet<_> = self
+            .errors
+            .iter()
+            .filter(|error| error.kind == TypeErrorKind::BoundsNotSatisfied)
+            .map(|error| (error.source_module.clone(), error.span.clone()))
+            .collect();
+        self.errors.retain(|error| {
+            !error.message.starts_with("E_DYN_SLOT_SUSPENDS")
+                || !unmet.contains(&(error.source_module.clone(), error.span.clone()))
+        });
         // Different calls can instantiate the same invalid payload. Report
         // each distinct declaration error once at its authored field.
         if normalized_program

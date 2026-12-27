@@ -513,13 +513,27 @@ impl<'a> InstanceService<'a> {
     /// A clone can be reached solely through a value layout. Request its body
     /// after the shape closes so specializing the receiver cannot re-enter it.
     fn require_authored_clone(&mut self, concrete: ResolvedTy) -> Result<(), SirLoweringError> {
-        let context = self.checked_facts.context();
-        let selection = context.select_clone_method(&concrete).ok_or_else(|| {
+        let id = self.authored_clone(&concrete)?.ok_or_else(|| {
             SirLoweringError::from(format!(
                 "missing clone implementation for `{}`",
                 concrete.user_facing()
             ))
         })?;
+        self.clone_impls.insert(concrete, id);
+        self.callable_facts.opaque_entries.insert(id);
+        self.request_body(id);
+        Ok(())
+    }
+
+    /// The written `Clone.clone` of `concrete`, when it has one.
+    pub(super) fn authored_clone(
+        &mut self,
+        concrete: &ResolvedTy,
+    ) -> Result<Option<CallableId>, SirLoweringError> {
+        let context = self.checked_facts.context();
+        let Some(selection) = context.select_clone_method(concrete) else {
+            return Ok(None);
+        };
         let method = selection.declaration;
         let id = if self.table.templates.contains_key(&method) {
             let arguments = context
@@ -529,10 +543,7 @@ impl<'a> InstanceService<'a> {
         } else {
             self.admit_monomorphic(method)?
         };
-        self.clone_impls.insert(concrete, id);
-        self.callable_facts.opaque_entries.insert(id);
-        self.request_body(id);
-        Ok(())
+        Ok(Some(id))
     }
 
     /// Intern the exact checker-resolved shape of one concrete aggregate.
@@ -881,6 +892,14 @@ impl<'a> InstanceService<'a> {
                         "unresolved trait-object slot arguments: {error:?}"
                     ))
                 })?;
+            if !self.checked_facts.context().dyn_method_is_callable(
+                dyn_ty,
+                layout_slot.declaring_trait,
+                layout_slot.method,
+                &trait_args,
+            ) {
+                continue;
+            }
             let target = self.resolve_static_trait_call(
                 layout_slot.declaring_trait,
                 layout_slot.method,
@@ -1817,7 +1836,7 @@ impl<'a> InstanceService<'a> {
         if specialization.is_some() {
             if self.specialized_closure_entries >= SIR_GENERIC_INSTANCE_CAP {
                 return Err(SirLoweringError::Limit(format!(
-                    "SIR closure specialization cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded; refuse unbounded semantic specialization"
+                    "the program needs more than {SIR_GENERIC_INSTANCE_CAP} versions of its generic closures"
                 )));
             }
             self.specialized_closure_entries += 1;
@@ -1923,7 +1942,7 @@ impl<'a> InstanceService<'a> {
             && self.callable_specializations.len() >= SIR_GENERIC_INSTANCE_CAP
         {
             return Err(SirLoweringError::Limit(format!(
-                "SIR callable specialization cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded; refuse unbounded semantic specialization"
+                "the program calls its generic function values with more than {SIR_GENERIC_INSTANCE_CAP} lists of type arguments"
             )));
         }
         for argument in &arguments {

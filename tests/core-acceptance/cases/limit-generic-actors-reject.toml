@@ -1,0 +1,19 @@
+[[case]]
+id = "limit-generic-actors-reject"
+intent = "A call that needs more than 1024 versions of generic actors or generic actor methods is refused at the call."
+source = "cases/limit-generic-actors-reject.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_LIMIT_SPECIALIZATION"
+line = 88
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_LIMIT_SPECIALIZATION"
+line = 93
+column = 13

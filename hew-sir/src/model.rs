@@ -819,7 +819,9 @@ pub struct SemVtable {
     pub shared: bool,
     pub dyn_ty: ResolvedTy,
     pub concrete_ty: ResolvedTy,
-    /// Slots in layout order; `slots[i].slot == i`.
+    /// The filled slots in layout order. A method whose `where` clause the
+    /// trait object itself does not meet cannot be called on it, so its slot
+    /// is left out of every table of that trait object.
     pub slots: Vec<SemVtableSlot>,
 }
 

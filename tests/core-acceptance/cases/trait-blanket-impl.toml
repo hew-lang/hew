@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-blanket-impl"
+intent = "A blanket impl gives each type its bounds allow the trait through dot calls, qualified calls, bounds, default methods and trait objects; inherent methods and same-named types stay apart."
+source = "cases/trait-blanket-impl.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "<(1, 2)>\n<(1, 2)><(1, 2)>\n<(1, 2)>\n<(1, 2)><(1, 2)>\n3.\n<7>\ninherent\n<own>\n<own><own>\nT.hi\nblanket\n24\na value\na value\na value\na value\na value\n<(1, 2)>\n<(1, 2)><(1, 2)>\n<1>\n<two>\n<true>\na value\n<1>\n"
+exit = 0

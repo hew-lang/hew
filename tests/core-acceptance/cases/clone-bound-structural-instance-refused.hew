@@ -1,6 +1,6 @@
 // Each instance of a tuple or array impl proves the copies its body makes, as an
-// impl on a named type does: a part whose `Clone` bound is met by a written impl
-// can still have no copy.
+// impl on a named type does: a part with a written `Clone` copies alone, but the
+// tuple or array that holds it has no copy.
 type Fold<T> {
     apply: fn(T) -> T;
     seed: T;

@@ -101,7 +101,7 @@ impl Checker {
             return None;
         }
         let trait_name = self.defs.display(trait_id);
-        if target.is_structural_impl_receiver() {
+        if target.is_structural_impl_receiver() || Self::is_blanket_target(target) {
             return Some(self.unowned_receiver_error(Some(trait_id), target, span));
         }
         let mut error = TypeError::new(
@@ -123,9 +123,14 @@ impl Checker {
         Some(error)
     }
 
-    /// A tuple or array belongs to no package, so the trait's package is the
-    /// only one that can implement a trait for it, and none can add inherent
-    /// methods.
+    /// Whether an impl targets a bare type parameter, and so every type.
+    pub(in crate::check) fn is_blanket_target(target: &crate::Ty) -> bool {
+        matches!(target.head(), Some(crate::TypeHead::Param(_)))
+    }
+
+    /// A tuple or array belongs to no package, and nor do all types together,
+    /// so the trait's package is the only one that can implement a trait for
+    /// one, and none can add inherent methods.
     fn unowned_receiver_error(
         &self,
         trait_id: Option<DefId>,
@@ -145,9 +150,17 @@ impl Checker {
         let mut error = TypeError::new(
             TypeErrorKind::OrphanImpl,
             span.clone(),
-            format!("cannot implement trait `{trait_name}` for `{receiver}`: no package owns this type, so only the package that defines the trait can"),
+            if Self::is_blanket_target(target) {
+                format!("cannot implement trait `{trait_name}` for every type: only the package that defines the trait can")
+            } else {
+                format!("cannot implement trait `{trait_name}` for `{receiver}`: no package owns this type, so only the package that defines the trait can")
+            },
         )
-        .with_suggestion("declare a trait of your own, or wrap the value in a type of your own");
+        .with_suggestion(if Self::is_blanket_target(target) {
+            "declare a trait of your own"
+        } else {
+            "declare a trait of your own, or wrap the value in a type of your own"
+        });
         if let Some(site) = self.defs.site(trait_id) {
             let source = site
                 .module()
@@ -303,15 +316,14 @@ impl Checker {
             let error = self.unowned_receiver_error(None, &target, span);
             return self.reject_source_impl(declaration, error);
         }
-        if matches!(&target, crate::Ty::Named { head: crate::TypeHead::Param(_), args } if args.is_empty())
-        {
+        if id.trait_bound.is_none() && Self::is_blanket_target(&target) {
             let error = TypeError::new(
                 TypeErrorKind::BlanketImpl,
                 span.clone(),
-                "an impl cannot target a bare type parameter: methods are selected by the \
-                 receiver's type, so `impl<T> .. for T` would apply to no type; write the impl \
-                 for each type that needs it"
-                    .to_string(),
+                "cannot add inherent methods to every type".to_string(),
+            )
+            .with_suggestion(
+                "declare a trait with these methods and implement it: `impl<T> Trait for T`",
             );
             return self.reject_source_impl(declaration, error);
         }

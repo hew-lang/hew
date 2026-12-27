@@ -306,6 +306,9 @@ enum ObligationSlot {
         generator_next: bool,
         target: String,
         receiver: Ty,
+        /// The arguments of the impl that fills the slot. A trait's own
+        /// arguments can fix some that the receiver does not name.
+        impl_args: HashMap<crate::ParamHead, Ty>,
     },
 }
 
@@ -825,7 +828,7 @@ impl Checker {
     pub(super) fn record_dyn_slot_obligations(
         &mut self,
         traits: &[crate::ty::TraitObjectBound],
-        fillers: &[(crate::DefId, crate::DefId)],
+        fillers: Vec<(crate::DefId, crate::DefId, HashMap<crate::ParamHead, Ty>)>,
         receiver: &Ty,
         span: &Span,
     ) {
@@ -838,7 +841,7 @@ impl Checker {
         .user_facing()
         .to_string();
         let mut obligations = Vec::new();
-        for &(method, impl_method) in fillers {
+        for (method, impl_method, impl_args) in fillers {
             let plain = layout
                 .slots
                 .iter()
@@ -858,6 +861,7 @@ impl Checker {
                         method: self.defs.display(method).to_string(),
                         target: target.clone(),
                         receiver: receiver.clone(),
+                        impl_args,
                     },
                     source_module: self.current_diagnostic_source_module(),
                 });
@@ -1706,7 +1710,7 @@ impl Checker {
                 if matches!(self.expr_types.get(&key).map(Ty::callable_body), Some(Ty::Function { capabilities, .. }) if capabilities.wait == crate::CallableWait::Suspends)
                 {
                     let mut error = crate::error::TypeError::new(
-                        crate::error::TypeErrorKind::InvalidOperation,
+                        crate::error::TypeErrorKind::NowaitSuspends,
                         key.start..key.end,
                         if self.effect_graph.filter_arguments.contains(&origin.key) {
                             FILTER_WAIT_ADVICE
@@ -2152,7 +2156,13 @@ impl Checker {
                         ObligationSlot::Method(MethodContract::ResourceClose) => {
                             crate::error::TypeErrorKind::ResourceCloseSuspends
                         }
-                        _ => crate::error::TypeErrorKind::InvalidOperation,
+                        ObligationSlot::Method(MethodContract::Nowait)
+                        | ObligationSlot::NowaitArgument
+                        | ObligationSlot::Callback(_)
+                        | ObligationSlot::Callable(_) => {
+                            crate::error::TypeErrorKind::NowaitSuspends
+                        }
+                        ObligationSlot::Dyn { .. } => crate::error::TypeErrorKind::InvalidOperation,
                     },
                     key.start..key.end,
                     message.clone(),

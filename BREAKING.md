@@ -555,6 +555,9 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
     heap budget counts a retained backing once, and a write to a shared
     collection, including removing an end of a `Vec`, needs room for the
     replacement.
+- `into_iter()` on a vector that is still used afterwards runs the element's
+  authored `Clone` once for each item it yields. 0.14.0 yielded those items
+  without running it.
 - **A resource passed to a `consume self` trait default closes when the
   default returns**, not when the caller's binding leaves scope. Move work
   that needs it open before the call or into the default.

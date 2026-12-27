@@ -2265,10 +2265,12 @@ A value held in a copy-on-write container or shared box (`Vec`, `HashMap`,
 `dyn (Trait + Clone)`) is copied with its holder: a copy of the
 holder, including a collection's own `.clone()`, shares the storage, and each
 held value's `Clone` runs once, when a write or consuming call detaches that
-copy. An explicit `.clone()` of a `dyn (Trait + Clone)` is the one exception:
-it runs the implementor's `Clone` at the call (§3.8.2), wherever the `dyn`
-value is reached, so `r.d.clone()`, `v[0].clone()` and a `.clone()` of the
-value `m.get(k)` yields each run it. A copy of a holder still shares: a
+copy. A `VecIter` copies only the items it yields: while another holder is
+alive, each yielded item's `Clone` runs when it is yielded, and items never
+taken are not copied (§3.8.1). An explicit `.clone()` of a
+`dyn (Trait + Clone)` is the one exception: it runs the implementor's `Clone`
+at the call (§3.8.2), wherever the `dyn` value is reached, so `r.d.clone()`,
+`v[0].clone()` and a `.clone()` of the value `m.get(k)` yields each run it. A copy of a holder still shares: a
 derived `r.clone()`, `v.clone()` of a `Vec<dyn (Trait + Clone)>` and
 `.clone()` of an `Option<dyn (Trait + Clone)>` share the box. A
 parameter's declared contract, borrowed or `consume`, is what callers and
@@ -4417,8 +4419,10 @@ semantics: a copyable vector stays usable when needed again, while a vector
 of affine elements moves. The iterator owns its remaining elements, including
 cleanup on early termination. `VecIter` takes ownership of the vector's live
 range in O(1) time without an additional element buffer. Either end advances
-in O(1) time and moves the yielded item without cloning it. Copying a source
-or cursor retains its buffer and copies no element (§3.4.3).
+in O(1) time. While the cursor is the only holder, either end moves the item
+without cloning it. While another holder is alive, the yielded item is a copy,
+and an authored `Clone` runs once for each item yielded, when it is yielded.
+Copying a source or cursor retains its buffer and copies no element (§3.4.3).
 Taking an end element changes only the cursor's header; writing shared storage
 detaches it as needed.
 Untaken elements are released in their original index order. A `Clone` bound

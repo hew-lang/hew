@@ -433,10 +433,10 @@ pub fn admitted_source_files(
         };
         if let std::collections::btree_map::Entry::Vacant(entry) = files.entry(file) {
             if let Some((text, name)) = sources.unit_source(&function.source_origin) {
+                let path = std::path::PathBuf::from(name);
+                let display = table_source_path(&path).to_string_lossy().into_owned();
                 entry.insert(hew_mir::physical::PhysicalSourceFile::new(
-                    name.clone().into(),
-                    name,
-                    &text,
+                    path, display, &text,
                 ));
             }
         }

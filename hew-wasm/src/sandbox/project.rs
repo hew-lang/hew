@@ -177,6 +177,10 @@ pub fn lower_project(request: &str, target: hew_compile::SessionTarget) -> Lower
             }
         }
     };
+    // A fault names a file as the project does, not by the invented root.
+    let mut paths = hew_compile::SourcePathPolicy::default();
+    paths.insert(&project.root, Path::new(""));
+    let _scope = paths.enter();
     let mut lowered = lower_source(
         project.source(),
         &project.entry_path().to_string_lossy(),

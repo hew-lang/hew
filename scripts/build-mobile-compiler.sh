@@ -81,6 +81,9 @@ if [ ! -x "${prefix}/bin/llvm-config" ]; then
     # llvm-sys and hew-codegen-rs run llvm-config, so the prefix gets the one
     # CMake built for this machine. It describes whatever prefix it sits in.
     mkdir -p "${prefix}/bin"
+    # hew-runtime compiles its C sources with the `clang` beside it.
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "${cc}" >"${prefix}/bin/clang"
+    chmod +x "${prefix}/bin/clang"
     cp "${build}/NATIVE/bin/llvm-config" "${prefix}/bin/"
 fi
 

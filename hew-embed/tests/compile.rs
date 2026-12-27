@@ -1,7 +1,7 @@
 //! Programs compiled in this process run like ones from `hew build`.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use hew_embed::{Compiled, Compiler};
 
@@ -30,7 +30,7 @@ fn compile(scratch: &Path, files: &[(&str, &str)]) -> Compiled {
         .expect("the compiler finishes")
 }
 
-fn run(files: &[(&str, &str)]) -> String {
+fn execute(files: &[(&str, &str)]) -> Output {
     let scratch = tempfile::tempdir().expect("scratch directory");
     let compiled = compile(scratch.path(), files);
     let module = compiled
@@ -38,13 +38,17 @@ fn run(files: &[(&str, &str)]) -> String {
         .unwrap_or_else(|| panic!("refused: {:?}", compiled.diagnostics));
     let program = scratch.path().join("program.wasm");
     std::fs::write(&program, module).expect("write the module");
-    let output = Command::new("node")
+    Command::new("node")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../hew-wasm-host/bin/hew-wasm-run.mjs"))
         .arg("--runtime")
         .arg(runtime())
         .arg(&program)
         .output()
-        .expect("start node");
+        .expect("start node")
+}
+
+fn run(files: &[(&str, &str)]) -> String {
+    let output = execute(files);
     assert!(
         output.status.success(),
         "{}",
@@ -91,23 +95,23 @@ fn a_project_imports_its_own_and_standard_modules() {
 }
 
 #[test]
-fn a_fault_names_its_line() {
-    let source = r#"
-        actor Divider {
-            receive fn divide(by: i64) -> i64 { 10 / by }
-        }
-        fn main() {
-            let d = spawn Divider {};
-            match d.divide(0) {
-                .Err(.Trapped(info)) => match info.site {
-                    .Some(site) => println(f"line {site.line}"),
-                    .None => println("no line"),
-                }
-                _ => println("no fault"),
-            }
-        }
-    "#;
-    assert_eq!(run(&[("main.hew", source)]), "line 3\n");
+fn a_fault_names_its_file_and_line() {
+    let files = [
+        (
+            "main.hew",
+            "import shares;\nfn main() { println(shares.each(0)); }",
+        ),
+        (
+            "shares.hew",
+            "// Split ten.\npub fn each(by: i64) -> i64 {\n    10 / by\n}",
+        ),
+    ];
+    let output = execute(&files);
+    let report = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        report.contains("DivideByZero (202) at shares.hew:3:"),
+        "{report}"
+    );
 }
 
 #[test]

@@ -1,0 +1,4 @@
+// The module's first file declares nothing in the cycle.
+pub trait Base {
+    fn base(self) -> i64;
+}

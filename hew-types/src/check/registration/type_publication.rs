@@ -482,7 +482,7 @@ impl Checker {
                 continue;
             };
             alias.target = Ty::Error;
-            let source_module = alias.source_module.clone();
+            let source_module = self.declaration_diagnostic_source(declaration);
             let name = self.defs.path(declaration).to_string();
             let span = self
                 .defs

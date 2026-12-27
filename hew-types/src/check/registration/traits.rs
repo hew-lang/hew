@@ -1037,64 +1037,19 @@ impl Checker {
         Some(ty)
     }
 
-    /// Refuse each cycle in the supertrait graph once, at the first trait
-    /// of the cycle in declaration order, naming the cycle in order
-    /// (`A → B → A`). The graph is over trait declarations, so a cycle
+    /// Refuse each cycle in the supertrait graph once. Every strongly
+    /// connected group of traits that holds a cycle is reported at its
+    /// earliest-declared member, naming one cycle through that member in
+    /// order (`A → B → A`). The graph is over trait declarations, so a cycle
     /// through generic supertraits (`trait A<T>: B<T>`) counts as well.
     pub(in crate::check) fn report_supertrait_cycles(&mut self) {
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum Visit {
-            Active,
-            Done,
-        }
-        let mut roots: Vec<crate::DefId> = self.trait_super.keys().copied().collect();
-        roots.sort_unstable();
-        let mut state: HashMap<crate::DefId, Visit> = HashMap::new();
-        let mut cycles: Vec<Vec<crate::DefId>> = Vec::new();
-        for root in roots {
-            if state.contains_key(&root) {
+        let mut traits: Vec<crate::DefId> = self.trait_super.keys().copied().collect();
+        traits.sort_unstable();
+        for component in self.supertrait_components(&traits) {
+            let declaration = *component.iter().min().expect("a component has a member");
+            let Some(cycle) = self.supertrait_cycle_through(declaration, &component) else {
                 continue;
-            }
-            state.insert(root, Visit::Active);
-            let mut stack: Vec<(crate::DefId, Vec<crate::DefId>)> = vec![(root, {
-                let mut supers: Vec<_> = self.trait_supers(root).collect();
-                supers.reverse();
-                supers
-            })];
-            while let Some((node, pending)) = stack.last_mut() {
-                let node = *node;
-                let Some(next) = pending.pop() else {
-                    state.insert(node, Visit::Done);
-                    stack.pop();
-                    continue;
-                };
-                match state.get(&next).copied() {
-                    Some(Visit::Active) => {
-                        let start = stack
-                            .iter()
-                            .position(|(id, _)| *id == next)
-                            .expect("an active trait is on the stack");
-                        cycles.push(stack[start..].iter().map(|(id, _)| *id).collect());
-                    }
-                    Some(Visit::Done) => {}
-                    None => {
-                        state.insert(next, Visit::Active);
-                        let mut supers: Vec<_> = self.trait_supers(next).collect();
-                        supers.reverse();
-                        stack.push((next, supers));
-                    }
-                }
-            }
-        }
-        let mut reported: Vec<Vec<crate::DefId>> = Vec::new();
-        for cycle in cycles {
-            let mut members = cycle.clone();
-            members.sort_unstable();
-            if reported.contains(&members) {
-                continue;
-            }
-            reported.push(members);
-            let declaration = cycle[0];
+            };
             let path = cycle
                 .iter()
                 .chain(std::iter::once(&declaration))
@@ -1115,11 +1070,101 @@ impl Checker {
                     self.defs.name(declaration)
                 ),
             );
-            error.source_module = self
-                .trait_info(declaration)
-                .and_then(|info| info.source_module.clone());
+            error.source_module = self.declaration_diagnostic_source(declaration);
             self.errors.push(error);
         }
+    }
+
+    /// The strongly connected components of the supertrait graph over
+    /// `traits` (Tarjan's algorithm, without recursion).
+    fn supertrait_components(&self, traits: &[crate::DefId]) -> Vec<Vec<crate::DefId>> {
+        let mut index: HashMap<crate::DefId, (usize, usize)> = HashMap::new();
+        let mut on_stack: HashSet<crate::DefId> = HashSet::new();
+        let mut stack: Vec<crate::DefId> = Vec::new();
+        let mut components = Vec::new();
+        for &root in traits {
+            if index.contains_key(&root) {
+                continue;
+            }
+            let mut work: Vec<(crate::DefId, Vec<crate::DefId>)> = Vec::new();
+            let visit =
+                |node: crate::DefId,
+                 index: &mut HashMap<crate::DefId, (usize, usize)>,
+                 stack: &mut Vec<crate::DefId>,
+                 on_stack: &mut HashSet<crate::DefId>,
+                 work: &mut Vec<(crate::DefId, Vec<crate::DefId>)>| {
+                    let next = index.len();
+                    index.insert(node, (next, next));
+                    stack.push(node);
+                    on_stack.insert(node);
+                    let mut supers: Vec<_> = self.trait_supers(node).collect();
+                    supers.reverse();
+                    work.push((node, supers));
+                };
+            visit(root, &mut index, &mut stack, &mut on_stack, &mut work);
+            while let Some((node, pending)) = work.last_mut() {
+                let node = *node;
+                if let Some(next) = pending.pop() {
+                    match index.get(&next).copied() {
+                        None => visit(next, &mut index, &mut stack, &mut on_stack, &mut work),
+                        Some((next_index, _)) if on_stack.contains(&next) => {
+                            let entry = index.get_mut(&node).expect("visited");
+                            entry.1 = entry.1.min(next_index);
+                        }
+                        Some(_) => {}
+                    }
+                    continue;
+                }
+                work.pop();
+                let (own, low) = index[&node];
+                if let Some((parent, _)) = work.last() {
+                    let parent = *parent;
+                    let entry = index.get_mut(&parent).expect("visited");
+                    entry.1 = entry.1.min(low);
+                }
+                if own == low {
+                    let mut component = Vec::new();
+                    while let Some(member) = stack.pop() {
+                        on_stack.remove(&member);
+                        component.push(member);
+                        if member == node {
+                            break;
+                        }
+                    }
+                    components.push(component);
+                }
+            }
+        }
+        components
+    }
+
+    /// The shortest supertrait path from `start` back to itself within
+    /// `component`, starting at `start`; `None` for a lone trait that does
+    /// not name itself.
+    fn supertrait_cycle_through(
+        &self,
+        start: crate::DefId,
+        component: &[crate::DefId],
+    ) -> Option<Vec<crate::DefId>> {
+        let mut previous: HashMap<crate::DefId, crate::DefId> = HashMap::new();
+        let mut queue = std::collections::VecDeque::from([start]);
+        while let Some(node) = queue.pop_front() {
+            for next in self.trait_supers(node) {
+                if next == start {
+                    let mut path = vec![node];
+                    while let Some(&before) = previous.get(path.last().expect("non-empty")) {
+                        path.push(before);
+                    }
+                    path.reverse();
+                    return Some(path);
+                }
+                if component.contains(&next) && !previous.contains_key(&next) {
+                    previous.insert(next, node);
+                    queue.push_back(next);
+                }
+            }
+        }
+        None
     }
 
     /// Record trait `trait_id`'s super-traits and the bounds on its type

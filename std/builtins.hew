@@ -547,7 +547,7 @@ pub enum PublishError {
 impl Display for PublishError {
     fn fmt(self) -> string {
         match self {
-            PublishError.InvalidName => "InvalidName: an actor name must be non-empty and contain no NUL",
+            PublishError.InvalidName => "InvalidName: an actor name must be non-empty, contain no NUL and, for cluster visibility, be at most 1,024 bytes",
             PublishError.Dead => "Dead: the actor has ended",
         }
     }

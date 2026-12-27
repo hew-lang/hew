@@ -140,6 +140,11 @@
 
 ### Fixed
 
+- A node frees the actor handles held by a client that shut down, or that the
+  cluster has forgotten after a crash. They used to count against the node's
+  256 grants until it restarted, so later clients got `LookupError.AtCapacity`.
+  It also frees them when an actor stops after its name was published again
+  for another actor.
 - An actor that calls `unlink` no longer crashes from that link when the target
   had already crashed. The notice could be queued behind the running handler
   and arrive after it.

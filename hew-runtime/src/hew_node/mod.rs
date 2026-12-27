@@ -1783,12 +1783,17 @@ extern "C" fn node_membership_callback(node_id: u16, event: u8, user_data: *mut 
     // Fail service waits for its buried peer session through the same owner.
     // SAFETY: membership callback dispatch pins this node and its manager.
     if let Some(manager) = unsafe { node.conn_mgr.as_ref() } {
-        manager
-            .service_exports
-            .retire_session(crate::envelope::NodeSessionIdentity {
-                node_id: dead_identity,
-                session_incarnation: session,
-            });
+        let peer = crate::envelope::NodeSessionIdentity {
+            node_id: dead_identity,
+            session_incarnation: session,
+        };
+        if state == cluster::MEMBER_LEFT {
+            manager.service_exports.end_session(peer);
+        } else {
+            // A DEAD member can still refute and keep its grants. They go when
+            // membership retires it.
+            manager.service_exports.retire_session(peer);
+        }
     }
     // SAFETY: registry belongs to the live callback-owning node.
     let registry = unsafe { &*node.registry };

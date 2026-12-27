@@ -1,8 +1,9 @@
 //! Managed heap ledger and transactional allocation guards used by `ValueOwner`.
 use crate::runtime_sync::{Mutex, MutexGuard};
-use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
-use std::collections::hash_map::Entry;
+use std::collections::hash_map::{Entry, HashMap};
+use std::collections::HashSet;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,13 +45,37 @@ impl Retention {
 /// Most operations concern one.
 type Pending = SmallVec<[(usize, Retention); 2]>;
 
+/// Collections keyed by storage identity.
+pub(super) type IdentityMap<T> = HashMap<usize, T, BuildHasherDefault<IdentityHasher>>;
+pub(super) type IdentitySet = HashSet<usize, BuildHasherDefault<IdentityHasher>>;
+
+/// Hashes one storage identity. An identity is an allocation address, which no
+/// input chooses, so a fixed multiplier is safe. The product is 64 bits wide on
+/// every target: in one the width of a 32-bit address, the zero low bits of
+/// aligned addresses crowd a large table into a few buckets.
+#[derive(Debug, Default)]
+pub(super) struct IdentityHasher(u64);
+
+impl Hasher for IdentityHasher {
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("a storage identity hashes as one word");
+    }
+
+    fn write_usize(&mut self, identity: usize) {
+        self.0 = (identity as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    fn finish(&self) -> u64 {
+        // A table indexes by the low bits; the high ones are the best mixed.
+        self.0 ^ (self.0 >> 32)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Ledger {
     pub(super) live: u64,
     pub(super) reserved: u64,
-    /// Keyed by allocation address, which no input chooses, so a fast hash
-    /// is safe.
-    pub(super) storage: FxHashMap<usize, Retention>,
+    pub(super) storage: IdentityMap<Retention>,
     pub(super) cleanup: CleanupWindow,
 }
 
@@ -134,7 +159,7 @@ impl ValueOwner {
         replacements: &[ManagedStorage],
     ) -> Result<(), i32> {
         use hew_cabi::managed::UNDESCRIBED;
-        let mut identities = FxHashSet::default();
+        let mut identities = IdentitySet::default();
         let mut total = 0_u64;
         for replacement in replacements {
             if replacement.identity == 0 || !identities.insert(replacement.identity) {
@@ -641,6 +666,35 @@ impl Drop for ResizePermit<'_> {
     fn drop(&mut self) {
         if !self.committed {
             self.ledger.reserved -= self.reserved;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identities_spread_over_a_large_table_on_every_word_size() {
+        const BUCKETS: usize = 1 << 18;
+        for stride in [16, 32, 48, 80, 256, 4096] {
+            for base in [0x1_0000_usize, 0x0123_4560] {
+                let occupied: HashSet<_> = (0..BUCKETS / 2)
+                    .map(|index| {
+                        let mut hasher = IdentityHasher::default();
+                        hasher.write_usize((base + index * stride) & 0xffff_ffff);
+                        // A table on a 32-bit target sees only this half.
+                        hasher.finish() & (BUCKETS as u64 - 1)
+                    })
+                    .collect();
+                // Random placement would fill about 0.39 of the buckets.
+                assert!(
+                    occupied.len() > BUCKETS / 4,
+                    "stride {stride}: {} identities share {} buckets",
+                    BUCKETS / 2,
+                    occupied.len()
+                );
+            }
         }
     }
 }

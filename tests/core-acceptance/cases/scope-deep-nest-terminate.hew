@@ -26,7 +26,7 @@ actor Nest {
 
 fn main() {
     let nest = spawn Nest;
-    match nest.go(300) {
+    match nest.go(60) {
         .Ok(n) => println(f"finished {n}"),
         .Err(e) => println(f"err {e}"),
     }

@@ -44,6 +44,7 @@ on:
           [
             all,
             linux-x86_64,
+            linux-aarch64,
             windows-x86_64,
             macos-aarch64,
             freebsd-x86_64,
@@ -98,7 +99,7 @@ jobs:
             exit 1
           fi
           case "${platforms}" in
-            all|linux-x86_64|windows-x86_64|macos-aarch64|freebsd-x86_64|freebsd-aarch64|windows-debugger) ;;
+            all|linux-x86_64|linux-aarch64|windows-x86_64|macos-aarch64|freebsd-x86_64|freebsd-aarch64|windows-debugger) ;;
             *) echo "::error::unsupported qualification platforms: ${platforms}"; exit 1 ;;
           esac
           printf 'source_sha=%s\nplatforms=%s\n' "${source_sha}" "${platforms}" >> "$GITHUB_OUTPUT"
@@ -430,18 +431,36 @@ jobs:
           test "$RESULT" = success
 
   # ─────────────────────────────────────────────────────────────────────────
-  # Linux aarch64 — full Rust build + workspace tests + WASM
+  # Linux aarch64 — release binaries, workspace tests and native acceptance,
+  # in partitions
   # ─────────────────────────────────────────────────────────────────────────
-  gate-linux-aarch64:
+  # Run in one job, the three reached its 240-minute limit during native
+  # acceptance (run 52026376650): release binaries 18 minutes, the test
+  # build 11, the workspace tests 143, and acceptance had run 3021 of 4387
+  # cases in 65. Each partition boots its own runner and builds what it
+  # tests: about 15 minutes of setup and build, then 36 minutes of tests or
+  # 32 of acceptance. The limit leaves room for a runner half as fast.
+  gate-linux-aarch64-suites:
     needs: gate-release-checks
-    if: needs.gate-release-checks.outputs.platforms == 'all'
-    name: Release Gate — Linux aarch64
+    if: needs.gate-release-checks.outputs.platforms == 'all' || needs.gate-release-checks.outputs.platforms == 'linux-aarch64'
+    name: Linux aarch64 — ${{ matrix.suite }} ${{ matrix.label }}
     runs-on: ubuntu-24.04-arm
-    # Setup and the full workspace consumed 70 minutes on the cold runner;
-    # retain time for the complete native suite without changing case limits.
-    # Workspace tests and native acceptance share a runner. Leave the
-    # same budget as x86_64 for the full sequence at both optimization levels.
-    timeout-minutes: 240
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        # `shards` is the partition count of the entry's own suite; keep it
+        # equal to the number of entries for that suite. nextest numbers its
+        # partitions from 1, core acceptance from 0.
+        include:
+          - { suite: release, label: binaries }
+          - { suite: nextest, shard: 1, shards: 4, label: 1/4 }
+          - { suite: nextest, shard: 2, shards: 4, label: 2/4 }
+          - { suite: nextest, shard: 3, shards: 4, label: 3/4 }
+          - { suite: nextest, shard: 4, shards: 4, label: 4/4 }
+          - { suite: acceptance, shard: 0, shards: 3, label: 1/3 }
+          - { suite: acceptance, shard: 1, shards: 3, label: 2/3 }
+          - { suite: acceptance, shard: 2, shards: 3, label: 3/3 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -491,11 +510,13 @@ jobs:
           cache-shared-key: build-test-linux
 
       - name: Build WASM runtime
+        if: matrix.suite == 'release'
         run: |
           rustup target add wasm32-wasip1
           make wasm-runtime-release
 
       - name: Build and verify release binaries
+        if: matrix.suite == 'release'
         run: |
           make test-release-lib-link
           target/release/hew --version
@@ -503,6 +524,7 @@ jobs:
           target/release/hew observe --version
 
       - name: Smoke test — compile and run a .hew program
+        if: matrix.suite == 'release'
         run: |
           echo 'fn main() { println("smoke-ok") }' > _smoke.hew
           target/release/hew build _smoke.hew -o _smoke_bin
@@ -511,19 +533,20 @@ jobs:
           rm -f _smoke.hew _smoke_bin
           echo "$OUTPUT" | grep -q "smoke-ok" && echo "✅ Smoke test passed"
 
-      - name: Trim release build intermediates
-        # The release-profile deps/build/incremental trees are dead weight
-        # once the release binaries are verified and smoke-tested above; the
-        # debug test build below needs the disk far more than a re-link
-        # cache. Keeps the binaries and libhew.a.
-        run: rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
+      # Linux x86_64 owns the portable syntax suite. Keep filesystem and
+      # line-ending formatter tests on this target too.
+      - name: Run formatter fidelity and C-ABI crate tests
+        if: matrix.suite == 'release'
+        run: make -k hew-fmt-fidelity test-cabi
 
       - name: Install WASI prerequisites
+        if: matrix.suite == 'nextest'
         env:
           GH_TOKEN: ${{ github.token }}
           WASMTIME_ARCH: aarch64
         run: |
           set -euo pipefail
+          rustup target add wasm32-wasip1
           # The release tag, not wasmtime.dev/install.sh, which serves latest:
           # a release gate that runs against a different wasmtime than CI is
           # measuring a different program.
@@ -535,48 +558,87 @@ jobs:
           echo "$PWD/${WASMTIME_DIR}" >> "$GITHUB_PATH"
           "./${WASMTIME_DIR}/wasmtime" --version
 
-      - name: Run Rust workspace tests
-        id: workspace-tests
+      - name: Run Rust workspace test partition
+        if: matrix.suite == 'nextest'
         env:
           CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-          NEXTEST_WORKSPACE_FILTER: "not test(two_process_remote_ask) and not test(remote_ask_two_process) and not test(stream_poll_double_register_aborts)"
+          NEXTEST_SHARD_BUILD: "1"
         # The two-process remote-ask tests fail only on hosted arm64 runners
         # (child helper exits 101); they pass natively on arm64 Linux
         # (container repro) and on every other platform. Runner-environment
         # classification — excluded here, tracked for investigation.
-        # Linux x86_64 owns the portable syntax suite. Keep filesystem and
-        # line-ending formatter tests on this target too.
-        run: make -k test-strict hew-fmt-fidelity NEXTEST_WORKSPACE_EXCLUDE="hew-lexer hew-parser"
+        run: >-
+          make test-weighted-strict
+          NEXTEST_SHARD=${{ matrix.shard }} NEXTEST_SHARDS=${{ matrix.shards }}
+          NEXTEST_WORKSPACE_EXCLUDE="hew-lexer hew-parser"
+          NEXTEST_PLAN="not test(two_process_remote_ask) and not test(remote_ask_two_process) and not test(stream_poll_double_register_aborts)"
 
-      - name: Run C-ABI crate tests
-        if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
-        run: make test-cabi
+      - name: Run native acceptance partition
+        if: matrix.suite == 'acceptance'
+        run: make core-acceptance CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/${{ matrix.shards }}"
 
+      # Core acceptance writes no JUnit file.
       - name: Upload test reports
-        if: always()
+        if: always() && matrix.suite != 'acceptance'
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           commit: ${{ needs.gate-release-checks.outputs.source_sha }}
-          report_paths: "{target/nextest/ci/junit.xml,target/nextest/ci-cabi/junit.xml}"
-          check_name: Release Gate Test Results (Linux aarch64)
+          report_paths: ${{ matrix.suite == 'release' && 'target/nextest/ci-cabi/junit.xml' || 'target/nextest/ci/junit.xml' }}
+          check_name: Release Gate Test Results (Linux aarch64 ${{ matrix.suite }} ${{ matrix.label }})
           fail_on_failure: true
           fail_on_parse_error: true
           require_tests: true
 
-      - name: Run native acceptance
-        if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
-        run: make core-acceptance
+  # The tag check consumes this stable name. A failed, skipped or
+  # cancelled partition cannot satisfy the qualification check.
+  gate-linux-aarch64:
+    name: Release Gate — Linux aarch64
+    needs: [gate-release-checks, gate-linux-aarch64-suites]
+    if: >-
+      always() &&
+      (needs.gate-release-checks.outputs.platforms == 'all' ||
+       needs.gate-release-checks.outputs.platforms == 'linux-aarch64')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every Linux aarch64 partition
+        env:
+          RESULT: ${{ needs.gate-linux-aarch64-suites.result }}
+        run: |
+          test "$RESULT" = success
 
   # ─────────────────────────────────────────────────────────────────────────
-  # macOS arm64 — full Rust build + workspace tests
+  # macOS arm64 — release binaries, workspace tests and native acceptance,
+  # in partitions
   # ─────────────────────────────────────────────────────────────────────────
-  gate-macos:
+  # Run in one job, the three reached its 240-minute limit during native
+  # acceptance (run 52026376650): release binaries 29 minutes, the test
+  # build 15, the workspace tests 165, and acceptance had run 1034 of 4387
+  # cases in 30. Each partition boots its own runner and builds what it
+  # tests: about 25 minutes of setup and build, then 41 minutes of tests or
+  # 31 of acceptance. The limit leaves room for a runner half as fast.
+  gate-macos-suites:
     needs: gate-release-checks
     if: needs.gate-release-checks.outputs.platforms == 'all' || needs.gate-release-checks.outputs.platforms == 'macos-aarch64'
-    name: Release Gate — macOS aarch64
+    name: macOS aarch64 — ${{ matrix.suite }} ${{ matrix.label }}
     runs-on: macos-15
-    # Workspace tests and the full native corpus share this job's budget.
-    timeout-minutes: 240
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        # `shards` is the partition count of the entry's own suite; keep it
+        # equal to the number of entries for that suite. nextest numbers its
+        # partitions from 1, core acceptance from 0.
+        include:
+          - { suite: release, label: binaries }
+          - { suite: nextest, shard: 1, shards: 4, label: 1/4 }
+          - { suite: nextest, shard: 2, shards: 4, label: 2/4 }
+          - { suite: nextest, shard: 3, shards: 4, label: 3/4 }
+          - { suite: nextest, shard: 4, shards: 4, label: 4/4 }
+          - { suite: acceptance, shard: 0, shards: 4, label: 1/4 }
+          - { suite: acceptance, shard: 1, shards: 4, label: 2/4 }
+          - { suite: acceptance, shard: 2, shards: 4, label: 3/4 }
+          - { suite: acceptance, shard: 3, shards: 4, label: 4/4 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -605,6 +667,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build and verify release binaries
+        if: matrix.suite == 'release'
         run: |
           make test-release-lib-link
           target/release/hew --version
@@ -612,6 +675,7 @@ jobs:
           target/release/hew observe --version
 
       - name: Smoke test — compile and run a .hew program
+        if: matrix.suite == 'release'
         run: |
           echo 'fn main() { println("smoke-ok") }' > _smoke.hew
           target/release/hew build _smoke.hew -o _smoke_bin
@@ -620,7 +684,14 @@ jobs:
           rm -f _smoke.hew _smoke_bin
           echo "$OUTPUT" | grep -q "smoke-ok" && echo "✅ Smoke test passed"
 
+      # Linux x86_64 owns the portable syntax suite. The formatter tests
+      # still exercise filesystem and line endings on macOS.
+      - name: Run formatter fidelity and C-ABI crate tests
+        if: matrix.suite == 'release'
+        run: make -k hew-fmt-fidelity test-cabi
+
       - name: Install WASI prerequisites
+        if: matrix.suite == 'nextest'
         env:
           GH_TOKEN: ${{ github.token }}
           WASMTIME_ARCH: aarch64
@@ -640,36 +711,51 @@ jobs:
           command -v wasm-ld
           wasm-ld --version
 
-      - name: Run Rust workspace tests
-        id: workspace-tests
+      - name: Run Rust workspace test partition
+        if: matrix.suite == 'nextest'
         # Leak-oracle binaries drive macOS leaks(1) with MallocScribble and
         # need entitlements/wall-time hosted runners cannot give (300s
         # timeouts, no failure signal). They are local release evidence and
         # their memory coverage is the Linux ASan job; exclude them here.
         env:
-          NEXTEST_WORKSPACE_FILTER: "not binary(~oracle)"
-        # Linux x86_64 owns the portable syntax suite. The formatter tests
-        # still exercise filesystem and line endings on macOS.
-        run: make -k test-strict hew-fmt-fidelity NEXTEST_WORKSPACE_EXCLUDE="hew-lexer hew-parser"
+          NEXTEST_SHARD_BUILD: "1"
+        run: >-
+          make test-weighted-strict
+          NEXTEST_SHARD=${{ matrix.shard }} NEXTEST_SHARDS=${{ matrix.shards }}
+          NEXTEST_WORKSPACE_EXCLUDE="hew-lexer hew-parser"
+          NEXTEST_PLAN="not binary(~oracle)"
 
-      - name: Run C-ABI crate tests
-        if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
-        run: make test-cabi
+      - name: Run native acceptance partition
+        if: matrix.suite == 'acceptance'
+        run: make core-acceptance CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/${{ matrix.shards }}"
 
+      # Core acceptance writes no JUnit file.
       - name: Upload test reports
-        if: always()
+        if: always() && matrix.suite != 'acceptance'
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           commit: ${{ needs.gate-release-checks.outputs.source_sha }}
-          report_paths: "{target/nextest/ci/junit.xml,target/nextest/ci-cabi/junit.xml}"
-          check_name: Release Gate Test Results (macOS aarch64)
+          report_paths: ${{ matrix.suite == 'release' && 'target/nextest/ci-cabi/junit.xml' || 'target/nextest/ci/junit.xml' }}
+          check_name: Release Gate Test Results (macOS aarch64 ${{ matrix.suite }} ${{ matrix.label }})
           fail_on_failure: true
           fail_on_parse_error: true
           require_tests: true
 
-      - name: Run native acceptance
-        if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
-        run: make core-acceptance
+  gate-macos:
+    name: Release Gate — macOS aarch64
+    needs: [gate-release-checks, gate-macos-suites]
+    if: >-
+      always() &&
+      (needs.gate-release-checks.outputs.platforms == 'all' ||
+       needs.gate-release-checks.outputs.platforms == 'macos-aarch64')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every macOS aarch64 partition
+        env:
+          RESULT: ${{ needs.gate-macos-suites.result }}
+        run: |
+          test "$RESULT" = success
 
   # ─────────────────────────────────────────────────────────────────────────
   # Windows x86_64 — Rust workspace tests

@@ -456,8 +456,8 @@ gh workflow run release-gate.yml --ref main \
 ```
 
 This runs candidate validation, identity and dependency checks, then Windows.
-Use `platforms=macos-aarch64` for a focused Apple silicon run. A green partial
-run supplies only the selected platform results.
+Use `platforms=macos-aarch64` or `platforms=linux-aarch64` for a focused arm64
+run. A green partial run supplies only the selected platform results.
 For each contributing run, record its URL and the qualification summary's
 source SHA, workflow SHA and platform selection. Except for the scoped
 reuse described below, every source SHA must match the recorded

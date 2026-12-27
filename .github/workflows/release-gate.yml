@@ -1070,17 +1070,20 @@ jobs:
       release_gate: true
 
   # ─────────────────────────────────────────────────────────────────────────
-  # FreeBSD aarch64 — release compiler and runtime build, then compile and
-  # run a Hew program under QEMU. FreeBSD x86_64 and the other aarch64 jobs
-  # cover the broader suites. The guest uses the hosted runner's four CPUs.
+  # FreeBSD aarch64 — emulated compile and run smoke, in two build stages
   # ─────────────────────────────────────────────────────────────────────────
-  gate-freebsd-aarch64:
+  # The emulated guest takes about 38 minutes to boot and install packages and
+  # 216 to 301 to build, so one job reached 339 of its 355 minutes (run
+  # 52090254547). The build is one chain of compiler crates that parallel
+  # partitions cannot divide: hew-cli alone takes as long as hew-cli with
+  # hew-lib. The first job builds for 160 minutes and hands its build tree to
+  # the second, which finishes the build and runs the smoke test.
+  gate-freebsd-aarch64-build:
     needs: gate-release-checks
     if: needs.gate-release-checks.outputs.platforms == 'all' || needs.gate-release-checks.outputs.platforms == 'freebsd-aarch64'
-    name: Release Gate — FreeBSD aarch64
+    name: FreeBSD aarch64 — build 1/2
     runs-on: ubuntu-24.04
-    # The emulated build was still compiling the standard library at five hours.
-    timeout-minutes: 355
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1098,7 +1101,8 @@ jobs:
 
       - uses: ./.workflow-actions/.github/actions/setup-ubuntu-dns
 
-      - name: Build and test on FreeBSD aarch64
+      - &freebsd-aarch64-guest
+        name: Boot the FreeBSD aarch64 guest
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
           release: "15.1"
@@ -1120,47 +1124,153 @@ jobs:
             pkg upgrade -y -r FreeBSD
             pkg install -y -r FreeBSD llvm${{ env.LLVM_MAJOR }} gdb rust python312 cmake ninja git gmake bash pkgconf libffi libxml2
 
-          run: |
-            set -eux
-            command -v bash && bash --version
-
-            source_sha="${{ needs.gate-release-checks.outputs.source_sha }}"
-            repository="${{ github.server_url }}/${{ github.repository }}.git"
-            export GIT_TERMINAL_PROMPT=0
-            git init -q source
-            cd source
-            git -c fetch.fsckObjects=true fetch -q --depth=1 --no-tags "$repository" "$source_sha"
-            git checkout -q --detach FETCH_HEAD
-            test "$(git rev-parse HEAD)" = "$source_sha"
-            git diff --exit-code HEAD --
-
+            # Both build stages read this. Cargo reuses the first stage's work
+            # only at the same paths, so the sources and registry live under
+            # /root/build.
+            cat > /root/smoke-env.sh <<'SMOKE_ENV'
             export ${{ env.LLVM_SYS_PREFIX_VAR }}=/usr/local/llvm${{ env.LLVM_MAJOR }}
             # Match the x86_64 guest's explicit child-build environment so a
             # future scope expansion cannot regress to SSH profile discovery.
             export PATH=/usr/local/llvm${{ env.LLVM_MAJOR }}/bin:/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin
             export CARGO=/usr/local/bin/cargo
+            export CARGO_HOME=/root/build/cargo
             export PYTHON=/usr/local/bin/python3.12
-            test -x "$CARGO"
-            test -x "$PYTHON"
-            /usr/local/llvm${{ env.LLVM_MAJOR }}/bin/llvm-config --version
-
             # Build both optimized artifacts with the existing non-LTO profile
             # to fit the emulated smoke gate's time budget.
             export RELEASE_SMOKE_PROFILE=release-lib
-            gmake release-smoke-artifacts
+            SMOKE_ENV
 
-            # Stage this exact pair so archive discovery cannot select another profile.
-            SMOKE_DIR=$(mktemp -d)
-            trap 'rm -rf "$SMOKE_DIR"' EXIT
-            mkdir -p "$SMOKE_DIR/bin" "$SMOKE_DIR/lib"
-            cp "target/$RELEASE_SMOKE_PROFILE/hew" "$SMOKE_DIR/bin/hew"
-            cp "target/$RELEASE_SMOKE_PROFILE/libhew_native.a" "$SMOKE_DIR/lib/libhew.a"
-            "$SMOKE_DIR/bin/hew" --version
+      - name: Build for 160 minutes
+        shell: freebsd {0}
+        run: |
+          set -eux
+          command -v bash && bash --version
+          . /root/smoke-env.sh
+          test -x "$CARGO"
+          test -x "$PYTHON"
+          /usr/local/llvm${{ env.LLVM_MAJOR }}/bin/llvm-config --version
 
-            # Smoke test — compile and run a .hew program with the staged runtime.
-            echo 'fn main() { println("smoke-ok") }' > "$SMOKE_DIR/main.hew"
-            HEW_STD="$PWD/std" "$SMOKE_DIR/bin/hew" build "$SMOKE_DIR/main.hew" -o "$SMOKE_DIR/smoke"
-            chmod +x "$SMOKE_DIR/smoke"
-            OUTPUT=$("$SMOKE_DIR/smoke")
-            echo "$OUTPUT"
-            test "$OUTPUT" = "smoke-ok"
+          source_sha="${{ needs.gate-release-checks.outputs.source_sha }}"
+          repository="${{ github.server_url }}/${{ github.repository }}.git"
+          export GIT_TERMINAL_PROMPT=0
+          mkdir -p /root/build
+          cd /root/build
+          git init -q source
+          cd source
+          git -c fetch.fsckObjects=true fetch -q --depth=1 --no-tags "$repository" "$source_sha"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$source_sha"
+          git diff --exit-code HEAD --
+
+          # 124 is the time limit, which leaves the rest to the second stage.
+          # A build that fails fails here.
+          status=0
+          timeout -k 5m 160m gmake release-smoke-artifacts || status=$?
+          test "$status" -eq 0 || test "$status" -eq 124
+
+          # pax keeps the sub-second modification times Cargo compares.
+          cd /root
+          tar --format pax -cf - build | zstd -T0 -q -o build.tar.zst
+          sha256 -q build.tar.zst > build.tar.zst.sha256
+          ls -l build.tar.zst
+
+      - name: Copy the build tree out of the guest
+        run: scp freebsd:/root/build.tar.zst freebsd:/root/build.tar.zst.sha256 .
+
+      - name: Hand the build tree to the second stage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: freebsd-aarch64-build-${{ needs.gate-release-checks.outputs.source_sha }}
+          path: |
+            build.tar.zst
+            build.tar.zst.sha256
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+
+  gate-freebsd-aarch64-smoke:
+    needs: [gate-release-checks, gate-freebsd-aarch64-build]
+    name: FreeBSD aarch64 — build 2/2 and smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate-release-checks.outputs.source_sha }}
+      - uses: ./.github/actions/llvm-version
+
+      - name: Checkout workflow DNS setup
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-actions
+          sparse-checkout: /.github/actions/setup-ubuntu-dns/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - uses: ./.workflow-actions/.github/actions/setup-ubuntu-dns
+
+      - name: Fetch the first stage's build tree
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: freebsd-aarch64-build-${{ needs.gate-release-checks.outputs.source_sha }}
+
+      - *freebsd-aarch64-guest
+
+      - name: Copy the build tree into the guest
+        run: scp build.tar.zst build.tar.zst.sha256 freebsd:/root/
+
+      - name: Finish the build and smoke test
+        shell: freebsd {0}
+        run: |
+          set -eux
+          . /root/smoke-env.sh
+          cd /root
+          test "$(sha256 -q build.tar.zst)" = "$(cat build.tar.zst.sha256)"
+          zstd -q -dc build.tar.zst | tar -xpf -
+          rm build.tar.zst
+
+          cd /root/build/source
+          test "$(git rev-parse HEAD)" = "${{ needs.gate-release-checks.outputs.source_sha }}"
+          git diff --exit-code HEAD --
+          gmake release-smoke-artifacts
+
+          # Stage this exact pair so archive discovery cannot select another profile.
+          SMOKE_DIR=$(mktemp -d)
+          trap 'rm -rf "$SMOKE_DIR"' EXIT
+          mkdir -p "$SMOKE_DIR/bin" "$SMOKE_DIR/lib"
+          cp "target/$RELEASE_SMOKE_PROFILE/hew" "$SMOKE_DIR/bin/hew"
+          cp "target/$RELEASE_SMOKE_PROFILE/libhew_native.a" "$SMOKE_DIR/lib/libhew.a"
+          "$SMOKE_DIR/bin/hew" --version
+
+          # Smoke test — compile and run a .hew program with the staged runtime.
+          echo 'fn main() { println("smoke-ok") }' > "$SMOKE_DIR/main.hew"
+          HEW_STD="$PWD/std" "$SMOKE_DIR/bin/hew" build "$SMOKE_DIR/main.hew" -o "$SMOKE_DIR/smoke"
+          chmod +x "$SMOKE_DIR/smoke"
+          OUTPUT=$("$SMOKE_DIR/smoke")
+          echo "$OUTPUT"
+          test "$OUTPUT" = "smoke-ok"
+
+  gate-freebsd-aarch64:
+    name: Release Gate — FreeBSD aarch64
+    needs:
+      [
+        gate-release-checks,
+        gate-freebsd-aarch64-build,
+        gate-freebsd-aarch64-smoke,
+      ]
+    if: >-
+      always() &&
+      (needs.gate-release-checks.outputs.platforms == 'all' ||
+       needs.gate-release-checks.outputs.platforms == 'freebsd-aarch64')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require both FreeBSD aarch64 stages
+        env:
+          BUILD_RESULT: ${{ needs.gate-freebsd-aarch64-build.result }}
+          SMOKE_RESULT: ${{ needs.gate-freebsd-aarch64-smoke.result }}
+        run: |
+          test "$BUILD_RESULT" = success
+          test "$SMOKE_RESULT" = success

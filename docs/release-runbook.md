@@ -431,6 +431,10 @@ the Linux x86-64 result to succeed.
 FreeBSD x86-64 runs the partitions of `freebsd-suites.yml`, the same ones the
 nightly FreeBSD workflow runs, each in its own guest. Every partition must pass.
 
+FreeBSD AArch64 builds in two consecutive jobs, because the emulated build is
+too long for one. The first builds for 160 minutes and passes its build tree to
+the second, which finishes the build and runs the smoke test. Both must succeed.
+
 Ordinary toolchains carry `hew`, with language-server and Observe entry points at
 `hew lsp` and `hew observe`. Every archive with a shared runtime, so all but
 Windows and musl, also carries `hew-live-host`, the worker that keeps the

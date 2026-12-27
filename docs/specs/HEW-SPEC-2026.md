@@ -876,6 +876,9 @@ fields and its body becomes one receive handler. Its handle supports
 `stop(handle)` and `stopped(handle)`. A handle can be stored in a record or
 collection and called through that place; it cannot be split into pipe
 halves. Copies retain the same actor identity rather than duplicating its state.
+The body reads a capture that has no copy, and the payload of a captured enum,
+where the state keeps it; taking either is rejected, as it is in a named actor
+that does not store a replacement.
 
 A lambda that names the binding holding its own handle is refused. Use a named
 actor for recursive protocols, keeping actor state separate from the handle
@@ -1999,7 +2002,7 @@ This is the central compile-time guarantee: **no data races without locks**, ali
 
 #### 3.3.1 Automatic Derivation Rules
 
-The compiler automatically determines `Send` for user-defined types. Users do NOT manually implement it.
+The compiler automatically determines `Send` and `Sync` for user-defined types. Users do NOT implement them: a written `impl Send` or `impl Sync` is refused (`E_DERIVED_PREDICATE_IMPL`).
 
 **Send derivation:**
 
@@ -2248,9 +2251,28 @@ that the callee changes, stores or returns hands its reference over, so
 `v = add(v, x)` writes in place inside `add` when `v` was unique, exactly as a
 `consume` parameter would. Inference never lends a value that escapes the call:
 a parameter the callee stores, returns, captures or sends receives a reference
-of its own. The inferred convention changes cost only. A parameter's declared
-contract, borrowed or `consume`, is what callers and callable types see, and
-inference never changes it (§3.7.2).
+of its own. The inferred convention changes cost only. A parameter whose type
+runs an authored `Clone` when copied, directly or through a field, variant,
+tuple or array element or closure capture, keeps its declared convention, so
+the `Clone` runs exactly where the body copies; declare it `consume` to take
+the caller's value instead. A receive handler already owns the copy of the
+message it was sent, so its body moves its parameters without a `Clone`;
+sending a value the caller keeps runs that `Clone` once, at the send. For
+such a type the in-place `v = add(v, x)` above therefore holds only when the
+parameter is declared `consume`; a borrowed one copies on every call. This
+exact placement applies to a value whose static type runs an authored `Clone`.
+A value held in a copy-on-write container or shared box (`Vec`, `HashMap`,
+`dyn (Trait + Clone)`) is copied with its holder: a copy of the
+holder, including a collection's own `.clone()`, shares the storage, and each
+held value's `Clone` runs once, when a write or consuming call detaches that
+copy. An explicit `.clone()` of a `dyn (Trait + Clone)` is the one exception:
+it runs the implementor's `Clone` at the call (§3.8.2), wherever the `dyn`
+value is reached, so `r.d.clone()`, `v[0].clone()` and a `.clone()` of the
+value `m.get(k)` yields each run it. A copy of a holder still shares: a
+derived `r.clone()`, `v.clone()` of a `Vec<dyn (Trait + Clone)>` and
+`.clone()` of an `Option<dyn (Trait + Clone)>` share the box. A
+parameter's declared contract, borrowed or `consume`, is what callers and
+callable types see, and inference never changes it (§3.7.2).
 
 ```hew
 fn add(items: Vec<i64>, item: i64) -> Vec<i64> {
@@ -2498,7 +2520,11 @@ fn main() {
 
 Captured types must satisfy the actor boundary's sendability rules. A borrowed
 view cannot outlive its owner by being captured. Writes to a capture make it a
-mutable state field of the actor alone (§2.1.3); the enclosing binding never changes. See §3.8.6 for
+mutable state field of the actor alone (§2.1.3); the enclosing binding never changes.
+The body may take a capture that has no copy, or the payload of a captured
+enum, only if it stores a replacement before every exit, as for a named actor's
+state field; otherwise it is `E_USE_AFTER_CONSUME` where the value is given
+away. See §3.8.6 for
 ordinary closure capabilities and private mutable captures.
 
 #### 3.4.6 What IS Allowed (Within an Actor)
@@ -2911,7 +2937,11 @@ semantics from their spelling.
 
 For `value.method()`, an inherent method takes precedence. Otherwise exactly
 one applicable trait method must be available; multiple candidates are an
-ambiguity error. A call through a generic trait bound or `dyn Trait` uses that
+ambiguity error. `Trait.method(value, ...)` names the trait and means the same
+call restricted to that trait's method, so it also reaches a trait method behind
+an inherent one. The value is the method's receiver and follows its mode: a
+`var self` method needs a `var` binding and a `consume self` method takes the
+value. A call through a generic trait bound or `dyn Trait` uses that
 trait's method identity. Structural trait satisfaction selects an inherent
 method first, then a unique compatible trait implementation; it must not choose
 between multiple witnesses by declaration order. Distinct traits retain their
@@ -2921,19 +2951,92 @@ match.
 Traits define shared behaviour that types can implement. Hew has built-in marker traits and supports user-defined traits.
 
 An explicit trait impl must belong to the package defining the trait or the
-outer receiver type. A local type argument does not make a foreign receiver
-local: `Vec<Local>` still belongs to the standard library. Package identity is
-the canonical `hew.toml` anchor, independent of module depth or import aliases;
-sources without a manifest share the compilation package. The authenticated
-standard library is a distinct package. Explicit replacements of implicit
-prelude impls retain their existing override behaviour.
+outer receiver type. An impl for a function type, `()`, `dyn Trait`, or a type that is or holds an `instant` is not supported yet and
+is refused with `E_IMPL_RECEIVER`; a named record holding the value can have
+one. A local type argument does not
+make a foreign receiver local: `Vec<Local>` still belongs to the standard
+library. Package identity is the canonical `hew.toml` anchor, independent of
+module depth or import aliases; sources without a manifest share the
+compilation package. The authenticated standard library is a distinct package.
+Explicit replacements of implicit prelude impls retain their existing override
+behaviour.
 
 Two impl heads for the same trait must not overlap.
 The checker freshens their generic parameters and compares both receiver and
 trait arguments by unification. Bounds do not establish disjointness. Thus
 `impl<T> Render for Wrapped<T>` conflicts with `impl Render for Wrapped<i64>`,
 while `impl Render for Wrapped<i64>` and `impl Render for Wrapped<string>` are
-permitted. Hew has no specialization or declaration-order tie breaker.
+permitted. Trait arguments that differ only in `instant` and `i64` overlap,
+because impl selection treats the two as the same type. An impl for `i64` does
+not serve an `instant`: a bound that only such an impl could meet is refused
+with `E_TRAIT_BOUND`. Hew has no specialization or declaration-order tie
+breaker.
+An impl's receiver must name a type: `impl<T> Trait for T` and `impl<T> T`
+are refused (`E_BLANKET_IMPL`), since a method call selects its impl by the
+receiver's type.
+
+**Tuples and fixed arrays.** A trait may be implemented for a tuple type or a
+fixed array type, whose element types may be the impl's own parameters. The
+arity and the length are part of the head, so `(A, B)`, `(A, B, C)` and
+`[T; 2]` are three disjoint receivers. The impl's bounds decide which values
+have the trait:
+
+```hew
+trait Encode {
+    fn encode(self) -> string;
+}
+
+impl Encode for i64 {
+    fn encode(self) -> string { f"{self}" }
+}
+
+impl<A: Encode, B: Encode> Encode for (A, B) {
+    fn encode(self) -> string { f"({self.0.encode()} {self.1.encode()})" }
+}
+
+fn main() {
+    println((1, (2, 3)).encode()); // (1 (2 3))
+}
+```
+
+No package owns a tuple or an array, whatever its elements. Three rules follow:
+
+- Only the package that defines the trait may implement it for one
+  (`E_ORPHAN_IMPL` otherwise). Every program therefore sees the same impls, and
+  overlapping heads are found where they are written.
+- An inherent `impl` on one is `E_ORPHAN_IMPL`. Methods come from a trait.
+- A dot call sees the traits of its own package, of the standard library, and
+  those its file imports by name or through their module. A trait private to a
+  module adds no methods outside it, and a trait reached only through a
+  dependency adds none until it is imported. When two visible traits provide
+  the name, the call is `E_AMBIGUOUS_METHOD`; `Trait.method(value)` or a
+  generic bound chooses.
+
+**Aliases.** A value declared with a type alias has the target's impls as well
+as those written on the alias:
+
+```hew
+type Point = (i64, i64);
+
+trait Named {
+    fn name(self) -> string;
+}
+
+impl Named for (i64, i64) {
+    fn name(self) -> string { f"{self.0}, {self.1}" }
+}
+
+fn main() {
+    let p: Point = (1, 2);
+    println(p.name()); // 1, 2
+}
+```
+
+An impl written on the alias itself answers method calls on values declared with
+the alias, ahead of the target's method of the same name. It does not apply to the target type, and it does not satisfy a bound
+or a `dyn Trait` conversion, because both see the target. An alias and its target
+are one type, so implementing a trait for both is `E_CONFLICTING_IMPL`. Write the
+impl on the target unless only the alias should have the methods.
 
 **Trait declaration:**
 
@@ -2990,6 +3093,10 @@ impl PointRenderer for Point {
 `Eq`, `Ord`, `PartialOrd`, and `Hash` are **derived by default**, and a user
 `impl` is allowed and is what `==`, the ordering operators, and hashing dispatch
 to for that type.
+
+An `Eq` override supplies `eq` with `(self, other: Self) -> bool`, and a `Hash`
+override supplies `hash` with `(self) -> i64`. Another signature is refused with
+`E_TRAIT_IMPL_SIGNATURE`.
 
 An `Ord` or `PartialOrd` override supplies `lt`, `le`, `gt`, and `ge`, each
 with `(self, other: Self) -> bool`. Keeping the four predicates explicit lets a
@@ -3944,12 +4051,15 @@ Semantics:
    field must author its `close`.
 5. **A consuming method finishes its receiver.** Inside a method that takes
    `consume self` of its own linear type, an inherent method or a trait
-   impl's, the receiver is already being consumed. While the method's own
-   frame holds the receiver itself, in `self` or another local it was moved
-   to, a fault or cancellation inside the method, the abandonment action
-   included, releases the receiver's fields without abandoning it a second
-   time. `abandon(self)` in an ordinary consuming method runs the action, as
-   it does anywhere else. The abandonment action may borrow, rebind or
+   impl's, the receiver is already being consumed. A trait default is written
+   for any type, so for a linear one it must itself consume `self`, as by a
+   call of a required `consume self` method; a program that calls one that
+   does not is refused with `E_MUST_CONSUME`. While the method's own frame
+   holds the receiver itself, in `self` or another local it was moved to, a
+   fault or cancellation inside the method, the abandonment action included,
+   releases the receiver's fields without abandoning it a second time.
+   `abandon(self)` in an ordinary consuming method runs the action, as it
+   does anywhere else. The abandonment action may borrow, rebind or
    destructure `self` but may not move it whole, into a call, another value,
    another consuming method or `abandon`: that is `E_ABANDON_MOVES_SELF`,
    since the moved receiver would be abandoned again by the action it is
@@ -4296,7 +4406,10 @@ fn main() {
 `for element in values` and `values[index]` borrow each element at every
 instantiation. The body cannot move such a loan out, mutate its owner while
 the loan is live, or assume an implicit clone merely because one particular
-instantiation is copyable.
+instantiation is copyable. An operation that copies the whole collection, such
+as `values.clone()`, `values.filter(...)` or `map.keys()`, needs an element copy
+at each instantiation; one whose element or key type has none is rejected at the
+call that supplies the type.
 
 Ownership is obtained through `into_iter()` or an explicit `clone` under
 `T: Clone`. `into_iter()` acquires an owned vector using ordinary value
@@ -4372,8 +4485,10 @@ generators, tasks and once-callables that have no copy. `dyn (Trait + Clone)`
 is the shared form: copies of it share one reference-counted value, reads
 borrow that value without copying it, and a write through one copy first
 gives that copy its own value through the implementor's `Clone`, exactly as
-other copy-on-write values behave. Only an implementor that is `Clone` can
-become a `dyn (Trait + Clone)`.
+other copy-on-write values behave. An explicit `.clone()` is not a sharing
+copy: it runs the implementor's `Clone` at the call and gives the result a
+value of its own. §3.4.3 states where a held value's `Clone` runs. Only an implementor that is `Clone` can become a
+`dyn (Trait + Clone)`.
 
 ```hew,ignore
 fn render_all(shapes: Vec<dyn (Shape + Clone)>) {
@@ -4401,6 +4516,39 @@ Trait arguments compose through inherited bounds. For `trait Child<U>:
 Parent<U>`, a `Child<i64>` bound provides `Parent<i64>`. Inherited method
 signatures use those arguments for structural satisfaction, generic calls
 and dynamic dispatch.
+
+A default method may use what its trait declares of an abstract type: the
+bounds on the trait's own parameters (`trait Holder<K: Clone>`), on an
+associated type (`type Item: Display`) and on `Self` through supertraits. An
+impl whose trait arguments do not meet the parameter bounds is refused.
+Equality needs no declared bound in a default, as in any generic body: each
+impl that inherits a default using `==` or `!=` on an abstract type must supply
+a type with `Eq`, and is refused otherwise.
+
+A `where` clause on a trait method can ask more of `Self`, of an associated type
+or of the trait's own parameters
+(`fn less(self, other: Self) -> bool where Self: PartialOrd`). The clause holds
+of every receiver the method is called on and of every type coerced to a `dyn` of
+the trait, whether the impl inherits the trait's body or writes its own. An
+impl's body is checked without the clause, so it can rely only on what the
+impl's own bounds give it. A call through a type parameter, or from another default, needs the
+bound where the call is written: `fn f<T: Compare + PartialOrd>(a: T, b: T)` may
+call `a.less(b)`, and `fn f<T: Compare>(a: T, b: T)` may not. A type that does
+not satisfy the clause still implements the trait's other methods.
+
+An impl's bounds on its own parameters hold in every body it encloses, trait
+defaults it inherits included, so `impl<T: Display> Show for Wrap<T>` renders
+`self` through `impl<T: Display> Display for Wrap<T>`. A type with its own impl
+of a trait satisfies the trait only through that impl, never through an impl of
+a subtrait: with `trait Shown: Display` and `impl<T> Shown for Wrap<T>`,
+`Wrap<T>` is `Display` only where `impl<T: Display> Display for Wrap<T>`
+applies. A type is a `Shown` only where each supertrait impl of its own applies
+too: passing `Wrap<Plain>` to `fn g<U: Shown>`, coercing it to `dyn Shown`, or
+calling a `Shown` default on it, whose body assumes `Self: Display`, is refused
+(`E_TRAIT_BOUND`). A generic caller that does so with `Wrap<T>` is checked at
+each of its instances, and `Wrap<i64>` is accepted. A concrete `Wrap<Plain>`
+does not meet an impl condition `U: Shown`, so `Holder<Wrap<Plain>>` is not
+`Display` under `impl<U: Shown> Display for Holder<U>`.
 
 #### 3.8.3 Trait Bounds
 
@@ -4669,7 +4817,31 @@ is rejected with a diagnostic that removes it.
 ownership. It does not itself require mutation or
 call-once invocation. A capture without an independent snapshot operation
 requires `move`. Consuming a captured owner during invocation, including
-returning it or transferring it into another value, requires call-once.
+returning it, transferring it into another value or binding it by name in a
+pattern, requires call-once. An enum lends its payload instead: a name an arm
+binds out of a captured enum reads the capture in place, and only an arm that
+transfers that name on some path takes the enum. The rest of the block after a
+`let ... else` is that pattern's arm, though it opens no block: its defers run
+with the enclosing block's, before any local of either is released. A pattern
+that binds only values with a snapshot operation leaves the capture whole, so
+the closure stays repeatable; `_` and a field `..` leaves out take nothing.
+
+`_` binds nothing, in a capture or any other place. `let _ = value`, a `_` arm
+and a `_` inside a pattern neither move nor copy the place they are given. Its
+owner keeps it: later code can use it, a `#[resource]` closes when that owner
+goes, and a `#[linear]` value must still be consumed. A temporary that `_`
+discards is cleaned up at the end of the statement, after the body that
+`match`, `if let` or `while let` chose; a linear temporary is rejected. A
+discarded task still joins at the end of its scope, like any other fork.
+
+A repeatable closure may take a captured value of a generic type, which leaves
+a copy behind for the next call. The enclosing body then requires a copy
+operation of that type at each instantiation, whether a call, a trait bound or
+a trait object supplies the type arguments. An instantiation whose type has
+none is rejected there. A closure whose type is `fn[once]`, by annotation, by
+its destination or because it also consumes an owner with no copy, moves the
+value out and has no such requirement. A generic body that is never
+instantiated has nothing to check.
 
 Callable parameters carry the same ownership contract as named function
 parameters. `fn(T) -> U` borrows its argument; `fn(consume T) -> U` receives an
@@ -6801,7 +6973,7 @@ fn retry<T>(times: i64, attempt: fn() -> Option<T>) -> Option<T> {
 }
 
 impl Hash for Key {
-    fn hash(self) -> u64 {
+    fn hash(self) -> i64 {
         // The argument does not wait, so neither does this call, and a
         // runtime-called hook may make it.
         match retry(1, || .Some(self.id)) {
@@ -12792,6 +12964,10 @@ arm. No later arm is tested once one is selected. Patterns may overlap; where
 a literal and a range, or two ranges, both match a value, the earlier arm
 takes it. An arm written after an unguarded wildcard or binding arm can never
 be selected, and the compiler warns that it is unreachable.
+
+**Discarded values (normative).** When every arm is `_`, a scrutinee that names
+a place stays with its owner. A value the match took, such as a temporary, that
+a selected `_` arm ignores is released whole, a resource through its `close`.
 
 ```hew
 fn note(value: i64) -> i64 {

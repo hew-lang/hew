@@ -769,6 +769,11 @@ is_separately_gated_or_reject_fixture() {
         # provider module before compiling these package templates.
         return 0
         ;;
+    hew-cli/tests/fixtures/diagnostic_suggestions/call_once_payload_moved.hew)
+        # diagnostic_suggestion_truth_e2e.rs asserts the refusal this program
+        # gets, and builds and runs the program its suggestion leads to.
+        return 0
+        ;;
     hew-cli/tests/fixtures/newcomer_diagnostics/*)
         # newcomer_diagnostics_e2e.rs snapshots the diagnostics each of these
         # deliberately wrong programs reports.

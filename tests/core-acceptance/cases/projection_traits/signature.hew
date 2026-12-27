@@ -1,0 +1,18 @@
+pub trait Named {
+    fn name(self) -> string;
+}
+
+pub trait Source {
+    type Item: Named;
+    fn get(self) -> Self.Item;
+}
+
+pub trait Relay {
+    type Out: Named;
+    fn make(self) -> Self.Out;
+    fn relay(self, values: Vec<Self.Out>) -> Vec<Self.Out>;
+    fn label(self) -> string {
+        let relayed = self.relay([self.make(), self.make()]);
+        f"{relayed.len()}{relayed[2].name()}"
+    }
+}

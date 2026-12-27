@@ -1,0 +1,47 @@
+// A pattern may reuse the name of the value it matches. The arm owns the
+// payload under that name, and only the matched value is given up.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+type Slot {
+    held: Option<Lock>;
+    count: i64;
+}
+
+fn matched(consume held: Option<Lock>) -> i64 {
+    match held {
+        .Some(held) => held.n,
+        .None => 0,
+    }
+}
+
+fn if_let(consume held: Option<Lock>) -> i64 {
+    if let .Some(held) = held {
+        held.n
+    } else {
+        0
+    }
+}
+
+fn field(consume slot: Slot) -> i64 {
+    let taken = match slot.held {
+        .Some(slot) => slot.n,
+        .None => 0,
+    };
+    taken + slot.count
+}
+
+fn main() {
+    println(matched(.Some(Lock { n: 1 })));
+    println(if_let(.Some(Lock { n: 2 })));
+    println(field(Slot { held: .Some(Lock { n: 3 }), count: 10 }));
+}

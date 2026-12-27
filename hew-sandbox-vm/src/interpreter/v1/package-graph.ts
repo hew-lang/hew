@@ -593,6 +593,7 @@ export function validatePackageGraph(pkg: PackageV1): void {
           at(pkg.bytes, op.bytes, "bytes");
           break;
         case "copy_value":
+        case "dyn.clone":
         case "move":
         case "fork":
         case "callable.coerce":

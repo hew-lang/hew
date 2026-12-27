@@ -34,10 +34,73 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- An `impl` for `instant`, or for a type that holds one such as
+  `Vec<instant>`, is refused with `E_IMPL_RECEIVER`, because these impls are not
+  supported yet. An `impl` for `instant` compiled, but its methods could not be
+  called. An `impl` for `Vec<instant>` worked. Declare a record that holds the
+  value, such as `type Deadline { at: instant; }`, and write the impl for the
+  record. An `impl` for a function type, `()` or `dyn Trait` was already refused
+  and now reports the same error.
+- Two impls of one trait for one type conflict when their trait arguments
+  differ only in `instant` and `i64`, as `From<instant>` and `From<i64>` do
+  (`E_CONFLICTING_IMPL`). A program that only made direct calls, such as
+  `E.from(instant.now())` and `E.from(4)`, worked and is refused too. A generic
+  call ran the `i64` impl for both. Keep one impl, or use a record that holds the
+  `instant`, such as `type Deadline { at: instant; }`.
+- An impl for `i64` no longer serves an `instant`. With `impl Tag for i64`, a
+  call of `fn show<T: Tag>(t: T)` with `instant.now()`, and `type Item = instant`
+  under `type Item: Tag`, are refused with `E_TRAIT_BOUND`. Both compiled and ran
+  the `i64` impl, because impl selection treats `instant` and `i64` as the same
+  type. `impl<T: Tag> Tag for Wrapper<T>` no longer applies to
+  `Wrapper<instant>` either. Use a record that holds the `instant`, such as
+  `type Deadline { at: instant; }`, and write the impl for the record.
+  Displaying, comparing, hashing, copying and sending an `instant` through a
+  bound still work.
+- A type that contains itself by value through an associated type is refused with
+  `E_RECURSIVE_TYPE`, as in `type N { p: P<i64>; }` where `P<i64>` holds
+  `i64.Item` and that is `N`. The type has no finite size, so no value of it could
+  be built. Recursion through `Vec`, `HashMap` or `Rc` still compiles.
+- A call that names concrete types and would need an unbounded number of versions
+  of a generic function is refused with `E_LIMIT_SPECIALIZATION` also when it is
+  in a function that nothing calls, as `wrap<i64>(3)` is with
+  `fn wrap<T>(n: i64) -> i64 { wrap<Option<T>>(n - 1) }`. Keep the type the same
+  across recursive calls, or remove the unused function.
+- The `hash` of an `impl Hash` must be `(self) -> i64`, and the `eq` of an
+  `impl Eq` must be `(self, other: Self) -> bool` (`E_TRAIT_IMPL_SIGNATURE`).
+  A method that took `self` or `other` with `consume` ran; remove the `consume`.
+  Most other signatures compiled until a map or `==` used the impl, and then
+  failed inside the compiler.
+- An impl method must have as many type parameters as its trait method
+  (`E_TRAIT_IMPL_SIGNATURE`). An impl with extra ones compiled if nothing called
+  the method. Remove them.
+- `impl Send for T` and `impl Sync for T` are refused with
+  `E_DERIVED_PREDICATE_IMPL`. The compiler derives both from the type's fields:
+  a type is `Send` when every field is. Delete the impl. If the type is then
+  refused where it crosses an actor boundary, a field holds shared state such
+  as an `Rc`; hold the value itself instead. A user trait that happens to be
+  named `Send` is not affected.
+- A trait method's `where Self: ..` clause is proved for the receiver at each
+  call, `E_TRAIT_BOUND` at the call, and for each type coerced to `dyn` of the
+  trait. A call on a receiver that does not satisfy it, or through a type
+  parameter whose bounds do not give it, was accepted and could send an `Rc`
+  to another actor. Add the bound to the parameter, or call the method only on
+  types that satisfy the clause. A clause on an associated type or on the
+  trait's own parameter, such as `where Self.Item: Display`, is proved the same
+  way.
+- The trait's `where` clause also binds a method the impl writes itself. With
+  `fn shout(self) -> i64 where Self: Send;` in the trait, `r.shout()`,
+  `Shout.shout(r)` and `let d: dyn Shout = r;` are refused with
+  `E_TRAIT_BOUND` for an `r` holding an `Rc`, as they were when the impl
+  inherited a default body. Only a call of a method the trait forbids for that
+  receiver is refused; its other methods are unaffected. Call the method only
+  on types that satisfy the clause, or drop the clause from the trait.
 - A generic type in an annotation needs its type arguments: `fn f(v: Vec)`,
   and `let b: Box = ...` for your own `type Box<T>`, are refused with
   `E_ARGUMENT_COUNT`. Such a type matched no value, so a program could keep one
   only where nothing used it. Write `Vec<i64>`, or leave out the annotation.
+- A record literal's name cannot be in parentheses: `(.point) { x: 1 }` and
+  `(Pair<i64>) { a: 1, b: 2 }` are syntax errors, as `(Point) { x: 1 }` was.
+  Remove the parentheses around the name.
 - `import shapes.{area};` is refused with `E_VISIBILITY_PRIVATE` when `area` is
   private to `shapes`, and with `E_VISIBILITY_PACKAGE` when it is
   `package`-visible in another package. Before, the import compiled and bound
@@ -187,6 +250,79 @@ Old spellings and layouts quoted below are history, not current guidance.
   `encode` and `decode` cannot suspend (`E_RUNTIME_HOOK_SUSPENDS`). Fetch
   the data the hook needs before hashing, comparing, formatting, cloning or
   framing.
+- An impl's trait arguments must meet the bounds the trait declares on its
+  parameters: `impl Holder<Plain> for i64` is refused with `E_TRAIT_BOUND`
+  when the trait is `Holder<T: Named>` and `Plain` is not `Named`. Implement
+  the bound for the argument type or remove it from the trait.
+- An impl that inherits a default comparing `Self`, a trait parameter or an
+  associated type with `==` or `!=` must supply a type with `Eq`
+  (`E_NOT_COMPARABLE`). An impl for concrete types is checked where it is
+  written, even when nothing calls the default, and a generic impl at the
+  calls that reach it. Implement `Eq` for the type, or override the default
+  in the impl. A default with `where Self: Eq` is checked only at its calls.
+- A trait default declared `consume self` takes its receiver, so a default that
+  only borrows `self` cannot call it on a type with no copy operation, such as
+  a `#[resource]` (`E_OWN_CONSUME_BORROWED`):
+  `fn both(self) -> i64 { self.rel() + self.rel() }` was accepted when `rel`
+  was such a default. Declare the calling default `consume self` and call it
+  once, or make the called default borrow with `self`.
+- A closure that takes a captured resource, or another value with no copy, out
+  of its capture is call-once, whichever form takes it: a destructuring `let`,
+  a `match` arm that names a field of it, `??`, `?`, a `spawn` field or a
+  record update. A second call is `E_OWN_USE_AFTER_MOVE`, and the closure no
+  longer fits a plain `fn` type (`E_TYPE_MISMATCH`). Write the type as
+  `fn[once]`, or read the value in place. A pattern that leaves the value out,
+  as in `let (_, n) = pair`, does not take it, and neither does an arm that
+  only reads the payload of a captured enum.
+- Rebinding the payload of a captured enum moves it out of the closure, so the
+  second call below is `E_OWN_USE_AFTER_MOVE`. It previously compiled.
+
+  ```hew
+  let run = move || match held {
+      .Some(lock) => { let kept = lock; kept.n },
+      .None => 0,
+  };
+  println(run() + run());
+  ```
+
+  The error points at `let kept = lock`. Read the payload where it is, as in
+  `.Some(lock) => lock.n`, or bind a copy with `let kept = lock.clone();` when
+  the type implements `Clone`.
+
+- A lambda actor cannot rename the payload of a captured enum when the payload
+  has no copy and nothing replaces it, since the actor keeps its captures for
+  the next message. The actor below is `E_USE_AFTER_CONSUME`. It previously
+  compiled, although a named actor already refused the same handler.
+
+  ```hew
+  let taker = actor move |x: i64| -> i64 {
+      match held {
+          .Some(lock) => { let kept = lock; kept.n + x },
+          .None => x,
+      }
+  };
+  ```
+
+  Read the payload where it is, as in `.Some(lock) => lock.n + x`, pass it to a
+  function that borrows it, or store a replacement in `held` on every path.
+
+- A closure that takes a captured value of a generic type `T` and can run again
+  needs a copy of it for each call. A generic function with such a closure is
+  refused where it is instantiated with a type that has no copy
+  (`E_TRAIT_BOUND`): with
+  `fn konst<T>(consume x: T) -> fn() -> T { move || x }`, `konst(5)` compiles
+  and `konst(resource)` does not. That call previously stopped the compiler.
+  Bound the parameter with `T: Clone`, declare the closure's type
+  `fn[once]() -> T`, or read the value in place.
+- A `match` arm of `_` closes a resource it ignores.
+  `match open() { _ => println("ignored") }` previously dropped the value
+  without running its `close`; now `close` runs once, after the arm. A named
+  local that every arm ignores stays with its owner and closes at the end of
+  its scope. A program that relied on the resource staying open must bind it to
+  a name.
+- A `#[linear]` value given to a `_` arm, as in `match begin() { _ => {} }`, is
+  `E_MUST_CONSUME`. It was previously lost without its consuming call or its
+  abandonment action. Consume it, or call `abandon(value)`.
 - Named regex groups no longer introduce locals. Bind one match object
   with `as` and read groups as its fields: change
   `re"^(?P<x>a*)$" => x` to `re"^(?P<x>a*)$" as m => m.x`, in guards as
@@ -392,9 +528,68 @@ Old spellings and layouts quoted below are history, not current guidance.
   function bounded by the trait already did; a direct `value.go()` still
   takes the inherent method. To call the other method from a default, give
   it a distinct name.
+- `instant` no longer satisfies a `Num` bound, the bound of `math.min`,
+  `math.max`, `math.abs`, `iter.sum` and `iter.product`.
+  `instant + instant` was already refused, but a generic function such as
+  `fn total<T: Num>(a: T, b: T) -> T { a + b }` added two clock readings, and
+  `math.max(first_deadline, second_deadline)` compiled. Both are now
+  `E_TRAIT_BOUND`. Pick the later instant with a comparison,
+  `if a > b { a } else { b }`, and measure between instants with `b - a`, a
+  `duration`.
+- A type satisfies a trait only where its own impls of the trait's supertraits
+  apply. With `trait Shown: Display`, `impl<T> Shown for Wrap<T>` and the
+  conditional `impl<T: Display> Display for Wrap<T>`, a `Wrap<Plain>` is not a
+  `Shown`. `fn use_s<U: Shown>(u: U)` called with one, a `Shown` default called
+  on one and `let d: dyn Shown = w;` are refused with `E_TRAIT_BOUND`, at each
+  instance when a generic caller passes `Wrap<T>` on, and so is a concrete
+  `Wrap<Plain>` meeting an impl condition `U: Shown`. Hew 0.14.0 compiled and
+  ran the bound form when the callee did not render the value, and failed inside
+  the compiler for a default called on one. Bound the impl as the supertrait's
+  is, `impl<T: Display> Shown for Wrap<T>`, or give `Plain` a `Display` impl.
 
 ### Behaviour changes
 
+- A resource passed to a `consume self` trait default closes when the default
+  returns. It used to close when the caller's binding went out of scope, after
+  the statements that follow the call. Move work that needs the resource open
+  before the call or into the default.
+- Float `math.min` and `math.max` give `-0.0` and `+0.0` for the two zeros,
+  in either order. Before, the result depended on the engine, the operand
+  order and the optimisation level: native `-O0` gave `+0.0` from
+  `math.min(+0.0, -0.0)`, WASI `-O0` gave `+0.0` from either `min` and `-0.0`
+  from either `max`, and the sandbox VM gave the first operand of both. NaN
+  results are unchanged. Code that relied on the sign of a zero result gets
+  the IEEE 754-2019 `minimumNumber`/`maximumNumber` answer everywhere.
+- `vec.min` and `vec.max` over floats skip NaN elements unless every element
+  is NaN, where a leading NaN used to win. Of the two zeros, `vec.min` returns
+  `-0.0` and `vec.max` returns `+0.0`, where they returned whichever came
+  first.
+- `vec.min` and `vec.max` run an element type's authored `Clone` once per
+  element they look at. Each element that became the new minimum or maximum
+  used to be cloned a second time. A `Clone` that prints or counts sees one
+  call fewer per replacement.
+- `"-0.0".to_float()` returns `-0.0`, where it returned `+0.0`. Code that
+  tests the sign of a parsed zero, or prints it, sees `-0`.
+- A borrowed parameter whose type has an authored `Clone`, directly or through
+  a field, variant, tuple or array element or closure capture, runs that
+  `Clone` wherever the body copies it, as in `var rest = t`. The compiler used
+  to take the caller's value instead when the caller did not use it again, and
+  skip the copy; it could also run the `Clone` in the caller, before the body,
+  when the caller kept the value. A program whose `Clone` prints or counts now
+  sees the copy at the place it is written. To take the caller's value
+  without a copy, declare the parameter `consume`, as in
+  `fn weigh(consume t: Tree)`. This matters most in an accumulator written
+  `v = add(v, x)`: with a borrowed parameter every call copies the whole
+  value, so a loop over a record with such a field becomes quadratic (about
+  1.5 million instructions growing to 140 million at 5,000 calls), and
+  declaring the parameter `consume` restores the in-place cost exactly.
+- An explicit `.clone()` of a `dyn (Trait + Clone)` runs the implementor's
+  `Clone` at the call and gives the copy a box of its own. It used to share
+  the box, so the `Clone` ran only if the copy was later written or consumed.
+  A `Clone` that prints or counts now runs once per `.clone()`, and the copy
+  counts against `#[max_heap]` at once: an actor that clones a large payload
+  close to its limit can now be refused where it ran before. Assign the value
+  (`let copy = original;`) to keep sharing the box until a write.
 - `encode` in `std.encoding.json`, `yaml`, `toml`, `cbor` and `msgpack` faults
   for a value nested more than 127 levels deep, the limit that `decode` already
   had. In TOML, tables and the arrays of one value are also limited to 80 levels
@@ -452,6 +647,17 @@ Old spellings and layouts quoted below are history, not current guidance.
   `hew build` used to need `--release` or `--opt-level 2` for that. Pass
   `-g` for a debugger, or `--opt-level 0` for the fastest compile. `[native]`
   C, C++ and assembly sources follow the same level.
+- On Windows, `process.start_with_options` and
+  `Command.output_with_options` return `ProcessError.NotFound` for a
+  working directory that does not exist, as Linux, macOS and FreeBSD do.
+  They returned `LaunchFailed`. A working directory that is a file still
+  returns `LaunchFailed`. Match `NotFound` where the missing directory was
+  handled as `LaunchFailed`.
+- On macOS 15, `process.start_with_options` and
+  `Command.output_with_options` return `ProcessError.LaunchFailed` for a
+  working directory that is a file, as the other hosts do. They returned
+  `NotFound`, because that release's `posix_spawnp` reports the file as
+  missing. Match `LaunchFailed` where the file was handled as `NotFound`.
 - The browser and mobile sandbox ends a run with `budget_exhausted` and
   `allocation budget exhausted` once the program has allocated 512 MiB for
   strings, collections and output. The count includes memory the program has
@@ -591,7 +797,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   shared `dyn (Trait + Clone)`. Side effects in a `clone` body become
   visible where they were skipped before. This includes a type that holds an
   `Rc` or a `Weak`, whose `clone` was never called: if yours makes a new
-  `Rc`, copies no longer share the original's.
+  `Rc`, copies no longer share the original's. `Vec`, `HashMap` and `HashSet`
+  are copy-on-write: a hand-written `Clone` for a plain-data record they hold
+  runs when a shared copy is first written, not at the `.clone()` call.
 - Calling an actor generator constructs a stream, and its first pull
   submits the request; closing an unopened stream discards the arguments
   without running the handler. Once started, the producer holds its actor
@@ -640,9 +848,21 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- **Rust tools matching `hew_types::CallTarget`** handle the new
+  `NumericMath` variant, which carries a `math.abs`, `math.min` or `math.max`
+  call until SIR selects its operation, and `hew_types::MathGenericOp` has
+  `ReplacesMin` and `ReplacesMax`. `hew_types::runtime_call::MathIntrinsic`
+  has no `AbsI64`, `MinI64` or `MaxI64`, and sandbox bytecode has no such math
+  shim: integer `abs`, `min` and `max` compile to comparisons.
 - `hew_compile::FrontendOptions` has no `companion` field, and
   `hew_wasm::sandbox::compile_tests_to_sandbox_bytecode` no longer takes one.
   The frontend finds the file a `_test.hew` file tests from its path.
+- **Rust tools and sandbox hosts matching ownership operations** handle an
+  explicit trait-object clone: `hew_sir::SemOpKind` adds `DynClone`,
+  `hew_mir::CloneAction` adds `TraitObjectDetach`, and
+  `hew_wasm::sandbox::bytecode::OpKind` adds `DynClone`, encoded as the
+  sandbox opcode `dyn.clone`. The runtime adds the export
+  `hew_dyn_shared_clone`.
 - **Rust tools matching `hew_sir::SirOwnershipError`** handle the new
   `ExternOwnership` variant. No Hew program that compiled is newly refused.
 - **Rust tools constructing `HirExternFn` or `SirRefusalDetail` literals**

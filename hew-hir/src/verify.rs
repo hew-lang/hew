@@ -1532,6 +1532,7 @@ mod tests {
                 ty: ResolvedTy::Unit,
                 span: 0..0,
                 exit: None,
+                continues: false,
             },
             span: 0..0,
             is_generator: false,

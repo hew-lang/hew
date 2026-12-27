@@ -1,0 +1,18 @@
+[[case]]
+id = "clone-authored-deep-terminate"
+intent = "A termination arriving mid-copy of a deep authored Clone, with hundreds of nested copies live, cancels the handler at the copy's next poll and releases the partial copy."
+source = "cases/clone-authored-deep-terminate.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+last link copied
+copy returned
+copied 2
+down Stopped
+err Dead: the destination actor is gone and will not come back
+down Terminated
+"""
+exit = 0

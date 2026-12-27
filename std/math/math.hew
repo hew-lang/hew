@@ -30,16 +30,46 @@ pub fn e() -> f64 {
 
 // ── Generic numeric operations ────────────────────────────────────────
 /// Return the absolute value of a numeric value.
+///
+/// A signed integer's minimum has no absolute value and traps as an integer
+/// overflow. An unsigned value is its own absolute value. A float clears its
+/// sign bit, so `abs(-0.0)` is `+0.0` and a NaN stays NaN.
 #[intrinsic("math.abs")]
 pub fn abs<T: Num>(x: T) -> T {}
 
 /// Return the smaller of two numeric values.
+///
+/// Floats follow IEEE 754-2019 `minimumNumber`: a NaN operand loses to the
+/// other, two NaNs give NaN, and `-0.0` is smaller than `+0.0` in either
+/// order.
 #[intrinsic("math.min")]
 pub fn min<T: Num>(a: T, b: T) -> T {}
 
 /// Return the larger of two numeric values.
+///
+/// Floats follow IEEE 754-2019 `maximumNumber`: a NaN operand loses to the
+/// other, two NaNs give NaN, and `+0.0` is larger than `-0.0` in either
+/// order.
 #[intrinsic("math.max")]
 pub fn max<T: Num>(a: T, b: T) -> T {}
+
+/// Whether `candidate` replaces `best` as a running minimum, given
+/// `less`, the caller's `candidate < best`.
+///
+/// A float answers by IEEE 754-2019 `minimumNumber`: a NaN `best` is replaced
+/// by any candidate, a NaN candidate never replaces a number, and `-0.0`
+/// replaces `+0.0`. Every other ordered type answers `less`.
+#[intrinsic("math.replaces_min")]
+pub fn replaces_min<T: PartialOrd>(candidate: T, best: T, less: bool) -> bool {}
+
+/// Whether `candidate` replaces `best` as a running maximum, given
+/// `greater`, the caller's `candidate > best`.
+///
+/// A float answers by IEEE 754-2019 `maximumNumber`: a NaN `best` is replaced
+/// by any candidate, a NaN candidate never replaces a number, and `+0.0`
+/// replaces `-0.0`. Every other ordered type answers `greater`.
+#[intrinsic("math.replaces_max")]
+pub fn replaces_max<T: PartialOrd>(candidate: T, best: T, greater: bool) -> bool {}
 
 // ── Integer operations ────────────────────────────────────────────────
 /// An invalid mathematical input range.

@@ -251,6 +251,10 @@ pub enum CallTarget {
         method: DefId,
         slot: u32,
     },
+    /// A `std.math` `abs`, `min` or `max` call. SIR selects the operation
+    /// from the operand type after instance substitution, so a generic body
+    /// gets the operation for each concrete `Num` type it is instantiated at.
+    NumericMath(crate::MathGenericOp),
     /// A generic static-trait method resolved after receiver substitution.
     StaticTraitMethod {
         declaring_trait: DefId,

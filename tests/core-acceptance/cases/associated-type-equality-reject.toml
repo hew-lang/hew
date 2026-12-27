@@ -1,0 +1,19 @@
+[[case]]
+id = "associated-type-equality-reject"
+intent = "A default that compares with == is refused when a call reaches it through an associated type whose value has no Eq"
+source = "cases/associated-type-equality-reject.hew"
+kind = "check"
+suites = ["acceptance"]
+timeout_seconds = 15
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_NOT_COMPARABLE"
+line = 17
+column = 15
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_NOT_COMPARABLE"
+line = 31
+column = 14

@@ -1,0 +1,15 @@
+type K {
+    a: i64;
+}
+
+impl Hash for K {
+    fn hash(self) -> u64 {
+        7
+    }
+}
+
+fn main() {
+    var seen: HashMap<K, i64> = HashMap.new();
+    seen.insert(K { a: 1 }, 2);
+    println(seen.len());
+}

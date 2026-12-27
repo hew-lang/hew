@@ -1,0 +1,38 @@
+//! Worker lookup shared by both coordinators.
+
+import contract.{Worker};
+import std.net.cluster;
+
+/// Wait until the node is Alive in this node's view.
+fn wait_alive(node: NodeId) {
+    let observation = cluster.watch().expect("watch membership");
+    loop {
+        for member in observation.snapshot().expect("read membership").members {
+            if member.id == node && member.state == cluster.State.Alive {
+                return;
+            }
+        }
+        if observation.changes.recv().is_none() {
+            panic("node stopped while waiting for a worker");
+        }
+    }
+}
+
+/// Look up a published worker. A worker that stops answering for a few
+/// seconds is declared dead, and a lookup in flight reports Partition. The
+/// worker returns Alive once it answers again, so wait for that and ask
+/// again. Partition also covers a lookup that timed out or found no local
+/// sender, so pause briefly before each new attempt. The caller's deadline
+/// bounds the wait for a worker that never returns.
+pub fn acquire(name: string) -> Result<Worker, LookupError> {
+    loop {
+        let location = cluster.wait_registered(name).expect("wait for publication");
+        match Node.lookup<Worker>(name) {
+            .Err(.Partition) => {
+                wait_alive(location.node_id());
+                sleep(100ms);
+            }
+            other => return other,
+        }
+    }
+}

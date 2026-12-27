@@ -1,0 +1,12 @@
+import std.math;
+
+// `instant + instant` is refused, so `instant` does not satisfy `Num`.
+fn total<T: Num>(a: T, b: T) -> T {
+    a + b
+}
+
+fn main() {
+    let start = instant.now();
+    let _ = total(start, start);
+    let _ = math.max(start, start + 5ms);
+}

@@ -1,0 +1,18 @@
+pub trait Named {
+    fn name(self) -> string;
+}
+
+pub trait Source {
+    type Item;
+    fn get(self) -> Self.Item;
+}
+
+pub trait Rendered {
+    type Out: Named + Display + Clone + Ord;
+    fn out(self) -> Self.Out;
+    fn label(self) -> string {
+        let item = self.out();
+        let copy = item.clone();
+        if item <= copy { f"{item}={copy}" } else { "reordered" }
+    }
+}

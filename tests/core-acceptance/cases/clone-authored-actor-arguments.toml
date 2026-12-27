@@ -1,0 +1,11 @@
+[[case]]
+id = "clone-authored-actor-arguments"
+intent = "A receive handler, spawn or supervisor child takes an authored-Clone argument built at the call without copying it."
+source = "cases/clone-authored-actor-arguments.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "go body\n1\n2\n3\n"
+exit = 0

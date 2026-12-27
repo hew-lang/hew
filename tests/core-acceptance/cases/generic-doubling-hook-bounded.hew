@@ -1,0 +1,110 @@
+// A runtime hook calls a bounded instance of a generic function that main
+// also reaches on a chain past the specialization bound. The program is
+// refused for the chain alone: the bounded instance keeps its own effects.
+
+trait Act {
+    fn act(self) -> i64;
+}
+
+impl Act for i64 {
+    fn act(self) -> i64 {
+        self
+    }
+}
+
+type Slow {
+    v: i64;
+}
+
+impl Act for Slow {
+    fn act(self) -> i64 {
+        sleep(1ms);
+        self.v
+    }
+}
+
+type Two<A, B> {
+    a: A;
+    b: B;
+}
+
+impl<A: Act, B: Act> Act for Two<A, B> {
+    fn act(self) -> i64 {
+        self.a.act() + self.b.act()
+    }
+}
+
+fn run<S: Act>(source: S) -> i64 {
+    source.act()
+}
+
+fn double1<S: Act + Clone>(source: S) -> i64 {
+    run(Two { a: source.clone(), b: source })
+}
+
+fn double2<S: Act + Clone>(source: S) -> i64 {
+    double1(Two { a: source.clone(), b: source })
+}
+
+fn double3<S: Act + Clone>(source: S) -> i64 {
+    double2(Two { a: source.clone(), b: source })
+}
+
+fn double4<S: Act + Clone>(source: S) -> i64 {
+    double3(Two { a: source.clone(), b: source })
+}
+
+fn double5<S: Act + Clone>(source: S) -> i64 {
+    double4(Two { a: source.clone(), b: source })
+}
+
+fn double6<S: Act + Clone>(source: S) -> i64 {
+    double5(Two { a: source.clone(), b: source })
+}
+
+fn double7<S: Act + Clone>(source: S) -> i64 {
+    double6(Two { a: source.clone(), b: source })
+}
+
+fn double8<S: Act + Clone>(source: S) -> i64 {
+    double7(Two { a: source.clone(), b: source })
+}
+
+fn double9<S: Act + Clone>(source: S) -> i64 {
+    double8(Two { a: source.clone(), b: source })
+}
+
+fn double10<S: Act + Clone>(source: S) -> i64 {
+    double9(Two { a: source.clone(), b: source })
+}
+
+fn double11<S: Act + Clone>(source: S) -> i64 {
+    double10(Two { a: source.clone(), b: source })
+}
+
+fn double12<S: Act + Clone>(source: S) -> i64 {
+    double11(Two { a: source.clone(), b: source })
+}
+
+fn double13<S: Act + Clone>(source: S) -> i64 {
+    double12(Two { a: source.clone(), b: source })
+}
+
+fn double14<S: Act + Clone>(source: S) -> i64 {
+    double13(Two { a: source.clone(), b: source })
+}
+
+type Amount {
+    value: i64;
+}
+
+impl Add for Amount {
+    fn add(self, other: Amount) -> Amount {
+        Amount { value: self.value + other.value + double5(1) }
+    }
+}
+
+fn main() {
+    println(double14(1));
+    println((Amount { value: 1 } + Amount { value: 2 }).value);
+}

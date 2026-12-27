@@ -302,6 +302,64 @@ impl LowerCtx<'_> {
         )
     }
 
+    /// The enclosing binders a lambda actor names in its protocol, state or
+    /// body. It is a template over those; naming none, it is an ordinary actor.
+    fn lambda_actor_type_params(
+        &self,
+        span: &Span,
+        handle_ty: &ResolvedTy,
+        state_fields: &[HirField],
+    ) -> Vec<hew_types::ParamHead> {
+        if self.current_fn_type_params.is_empty() {
+            return Vec::new();
+        }
+        let outer = self.mk_key(span);
+        let within = |key: &&SpanKey| {
+            key.module_idx == outer.module_idx && outer.start <= key.start && key.end <= outer.end
+        };
+        let mut named: Vec<Ty> = std::iter::once(handle_ty)
+            .chain(state_fields.iter().map(|field| &field.ty))
+            .map(ResolvedTy::to_ty)
+            .collect();
+        named.extend(
+            self.expr_types
+                .iter()
+                .filter(|(key, _)| within(key))
+                .map(|(_, ty)| ty.clone()),
+        );
+        named.extend(
+            self.call_type_args
+                .iter()
+                .filter(|(key, _)| within(key))
+                .flat_map(|(_, args)| args.iter().cloned()),
+        );
+        // `T.make()` names its binder nowhere else.
+        named.extend(
+            self.method_call_rewrites
+                .iter()
+                .filter(|(key, _)| within(key))
+                .filter_map(|(_, rewrite)| match rewrite {
+                    hew_types::MethodCallRewrite::BinderStaticCall(call) => {
+                        Some(Ty::param(call.self_param))
+                    }
+                    _ => None,
+                }),
+        );
+        // A trait default writes `Self`, which stands for a type that can name
+        // the binders of the impl that inherits it.
+        for ty in &mut named {
+            *ty = ty.substitute_type_params_parallel(&self.default_bindings.checker);
+        }
+        let mut type_params: Vec<_> = self
+            .current_fn_type_params
+            .iter()
+            .copied()
+            .filter(|parameter| named.iter().any(|ty| ty.mentions_type_param(*parameter)))
+            .collect();
+        type_params.sort_unstable_by_key(|parameter| parameter.id);
+        type_params
+    }
+
     /// Build and record the actor declaration one lambda actor lowers to.
     #[expect(
         clippy::too_many_arguments,
@@ -357,15 +415,20 @@ impl LowerCtx<'_> {
             tail: Some(Box::new(body)),
             span: span.clone(),
             exit: None,
+            continues: false,
         };
+        let type_params = self.lambda_actor_type_params(span, handle_ty, &state_fields);
         let id = self.mint_body_item();
+        if self.current_module_idx == 0 && !self.lowering_injected_items {
+            self.root_item_ids.insert(id);
+        }
         self.pending_lambda_actors.push(HirActorDecl {
             id,
             node: self.ids.node(),
             declaration: identity.actor,
             name: identity.path.clone(),
             defining_module: None,
-            type_params: Vec::new(),
+            type_params,
             state_fields,
             init: None,
             mailbox_bounds: None,
@@ -518,7 +581,10 @@ impl LowerCtx<'_> {
     ) -> (HirExprKind, ResolvedTy) {
         let Some(identity) = self
             .lambda_actor_declarations
-            .get(&SpanKey::from(span))
+            .get(&hew_types::actor_protocol::LambdaActorSite {
+                span: self.mk_key(span),
+                default_body: self.current_default_body,
+            })
             .cloned()
         else {
             self.diagnostics.push(HirDiagnostic::new(

@@ -1,0 +1,11 @@
+[[case]]
+id = "projection-recursion-default"
+intent = "A default method recurses through its associated type by dispatch"
+source = "cases/projection-recursion-default.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "3\n4\n"
+exit = 0

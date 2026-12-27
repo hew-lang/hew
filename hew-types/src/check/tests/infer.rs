@@ -18,7 +18,7 @@ fn inferred_literal_result_uses_the_same_width_in_body_signature_and_callers() {
         }
         let start = source.find("500").unwrap();
         assert_eq!(
-            output.expr_types[&SpanKey::from(&(start..start + 3))],
+            output.expr_types[&SpanKey::in_module(&(start..start + 3), 0)],
             Ty::I32
         );
     }
@@ -107,7 +107,7 @@ fn generator_send_obligation_keeps_the_settled_producer_argument() {
     assert!(output.errors.is_empty(), "{:?}", output.errors);
     let call = "require_send(items(7))";
     let start = source.find(call).unwrap();
-    let site = SpanKey::from(&(start..start + call.len()));
+    let site = SpanKey::in_module(&(start..start + call.len()), 0);
     let requirements = &output.suspension_effects.send_obligations[&site];
     assert!(
         matches!(requirements.as_slice(),
@@ -979,7 +979,7 @@ mod binary_chain_facts {
 
     fn span_of(source: &str, text: &str, len: usize) -> SpanKey {
         let start = source.find(text).expect("fragment present");
-        SpanKey::from(&(start..start + len))
+        SpanKey::in_module(&(start..start + len), 0)
     }
 
     fn ty_at(output: &TypeCheckOutput, key: &SpanKey) -> Ty {
@@ -1004,7 +1004,10 @@ mod binary_chain_facts {
             assert_eq!(ty_at(&output, &span_of(source, fragment, 1)), ty);
         }
         let three = source.rfind("3;").expect("last literal");
-        assert_eq!(ty_at(&output, &SpanKey::from(&(three..three + 1))), Ty::I8);
+        assert_eq!(
+            ty_at(&output, &SpanKey::in_module(&(three..three + 1), 0)),
+            Ty::I8
+        );
     }
 
     #[test]
@@ -1081,7 +1084,7 @@ fn literal_use_permutations_preserve_verdict_and_settled_types() {
                     );
                     let initializer_at = source.find(initializer).unwrap();
                     let at = |offset, len| {
-                        output.expr_types[&SpanKey::from(&(offset..offset + len))].clone()
+                        output.expr_types[&SpanKey::in_module(&(offset..offset + len), 0)].clone()
                     };
                     let mut types = vec![at(initializer_at, initializer.len())];
                     if accepted {
@@ -1122,7 +1125,7 @@ fn float_literal_uses_the_widest_peer() {
         assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
         let offset = source.find("7.0").unwrap();
         assert_eq!(
-            output.expr_types[&SpanKey::from(&(offset..offset + 3))],
+            output.expr_types[&SpanKey::in_module(&(offset..offset + 3), 0)],
             Ty::F64
         );
     }
@@ -1141,7 +1144,7 @@ fn inferred_numeric_results_instantiate_each_payload_in_its_own_call() {
         for (call, ty) in [("fee<i16>()", Ty::I16), ("fee<f64>()", Ty::F64)] {
             let offset = source.find(call).unwrap();
             assert_eq!(
-                output.expr_types[&SpanKey::from(&(offset..offset + call.len()))],
+                output.expr_types[&SpanKey::in_module(&(offset..offset + call.len()), 0)],
                 Ty::option(ty)
             );
         }
@@ -1165,7 +1168,7 @@ fn binary_operator_keeps_both_binding_widths_across_permutations() {
                 for (expr, ty) in [("13", Ty::I64), ("15", Ty::I8), ("k + m", Ty::I64)] {
                     let start = source.find(expr).unwrap();
                     assert_eq!(
-                        output.expr_types[&SpanKey::from(&(start..start + expr.len()))],
+                        output.expr_types[&SpanKey::in_module(&(start..start + expr.len()), 0)],
                         ty,
                         "{source}"
                     );
@@ -1213,7 +1216,7 @@ fn main() {
         .filter(|error| error.kind == TypeErrorKind::UndefinedMethod)
     {
         let receiver = error.span.start..error.span.start + 1;
-        assert_eq!(output.expr_types[&SpanKey::from(&receiver)], Ty::I8);
+        assert_eq!(output.expr_types[&SpanKey::in_module(&receiver, 0)], Ty::I8);
     }
 }
 
@@ -1237,7 +1240,7 @@ fn remainder_applies_to_floats_and_num_parameters() {
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
     let start = source.find("10 % 4").unwrap();
     let span = start..start + "10 % 4".len();
-    assert_eq!(output.expr_types[&SpanKey::from(&span)], Ty::F64);
+    assert_eq!(output.expr_types[&SpanKey::in_module(&span, 0)], Ty::F64);
 }
 
 #[test]
@@ -1351,7 +1354,7 @@ fn generator_send_follows_the_frame_through_a_factory_and_pull() {
         ),
     ] {
         let start = source.rfind(&format!("= {expr};")).unwrap() + 2;
-        let ty = &output.resolved_expr_types[&SpanKey::from(&(start..start + expr.len()))];
+        let ty = &output.resolved_expr_types[&SpanKey::in_module(&(start..start + expr.len()), 0)];
         assert_eq!(
             output.type_facts[ty].send,
             crate::SendFact::Known(send),

@@ -2,7 +2,7 @@ import "../../protocol/reject/blanket.hew";
 
 import "../model.hew";
 
-impl Blanket for Widget {
+impl Blanket for Wrapped<i64> {
     pub fn tag(self) -> i64 {
         2
     }

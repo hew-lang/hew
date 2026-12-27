@@ -1,13 +1,12 @@
 //! Generator capture conditions and their exact value provenance.
 
-use super::{
-    effects, Checker, ClosureCaptureFact, HashMap, HashSet, IndirectCallCandidates, MarkerTrait, Ty,
-};
+use super::{effects, Checker, ClosureCaptureFact, HashMap, HashSet, IndirectCallCandidates, Ty};
 
 pub(super) struct GeneratorCaptureScope {
     depth: Option<usize>,
     captures: Vec<Ty>,
     facts: Vec<ClosureCaptureFact>,
+    takes: Vec<super::types::CaptureTake>,
     sources: HashMap<crate::env::TypeBindingId, IndirectCallCandidates>,
     observation: Vec<(
         crate::env::TypeBindingId,
@@ -195,6 +194,7 @@ impl Checker {
             depth: self.lambda_capture_depth.replace(self.env.depth()),
             captures: std::mem::take(&mut self.lambda_captures),
             facts: std::mem::take(&mut self.lambda_capture_facts),
+            takes: std::mem::take(&mut self.capture_takes),
             sources,
             observation,
             frame: self.generator_frame.replace(GeneratorFrameScan {
@@ -241,27 +241,28 @@ impl Checker {
         captures: &[ClosureCaptureFact],
         sources: &HashMap<crate::env::TypeBindingId, IndirectCallCandidates>,
     ) {
-        // An unstarted generator already holds its parameters and captures.
+        // An unstarted generator already holds its parameters and captures. An
+        // associated type is held under its binder, which carries its bounds.
+        let held: Vec<_> = frame_scan
+            .into_iter()
+            .flat_map(|scan| scan.frame)
+            .chain(captures.iter().map(|capture| {
+                (
+                    capture.ty.clone(),
+                    sources
+                        .get(&capture.binding_id)
+                        .cloned()
+                        .unwrap_or_else(IndirectCallCandidates::unknown),
+                )
+            }))
+            .map(|(ty, candidates)| (self.intern_associated_schema_type(&ty), candidates))
+            .collect();
         let frame = self
             .registry
             .generator_frame_types
             .entry(body.clone())
             .or_default();
-        for (ty, candidates) in
-            frame_scan
-                .into_iter()
-                .flat_map(|scan| scan.frame)
-                .chain(captures.iter().map(|capture| {
-                    (
-                        capture.ty.clone(),
-                        sources
-                            .get(&capture.binding_id)
-                            .cloned()
-                            .unwrap_or_else(IndirectCallCandidates::unknown),
-                    )
-                }))
-        {
-            let ty = self.subst.resolve(&ty);
+        for (ty, candidates) in held {
             if ty.contains_generator() && !matches!(ty, Ty::Generator { .. }) {
                 self.generator_frame_sources
                     .entry(body.clone())
@@ -285,6 +286,8 @@ impl Checker {
         self.record_generator_frame(&body, frame_scan, &raw, &previous.sources);
         self.lambda_captures = previous.captures;
         self.lambda_capture_facts = previous.facts;
+        // A generator runs once, so no take in it needs a copy.
+        self.capture_takes = previous.takes;
         self.lambda_capture_depth = previous.depth;
         let observed = self.env.finish_capture_observation(previous.observation);
         let mut seen = HashSet::new();
@@ -293,7 +296,7 @@ impl Checker {
             if !seen.insert(capture.binding_id) {
                 continue;
             }
-            capture.ty = self.subst.resolve(&capture.ty);
+            capture.ty = self.intern_associated_schema_type(&capture.ty);
             capture.value_candidates = previous
                 .sources
                 .get(&capture.binding_id)
@@ -318,9 +321,7 @@ impl Checker {
             // A generator executes once and exclusively owns its capture frame,
             // so lowering extracts every field into the generator's entry scope.
             capture.consumption = crate::ClosureCaptureConsumption::Consumed;
-            capture.is_send = self
-                .registry
-                .implements_marker(&capture.ty, MarkerTrait::Send);
+            capture.is_send = self.type_is_send(&capture.ty);
             capture.is_sync = self.registry.is_sync(&capture.ty);
             // Only `gen { ... }` blocks capture bindings from an enclosing scope;
             // a `gen fn` owns its parameters inside the generator body itself, so

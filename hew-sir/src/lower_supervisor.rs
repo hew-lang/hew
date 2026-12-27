@@ -67,10 +67,11 @@ impl InstanceService<'_> {
         if instance.args.len() != source.type_params.len() {
             return Err("supervisor instance type arguments differ from its declaration".into());
         }
-        let substitution = TypeSubstitution {
-            params: source.type_params.clone(),
-            args: instance.args,
-        };
+        let substitution = TypeSubstitution::for_declaration(
+            &self.checked_facts,
+            &source.type_params,
+            &instance.args,
+        )?;
         let strategy = match source.strategy {
             None | Some(hew_hir::HirSupervisorStrategy::OneForOne) => SemRestartStrategy::OneForOne,
             Some(hew_hir::HirSupervisorStrategy::OneForAll) => SemRestartStrategy::OneForAll,
@@ -314,10 +315,6 @@ impl InstanceService<'_> {
         suffix: &str,
         substitution: &TypeSubstitution,
     ) -> Result<CallableId, SirLoweringError> {
-        let id = CallableId(
-            u32::try_from(self.table.callables.len())
-                .map_err(|_| SirLoweringError::from("callable count exceeds u32"))?,
-        );
         let result_ty = substitution.apply(&expression.ty);
         let span = expression.span.clone();
         let function = HirFn {
@@ -349,6 +346,7 @@ impl InstanceService<'_> {
                 ty: result_ty.clone(),
                 span: span.clone(),
                 exit: None,
+                continues: false,
             },
             span,
             is_generator: false,
@@ -388,6 +386,11 @@ impl InstanceService<'_> {
             return_ty: result_ty,
         };
         self.require_signature_shapes(&signature)?;
+        // Admitting a parameter's facts can admit its authored Clone first.
+        let id = CallableId(
+            u32::try_from(self.table.callables.len())
+                .map_err(|_| SirLoweringError::from("callable count exceeds u32"))?,
+        );
         self.table.callables.push(SemCallable {
             id,
             function: source.id,
@@ -611,12 +614,13 @@ impl Builder<'_, '_> {
             enclosing: self.callable.id,
             site: expression.node,
         };
-        let substitution = TypeSubstitution {
-            params: source.type_params.clone(),
-            args: crate::actor::local_actor_instance(&owner_ty)
+        let substitution = TypeSubstitution::for_declaration(
+            &self.service.checked_facts,
+            &source.type_params,
+            &crate::actor::local_actor_instance(&owner_ty)
                 .ok_or(SirLoweringError::from("missing supervisor instance"))?
                 .args,
-        };
+        )?;
         let spawn = self.service.register_supervisor_expression(
             supervisor,
             &source,

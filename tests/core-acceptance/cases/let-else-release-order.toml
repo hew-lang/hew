@@ -1,0 +1,11 @@
+[[case]]
+id = "let-else-release-order"
+intent = "let ... else opens no block, so every defer of its block runs before any local of the block closes"
+source = "cases/let-else-release-order.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "rest defer 1\nouter defer\nclose 201\nclose 1\nclose 101\n303\nouter defer\nclose 101\n-1\nrest defer 2\nouter defer\nclose 202\nclose 102\n306\nclose 2\nrest defer 3\nouter defer\nclose 203\nclose 103\n309\ndefer 2 4 5\ndefer 1 4\ndefer 0\nclose 303\nclose 302\nclose 301\n301 302 303 4 5\nclose 5\nclose 4\ndefer 2 6 7\ndefer 1 6\ndefer 0\nclose 303\nclose 302\nclose 301\nearly\nclose 7\nclose 6\ndefer 1 8\ndefer 0\nclose 302\nclose 301\nno second\nclose 8\nrest defer 9\nouter defer\nclose 401\n410\nclose 9\nrest defer 10\nouter defer\nclose 401\n411\nclose 10\nouter defer\nclose 401\n0\nrest defer 11\nouter defer 0\nclose 600\nclose 500\n1102\nrest defer 11\nouter defer 1\nclose 601\nclose 501\nrest defer 11\nouter defer 2\nclose 602\nclose 502\nclose 11\nrest defer 12\nouter defer\nclose 702\nclose 701\n1416\nrest defer 12\nouter defer\nclose 702\nclose 701\n1417\nclose 12\nrest defer 13\nouter defer\nclose 802\nclose 801\nclose 13\n-5\nchild 1803\nrest defer 14\nouter defer\nclose 902\nclose 901\nafter scope\nclose 14\nrest defer 15\nclose 1001\n1001\nclose 15\n10\nclose 16\nclose 1101\n1118\n"
+exit = 0

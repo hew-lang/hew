@@ -1,0 +1,35 @@
+// A container of an associated type has only the capabilities its trait declares.
+trait Src {
+    type Item;
+    fn get(self) -> Self.Item;
+}
+
+trait Copied {
+    type Item: Clone;
+}
+
+trait Same {
+    type Item: Eq;
+}
+
+type List<W> {
+    inner: W;
+}
+
+impl<W: Src> Copied for List<W> {
+    type Item = Vec<W.Item>;
+}
+
+type Table<W> {
+    inner: W;
+}
+
+impl<W: Src> Copied for Table<W> {
+    type Item = HashMap<string, W.Item>;
+}
+
+impl<W: Src> Same for Table<W> {
+    type Item = Option<W.Item>;
+}
+
+fn main() {}

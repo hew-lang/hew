@@ -1,0 +1,13 @@
+[[case]]
+id = "trait-nesting-depth-limit"
+intent = "A generic call chain runs with a type at the deepest nesting a trait call supports"
+source = "cases/trait-nesting-depth-limit.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+exit = 0
+stdout = """
+69
+"""

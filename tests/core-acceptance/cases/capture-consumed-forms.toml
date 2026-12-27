@@ -1,0 +1,11 @@
+[[case]]
+id = "capture-consumed-forms"
+intent = "Every form that takes a captured resource runs once and closes the resource exactly once"
+source = "cases/capture-consumed-forms.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "give\nunlock 1\ngive\nunlock 2\n2\ngive\nunlock 3\n1\ngive\nunlock 4\ngive\nunlock 5\n2\ngive\nunlock 6\n1\ngive\nunlock 7\n1\n3\ngive\nunlock 31\n1\nunlock 32\n132\ngive\nunlock 8\n6\ngive\nunlock 11\ngive\nunlock 12\n2\ngive\nunlock 13\n1\ngive\nunlock 14\ngive\nunlock 15\n2\ngive\nunlock 16\n1\ngive\nunlock 17\n1\ngive\nunlock 18\n6\ngive\n1\ngive\nunlock 41\nunlock 42\n1\ngive\nunlock 44\nunlock 43\n1\ngive\nunlock 45\n1\nunlock 46\n7\nunlock 22\nunlock 21\n242\ngive\nunlock 51\n1\n0\nunlock 52\n52\ngive\nunlock 53\n1\ngive\ngive\n2\nunlock 9\n9\nunlock 10\n1\n"
+exit = 0

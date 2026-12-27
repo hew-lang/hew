@@ -1,0 +1,22 @@
+[[case]]
+id = "trait-default-bounds-reject"
+intent = "A trait default uses only the bounds its trait declares on an abstract type"
+source = "cases/trait-default-bounds-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 8
+column = 12
+
+[[case.expected.diagnostics]]
+code = "E_UNDEFINED_METHOD"
+line = 11
+column = 9
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 14
+column = 9

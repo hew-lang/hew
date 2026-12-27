@@ -805,6 +805,12 @@ jobs:
       - name: Run documentation examples
         if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' }}
         run: make -o hew-native test-doc-examples
+      # The release's build-docs job runs the same target on the release
+      # archive; checking every reference link here keeps a broken anchor out
+      # of main.
+      - name: Generate the API reference and check its links
+        if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' }}
+        run: make build-docs-reference DOCS_HEW=target/debug/hew DOCS_OUTPUT_DIR="${{ runner.temp }}/docs-reference"
 
   # The workspace test programs, compiled once for every nextest shard.
   nextest-build:

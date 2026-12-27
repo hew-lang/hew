@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-predicate-supertrait"
+intent = "A trait whose supertrait is `Serializable` or `Clone` accepts every type the predicate holds of, derived or written, as the bound itself would."
+source = "cases/trait-predicate-supertrait.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "plain 1 a\ntext b\nreal 2.5\n2\n"
+exit = 0

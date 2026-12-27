@@ -1145,21 +1145,21 @@ impl CollisionResult {
         output.errors
     );
     let left_id = output
-        .impl_method_declaration_ids
-        .get("left.render.CollisionResult::echo")
+        .sigs()
+        .test_declaration("left.render.CollisionResult::echo")
         .expect("left emitted impl symbol");
     let right_id = output
-        .impl_method_declaration_ids
-        .get("right.render.CollisionResult::echo")
+        .sigs()
+        .test_declaration("right.render.CollisionResult::echo")
         .expect("right emitted impl symbol");
     assert_ne!(left_id, right_id);
     assert!(output
         .defs
-        .path(*left_id)
+        .path(left_id)
         .starts_with("left.render.CollisionResult::<impl "));
     assert!(output
         .defs
-        .path(*right_id)
+        .path(right_id)
         .starts_with("right.render.CollisionResult::<impl "));
 }
 

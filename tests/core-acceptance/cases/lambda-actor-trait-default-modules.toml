@@ -1,0 +1,11 @@
+[[case]]
+id = "lambda-actor-trait-default-modules"
+intent = "Impls in the trait's module, the root and another module inherit one trait default holding a lambda actor; each runs its own copy."
+source = "fixtures/lambda-actor-trait-default-modules/main.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "4\n3\n10\n"
+exit = 0

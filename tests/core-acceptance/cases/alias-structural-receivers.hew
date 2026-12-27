@@ -1,0 +1,87 @@
+trait Named {
+    fn name(self) -> string;
+
+    fn twice(self) -> string {
+        f"{self.name()} {self.name()}"
+    }
+}
+
+trait Swap {
+    fn swapped(self) -> string;
+
+    fn swap(var self);
+}
+
+trait Label {
+    fn name(self) -> string;
+}
+
+type Point = (i64, i64);
+
+type Spot = Point;
+
+type Row = [i64; 2];
+
+type Num = i64;
+
+type Pair<T> = (T, T);
+
+impl Named for (i64, i64) {
+    fn name(self) -> string {
+        f"pair {self.0}"
+    }
+}
+
+impl Named for [i64; 2] {
+    fn name(self) -> string {
+        f"row {self[0]}"
+    }
+}
+
+impl Named for i64 {
+    fn name(self) -> string {
+        f"num {self}"
+    }
+}
+
+impl<T: Named> Swap for (T, T) {
+    fn swapped(self) -> string {
+        f"{self.1.name()}, {self.0.name()}"
+    }
+
+    fn swap(var self) {
+        self = (self.1, self.0);
+    }
+}
+
+impl Label for Num {
+    fn name(self) -> string {
+        "label"
+    }
+}
+
+fn bound<T: Named>(value: T) -> string {
+    value.name()
+}
+
+fn main() {
+    let point: Point = (1, 2);
+    let spot: Spot = (3, 4);
+    let row: Row = [5, 6];
+    let num: Num = 7;
+    println(f"{point.name()}, {spot.name()}, {row.name()}");
+    println(f"{point.twice()}, {spot.twice()}, {row.twice()}, {num.twice()}");
+    println(f"{Named.name(point)}, {Named.name(spot)}, {Named.name(row)}, {Named.name(num)}");
+    println(f"{bound(point)}, {bound(spot)}, {bound(row)}, {bound(num)}");
+    let objects: Vec<dyn Named> = [point, spot, row, num];
+    for object in objects {
+        println(object.name());
+    }
+    var pair: Pair<i64> = (8, 9);
+    println(pair.swapped());
+    pair.swap();
+    println(pair.swapped());
+
+    // The alias's own impl answers first; the target's is reached by trait name.
+    println(f"{num.name()}, {Label.name(num)}, {Named.name(num)}");
+}

@@ -27,8 +27,8 @@ fn main() {
 
 ## How to fix
 
-Call the method through the trait that declares the one you mean, or bound
-the parameter by only the trait it needs.
+Name the trait you mean: `Trait.method(value)` calls that trait's method. Or
+bound the parameter by only the trait it needs.
 
 ```hew
 trait Named { fn name(self) -> string; }
@@ -38,8 +38,9 @@ type Item { id: i64; }
 impl Named for Item { fn name(self) -> string { "named" } }
 impl Labelled for Item { fn name(self) -> string { "labelled" } }
 
-fn show<T: Named>(value: T) {
-    println(value.name());
+fn show<T: Named + Labelled>(value: T) {
+    println(Named.name(value));
+    println(Labelled.name(value));
 }
 
 fn main() {

@@ -1,0 +1,27 @@
+pub trait Area {
+    fn measure(self) -> i64;
+}
+
+impl Area for (i64, i64) {
+    pub fn measure(self) -> i64 {
+        self.0 * self.1
+    }
+}
+
+trait Hidden {
+    fn hidden(self) -> i64;
+}
+
+impl Hidden for (i64, i64) {
+    fn hidden(self) -> i64 {
+        self.0 - self.1
+    }
+}
+
+pub fn area_of<T: Area>(value: T) -> i64 {
+    value.measure()
+}
+
+pub fn difference(value: (i64, i64)) -> i64 {
+    value.hidden()
+}

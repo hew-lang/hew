@@ -1,0 +1,207 @@
+// An adaptor's associated type can project its own parameter, as in
+// `type Item = W.Item`. The trait's defaults work on such an impl whether or
+// not anything calls them.
+
+trait Walk {
+    type Item;
+    fn at(self) -> Self.Item;
+    fn size(self) -> i64 {
+        1
+    }
+    fn one(self) -> Self.Item {
+        let item: Self.Item = self.at();
+        item
+    }
+    fn twice(self) -> Vec<Self.Item> {
+        [self.at(), self.one()]
+    }
+}
+
+impl Walk for i64 {
+    type Item = string;
+    fn at(self) -> string {
+        f"n{self}"
+    }
+}
+
+type Pass<W> {
+    inner: W;
+}
+
+impl<W: Walk> Walk for Pass<W> {
+    type Item = W.Item;
+    fn at(self) -> W.Item {
+        self.inner.at()
+    }
+}
+
+type Pair<W> {
+    inner: W;
+}
+
+impl<W: Walk> Walk for Pair<W> {
+    type Item = Vec<W.Item>;
+    fn at(self) -> Vec<W.Item> {
+        [self.inner.at(), self.inner.at()]
+    }
+}
+
+trait Named: Walk {
+    fn name(self) -> string;
+}
+
+impl Named for i64 {
+    fn name(self) -> string {
+        "integer"
+    }
+}
+
+type Labelled<N> {
+    inner: N;
+}
+
+// `Item` belongs to a trait that the bound extends.
+impl<N: Named> Walk for Labelled<N> {
+    type Item = (string, N.Item);
+    fn at(self) -> (string, N.Item) {
+        (self.inner.name(), self.inner.at())
+    }
+}
+
+// Nothing calls a default of this trait.
+trait Quiet {
+    type Item;
+    fn quiet(self) -> Self.Item;
+    fn unused(self) -> Self.Item {
+        self.quiet()
+    }
+}
+
+impl Quiet for i64 {
+    type Item = i64;
+    fn quiet(self) -> i64 {
+        self
+    }
+}
+
+impl<W: Quiet> Quiet for Pass<W> {
+    type Item = W.Item;
+    fn quiet(self) -> W.Item {
+        self.inner.quiet()
+    }
+}
+
+trait Peek {
+    type Item;
+    fn first(self) -> Option<Self.Item>;
+    fn tag(self) -> i64 {
+        9
+    }
+}
+
+type Cursor<I> {
+    inner: I;
+}
+
+impl<I: Iterator> Peek for Cursor<I> {
+    type Item = I.Item;
+    fn first(self) -> Option<I.Item> {
+        .None
+    }
+}
+
+trait Inner {
+    type Item;
+    fn item(self) -> Self.Item;
+}
+
+impl Inner for i64 {
+    type Item = i64;
+    fn item(self) -> i64 {
+        self + 1
+    }
+}
+
+type Slot<T> {
+    v: T;
+}
+
+trait Outer {
+    type In: Inner;
+    fn inn(self) -> Self.In;
+    fn probe(self) -> i64 {
+        let _item = self.inn().item();
+        3
+    }
+}
+
+impl<T: Clone + Inner> Outer for Slot<T> {
+    type In = T;
+    fn inn(self) -> T {
+        self.v.clone()
+    }
+}
+
+trait Hold<K: Inner> {
+    fn held(self) -> K;
+    fn check(self) -> i64 {
+        let _item = self.held().item();
+        4
+    }
+}
+
+impl<T: Clone + Inner> Hold<T> for Slot<T> {
+    fn held(self) -> T {
+        self.v.clone()
+    }
+}
+
+trait Convert<K> {
+    type Out;
+    fn convert(self, by: K) -> Self.Out;
+    fn again(self, by: K) -> Self.Out {
+        self.convert(by)
+    }
+}
+
+impl Convert<i64> for i64 {
+    type Out = string;
+    fn convert(self, by: i64) -> string {
+        f"{self}+{by}"
+    }
+}
+
+impl Convert<string> for i64 {
+    type Out = i64;
+    fn convert(self, by: string) -> i64 {
+        self + by.len()
+    }
+}
+
+impl<T: Convert<string>> Convert<string> for Slot<T> {
+    type Out = T.Out;
+    fn convert(self, by: string) -> T.Out {
+        self.v.convert(by)
+    }
+}
+
+fn walked<W: Walk>(value: W) -> W.Item {
+    value.one()
+}
+
+fn main() {
+    println(Pass { inner: 7 }.at());
+    println(Pass { inner: 7 }.size());
+    println(Pass { inner: Pass { inner: 8 } }.twice()[1]);
+    println(Pair { inner: 5 }.one()[1]);
+    println(Pair { inner: Pass { inner: 4 } }.twice()[1][0]);
+    println(walked(Pass { inner: Pair { inner: 3 } })[0]);
+    println(Labelled { inner: 2 }.one().1);
+    println(Pass { inner: 6 }.quiet());
+    let cursor = Cursor { inner: [1, 2].iter() };
+    println(cursor.first().is_none());
+    println(cursor.tag());
+    println(Slot { v: 1 }.probe());
+    println(Slot { v: 1 }.check());
+    println(Slot { v: 10 }.again("abc"));
+}

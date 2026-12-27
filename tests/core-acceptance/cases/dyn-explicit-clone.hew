@@ -1,0 +1,70 @@
+// An explicit `.clone()` of a trait object runs the payload's Clone at the
+// call and gives the copy a box of its own. An ordinary copy still shares
+// the box until a write or a consuming call needs a payload of its own.
+trait Counter {
+    fn read(self) -> i64;
+    fn bump(var self);
+    fn take(consume self) -> i64;
+}
+
+type Count {
+    n: i64;
+}
+
+impl Clone for Count {
+    fn clone(self) -> Count {
+        println(f"clone {self.n}");
+        Count { n: self.n + 100 }
+    }
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+    fn bump(var self) {
+        self.n = self.n + 1;
+    }
+    fn take(consume self) -> i64 {
+        self.n
+    }
+}
+
+fn make(n: i64) -> dyn (Counter + Clone) {
+    Count { n: n }
+}
+
+fn dup(x: dyn (Counter + Clone)) -> i64 {
+    let y = x.clone();
+    y.read()
+}
+
+fn main() {
+    println("-- sole owner");
+    let sole = make(1);
+    println(sole.clone().read());
+
+    println("-- kept source");
+    let kept = make(2);
+    let copy = kept.clone();
+    println(copy.read() + kept.read());
+
+    println("-- consumed copy");
+    let source = make(3);
+    let consumed = source.clone();
+    println(consumed.take());
+    println(source.read());
+
+    println("-- written copy");
+    let base = make(4);
+    var written = base.clone();
+    written.bump();
+    println(written.read());
+    println(base.read());
+
+    println("-- borrowed parameter");
+    println(dup(make(5)));
+    let live = make(6);
+    println(dup(live));
+    println(live.read());
+}

@@ -843,6 +843,17 @@ fn main() {
     );
 }
 
+/// The program has no finite set of instances, and nothing else is wrong.
+fn assert_only_specialization_limit(output: &crate::check::TypeCheckOutput) {
+    let kinds: Vec<_> = output.errors.iter().map(|error| &error.kind).collect();
+    assert_eq!(
+        kinds,
+        [&crate::error::TypeErrorKind::SpecializationLimit],
+        "{:?}",
+        output.errors
+    );
+}
+
 #[test]
 fn effect_graph_ignores_irrelevant_growing_generic_arguments() {
     let source = r"
@@ -852,7 +863,7 @@ fn recurse<T>(n: i64) {
 fn main() { recurse<i64>(1); }
 ";
     let output = check_source(source);
-    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    assert_only_specialization_limit(&output);
     for expression in ["recurse<Vec<T>>(n - 1)", "recurse<i64>(1)"] {
         assert_eq!(
             call_effects(&output, source, expression),
@@ -1780,7 +1791,7 @@ fn irrelevant_growing_generic_with_callable_keeps_finite_origin_environment() {
                       let g: fn() -> i64 = || recurse<i64>(1, || 42);\n\
                   }\n";
     let output = check_source(source);
-    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+    assert_only_specialization_limit(&output);
 }
 
 #[test]

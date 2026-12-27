@@ -1,0 +1,12 @@
+[[case]]
+id = "dyn-clone-chain-long"
+intent = "An authored Clone recursing through a 1,000-link trait-object chain completes on every engine that gives Clone's recursion enough stack, past the VM's host stack."
+source = "cases/dyn-clone-chain.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+argv = ["1000"]
+
+[case.expected]
+stdout = "cloned 1000 0\nwritten 1000 0\n"
+exit = 0

@@ -1,8 +1,10 @@
+import "../../data/model.hew";
+
 pub trait Blanket {
     fn tag(self) -> i64;
 }
 
-impl<T> Blanket for T {
+impl<T> Blanket for Wrapped<T> {
     pub fn tag(self) -> i64 {
         1
     }

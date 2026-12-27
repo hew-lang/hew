@@ -1,0 +1,389 @@
+// The compiler calls the methods of these traits itself, so each has one
+// signature. A program that never uses the impl is refused too.
+type Hash1 {
+    a: i64;
+}
+
+impl Hash for Hash1 {
+    fn hash(self) -> u64 {
+        7
+    }
+}
+
+type Hash2 {
+    a: i64;
+}
+
+impl Hash for Hash2 {
+    fn hash(self, seed: i64) -> i64 {
+        seed
+    }
+}
+
+type Hash3 {
+    a: i64;
+}
+
+impl Hash for Hash3 {
+    fn hash(var self) -> i64 {
+        7
+    }
+}
+
+type Hash4 {
+    a: i64;
+}
+
+impl Hash for Hash4 {
+    fn hash(consume self) -> i64 {
+        7
+    }
+}
+
+type Hash5 {
+    a: i64;
+}
+
+impl Hash for Hash5 {
+    fn hash<T>(self) -> i64 {
+        7
+    }
+}
+
+type Eq6 {
+    a: i64;
+}
+
+impl Eq for Eq6 {
+    fn eq(self, other: Self) -> i64 {
+        other.a
+    }
+}
+
+type Eq7 {
+    a: i64;
+}
+
+impl Eq for Eq7 {
+    fn eq(self, other: i64) -> bool {
+        self.a == other
+    }
+}
+
+type Eq8 {
+    a: i64;
+}
+
+impl Eq for Eq8 {
+    fn eq(var self, other: Self) -> bool {
+        self.a == other.a
+    }
+}
+
+type Eq9 {
+    a: i64;
+}
+
+impl Eq for Eq9 {
+    fn eq(consume self, other: Self) -> bool {
+        self.a == other.a
+    }
+}
+
+type Eq10 {
+    a: i64;
+}
+
+impl Eq for Eq10 {
+    fn eq(self, consume other: Self) -> bool {
+        self.a == other.a
+    }
+}
+
+type Eq11 {
+    a: i64;
+}
+
+impl Eq for Eq11 {
+    fn eq<T>(self, other: Self) -> bool {
+        self.a == other.a
+    }
+}
+
+type Ord12 {
+    a: i64;
+}
+
+impl Ord for Ord12 {
+    fn lt(self, other: Self) -> i64 {
+        other.a
+    }
+
+    fn le(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn gt(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn ge(self, other: Self) -> bool {
+        self.a == other.a
+    }
+}
+
+type Ord13 {
+    a: i64;
+}
+
+impl Ord for Ord13 {
+    fn lt(self, other: i64) -> bool {
+        self.a == other
+    }
+
+    fn le(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn gt(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn ge(self, other: Self) -> bool {
+        self.a == other.a
+    }
+}
+
+type Ord14 {
+    a: i64;
+}
+
+impl Ord for Ord14 {
+    fn lt(var self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn le(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn gt(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn ge(self, other: Self) -> bool {
+        self.a == other.a
+    }
+}
+
+type Ord15 {
+    a: i64;
+}
+
+impl Ord for Ord15 {
+    fn lt<T>(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn le(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn gt(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn ge(self, other: Self) -> bool {
+        self.a == other.a
+    }
+}
+
+type PartialOrd16 {
+    a: i64;
+}
+
+impl PartialOrd for PartialOrd16 {
+    fn lt(self, other: Self) -> i64 {
+        other.a
+    }
+
+    fn le(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn gt(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn ge(self, other: Self) -> bool {
+        self.a == other.a
+    }
+}
+
+type PartialOrd17 {
+    a: i64;
+}
+
+impl PartialOrd for PartialOrd17 {
+    fn lt(self, other: i64) -> bool {
+        self.a == other
+    }
+
+    fn le(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn gt(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn ge(self, other: Self) -> bool {
+        self.a == other.a
+    }
+}
+
+type PartialOrd18 {
+    a: i64;
+}
+
+impl PartialOrd for PartialOrd18 {
+    fn lt(var self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn le(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn gt(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn ge(self, other: Self) -> bool {
+        self.a == other.a
+    }
+}
+
+type PartialOrd19 {
+    a: i64;
+}
+
+impl PartialOrd for PartialOrd19 {
+    fn lt<T>(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn le(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn gt(self, other: Self) -> bool {
+        self.a == other.a
+    }
+
+    fn ge(self, other: Self) -> bool {
+        self.a == other.a
+    }
+}
+
+type Display20 {
+    a: i64;
+}
+
+impl Display for Display20 {
+    fn fmt(self) -> i64 {
+        self.a
+    }
+}
+
+type Display21 {
+    a: i64;
+}
+
+impl Display for Display21 {
+    fn fmt(self, width: i64) -> string {
+        f"{width}"
+    }
+}
+
+type Display22 {
+    a: i64;
+}
+
+impl Display for Display22 {
+    fn fmt(var self) -> string {
+        "x"
+    }
+}
+
+type Display23 {
+    a: i64;
+}
+
+impl Display for Display23 {
+    fn fmt(consume self) -> string {
+        "x"
+    }
+}
+
+type Display24 {
+    a: i64;
+}
+
+impl Display for Display24 {
+    fn fmt<T>(self) -> string {
+        "x"
+    }
+}
+
+type Clone25 {
+    a: i64;
+}
+
+impl Clone for Clone25 {
+    fn clone(self) -> i64 {
+        self.a
+    }
+}
+
+type Clone26 {
+    a: i64;
+}
+
+impl Clone for Clone26 {
+    fn clone(self, by: i64) -> Self {
+        Clone26 { a: by }
+    }
+}
+
+type Clone27 {
+    a: i64;
+}
+
+impl Clone for Clone27 {
+    fn clone(var self) -> Self {
+        Clone27 { a: self.a }
+    }
+}
+
+type Clone28 {
+    a: i64;
+}
+
+impl Clone for Clone28 {
+    fn clone(consume self) -> Self {
+        Clone28 { a: self.a }
+    }
+}
+
+type Clone29 {
+    a: i64;
+}
+
+impl Clone for Clone29 {
+    fn clone<T>(self) -> Self {
+        Clone29 { a: self.a }
+    }
+}
+
+fn main() {}

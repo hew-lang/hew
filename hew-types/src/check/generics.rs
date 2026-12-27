@@ -1,5 +1,5 @@
 use super::effects::{SendOperand, SendProjection};
-use super::types::MethodReceiver;
+use super::types::{GenericRequirementKind, MethodReceiver};
 #[allow(
     clippy::wildcard_imports,
     reason = "submodules mirror the legacy check namespace during the split"
@@ -112,20 +112,13 @@ impl Checker {
                     .zip(bound.args.iter().cloned())
             })
             .collect();
+        let owners: Vec<_> = self.trait_closure(trait_id).into_iter().collect();
         for parameter in &mut sig.params {
-            *parameter = parameter.map(|ty| ty.substitute_type_params_parallel(&substitutions));
+            *parameter = parameter
+                .map(|ty| substitute_trait_object_bound(ty, &owners, bound, &substitutions));
         }
-        sig.return_type = sig
-            .return_type
-            .substitute_type_params_parallel(&substitutions);
-        for owner in self.trait_closure(trait_id) {
-            for param_ty in &mut sig.params {
-                *param_ty =
-                    param_ty.map(|ty| substitute_trait_object_assoc_bindings(ty, owner, bound));
-            }
-            sig.return_type =
-                substitute_trait_object_assoc_bindings(&sig.return_type, owner, bound);
-        }
+        sig.return_type =
+            substitute_trait_object_bound(&sig.return_type, &owners, bound, &substitutions);
         // Providers are ordinary generic functions with an explicit receiver
         // type argument. Keep that substitution separate from the method's
         // associated-type binding projection, which matches declaration Self.
@@ -139,10 +132,7 @@ impl Checker {
         }
         for provider in sig.param_defaults.iter_mut().flatten() {
             for argument in &mut provider.type_args {
-                for owner in self.trait_closure(trait_id) {
-                    *argument = substitute_trait_object_assoc_bindings(argument, owner, bound);
-                }
-                *argument = argument.substitute_type_params_parallel(&substitutions);
+                *argument = substitute_trait_object_bound(argument, &owners, bound, &substitutions);
             }
         }
     }
@@ -345,25 +335,47 @@ impl Checker {
     pub(super) fn enforce_receiver_obligations(
         &mut self,
         sig: &FnSig,
+        type_args: &[Ty],
         method: &str,
         owner: &str,
         span: &Span,
     ) {
         let origin = format!("{owner}::{method}");
+        // An obligation may name the signature's remaining binders, such as
+        // the impl's `T` in a default's `Self = W<T>`; this call fixes them.
+        let subst_map: HashMap<crate::ParamHead, Ty> = sig
+            .type_params
+            .iter()
+            .zip(type_args)
+            .map(|(parameter, argument)| (*parameter, self.subst.resolve(argument)))
+            .collect();
         for obligation in &sig.receiver_obligations {
             let mut bounds = ParamBounds::default();
             bounds.push(obligation.param.id, obligation.bound.clone());
+            let bounds = bounds.map_types(|ty| ty.substitute_type_params_parallel(&subst_map));
+            let arg = obligation.arg.substitute_type_params_parallel(&subst_map);
             self.enforce_named_type_param_bounds(
                 &[obligation.param],
                 &bounds,
-                std::slice::from_ref(&obligation.arg),
+                std::slice::from_ref(&arg),
                 span,
                 Some(&origin),
             );
         }
+        if let Some(obligation) = &sig.default_supertraits {
+            let receiver = obligation.arg.substitute_type_params_parallel(&subst_map);
+            let receiver = self.subst.resolve(&receiver);
+            let mut bound = obligation.bound.clone();
+            for argument in &mut bound.args {
+                *argument = self
+                    .subst
+                    .resolve(&argument.substitute_type_params_parallel(&subst_map));
+            }
+            self.require_bound_supertraits(&bound, &receiver, span);
+        }
     }
 
-    fn instantiate_bounds(
+    pub(super) fn instantiate_bounds(
         &self,
         type_params: &[crate::ParamHead],
         bounds: &ParamBounds,
@@ -455,36 +467,19 @@ impl Checker {
         required_by: Option<&str>,
         params: &[crate::CallableParameter<Ty>],
     ) {
-        for param in self.associated_schema_parameters.binders(type_params) {
+        for param in self.registry.associated_types.binders(type_params) {
             let param_bounds: Vec<TraitRef> = bounds.of(param.id).cloned().collect();
             if param_bounds.is_empty() {
                 continue;
             }
-            let argument_of = |parameter| {
-                type_params
+            let type_arg = (type_args.len() >= type_params.len()).then(|| {
+                let substitutions = type_params
                     .iter()
-                    .position(|known| *known == parameter)
-                    .and_then(|index| type_args.get(index))
-            };
-            let type_arg = if let Some(((base, trait_id, associated), args)) = self
-                .associated_schema_parameters
-                .projection_for_id(param.id)
-            {
-                argument_of(base).map(|argument| {
-                    let substitutions = type_params
-                        .iter()
-                        .copied()
-                        .zip(type_args.iter().cloned())
-                        .collect();
-                    let args = super::generic_schema::substitute_projection_arguments(
-                        args,
-                        &substitutions,
-                    );
-                    self.project_associated_type(argument, trait_id, &args, associated)
-                })
-            } else {
-                argument_of(param).cloned()
-            };
+                    .copied()
+                    .zip(type_args.iter().cloned())
+                    .collect();
+                self.instantiate_schema_type(&Ty::param(param), &substitutions)
+            });
             let Some(type_arg) = type_arg else {
                 continue;
             };
@@ -522,6 +517,7 @@ impl Checker {
                         .any(|bound| self.trait_marker(bound.trait_id) == Some(MarkerTrait::Eq)))
             {
                 self.deferred_bound_checks.push(DeferredBoundCheck {
+                    owner: self.current_callable_declaration(),
                     type_param: param,
                     bounds: param_bounds,
                     type_arg: type_arg.clone(),
@@ -547,6 +543,7 @@ impl Checker {
             // bounds are decided with it.
             if resolved_arg.contains_open_literal() {
                 self.deferred_bound_checks.push(DeferredBoundCheck {
+                    owner: self.current_callable_declaration(),
                     type_param: param,
                     bounds: param_bounds,
                     type_arg,
@@ -559,15 +556,35 @@ impl Checker {
                 });
                 continue;
             }
+            let argument = self.bound_argument_span(params, param, span);
             self.report_unsatisfied_type_param_bounds(
                 param,
                 &param_bounds,
                 &resolved_arg,
-                span,
+                (span, &argument),
                 required_by,
                 &send_operands,
             );
         }
+    }
+
+    /// The argument whose type `param` came from, where the call names one.
+    fn bound_argument_span(
+        &self,
+        params: &[crate::CallableParameter<Ty>],
+        param: crate::ParamHead,
+        call: &Span,
+    ) -> Span {
+        params
+            .iter()
+            .position(|formal| Self::ty_mentions_type_params(&formal.ty, &[param]))
+            .and_then(|slot| {
+                self.bound_argument_spans
+                    .iter()
+                    .find(|(known, _)| *known == slot)
+                    .map(|(_, argument)| argument.clone())
+            })
+            .unwrap_or_else(|| call.clone())
     }
 
     pub(super) fn drain_deferred_bound_checks(&mut self) {
@@ -581,17 +598,19 @@ impl Checker {
             }
             let module_idx = std::mem::replace(&mut self.current_module_idx, entry.module_idx);
             let source_module = std::mem::replace(&mut self.current_module, entry.source_module);
+            let owner = std::mem::replace(&mut self.checking_declaration, entry.owner);
             self.current_type_param_bounds.push(entry.scope_bounds);
             self.pin_bound_only_trait_arguments(&entry.bounds, &resolved_arg);
             self.report_unsatisfied_type_param_bounds(
                 entry.type_param,
                 &entry.bounds,
                 &resolved_arg,
-                &entry.span,
+                (&entry.span, &entry.span),
                 entry.required_by.as_deref(),
                 &entry.send_operands,
             );
             self.current_type_param_bounds.pop();
+            self.checking_declaration = owner;
             self.current_module_idx = module_idx;
             self.current_module = source_module;
         }
@@ -602,7 +621,7 @@ impl Checker {
         param: crate::ParamHead,
         bounds: &[TraitRef],
         resolved_arg: &Ty,
-        span: &Span,
+        (span, argument): (&Span, &Span),
         required_by: Option<&str>,
         send_operands: &[SendOperand],
     ) {
@@ -623,16 +642,27 @@ impl Checker {
                 self.record_send_obligation(resolved_arg, span, send_operands);
                 continue;
             }
-            if self.type_satisfies_bound(resolved_arg, bound) {
+            self.trait_proof_limit_reached = false;
+            let satisfied = self.at_proof_site(span, |checker| {
+                checker.prove_with_clones(span, |checker| {
+                    checker.type_satisfies_bound(resolved_arg, bound)
+                })
+            });
+            if !satisfied && self.trait_proof_limit_reached {
+                continue;
+            }
+            if satisfied {
                 if marker == Some(MarkerTrait::Send) {
                     self.record_send_obligation(resolved_arg, span, send_operands);
                 }
+                self.prove_supertrait_clone(bound.trait_id, resolved_arg, span);
                 self.report_missing_dispatchable_supertrait_impls(
                     param,
                     bound.trait_id,
                     resolved_arg,
                     span,
                 );
+                self.require_bound_supertraits(bound, resolved_arg, argument);
                 self.report_unsatisfied_assoc_type_bindings(param, bound, resolved_arg, span);
                 continue;
             }
@@ -653,7 +683,11 @@ impl Checker {
             // the impl the program is missing rather than its absent methods.
             // `!` is the type of an expression that never produces a value;
             // no impl can be written for it, and the use never runs.
-            let mut suggestions = if matches!(resolved_arg, Ty::Never) {
+            let (reason, advice) = self.instant_bound_advice(resolved_arg, bound);
+            msg.push_str(&reason);
+            let mut suggestions = if !advice.is_empty() {
+                advice
+            } else if matches!(resolved_arg, Ty::Never) {
                 vec![
                     "this value comes from an expression that always leaves, through `return`, \
                      `break`, `continue` or a panic, so this use never runs; give the binding a \
@@ -664,12 +698,10 @@ impl Checker {
                 && self.is_regex_match_object(resolved_arg)
             {
                 vec!["render the named fields of the regex match object individually".to_owned()]
+            } else if Self::is_abstract_leaf(resolved_arg) {
+                vec![Self::add_bound_advice(resolved_arg, &bound_display)]
             } else if required_by.is_some() && marker == Some(MarkerTrait::Display) {
-                let shown = resolved_arg.user_facing();
-                vec![format!(
-                    "implement `{bound_display}` for `{shown}`, or `impl Error for {shown}` \
-                     (which requires `{bound_display}`), or use `handle`/`match` instead"
-                )]
+                vec![self.display_clause_advice(resolved_arg, bound)]
             } else if marker == Some(MarkerTrait::Display) {
                 vec![self.printing_advice(resolved_arg)]
             } else if marker == Some(MarkerTrait::Serializable) {
@@ -690,6 +722,10 @@ impl Checker {
             if marker == Some(MarkerTrait::Send) {
                 self.explain_written_generator(resolved_arg, &mut msg, &mut suggestions);
             }
+            let on_alias = self.alias_impls_of_bound(resolved_arg, bound);
+            if !on_alias.is_empty() {
+                suggestions = on_alias;
+            }
             self.report_error_with_suggestions(
                 TypeErrorKind::BoundsNotSatisfied,
                 span,
@@ -697,6 +733,166 @@ impl Checker {
                 suggestions,
             );
         }
+    }
+
+    /// A type satisfies a bound through its impl of the bound's trait, which
+    /// is accepted whenever the type has an impl of each supertrait at all.
+    /// The callee relies on the supertraits too, so each one the type
+    /// implements itself must apply to it: now for a concrete type, and at
+    /// each instance for one that names the caller's parameters.
+    pub(super) fn require_bound_supertraits(&mut self, bound: &TraitRef, ty: &Ty, span: &Span) {
+        for (declaring, supertrait) in self.declared_supertraits(bound, ty) {
+            if crate::DefTable::as_predicate(supertrait.trait_id).is_some()
+                || !self.has_trait_impl(ty, supertrait.trait_id)
+            {
+                continue;
+            }
+            if ty.has_type_parameters() {
+                self.record_generic_requirement(
+                    GenericRequirementKind::Supertrait {
+                        declaring,
+                        supertrait,
+                    },
+                    ty,
+                    span,
+                );
+            } else if let Some(error) =
+                self.supertrait_unmet_error(declaring, &supertrait, ty, span)
+            {
+                self.errors.push(error);
+            }
+        }
+    }
+
+    /// Whether each supertrait `bound` reaches that a concrete `ty` has an
+    /// impl of its own applies to it, as an impl condition needs: under
+    /// `impl<U: Shown> Display for Holder<U>`, `Holder<Wrap<Plain>>` is not
+    /// `Display` when `Wrap<Plain>` is not.
+    pub(super) fn declared_supertraits_apply(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
+        if ty.has_type_parameters() || ty.has_inference_var() {
+            return true;
+        }
+        self.declared_supertraits(bound, ty)
+            .into_iter()
+            .all(|(_, supertrait)| {
+                crate::DefTable::as_predicate(supertrait.trait_id).is_some()
+                    || !self.has_trait_impl(ty, supertrait.trait_id)
+                    || self.type_satisfies_bound(ty, &supertrait)
+            })
+    }
+
+    /// A trait's name qualified by its module, as a type from another module
+    /// is: two modules can each declare a `Shown`. A standard trait keeps its
+    /// short name.
+    fn qualified_trait_name(&self, trait_id: crate::DefId) -> String {
+        let path = self.defs.path(trait_id);
+        if path.starts_with("std.") {
+            self.defs.display(trait_id).to_string()
+        } else {
+            path.to_string()
+        }
+    }
+
+    /// Each strict supertrait `bound` reaches for `ty`, with its arguments,
+    /// and the trait that lists it.
+    fn declared_supertraits(&self, bound: &TraitRef, ty: &Ty) -> Vec<(crate::DefId, TraitRef)> {
+        let mut found: Vec<(crate::DefId, TraitRef)> = Vec::new();
+        for applied in self.applied_trait_closure(bound, Some(ty)) {
+            let parents: Vec<crate::DefId> = self
+                .trait_super
+                .get(&applied.trait_id)
+                .into_iter()
+                .flatten()
+                .map(|parent| parent.trait_id)
+                .collect();
+            for parent in self.applied_trait_closure(&applied, Some(ty)) {
+                if parents.contains(&parent.trait_id)
+                    && !found.iter().any(|(_, known)| *known == parent)
+                {
+                    found.push((applied.trait_id, parent));
+                }
+            }
+        }
+        found
+    }
+
+    /// The refusal of a concrete `ty` that satisfies a bound reaching
+    /// `supertrait`, which `declaring` lists, but not the impl of
+    /// `supertrait` it has.
+    pub(super) fn supertrait_unmet_error(
+        &mut self,
+        declaring: crate::DefId,
+        supertrait: &TraitRef,
+        ty: &Ty,
+        span: &Span,
+    ) -> Option<TypeError> {
+        if self.type_satisfies_bound(ty, supertrait) {
+            return None;
+        }
+        let shown = ty.user_facing();
+        let declaring = self.qualified_trait_name(declaring);
+        let supertrait = {
+            let short = self.trait_ref_display(supertrait);
+            let name = self.defs.display(supertrait.trait_id).to_string();
+            short.replacen(&name, &self.qualified_trait_name(supertrait.trait_id), 1)
+        };
+        Some(
+            TypeError::new(
+                TypeErrorKind::BoundsNotSatisfied,
+                span.clone(),
+                format!(
+                    "type `{shown}` does not implement `{supertrait}`, which `{declaring}` \
+                     requires: `{shown}: {supertrait}` holds only conditionally"
+                ),
+            )
+            .with_suggestion(format!(
+                "use a type whose `{supertrait}` impl applies, or bound the impl of \
+                 `{declaring}` so that `{shown}: {supertrait}` holds wherever it applies"
+            )),
+        )
+    }
+
+    /// Prove the `Clone` that `declared` extends. An impl of `declared` can
+    /// cover a type at arguments that leave the type without a copy.
+    fn prove_supertrait_clone(&mut self, declared: crate::DefId, ty: &Ty, span: &Span) {
+        let clone = crate::DefTable::predicate(crate::Predicate::Clone);
+        if declared == clone || !self.bound_provides(declared, clone) {
+            return;
+        }
+        if ty.has_type_parameters() {
+            self.require_clone(ty, span);
+        } else if !self.type_satisfies_trait(ty, clone) {
+            let shown = ty.user_facing();
+            self.report_error(
+                TypeErrorKind::BoundsNotSatisfied,
+                span,
+                format!(
+                    "type `{shown}` implements `{}` but not its declared supertrait `Clone`",
+                    self.defs.display(declared)
+                ),
+            );
+        }
+    }
+
+    pub(super) fn add_bound_advice(leaf: &Ty, bound: &str) -> String {
+        format!("add the bound `{}: {bound}`", leaf.user_facing())
+    }
+
+    /// How to give `ty` the `Display` that a call's clause requires.
+    fn display_clause_advice(&mut self, ty: &Ty, bound: &TraitRef) -> String {
+        // An impl that covers the type can lack it only for a part.
+        let part = self
+            .unmet_impl_condition(ty, bound)
+            .map_or_else(|| ty.clone(), |(part, _)| part);
+        let bound = self.trait_ref_display(bound);
+        if Self::is_abstract_leaf(&part) {
+            return Self::add_bound_advice(&part, &bound);
+        }
+        let shown = part.user_facing();
+        format!(
+            "implement `{bound}` for `{shown}`, or `impl Error for {shown}` (which requires \
+             `{bound}`), or use `handle`/`match` instead"
+        )
     }
 
     fn report_missing_dispatchable_supertrait_impls(
@@ -916,6 +1112,9 @@ impl Checker {
         ty: &Ty,
         bound: &TraitRef,
     ) -> Vec<String> {
+        if ty.contains_instant() {
+            return vec![super::types::INSTANT_IMPL_HELP.to_string()];
+        }
         let Ty::Named { head, .. } = ty else {
             return vec![];
         };
@@ -1388,10 +1587,7 @@ impl Checker {
         let Some(origin) = &sig.impl_method else {
             return true;
         };
-        let args = match receiver {
-            Ty::Named { args, .. } => args.as_slice(),
-            _ => &[],
-        };
+        let args = receiver.impl_receiver_args();
         let Some(mut substitutions) = crate::method_resolution::impl_receiver_substitution(
             &origin.receiver_parameters,
             &origin.receiver_args,
@@ -1847,36 +2043,36 @@ impl Checker {
     }
 }
 
-fn substitute_trait_object_assoc_bindings(
+/// Replace a trait's associated types and parameters with the ones a trait
+/// object names. The object's own types belong to the code that wrote it, where
+/// `Self.Item` can be the enclosing trait's, so they are never rewritten.
+fn substitute_trait_object_bound(
     ty: &Ty,
-    trait_id: crate::DefId,
+    owners: &[crate::DefId],
     bound: &crate::ty::TraitObjectBound,
+    parameters: &HashMap<crate::ParamHead, Ty>,
 ) -> Ty {
     match ty {
         Ty::AssocType {
             base,
-            trait_id: projected_trait,
+            trait_id,
             assoc_name,
             ..
-        } if *projected_trait == trait_id
-            && matches!(
-                base.as_ref(),
-                Ty::Named { head, args } if matches!(head, crate::TypeHead::Param(parameter) if parameter.is_receiver()) && args.is_empty()
-            ) =>
+        } if owners.contains(trait_id)
+            && Checker::bare_param(base).is_some_and(crate::ParamHead::is_receiver) =>
         {
             bound
                 .assoc_bindings
                 .iter()
                 .find(|(name, _)| name == assoc_name.as_ref())
-                .map_or_else(
-                    || ty.clone(),
-                    |(_, binding_ty)| {
-                        substitute_trait_object_assoc_bindings(binding_ty, trait_id, bound)
-                    },
-                )
+                .map_or_else(|| ty.clone(), |(_, binding)| binding.clone())
         }
+        Ty::Named {
+            head: crate::TypeHead::Param(parameter),
+            args,
+        } if args.is_empty() => parameters.get(parameter).unwrap_or(ty).clone(),
         _ => ty.map_children_pub(&|child| {
-            substitute_trait_object_assoc_bindings(child, trait_id, bound)
+            substitute_trait_object_bound(child, owners, bound, parameters)
         }),
     }
 }

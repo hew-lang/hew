@@ -1,0 +1,10 @@
+[[case]]
+id = "generator-growing-recursion-reject"
+intent = "A generator that recurses at an ever deeper type argument is refused at the call, and checking it ends."
+source = "cases/generator-growing-recursion-reject.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 15
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"

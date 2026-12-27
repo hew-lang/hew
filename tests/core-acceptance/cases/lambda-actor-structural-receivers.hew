@@ -1,0 +1,89 @@
+// A trait default holding a lambda actor, inherited by impls on tuples and
+// arrays, generic and concrete, runs each impl's own copy, directly, through a
+// bound and through `dyn`.
+trait Ident {
+    fn id(self) -> i64;
+
+    fn[suspends] wrap(self) -> i64 where Self: Send + Clone {
+        let a = actor |x: Self| -> i64 {
+            x.id()
+        };
+        match a(self.clone()) {
+            .Ok(v) => v,
+            .Err(_) => -1,
+        }
+    }
+
+    fn[suspends] ping(self) -> i64 {
+        let base = self.id();
+        let a = actor |n: i64| -> i64 {
+            base + n
+        };
+        match a(1) {
+            .Ok(v) => v,
+            .Err(_) => -1,
+        }
+    }
+}
+
+impl Ident for i64 {
+    fn id(self) -> i64 {
+        self
+    }
+}
+
+impl Ident for string {
+    fn id(self) -> i64 {
+        self.len()
+    }
+}
+
+impl<A: Ident, B: Ident> Ident for (A, B) {
+    fn id(self) -> i64 {
+        self.0.id() * 100 + self.1.id()
+    }
+}
+
+impl Ident for (i64, i64, string) {
+    fn id(self) -> i64 {
+        self.0 + self.1 + self.2.len()
+    }
+}
+
+impl<T: Ident> Ident for [T; 2] {
+    fn id(self) -> i64 {
+        self[0].id() * 1000 + self[1].id()
+    }
+}
+
+impl Ident for [i64; 3] {
+    fn id(self) -> i64 {
+        self[0] + self[1] + self[2]
+    }
+}
+
+fn through(value: dyn Ident) -> i64 {
+    value.ping()
+}
+
+fn bound<T: Ident + Send + Clone>(value: T) -> i64 {
+    value.wrap()
+}
+
+fn main() {
+    println((1, 2).wrap());
+    println(("ab", 3).wrap());
+    println((1, 2, "abc").wrap());
+    let two: [string; 2] = ["a", "bcd"];
+    println(two.wrap());
+    let three: [i64; 3] = [1, 2, 3];
+    println(three.wrap());
+    println(((1, 2), "x").wrap());
+    println((1, 2).ping());
+    println(through((1, 2)));
+    println(through((4, 5, "abc")));
+    println(through(two));
+    println(through(three));
+    println(bound((7, 8)));
+    println(bound(three));
+}

@@ -1,0 +1,155 @@
+// An arm that only reads the payload it names leaves a captured enum with its
+// closure, as reading a captured record or resource does. The closure stays
+// repeatable, and the resource closes once.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+
+    fn number(self) -> i64 {
+        self.n
+    }
+}
+
+type Entry {
+    slot: Option<Lock>;
+    count: i64;
+}
+
+enum Held {
+    Left(Lock);
+    Right(Lock);
+    Nested(Option<Lock>);
+    Text(string);
+    Empty;
+}
+
+fn give<T>(consume value: T) -> i64 {
+    1
+}
+
+fn matched(consume held: Option<Lock>) -> i64 {
+    let run = move || match held {
+        .Some(lock) => lock.n + lock.number(),
+        .None => 0,
+    };
+    run() + run()
+}
+
+fn tested(consume held: Option<Lock>) -> i64 {
+    let run = move || if held.is_some() { 1 } else { 0 };
+    run() + run()
+}
+
+fn if_let(consume held: Option<Lock>) -> i64 {
+    let run = move || {
+        if let .Some(held) = held {
+            held.n
+        } else {
+            0
+        }
+    };
+    run() + run()
+}
+
+fn let_else(consume held: Option<Lock>) -> i64 {
+    let run = move || {
+        let .Some(lock) = held else {
+            return 0;
+        };
+        lock.n
+    };
+    run() + run()
+}
+
+fn field(consume entry: Entry) -> i64 {
+    let run = move || match entry.slot {
+        .Some(lock) => lock.n + entry.count,
+        .None => entry.count,
+    };
+    run() + run()
+}
+
+fn alternatives(consume held: Held) -> i64 {
+    let run = move || match held {
+        .Left(lock) | .Right(lock) => lock.n,
+        .Nested(inner) => match inner {
+            .Some(lock) => lock.n,
+            .None => 0,
+        },
+        .Text(text) => text.len(),
+        .Empty => 0,
+    };
+    run() + run()
+}
+
+fn generic<T>(consume held: Option<T>) -> fn() -> i64 {
+    move || match held {
+        .Some(value) => 1,
+        .None => 0,
+    }
+}
+
+// Only a path that gives the payload away takes it. The other paths leave it
+// for the closure to close.
+fn sometimes(consume held: Option<Lock>, taken: bool) -> i64 {
+    let run = move || match held {
+        .Some(lock) => {
+            if taken {
+                give(lock)
+            } else {
+                lock.n
+            }
+        },
+        .None => 0,
+    };
+    run()
+}
+
+fn nested_take(consume held: Held) -> i64 {
+    let run = move || match held {
+        .Nested(inner) => match inner {
+            .Some(lock) => give(lock),
+            .None => 0,
+        },
+        .Left(lock) => lock.n,
+        _ => 0,
+    };
+    run()
+}
+
+fn shadowed(consume held: Option<Lock>) {
+    let run = move || {
+        if let .Some(held) = held {
+            held.close();
+        }
+    };
+    run();
+}
+
+fn main() {
+    println(matched(.Some(Lock { n: 1 })));
+    println(tested(.Some(Lock { n: 2 })));
+    println(if_let(.Some(Lock { n: 3 })));
+    println(let_else(.Some(Lock { n: 4 })));
+    println(field(Entry { slot: .Some(Lock { n: 5 }), count: 10 }));
+    println(alternatives(.Left(Lock { n: 6 })));
+    println(alternatives(.Right(Lock { n: 7 })));
+    println(alternatives(.Nested(.Some(Lock { n: 8 }))));
+    println(alternatives(.Text("four")));
+    let run = generic(.Some(Lock { n: 9 }));
+    println(run() + run());
+    println(sometimes(.Some(Lock { n: 10 }), true));
+    println(sometimes(.Some(Lock { n: 11 }), false));
+    println(nested_take(.Nested(.Some(Lock { n: 12 }))));
+    println(nested_take(.Left(Lock { n: 13 })));
+    println(nested_take(.Right(Lock { n: 14 })));
+    shadowed(.Some(Lock { n: 15 }));
+    println("done");
+}

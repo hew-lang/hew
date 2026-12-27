@@ -1,0 +1,11 @@
+[[case]]
+id = "math-replaces-operands"
+intent = "math.replaces_min and math.replaces_max accept indexed, field, literal and temporary operands of any ordered type, evaluating each operand once in order."
+source = "cases/math-replaces-operands.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "apple\nfalse\ntrue\nfalse\npick a\npick b\ntrue\ntrue\n"
+exit = 0

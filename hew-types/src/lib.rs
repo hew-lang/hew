@@ -71,13 +71,14 @@ pub use builtin_type::{
 #[cfg(feature = "verify-machines")]
 pub use check::machine_verification_statistics;
 pub use check::{
-    builtin_function_names, directive_suppresses, normalize_machine_declarations, ActorMethodKind,
-    ActorStateGuard, ArithmeticDispatch, ArmResolution, AssignTargetKind, AssignTargetShape,
-    AssociatedTypeSchemas, BinderTraitCall, Bound, CallAbiHint, CallTarget, CallableArgumentFlow,
-    CallableCandidate, CallableFieldFlow, CheckedForLoop, CheckedForLoopKind, CheckedForMethod,
-    CheckedIteratorLoop, Checker, ChildKind, ChildSlot, ChildrenOp, ClosureCaptureFact,
-    ClosureEscapeFact, ClosureEscapeKind, ClosureEscapeRule, Codec, CodecDirection, CodecFormat,
-    DynCoercion, DynMethodCall, DynReceiver, DynSlot, EntryCallableInstance, EntryDisplayTarget,
+    builtin_function_names, directive_suppresses, normalize_machine_declarations,
+    specialization_bound_violation, trait_qualified_method_call, ActorMethodKind, ActorStateGuard,
+    ArithmeticDispatch, ArmResolution, AssignTargetKind, AssignTargetShape, AssociatedTypeSchemas,
+    BinderTraitCall, Bound, CallAbiHint, CallTarget, CallableArgumentFlow, CallableCandidate,
+    CallableFieldFlow, CheckedForLoop, CheckedForLoopKind, CheckedForMethod, CheckedIteratorLoop,
+    Checker, ChildKind, ChildSlot, ChildrenOp, ClosureCaptureFact, ClosureEscapeFact,
+    ClosureEscapeKind, ClosureEscapeRule, Codec, CodecDirection, CodecFormat, DynCoercion,
+    DynMethodCall, DynReceiver, DynSlot, EntryCallableInstance, EntryDisplayTarget,
     EntryExitAction, EntryExitPlan, EntryIntegerType, ErrorConversion, ExecutionContextReader,
     ExternMethodSignature, FnSig, HashMapMethod, HashSetMethod, ImplDef, ImplId, ImplRegistry,
     IndirectCallCandidates, LintId, LintLevel, LintLevels, LintSources, LiteralTest, LookupError,
@@ -112,8 +113,8 @@ pub use lowering_facts::{
 pub use mangle::mangle_resolved_ty;
 pub use pointer_width::PointerWidth;
 pub use resolved_ty::{
-    substitute_type_params, BoundaryError, NominalInstance, ReceiverInstance, ResolvedTraitBound,
-    ResolvedTy,
+    substitute_type_params, BoundaryError, NominalInstance, ReceiverHead, ReceiverInstance,
+    ResolvedTraitBound, ResolvedTy,
 };
 pub use runtime_call::{
     vector_element_type, AsyncSuspendKind, DescriptorError, EncodingFormat, EncodingOp,

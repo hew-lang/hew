@@ -7,46 +7,46 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOT_CLONEABLE"
 line = 46
 column = 23
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOT_CLONEABLE"
 line = 50
 column = 34
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOT_CLONEABLE"
 line = 54
 column = 32
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOT_CLONEABLE"
 line = 57
 column = 26
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOT_CLONEABLE"
 line = 61
 column = 23
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOT_CLONEABLE"
 line = 64
 column = 23
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOT_CLONEABLE"
 line = 68
 column = 27
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOT_CLONEABLE"
 line = 72
 column = 25
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOT_CLONEABLE"
 line = 81
 column = 30

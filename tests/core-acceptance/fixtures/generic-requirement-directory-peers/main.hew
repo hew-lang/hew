@@ -1,0 +1,8 @@
+// Two files of one directory module instantiate a generic function at the
+// same span with a type that lacks `Eq`. Each call is refused in its own file.
+import probe.eqs;
+
+fn main() {
+    println(eqs.alpha());
+    println(eqs.beta_());
+}

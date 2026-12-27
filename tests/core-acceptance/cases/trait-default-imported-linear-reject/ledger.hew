@@ -1,0 +1,9 @@
+// A default that takes its receiver and never finishes it: a value with no
+// end of life still owes its consumption in each instantiation.
+pub trait Ledger {
+    fn settle(consume self) -> i64;
+
+    fn drop_entry(consume self) -> i64 {
+        7
+    }
+}

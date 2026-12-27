@@ -192,11 +192,11 @@ static BLOCK_PRE_WAIT_HOOK: crate::lifetime::PoisonSafe<Option<BlockPreWaitHook>
     crate::lifetime::PoisonSafe::new(None);
 
 #[cfg(test)]
-struct BlockPreWaitHookGuard;
+pub(crate) struct BlockPreWaitHookGuard;
 
 #[cfg(test)]
 impl BlockPreWaitHookGuard {
-    fn install(
+    pub(crate) fn install(
         mailbox: *mut HewMailbox,
     ) -> (
         Self,

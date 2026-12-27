@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-consume-self"
+intent = "Consuming trait defaults own and close their receiver through direct, generic and dynamic calls"
+source = "cases/trait-default-consume-self.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "releasing 1\nunlock 1\n1\nheld\nreleasing 2\nunlock 2\nforwarded\n2\nreleasing 3\nunlock 3\nafter generic\n3\nreleasing 40\nunlock 4\nforwarded\n40\nreleasing 5\nunlock 5\n5\n6\nunlock 6\n"
+exit = 0

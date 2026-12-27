@@ -202,9 +202,32 @@ impl Builder<'_, '_> {
         self.scopes.push(Vec::new());
         self.scope_exit_sites.push(exit_site);
         self.scope_loan_floors.push(self.scope_loans.len());
+        self.release_groups.push(super::cleanup::ReleaseGroup {
+            start: self.scopes.len() - 1,
+            loan_depth: self.argument_receiver_loans.len(),
+        });
+    }
+
+    /// Open the scope of a block that continues the enclosing one, joining
+    /// its release group.
+    fn open_continued_scope_at(&mut self, exit_site: Option<hew_hir::SiteId>) {
+        let group = *self.release_groups.last().expect("enclosing scope");
+        self.open_scope_at(exit_site);
+        *self.release_groups.last_mut().expect("continued scope") = group;
+    }
+
+    /// Open `block`'s scope.
+    pub(super) fn open_block_scope(&mut self, block: &hew_hir::HirBlock) {
+        let exit_site = block.exit.as_ref().map(|(site, _)| *site);
+        if block.continues {
+            self.open_continued_scope_at(exit_site);
+        } else {
+            self.open_scope_at(exit_site);
+        }
     }
 
     pub(super) fn leave_scope(&mut self) {
+        self.release_groups.pop();
         self.scope_loan_floors.pop();
         self.scope_exit_sites.pop();
         for binding in self.scopes.pop().expect("active declaration scope") {

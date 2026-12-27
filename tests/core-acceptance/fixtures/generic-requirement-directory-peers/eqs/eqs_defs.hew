@@ -1,0 +1,11 @@
+type Held {
+    run: fn() -> i64;
+}
+
+fn same<T>(a: T, b: T) -> bool {
+    a == b
+}
+
+fn one() -> i64 {
+    1
+}

@@ -1,0 +1,16 @@
+// Impls in three modules inherit one trait default holding a lambda actor;
+// each runs its own copy.
+import shapes.{Ident};
+import other;
+
+impl Ident for string {
+    fn id(self) -> i64 {
+        self.len()
+    }
+}
+
+fn main() {
+    println(4.wrap());
+    println("abc".wrap());
+    println(other.Pair { a: 5 }.wrap());
+}

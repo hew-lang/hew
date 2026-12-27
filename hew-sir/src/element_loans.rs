@@ -436,7 +436,9 @@ impl Proposal {
                     continue;
                 }
                 match &op.kind {
-                    SemOpKind::DestroyValue { .. } | SemOpKind::CopyValue { .. } => {}
+                    SemOpKind::DestroyValue { .. }
+                    | SemOpKind::CopyValue { .. }
+                    | SemOpKind::DynClone { .. } => {}
                     SemOpKind::AggregateProjectCopy { .. }
                     | SemOpKind::AggregateProjectBorrow { .. }
                     | SemOpKind::VariantIs { .. }

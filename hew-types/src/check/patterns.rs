@@ -144,6 +144,14 @@ fn literal_pattern_error(
     ))
 }
 
+/// The place an enum pattern tests, resolved before its binders are in scope.
+struct VariantPlace {
+    owner: crate::env::TypeBindingId,
+    path: crate::env::PlacePath,
+    /// Whether the owner tracks a move out of `path`.
+    tracked: bool,
+}
+
 impl Checker {
     fn check_literal_pattern(&mut self, literal: &Literal, scrutinee: &Ty, span: &Span) {
         let source_module = self.current_diagnostic_source_module();
@@ -192,19 +200,6 @@ impl Checker {
             }
         }
     }
-}
-
-pub(super) fn substitute_pattern_field_ty(
-    raw_field_ty: &Ty,
-    type_params: &[crate::ParamHead],
-    type_args: &[Ty],
-) -> Ty {
-    let map: HashMap<crate::ParamHead, Ty> = type_params
-        .iter()
-        .zip(type_args.iter())
-        .map(|(p, a)| (*p, a.clone()))
-        .collect();
-    raw_field_ty.substitute_type_params_parallel(&map)
 }
 
 /// Extract the single binding name introduced by a sub-pattern, if any.
@@ -464,7 +459,8 @@ impl Checker {
         fields.iter().find_map(|field| {
             let (pattern, _) = field.pattern.as_ref()?;
             let field_ty = definition.fields.get(field.name.name.as_str())?;
-            let field_ty = substitute_pattern_field_ty(field_ty, &definition.type_params, args);
+            let field_ty =
+                self.instantiate_type_def_member(field_ty, &definition.type_params, args);
             self.binding_refutable_kind(pattern, &field_ty)
         })
     }
@@ -671,7 +667,9 @@ impl Checker {
                         VariantDef::Tuple(fields) => VariantPayloadShape::Tuple(
                             fields
                                 .iter()
-                                .map(|f| substitute_pattern_field_ty(f, &type_params, &type_args))
+                                .map(|f| {
+                                    self.instantiate_type_def_member(f, &type_params, &type_args)
+                                })
                                 .collect(),
                         ),
                         VariantDef::Struct(fields) => VariantPayloadShape::Struct(
@@ -680,7 +678,11 @@ impl Checker {
                                 .map(|(name, f)| {
                                     (
                                         name.clone(),
-                                        substitute_pattern_field_ty(f, &type_params, &type_args),
+                                        self.instantiate_type_def_member(
+                                            f,
+                                            &type_params,
+                                            &type_args,
+                                        ),
                                     )
                                 })
                                 .collect(),
@@ -1056,7 +1058,8 @@ impl Checker {
         let canonical_fields: Vec<(String, Ty)> = declared
             .into_iter()
             .map(|(name, field_ty)| {
-                let field_ty = substitute_pattern_field_ty(&field_ty, &td.type_params, &type_args);
+                let field_ty =
+                    self.instantiate_type_def_member(&field_ty, &td.type_params, &type_args);
                 (name, field_ty)
             })
             .collect();
@@ -1367,7 +1370,9 @@ impl Checker {
             .pattern_place
             .clone()
             .filter(|_| !matches!(pattern, Pattern::Wildcard))
-            .filter(|_| self.is_variant_ty(&self.normalize_for_use(ty)));
+            .filter(|_| self.is_variant_ty(&self.normalize_for_use(ty)))
+            // Name the owner now: a binder may shadow it.
+            .and_then(|(root, path)| self.variant_place(root, path));
         let bound_before: HashSet<crate::env::TypeBindingId> = if variant_place.is_some() {
             self.env
                 .current_scope_bindings()
@@ -1376,10 +1381,34 @@ impl Checker {
         } else {
             HashSet::new()
         };
-        self.bind_pattern_node(pattern, ty, is_mutable, span);
-        if let Some((root, path)) = variant_place {
-            self.take_variant_place(pattern, ty, span, root, path, &bound_before);
+        if matches!(
+            pattern,
+            Pattern::RecordShorthand { .. }
+                | Pattern::NominalPath {
+                    payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
+                    ..
+                }
+        ) && self.pattern_takes_whole(&self.subst.resolve(ty))
+        {
+            self.opened_owner.get_or_insert_with(|| span.clone());
         }
+        self.bind_pattern_node(pattern, ty, is_mutable, span);
+        if let Some(place) = variant_place {
+            self.take_variant_place(pattern, ty, span, place, &bound_before);
+        }
+    }
+
+    /// The place `root.path` an arm may take an enum out of.
+    fn variant_place(&self, root: Ident, path: crate::env::PlacePath) -> Option<VariantPlace> {
+        let owner = self.env.lookup_ref(root)?.id;
+        (self.is_kept_place(owner) || self.owns_scrutinee_place(root, &path)).then(|| {
+            VariantPlace {
+                owner,
+                tracked: self.tracks_place_transfer(root, &path)
+                    && self.tracks_partial_transfer(root, &path),
+                path,
+            }
+        })
     }
 
     /// A variant node that bound a payload which may own takes the place it
@@ -1390,8 +1419,7 @@ impl Checker {
         pattern: &Pattern,
         ty: &Ty,
         span: &Span,
-        root: Ident,
-        path: crate::env::PlacePath,
+        place: VariantPlace,
         bound_before: &HashSet<crate::env::TypeBindingId>,
     ) {
         let bound: Vec<Ident> = self
@@ -1405,11 +1433,14 @@ impl Checker {
                 .lookup_ref(name)
                 .is_some_and(|binding| self.binder_may_own(&binding.ty))
         });
-        if !takes || !self.owns_scrutinee_place(root, &path) {
+        if !takes {
             return;
         }
-        if !matches!(pattern, Pattern::Identifier(_)) {
-            self.record_pattern_place_transfer(root, path, ty, span);
+        if !matches!(pattern, Pattern::Identifier(_))
+            && place.tracked
+            && self.place_read_transfers_ownership(ty)
+        {
+            self.move_owned_place(place.owner, place.path, span);
         }
         self.mark_arm_reads(pattern, span, ScrutineeRead::Take);
     }
@@ -1840,7 +1871,7 @@ impl Checker {
                                     .iter()
                                     .find(|(field_name, _)| field_name == pf.name.name.as_str())
                                 {
-                                    let field_ty = substitute_pattern_field_ty(
+                                    let field_ty = self.instantiate_type_def_member(
                                         raw_field_ty,
                                         &type_params,
                                         &type_args,
@@ -1879,7 +1910,7 @@ impl Checker {
                             };
                             for pf in fields {
                                 if let Some(raw_field_ty) = td.fields.get(pf.name.name.as_str()) {
-                                    let field_ty = substitute_pattern_field_ty(
+                                    let field_ty = self.instantiate_type_def_member(
                                         raw_field_ty,
                                         &type_params,
                                         &type_args,
@@ -1958,7 +1989,7 @@ impl Checker {
                         };
                         for pf in fields {
                             if let Some(raw_field_ty) = td.fields.get(pf.name.name.as_str()) {
-                                let field_ty = substitute_pattern_field_ty(
+                                let field_ty = self.instantiate_type_def_member(
                                     raw_field_ty,
                                     &type_params,
                                     &type_args,
@@ -2279,7 +2310,7 @@ impl Checker {
                     let scrutinee_ty = self.synthesize(&expr.0, &expr.1);
                     let place = self.expr_place(&expr.0);
                     let loan = self.reads_affine_loan(&expr.0, &expr.1);
-                    self.record_scrutinee_take(expr, &scrutinee_ty, loan);
+                    self.record_scrutinee_take(expr, &scrutinee_ty, loan, [pattern]);
                     failures.push(self.env.ownership_snapshot());
                     self.bind_scrutinee_pattern(pattern, &scrutinee_ty, false, place, loan);
                     // Record the pattern resolution so HIR lowering consumes the
@@ -2451,7 +2482,11 @@ impl Checker {
                                 .map(|(fname, fty)| {
                                     (
                                         fname.clone(),
-                                        substitute_pattern_field_ty(fty, &type_params, &type_args),
+                                        self.instantiate_type_def_member(
+                                            fty,
+                                            &type_params,
+                                            &type_args,
+                                        ),
                                     )
                                 })
                                 .collect();
@@ -3146,7 +3181,7 @@ impl Checker {
                 let subst_fields = |fields: &[Ty]| -> Vec<Ty> {
                     fields
                         .iter()
-                        .map(|f| substitute_pattern_field_ty(f, &type_params, &type_args))
+                        .map(|f| self.instantiate_type_def_member(f, &type_params, &type_args))
                         .collect()
                 };
                 if let Some(v) = td.variants.get(short_name) {

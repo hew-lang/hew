@@ -501,12 +501,15 @@ fn f1_limit_checker_reports_identical_limitation_across_all_five_surfaces() {
 
 #[test]
 fn f1_limit_sir_reports_identical_limitation_across_all_five_surfaces() {
-    let source = "pub fn f<T>(n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f<(T, T)>(n - 1)\n}\nfn main() { println(f<i64>(3)); }\n";
+    let deep = format!("{}i64{}", "Vec<".repeat(65), ">".repeat(65));
+    let source = format!(
+        "pub fn f() -> i64 {{\n    let v: {deep} = [];\n    v.len()\n}}\nfn main() {{ println(f()); }}\n"
+    );
     assert_five_surface_parity(
         "f1_limit_sir (SIR)",
-        source,
-        source,
-        Some("println(f<i64>(3));"),
+        &source,
+        &source,
+        Some("println(f());"),
         "E_LIMIT_SPECIALIZATION",
         "limitation",
         "hew-sir",
@@ -516,7 +519,7 @@ fn f1_limit_sir_reports_identical_limitation_across_all_five_surfaces() {
 }
 
 #[test]
-fn c_export_preserves_sir_specialization_diagnostic() {
+fn c_export_preserves_specialization_diagnostic() {
     let declaration =
         "fn f<T>(n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f<(T, T)>(n - 1)\n}\n";
     let source = format!("{declaration}pub fn entry() -> i64 {{ f<i64>(3) }}\n");
@@ -542,13 +545,13 @@ fn c_export_preserves_sir_specialization_diagnostic() {
     let diagnostic = diagnostics
         .iter()
         .find(|d| d["code"] == "E_LIMIT_SPECIALIZATION")
-        .unwrap_or_else(|| panic!("missing SIR specialization diagnostic: {diagnostics:#?}"));
+        .unwrap_or_else(|| panic!("missing specialization diagnostic: {diagnostics:#?}"));
     assert_eq!(diagnostic["channel"], "limitation");
-    assert_eq!(diagnostic["source"], "hew-sir");
+    assert_eq!(diagnostic["source"], "hew-types");
     assert_eq!(diagnostic["file"], path.to_str().unwrap());
     let start = usize::try_from(diagnostic["span"]["start_byte"].as_u64().unwrap()).unwrap();
     let end = usize::try_from(diagnostic["span"]["end_byte"].as_u64().unwrap()).unwrap();
-    assert_eq!(&source[start..end], declaration);
+    assert_eq!(&source[start..end], "f<i64>(3)");
     assert!(!object.exists() && !object.with_extension("h").exists());
 }
 

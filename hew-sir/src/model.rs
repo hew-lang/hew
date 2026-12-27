@@ -399,6 +399,47 @@ impl SemFunction {
             .find(|binding| binding.target == BindingTarget::Value(value))
     }
 
+    /// The provenance of the operation or terminator that defines `value`. A
+    /// block argument takes that of the one value every edge passes for it.
+    #[must_use]
+    pub fn definition_provenance(&self, mut value: ValueId) -> Option<&Provenance> {
+        let mut seen = std::collections::BTreeSet::new();
+        while seen.insert(value) {
+            let argument = self.blocks.iter().find_map(|block| {
+                let index = block.args.iter().position(|arg| arg.value == value)?;
+                Some((block.id, index))
+            });
+            let Some((target, index)) = argument else {
+                break;
+            };
+            let mut passed = std::collections::BTreeSet::new();
+            for block in &self.blocks {
+                block.terminator.visit_successors(|edge| {
+                    if edge.target == target {
+                        passed.extend(edge.args.get(index).map(|operand| operand.value));
+                    }
+                });
+            }
+            let [source] = Vec::from_iter(passed)[..] else {
+                return None;
+            };
+            value = source;
+        }
+        self.blocks.iter().find_map(|block| {
+            let operation = block
+                .ops
+                .iter()
+                .find(|op| op.results.iter().any(|result| result.id == value));
+            operation.map(|op| &op.provenance).or_else(|| {
+                let mut defines = false;
+                block
+                    .terminator
+                    .visit_results(|result| defines |= result.id == value);
+                defines.then_some(&block.terminator_provenance)
+            })
+        })
+    }
+
     /// The source binding whose storage root is `place`.
     ///
     /// Rule 6a reads the binding's name, span, and mutability through this
@@ -1791,6 +1832,12 @@ pub enum SemOpKind {
     CopyValue {
         source: Operand,
     },
+    /// `dyn.clone %v` - the source's `.clone()` of a shared trait object. The
+    /// result owns a new box holding the payload's Clone, run here; it never
+    /// shares the source's payload the way `copy_value` does.
+    DynClone {
+        source: Operand,
+    },
     /// `destroy_value %v` - consumes the obligation. Illegal on a `Linear`
     /// value except within verified trap-only cleanup (rule 6d). Cancellation
     /// does not forgive the consuming obligation.
@@ -1886,6 +1933,7 @@ impl SemOpKind {
             Self::ConstStr(_)
                 | Self::ConstBytes(_)
                 | Self::CopyValue { .. }
+                | Self::DynClone { .. }
                 | Self::LoadCopy { .. }
                 | Self::TupleGet { .. }
                 | Self::AggregateProjectCopy { .. }
@@ -1994,6 +2042,7 @@ impl SemOpKind {
             | Self::CallableCoerce { source: value, .. }
             | Self::DynMake { value, .. }
             | Self::CopyValue { source: value }
+            | Self::DynClone { source: value }
             | Self::Move { source: value }
             | Self::Fork { source: value }
             | Self::DestroyValue { value }
@@ -2101,6 +2150,7 @@ impl SemOpKind {
             | Self::CallableCoerce { source: value, .. }
             | Self::DynMake { value, .. }
             | Self::CopyValue { source: value }
+            | Self::DynClone { source: value }
             | Self::Move { source: value }
             | Self::Fork { source: value }
             | Self::DestroyValue { value }
@@ -2166,6 +2216,7 @@ impl SemOpKind {
             | Self::ConstStr(..)
             | Self::ConstBytes(..)
             | Self::CopyValue { .. }
+            | Self::DynClone { .. }
             | Self::DestroyValue { .. }
             | Self::Abandon { .. }
             | Self::BeginBorrow { .. }
@@ -2217,6 +2268,7 @@ impl SemOpKind {
             | Self::CallableCoerce { .. }
             | Self::DynMake { .. }
             | Self::CopyValue { .. }
+            | Self::DynClone { .. }
             | Self::DestroyValue { .. }
             | Self::Abandon { .. }
             | Self::BeginBorrow { .. }

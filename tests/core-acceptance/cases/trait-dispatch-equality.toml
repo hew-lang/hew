@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-dispatch-equality"
+intent = "An impl owes equality only where a method that compares is reached"
+source = "cases/trait-dispatch-equality.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "2\nfalse\nfalse\ntrue\ntrue\ntrue\n"
+exit = 0

@@ -30,6 +30,7 @@ impl Builder<'_, '_> {
             .collect();
         self.finish_recovery_scopes_at(scope.scope_floor, &preserved, exit_site)?;
         self.finish_task_scopes_at(scope.scope_floor, exit_site)?;
+        self.end_loans_before_drain(scope.loan_depth)?;
         let args = scope
             .carried
             .iter()
@@ -175,6 +176,7 @@ impl Builder<'_, '_> {
             carried,
             preserved: self.owned_live.keys().copied().collect(),
             scope_floor: self.scopes.len(),
+            loan_depth: self.argument_receiver_loans.len(),
         };
         let entry = self.loop_edge(&scope, header.block)?;
         self.set_terminator(SemTerminator::Goto(entry))?;
@@ -279,6 +281,7 @@ impl Builder<'_, '_> {
             carried,
             preserved: self.owned_live.keys().copied().collect(),
             scope_floor: self.scopes.len(),
+            loan_depth: self.argument_receiver_loans.len(),
         };
         let setup = self.new_block(Vec::new());
         let empty = self.loop_edge(&scope, exit.block)?;

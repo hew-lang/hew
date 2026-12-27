@@ -1,8 +1,9 @@
 name: Nightly macOS and Windows
 
 # Pull requests build and test on Linux only. This is where the workspace
-# test suite and Clippy run on macOS and Windows, which compile
-# platform-gated code and debug formats (Mach-O, CodeView) Linux never sees.
+# test suite, native core acceptance and Clippy run on macOS and Windows,
+# which compile platform-gated code and debug formats (Mach-O, CodeView)
+# Linux never sees.
 
 on:
   schedule:
@@ -25,14 +26,24 @@ env:
 jobs:
   # Platform-scoped rows in tests/expected-failures.tsv are checked here, on
   # their native hosts.
+  #
+  # The suites run in weighted partitions, as on Linux (ci.yml). Here the
+  # test run outweighs the build, so each partition builds its own tests
+  # rather than sharing one archive.
   test-macos:
-    name: Tests (macOS arm64)
+    name: Tests (macOS arm64, ${{ matrix.shard }}/${{ strategy.job-total }})
     # macos-15 is required because macos-14's lldb predates
     # `DW_TAG_variant_part` support.
     runs-on: macos-15
     # This includes the macOS leak oracles (leaks(1) and the poisoned
     # allocator), which only run here.
-    timeout-minutes: 180
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      NEXTEST_SHARD_BUILD: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -68,25 +79,43 @@ jobs:
           echo "${WASMTIME_ROOT}/${WASMTIME_DIR}" >> "$GITHUB_PATH"
           "${WASMTIME_ROOT}/${WASMTIME_DIR}/wasmtime" --version
 
-      - name: Workspace tests
-        run: make test
+      - name: Workspace test partition
+        run: make test-weighted NEXTEST_SHARD=${{ matrix.shard }} NEXTEST_SHARDS=${{ strategy.job-total }}
+
+      # A test that reports a child killed by a fault names the crash report
+      # macOS writes for it, usually a moment after the test has failed. A
+      # kill for memory leaves a system jetsam report instead.
+      - name: Upload crash reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-crash-reports-${{ matrix.shard }}
+          path: |
+            ~/Library/Logs/DiagnosticReports/*.ips
+            /Library/Logs/DiagnosticReports/JetsamEvent-*.ips
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload test report
         if: always()
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           report_paths: target/nextest/ci/ratchet.xml
-          check_name: Nightly macOS Tests
+          check_name: Nightly macOS Tests (${{ matrix.shard }}/${{ strategy.job-total }})
           fail_on_failure: true
           fail_on_parse_error: true
           require_tests: true
 
   test-windows:
-    name: Tests (Windows)
+    name: Tests (Windows, ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: windows-2022
-    # The full native inventory takes longer than two hours on a cold MSVC runner.
-    timeout-minutes: 300
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
+      NEXTEST_SHARD_BUILD: "1"
       # aws-lc-sys needs NASM for its Windows MSVC bootstrap. The prebuilt
       # assembly path matches release-gate.yml's Windows gate.
       AWS_LC_SYS_PREBUILT_NASM: "1"
@@ -139,19 +168,149 @@ jobs:
           & $wasmLd.Source --version
           if ($LASTEXITCODE -ne 0) { throw "wasm-ld --version exited $LASTEXITCODE" }
 
-      - name: Workspace tests
+      - name: Workspace test partition
         shell: bash
-        run: make SHELL=bash test
+        run: make SHELL=bash test-weighted NEXTEST_SHARD=${{ matrix.shard }} NEXTEST_SHARDS=${{ strategy.job-total }}
 
       - name: Upload test report
         if: always()
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           report_paths: target/nextest/ci/ratchet.xml
-          check_name: Nightly Windows Tests
+          check_name: Nightly Windows Tests (${{ matrix.shard }}/${{ strategy.job-total }})
           fail_on_failure: true
           fail_on_parse_error: true
           require_tests: true
+
+  # Native core acceptance at O0 and O2 against the same ledger as Linux,
+  # with its platform-scoped rows. Separate jobs: the workspace suites
+  # already use most of the test jobs' budgets. Each job runs one partition
+  # of the cases, and acceptance-summary totals them.
+  acceptance-macos:
+    name: Native acceptance (macOS arm64, ${{ matrix.shard }}/${{ strategy.job-total }})
+    runs-on: macos-15
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: ./.github/actions/setup-rust-build
+        with:
+          cache-shared-key: nightly-macos-acceptance
+
+      - name: Install LLVM
+        uses: ./.github/actions/setup-llvm
+
+      - name: Set macOS deployment target
+        run: echo "MACOSX_DEPLOYMENT_TARGET=13.0" >> "$GITHUB_ENV"
+
+      - name: Native acceptance partition
+        run: |
+          set -o pipefail
+          make core-acceptance \
+            CORE_ACCEPTANCE_ARGS="--partition ${{ strategy.job-index }}/${{ strategy.job-total }}" \
+            2>&1 | tee "$RUNNER_TEMP/core-acceptance-${{ runner.os }}-${{ matrix.shard }}of${{ strategy.job-total }}.log"
+
+      - name: Upload acceptance log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-acceptance-${{ runner.os }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/core-acceptance-*.log
+          retention-days: 7
+
+  acceptance-windows:
+    name: Native acceptance (Windows, ${{ matrix.shard }}/${{ strategy.job-total }})
+    runs-on: windows-2022
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Setup MSVC environment
+        uses: ./.github/actions/setup-msvc
+
+      - uses: ./.github/actions/setup-rust-build
+        with:
+          cache-shared-key: nightly-windows-acceptance
+
+      - name: Install GNU Make
+        shell: pwsh
+        run: choco install make --yes --no-progress
+
+      - name: Install LLVM
+        uses: ./.github/actions/setup-llvm
+
+      - name: Native acceptance partition
+        shell: bash
+        run: |
+          set -o pipefail
+          make SHELL=bash core-acceptance \
+            CORE_ACCEPTANCE_ARGS="--partition ${{ strategy.job-index }}/${{ strategy.job-total }}" \
+            2>&1 | tee "$RUNNER_TEMP/core-acceptance-${{ runner.os }}-${{ matrix.shard }}of${{ strategy.job-total }}.log"
+
+      - name: Upload acceptance log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-acceptance-${{ runner.os }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/core-acceptance-*.log
+          retention-days: 7
+
+  # Core acceptance writes no JUnit file; its FAIL, KNOWN and results lines
+  # go to one summary.
+  acceptance-summary:
+    name: Native acceptance summary
+    needs: [acceptance-macos, acceptance-windows]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: core-acceptance-*
+          path: logs
+          merge-multiple: true
+
+      - name: Summarize native acceptance
+        working-directory: logs
+        run: |
+          shopt -s nullglob
+          for os in macOS Windows; do
+            echo "## Native acceptance ($os)"
+            echo
+            echo '```'
+            logs=(core-acceptance-"$os"-*.log)
+            if ((${#logs[@]} == 0)); then
+              echo "no shard uploaded a log"
+            else
+              shards="${logs[0]##*of}"
+              awk -v shards="${shards%.log}" '
+                /^core-acceptance results: / { n++; passed += $3; known += $5; failed += $7 }
+                END { printf "%d of %d shards reported: %d passed, %d known-failing, %d failed\n", n, shards, passed, known, failed }
+              ' "${logs[@]}"
+              grep -h -E '^(FAIL|KNOWN|core-acceptance: )' "${logs[@]}" || true
+            fi
+            echo '```'
+          done >> "$GITHUB_STEP_SUMMARY"
 
   # Linux Clippy runs in ci.yml (`make lint-rust`).
   clippy-native:

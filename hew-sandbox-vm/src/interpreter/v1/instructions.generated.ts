@@ -459,9 +459,6 @@ export type MathIntrinsic =
   | "Log"
   | "Sin"
   | "Cos"
-  | "AbsI64"
-  | "MinI64"
-  | "MaxI64"
   | "AbsF64"
   | "MinF64"
   | "MaxF64"
@@ -532,6 +529,7 @@ export type OpV1 = {
   | { op: "const.str"; dst: number; str: number }
   | { op: "const.bytes"; dst: number; bytes: number }
   | { op: "copy_value"; dst: number; source: number }
+  | { op: "dyn.clone"; dst: number; source: number }
   | { op: "move"; dst: number; source: number }
   | { op: "fork"; dst: number; source: number }
   | { op: "destroy_value"; dst?: number | null | null; value: number }
@@ -1506,6 +1504,7 @@ export const OP_NAMES = [
   "const.str",
   "const.bytes",
   "copy_value",
+  "dyn.clone",
   "move",
   "fork",
   "destroy_value",

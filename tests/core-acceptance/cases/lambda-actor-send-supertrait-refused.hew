@@ -1,0 +1,45 @@
+// A supertrait that is not `Send` does not make a bound `Send`. An impl of a
+// trait with a `Send` supertrait is refused for a type that is not `Send`, and
+// a generic impl only for the arguments its bounds make `Send`.
+trait Plain: Display {
+}
+
+fn captured<T: Plain>(consume value: T) {
+    let holder = actor move |n: i64| {
+        println(f"{n} {value}");
+    };
+    stop(holder);
+}
+
+trait Shown: Send {
+}
+
+type Cell {
+    slot: Rc<i64>;
+}
+
+impl Shown for Cell {}
+
+type Loose<T> {
+    item: T;
+}
+
+impl<T> Shown for Loose<T> {}
+
+type Holder<T> {
+    item: T;
+}
+
+impl<T: Send> Shown for Holder<T> {}
+
+fn sent<T: Shown>(consume value: T) {
+    let holder = actor move |n: i64| {
+        let _kept = value;
+        println(n);
+    };
+    stop(holder);
+}
+
+fn main() {
+    sent(Holder { item: Rc.new(4) });
+}

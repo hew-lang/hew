@@ -1637,7 +1637,7 @@ pub(crate) fn deliver_down_message(watcher_actor_id: u64, down_data: HewDownMess
         // this allocation live.
         // SAFETY: ActorPin validates and retains `monitoring_actor`.
         unsafe {
-            crate::actor::hew_actor_trap(
+            crate::actor::trap_live_actor(
                 monitoring_actor,
                 crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED,
             );

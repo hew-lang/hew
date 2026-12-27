@@ -312,6 +312,11 @@ impl FunctionLowerer<'_> {
                     action: self.clone_action(ty)?,
                 })
             }
+            SemOpKind::DynClone { source } => one(PhysicalOp::Clone {
+                dest: self.one_result(operation)?,
+                source: self.value(source.value)?,
+                action: CloneAction::TraitObjectDetach,
+            }),
             SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value } => {
                 Self::no_results(operation)?;
                 let source = self.value(value.value)?;
@@ -1133,12 +1138,10 @@ impl FunctionLowerer<'_> {
             {
                 let normal = self.lower_edge(resume)?;
                 Ok(match cancel {
-                    Some(cancel) if self.function.blocks.iter().any(enters_code) => {
-                        PhysicalTerminator::StackCheck {
-                            normal,
-                            overflow: self.lower_edge(cancel)?,
-                        }
-                    }
+                    Some(cancel) if self.enters_code() => PhysicalTerminator::StackCheck {
+                        normal,
+                        overflow: self.lower_edge(cancel)?,
+                    },
                     _ => PhysicalTerminator::Goto(normal),
                 })
             }
@@ -1150,7 +1153,7 @@ impl FunctionLowerer<'_> {
                     .transpose()?,
                 checks_stack: block.id == self.function.entry
                     && cancel.is_some()
-                    && self.function.blocks.iter().any(enters_code),
+                    && self.enters_code(),
             }),
             SemTerminator::Suspend {
                 kind: hew_sir::SuspendKind::Sleep,
@@ -1968,12 +1971,57 @@ impl FunctionLowerer<'_> {
     }
 }
 
-/// Whether a block may run further Hew code on this stack: a call of any
-/// form, a runtime operation that can invoke a callback, or a suspension.
-/// Blocks that only branch, compute, raise or return cannot recurse.
-fn enters_code(block: &hew_sir::SemBlock) -> bool {
+impl FunctionLowerer<'_> {
+    /// Whether the function may run further Hew code on this stack, and so
+    /// needs a stack check at entry.
+    fn enters_code(&self) -> bool {
+        self.function
+            .blocks
+            .iter()
+            .any(|block| match &block.terminator {
+                SemTerminator::Materialize { operation, .. } => self.copy_enters_code(operation),
+                terminator => terminator_enters_code(terminator),
+            })
+    }
+
+    /// Whether a checked copy can run an authored Clone: an explicit
+    /// trait-object clone always runs its payload's, and a structural or
+    /// deep copy can reach one through a field, element or capture.
+    fn copy_enters_code(&self, operation: &hew_sir::SemOp) -> bool {
+        match &operation.kind {
+            SemOpKind::DynClone { .. } => true,
+            SemOpKind::CopyValue { .. }
+            | SemOpKind::LoadCopy { .. }
+            | SemOpKind::TupleGet { .. }
+            | SemOpKind::AggregateProjectCopy { .. }
+            | SemOpKind::VariantProjectCopy { .. }
+            | SemOpKind::ArrayRepeat { .. } => {
+                !self.module.clone_impls.is_empty()
+                    && operation.results.iter().any(|result| {
+                        self.module
+                            .type_facts
+                            .get(&TypeInstanceKey(result.ty.clone()))
+                            .is_some_and(|facts| {
+                                matches!(
+                                    facts.clone,
+                                    hew_types::CloneKind::DeepCopy
+                                        | hew_types::CloneKind::FieldWise
+                                )
+                            })
+                    })
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Whether a block ending in `terminator` may run further Hew code on this
+/// stack: a call of any form, a runtime operation that can invoke a callback,
+/// or a suspension. Blocks that only branch, compute, raise or return cannot
+/// recurse. A checked copy is decided by [`FunctionLowerer::copy_enters_code`].
+fn terminator_enters_code(terminator: &SemTerminator) -> bool {
     !matches!(
-        block.terminator,
+        terminator,
         SemTerminator::Materialize { .. }
             | SemTerminator::EnterDefer { .. }
             | SemTerminator::FinishDefer { .. }

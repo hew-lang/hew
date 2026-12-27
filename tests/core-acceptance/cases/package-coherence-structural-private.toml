@@ -1,0 +1,12 @@
+[[case]]
+id = "package-coherence-structural-private"
+source = "cases/package-coherence/reject/structural-private.hew"
+intent = "A private trait's methods on a tuple stay inside the module that declares it."
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_UNDEFINED_METHOD"
+line = 4
+column = 13

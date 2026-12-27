@@ -1,0 +1,19 @@
+[[case]]
+id = "trait-supertrait-args-refused"
+intent = "A `Sub: Conv<i64>` default called on `G<Plain>` is refused naming `Conv<i64>`: the supertrait is proved with its arguments, and `G<T>: Conv<string>` does not stand in for it. A `Pick<X>: Conv<X>` default reached from a generic caller is refused at the `H<Plain>` instance, naming `Conv<Plain>`."
+source = "cases/trait-supertrait-args-refused.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 69
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 71
+column = 17

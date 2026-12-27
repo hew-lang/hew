@@ -1,0 +1,99 @@
+// `_` does not consume a linear value, held in a place or as a temporary. The
+// error points at the binding, or at the expression that made the value.
+
+#[linear]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn redeem(consume self) -> i64 {
+        self.id
+    }
+
+    #[on(abandon)]
+    fn cancel(consume self) {
+        println(f"cancel {self.id}");
+    }
+}
+
+fn mint(id: i64) -> Ticket {
+    Ticket { id: id }
+}
+
+fn let_place() {
+    let first = mint(1);
+    let _ = first;
+}
+
+fn match_place() {
+    let second = mint(2);
+    match second {
+        _ => println("held"),
+    }
+}
+
+fn let_temporary() {
+    let _ = mint(3);
+}
+
+fn match_temporary() {
+    match mint(4) {
+        _ => println("ignored"),
+    }
+}
+
+fn if_let_temporary() {
+    if let _ = mint(5) {
+        println("ignored");
+    }
+}
+
+fn while_let_temporary() {
+    while let _ = mint(7) {
+        break;
+    }
+}
+
+fn tuple_temporary() {
+    let (_, count) = (mint(8), 1);
+    println(count);
+}
+
+fn tuple_place() {
+    let pair = (mint(9), 1);
+    let (_, count) = pair;
+    println(count);
+}
+
+fn if_let_place() {
+    let third = mint(10);
+    if let _ = third {
+        println("held");
+    }
+}
+
+fn while_let_place() {
+    let fourth = mint(11);
+    while let _ = fourth {
+        break;
+    }
+}
+
+fn statement() {
+    mint(6);
+}
+
+fn main() {
+    let_place();
+    match_place();
+    let_temporary();
+    match_temporary();
+    if_let_temporary();
+    while_let_temporary();
+    tuple_temporary();
+    tuple_place();
+    if_let_place();
+    while_let_place();
+    statement();
+}

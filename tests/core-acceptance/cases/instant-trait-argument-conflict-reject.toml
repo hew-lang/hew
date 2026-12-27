@@ -1,0 +1,12 @@
+[[case]]
+id = "instant-trait-argument-conflict-reject"
+intent = "Two impls whose trait arguments differ only in instant and i64 conflict, since a generic call cannot tell them apart"
+source = "cases/instant-trait-argument-conflict-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_CONFLICTING_IMPL"
+line = 17
+column = 1

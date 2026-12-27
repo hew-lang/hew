@@ -1,0 +1,141 @@
+trait Encode {
+    fn encode(self) -> string;
+
+    fn quoted(self) -> string {
+        "'" + self.encode() + "'"
+    }
+}
+
+impl Encode for i64 {
+    fn encode(self) -> string {
+        f"{self}"
+    }
+}
+
+impl Encode for string {
+    fn encode(self) -> string {
+        self
+    }
+}
+
+impl<A: Encode, B: Encode> Encode for (A, B) {
+    fn encode(self) -> string {
+        f"({self.0.encode()} {self.1.encode()})"
+    }
+}
+
+impl<A: Encode, B: Encode, C: Encode> Encode for (A, B, C) {
+    fn encode(self) -> string {
+        f"({self.0.encode()} {self.1.encode()} {self.2.encode()})"
+    }
+}
+
+impl<T: Encode> Encode for [T; 2] {
+    fn encode(self) -> string {
+        f"[{self[0].encode()} {self[1].encode()}]"
+    }
+}
+
+impl<T: Encode> Encode for Vec<T> {
+    fn encode(self) -> string {
+        var out = "<";
+        for item in self {
+            out = out + item.encode();
+        }
+        out + ">"
+    }
+}
+
+fn show<T: Encode>(value: T) -> string {
+    value.quoted()
+}
+
+trait Total {
+    type Out;
+    fn total(self) -> Self.Out;
+}
+
+impl Total for [f64; 2] {
+    type Out = f64;
+    fn total(self) -> f64 {
+        self[0] + self[1]
+    }
+}
+
+impl Total for (string, string) {
+    type Out = string;
+    fn total(self) -> string {
+        self.0 + self.1
+    }
+}
+
+fn total_of<T: Total>(value: T) -> T.Out {
+    value.total()
+}
+
+trait Step {
+    fn step(var self) -> i64;
+}
+
+impl Step for (i64, i64) {
+    fn step(var self) -> i64 {
+        self.0 = self.0 + self.1;
+        self.0
+    }
+}
+
+trait Finish {
+    fn finish(consume self) -> i64;
+}
+
+#[resource]
+type Conn {
+    id: i64;
+}
+
+impl Conn {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+impl Finish for (Conn, i64) {
+    fn finish(consume self) -> i64 {
+        let (conn, extra) = self;
+        println("finishing");
+        conn.id + extra
+    }
+}
+
+actor Encoder {
+    receive fn run(pair: (string, i64)) -> string {
+        pair.encode()
+    }
+}
+
+fn main() {
+    println((1, 2).encode());
+    println(Encode.encode((3, "x")));
+    println(((1, 2), "in").quoted());
+    println(show((1, "b", (2, "c"))));
+    let rows: [(i64, string); 2] = [(1, "a"), (2, "b")];
+    println(show(rows));
+    let list: Vec<(i64, string)> = [(3, "c"), (4, "d")];
+    println(show(list));
+    let halves: [f64; 2] = [1.5, 2.0];
+    println(total_of(halves));
+    println(total_of(("ab", "cd")));
+    let erased: Vec<dyn Encode> = [(5, 6), "leaf"];
+    for item in erased {
+        println(item.quoted());
+    }
+    var pair: (i64, i64) = (1, 10);
+    println(pair.step() + pair.step());
+    println(pair.0);
+    println((Conn { id: 4 }, 3).finish());
+    let encoder = spawn Encoder;
+    match encoder.run(("job", 9)) {
+        .Ok(text) => println(text),
+        .Err(_) => println("failed"),
+    }
+}

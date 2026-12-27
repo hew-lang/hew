@@ -1,0 +1,449 @@
+// A chain of generic calls has no length limit. Each step here reaches the same
+// function at a finite set of types, so it is not recursion that never ends.
+trait Show {
+    fn show(self) -> i64;
+}
+
+impl Show for i64 {
+    fn show(self) -> i64 {
+        self
+    }
+}
+
+type Pass<W> {
+    inner: W;
+}
+
+impl<W: Show> Show for Pass<W> {
+    fn show(self) -> i64 {
+        self.inner.show() + 1
+    }
+}
+
+fn plain0<S: Show>(s: S) -> i64 {
+    s.show()
+}
+
+fn wrap0<S: Show>(s: S) -> i64 {
+    s.show()
+}
+
+fn plain1<S: Show>(s: S) -> i64 {
+    plain0(s)
+}
+
+fn plain2<S: Show>(s: S) -> i64 {
+    plain1(s)
+}
+
+fn plain3<S: Show>(s: S) -> i64 {
+    plain2(s)
+}
+
+fn plain4<S: Show>(s: S) -> i64 {
+    plain3(s)
+}
+
+fn plain5<S: Show>(s: S) -> i64 {
+    plain4(s)
+}
+
+fn plain6<S: Show>(s: S) -> i64 {
+    plain5(s)
+}
+
+fn plain7<S: Show>(s: S) -> i64 {
+    plain6(s)
+}
+
+fn plain8<S: Show>(s: S) -> i64 {
+    plain7(s)
+}
+
+fn plain9<S: Show>(s: S) -> i64 {
+    plain8(s)
+}
+
+fn plain10<S: Show>(s: S) -> i64 {
+    plain9(s)
+}
+
+fn plain11<S: Show>(s: S) -> i64 {
+    plain10(s)
+}
+
+fn plain12<S: Show>(s: S) -> i64 {
+    plain11(s)
+}
+
+fn plain13<S: Show>(s: S) -> i64 {
+    plain12(s)
+}
+
+fn plain14<S: Show>(s: S) -> i64 {
+    plain13(s)
+}
+
+fn plain15<S: Show>(s: S) -> i64 {
+    plain14(s)
+}
+
+fn plain16<S: Show>(s: S) -> i64 {
+    plain15(s)
+}
+
+fn plain17<S: Show>(s: S) -> i64 {
+    plain16(s)
+}
+
+fn plain18<S: Show>(s: S) -> i64 {
+    plain17(s)
+}
+
+fn plain19<S: Show>(s: S) -> i64 {
+    plain18(s)
+}
+
+fn plain20<S: Show>(s: S) -> i64 {
+    plain19(s)
+}
+
+fn plain21<S: Show>(s: S) -> i64 {
+    plain20(s)
+}
+
+fn plain22<S: Show>(s: S) -> i64 {
+    plain21(s)
+}
+
+fn plain23<S: Show>(s: S) -> i64 {
+    plain22(s)
+}
+
+fn plain24<S: Show>(s: S) -> i64 {
+    plain23(s)
+}
+
+fn plain25<S: Show>(s: S) -> i64 {
+    plain24(s)
+}
+
+fn plain26<S: Show>(s: S) -> i64 {
+    plain25(s)
+}
+
+fn plain27<S: Show>(s: S) -> i64 {
+    plain26(s)
+}
+
+fn plain28<S: Show>(s: S) -> i64 {
+    plain27(s)
+}
+
+fn plain29<S: Show>(s: S) -> i64 {
+    plain28(s)
+}
+
+fn plain30<S: Show>(s: S) -> i64 {
+    plain29(s)
+}
+
+fn plain31<S: Show>(s: S) -> i64 {
+    plain30(s)
+}
+
+fn plain32<S: Show>(s: S) -> i64 {
+    plain31(s)
+}
+
+fn plain33<S: Show>(s: S) -> i64 {
+    plain32(s)
+}
+
+fn plain34<S: Show>(s: S) -> i64 {
+    plain33(s)
+}
+
+fn plain35<S: Show>(s: S) -> i64 {
+    plain34(s)
+}
+
+fn plain36<S: Show>(s: S) -> i64 {
+    plain35(s)
+}
+
+fn plain37<S: Show>(s: S) -> i64 {
+    plain36(s)
+}
+
+fn plain38<S: Show>(s: S) -> i64 {
+    plain37(s)
+}
+
+fn plain39<S: Show>(s: S) -> i64 {
+    plain38(s)
+}
+
+fn plain40<S: Show>(s: S) -> i64 {
+    plain39(s)
+}
+
+fn plain41<S: Show>(s: S) -> i64 {
+    plain40(s)
+}
+
+fn plain42<S: Show>(s: S) -> i64 {
+    plain41(s)
+}
+
+fn plain43<S: Show>(s: S) -> i64 {
+    plain42(s)
+}
+
+fn plain44<S: Show>(s: S) -> i64 {
+    plain43(s)
+}
+
+fn plain45<S: Show>(s: S) -> i64 {
+    plain44(s)
+}
+
+fn plain46<S: Show>(s: S) -> i64 {
+    plain45(s)
+}
+
+fn plain47<S: Show>(s: S) -> i64 {
+    plain46(s)
+}
+
+fn plain48<S: Show>(s: S) -> i64 {
+    plain47(s)
+}
+
+fn plain49<S: Show>(s: S) -> i64 {
+    plain48(s)
+}
+
+fn plain50<S: Show>(s: S) -> i64 {
+    plain49(s)
+}
+
+fn plain51<S: Show>(s: S) -> i64 {
+    plain50(s)
+}
+
+fn plain52<S: Show>(s: S) -> i64 {
+    plain51(s)
+}
+
+fn plain53<S: Show>(s: S) -> i64 {
+    plain52(s)
+}
+
+fn plain54<S: Show>(s: S) -> i64 {
+    plain53(s)
+}
+
+fn plain55<S: Show>(s: S) -> i64 {
+    plain54(s)
+}
+
+fn plain56<S: Show>(s: S) -> i64 {
+    plain55(s)
+}
+
+fn plain57<S: Show>(s: S) -> i64 {
+    plain56(s)
+}
+
+fn plain58<S: Show>(s: S) -> i64 {
+    plain57(s)
+}
+
+fn plain59<S: Show>(s: S) -> i64 {
+    plain58(s)
+}
+
+fn plain60<S: Show>(s: S) -> i64 {
+    plain59(s)
+}
+
+fn plain61<S: Show>(s: S) -> i64 {
+    plain60(s)
+}
+
+fn plain62<S: Show>(s: S) -> i64 {
+    plain61(s)
+}
+
+fn plain63<S: Show>(s: S) -> i64 {
+    plain62(s)
+}
+
+fn plain64<S: Show>(s: S) -> i64 {
+    plain63(s)
+}
+
+fn plain65<S: Show>(s: S) -> i64 {
+    plain64(s)
+}
+
+fn plain66<S: Show>(s: S) -> i64 {
+    plain65(s)
+}
+
+fn plain67<S: Show>(s: S) -> i64 {
+    plain66(s)
+}
+
+fn plain68<S: Show>(s: S) -> i64 {
+    plain67(s)
+}
+
+fn plain69<S: Show>(s: S) -> i64 {
+    plain68(s)
+}
+
+fn plain70<S: Show>(s: S) -> i64 {
+    plain69(s)
+}
+
+fn wrap1<S: Show>(s: S) -> i64 {
+    wrap0(Pass { inner: s })
+}
+
+fn wrap2<S: Show>(s: S) -> i64 {
+    wrap1(Pass { inner: s })
+}
+
+fn wrap3<S: Show>(s: S) -> i64 {
+    wrap2(Pass { inner: s })
+}
+
+fn wrap4<S: Show>(s: S) -> i64 {
+    wrap3(Pass { inner: s })
+}
+
+fn wrap5<S: Show>(s: S) -> i64 {
+    wrap4(Pass { inner: s })
+}
+
+fn wrap6<S: Show>(s: S) -> i64 {
+    wrap5(Pass { inner: s })
+}
+
+fn wrap7<S: Show>(s: S) -> i64 {
+    wrap6(Pass { inner: s })
+}
+
+fn wrap8<S: Show>(s: S) -> i64 {
+    wrap7(Pass { inner: s })
+}
+
+fn wrap9<S: Show>(s: S) -> i64 {
+    wrap8(Pass { inner: s })
+}
+
+fn wrap10<S: Show>(s: S) -> i64 {
+    wrap9(Pass { inner: s })
+}
+
+fn wrap11<S: Show>(s: S) -> i64 {
+    wrap10(Pass { inner: s })
+}
+
+fn wrap12<S: Show>(s: S) -> i64 {
+    wrap11(Pass { inner: s })
+}
+
+fn wrap13<S: Show>(s: S) -> i64 {
+    wrap12(Pass { inner: s })
+}
+
+fn wrap14<S: Show>(s: S) -> i64 {
+    wrap13(Pass { inner: s })
+}
+
+fn wrap15<S: Show>(s: S) -> i64 {
+    wrap14(Pass { inner: s })
+}
+
+fn wrap16<S: Show>(s: S) -> i64 {
+    wrap15(Pass { inner: s })
+}
+
+fn wrap17<S: Show>(s: S) -> i64 {
+    wrap16(Pass { inner: s })
+}
+
+fn wrap18<S: Show>(s: S) -> i64 {
+    wrap17(Pass { inner: s })
+}
+
+fn wrap19<S: Show>(s: S) -> i64 {
+    wrap18(Pass { inner: s })
+}
+
+fn wrap20<S: Show>(s: S) -> i64 {
+    wrap19(Pass { inner: s })
+}
+
+fn wrap21<S: Show>(s: S) -> i64 {
+    wrap20(Pass { inner: s })
+}
+
+fn wrap22<S: Show>(s: S) -> i64 {
+    wrap21(Pass { inner: s })
+}
+
+fn wrap23<S: Show>(s: S) -> i64 {
+    wrap22(Pass { inner: s })
+}
+
+fn wrap24<S: Show>(s: S) -> i64 {
+    wrap23(Pass { inner: s })
+}
+
+fn wrap25<S: Show>(s: S) -> i64 {
+    wrap24(Pass { inner: s })
+}
+
+fn wrap26<S: Show>(s: S) -> i64 {
+    wrap25(Pass { inner: s })
+}
+
+fn wrap27<S: Show>(s: S) -> i64 {
+    wrap26(Pass { inner: s })
+}
+
+fn wrap28<S: Show>(s: S) -> i64 {
+    wrap27(Pass { inner: s })
+}
+
+fn wrap29<S: Show>(s: S) -> i64 {
+    wrap28(Pass { inner: s })
+}
+
+fn wrap30<S: Show>(s: S) -> i64 {
+    wrap29(Pass { inner: s })
+}
+
+fn wrap31<S: Show>(s: S) -> i64 {
+    wrap30(Pass { inner: s })
+}
+
+fn wrap32<S: Show>(s: S) -> i64 {
+    wrap31(Pass { inner: s })
+}
+
+fn wrap33<S: Show>(s: S) -> i64 {
+    wrap32(Pass { inner: s })
+}
+
+fn main() {
+    println(plain70(Pass { inner: Pass { inner: 5 } }));
+    println(plain39(
+        Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: Pass { inner: 5 } } } } } } } } } } } } } } } } } } } } } } } } } } } } } },
+    ));
+    println(wrap33(5));
+}

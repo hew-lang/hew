@@ -1,0 +1,14 @@
+// A function that calls itself on its argument's associated type needs a
+// longer projection for each call, so no finite set of instances exists.
+trait Node {
+    type Next: Node;
+    fn next(self) -> Self.Next;
+}
+
+fn walk<N: Node>(node: N, n: i64) -> i64 {
+    if n == 0 { 0 } else { 1 + walk(node.next(), n - 1) }
+}
+
+fn main() {
+    println("unreached");
+}

@@ -1,0 +1,80 @@
+// A tuple or record pattern nested in a payload reads its parts where the
+// owner keeps them: a borrowed parameter, a capture or actor state.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+type Entry {
+    lock: Lock;
+    label: string;
+}
+
+enum Held {
+    Pair((Lock, i64));
+    Deep(((Lock, i64), string));
+    Full(Entry);
+    Empty;
+}
+
+fn peek(value: Lock) -> i64 {
+    value.n
+}
+
+fn read(held: Held) -> i64 {
+    match held {
+        .Pair((lock, _)) if lock.n > 100 => -1,
+        .Pair((lock, count)) => peek(lock) + count,
+        .Deep(((lock, count), label)) => {
+            println(label);
+            lock.n + count
+        }
+        .Full(Entry { lock, label }) => {
+            println(label);
+            peek(lock)
+        }
+        .Empty => 0,
+    }
+}
+
+fn read_else(held: Held) -> i64 {
+    let .Pair((lock, count)) = held else {
+        return 0;
+    };
+    lock.n + count
+}
+
+fn main() {
+    let pair: Held = .Pair((Lock { n: 1 }, 10));
+    println(read(pair));
+    println(read_else(pair));
+    let deep: Held = .Deep(((Lock { n: 2 }, 20), "deep"));
+    println(read(deep));
+    println(read_else(deep));
+    let full: Held = .Full(Entry { lock: Lock { n: 3 }, label: "full" });
+    println(read(full));
+
+    let run = move || match pair {
+        .Pair((lock, count)) => lock.n + count,
+        _ => 0,
+    };
+    println(run() + run());
+
+    let keeper = actor move |x: i64| -> i64 {
+        match deep {
+            .Deep(((lock, count), label)) => lock.n + count + label.len() + x,
+            _ => x,
+        }
+    };
+    println(keeper(1).expect("first"));
+    println(keeper(2).expect("second"));
+    stop(keeper);
+    stopped(keeper);
+}

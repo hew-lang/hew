@@ -1,0 +1,51 @@
+#[resource]
+type Handle {
+    n: i64;
+}
+
+impl Handle {
+    fn close(consume self) {
+        println(f"close {self.n}");
+    }
+}
+
+trait Src {
+    type Item;
+    fn get(self) -> Self.Item;
+}
+
+impl Src for i64 {
+    type Item = Handle;
+    fn get(self) -> Handle {
+        Handle { n: self }
+    }
+}
+
+enum Either<Q: Src> {
+    Got(Q.Item);
+    From(Q);
+}
+
+type Held<Q: Src> {
+    item: Q.Item;
+}
+
+fn main() {
+    {
+        let held: Held<i64> = Held { item: 1.get() };
+        println("held");
+    };
+    {
+        let one: Either<i64> = .Got(2.get());
+        println("got");
+    };
+    {
+        let one: Either<i64> = .From(3);
+        println("from");
+    };
+    let last: Either<i64> = .Got(4.get());
+    match last {
+        .Got(item) => println(f"matched {item.n}"),
+        .From(_) => println("none"),
+    }
+}

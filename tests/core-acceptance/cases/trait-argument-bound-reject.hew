@@ -1,0 +1,36 @@
+// An impl supplies trait arguments that meet the trait's parameter bounds.
+
+trait Named {
+    fn name(self) -> string;
+}
+
+trait Holder<T: Named> {
+    fn get(self) -> T;
+    fn show(self) -> string {
+        self.get().name()
+    }
+}
+
+type Plain {
+    n: i64;
+}
+
+impl Holder<Plain> for i64 {
+    fn get(self) -> Plain {
+        Plain { n: self }
+    }
+}
+
+type Cell<A> {
+    value: A;
+}
+
+impl<A: Clone> Holder<A> for Cell<A> {
+    fn get(self) -> A {
+        self.value.clone()
+    }
+}
+
+fn main() {
+    println(3.show());
+}

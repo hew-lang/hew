@@ -1,0 +1,87 @@
+trait Compare: PartialOrd + Eq {
+    fn same(self, other: Self) -> bool {
+        self == other
+    }
+    fn less(self, other: Self) -> bool {
+        self < other
+    }
+}
+
+impl Compare for i64 {}
+
+impl Compare for string {}
+
+type Rec {
+    a: i64;
+}
+
+impl Compare for Rec {}
+
+trait Keyed: Hash + Eq {
+    fn entries(self, n: i64) -> i64 {
+        var seen: HashMap<Self, i64> = HashMap.new();
+        seen.insert(self, n);
+        seen.len()
+    }
+}
+
+impl Keyed for string {}
+
+impl Keyed for i64 {}
+
+trait Walk {
+    type Item: Display;
+    fn at(self) -> Self.Item;
+    fn show(self) -> string {
+        f"[{self.at()}]"
+    }
+}
+
+impl Walk for i64 {
+    type Item = string;
+    fn at(self) -> string {
+        f"n{self}"
+    }
+}
+
+type Pass<W> {
+    inner: W;
+}
+
+impl<W: Walk> Walk for Pass<W> {
+    type Item = W.Item;
+    fn at(self) -> W.Item {
+        self.inner.at()
+    }
+}
+
+trait Convert<T> {
+    fn convert(self) -> T;
+    fn tag(self) -> string;
+    fn tagged(self) -> string {
+        self.tag() + "!"
+    }
+}
+
+impl<W: Walk> Convert<W.Item> for Pass<W> {
+    fn convert(self) -> W.Item {
+        self.inner.at()
+    }
+    fn tag(self) -> string {
+        "pass"
+    }
+}
+
+fn main() {
+    println(1.same(1));
+    println(1.less(2));
+    println("b".less("a"));
+    println(Rec { a: 1 }.same(Rec { a: 1 }));
+    println(Rec { a: 1 }.less(Rec { a: 2 }));
+    println("k".entries(3));
+    println(5.entries(3));
+    println(7.show());
+    println(Pass { inner: 7 }.show());
+    println(Pass { inner: 3 }.tagged());
+    println(Pass { inner: 3 }.convert());
+}

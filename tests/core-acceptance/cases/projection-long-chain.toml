@@ -1,0 +1,11 @@
+[[case]]
+id = "projection-long-chain"
+intent = "A chain of 257 generic functions passing one associated type along compiles"
+source = "cases/projection-long-chain.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "7\n"
+exit = 0

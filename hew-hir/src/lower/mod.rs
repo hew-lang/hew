@@ -45,7 +45,6 @@ use crate::node::{
 };
 use crate::stdlib_catalog::{self, BuiltinEntry};
 use crate::{IntentKind, ResourceMarker};
-use hew_types::substitute_type_params;
 
 mod actors;
 mod binary_chain;
@@ -132,16 +131,18 @@ fn if_branch_result_ty(then_ty: &ResolvedTy, else_ty: Option<&ResolvedTy>) -> Re
 /// The source extent a block's lexical scope covers: from its first statement
 /// to the end of its tail expression.
 fn block_extent(block: &Block) -> std::ops::Range<usize> {
-    let start = block
-        .stmts
+    items_extent(&block.stmts, block.trailing_expr.as_deref())
+}
+
+/// The extent of a run of statements and the tail expression after it.
+fn items_extent(stmts: &[Spanned<Stmt>], tail: Option<&Spanned<Expr>>) -> std::ops::Range<usize> {
+    let start = stmts
         .first()
         .map(|(_, span)| span.start)
-        .or_else(|| block.trailing_expr.as_ref().map(|expr| expr.1.start));
-    let end = block
-        .trailing_expr
-        .as_ref()
+        .or_else(|| tail.map(|expr| expr.1.start));
+    let end = tail
         .map(|expr| expr.1.end)
-        .or_else(|| block.stmts.last().map(|(_, span)| span.end));
+        .or_else(|| stmts.last().map(|(_, span)| span.end));
     match (start, end) {
         (Some(start), Some(end)) if end > start => start..end,
         _ => 0..0,
@@ -586,10 +587,6 @@ struct DefaultBindings {
     parameters: Vec<hew_types::ParamHead>,
     resolved: Vec<ResolvedTy>,
     checker: HashMap<hew_types::ParamHead, Ty>,
-    /// Binders this impl leaves unsettled, which the body must not use.
-    unsettled: Vec<hew_types::ParamHead>,
-    /// The first unsettled binder the body used.
-    used_unsettled: std::cell::Cell<Option<hew_types::ParamHead>>,
 }
 
 /// Lazy adapter over the checker's immutable [`hew_types::TypeFactContext`].
@@ -711,6 +708,7 @@ struct LowerCtx<'checked> {
     /// Checker-proven affine close calls. Their receiver release obligation is
     /// discharged, but their closed handle storage remains readable.
     method_call_discharges_receiver: &'checked HashSet<SpanKey>,
+    trait_qualified_calls: &'checked HashSet<SpanKey>,
     /// Check before method rewrites so width conversions lower to casts.
     width_cast_lowerings: &'checked HashMap<SpanKey, hew_types::WidthCastLowering>,
     /// Checker-owned exact numeric conversion decisions keyed by method-call
@@ -867,9 +865,17 @@ struct LowerCtx<'checked> {
     /// Every accepted actor has one; a missing one fails the HIR boundary.
     actor_protocol_descriptors: HashMap<String, hew_types::ActorProtocolDescriptor>,
     /// Resolver-minted identities for each `actor |msg| { .. }` expression,
-    /// keyed by its span. See `TypeCheckOutput::lambda_actor_declarations`.
-    lambda_actor_declarations:
-        &'checked HashMap<SpanKey, hew_types::actor_protocol::LambdaActorIdentity>,
+    /// keyed by its site. See `TypeCheckOutput::lambda_actor_declarations`.
+    lambda_actor_declarations: &'checked HashMap<
+        hew_types::actor_protocol::LambdaActorSite,
+        hew_types::actor_protocol::LambdaActorIdentity,
+    >,
+    /// Trait default bodies the receiver's `where Self: ..` rules out.
+    /// See `TypeCheckOutput::unavailable_default_bodies`.
+    unavailable_default_bodies: &'checked HashSet<hew_types::DefId>,
+    /// The impl body a trait default is being lowered as, if any: each one
+    /// owns its copy's lambda actors.
+    current_default_body: Option<hew_types::DefId>,
     /// Actor declarations synthesized from lambda actors during body
     /// lowering, appended to the module's items once lowering finishes.
     pending_lambda_actors: Vec<HirActorDecl>,
@@ -963,6 +969,9 @@ struct LowerCtx<'checked> {
     current_item_ordinal: usize,
     /// See [`HirModule::root_item_ids`].
     root_item_ids: HashSet<ItemId>,
+    /// The module whose file each materialized trait default's body indexes:
+    /// the trait's, whichever module holds the impl.
+    default_body_modules: HashMap<ItemId, String>,
     /// Lowering `std/builtins.hew` impls, which run at module index 0 but whose
     /// spans index that file, so they must stay out of `root_item_ids`.
     lowering_injected_items: bool,

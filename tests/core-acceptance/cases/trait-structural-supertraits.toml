@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-structural-supertraits"
+intent = "Written and predicate supertraits and `where Self:` defaults hold for tuple and array impls as they do for named types."
+source = "cases/trait-structural-supertraits.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "#i1,i2\n#i1,i2,i3i1,i2,i3\n#i4;i5i4;i5\ni6,i7\n2\nb\n1/9 2/9\ntrue\nfalse\n1:z\n3\n4\n8\n3\n42\n"
+exit = 0

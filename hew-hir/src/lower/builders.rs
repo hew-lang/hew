@@ -70,6 +70,7 @@ impl LowerCtx<'_> {
             ty,
             span,
             exit: None,
+            continues: false,
         }
     }
 
@@ -159,6 +160,7 @@ impl LowerCtx<'_> {
             ty: ResolvedTy::Unit,
             span: span.clone(),
             exit: None,
+            continues: false,
         };
         HirExpr {
             node: self.ids.node(),

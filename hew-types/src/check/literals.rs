@@ -501,9 +501,7 @@ impl Checker {
                 continue;
             }
             let foreign_parameter = self.bound_parameter(&ty).filter(|parameter| {
-                let source = self
-                    .associated_schema_parameters
-                    .parameter_source(*parameter);
+                let source = self.registry.associated_types.parameter_source(*parameter);
                 literal.file.is_none_or(|file| {
                     !self
                         .scopes

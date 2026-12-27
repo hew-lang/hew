@@ -37,7 +37,7 @@ jobs:
       (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
     name: Runtime E2E coverage
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,12 +64,19 @@ jobs:
       - name: Install LLVM
         uses: ./.github/actions/setup-llvm
 
+      # native_manifest_e2e reads a relocated object's line table back with gdb.
+      - name: Install debugger
+        timeout-minutes: 5
+        run: .github/scripts/install-ubuntu-packages.sh gdb
+
       - name: Compile, run, and measure the runtime corpus
         env:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
         # `-k`: compiled Hew programs install a SIGTERM handler, so a plain
         # `timeout` waits forever on a wedged one instead of failing the step.
-        run: timeout -k 60 9600 make coverage-runtime
+        # A full run takes about two hours on a fast runner and half as long
+        # again on a slow one; the limit leaves room for both.
+        run: timeout -k 60 17400 make coverage-runtime
 
       - name: Publish runtime coverage summary
         if: always()
@@ -95,7 +102,7 @@ jobs:
       (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
     name: Code coverage
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

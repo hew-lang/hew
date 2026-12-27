@@ -1,0 +1,81 @@
+type Unit<T> {
+    item: T;
+}
+
+type Rec<T> {
+    item: T;
+}
+
+trait Copier<T: Clone> {
+    fn twice(self, value: T) -> (T, T) {
+        (value.clone(), value)
+    }
+}
+
+impl<T: Clone> Copier<Vec<T>> for Unit<T> {}
+
+type Unit2<T> {
+    item: T;
+}
+
+impl<T: Clone> Copier<Rec<T>> for Unit2<T> {}
+
+type Unit3<T> {
+    item: T;
+}
+
+impl<T: Clone> Copier<HashMap<string, T>> for Unit3<T> {}
+
+type Unit4<T> {
+    item: T;
+}
+
+impl<T: Clone> Copier<Option<(T, i64)>> for Unit4<T> {}
+
+trait Src {
+    type Item: Clone;
+    fn get(self) -> Self.Item;
+    fn two(self) -> Self.Item {
+        let item = self.get();
+        item.clone()
+    }
+}
+
+impl<T: Clone> Src for Unit<T> {
+    type Item = Vec<Rec<T>>;
+    fn get(self) -> Vec<Rec<T>> {
+        [Rec { item: self.item.clone() }]
+    }
+}
+
+fn dup<T: Clone>(value: T) -> T {
+    value.clone()
+}
+
+fn list<T: Clone>(value: Vec<T>) -> i64 {
+    dup(value).len()
+}
+
+fn record<T: Clone>(value: Rec<T>) -> T {
+    dup(value).item
+}
+
+fn map<T: Clone>(value: HashMap<string, T>) -> i64 {
+    dup(value).len()
+}
+
+fn option<T: Clone>(value: Option<(T, i64)>) -> bool {
+    dup(value).is_some()
+}
+
+fn main() {
+    println(Unit { item: "u" }.twice(["x", "y"]).0.len());
+    println(Unit2 { item: "u" }.twice(Rec { item: "r" }).0.item);
+    println(Unit3 { item: 1 }.twice({"k": 2}).0.len());
+    println(Unit4 { item: "u" }.twice(.Some(("s", 1))).0.is_some());
+    println(Unit { item: "z" }.two()[0].item);
+    println(list([1, 2]));
+    println(record(Rec { item: "q" }));
+    println(map({"k": 2}));
+    println(option(.Some((1, 2))));
+}

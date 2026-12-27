@@ -3662,7 +3662,7 @@ fn call_type_args_failed_generic_call_pruned_at_boundary() {
     let (program, output) = parse_and_typecheck_inline(source);
     let call_spans = main_call_spans(&program);
     assert_eq!(call_spans.len(), 1, "expected one call site in main");
-    let call_key = SpanKey::from(&call_spans[0]);
+    let call_key = SpanKey::in_module(&call_spans[0], 0);
 
     assert!(
         output

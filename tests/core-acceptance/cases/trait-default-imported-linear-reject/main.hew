@@ -1,0 +1,26 @@
+// An imported trait's default leaves a linear receiver unfinished. The
+// default's body lives in another file, so the error lands on this file's
+// call that instantiates it.
+import ledger;
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl ledger.Ledger for Txn {
+    fn settle(consume self) -> i64 {
+        let Txn { id } = self;
+        id
+    }
+}
+
+impl Txn {
+    #[on(abandon)]
+    fn discard(consume self) {}
+}
+
+fn main() {
+    let t = Txn { id: 1 };
+    println(t.drop_entry());
+}

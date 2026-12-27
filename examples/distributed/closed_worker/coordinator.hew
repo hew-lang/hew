@@ -1,7 +1,7 @@
 import contract.{Answer, Job, Operand, Worker};
 import std.io;
-import std.net.cluster;
 import std.os;
+import workers;
 
 fn job(id: i64) -> Job {
     Job { id, input: Operand { value: id + 3 } }
@@ -17,11 +17,9 @@ fn finish(worker: Worker, expected: string, request: Job) {
 }
 
 fn dispatch() {
-    let _ = cluster.wait_registered("A").expect("wait for publication");
-    let a = Node.lookup<Worker>("A").expect("first worker");
+    let a = workers.acquire("A").expect("first worker");
     finish(a, "A", job(1));
-    let _ = cluster.wait_registered("B").expect("wait for publication");
-    let b = Node.lookup<Worker>("B").expect("second worker");
+    let b = workers.acquire("B").expect("second worker");
     finish(b, "B", job(2));
 
     // The launcher removes A only after it has entered compute. A lost
@@ -35,20 +33,17 @@ fn dispatch() {
     }
     finish(b, "B", outstanding);
     finish(b, "B", job(4));
-    let _ = cluster.wait_registered("incompatible").expect("wait for publication");
-    match Node.lookup<Worker>("incompatible") {
+    match workers.acquire("incompatible") {
         .Err(.TypeMismatch) => println("REFUSED incompatible"),
         .Err(error) => panic(f"failed before admission: {error}"),
         .Ok(_) => panic("changed input tag admitted"),
     }
-    let _ = cluster.wait_registered("fallible").expect("wait for publication");
-    match Node.lookup<Worker>("fallible") {
+    match workers.acquire("fallible") {
         .Err(.TypeMismatch) => println("REFUSED fallible"),
         .Err(error) => panic(f"failed before admission: {error}"),
         .Ok(_) => panic("changed failure signature admitted"),
     }
-    let _ = cluster.wait_registered("upgraded").expect("wait for publication");
-    let next = Node.lookup<Worker>("upgraded").expect("compatible upgrade");
+    let next = workers.acquire("upgraded").expect("compatible upgrade");
     finish(next, "upgraded", job(5));
     finish(b, "B", job(6));
     let resume = io.read_line().expect("wait for rollback").expect("launcher closed");

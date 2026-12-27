@@ -191,10 +191,14 @@ impl Builder<'_, '_> {
                 let source = self.lower_borrowed_read(src, &mut loans)?;
                 // A record whose fields all copy by value carries no ownership,
                 // so the borrowed read is already the independent copy. Only an
-                // owned record needs the ownership operation.
+                // owned record needs the ownership operation. A shared trait
+                // object's ordinary copy shares its box, so `.clone()` asks
+                // for a box of its own and runs the payload's Clone now.
                 let ty = self.ty(&expr.ty);
-                let result =
-                    if OwnKind::of_ty(&ty, self.service.checked_facts.rows())? == OwnKind::Owned {
+                let result = if ty.is_shared_trait_object() {
+                    self.emit(expr, SemOpKind::DynClone { source })?
+                } else if OwnKind::of_ty(&ty, self.service.checked_facts.rows())? == OwnKind::Owned
+                {
                         self.emit(expr, SemOpKind::CopyValue { source })?
                     } else {
                         source.value

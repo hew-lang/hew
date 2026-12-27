@@ -171,6 +171,9 @@ pub struct SemActor {
     pub id: ActorId,
     pub declaration: DefId,
     pub handle_ty: ResolvedTy,
+    /// The enclosing binders' arguments this lambda actor instance was made
+    /// at. Its handle type names only the protocol, so these distinguish it.
+    pub lambda_args: Vec<ResolvedTy>,
     /// The checked interface implemented by this concrete provider.
     pub service_interface: Option<hew_types::NominalInstance>,
     /// Outer-to-inner supervisor interceptors specialized into this instance.

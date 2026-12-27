@@ -625,6 +625,7 @@ impl<'a> ReleaseInputs<'a> {
                     SemOpKind::GeneratorCoerce { source }
                     | SemOpKind::CallableCoerce { source, .. }
                     | SemOpKind::CopyValue { source }
+                    | SemOpKind::DynClone { source }
                     | SemOpKind::Move { source }
                     | SemOpKind::BeginBorrow { owner: source }
                     | SemOpKind::DynMake { value: source, .. } => vec![source.value],

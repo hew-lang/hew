@@ -106,7 +106,7 @@ impl Builder<'_, '_> {
         tail_binding_use: OwnedBindingUse,
         release_temporaries: bool,
     ) -> Result<Option<Operand>, SirLoweringError> {
-        for statement in &block.statements {
+        for (index, statement) in block.statements.iter().enumerate() {
             if !self.is_open() {
                 break;
             }
@@ -144,7 +144,7 @@ impl Builder<'_, '_> {
                     self.current_span = outer;
                 }
                 HirStmtKind::Destructure { value, fields } => {
-                    self.lower_destructure(value, fields)?;
+                    self.lower_destructure(value, fields, &block.statements[index + 1..])?;
                 }
                 HirStmtKind::Defer {
                     body,
@@ -204,12 +204,15 @@ impl Builder<'_, '_> {
         let floor = self.scopes.len();
         let live_before = release_temporaries.then(|| self.owned_live.clone());
         let exit_site = block.exit.as_ref().map(|(site, _)| *site);
-        self.open_scope_at(exit_site);
+        self.open_block_scope(block);
         let result =
             self.lower_block_with_temporaries(block, tail_binding_use, release_temporaries)?;
         if self.is_open() {
             if let Some(result) = &result {
                 self.preserve_block_result_loan(result.value, floor, live_before.as_ref())?;
+            }
+            if block.continues {
+                self.begin_group_release(floor)?;
             }
             self.end_scopes(floor)?;
             self.leave_scope();
@@ -740,7 +743,7 @@ impl Builder<'_, '_> {
         if expr.intent == IntentKind::Consume
             && !matches!(self.ty(&expr.ty), ResolvedTy::Unit | ResolvedTy::Never)
         {
-            // `let _ = value` takes the value and releases it here.
+            // A consuming discard takes the value and releases it here.
             let value =
                 lower_initial_value_transfer(self, expr, "discarded value", OwnedBindingUse::Move)?;
             if self.owned_live.contains_key(&value) && !live_before_expression.contains(&value) {
@@ -748,13 +751,21 @@ impl Builder<'_, '_> {
             }
             return Ok(());
         }
-        match &expr.kind {
+        let names_field = matches!(
+            expr.kind,
+            HirExprKind::FieldAccess { .. } | HirExprKind::TupleIndex { .. }
+        );
+        let names_place = match &expr.kind {
             HirExprKind::BindingRef {
                 resolved: ResolvedRef::Binding(_),
                 ..
-            } => {
-                // Reading an existing binding in effect position needs no
-                // owned copy. Keep the borrow so availability is still checked.
+            } => true,
+            _ => names_field && self.resolve_binding_place(expr)?.is_some(),
+        };
+        match &expr.kind {
+            _ if names_place => {
+                // A place in effect position keeps its value. Borrow it so
+                // availability is still checked.
                 let mut loans = Vec::new();
                 self.lower_borrowed_read(expr, &mut loans)?;
                 return self.end_call_loans(&loans);
@@ -859,12 +870,8 @@ impl Builder<'_, '_> {
             }
             return Ok(());
         }
-        // A discarded projection acquires its value like a binding. An affine
-        // field (for example a rejected message) must move out of its owner.
-        let value = if matches!(
-            expr.kind,
-            HirExprKind::FieldAccess { .. } | HirExprKind::TupleIndex { .. }
-        ) {
+        // A field of a temporary leaves its owner, which is released here.
+        let value = if names_field {
             lower_initial_value_transfer(self, expr, "discarded projection", OwnedBindingUse::Copy)?
         } else {
             self.lower_expr(expr)?

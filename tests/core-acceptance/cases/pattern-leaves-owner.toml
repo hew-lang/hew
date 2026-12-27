@@ -1,0 +1,11 @@
+[[case]]
+id = "pattern-leaves-owner"
+intent = "A pattern that leaves an owner out leaves it with its closure, borrower or actor, and the resource still closes once"
+source = "cases/pattern-leaves-owner.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "unlock 1\n100\n100\nunlock 2\n20\n20\nunlock 3\n20\nunlock 4\n14\nunlock 5\n12\n16\nunlock 14\n6\n6\n8\nunlock 6\nunlock 8\n1\nunlock 9\n2\nignored\nunlock 10\nignored\nunlock 11\n6\n6\nunlock 12\n4\nunlock 13\nunlock 7\n"
+exit = 0

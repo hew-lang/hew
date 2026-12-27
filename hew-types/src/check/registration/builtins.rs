@@ -1040,12 +1040,19 @@ impl Checker {
     ///   catalog name; these lack a user-selectable nominal declaration entry
     ///   that executable impl dispatch can safely attach methods to.
     ///
+    /// * Tuples and fixed arrays, which have no declaration at all.
+    ///
     /// Returns `None` for receivers that already flow through `type_defs`
     /// (user structs, actors, opaque handle types).
     #[must_use]
     pub(crate) fn canonical_primitive_or_builtin_key(ty: &Ty) -> Option<String> {
         if matches!(ty, Ty::Generator { .. }) {
             return Some(BuiltinType::Generator.canonical_name().to_string());
+        }
+        match ty {
+            Ty::Tuple(elements) if !elements.is_empty() => return Some("tuple".to_string()),
+            Ty::Array(..) => return Some("array".to_string()),
+            _ => {}
         }
         if let Some(canonical) = ty.canonical_lowering_name() {
             return Some(canonical.to_string());

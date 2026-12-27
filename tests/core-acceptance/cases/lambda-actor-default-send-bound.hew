@@ -1,0 +1,103 @@
+// A trait default that builds a lambda actor gives each impl an actor of its
+// own, whether `Send` comes from the trait or from the default's `where`.
+
+trait Mk: Send {
+    fn mk() -> i64;
+    fn tag(self) -> string;
+
+    fn run(self) -> i64 {
+        let a = actor |n: i64| -> i64 {
+            Self.mk() + n
+        };
+        a(1).expect("a")
+    }
+
+    fn label(consume self) -> string {
+        let a = actor move |n: i64| -> string {
+            f"{self.tag()}{n}"
+        };
+        a(1).expect("a")
+    }
+}
+
+impl Mk for i64 {
+    fn mk() -> i64 {
+        40
+    }
+    fn tag(self) -> string {
+        f"int {self} "
+    }
+}
+
+impl Mk for string {
+    fn mk() -> i64 {
+        50
+    }
+    fn tag(self) -> string {
+        f"text {self} "
+    }
+}
+
+type Boxed<U> {
+    inner: U;
+}
+
+impl<U: Mk> Mk for Boxed<U> {
+    fn mk() -> i64 {
+        U.mk() * 100
+    }
+    fn tag(self) -> string {
+        "boxed " + self.inner.tag()
+    }
+}
+
+trait Bounded {
+    fn mk() -> i64;
+    fn tag(self) -> string;
+
+    fn run_bounded(self) -> i64 where Self: Send {
+        let a = actor |n: i64| -> i64 {
+            Self.mk() + n
+        };
+        a(1).expect("a")
+    }
+
+    fn label_bounded(consume self) -> string where Self: Send {
+        let a = actor move |n: i64| -> string {
+            f"{self.tag()}{n}"
+        };
+        a(1).expect("a")
+    }
+}
+
+impl Bounded for i64 {
+    fn mk() -> i64 {
+        60
+    }
+    fn tag(self) -> string {
+        f"int {self} "
+    }
+}
+
+impl Bounded for string {
+    fn mk() -> i64 {
+        70
+    }
+    fn tag(self) -> string {
+        f"text {self} "
+    }
+}
+
+fn main() {
+    println(3.run());
+    println("x".run());
+    println(3.label());
+    println("x".label());
+    println(Boxed { inner: 3 }.run());
+    println(Boxed { inner: "x" }.run());
+    println(Boxed { inner: "x" }.label());
+    println(3.run_bounded());
+    println("x".run_bounded());
+    println(3.label_bounded());
+    println("x".label_bounded());
+}

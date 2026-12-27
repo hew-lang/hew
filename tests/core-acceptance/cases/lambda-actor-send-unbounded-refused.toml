@@ -1,0 +1,37 @@
+[[case]]
+id = "lambda-actor-send-unbounded-refused"
+intent = "A type parameter with no `Send` bound is refused as a lambda actor capture, message type and reply type."
+source = "cases/lambda-actor-send-unbounded-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_DUPLEX_NON_SEND"
+line = 3
+column = 18
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_DUPLEX_NON_SEND"
+line = 11
+column = 16
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_DUPLEX_NON_SEND"
+line = 14
+column = 18
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_DUPLEX_NON_SEND"
+line = 19
+column = 18
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_DUPLEX_NON_SEND"
+line = 19
+column = 18

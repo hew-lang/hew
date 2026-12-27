@@ -1,0 +1,72 @@
+// An explicit `.clone()` of a trait object builds its copy in every
+// function shape: a returned copy, a generic `T: Clone` instantiated with
+// `dyn`, a field copied inside an authored Clone, and an actor's reply.
+trait Counter {
+    fn read(self) -> i64;
+}
+
+type Count {
+    n: i64;
+}
+
+impl Clone for Count {
+    fn clone(self) -> Count {
+        println(f"clone {self.n}");
+        Count { n: self.n + 100 }
+    }
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+}
+
+fn dup(x: dyn (Counter + Clone)) -> dyn (Counter + Clone) {
+    x.clone()
+}
+
+fn dup_generic<T: Clone>(x: T) -> T {
+    x.clone()
+}
+
+type Holder {
+    d: dyn (Counter + Clone);
+}
+
+impl Clone for Holder {
+    fn clone(self) -> Holder {
+        println("clone holder");
+        Holder { d: self.d.clone() }
+    }
+}
+
+actor Keeper {
+    let held: dyn (Counter + Clone + Send);
+
+    receive fn give() -> dyn (Counter + Clone + Send) {
+        held.clone()
+    }
+}
+
+fn main() {
+    println("-- returned");
+    let d: dyn (Counter + Clone) = Count { n: 1 };
+    println(dup(d).read());
+
+    println("-- generic");
+    let g: dyn (Counter + Clone) = Count { n: 2 };
+    println(dup_generic(g).read());
+
+    println("-- authored field");
+    let h = Holder { d: Count { n: 3 } };
+    let copy = h.clone();
+    println(copy.d.read() + h.d.read());
+
+    println("-- actor reply");
+    let k = spawn Keeper { held: Count { n: 4 } };
+    match k.give() {
+        .Ok(c) => println(c.read()),
+        .Err(_) => println("err"),
+    }
+}

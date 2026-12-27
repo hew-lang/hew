@@ -1,0 +1,71 @@
+// A `consume self` default owns the receiver exactly as an authored method
+// does: the value closes when the default returns, before the caller goes on,
+// and the default can hand it to another consuming method.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+trait Release {
+    fn id(self) -> i64;
+    fn release(consume self) -> i64 {
+        println(f"releasing {self.id()}");
+        self.id()
+    }
+    fn forward(consume self) -> i64 {
+        let id = self.release();
+        println("forwarded");
+        id
+    }
+}
+
+trait Keep {
+    fn keep(consume self) -> Self {
+        self
+    }
+}
+
+impl Keep for Lock {}
+
+impl Release for Lock {
+    fn id(self) -> i64 {
+        self.n
+    }
+}
+
+type Guard<T> {
+    inner: T;
+}
+
+impl<T: Release> Release for Guard<T> {
+    fn id(self) -> i64 {
+        self.inner.id() * 10
+    }
+}
+
+fn generic<R: Release>(consume value: R) -> i64 {
+    let id = value.release();
+    println("after generic");
+    id
+}
+
+fn main() {
+    let first = Lock { n: 1 };
+    println(first.release());
+    let held = Lock { n: 2 };
+    println("held");
+    println(held.forward());
+    println(generic(Lock { n: 3 }));
+    println(Guard { inner: Lock { n: 4 } }.forward());
+    let object: dyn Release = Lock { n: 5 };
+    println(object.release());
+    let kept = Lock { n: 6 }.keep();
+    println(kept.n);
+}

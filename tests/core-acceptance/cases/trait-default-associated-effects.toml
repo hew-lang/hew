@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-associated-effects"
+intent = "A method of an associated type is judged by the impl that supplies the type"
+source = "cases/trait-default-associated-effects.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "i5i6\ni7\ni8\n"
+exit = 0

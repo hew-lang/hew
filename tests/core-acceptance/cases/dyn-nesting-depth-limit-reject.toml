@@ -1,0 +1,12 @@
+[[case]]
+id = "dyn-nesting-depth-limit-reject"
+intent = "A conversion to a trait object that needs too many nested proofs is refused at the conversion"
+source = "cases/dyn-nesting-depth-limit-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 9
+column = 27

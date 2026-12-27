@@ -1,0 +1,78 @@
+// A lambda actor in a generic body can take, hold and return an associated
+// type of the body's parameter. Each instance gets an actor of its own.
+
+trait Source {
+    type Item: Send + Clone;
+
+    fn next(self) -> Self.Item;
+    fn count(item: Self.Item) -> i64;
+    fn most() -> i64;
+}
+
+impl Source for i64 {
+    type Item = string;
+
+    fn next(self) -> string {
+        f"item {self}"
+    }
+
+    fn count(item: string) -> i64 {
+        item.len()
+    }
+
+    fn most() -> i64 {
+        100
+    }
+}
+
+impl Source for string {
+    type Item = i64;
+
+    fn next(self) -> i64 {
+        self.len()
+    }
+
+    fn count(item: i64) -> i64 {
+        item
+    }
+
+    fn most() -> i64 {
+        200
+    }
+}
+
+fn relay<S: Source>(source: S) -> i64 {
+    let held = source.next();
+    let echo = actor |n: i64| -> S.Item {
+        let _asked = n;
+        held.clone()
+    };
+    let count = actor |item: S.Item| -> i64 {
+        S.count(item)
+    };
+    match echo(1) {
+        .Ok(item) => match count(item) {
+            .Ok(n) => n,
+            .Err(_) => -1,
+        },
+        .Err(_) => -2,
+    }
+}
+
+// Only the call names the parameter.
+fn counted<S: Source>(_source: S, item: S.Item) -> i64 {
+    let limit = actor |n: i64| -> i64 {
+        S.most() + n
+    };
+    match limit(1) {
+        .Ok(most) => most + S.count(item),
+        .Err(_) => -1,
+    }
+}
+
+fn main() {
+    println(relay(42));
+    println(relay("abc"));
+    println(counted(1, "four"));
+    println(counted("x", 5));
+}

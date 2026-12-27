@@ -1,0 +1,53 @@
+// Each step nests its argument in 16 more `Pass`, so `main` reaches a type that
+// is 64 deep.
+trait Show {
+    fn show(self) -> i64;
+}
+
+impl Show for i64 {
+    fn show(self) -> i64 {
+        self
+    }
+}
+
+type Pass<W> {
+    inner: W;
+}
+
+impl<W: Show> Show for Pass<W> {
+    fn show(self) -> i64 {
+        self.inner.show() + 1
+    }
+}
+
+fn nest4<W>(w: W) -> Pass<Pass<Pass<Pass<W>>>> {
+    Pass { inner: Pass { inner: Pass { inner: Pass { inner: w } } } }
+}
+
+fn nest16<W>(w: W) -> Pass<Pass<Pass<Pass<Pass<Pass<Pass<Pass<Pass<Pass<Pass<Pass<Pass<Pass<Pass<Pass<W>>>>>>>>>>>>>>>> {
+    nest4(nest4(nest4(nest4(w))))
+}
+
+fn show0<S: Show>(s: S) -> i64 {
+    s.show()
+}
+
+fn show1<S: Show>(s: S) -> i64 {
+    show0(nest16(s))
+}
+
+fn show2<S: Show>(s: S) -> i64 {
+    show1(nest16(s))
+}
+
+fn show3<S: Show>(s: S) -> i64 {
+    show2(nest16(s))
+}
+
+fn show4<S: Show>(s: S) -> i64 {
+    show3(nest16(s))
+}
+
+fn main() {
+    println(show4(5));
+}

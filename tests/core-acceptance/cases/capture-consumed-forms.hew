@@ -1,0 +1,316 @@
+// Every form that takes a captured owner out of its closure makes the closure
+// call-once: a destructuring `let`, a match, a recovery, `?`, a spawn key and a
+// record update. One call closes each resource exactly once.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+type Holder<T> {
+    value: T;
+}
+
+type Tagged<T> {
+    value: T;
+    count: i64;
+}
+
+actor Keeper {
+    var lock: Lock;
+
+    receive fn number() -> i64 {
+        lock.n
+    }
+}
+
+actor Shelf<T: Send> {
+    let item: T;
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+fn give<T>(consume value: T) -> i64 {
+    println("give");
+    1
+}
+
+fn tuple_let(consume value: (Lock, Lock)) -> i64 {
+    let run = move || {
+        let (a, b) = value;
+        give(a) + give(b)
+    };
+    run()
+}
+
+fn record_let(consume value: Holder<Lock>) -> i64 {
+    let run = move || {
+        let Holder { value: inner } = value;
+        give(inner)
+    };
+    run()
+}
+
+fn tuple_match(consume value: (Lock, Lock)) -> i64 {
+    let run = move || {
+        match value {
+            (a, b) => give(a) + give(b),
+        }
+    };
+    run()
+}
+
+fn binder_match(consume value: Lock) -> i64 {
+    let run = move || {
+        match value {
+            whole => give(whole),
+        }
+    };
+    run()
+}
+
+fn recovery(consume value: Option<Lock>) -> i64 {
+    let run = move || {
+        let lock = value ?? return 3;
+        give(lock)
+    };
+    run()
+}
+
+fn propagation(consume value: Option<Lock>) -> i64 {
+    let run = move || -> Option<i64> {
+        let lock = value?;
+        .Some(give(lock))
+    };
+    run() ?? 0
+}
+
+fn nested_variant(consume value: (Option<Lock>, i64)) -> i64 {
+    let run = move || {
+        match value {
+            (.Some(lock), number) => lock.n + number,
+            (.None, number) => number,
+        }
+    };
+    run()
+}
+
+fn record_update(consume value: Tagged<Lock>) -> i64 {
+    let run = move || {
+        let updated = Tagged { ..value, count: 5 };
+        updated.count + give(updated)
+    };
+    run()
+}
+
+fn spawn_key(consume value: Lock) -> i64 {
+    let run = move || {
+        let keeper = spawn Keeper { lock: value };
+        let result = match keeper.number() {
+            .Ok(number) => number,
+            .Err(_) => 0,
+        };
+        stop(keeper);
+        stopped(keeper);
+        result
+    };
+    run()
+}
+
+fn generic_tuple_let<T>(consume value: (T, T)) -> i64 {
+    let run: fn[once]() -> i64 = move || {
+        let (a, b) = value;
+        give(a) + give(b)
+    };
+    run()
+}
+
+fn generic_record_let<T>(consume value: Holder<T>) -> i64 {
+    let run: fn[once]() -> i64 = move || {
+        let Holder { value: inner } = value;
+        give(inner)
+    };
+    run()
+}
+
+fn generic_tuple_match<T>(consume value: (T, T)) -> i64 {
+    let run: fn[once]() -> i64 = move || {
+        match value {
+            (a, b) => give(a) + give(b),
+        }
+    };
+    run()
+}
+
+fn generic_binder_match<T>(consume value: T) -> i64 {
+    let run: fn[once]() -> i64 = move || {
+        match value {
+            whole => give(whole),
+        }
+    };
+    run()
+}
+
+fn generic_recovery<T>(consume value: Option<T>) -> i64 {
+    let run: fn[once]() -> i64 = move || {
+        let inner = value ?? return 3;
+        give(inner)
+    };
+    run()
+}
+
+fn generic_record_update<T>(consume value: Tagged<T>) -> i64 {
+    let run: fn[once]() -> i64 = move || {
+        let updated = Tagged { ..value, count: 5 };
+        updated.count + give(updated)
+    };
+    run()
+}
+
+fn generic_spawn<T: Send>(consume value: T) -> i64 {
+    let run: fn[once, suspends]() -> i64 = move || {
+        let shelf = spawn Shelf { item: value };
+        let result = match shelf.ping() {
+            .Ok(number) => number,
+            .Err(_) => 0,
+        };
+        stop(shelf);
+        stopped(shelf);
+        result
+    };
+    run()
+}
+
+// A guard only reads what an arm then takes, and a field the pattern leaves
+// out closes with the closure's body.
+fn guarded(consume value: (Lock, Lock), limit: i64) -> i64 {
+    let run = move || {
+        match value {
+            (a, _) if a.n > limit => give(a),
+            (_, b) => give(b),
+        }
+    };
+    run()
+}
+
+fn nested_closure(consume value: Holder<Lock>) -> i64 {
+    let outer = move || {
+        let inner = move || {
+            let Holder { value: held } = value;
+            give(held)
+        };
+        inner()
+    };
+    outer()
+}
+
+fn left_out(consume value: Tagged<Lock>) -> i64 {
+    let run = move || {
+        let Tagged { count, .. } = value;
+        count
+    };
+    run()
+}
+
+fn variant_match(consume value: Option<Lock>) -> i64 {
+    let run = move || {
+        match value {
+            .Some(lock) => give(lock),
+            .None => 0,
+        }
+    };
+    run()
+}
+
+fn variant_if_let(consume value: Option<Lock>) -> i64 {
+    let run = move || {
+        if let .Some(lock) = value {
+            lock.n
+        } else {
+            0
+        }
+    };
+    run()
+}
+
+fn variant_let_else(consume value: Option<Lock>) -> i64 {
+    let run = move || {
+        let .Some(lock) = value else {
+            return 0;
+        };
+        give(lock)
+    };
+    run()
+}
+
+fn generic_variant<T>(consume value: Option<T>) -> i64 {
+    let run = move || {
+        match value {
+            .Some(held) => give(held),
+            .None => 0,
+        }
+    };
+    run() + run()
+}
+
+fn held_number(held: Option<Lock>) -> i64 {
+    match held {
+        .Some(lock) => lock.n,
+        .None => 0,
+    }
+}
+
+// Lending an enum, testing its variant, binding a payload with a copy, copying
+// a plain field and replacing the only owned field each leave the capture whole.
+fn repeatable(consume held: Option<Lock>, consume tagged: Tagged<Lock>) -> i64 {
+    let peek = move || {
+        match held {
+            .Some(_) => held_number(held),
+            .None => 0,
+        }
+    };
+    let replace = move || {
+        let updated = Tagged { value: "plain", count: tagged.count };
+        updated.count
+    };
+    peek() + peek() + replace() + replace()
+}
+
+fn main() {
+    println(tuple_let((Lock { n: 1 }, Lock { n: 2 })));
+    println(record_let(Holder { value: Lock { n: 3 } }));
+    println(tuple_match((Lock { n: 4 }, Lock { n: 5 })));
+    println(binder_match(Lock { n: 6 }));
+    println(recovery(.Some(Lock { n: 7 })));
+    println(recovery(.None));
+    println(propagation(.Some(Lock { n: 31 })));
+    println(nested_variant((.Some(Lock { n: 32 }), 100)));
+    println(record_update(Tagged { value: Lock { n: 8 }, count: 0 }));
+    println(generic_tuple_let((Lock { n: 11 }, Lock { n: 12 })));
+    println(generic_record_let(Holder { value: Lock { n: 13 } }));
+    println(generic_tuple_match((Lock { n: 14 }, Lock { n: 15 })));
+    println(generic_binder_match(Lock { n: 16 }));
+    println(generic_recovery(.Some(Lock { n: 17 })));
+    println(generic_record_update(Tagged { value: Lock { n: 18 }, count: 0 }));
+    println(generic_binder_match("text"));
+    println(guarded((Lock { n: 41 }, Lock { n: 42 }), 0));
+    println(guarded((Lock { n: 43 }, Lock { n: 44 }), 50));
+    println(nested_closure(Holder { value: Lock { n: 45 } }));
+    println(left_out(Tagged { value: Lock { n: 46 }, count: 7 }));
+    println(repeatable(.Some(Lock { n: 21 }), Tagged { value: Lock { n: 22 }, count: 100 }));
+    println(variant_match(.Some(Lock { n: 51 })));
+    println(variant_match(.None));
+    println(variant_if_let(.Some(Lock { n: 52 })));
+    println(variant_let_else(.Some(Lock { n: 53 })));
+    println(generic_variant(.Some("text")));
+    println(spawn_key(Lock { n: 9 }));
+    println(generic_spawn(Lock { n: 10 }));
+}

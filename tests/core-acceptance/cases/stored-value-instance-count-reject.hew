@@ -1,0 +1,25 @@
+// Rendering a list runs the `fmt` of its elements without a call in the source.
+// Each `fmt` needs two versions of itself with larger types.
+type W<T> {
+    t: Option<T>;
+    n: i64;
+}
+
+impl<T> Display for W<T> {
+    fn fmt(self) -> string {
+        if self.n == 0 {
+            return "x";
+        }
+        let a: W<(T, i64)> = W { t: .None, n: self.n - 1 };
+        let b: W<(i64, T)> = W { t: .None, n: self.n - 1 };
+        let c = [a];
+        let d = [b];
+        f"{c:?}{d:?}"
+    }
+}
+
+fn main() {
+    let w: W<i64> = W { t: .None, n: 2 };
+    let v = [w];
+    println(f"{v:?}");
+}

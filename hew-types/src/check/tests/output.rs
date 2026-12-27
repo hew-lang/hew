@@ -558,9 +558,9 @@ fn authored_static_method_wins_over_runtime_name() {
     let source = "type Node {\n    v: i64;\n}\n\nimpl Node {\n    fn shutdown() {\n        println(\"user shutdown\");\n    }\n}\n\nfn main() {\n    Node.shutdown();\n}\n";
     let output = check_source(source);
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
-    let declaration = *output
-        .impl_method_declaration_ids
-        .get("Node::shutdown")
+    let declaration = output
+        .defs
+        .lookup_path("Node::<impl inherent for Node>::shutdown")
         .expect("authored static method identity");
     let start = source.rfind("Node.shutdown()").unwrap();
     let key = SpanKey::in_module(&(start..start + "Node.shutdown()".len()), 0);

@@ -30,6 +30,10 @@
   element, a map value or a nested element, and an indexed write through a
   `#[resource]` key held in a variable (`entries[key].push(3)`), no longer
   stops the compiler with an internal error.
+- A `match`, `if let` or `let … else` on a borrowed enum or `Option` whose
+  payload is a collection of values with no copy no longer stops the
+  compiler with an internal error when an arm names an element or loops over
+  the collection.
 
 ## [0.15.0-rc1] - 2026-12-27
 

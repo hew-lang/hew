@@ -142,7 +142,9 @@ A Unix socket, loopback address or gateway never grants additional trust.
   not start (`"no_worker"`). The last two are recorded once for each
   publication, until the queue has emptied or a worker runs again.
   `HEW_NODE_GRANT_LIMIT` caps each recipient across connections (default 64,
-  maximum 255 of the node's 256 grants).
+  maximum 255 of the node's 256 grants). A recipient that shuts down frees its
+  grants at once, and one that stops answering frees them when the cluster
+  forgets it, 30 seconds after declaring it dead by default.
 - **Enrolled peers are partly trusted.** Members take part in membership
   (SWIM), name gossip and authorized actor calls. Every frame they send is
   decoded with bounded, checked readers that reject unknown, duplicate,

@@ -327,6 +327,48 @@ fn remove_before_publication_restores_superseded_claim() {
     });
 }
 
+/// A replaced connection that drops while its replacement is still reserved
+/// comes back retired when the replacement aborts, so the seed supervisor
+/// dials a successor. Counterfactual: the abort restored the dead
+/// connection's claim as published, and the seed waited on it forever.
+/// [`remove_before_publication_restores_superseded_claim`] is the control:
+/// a replaced connection that stays up gets its published claim back.
+#[test]
+fn abort_after_replaced_connection_dropped_restores_it_retired() {
+    with_reserved_claim(17, 95, 400, true, |mgr| {
+        // SAFETY: mgr is live for the whole closure.
+        unsafe {
+            assert!(publish_claim(&*mgr, 17, 95, 400), "original must publish");
+            let superseded = match reserve_claim(&*mgr, 17, None, 96, 500) {
+                ClaimReservation::Reserved { superseded, .. } => {
+                    superseded.expect("reconnect must supersede the published claim")
+                }
+                ClaimReservation::Yielded(_) => panic!("no crossing dial in this test"),
+                ClaimReservation::Rejected(detail) => {
+                    panic!("same-credential reconnect must reserve: {detail}")
+                }
+            };
+            // The original connection drops while the replacement is
+            // provisional, then the replacement fails to settle.
+            assert_eq!(hew_connmgr_remove(mgr, 95), 0, "remove must succeed");
+            abort_claim(&*mgr, 17, 96, 500, Some(superseded));
+
+            let owner = super::super::ReconnectOwner {
+                node_id: test_node_identity(17),
+                session_incarnation: 1,
+                publication_token: 400,
+            };
+            let super::super::reconnect::SeedNext::Reconnect(next) =
+                super::super::reconnect::seed_predecessor(&*mgr, &owner)
+            else {
+                panic!("the seed must reconnect a dropped connection's successor");
+            };
+            assert_eq!(next.session_incarnation, 1);
+            assert_eq!(next.publication_token, 400);
+        }
+    });
+}
+
 /// A connection's monitor/link retirement fan-out must honour
 /// the publication token. `retire_connection_publication` fires
 /// `fan_out_monitor_lost_for_publication` (arming `MonitorLost` for pending
@@ -393,4 +435,142 @@ fn retire_fans_out_monitor_lost_only_for_the_owning_connection() {
             );
         }
     });
+}
+
+/// Publish the installed connection `conn_id` to `peer` at session 1 through
+/// the real publication path, which stages the member ALIVE.
+unsafe fn publish_installed(
+    mgr: &HewConnMgr,
+    peer: u16,
+    conn_id: c_int,
+    token: u64,
+    superseded: Option<crate::peer_binding::LiveClaim>,
+) {
+    let (sync, removed) = mgr.connections.access(|connections| {
+        let connection = connections
+            .iter()
+            .find(|connection| connection.conn_id == conn_id)
+            .expect("connection installed");
+        (
+            Arc::clone(&connection.publication_sync),
+            Arc::clone(&connection.publication_removed),
+        )
+    });
+    publish_connection_established(mgr, peer, conn_id, 0, token, &sync, &removed, superseded);
+}
+
+/// The peer reconnects at the same session after its old connection retired
+/// its claim but before that connection held its observations. The
+/// replacement found nothing held to resume, so the retiring connection hands
+/// what it holds to the replacement, which registers it with the peer again.
+/// Counterfactual: the observation stayed held under the dead connection, so
+/// the target's termination never reached the watcher while the replacement
+/// stayed up.
+#[test]
+fn reconnect_before_retirement_holds_resumes_observations_on_the_successor() {
+    use super::super::admission_script::{self, Point};
+    // Workers run the resumed registration once its exchange settles, which
+    // releases it; shutdown runs what is still queued.
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install();
+    let rt = crate::runtime::rt_current_opt().expect("the scheduler installs a runtime");
+    let peer: u16 = 44;
+    let identity = test_node_identity(peer);
+    let sends = Box::into_raw(Box::new(Mutex::new(Vec::<(c_int, Vec<u8>)>::new())));
+    let ops = Box::new(crate::transport::HewTransportOps {
+        connect: None,
+        listen: None,
+        accept: None,
+        send: Some(record_registry_gossip_send),
+        recv: None,
+        close_conn: None,
+        destroy: None,
+    });
+    let transport_ptr = Box::into_raw(Box::new(HewTransport {
+        ops: &raw const *ops,
+        r#impl: sends.cast(),
+    }));
+    let cfg = crate::cluster::ClusterConfig {
+        local_node_id: 1,
+        ..crate::cluster::ClusterConfig::default()
+    };
+    // SAFETY: cfg valid for the call.
+    let cluster = unsafe { crate::cluster::hew_cluster_new(&raw const cfg) };
+    assert!(!cluster.is_null());
+
+    // SAFETY: test-owned pointers remain valid until the explicit cleanup.
+    unsafe {
+        let mgr = hew_connmgr_new(transport_ptr, None, std::ptr::null_mut(), cluster, 1);
+        assert!(!mgr.is_null());
+        install_strict_conn(&*mgr, peer, 95, 400);
+        test_reserve_unverified(&*mgr, peer, 95, 400);
+        publish_installed(&*mgr, peer, 95, 400, None);
+        (*cluster).set_detector_driven(true);
+        rt.monitors.insert_admitted_observation(
+            1,
+            test_location(peer, 7),
+            crate::monitor::WatcherAction::Monitor {
+                watcher_actor_id: 999,
+            },
+            crate::monitor::ObservationAuthority {
+                grant: 1,
+                publication: 400,
+                watcher: test_location(43, 8),
+            },
+            None,
+        );
+
+        // Suspend the old connection's teardown just after its claim retires
+        // and admit the replacement at the same session in that window.
+        let manager = mgr as usize;
+        let reconnect: admission_script::Hook = Arc::new(move |point, _| {
+            if point != Point::Retired(95) {
+                return;
+            }
+            // SAFETY: the manager outlives the installed script.
+            let mgr = &*(manager as *const HewConnMgr);
+            install_strict_conn(mgr, peer, 96, 500);
+            let superseded = test_reserve_unverified(mgr, peer, 96, 500);
+            publish_installed(mgr, peer, 96, 500, superseded);
+        });
+        let script = admission_script::install(&[(mgr.cast_const(), reconnect)]);
+        assert_eq!(hew_connmgr_remove(mgr, 95), 0, "remove must succeed");
+        drop(script);
+
+        assert!(
+            rt.monitors.resume_held_owner(identity, 1, 0).is_empty(),
+            "no observation may stay held under the retired connection"
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let registered = loop {
+            let registered = (*sends)
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .any(|(conn_id, bytes)| {
+                    *conn_id == 96
+                        && matches!(
+                            decode_wire_frame(bytes),
+                            Ok(WireFrame::Control(control))
+                                if control.ctrl_kind == crate::envelope::CTRL_MONITOR_REQ
+                        )
+                });
+            if registered || std::time::Instant::now() >= deadline {
+                break registered;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert!(
+            registered,
+            "the replacement must register the held monitor with the peer again"
+        );
+
+        // The replacement drops before the peer answers, which settles the
+        // registration in flight.
+        assert_eq!(hew_connmgr_remove(mgr, 96), 0, "remove must succeed");
+        hew_connmgr_free(mgr);
+        crate::cluster::hew_cluster_free(cluster);
+        drop(Box::from_raw(transport_ptr));
+        drop(Box::from_raw(sends));
+    }
+    drop(ops);
 }

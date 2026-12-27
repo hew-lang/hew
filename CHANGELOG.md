@@ -328,6 +328,17 @@
 
 ### Fixed
 
+- A seed keeps reconnecting when its connection drops while a second
+  connection to the same node is being admitted and that admission then
+  fails. The failed admission used to restore the dropped connection as live,
+  so discovery waited on it until the process restarted.
+- A remote monitor or link survives a peer that reconnects at the same
+  session just as its old connection is being torn down. The observation used
+  to stay with the old connection, and the target's exit never reached the
+  watcher while the new connection stayed up.
+- A filtered `Node.lookup` treats a peer that answers with an invalid grant
+  as declining and waits for the publisher's grant. One faulty peer used to
+  fail the whole lookup.
 - An actor that calls `unlink` no longer crashes from that link when the target
   had already crashed. The notice could be queued behind the running handler
   and arrive after it.

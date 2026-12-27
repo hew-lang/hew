@@ -229,26 +229,79 @@ jobs:
         run: make asan
 
   # ─────────────────────────────────────────────────────────────────────────
-  # Linux x86_64 — full build + codegen E2E + WASM (matches ci.yml)
+  # Linux x86_64 — release binaries, workspace tests and compiled programs,
+  # in partitions (matches ci.yml)
   # ─────────────────────────────────────────────────────────────────────────
+  # Run in one job, the release binaries and the workspace tests reached its
+  # 240-minute limit (run 52090254547): release binaries 17 minutes, the test
+  # build 10, and in 205 minutes the runner had run 10629 of 13721 tests, so
+  # about 225 for all of them. Each partition boots its own runner and builds
+  # what it tests: about 16 minutes of setup and build, then 56 minutes of
+  # tests on a runner that slow. The 150-minute limit leaves room for one half
+  # as fast as that. The compiled programs took 121 minutes in that run and keep
+  # a 240-minute limit.
   gate-linux-suites:
     needs: gate-release-checks
     if: needs.gate-release-checks.outputs.platforms == 'all' || needs.gate-release-checks.outputs.platforms == 'linux-x86_64'
-    name: Linux x86_64 — ${{ matrix.suite }}
+    name: Linux x86_64 — ${{ matrix.suite }} ${{ matrix.label }}
     runs-on: ubuntu-24.04
-    # The workspace and compiled programs each took 107 minutes on a
-    # cold runner. Keep their builds and reports independent.
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
+        # `shards` is the nextest partition count; keep it equal to the number
+        # of nextest entries. nextest numbers its partitions from 1.
         include:
-          - suite: workspace
-            cache: build-test-linux
-            reports: "{target/nextest/ci/junit.xml,target/nextest/ci-cabi/junit.xml}"
-          - suite: programs
-            cache: compiled-hew-linux
-            reports: target/hew-test-reports/hew-suite-ratchet.xml
-    timeout-minutes: 240
+          - {
+              suite: release,
+              label: binaries,
+              timeout: 150,
+              cache: build-test-linux,
+              reports: target/nextest/ci-cabi/junit.xml,
+            }
+          - {
+              suite: nextest,
+              shard: 1,
+              shards: 4,
+              label: 1/4,
+              timeout: 150,
+              cache: build-test-linux,
+              reports: target/nextest/ci/junit.xml,
+            }
+          - {
+              suite: nextest,
+              shard: 2,
+              shards: 4,
+              label: 2/4,
+              timeout: 150,
+              cache: build-test-linux,
+              reports: target/nextest/ci/junit.xml,
+            }
+          - {
+              suite: nextest,
+              shard: 3,
+              shards: 4,
+              label: 3/4,
+              timeout: 150,
+              cache: build-test-linux,
+              reports: target/nextest/ci/junit.xml,
+            }
+          - {
+              suite: nextest,
+              shard: 4,
+              shards: 4,
+              label: 4/4,
+              timeout: 150,
+              cache: build-test-linux,
+              reports: target/nextest/ci/junit.xml,
+            }
+          - {
+              suite: programs,
+              label: compiled,
+              timeout: 240,
+              cache: compiled-hew-linux,
+              reports: target/hew-test-reports/hew-suite-ratchet.xml,
+            }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -301,13 +354,14 @@ jobs:
           cache-shared-key: ${{ matrix.cache }}
 
       - name: Build WASM runtime
-        if: matrix.suite == 'workspace'
+        if: matrix.suite == 'release'
         run: |
           rustup target add wasm32-wasip1
           make wasm-runtime-release
 
       - name: Build and verify release binaries
-        if: matrix.suite == 'workspace'
+        id: release-binaries
+        if: matrix.suite == 'release'
         run: |
           make test-release-lib-link
           target/release/hew --version
@@ -315,7 +369,7 @@ jobs:
           target/release/hew observe --version
 
       - name: Smoke test — compile and run a .hew program
-        if: matrix.suite == 'workspace'
+        if: matrix.suite == 'release'
         run: |
           echo 'fn main() { println("smoke-ok") }' > _smoke.hew
           target/release/hew build _smoke.hew -o _smoke_bin
@@ -325,20 +379,26 @@ jobs:
           echo "$OUTPUT" | grep -q "smoke-ok" && echo "✅ Smoke test passed"
 
       - name: Trim release build intermediates
-        if: matrix.suite == 'workspace'
+        if: matrix.suite == 'release'
         # The release-profile deps/build/incremental trees are dead weight
         # once the release binaries are verified and smoke-tested above; the
         # debug test build below needs the disk far more than a re-link
         # cache. Keeps the binaries and libhew.a.
         run: rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
 
+      - name: Run formatter fidelity and C-ABI crate tests
+        id: fmt-cabi
+        if: ${{ !cancelled() && matrix.suite == 'release' && steps.release-binaries.outcome == 'success' }}
+        run: make -k hew-fmt-fidelity test-cabi
+
       - name: Install WASI prerequisites
-        if: matrix.suite == 'workspace'
+        if: matrix.suite == 'nextest'
         env:
           GH_TOKEN: ${{ github.token }}
           WASMTIME_ARCH: x86_64
         run: |
           set -euo pipefail
+          rustup target add wasm32-wasip1
           # The release tag, not wasmtime.dev/install.sh, which serves latest:
           # a release gate that runs against a different wasmtime than CI is
           # measuring a different program.
@@ -350,21 +410,18 @@ jobs:
           echo "$PWD/${WASMTIME_DIR}" >> "$GITHUB_PATH"
           "./${WASMTIME_DIR}/wasmtime" --version
 
-      - name: Run Rust workspace tests
-        if: matrix.suite == 'workspace'
-        id: workspace-tests
-        # line-tables-only: the release build + debug test workspace + WASM +
-        # browser-analysis builds together leave the runner disk-marginal —
-        # the runner process itself died of ENOSPC twice mid-run even after
-        # the free-disk step. Full debug info is the dominant target/ cost
-        # and nothing in CI reads it.
+      - name: Run Rust workspace test partition
+        if: matrix.suite == 'nextest'
+        # line-tables-only: the debug test workspace leaves the runner
+        # disk-marginal — the runner process itself died of ENOSPC twice
+        # mid-run even after the free-disk step. Full debug info is the
+        # dominant target/ cost and nothing in CI reads it.
         env:
           CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-        run: make test-strict
-
-      - name: Run C-ABI crate tests
-        if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
-        run: make test-cabi
+          NEXTEST_SHARD_BUILD: "1"
+        run: >-
+          make test-weighted-strict
+          NEXTEST_SHARD=${{ matrix.shard }} NEXTEST_SHARDS=${{ matrix.shards }}
 
       - name: Run foundational compiled-Hew gates
         id: programs
@@ -382,15 +439,15 @@ jobs:
       # and the wasm-pack release build. Scoped to x86_64 to avoid
       # multiplying wasm-pack installs across aarch64/macOS/Windows lanes.
       - name: Install wasm-pack and Binaryen (browser-analysis gate)
-        if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.fmt-cabi.outcome != 'skipped' }}
         uses: ./.github/actions/setup-wasm-pack
 
       - name: Add wasm32-unknown-unknown target
-        if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.fmt-cabi.outcome != 'skipped' }}
         run: rustup target add wasm32-unknown-unknown
 
       - name: Set up Node.js for browser execution
-        if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.fmt-cabi.outcome != 'skipped' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -398,7 +455,7 @@ jobs:
           cache-dependency-path: hew-sandbox-vm/package-lock.json
 
       - name: Browser compiler and VM playground gate
-        if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.fmt-cabi.outcome != 'skipped' }}
         run: make playground-check
 
       - name: Upload test reports
@@ -407,13 +464,13 @@ jobs:
         with:
           commit: ${{ needs.gate-release-checks.outputs.source_sha }}
           report_paths: ${{ matrix.reports }}
-          check_name: Release Gate Test Results (Linux x86_64, ${{ matrix.suite }})
+          check_name: Release Gate Test Results (Linux x86_64 ${{ matrix.suite }} ${{ matrix.label }})
           fail_on_failure: true
           fail_on_parse_error: true
           require_tests: true
 
   # The tag check consumes this stable name. A failed, skipped or
-  # cancelled suite cannot satisfy the qualification check.
+  # cancelled partition cannot satisfy the qualification check.
   gate-linux:
     name: Release Gate — Linux x86_64
     needs: [gate-release-checks, gate-linux-suites]
@@ -424,7 +481,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require both Linux suites
+      - name: Require every Linux x86_64 partition
         env:
           RESULT: ${{ needs.gate-linux-suites.result }}
         run: |

@@ -657,6 +657,22 @@ fn target(
     })
 }
 
+/// Whether `token` is an import alias: a name of its own, which only its file
+/// can use.
+fn is_import_alias(checked: &Checked, name: &str, token: OffsetSpan) -> bool {
+    checked
+        .imports
+        .iter()
+        .filter_map(|(import, _)| import.spec.as_ref())
+        .flat_map(hew_parser::ast::ImportSpec::items)
+        .any(|item| item.alias.is_some_and(|alias| alias.name.as_str() == name))
+        && !checked
+            .tokens
+            .iter()
+            .rfind(|(_, before)| before.end <= token.start)
+            .is_some_and(|(role, _)| *role == TokenRole::Dot)
+}
+
 /// Collect what the proof of a planned rename reads. A plan without edits has
 /// nothing to prove.
 pub(super) fn prepare(
@@ -680,22 +696,7 @@ pub(super) fn prepare(
         old,
         new: new_name.to_string(),
     };
-    // An import alias is a name of its own, which only its file can use.
-    let alias = checked
-        .imports
-        .iter()
-        .filter_map(|(import, _)| import.spec.as_ref())
-        .flat_map(hew_parser::ast::ImportSpec::items)
-        .any(|item| {
-            item.alias
-                .is_some_and(|alias| alias.name.as_str() == names.old)
-        })
-        && !checked
-            .tokens
-            .iter()
-            .rfind(|(_, before)| before.end <= token.start)
-            .is_some_and(|(role, _)| *role == TokenRole::Dot);
-    let target = if alias {
+    let target = if is_import_alias(checked, &names.old, token) {
         None
     } else {
         target(query, checked, &overlay, token)
@@ -779,10 +780,9 @@ fn labels_an_argument(source: &str, names: &Names) -> bool {
         .iter()
         .flat_map(|call| &call.labels)
         .any(|label| {
-            matches!(
-                names.spelling(source.get(label.clone()).unwrap_or_default()),
-                Some(_)
-            )
+            names
+                .spelling(source.get(label.clone()).unwrap_or_default())
+                .is_some()
         })
 }
 

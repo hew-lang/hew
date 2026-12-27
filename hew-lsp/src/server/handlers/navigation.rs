@@ -5,15 +5,15 @@ use tower_lsp_server::ls_types::{
     TextDocumentPositionParams, Uri, WorkDoneProgressParams, WorkspaceEdit,
 };
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use hew_analysis::OffsetSpan;
 use hew_parser::ast::Item;
 use hew_types::check::scope::Resolution;
 use hew_types::check::SpanKey;
-use hew_types::DeclarationKind;
+use hew_types::{DeclarationKind, TypeCheckOutput};
 
-use super::super::unexplained::{identifiers, reference_leaf, tokens, Place};
+use super::super::unexplained::{identifiers, reference_leaf, tokens, Place, TokenRole};
 use super::super::{
     collect_import_items, find_cross_file_definition, find_definition_in_ast,
     find_stdlib_definition, non_empty, offset_range_to_lsp, position_to_offset, word_at_offset,
@@ -498,32 +498,45 @@ fn key(location: &Location) -> (String, u32, u32) {
     )
 }
 
-fn candidates_in(
-    server: &HewLanguageServer,
-    uri: &Uri,
-    doc: &DocumentState,
-    names: &[String],
-    methods: Option<&HashSet<String>>,
-) -> Vec<(Candidate, OffsetSpan, Option<Place>)> {
-    let tokens = tokens(&doc.source);
-    let output = doc.type_output.as_ref();
+/// What the checker resolved each identifier of a file to, by where the
+/// identifier starts.
+fn resolved_names(
+    output: &TypeCheckOutput,
+    tokens: &[(TokenRole, OffsetSpan)],
+) -> HashMap<usize, Resolution> {
     let mut resolved: HashMap<usize, (usize, Resolution)> = HashMap::new();
-    for (key, resolution) in output.iter().flat_map(|output| &output.resolutions) {
+    for (key, resolution) in &output.resolutions {
+        if key.module_idx != 0 {
+            continue;
+        }
         let whole = OffsetSpan {
             start: key.start,
             end: key.end,
         };
         let length = key.end - key.start;
-        if key.module_idx != 0 {
-            continue;
-        }
-        if let Some(leaf) = reference_leaf(&tokens, whole) {
+        if let Some(leaf) = reference_leaf(tokens, whole) {
             let entry = resolved.entry(leaf.start).or_insert((length, *resolution));
             if length < entry.0 {
                 *entry = (length, *resolution);
             }
         }
     }
+    resolved
+        .into_iter()
+        .map(|(start, (_, resolution))| (start, resolution))
+        .collect()
+}
+
+fn candidates_in(
+    server: &HewLanguageServer,
+    uri: &Uri,
+    doc: &DocumentState,
+    names: &[String],
+    methods: Option<&BTreeSet<String>>,
+) -> Vec<(Candidate, OffsetSpan, Option<Place>)> {
+    let tokens = tokens(&doc.source);
+    let output = doc.type_output.as_ref();
+    let resolved = output.map_or_else(HashMap::new, |output| resolved_names(output, &tokens));
     let label = |span: OffsetSpan| SpanKey {
         start: span.start,
         end: span.end,
@@ -571,7 +584,7 @@ fn candidates_in(
             )
         };
         match resolved.get(&span.start) {
-            Some((_, resolution)) => known.entry(*resolution).or_insert_with(identity).clone(),
+            Some(resolution) => known.entry(*resolution).or_insert_with(identity).clone(),
             None => identity(),
         }
     };
@@ -584,18 +597,21 @@ fn candidates_in(
             };
             let mut declarations = Vec::new();
             if place.is_none() {
-                if imports.iter().any(|import| import.contains(&span.start)) {
+                declarations.extend(declaration_of(span));
+                // `Point { x }` names a field as well as the binding.
+                declarations.extend(shorthand_field(server, &location));
+                // The checker gives an import and a call of a builtin function
+                // no identity. Neither is a member, whose name says little.
+                let member = doc.source[..span.start].trim_end().ends_with('.');
+                let imported = imports.iter().any(|import| import.contains(&span.start));
+                if declarations.is_empty() && (imported || !member) {
                     declarations.extend(sole_definition(server, uri, location.range.start));
-                } else {
-                    declarations.extend(declaration_of(span));
-                    // `Point { x }` names a field as well as the binding.
-                    declarations.extend(shorthand_field(server, &location));
                 }
             }
             let through_trait = methods.zip(output).is_some_and(|(methods, output)| {
                 matches!(
                     resolved.get(&span.start),
-                    Some((_, Resolution::Def(slot) | Resolution::Member(slot)))
+                    Some(Resolution::Def(slot) | Resolution::Member(slot))
                         if output.defs.kind(*slot) == DeclarationKind::TraitMethod
                             && hew_analysis::identity::can_fill_slot(output, methods, *slot)
                 )
@@ -612,7 +628,7 @@ fn candidates_in(
 }
 
 /// The methods of the type whose method `declaration` names.
-fn methods_beside(server: &HewLanguageServer, declaration: &Location) -> Option<HashSet<String>> {
+fn methods_beside(server: &HewLanguageServer, declaration: &Location) -> Option<BTreeSet<String>> {
     let doc = server.documents.get(&declaration.uri)?;
     let output = doc.type_output.as_ref()?;
     let at = position_to_offset(&doc.source, &doc.line_offsets, declaration.range.start);

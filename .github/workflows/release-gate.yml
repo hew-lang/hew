@@ -44,6 +44,7 @@ on:
           [
             all,
             linux-x86_64,
+            linux-aarch64,
             windows-x86_64,
             macos-aarch64,
             freebsd-x86_64,
@@ -98,7 +99,7 @@ jobs:
             exit 1
           fi
           case "${platforms}" in
-            all|linux-x86_64|windows-x86_64|macos-aarch64|freebsd-x86_64|freebsd-aarch64|windows-debugger) ;;
+            all|linux-x86_64|linux-aarch64|windows-x86_64|macos-aarch64|freebsd-x86_64|freebsd-aarch64|windows-debugger) ;;
             *) echo "::error::unsupported qualification platforms: ${platforms}"; exit 1 ;;
           esac
           printf 'source_sha=%s\nplatforms=%s\n' "${source_sha}" "${platforms}" >> "$GITHUB_OUTPUT"
@@ -441,7 +442,7 @@ jobs:
   # 32 of acceptance. The limit leaves room for a runner half as fast.
   gate-linux-aarch64-suites:
     needs: gate-release-checks
-    if: needs.gate-release-checks.outputs.platforms == 'all'
+    if: needs.gate-release-checks.outputs.platforms == 'all' || needs.gate-release-checks.outputs.platforms == 'linux-aarch64'
     name: Linux aarch64 — ${{ matrix.suite }} ${{ matrix.label }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 150
@@ -593,7 +594,10 @@ jobs:
   gate-linux-aarch64:
     name: Release Gate — Linux aarch64
     needs: [gate-release-checks, gate-linux-aarch64-suites]
-    if: always() && needs.gate-release-checks.outputs.platforms == 'all'
+    if: >-
+      always() &&
+      (needs.gate-release-checks.outputs.platforms == 'all' ||
+       needs.gate-release-checks.outputs.platforms == 'linux-aarch64')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

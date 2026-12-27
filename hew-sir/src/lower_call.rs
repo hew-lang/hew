@@ -474,6 +474,11 @@ impl Builder<'_, '_> {
                 return Ok(Operand { value });
             }
         }
+        if !exclusive {
+            if let Some(family) = self.lent_element_family(expr)? {
+                return self.lower_lent_element(expr, family, loans);
+            }
+        }
         let (object, shape, field) = match &expr.kind {
             HirExprKind::FieldAccess { object, field } => {
                 let (shape, field) = self.aggregate_projection_shape(expr, object, field)?;
@@ -531,6 +536,82 @@ impl Builder<'_, '_> {
         if owning || exclusive {
             loans.push(value);
         }
+        Ok(Operand { value })
+    }
+
+    /// The borrowing read for `a[i]` or `m[k]` read in place from a
+    /// variable's collection, when copying the element would run an
+    /// authored `Clone`. A field read, or a call that borrows the element,
+    /// copies nothing, so no `Clone` runs (§3.4.3). Other elements are lent
+    /// after lowering, where the copy is unobservable.
+    fn lent_element_family(
+        &mut self,
+        expr: &HirExpr,
+    ) -> Result<Option<hew_types::RuntimeCallFamily>, SirLoweringError> {
+        use hew_types::runtime_call::{ArrayValueOp, MapValueOp};
+        use hew_types::{BuiltinType, RuntimeCallFamily, VecValueOp};
+        let HirExprKind::Index { container, .. } = &expr.kind else {
+            return Ok(None);
+        };
+        // Only a collection a variable holds: a temporary, such as
+        // `xs.clone()[0]`, is a copy the program wrote.
+        let mut root = container.as_ref();
+        loop {
+            match &root.kind {
+                HirExprKind::FieldAccess { object, .. }
+                | HirExprKind::TupleIndex { tuple: object, .. }
+                | HirExprKind::Index {
+                    container: object, ..
+                } => root = object,
+                HirExprKind::BindingRef { .. } => break,
+                _ => return Ok(None),
+            }
+        }
+        let family = match self.ty(&container.ty) {
+            ResolvedTy::Array(..) => RuntimeCallFamily::Array(ArrayValueOp::IndexBorrow),
+            ty => match collection_type_arguments(&ty) {
+                Some((BuiltinType::Vec, _)) => RuntimeCallFamily::Vector(VecValueOp::IndexBorrow),
+                Some((BuiltinType::HashMap, _)) => RuntimeCallFamily::Map(MapValueOp::IndexBorrow),
+                _ => return Ok(None),
+            },
+        };
+        let ty = self.ty(&expr.ty);
+        self.service.require_type_facts(&ty)?;
+        Ok(self
+            .service
+            .copy_reaches_authored_clone(&ty, &|| false)
+            .then_some(family))
+    }
+
+    /// Borrow the element `expr` names. The loan and the collection's loan
+    /// end with the caller's `loans`.
+    fn lower_lent_element(
+        &mut self,
+        expr: &HirExpr,
+        family: hew_types::RuntimeCallFamily,
+        loans: &mut Vec<ValueId>,
+    ) -> Result<Operand, SirLoweringError> {
+        let HirExprKind::Index { container, index } = &expr.kind else {
+            return Err("element loan requires an index read".into());
+        };
+        let floor = self.scope_loans.len();
+        let walk = self
+            .walk_collection(index)
+            .map(|collection| (0, collection));
+        let value = self
+            .lower_runtime_operation_with(
+                expr,
+                family,
+                (&[container.as_ref(), index.as_ref()], &[]),
+                true,
+                walk.as_slice(),
+            )?
+            .ok_or_else(|| SirLoweringError::from("element loan must produce a value"))?;
+        // The loans end with the caller's, and any failure before then ends
+        // them as live loans.
+        let held = self.scope_loans.split_off(floor);
+        self.live_loans.extend(held.iter().copied());
+        loans.extend(held);
         Ok(Operand { value })
     }
 

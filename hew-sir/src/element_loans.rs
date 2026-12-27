@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hew_types::runtime_call::ArrayValueOp;
+use hew_types::runtime_call::{ArrayValueOp, MapValueOp};
 use hew_types::{ResolvedTy, RuntimeCallFamily, RuntimeResultEffect, TypeInstanceKey, VecValueOp};
 
 use crate::ownership::TypeFactTable;
@@ -250,7 +250,9 @@ impl Pass<'_> {
     }
 
     /// Whether a program cannot tell how many owners a value has or when one
-    /// is released: it reaches no shared handle, resource or authored copy.
+    /// is released, and how many times an authored `Clone` runs: it reaches
+    /// no shared handle, resource or authored copy. Lowering lends an element
+    /// with an authored `Clone` where the source reads it in place.
     fn is_silent(&mut self, ty: &ResolvedTy) -> bool {
         if let Some(&known) = self.silent.get(ty) {
             return known;
@@ -282,6 +284,9 @@ fn lending_family(family: RuntimeCallFamily) -> Option<RuntimeCallFamily> {
         }
         RuntimeCallFamily::Array(ArrayValueOp::Index) => {
             Some(RuntimeCallFamily::Array(ArrayValueOp::IndexBorrow))
+        }
+        RuntimeCallFamily::Map(MapValueOp::Index) => {
+            Some(RuntimeCallFamily::Map(MapValueOp::IndexBorrow))
         }
         _ => None,
     }

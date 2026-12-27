@@ -1,0 +1,64 @@
+[[case]]
+id = "clone-counts"
+intent = "An authored Clone runs once for each copy a program keeps, and never for a read, an argument a later argument leaves alone, a consumed argument or a loop pattern over a consumed collection."
+source = "cases/clone-counts.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+literal 11
+call 11
+inspect 10
+moved later text
+receiver 11
+compare true
+closure 11
+kept 10
+written 21
+after write 30
+clone 40
+field written 141
+after field write 50
+consume reads 120
+receiver consumed 140
+generic consumed 160
+element field 1
+map value field 3
+nested field 4
+element method 2
+clone 1
+element bound 101
+element bound then kept 101
+clone 2
+element pushed 102
+clone 1
+element returned 101
+clone 4
+field pushed 104
+clone 1
+element sent 101
+clone 2
+method returns self 102
+clone 4
+method returns field 104
+pick 1
+clone 1
+field read then kept 101
+loop field read 2
+clone 2
+loop kept 102
+map read then changed 3
+clone 9
+map changed during read 109
+map after change 8
+consumed tuple pattern 11 12
+clone 4
+kept record pattern 104 5
+consumed record pattern 6 7
+clone 8
+map pattern k 108
+end 8
+"""
+exit = 0

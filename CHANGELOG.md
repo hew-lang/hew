@@ -137,6 +137,10 @@
 - A destructuring `for` loop such as `for (k, v) in pairs` copies each item
   at most once, and not at all when it consumes the collection. It used to
   run an authored `Clone` two or three times per item.
+- Reading a field of a vector element or map value, or calling a borrowing
+  method on one, no longer runs the element's authored `Clone`: `v[0].n`,
+  `m[k].n` and `v[0].show()` lend the element as 0.14.0 did. A read whose
+  value is kept still copies it once.
 
 ## [0.15.0-rc1] - 2026-12-27
 

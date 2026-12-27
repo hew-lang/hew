@@ -235,6 +235,10 @@ impl JsonArray {
 
     /// Compute the canonical element capacity after one push, shared by both
     /// native checked edits and the sandbox bridge.
+    ///
+    /// Unique growth doubles capacity for amortized pushes; a shared detach
+    /// sizes from the current length so it does not copy spare slack from the
+    /// source backing, while the next unique push still doubles.
     #[must_use]
     pub fn next_capacity(&self, unique: bool) -> Option<usize> {
         match self {
@@ -246,14 +250,7 @@ impl JsonArray {
                     Some(arc.capacity().checked_mul(2)?.max(4))
                 }
             }
-            Self::Owned(arc) => {
-                let needed = arc.len().checked_add(1)?;
-                if needed > arc.capacity() {
-                    Some(arc.capacity().checked_mul(2)?.max(4))
-                } else {
-                    Some(arc.capacity().max(4))
-                }
-            }
+            Self::Owned(arc) => Some(arc.len().checked_add(1)?.max(4)),
         }
     }
 
@@ -312,6 +309,7 @@ impl JsonArray {
     }
 
     /// Append an element on the unbounded fast path, detaching only if shared.
+    /// Uses the same capacity policy as [`Self::next_capacity`].
     pub fn push_unbounded(&mut self, child: JsonValue) {
         match self {
             Self::Empty => {
@@ -321,6 +319,10 @@ impl JsonArray {
             }
             Self::Owned(arc) => {
                 if let Some(vec) = Arc::get_mut(arc) {
+                    if vec.len() == vec.capacity() {
+                        let new_cap = vec.capacity().saturating_mul(2).max(4);
+                        vec.reserve_exact(new_cap - vec.len());
+                    }
                     vec.push(child);
                 } else {
                     let mut vec = Vec::with_capacity(arc.len().saturating_add(1).max(4));

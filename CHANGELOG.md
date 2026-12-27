@@ -606,7 +606,9 @@
   clones) now share copy-on-write subtrees and inline short strings instead of
   deep-copying on read, detaching only on mutation. Actor `#[max_heap]`
   accounting charges each shared JSON backing once per actor on both native and
-  sandbox engines.
+  sandbox engines. Because received JSON values share their existing array
+  capacity instead of making a compact copy, an actor with a tight `#[max_heap]`
+  limit can need more headroom for received JSON.
 - An impl that targets a bare type parameter, `impl<T> Trait for T` or
   `impl<T> T`, is reported by the checker as `E_BLANKET_IMPL`, with the rest of
   the program's errors, instead of failing later in lowering.

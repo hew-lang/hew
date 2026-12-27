@@ -473,11 +473,13 @@ fn plan_array_push(arr: &JsonArray, child: &JsonValue, unique: bool) -> Option<A
             Some(vec)
         }
     };
-    let delta_slots = u64::try_from(new_cap.checked_sub(arr.capacity())?)
+    let old_cap_bytes = u64::try_from(arr.capacity())
         .ok()?
         .checked_mul(JSON_NODE_BYTES)?;
-    let new_shallow = old_shallow
-        .checked_add(delta_slots)?
+    let existing_inline = old_shallow.checked_sub(old_cap_bytes)?;
+    let new_cap_bytes = u64::try_from(new_cap).ok()?.checked_mul(JSON_NODE_BYTES)?;
+    let new_shallow = new_cap_bytes
+        .checked_add(existing_inline)?
         .checked_add(child_inline)?;
     Some(ArrayPlan {
         new_shallow,

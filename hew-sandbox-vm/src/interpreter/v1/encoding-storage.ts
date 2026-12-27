@@ -5,18 +5,16 @@ import {
   type ManagedProjection,
 } from "./managed-budget.js";
 
-/** Heap key backing for JSON object keys exceeding the 22-byte inline cap. */
-export interface JsonKeyBacking {
+/** Shared heap string backing (mirroring native `Arc<str>` for >22-byte strings and keys). */
+export interface JsonStringBacking {
+  kind: "string";
+  owners: number;
   bytes: bigint;
 }
 
 /** Shared copy-on-write JSON backing node (mirroring native `Arc` backings). */
 export type JsonBacking =
-  | {
-      kind: "string";
-      owners: number;
-      bytes: bigint;
-    }
+  | JsonStringBacking
   | {
       kind: "array";
       owners: number;
@@ -31,11 +29,26 @@ export type JsonBacking =
       bytes: bigint;
       entries: Array<{
         key: string;
-        keyBacking: JsonKeyBacking | null;
+        keyBacking: JsonStringBacking | null;
         value: JsonBacking | null;
         valueHandleBytes: bigint;
       }>;
     };
+
+/** Mirror native `Arc::drop`: decrement owners and release children when zero. */
+function releaseJsonBacking(backing: JsonBacking | null | undefined): void {
+  if (!backing) return;
+  backing.owners--;
+  if (backing.owners > 0) return;
+  if (backing.kind === "array") {
+    for (const item of backing.items) releaseJsonBacking(item);
+  } else if (backing.kind === "object") {
+    for (const entry of backing.entries) {
+      releaseJsonBacking(entry.keyBacking);
+      releaseJsonBacking(entry.value);
+    }
+  }
+}
 
 type JsonBackingDescriptor =
   | null
@@ -127,7 +140,10 @@ function instantiateJsonBacking(
           const pair = nodeEntries[i];
           return {
             key: pair ? pair[0] : "",
-            keyBacking: keyBytes != null ? { bytes: BigInt(keyBytes) } : null,
+            keyBacking:
+              keyBytes != null
+                ? { kind: "string", owners: 1, bytes: BigInt(keyBytes) }
+                : null,
             value: instantiateJsonBacking(valDesc, pair ? pair[1] : null),
             valueHandleBytes: BigInt(valHandleBytes),
           };
@@ -432,7 +448,7 @@ export function releaseEncoding(value: EncodingOwner): void {
   if (value.value !== null) {
     const st = storage(value);
     if (value.format === "Json") {
-      if (st.jsonBacking) st.jsonBacking.owners--;
+      releaseJsonBacking(st.jsonBacking);
       st.jsonBacking = null;
     } else {
       st.owners--;
@@ -473,7 +489,7 @@ function spliceJsonMutation(
       string,
       {
         key: string;
-        keyBacking: JsonKeyBacking | null;
+        keyBacking: JsonStringBacking | null;
         value: JsonBacking | null;
         valueHandleBytes: bigint;
       }
@@ -494,7 +510,11 @@ function spliceJsonMutation(
             prev != null
               ? prev.keyBacking
               : keyBytes != null
-                ? { bytes: BigInt(keyBytes) }
+                ? {
+                    kind: "string" as const,
+                    owners: 1,
+                    bytes: BigInt(keyBytes),
+                  }
                 : null,
           value: childBacking,
           valueHandleBytes: childHandleBytes,
@@ -503,7 +523,10 @@ function spliceJsonMutation(
       if (prev) return prev;
       return {
         key: k,
-        keyBacking: keyBytes != null ? { bytes: BigInt(keyBytes) } : null,
+        keyBacking:
+          keyBytes != null
+            ? { kind: "string" as const, owners: 1, bytes: BigInt(keyBytes) }
+            : null,
         value: null,
         valueHandleBytes: BigInt(valHandleBytes),
       };
@@ -595,16 +618,18 @@ export function mutateEncoding(
     // Commit: update backing reference counts and consume `child` handle.
     if (shared && oldBacking) {
       oldBacking.owners--;
-      // Surviving children are now referenced by both `oldBacking` and `newBacking`.
+      // Surviving children and shared key backings are now referenced by both
+      // `oldBacking` and `newBacking`.
       if (oldBacking.kind === "array") {
         for (const item of oldBacking.items) if (item) item.owners++;
       } else if (oldBacking.kind === "object") {
         for (const entry of oldBacking.entries) {
+          if (entry.keyBacking) entry.keyBacking.owners++;
           if (entry.key !== key && entry.value) entry.value.owners++;
         }
       }
     } else if (overwritten) {
-      overwritten.owners--;
+      releaseJsonBacking(overwritten);
     }
     value.value = replacement.value;
     value.storage = replacement.storage;

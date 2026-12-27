@@ -358,6 +358,7 @@ export class ManagedLayouts {
     retained?: (value: VmValue, type: number) => void,
     providerGraph = this.retained,
     storageVisitor?: StorageVisitor,
+    descendExistingProvider = false,
   ): void {
     // A recursive type can pass through arbitrarily many heap backings.
     // Keep the parent edge with each pending visit instead of using the JS stack.
@@ -593,10 +594,15 @@ export class ManagedLayouts {
               }
             });
           };
-          allocation(graph.identity, graph.bytes, () => {
+          const visitBackings = (): void => {
             if (graph.backings) {
               for (const backing of graph.backings) visitBacking(backing);
             }
+          };
+          const hadIdentity =
+            !storageVisitor && allocations.has(graph.identity);
+          allocation(graph.identity, graph.bytes, () => {
+            visitBackings();
             for (const child of graph.children) {
               if (child.slots)
                 allocation(
@@ -607,6 +613,7 @@ export class ManagedLayouts {
               else visit(child.value, child.type);
             }
           });
+          if (descendExistingProvider && hadIdentity) visitBackings();
           return;
         }
       }
@@ -843,6 +850,12 @@ export class ManagedBudget {
       this.layouts.collect(
         { value: before, type: this.layouts.type(before) },
         allocations,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
       );
     if (this.refuses(total(allocations))) throw new HeapExceeded();
     this.changed();

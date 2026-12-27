@@ -368,6 +368,38 @@ pub fn transfer_module_dead_local_reads(
         .collect()
 }
 
+/// Apply the transfers that `propose` finds and the verifier accepts.
+///
+/// `propose` rewrites the given reads, or every read it can. A refused
+/// proposal is halved until the reads that stand in its way are alone.
+fn transfer_accepted(
+    checks: &crate::verify::BodyChecks<'_>,
+    function: &mut SemFunction,
+    propose: &mut Proposer<'_>,
+) {
+    let mut attempts = crate::element_loans::MAX_ATTEMPTS;
+    let mut pending: Vec<Option<Vec<crate::OpId>>> = vec![None];
+    while let Some(only) = pending.pop() {
+        let Some((proposed, transferred)) = propose(function, only.as_deref()) else {
+            continue;
+        };
+        attempts -= 1;
+        if checks.accept(&proposed) {
+            *function = proposed;
+        } else if transferred.len() > 1 {
+            let (first, second) = transferred.split_at(transferred.len() / 2);
+            pending.push(Some(second.to_vec()));
+            pending.push(Some(first.to_vec()));
+        }
+        if attempts == 0 {
+            return;
+        }
+    }
+}
+
+type Proposer<'a> =
+    dyn FnMut(&SemFunction, Option<&[crate::OpId]>) -> Option<(SemFunction, Vec<crate::OpId>)> + 'a;
+
 /// Transfer a field's contents at its last read instead of copying them.
 ///
 /// The rest of the record stays where it is, so this only applies while the
@@ -396,39 +428,26 @@ pub(crate) fn transfer_module_dead_field_reads(module: &mut SemModule) {
         if copied.is_empty() {
             continue;
         }
-        let fields = |proposed: &mut SemFunction, only: Option<crate::OpId>| {
-            transfer_dead_reads(
+        transfer_accepted(&checks, function, &mut |function, only| {
+            let mut proposed = function.clone();
+            let transferred = transfer_dead_reads(
                 checks.defs,
-                proposed,
+                &mut proposed,
                 checks.aggregates,
                 checks.facts,
                 checks.resources,
                 &|plan, roots, place, operation| {
                     copied.contains(&place)
-                        && only.is_none_or(|only| only == operation)
+                        && only.is_none_or(|only| only.contains(&operation))
                         && plan.projection(place).is_some_and(|found| {
                             !found.path.is_empty()
                                 && matches!(found.root, crate::OwnerRoot::Local(root)
                                     if roots.contains(&root))
                         })
                 },
-            )
-        };
-        let mut proposed = function.clone();
-        let transferred = fields(&mut proposed, None);
-        if transferred.is_empty() {
-            continue;
-        }
-        if checks.accept(&proposed) {
-            *function = proposed;
-            continue;
-        }
-        for operation in transferred {
-            let mut proposed = function.clone();
-            if !fields(&mut proposed, Some(operation)).is_empty() && checks.accept(&proposed) {
-                *function = proposed;
-            }
-        }
+            );
+            (!transferred.is_empty()).then_some((proposed, transferred))
+        });
     }
 }
 
@@ -441,21 +460,9 @@ pub(crate) fn transfer_module_matched_locals(module: &mut SemModule) {
     let (checks, functions) = crate::verify::BodyChecks::split(module);
     let mut silent = checks.silent_types();
     for function in functions {
-        let Some((proposed, transferred)) =
-            transfer_matched_locals(&checks, &mut silent, function, None)
-        else {
-            continue;
-        };
-        if checks.accept(&proposed) {
-            *function = proposed;
-            continue;
-        }
-        for operation in transferred {
-            let one = transfer_matched_locals(&checks, &mut silent, function, Some(operation));
-            if let Some((proposed, _)) = one.filter(|(proposed, _)| checks.accept(proposed)) {
-                *function = proposed;
-            }
-        }
+        transfer_accepted(&checks, function, &mut |function, only| {
+            transfer_matched_locals(&checks, &mut silent, function, only)
+        });
     }
 }
 
@@ -475,7 +482,7 @@ fn transfer_matched_locals(
     checks: &crate::verify::BodyChecks<'_>,
     silent: &mut crate::element_loans::SilentTypes<'_>,
     function: &SemFunction,
-    only: Option<crate::OpId>,
+    only: Option<&[crate::OpId]>,
 ) -> Option<(SemFunction, Vec<crate::OpId>)> {
     let switches = function
         .blocks
@@ -496,7 +503,7 @@ fn transfer_matched_locals(
     let mut matched = matched_locals(function, &plan, &roots)?;
     // A payload that moves out is released before the local's scope ends.
     matched.retain(|local| {
-        only.is_none_or(|only| only == local.operation)
+        only.is_none_or(|only| only.contains(&local.operation))
             && silent.contains(&function.places[local.place.0 as usize].ty)
     });
     if matched.is_empty() {

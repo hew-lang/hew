@@ -332,11 +332,13 @@ impl Uses {
         }
     }
 
-    /// Own the parameters that a body rewrites and some caller gives up.
+    /// The parameters to own: those with an owning use, and those that a body
+    /// rewrites and some caller gives up.
     ///
     /// Without such a caller each call would copy the part anyway, and owning
-    /// would add a retain for every other part.
-    fn own_rewritten(&mut self, functions: &[SemFunction], borrowed: &HashSet<Slot>) {
+    /// would add a retain for every other part. A recursive component without
+    /// an owning use remains borrowed.
+    fn owned(mut self, functions: &[SemFunction], borrowed: &HashSet<Slot>) -> HashSet<Slot> {
         let reaching = std::mem::take(&mut self.content_forwards);
         let forwards = |keep: &dyn Fn(CallableId, ValueId, Slot) -> bool| {
             let mut edges: HashMap<Slot, Vec<Slot>> = HashMap::new();
@@ -358,16 +360,19 @@ impl Uses {
         let last =
             forwards(&|caller, value, target| self.finished.contains(&(caller, value, target)));
         let rewritten = reached(self.rewritten.drain(..), &last);
-        let owned = reached(self.pending.iter().copied(), &self.forwards);
+        // An owning use travels to every caller. A rewrite already went as far
+        // as it saves a copy.
+        let mut owned = reached(self.pending.iter().copied(), &self.forwards);
         let given = reached(
-            owned.into_iter().chain(self.given.drain(..)),
+            owned.iter().copied().chain(self.given.drain(..)),
             &self.given_forwards,
         );
-        self.pending.extend(
+        owned.extend(
             rewritten
                 .into_iter()
                 .filter(|slot| borrowed.contains(slot) && given.contains(slot)),
         );
+        owned
     }
 
     fn collect(
@@ -551,19 +556,12 @@ impl<'a> InstanceService<'a> {
                 );
             }
         }
-        graph.own_rewritten(&self.functions, &borrowed);
-        // Propagate only new owning obligations. A recursive component
-        // without an owning use remains borrowed.
         let mut plan = Plan {
             has_private_slots: graph.has_private_slots,
             authored_copies,
             ..Plan::default()
         };
-        let mut seen = HashSet::new();
-        while let Some(slot @ (id, index)) = graph.pending.pop() {
-            if !seen.insert(slot) {
-                continue;
-            }
+        for (id, index) in graph.owned(&self.functions, &borrowed) {
             let callable = &self.table.callables[id.0 as usize];
             let args = match &callable.instance {
                 CallableInstance::Generic(key) => key.type_args.clone(),
@@ -578,9 +576,6 @@ impl<'a> InstanceService<'a> {
                 .or_default();
             summary.owners.push(index);
             summary.adapter = boundaries.contains(&id) && !self.actor_sources.contains_key(&id);
-            graph
-                .pending
-                .extend(graph.forwards.remove(&slot).unwrap_or_default());
         }
         plan
     }

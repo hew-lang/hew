@@ -42,7 +42,7 @@ pub(crate) fn lend_module_elements(module: &mut SemModule) {
 
 /// How many versions of one body are verified. Two or three settle almost any
 /// body, and one that needs more than this keeps the copies that are left.
-const MAX_ATTEMPTS: usize = 16;
+pub(crate) const MAX_ATTEMPTS: usize = 16;
 
 /// Blocks that write, release or move a local while a loan holds it.
 type Conflicts = BTreeSet<(BlockId, PlaceId)>;

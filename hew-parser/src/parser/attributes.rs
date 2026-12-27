@@ -90,9 +90,7 @@ fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
 
     Some(match name {
         "open" => &[EnumDecl],
-        "repr" | "resource" | "linear" | "opaque" | "json" | "yaml" | "deprecated" => {
-            &[TypeDecl, EnumDecl]
-        }
+        "repr" | "resource" | "linear" | "opaque" | "json" | "yaml" => &[TypeDecl, EnumDecl],
         "wire" => &[
             TypeDecl,
             EnumDecl,
@@ -164,7 +162,7 @@ impl Parser<'_> {
             | "resource" | "linear" | "opaque" | "open" | "intercept" => {
                 (argument_count == 0, "remove the arguments")
             }
-            "ignore" | "should_panic" | "deprecated" => (
+            "ignore" | "should_panic" => (
                 argument_count <= 1 && quoted_arguments,
                 "use no argument or one quoted string, such as (\"reason\")",
             ),
@@ -425,18 +423,16 @@ mod tests {
             !super::is_builtin_attribute("returns_receiver"),
             "retired `#[returns_receiver]` must no longer be a built-in attribute"
         );
+        assert!(!super::is_builtin_attribute("deprecated"));
     }
 
     #[test]
-    fn zero_arg_and_deprecated_attributes_validate_arguments() {
+    fn zero_arg_attributes_validate_arguments() {
         for valid in [
             "#[resource] type Handle {}",
             "#[linear] type Ticket {}",
             "#[opaque] type Blob {}",
             "actor Guard { #[intercept] fn around() {} }",
-            "#[deprecated] type Old { x: i64; }",
-            "#[deprecated(\"use New\")] type Old { x: i64; }",
-            "#[deprecated(r\"use New\")] type Old { x: i64; }",
         ] {
             let parsed = parse(valid);
             assert!(parsed.errors.is_empty(), "{valid}: {:?}", parsed.errors);
@@ -450,10 +446,6 @@ mod tests {
             "#[opaque(1)] type Blob {}",
             "#[opaque(raw)] type Blob {}",
             "actor Guard { #[intercept(1)] fn around() {} }",
-            "#[deprecated(reason)] type Old { x: i64; }",
-            "#[deprecated(1)] type Old { x: i64; }",
-            "#[deprecated(\"a\", \"b\")] type Old { x: i64; }",
-            "#[deprecated(since = \"1.0\")] type Old { x: i64; }",
             "actor Worker { #[wire(version = 2)] receive fn work() {} }",
         ] {
             let parsed = parse(invalid);

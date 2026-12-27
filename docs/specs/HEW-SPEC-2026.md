@@ -1182,7 +1182,8 @@ values and typed values retained by tasks, generators and streams. Collection
 storage is charged by retained capacity, using compiler-defined payload sizes
 that are the same on native and browser execution. Primitive stack locals and
 runtime, allocator and foreign-resource bookkeeping are outside this budget.
-Use host process isolation for a total process memory limit.
+Use host process isolation for a total process memory limit. `#[max_heap]` is
+experimental (§1.2).
 
 Aliases within one actor share a backing-storage charge. If several actors
 retain the same immutable backing, each actor pays for it. Suspended frames
@@ -4924,11 +4925,11 @@ instantiation site, naming the argument and the bound it fails, never at a
 later send. A message to the wrong instantiation is a type error at the send
 or ask site.
 
-A generic supervisor's child specs name the instantiated actor, so a restarted
-child has the same instantiation and `workers.worker` has type
-`Worker<Job>`. Construction arguments can infer the supervisor's type
-arguments and the type arguments of its children. Each instance retains its own
-typed configuration and restart budget:
+Generic supervisors are experimental (§1.2). A generic supervisor's child specs
+name the instantiated actor, so a restarted child has the same instantiation
+and `workers.worker` has type `Worker<Job>`. Construction arguments can infer
+the supervisor's type arguments and the type arguments of its children. Each
+instance retains its own typed configuration and restart budget:
 
 ```hew
 actor Worker<Job: Send> {
@@ -6767,7 +6768,8 @@ permission key is not passed beside each call.
 object it opened and nothing else (std spec §5).
 
 `#[confined]` on an actor or free function forbids transitive ambient authority
-acquisition and opaque raw escapes. It takes no arguments. The compiler follows
+acquisition and opaque raw escapes. It takes no arguments and is experimental
+(§1.2). The compiler follows
 checked calls, imported helpers, callable origins, selected trait
 implementations, implicit iterator and value callbacks, constructed actors and
 required cleanup. A generic library can be checked without its clients:
@@ -9377,7 +9379,7 @@ pub fn shed<Req>(consume outcome: Result<Delivery, ActorError<Never, Req>>)
     -> Result<Delivery, ActorError<Never, Req>>
 ```
 
-`shed` consumes `outcome`. When `outcome` is `Err(ActorError.Rejected(failure))`
+`shed` is experimental (§1.2). It consumes `outcome`. When `outcome` is `Err(ActorError.Rejected(failure))`
 with `failure.reason == SendError.Full`, `shed` disposes of the rejected
 request payload and returns `Ok(Delivery.Discarded)`. Every other outcome,
 including `Dead` and any other rejected request, passes through unchanged.
@@ -9616,6 +9618,7 @@ state configurations, events, outputs, reports, regions, remembered history,
 scopes, subtrees and snapshots. `version` and `min_version` metadata propagate
 to those declarations. `hew wire check` expands machines and compares the
 resulting schemas; there is no separate machine codec or numbering policy.
+Wire machines are experimental (§1.2).
 
 A closed wire enum refuses a tag it does not know. An `#[open]` wire enum
 decodes an unknown tag, with whatever payload it carries, into the enum's
@@ -11177,7 +11180,6 @@ refuses the name it does not know rather than dropping it.
 | `#[wire]`, `#[wire(...)]` | type declaration, enum, machine, field, actor receive handler, interface | Wire contract and per-field tag/naming metadata (§7.1). An interface accepts only `#[wire(owner = "...")]` (§2.1.1). |
 | `#[serial(...)]` | type declaration, field | Text-key case (`case = ".."`) on a type; text key (`key = ".."`) or `skip` on a field (std spec §8.4). On a `#[test]` fn, runs it alone. |
 | `#[open]` | enum declaration | The enum may gain variants: a `match` outside its package must end with `_`, and on the wire an unknown tag decodes to the unknown-variant value (§3.1, §7.1). |
-| `#[deprecated]`, `#[deprecated("reason")]` | type declaration | Accepted (with an optional single quoted reason string; invalid or extra arguments produce `E_ATTRIBUTE_ARGUMENT`); no phase consumes it today. Wire field deprecation is the `deprecated` field modifier of §7.2, not this attribute. |
 | `#[test]` | free function | Test entry point (the language guide's Testing chapter). Exempt from the dead-code lint. |
 | `#[bench]` | free function | Optimized host-clock benchmark taking one `std.bench.Bencher`; run with `hew bench`. Exempt from the dead-code lint. |
 | `#[ignore]` | `#[test]` function | Discovered but not run; accepts an optional reason string. |

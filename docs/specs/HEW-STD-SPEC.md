@@ -28,7 +28,7 @@ The surface of these modules is normative:
   (language spec §4.11.3).
 - System and I/O: `std.fs`, `std.io`, `std.path`, `std.os`, `std.time`.
 - Formatting: `std.fmt`.
-- Encoding: `std.encoding.json`, `std.encoding.msgpack`.
+- Encoding: `std.encoding.json`, `std.encoding.cbor`.
 - HTTP: `std.net.http.server` and `std.net.http.client`, at the
   request/response level.
 - Utilities: `std.math`.
@@ -39,7 +39,7 @@ constructors and semantics; §3 and §4 specify the methods of the collections,
 
 The surface of every other module is informative. That includes `std.net.dns`,
 `std.net.tls`, `std.net.quic`, `std.net.websocket`, `std.encoding.xml`,
-`yaml`, `toml` and `csv`, `std.text.regex`, `std.process` and
+`yaml`, `toml`, `msgpack` and `csv`, `std.text.regex`, `std.process` and
 `std.encoding.compress`. Sections 4 to 8 also describe the behaviour of some
 of these modules.
 

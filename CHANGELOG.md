@@ -562,6 +562,8 @@
 
 ### Changed (breaking)
 
+- `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. It was
+  accepted and had no effect. The `deprecated` wire field modifier is unchanged.
 - A type is a `Shown` only where its own impls of `Shown`'s supertraits apply.
   With `trait Shown: Display`, `impl<T> Shown for Wrap<T>` and
   `impl<T: Display> Display for Wrap<T>`, a `Wrap<Plain>` passed to a

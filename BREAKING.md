@@ -34,6 +34,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. The compiler
+  accepted it and did nothing with it. Remove it, and say in the type's doc
+  comment what to use instead. The `deprecated` modifier on a wire field is
+  unchanged.
 - An `impl` for `instant`, or for a type that holds one such as
   `Vec<instant>`, is refused with `E_IMPL_RECEIVER`, because these impls are not
   supported yet. An `impl` for `instant` compiled, but its methods could not be

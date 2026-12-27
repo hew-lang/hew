@@ -588,7 +588,7 @@ connection MUST be rejected.
 
 ### Filter evaluation and grant limits
 
-A filter predicate runs once per lookup on a bounded admission worker on the
+`Visibility.Filter` is experimental (language spec §1.2). A filter predicate runs once per lookup on a bounded admission worker on the
 publishing node. It cannot wait or declare a failure, and every capture must
 be `Send`. Do any waiting before publishing and capture the result. A trap or
 an evaluation that exceeds the node's filter budget denies the lookup with

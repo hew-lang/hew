@@ -26,6 +26,10 @@
 - **The Windows installer keeps your PATH entries as they are.** It wrote out
   entries such as `%USERPROFILE%\bin` as fixed folders. Running it again when
   Hew is installed now adds Hew to your PATH if it is missing.
+- A `var self` method call in a `select` arm, on a parameter, a vector
+  element, a map value or a nested element, and an indexed write through a
+  `#[resource]` key held in a variable (`entries[key].push(3)`), no longer
+  stops the compiler with an internal error.
 
 ## [0.15.0-rc1] - 2026-12-27
 

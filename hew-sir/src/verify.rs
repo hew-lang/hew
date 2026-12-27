@@ -3143,10 +3143,15 @@ fn callable_mutation_permitted(
             value = parent;
             continue;
         }
-        return operation
-            .results
-            .iter()
-            .any(|result| result.id == value && result.own == OwnKind::Owned);
+        // An owned value, or a bit-copy part taken apart from an owned
+        // aggregate, such as an element an indexed write opened: no other
+        // holder shares either. A copy read from a place is not admitted:
+        // calling it would change the copy and leave the place unchanged.
+        let destructured = matches!(operation.kind, SemOpKind::Destructure { .. });
+        return operation.results.iter().any(|result| {
+            result.id == value
+                && (result.own == OwnKind::Owned || destructured && result.own == OwnKind::None)
+        });
     }
 }
 

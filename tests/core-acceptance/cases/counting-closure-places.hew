@@ -1,0 +1,21 @@
+// A counting closure advances the counter it holds, in a variable and in a
+// record field. A vector element or map value cannot be called mutably.
+
+type Holder {
+    next: fn[var, clone]() -> i64;
+}
+
+fn counter() -> fn[var, clone]() -> i64 {
+    let n = 0;
+    || {
+        n = n + 1;
+        n
+    }
+}
+
+fn main() {
+    var local = counter();
+    println(f"local {local()} {local()}");
+    var holder = Holder { next: counter() };
+    println(f"field {holder.next()} {holder.next()}");
+}

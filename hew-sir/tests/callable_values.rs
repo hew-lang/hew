@@ -399,6 +399,63 @@ fn main() -> i64 {
 }
 
 #[test]
+fn a_mutable_call_on_a_copy_read_from_a_place_is_refused() {
+    // A counting closure whose captures are all bit-copy may itself be a
+    // bit-copy value. Calling a copy read from its place would advance the
+    // copy and leave the stored counter where it was.
+    let mut module = lower_source(
+        r"type Holder {
+    next: fn[var, clone]() -> i64;
+}
+
+fn main() -> i64 {
+    let count = 0;
+    var holder = Holder { next: || {
+        count = count + 1;
+        count
+    } };
+    holder.next()
+}
+",
+    );
+    let main = module
+        .functions
+        .iter_mut()
+        .find(|function| {
+            function
+                .blocks
+                .iter()
+                .any(|block| matches!(block.terminator, SemTerminator::IndirectCall { .. }))
+        })
+        .unwrap();
+    let callee = main
+        .blocks
+        .iter()
+        .find_map(|block| match &block.terminator {
+            SemTerminator::IndirectCall { callee, .. } => Some(callee.operand.value),
+            _ => None,
+        })
+        .unwrap();
+    let load = main
+        .blocks
+        .iter_mut()
+        .flat_map(|block| block.ops.iter_mut())
+        .find(|op| op.results.iter().any(|result| result.id == callee))
+        .unwrap();
+    let SemOpKind::LoadBorrow { place } = load.kind else {
+        panic!("a mutable field call borrows its stored owner");
+    };
+    load.kind = SemOpKind::LoadCopy { place };
+    for result in &mut load.results {
+        result.own = hew_sir::OwnKind::None;
+    }
+    assert!(verify_module(&module)
+        .iter()
+        .any(|diagnostic| format!("{diagnostic:?}")
+            .contains("mutable invocation requires an owned receiver")));
+}
+
+#[test]
 fn declared_consuming_parameters_own_their_normal_and_fault_cleanup() {
     for argument in ["41", "{ let zero = 0; 100 / zero }"] {
         let module = lower_source(&format!(

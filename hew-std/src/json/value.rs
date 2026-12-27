@@ -6,7 +6,8 @@ use hew_cabi::managed::{
     UNDESCRIBED,
 };
 pub(super) use hew_codec::json_value::{
-    parse as parse_json, stringify_with, JsonArray, JsonObject, JsonStr, JsonValue, INLINE_STR_CAP,
+    parse as parse_json, to_string as stringify_json, JsonArray, JsonObject, JsonStr, JsonValue,
+    INLINE_STR_CAP,
 };
 
 unsafe fn emit_backing(
@@ -65,7 +66,7 @@ pub(super) unsafe fn visit_node_backings(
                 // SAFETY: visitor and context remain live; identity is an opaque backing key.
                 if unsafe { emit_backing(visitor, core::ptr::without_provenance(identity), bytes) }?
                 {
-                    for (k, v) in obj {
+                    for (k, v) in obj.iter() {
                         // SAFETY: visitor and context remain live.
                         unsafe { visit_str_backing(visitor, k) }?;
                         // SAFETY: visitor and context remain live.

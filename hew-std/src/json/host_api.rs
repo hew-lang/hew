@@ -4,7 +4,7 @@
 use hew_cabi::host_error::{publish, publish_unit, read_utf8, HewError, HewText, HostErrorCode};
 use hew_cabi::string::{string_as_str, string_from_str_nonnull};
 
-use super::value::{parse_json, stringify_with, JsonStr, JsonValue};
+use super::value::{parse_json, stringify_json, JsonStr, JsonValue};
 use super::{boxed_value, hew_json_free, HewJsonValue};
 
 /// Copy and parse a borrowed UTF-8 document, returning an owned error directly.
@@ -117,7 +117,8 @@ pub unsafe extern "C" fn hew_host_json_encode(
     error: *mut *mut HewError,
 ) -> i32 {
     // SAFETY: the caller borrows a live JSON value.
-    let result = stringify_with(&unsafe { &*value }.inner, string_from_str_nonnull)
+    let result = stringify_json(&unsafe { &*value }.inner)
+        .map(|text| string_from_str_nonnull(&text))
         .map_err(|err| HewError::new(HostErrorCode::EncodeError, err.to_string()));
     // SAFETY: the caller supplies distinct writable empty pointer slots.
     unsafe { publish(result, out, error) }

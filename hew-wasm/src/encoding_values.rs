@@ -45,7 +45,7 @@ fn json_backing_descriptor(value: &JsonValue) -> Result<Json, String> {
         },
         JsonValue::Array(arr) => match arr {
             JsonArray::Empty => Ok(Json::Null),
-            JsonArray::Frozen(_) | JsonArray::Owned(_) => {
+            JsonArray::Owned(_) => {
                 let bytes = arr
                     .shallow_bytes()
                     .ok_or("encoding payload capacity overflow")?;
@@ -67,7 +67,6 @@ fn json_backing_descriptor(value: &JsonValue) -> Result<Json, String> {
                     "kind": "array",
                     "bytes": bytes.to_string(),
                     "capacity": arr.capacity().to_string(),
-                    "frozen": matches!(arr, JsonArray::Frozen(_)),
                     "items": items,
                     "item_handle_bytes": item_handle_bytes,
                 }))
@@ -75,7 +74,7 @@ fn json_backing_descriptor(value: &JsonValue) -> Result<Json, String> {
         },
         JsonValue::Object(obj) => match obj {
             JsonObject::Empty => Ok(Json::Null),
-            JsonObject::Frozen(_) | JsonObject::Owned(_) => {
+            JsonObject::Owned(_) => {
                 let bytes = obj
                     .shallow_bytes()
                     .ok_or("encoding payload capacity overflow")?;
@@ -99,7 +98,6 @@ fn json_backing_descriptor(value: &JsonValue) -> Result<Json, String> {
                 Ok(json!({
                     "kind": "object",
                     "bytes": bytes.to_string(),
-                    "frozen": matches!(obj, JsonObject::Frozen(_)),
                     "entries": entries,
                 }))
             }
@@ -241,14 +239,10 @@ fn json_value_from_bridge(value: &Json, backing: &Json) -> Result<JsonValue, Str
                     json_value_from_bridge(item, child_backing)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let frozen = backing
-                .get("frozen")
-                .and_then(Json::as_bool)
-                .unwrap_or(false);
             let cap_val = backing.get("capacity").unwrap_or(&Json::Null);
             let capacity = retained_capacity(cap_val, items.len())?;
             JsonValue::Array(
-                JsonArray::from_parts(items, capacity, frozen)
+                JsonArray::from_parts(items, capacity)
                     .ok_or_else(|| "encoding array capacity overflow".to_owned())?,
             )
         }
@@ -267,11 +261,7 @@ fn json_value_from_bridge(value: &Json, backing: &Json) -> Result<JsonValue, Str
                     Ok((key, json_value_from_bridge(&pair[1], child_backing)?))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            let frozen = backing
-                .get("frozen")
-                .and_then(Json::as_bool)
-                .unwrap_or(false);
-            JsonValue::Object(JsonObject::from_entries(entries, frozen))
+            JsonValue::Object(JsonObject::from_entries(entries))
         }
         _ => return Err(invalid()),
     })
@@ -315,7 +305,7 @@ pub(crate) fn execute(request: &Json) -> Result<Json, String> {
             let encoded = match format {
                 "Json" => {
                     let parsed = json_value_from_bridge(value, &Json::Null)?;
-                    json_tree::stringify_with(&parsed, str::to_owned)
+                    json_tree::to_string(&parsed)
                         .map_err(|error| format!("json stringify failed: {error}"))
                 }
                 "Yaml" => yaml::to_string(&yaml_value_from_bridge(value, &Json::Null)?)

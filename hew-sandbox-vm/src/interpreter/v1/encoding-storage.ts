@@ -22,7 +22,6 @@ export type JsonBacking =
       owners: number;
       bytes: bigint;
       capacity: number;
-      frozen: boolean;
       items: Array<JsonBacking | null>;
       itemHandleBytes: bigint[];
     }
@@ -30,7 +29,6 @@ export type JsonBacking =
       kind: "object";
       owners: number;
       bytes: bigint;
-      frozen: boolean;
       entries: Array<{
         key: string;
         keyBacking: JsonKeyBacking | null;
@@ -46,14 +44,12 @@ type JsonBackingDescriptor =
       kind: "array";
       bytes: string;
       capacity: string;
-      frozen: boolean;
       items: JsonBackingDescriptor[];
       item_handle_bytes: string[];
     }
   | {
       kind: "object";
       bytes: string;
-      frozen: boolean;
       entries: Array<[string | null, JsonBackingDescriptor, string]>;
     };
 
@@ -115,7 +111,6 @@ function instantiateJsonBacking(
         owners: 1,
         bytes: BigInt(desc.bytes),
         capacity: Number(desc.capacity),
-        frozen: desc.frozen,
         items: desc.items.map((item, i) =>
           instantiateJsonBacking(item, nodeItems[i] ?? null),
         ),
@@ -128,7 +123,6 @@ function instantiateJsonBacking(
         kind: "object",
         owners: 1,
         bytes: BigInt(desc.bytes),
-        frozen: desc.frozen,
         entries: desc.entries.map(([keyBytes, valDesc, valHandleBytes], i) => {
           const pair = nodeEntries[i];
           return {
@@ -153,12 +147,10 @@ function serializeJsonBackingMeta(
     case "array":
       return {
         capacity: String(backing.capacity),
-        frozen: backing.frozen,
         items: backing.items.map(serializeJsonBackingMeta),
       };
     case "object":
       return {
-        frozen: backing.frozen,
         entries: backing.entries.map((entry) => [
           null,
           serializeJsonBackingMeta(entry.value),
@@ -470,7 +462,6 @@ function spliceJsonMutation(
         owners: 1,
         bytes: BigInt(desc.bytes),
         capacity: Number(desc.capacity),
-        frozen: desc.frozen,
         items: [...prevItems, childBacking],
         itemHandleBytes: [...prevHandleBytes, childHandleBytes],
       },
@@ -522,7 +513,6 @@ function spliceJsonMutation(
         kind: "object",
         owners: 1,
         bytes: BigInt(desc.bytes),
-        frozen: desc.frozen,
         entries,
       },
       overwritten,

@@ -535,21 +535,6 @@ fn commit_object_edit(
                 *obj = JsonObject::Owned(arc);
                 (id, None)
             }
-            JsonObject::Frozen(entries) => {
-                let mut map: BTreeMap<JsonStr, JsonValue> = entries.iter().cloned().collect();
-                if let Some(slot) = map.get_mut(ctx.key) {
-                    overwritten = Some(core::mem::replace(slot, child_value));
-                } else {
-                    map.insert(
-                        ctx.new_key_str.unwrap_or_else(|| JsonStr::new(ctx.key)),
-                        child_value,
-                    );
-                }
-                let arc = Arc::new(map);
-                let id = Arc::as_ptr(&arc).cast::<()>() as usize;
-                *obj = JsonObject::Owned(arc);
-                (id, overwritten)
-            }
             JsonObject::Owned(arc) => {
                 let map = Arc::get_mut(arc).expect("unique owned JSON object");
                 if let Some(slot) = map.get_mut(ctx.key) {
@@ -566,7 +551,7 @@ fn commit_object_edit(
     } else {
         // Detaching a shared object: build a new Owned map with shallow clones.
         let mut map = BTreeMap::new();
-        for (k, v) in &*obj {
+        for (k, v) in obj.iter() {
             if k.as_str() == ctx.key {
                 if ctx.same_owner_alias {
                     acquire_existing_str(ctx.owner, k);
@@ -607,15 +592,6 @@ fn commit_array_edit(
         match arr {
             JsonArray::Empty => {
                 let mut vec = array_growth.expect("initial array allocation");
-                vec.push(child_value);
-                let arc = Arc::new(vec);
-                let id = Arc::as_ptr(&arc).cast::<()>() as usize;
-                *arr = JsonArray::Owned(arc);
-                id
-            }
-            JsonArray::Frozen(slice) => {
-                let mut vec = array_growth.expect("frozen array detach allocation");
-                vec.extend(slice.iter().cloned());
                 vec.push(child_value);
                 let arc = Arc::new(vec);
                 let id = Arc::as_ptr(&arc).cast::<()>() as usize;

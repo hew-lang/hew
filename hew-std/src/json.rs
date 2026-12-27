@@ -15,7 +15,7 @@ use hew_cabi::string::{string_as_str, string_from_str, string_release, HewString
 use hew_runtime::bytes::{hew_bytes_from_static, BytesTriple};
 use std::sync::Arc;
 use value::{
-    parse_json, stringify_with, visit_json_handle, JsonArray, JsonObject, JsonStr, JsonValue,
+    parse_json, stringify_json, visit_json_handle, JsonArray, JsonObject, JsonStr, JsonValue,
 };
 
 /// Opaque wrapper around a copy-on-write [`JsonValue`].
@@ -163,11 +163,11 @@ fn get_parse_last_error() -> String {
         .unwrap_or_default()
 }
 
-fn stringify_result_to_string(result: Result<*mut HewString, serde_json::Error>) -> *mut HewString {
+fn stringify_result_to_string(result: Result<String, serde_json::Error>) -> *mut HewString {
     match result {
-        Ok(text) => {
+        Ok(json) => {
             clear_parse_last_error();
-            text
+            string_from_str(&json)
         }
         Err(err) => {
             set_parse_last_error(format!("json stringify failed: {err}"));
@@ -273,7 +273,7 @@ pub unsafe extern "C" fn hew_json_stringify(val: *const HewJsonValue) -> *mut He
     }
     // SAFETY: val is a valid HewJsonValue pointer per caller contract.
     let v = unsafe { &*val };
-    stringify_result_to_string(stringify_with(&v.inner, string_from_str))
+    stringify_result_to_string(stringify_json(&v.inner))
 }
 
 /// Return the type tag of a [`HewJsonValue`].
@@ -619,14 +619,14 @@ pub unsafe extern "C" fn hew_json_object_keys(val: *const HewJsonValue) -> *mut 
     let v = unsafe { &*val };
     match v.inner.as_object() {
         Some(obj) => {
-            let keys: Arc<[JsonValue]> = obj
+            let keys: Vec<JsonValue> = obj
                 .iter()
                 .map(|(k, _)| JsonValue::String(k.clone()))
                 .collect();
             let array = if keys.is_empty() {
                 JsonArray::Empty
             } else {
-                JsonArray::Frozen(keys)
+                JsonArray::Owned(Arc::new(keys))
             };
             boxed_value(JsonValue::Array(array))
         }
@@ -1871,9 +1871,7 @@ pub(crate) mod tests {
         let mut bad_map = BTreeMap::new();
         bad_map.insert(vec![0xff], 1);
 
-        let json = stringify_result_to_string(
-            serde_json::to_string(&bad_map).map(|text| string_from_str(&text)),
-        );
+        let json = stringify_result_to_string(serde_json::to_string(&bad_map));
         assert!(json.is_null());
 
         // SAFETY: hew_json_last_error returns a managed string owner.

@@ -751,8 +751,9 @@ impl Builder<'_, '_> {
     /// Lower one named aggregate construction in source evaluation order,
     /// then present its operands in the declaration's exact field order.
     ///
-    /// A functional update `R { x: v, ..base }` evaluates its named fields
-    /// first and fills the rest from the base afterwards. A base that is
+    /// A functional update evaluates its base first: in `R { x: v, ..base }`
+    /// the base is read before `v`, and it fills every field the literal does
+    /// not name. A base that is
     /// consumed - a temporary, or a value with a non-copyable carried field -
     /// is destructured so the carried fields transfer and the overridden ones
     /// are destroyed here. Any other base is only read: every carried field
@@ -788,6 +789,31 @@ impl Builder<'_, '_> {
             .fields
             .clone();
         let mut ordered = vec![None; declared_fields.len()];
+        // The base is evaluated where it is written, among the fields, and
+        // supplies the fields the literal does not name.
+        let carried: Vec<bool> = declared_fields
+            .iter()
+            .map(|declared| !fields.iter().any(|(name, _)| *name == declared.name))
+            .collect();
+        // The base is evaluated first, wherever it is written, so the
+        // literal reads the way `hew fmt` writes it. A base the literal moves
+        // out of a variable moves last instead, as a consumed argument does,
+        // so the fields may still read it.
+        let mut base = base;
+        if let Some(source) = base {
+            if !(Self::names_variable(source)
+                && self.update_base_transfers(&aggregate_ty, shape, &carried)?)
+            {
+                self.lower_aggregate_update_base(
+                    source,
+                    &aggregate_ty,
+                    shape,
+                    &carried,
+                    &mut ordered,
+                )?;
+                base = None;
+            }
+        }
         for (name, field) in fields {
             let index = declared_fields
                 .iter()
@@ -816,7 +842,7 @@ impl Builder<'_, '_> {
             });
         }
         if let Some(base) = base {
-            self.lower_aggregate_update_base(base, &aggregate_ty, shape, &mut ordered)?;
+            self.lower_aggregate_update_base(base, &aggregate_ty, shape, &carried, &mut ordered)?;
         }
         let fields = ordered
             .into_iter()
@@ -839,12 +865,52 @@ impl Builder<'_, '_> {
         Ok(aggregate)
     }
 
+    /// Whether a functional update must move its base: a field it carries
+    /// has no copy.
+    fn update_base_transfers(
+        &mut self,
+        aggregate_ty: &ResolvedTy,
+        shape: AggregateShapeRef,
+        carried: &[bool],
+    ) -> Result<bool, SirLoweringError> {
+        let recipes = crate::aggregate_field_recipes(
+            shape,
+            aggregate_ty,
+            &self.service.aggregate_shapes,
+            self.service.checked_facts.rows(),
+        )?;
+        for (index, recipe) in recipes.iter().enumerate() {
+            if !carried[index] || recipe.own != OwnKind::Owned {
+                continue;
+            }
+            self.service.require_type_facts(&recipe.ty)?;
+            if self.service.checked_facts.rows()[&TypeInstanceKey(recipe.ty.clone())].clone
+                == hew_types::CloneKind::None
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether `expr` names a variable or a field of one.
+    pub(super) fn names_variable(expr: &HirExpr) -> bool {
+        match &expr.kind {
+            HirExprKind::FieldAccess { object, .. }
+            | HirExprKind::TupleIndex { tuple: object, .. }
+            | HirExprKind::SubsumedValue { source: object } => Self::names_variable(object),
+            HirExprKind::BindingRef { .. } => true,
+            _ => false,
+        }
+    }
+
     /// Fill every field the update leaves unnamed from its base.
     pub(super) fn lower_aggregate_update_base(
         &mut self,
         base: &HirExpr,
         aggregate_ty: &ResolvedTy,
         shape: AggregateShapeRef,
+        carried: &[bool],
         ordered: &mut [Option<Operand>],
     ) -> Result<(), SirLoweringError> {
         if self.ty(&base.ty) != *aggregate_ty {
@@ -861,20 +927,7 @@ impl Builder<'_, '_> {
             &self.service.aggregate_shapes,
             self.service.checked_facts.rows(),
         )?;
-        let carried = ordered.iter().map(Option::is_none).collect::<Vec<_>>();
-        let mut transfer_only = false;
-        for (index, recipe) in recipes.iter().enumerate() {
-            if !carried[index] {
-                continue;
-            }
-            self.service.require_type_facts(&recipe.ty)?;
-            if recipe.own == OwnKind::Owned
-                && self.service.checked_facts.rows()[&TypeInstanceKey(recipe.ty.clone())].clone
-                    == hew_types::CloneKind::None
-            {
-                transfer_only = true;
-            }
-        }
+        let transfer_only = self.update_base_transfers(aggregate_ty, shape, carried)?;
         let provenance = Provenance::Site(base.site);
         let live_before: std::collections::HashSet<_> = self.owned_live.keys().copied().collect();
         let mut loans = Vec::new();

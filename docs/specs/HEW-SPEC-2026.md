@@ -1729,7 +1729,9 @@ spread operand's length is a run-time value.
 In a record literal, `..base` supplies every field the literal does not name.
 `base` has the literal's own type, a literal takes at most one base, and a
 named field takes precedence over the base regardless of where the base
-appears in the field list. The base written first is the taught spelling:
+appears in the field list. The base is evaluated first, before the fields,
+wherever it appears (§12.11). The base written first is the taught spelling,
+and `hew fmt` writes it there:
 
 ```hew
 type Point {
@@ -12925,7 +12927,11 @@ operands; it does not reorder them, so `a() + b() * c()` calls `a`, `b` and
   before `note`. A variable that the call consumes moves last.
 - Tuple, array and `Vec` literal elements, record literal fields and the
   parts of an `f"..."` string are evaluated left to right as written, whatever
-  order the record type declares its fields in.
+  order the record type declares its fields in. A record literal's `..base`
+  is evaluated before its fields, wherever it is written, so `R { a: f(), ..r }`
+  reads `r` before calling `f`. A base that the literal moves out of a
+  variable, because a field it supplies has no copy, moves last, as a
+  consumed argument does.
 - An assignment evaluates the target's index and field expressions, then the
   right-hand side, then stores. A compound assignment reads its target before
   the right-hand side, as its expansion does: `v[i] += x` evaluates `i`, reads

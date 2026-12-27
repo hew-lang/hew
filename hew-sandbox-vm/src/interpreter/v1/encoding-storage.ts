@@ -5,6 +5,9 @@ import {
   type ManagedProjection,
 } from "./managed-budget.js";
 
+const UTF8_ENCODER = new TextEncoder();
+const JSON_NODE_BYTES = 12n;
+
 /** Shared heap string backing (mirroring native `Arc<str>` for >22-byte strings and keys). */
 export interface JsonStringBacking {
   kind: "string";
@@ -226,6 +229,76 @@ export function projectEncoding(value: EncodingOwner): ManagedProjection {
     bytes: retained.bytes!,
     children: [],
   };
+}
+
+export function extractObjectKeys(value: EncodingOwner): EncodingOwner {
+  const node = value.value;
+  if (value.format === "Json" && value.bridge && node?.[0] === "object") {
+    const retained = encodingStorage(value);
+    const objBacking = retained.jsonBacking;
+    const keyNodes: EncodingNode[] = node[1].map(([key]) => ["string", key]);
+    if (
+      !objBacking ||
+      objBacking.kind !== "object" ||
+      objBacking.entries.length === 0
+    ) {
+      return {
+        kind: "encoding",
+        format: "Json",
+        value: ["array", []],
+        bridge: value.bridge,
+        storage: {
+          owners: 1,
+          jsonHandle: {},
+          jsonHandleBytes: JSON_NODE_BYTES,
+          jsonBacking: null,
+        },
+      };
+    }
+    let shallowBytes = BigInt(objBacking.entries.length) * JSON_NODE_BYTES;
+    const items: Array<JsonBacking | null> = [];
+    const itemHandleBytes: bigint[] = [];
+    for (const entry of objBacking.entries) {
+      if (entry.keyBacking) {
+        entry.keyBacking.owners++;
+        items.push(entry.keyBacking);
+        itemHandleBytes.push(JSON_NODE_BYTES);
+      } else {
+        const inlineLen = BigInt(UTF8_ENCODER.encode(entry.key).length);
+        shallowBytes += inlineLen;
+        items.push(null);
+        itemHandleBytes.push(JSON_NODE_BYTES + inlineLen);
+      }
+    }
+    return {
+      kind: "encoding",
+      format: "Json",
+      value: ["array", keyNodes],
+      bridge: value.bridge,
+      storage: {
+        owners: 1,
+        jsonHandle: {},
+        jsonHandleBytes: JSON_NODE_BYTES,
+        jsonBacking: {
+          kind: "array",
+          owners: 1,
+          bytes: shallowBytes,
+          capacity: objBacking.entries.length,
+          items,
+          itemHandleBytes,
+        },
+      },
+    };
+  }
+  return encodingOwner(
+    value.format,
+    node?.[0] === "object"
+      ? ["array", node[1].map(([key]) => ["string", key])]
+      : node?.[0] === "mapping"
+        ? ["array", node[1].map(([key]) => structuredClone(key))]
+        : null,
+    value.bridge,
+  );
 }
 
 export function extractEncoding(

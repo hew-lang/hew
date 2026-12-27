@@ -1,10 +1,16 @@
 import std.encoding.json;
 
 const DOC: string = "{\"meta\":{\"note\":\"shared-payload-note\",\"tag\":\"v1\"},\"items\":[10,20,30,40,50,60,70,80],\"payload\":\"0123456789abcdef0123456789abcdef0123456789abcdef\"}";
+const WIDE: string = "{\"items\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20],\"o\":{\"a\":[1,2,3,4,5,6,7,8,9,10,11,12],\"long_key_that_is_over_22_bytes\":\"and a value that is over 22 bytes\"}}";
+const BIG: string = "{\"items\":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39]}";
+
+fn big_items() -> json.Value {
+    json.parse(BIG).expect("p").get_field("items").expect("object").expect("items")
+}
 
 // 300B root + 4x12B shared handles (copy1, copy2, sub, arr) = 348B;
 // detaching `sub` via `set("x", 1)` adds 89B -> 437B (fits 500B; deep copies need >600B for copy1 alone).
-// Detaching `arr` via `push(99)` adds 192B (16 slots x 12B) -> 629B (traps at 500B).
+// Detaching `arr` via `push(99)` adds 108B (9 slots x 12B) -> 545B (traps at 500B).
 #[max_heap(500)]
 actor SharedJson {
     receive fn copy_and_detach() -> i64 {
@@ -39,16 +45,121 @@ actor SharedJson {
     }
 }
 
+// Shared cross-actor 40-item array (64-slot backing = 768B + 12B handle = 780B).
+// Detach allocates 41 slots (492B) while old 768B stays alive: exact peak = 1272B.
+#[max_heap(1272)]
+actor CrossPushExact {
+    receive fn go(input: json.Value) -> i64 {
+        var v = input;
+        v.push(json.from_int(1)).expect("a");
+        v.array_len().expect("n")
+    }
+}
+
+#[max_heap(1271)]
+actor CrossPushTight {
+    receive fn go(input: json.Value) -> i64 {
+        var v = input;
+        v.push(json.from_int(1)).expect("a");
+        v.array_len().expect("n")
+    }
+}
+
+// Field read, parent dropped, then edited in place (parent drop lowers strong count to 1):
+// peak is during parse + extract (12B + 25B + 768B + 12B = 817B); push reuses 64-slot backing.
+#[max_heap(817)]
+actor DropParentExact {
+    receive fn go() -> i64 {
+        var items = big_items();
+        items.push(json.from_int(1)).expect("a");
+        items.array_len().expect("n")
+    }
+}
+
+#[max_heap(816)]
+actor DropParentTight {
+    receive fn go() -> i64 {
+        var items = big_items();
+        items.push(json.from_int(1)).expect("a");
+        items.array_len().expect("n")
+    }
+}
+
+// Replace two fields while a copy stays alive; exact peak = 880B on both native and sandbox.
+#[max_heap(880)]
+actor ReplaceTwiceExact {
+    receive fn go() -> i64 {
+        var doc = json.parse(WIDE).expect("p");
+        let copy = doc;
+        doc.set("items", json.null()).expect("s");
+        doc.set("o", json.null()).expect("s");
+        copy.keys().expect("k").array_len().expect("n") + doc.keys().expect("k").array_len().expect("n")
+    }
+}
+
+#[max_heap(879)]
+actor ReplaceTwiceTight {
+    receive fn go() -> i64 {
+        var doc = json.parse(WIDE).expect("p");
+        let copy = doc;
+        doc.set("items", json.null()).expect("s");
+        doc.set("o", json.null()).expect("s");
+        copy.keys().expect("k").array_len().expect("n") + doc.keys().expect("k").array_len().expect("n")
+    }
+}
+
 fn main() -> i64 {
     let fits = spawn SharedJson;
     println(fits.copy_and_detach().expect("shared copies and detach fit"));
     stop(fits);
     stopped(fits);
+
     let limited = spawn SharedJson;
     match limited.detach_past_limit() {
         .Err(.Trapped(_)) => println("detach limit"),
         _ => return 2,
     }
     stopped(limited);
+
+    let shared_doc = big_items();
+    let cp_ok = spawn CrossPushExact;
+    println(f"cross_push {cp_ok.go(shared_doc).expect("exact")} {shared_doc.array_len().expect("orig")}");
+    stop(cp_ok);
+    stopped(cp_ok);
+
+    let cp_trap = spawn CrossPushTight;
+    match cp_trap.go(shared_doc) {
+        .Err(.Trapped(_)) => println("cross_push limit"),
+        _ => return 3,
+    }
+    stopped(cp_trap);
+    if shared_doc.array_len().expect("orig after trap") != 40 {
+        return 6;
+    }
+
+    let dp_ok = spawn DropParentExact;
+    println(f"drop_parent {dp_ok.go().expect("exact")}");
+    stop(dp_ok);
+    stopped(dp_ok);
+
+    let dp_trap = spawn DropParentTight;
+    match dp_trap.go() {
+        .Err(.Trapped(_)) => println("drop_parent limit"),
+        _ => return 4,
+    }
+    stopped(dp_trap);
+
+    let rt_ok = spawn ReplaceTwiceExact;
+    println(f"replace_twice {rt_ok.go().expect("exact")}");
+    stop(rt_ok);
+    stopped(rt_ok);
+
+    let rt_trap = spawn ReplaceTwiceTight;
+    match rt_trap.go() {
+        .Err(.Trapped(_)) => println("replace_twice limit"),
+        _ => return 5,
+    }
+    stopped(rt_trap);
+
     0
 }

@@ -1203,7 +1203,11 @@ test("actor-owned shared JSON copies and subtrees follow native max_heap", async
     "utf8",
   );
   const result = await runProgram(source, "");
-  assert.equal(result.stdout, "17\ndetach limit\n", JSON.stringify(result));
+  assert.equal(
+    result.stdout,
+    "17\ndetach limit\ncross_push 41 40\ncross_push limit\ndrop_parent 41\ndrop_parent limit\nreplace_twice 4\nreplace_twice limit\n",
+    JSON.stringify(result),
+  );
   assert.equal(result.exit_code, 1, JSON.stringify(result));
 });
 

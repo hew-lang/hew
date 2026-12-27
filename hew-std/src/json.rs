@@ -619,10 +619,9 @@ pub unsafe extern "C" fn hew_json_object_keys(val: *const HewJsonValue) -> *mut 
     let v = unsafe { &*val };
     match v.inner.as_object() {
         Some(obj) => {
-            let keys: Vec<JsonValue> = obj
-                .iter()
-                .map(|(k, _)| JsonValue::String(k.clone()))
-                .collect();
+            let mut keys = Vec::new();
+            keys.reserve_exact(obj.len());
+            keys.extend(obj.iter().map(|(k, _)| JsonValue::String(k.clone())));
             let array = if keys.is_empty() {
                 JsonArray::Empty
             } else {

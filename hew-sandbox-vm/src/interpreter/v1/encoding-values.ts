@@ -10,6 +10,7 @@ import type { ShimHost } from "./shims.js";
 import {
   encodingOwner,
   extractEncoding,
+  extractObjectKeys,
   mutateEncoding,
   releaseEncoding,
   type ManagedTree,
@@ -271,13 +272,7 @@ export function executeEncoding(
       );
     }
     case "ObjectKeys":
-      return owned(
-        node?.[0] === "object"
-          ? ["array", node[1].map(([key]) => ["string", key])]
-          : node?.[0] === "mapping"
-            ? ["array", node[1].map(([key]) => structuredClone(key))]
-            : null,
-      );
+      return extractObjectKeys(receiver);
     case "ObjectSet": {
       const child = value(args[2]),
         key = text(args[1]);

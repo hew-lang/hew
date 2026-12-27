@@ -72,9 +72,9 @@ mod tests {
     fn a_fatal_link_error_does_not_end_the_process() {
         let directory = tempfile::tempdir().expect("scratch directory");
         let object = directory.path().join("broken.o");
-        std::fs::write(&object, b"\0asm\x01\0\0\0\x01\xff").expect("write the object");
+        std::fs::write(&object, b"\0asm\x01\0\0\0").expect("write the object");
         let error = super::wasm_ld(&[object.to_str().unwrap(), "-o", "unused.wasm"])
-            .expect_err("a malformed object");
+            .expect_err("not a relocatable object");
         assert!(error.contains("broken.o"), "{error}");
     }
 }

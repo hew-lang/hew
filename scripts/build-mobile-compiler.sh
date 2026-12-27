@@ -14,7 +14,8 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# shellcheck source=llvm-version.env
+# llvm-version.env is plain KEY=value lines; nothing to follow.
+# shellcheck source=/dev/null
 . "${repo}/llvm-version.env"
 
 usage() {
@@ -53,12 +54,19 @@ ios)
     arm64-simulator) triple=aarch64-apple-ios-sim sdk=iphonesimulator version_flag=-mios-simulator-version-min ;;
     *) usage ;;
     esac
-    export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-26.0}"
+    # Exported for cargo below. LLVM's build also compiles host tools, and clang
+    # would take the variable to mean that those are for iOS too.
+    deployment_target="${IPHONEOS_DEPLOYMENT_TARGET:-26.0}"
+    unset IPHONEOS_DEPLOYMENT_TARGET
     cc="$(xcrun --sdk "${sdk}" --find clang)" cxx="$(xcrun --sdk "${sdk}" --find clang++)" ar="$(xcrun --sdk "${sdk}" --find ar)"
     platform_args=(
-        -DCMAKE_SYSTEM_NAME=iOS "-DCMAKE_OSX_SYSROOT=${sdk}" -DCMAKE_OSX_ARCHITECTURES=arm64
-        "-DCMAKE_OSX_DEPLOYMENT_TARGET=${IPHONEOS_DEPLOYMENT_TARGET}"
-        "-DCMAKE_CXX_FLAGS=${version_flag}=${IPHONEOS_DEPLOYMENT_TARGET}"
+        -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_MACOSX_BUNDLE=OFF "-DCMAKE_OSX_SYSROOT=${sdk}" -DCMAKE_OSX_ARCHITECTURES=arm64
+        "-DCMAKE_OSX_DEPLOYMENT_TARGET=${deployment_target}"
+        "-DCMAKE_CXX_FLAGS=${version_flag}=${deployment_target}"
+        # LLVM passes GNU linker flags to every system it does not know as Darwin,
+        # including when it links these two shared libraries, which no app uses.
+        -DLLVM_NO_DEAD_STRIP=ON
+        -DLLVM_TOOL_REMARKS_SHLIB_BUILD=OFF -DLLVM_TOOL_LTO_BUILD=OFF
     )
     cxx_library=c++
     ;;
@@ -93,6 +101,7 @@ export "CC_${env_triple}=${cc}" "CXX_${env_triple}=${cxx}" "AR_${env_triple}=${a
 export "CARGO_TARGET_${upper_triple}_LINKER=${cc}"
 export "LLVM_SYS_${LLVM_SERIES//./}_PREFIX=${prefix}" HEW_LLD_PREFIX="${prefix}"
 export CXXSTDLIB="${cxx_library}"
+[ "${platform}" != ios ] || export IPHONEOS_DEPLOYMENT_TARGET="${deployment_target}"
 rustup target add "${triple}"
 cargo rustc --manifest-path "${repo}/Cargo.toml" --release --target "${triple}" \
     -p hew-embed --lib --features lld --crate-type staticlib

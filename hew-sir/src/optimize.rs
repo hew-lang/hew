@@ -336,8 +336,10 @@ pub struct DeadLocalTransferReport {
 /// the release that follows, so the read transfers the contents instead and
 /// the place is left uninitialized.
 ///
-/// Whole local roots with structural copies or immutable value retains can
-/// transfer. Affine retains keep their observable count and close contracts.
+/// Only a whole local root whose holders the program cannot observe
+/// transfers (`ownership::holders_are_silent`). A value that reaches
+/// an `Rc`, a `Weak` or a resource keeps every copy as a holder until its
+/// scope ends, so its count, upgrades and `close` run where the body says.
 ///
 /// # Errors
 ///
@@ -462,7 +464,7 @@ fn transfer_dead_local_reads(
     transferred
 }
 
-/// Whole local roots whose value copies or immutable retains can transfer.
+/// Whole local roots whose copies can transfer without the program noticing.
 fn transferable_roots(
     function: &SemFunction,
     plan: &crate::PlacePlan,
@@ -512,11 +514,13 @@ fn transferable_roots(
             facts
                 .get(&hew_types::TypeInstanceKey(place.ty.clone()))
                 .is_some_and(|row| {
-                    matches!(
-                        row.clone,
-                        hew_types::CloneKind::DeepCopy | hew_types::CloneKind::FieldWise
-                    ) || (row.class == hew_types::ValueClass::CowValue
-                        && row.clone == hew_types::CloneKind::Retain)
+                    crate::ownership::holders_are_silent(row.class)
+                        && matches!(
+                            row.clone,
+                            hew_types::CloneKind::DeepCopy
+                                | hew_types::CloneKind::FieldWise
+                                | hew_types::CloneKind::Retain
+                        )
                 })
         })
         .map(|place| place.id)

@@ -117,6 +117,10 @@
   wrong, the error now names a fix you can apply. The first build says
   that it is compiling the crate, and Cargo's own output appears only if it
   fails. For a crate of your own, Cargo's output appears as it is written.
+- A copy of a record, tuple or other value that holds an `Rc` or `Weak` stays
+  a holder until its own scope ends. With `{ let b = a; }`, `a` used to be
+  emptied at the copy, so `strong_count()` read one too few, `Weak.upgrade()`
+  gave `.None` while `a` was still in scope and a resource closed early.
 
 ## [0.15.0-rc1] - 2026-12-27
 

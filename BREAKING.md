@@ -558,6 +558,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 - `into_iter()` on a vector that is still used afterwards runs the element's
   authored `Clone` once for each item it yields. 0.14.0 yielded those items
   without running it.
+- A value that holds an `Rc` or `Weak`, such as a record with an `Rc` field,
+  is no longer moved out of a variable at its last read. Its copies keep the
+  count up until their scopes end, a resource it shares closes later, and a
+  type with an authored `Clone` that holds one runs that `Clone` at the copy.
 - **A resource passed to a `consume self` trait default closes when the
   default returns**, not when the caller's binding leaves scope. Move work
   that needs it open before the call or into the default.

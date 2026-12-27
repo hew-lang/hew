@@ -254,12 +254,7 @@ impl Pass<'_> {
             && self
                 .facts
                 .get(&TypeInstanceKey(ty.clone()))
-                .is_some_and(|row| {
-                    matches!(
-                        row.class,
-                        hew_types::ValueClass::BitCopy | hew_types::ValueClass::CowValue
-                    )
-                })
+                .is_some_and(|row| crate::ownership::holders_are_silent(row.class))
             && crate::derived_capability_components(ty, self.aggregates, self.variants)
                 .is_ok_and(|parts| parts.iter().all(|part| self.is_silent(part)));
         if !silent {

@@ -82,7 +82,6 @@ fn main() {
     println(f"{[Option.Some(chain(1)), Option.None]:?}");
     let left = Tree.Fork { left: leaf(1), mark: Mark { id: 2 }, rest: [leaf(3), leaf(4)] };
     println(f"{Tree.Fork { left: left, mark: Mark { id: 5 }, rest: [leaf(6)] }:?}");
-
     let depth = 150000;
     let link = f"{chain(3):?}".len() - f"{chain(2):?}".len();
     println(f"{chain(depth):?}".len() == f"{chain(1):?}".len() + (depth - 1) * link);

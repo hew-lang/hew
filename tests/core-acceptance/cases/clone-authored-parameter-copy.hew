@@ -1,0 +1,75 @@
+// A parameter whose type has an authored Clone runs it exactly where the body
+// copies the parameter. A `consume` parameter takes the caller's value and
+// copies nothing. Generic parameters follow the type they are instantiated
+// with, including a record that holds such a value and a plain `i64`, and a
+// closure copies its captures where the body copies the closure.
+type P {
+    n: i64;
+}
+
+impl Clone for P {
+    fn clone(self) -> P {
+        println(f"clone {self.n}");
+        P { n: self.n + 10 }
+    }
+}
+
+type Holder {
+    p: P;
+    label: string;
+}
+
+fn borrowed(p: P) -> i64 {
+    println("borrowed body");
+    var q = p;
+    q.n = q.n + 1;
+    q.n
+}
+
+fn consumed(consume p: P) -> i64 {
+    println("consumed body");
+    var q = p;
+    q.n = q.n + 1;
+    q.n
+}
+
+fn copy_generic<T: Clone>(x: T) -> T {
+    println("generic body");
+    let y = x;
+    y
+}
+
+fn run_copy(f: fn[clone]() -> i64) -> i64 {
+    println("closure body");
+    let kept = [f];
+    kept[0]()
+}
+
+fn main() {
+    println("-- borrowed, dead argument");
+    let a = P { n: 1 };
+    println(borrowed(a));
+    println("-- borrowed, live argument");
+    let b = P { n: 2 };
+    println(borrowed(b));
+    println(b.n);
+    println("-- consume");
+    let c = P { n: 3 };
+    println(consumed(c));
+    println("-- generic P");
+    let d = P { n: 4 };
+    println(copy_generic(d).n);
+    println(d.n);
+    println("-- generic record");
+    let e = Holder { p: P { n: 5 }, label: "h" };
+    let copied = copy_generic(e);
+    println(f"{copied.p.n} {copied.label}");
+    println(e.p.n);
+    println("-- generic i64");
+    println(copy_generic(6));
+    println("-- closure capture");
+    let held = P { n: 7 };
+    let read = || held.n;
+    println(run_copy(read));
+    println(read());
+}

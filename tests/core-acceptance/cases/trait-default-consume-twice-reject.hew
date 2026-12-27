@@ -1,0 +1,26 @@
+// A trait default declared `consume self` moves its receiver. For a
+// resource, which has no copy, a second move is refused at the use, with
+// the instantiation named.
+#[resource]
+type Ticket {
+    n: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {}
+}
+
+trait Spend {
+    fn spend(consume self) -> i64 {
+        let _first = self;
+        let _second = self;
+        1
+    }
+}
+
+impl Spend for Ticket {}
+
+fn main() {
+    let t = Ticket { n: 1 };
+    println(t.spend());
+}

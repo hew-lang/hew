@@ -1,0 +1,31 @@
+[[case]]
+id = "alias-impl-target-refused"
+intent = "An impl written on an alias does not apply to the target type or satisfy a bound, and conflicts with an impl on the target."
+source = "cases/alias-impl-target-refused.hew"
+kind = "check"
+suites = ["acceptance"]
+timeout_seconds = 15
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_CONFLICTING_IMPL"
+line = 23
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_UNDEFINED_METHOD"
+line = 37
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 38
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 39
+column = 13

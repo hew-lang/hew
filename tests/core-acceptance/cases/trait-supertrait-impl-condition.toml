@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-supertrait-impl-condition"
+intent = "An impl condition `U: Shown` holds for `Wrap<i64>` and `Wrap<string>`, whose own `Display` impl applies, so `Holder` of each renders."
+source = "cases/trait-supertrait-impl-condition.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "HW(1)\nHW(two)\n"
+exit = 0

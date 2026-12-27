@@ -1,0 +1,11 @@
+[[case]]
+id = "capture-enum-read"
+intent = "A closure that only reads the payload of a captured enum can be called again"
+source = "cases/capture-enum-read.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "unlock 1\n4\nunlock 2\n2\nunlock 3\n6\nunlock 4\n8\nunlock 5\n30\nunlock 6\n12\nunlock 7\n14\nunlock 8\n16\n8\n2\nunlock 10\n1\nunlock 11\n11\nunlock 12\n1\nunlock 13\n13\nunlock 14\n0\nunlock 15\ndone\nunlock 9\n"
+exit = 0

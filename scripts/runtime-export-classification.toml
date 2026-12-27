@@ -1111,6 +1111,7 @@ non-declarable = [
   "hew_dyn_box_free",
   "hew_dyn_box_release",
   "hew_dyn_shared_alloc",
+  "hew_dyn_shared_clone",
   "hew_dyn_shared_detach",
   "hew_dyn_shared_drop",
   "hew_dyn_shared_release",

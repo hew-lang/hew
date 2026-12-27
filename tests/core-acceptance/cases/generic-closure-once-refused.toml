@@ -11,9 +11,3 @@ severity = "error"
 code = "E_OWN_USE_AFTER_MOVE"
 line = 7
 column = 5
-
-[[case.expected.diagnostics]]
-severity = "error"
-code = "E_OWN_USE_AFTER_MOVE"
-line = 7
-column = 5

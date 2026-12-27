@@ -4,6 +4,10 @@
 
 ### Added
 
+- Traits can be implemented for tuples and fixed arrays, so `(1, 2).area()`
+  works, and `impl<A: Area, B: Area> Area for (A, B)` gives a pair the trait
+  when both parts have it. Only the package that declares the trait can do
+  this, and its methods appear only in files that can see the trait.
 - `hew live app.hew` runs a program and replaces its code each time you save.
   Running actors keep their state, open connections stay open, and an edit
   that does not compile leaves the program as it was. An edit to an actor's
@@ -95,8 +99,8 @@
   and `cow` for ownership at actor sends and codec calls.
 - `hew agent context` prints the project's packages, dependencies and source
   files as JSON. `hew agent mcp` serves the commands as Model Context
-  Protocol tools. `hew agent init` adds a Hew section to AGENTS.md. `hew agent
-schema` also says what each command writes, contacts and runs.
+  Protocol tools. `hew agent init` adds a Hew section to AGENTS.md.
+  `hew agent schema` also says what each command writes, contacts and runs.
 - `hew clean` removes build output, and `hew doctor` checks that the machine
   can build, run and debug Hew programs.
 - `hew -C DIR` runs a command in another directory. `check`, `fix`, `build`
@@ -136,6 +140,76 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- A chain of generic calls that doubles its type argument is refused in less
+  than half the time. The checker used to classify the doubled types at every
+  call, up to the bound, before refusing the program.
+- A body in a generic impl renders or dispatches through a conditional impl its
+  bounds satisfy: with `impl<T: Display> Display for Wrap<T>`, `f"{self}"` in an
+  inherited trait default, an override or an inherent method of
+  `impl<T: Display> .. Wrap<T>`, or in a method with `where T: Display`, no
+  longer fails inside the compiler.
+- `to_string` renders a value whose `Display` comes from a generic impl, such
+  as `impl<T: Display> Display for Wrap<T>`, called on an instance or from a
+  generic function. It used to fail inside the compiler.
+- A dot call on a value declared with an alias of a primitive, such as
+  `type Num = i64`, finds the trait methods of the primitive.
+- A `Clone` that recurses through trait objects, by cloning or by writing to
+  the next link, fails with a recoverable `StackOverflow` once the chain is
+  too deep. It used to crash the process natively and under WASI. The
+  playground runs such a `Clone` as an ordinary call, so it reaches the same
+  depth as a direct recursion. It used to stop with an internal error after a
+  few hundred links.
+- A deep `Clone` no longer subscribes again to every enclosing level at each
+  link: each nested `Clone` shares the cancellation of the copy it runs in. A
+  copy of 8,000 links took 9.6 seconds and now takes a fraction of one. A
+  `Clone` body that enters `scope ... handle failure` at each link still pays
+  for every level it is nested in.
+- `math.min`, `math.max` and `math.abs` work inside a generic body such as
+  `fn bigger<T: Num>(a: T, b: T) -> T { math.max(a, b) }`, where they failed
+  inside the compiler, and at every `Num` type: all integer widths, signed
+  and unsigned, and `f32`. Before, only `i64` and `f64` compiled. `abs` of a
+  narrow signed minimum, such as `-128 as i8`, traps as an integer overflow.
+- Float `math.min` and `math.max` follow IEEE 754-2019 `minimumNumber` and
+  `maximumNumber` on every engine and at every optimisation level: a NaN loses
+  to the other operand, two NaNs give NaN, `min` of the two zeros is `-0.0`
+  and `max` is `+0.0`, whichever order they come in.
+- `vec.min` and `vec.max` over `f64` or `f32` follow the same rule whatever
+  the element order: a NaN element loses to numbers, so `[NaN, 1.0]` and
+  `[1.0, NaN]` both give `1.0`, and all-NaN gives NaN. Other ordered types
+  keep their order and the first of equal elements. `math.replaces_min` and
+  `math.replaces_max` give the same answer for a running minimum or maximum
+  in a generic fold.
+- `"-0.0".to_float()` returns `-0.0`. It returned `+0.0`.
+- `vec.min` and `vec.max` clone each element they look at once. An element
+  that became the new minimum or maximum was cloned twice.
+- Lambda actors at the same position in two modules each run their own body.
+  The second one ran the first one's body, or failed inside the compiler when
+  their captures differed. Two files of one directory module can also hold
+  closures at the same position, which crashed the compiler, and a generic
+  call refused in both files is reported in each.
+- A lambda actor in a trait default runs as its own actor in each impl that
+  inherits the default. Two such impls failed inside the compiler.
+- A trait whose supertrait is a compiler predicate, such as `Send`, `Clone` or
+  `Serializable`, can be implemented for exactly the types the predicate holds
+  of as a bound. Such impls asked for a written `impl Send`, refused
+  `Serializable` records, strings and floats, and accepted a resource for a
+  `Clone` supertrait, which then failed inside the compiler.
+- Closure and lambda actor bodies see the enclosing impl's type parameter
+  bounds and a trait's associated type bounds, so `f"{item}"` on a
+  `T: Display` or `Self.Item: Display` value compiles there as it does in the
+  method body.
+- An associated type bounded by `Ord` orders its values in a trait default.
+- A generic impl of a trait with a `Clone` supertrait is accepted when its
+  receiver clones under the impl's bounds, through a conditional
+  `impl Clone` or the derived copy.
+- A parameter or receiver whose type has its own `Clone` is copied where the
+  body copies it, and only then. Through `dyn`, a direct call or a generic
+  bound, the compiler could copy it before the call instead, so a default
+  method that called `self.clone()` saw the copy as `self`. A default method
+  declared `consume self` now takes its receiver through `dyn`, where it
+  failed inside the compiler.
+- `hew fmt` keeps the space in `[.. .variant]`. It printed `...`, which does
+  not parse, so it refused to format the file.
 - An operand that never produces a value, as in `f(panic("p"))`, `f(return 1)`
   or `[return 1]`, ends the expression around it after the operands before it
   have run. It failed inside the compiler.
@@ -220,6 +294,17 @@ schema` also says what each command writes, contacts and runs.
   on every platform.
 - The language server renames a field when the workspace is opened through a
   symbolic link.
+- A type parameter's `Send`, `Copy` or `PartialOrd` bound is honoured where
+  lambda actors capture, receive and reply, where `Rc.get` reads a value and
+  where tuples of the parameter are ordered. A generic `actor |m: T|` with
+  `T: Send` is no longer refused.
+- A lambda actor in a generic body can receive, hold and return an associated
+  type such as `S.Item`, and call a static method through its parameter, as in
+  `T.zero()`. The call failed inside the compiler.
+- A trait default that copies a collection of `Self`, of a trait parameter or of
+  an associated type, as in `v.clone()` with `v: Vec<Self>`, is refused at the
+  call for a type that has no copy (`E_TRAIT_BOUND`), and at a coercion to
+  `dyn Trait`. It failed inside the compiler.
 - Two packages can give one type a method of the same name through different
   traits. A trait the calling file cannot see no longer makes the call
   ambiguous, and calls through a bound no longer fail inside the compiler.
@@ -311,11 +396,55 @@ schema` also says what each command writes, contacts and runs.
   supervisor clause (`supervisor App() { }`) is kept, and a `///` comment
   inside a function body no longer moves past an operator, method call or
   list item.
-- A trait default that calls a sibling method works on a generic or
-  specialized receiver. Defaults can use the trait's own type parameters,
-  and `Self.Item` in signatures, annotations and bodies when the impl's
-  associated type does not itself project a type parameter, as
-  `type Item = W.Item` does.
+- Trait default methods compile and dispatch correctly for every impl. A
+  default that calls a sibling method works on a generic or specialized
+  receiver. Defaults can use `Self.Item` in signatures, annotations and bodies,
+  along with its declared bounds, and the trait's own type parameters. A
+  `consume self` default owns its receiver, so a resource closes when the
+  default returns.
+- Bounds on associated types and on a trait's own type parameters apply
+  everywhere the type is abstract: `S.Item: Clone + Ord + Eq + Hash` can be
+  cloned, compared and used as a map key in a generic function too.
+- A type without `Eq` that reaches an `==` in an impl method through a trait
+  bound, `dyn`, a `for` loop or an interpolation is refused with
+  `E_NOT_COMPARABLE` at the call, not with an internal compiler error.
+- Interpolating a generic value, as in `f"{self}"` inside `impl<T: Display>`,
+  no longer fails with an internal checker error.
+- An associated type means the same thing wherever it is written: as an impl's
+  own associated type, as a trait argument
+  (`impl<W: Source> Keyed<W.Item> for Pass<W>`), in a bound, in a signature or
+  in a default. A default or impl that
+  calls a method of an associated type can fill a `dyn` slot and run in a
+  `#[nowait]` function when that method does not wait.
+- An associated type can be an enum payload, an actor field, a message, an
+  element of a generic alias such as `type Items<S: Source> = Vec<S.Item>` and
+  part of a value rendered with `:?`. These failed inside the compiler or were
+  refused.
+- `for` loops, `?` conversions, interpolation, map keys, `clone` through a
+  collection and a resource's `close` work with a generic impl or type that
+  names an associated type. These failed inside the compiler or were refused.
+- A container of a `Clone` parameter, such as `Vec<T>` or a record, satisfies a
+  `Clone` bound.
+- A container of an associated type meets a bound that its trait declares for
+  the associated type, so `type Item = Vec<W.Item>` can fill
+  `type Item: Clone`. The same applies to `Eq`, `Hash`, `PartialOrd` and `Send`.
+- `Trait.method(value)` calls that trait's method on any receiver a dot call
+  accepts: records, built-in types, bounded parameters and `dyn` values. The
+  message for an ambiguous method names this form.
+- A trait implemented for `Option`, `Result`, `Range`, `Rc`, `Weak` or
+  `duration` can be called on a value of the type and through a bound. Calling
+  a trait's `var self` method on a built-in value bound with `let` is
+  `E_NOT_MUTABLE`, not an internal compiler error.
+- A closure in a trait default or a generic impl can compare, copy or render a
+  captured value when the type each call supplies allows it.
+- A generic function whose recursion needs a longer associated type at every
+  call is refused with `E_LIMIT_SPECIALIZATION`, also when each call wraps the
+  type in another one. These failed inside the compiler or never finished
+  compiling.
+- `E_LIMIT_SPECIALIZATION` points at the call that needs too many versions of a
+  generic function, not at the function. A type nested 64 levels deep can use a
+  trait implemented level by level, and one level more is this error, not an
+  internal compiler error.
 - Arming and cancelling a timer takes constant time however many timers
   are pending, and stopping an actor cancels only its own timers.
 - A `dyn Trait` call passes ownership to a `consume` parameter instead of
@@ -354,6 +483,57 @@ schema` also says what each command writes, contacts and runs.
   the OS error code when one is available.
 - `fs.list_dir` reports failures even when the OS supplies no error
   number. Confined code can format file, network and process errors.
+- A `match`, `if let` or `while let` whose arm is `_` no longer skips a
+  resource's `close`.
+- A pattern that leaves out a resource, as in `let (_, n) = pair` or
+  `Entry { count, .. }`, reads a captured value, a borrowed parameter or actor
+  state without taking it. These forms previously failed inside the compiler
+  or were refused as a consume.
+- `let _ = value` leaves a place with its owner, as a `_` arm does, so the value
+  stays usable. It previously counted as a move.
+- A `match`, `if let` or `let ... else` in a closure can give away the payload
+  of a captured enum, which makes the closure call-once. It was previously
+  refused even for one call. An arm that only reads the payload still leaves
+  the closure repeatable.
+- `let ... else` reads a borrowed or captured enum in place, as a `match` arm
+  does. Binding a payload that has no copy was previously refused.
+- A `defer` in a `match` arm or after a `let ... else` can read a payload the
+  pattern borrows when the function returns early or fails. It was previously
+  refused.
+- `break` out of a `match` arm that reads a captured record's enum field no
+  longer crashes the compiler.
+- A pattern can reuse the name of the value it matches, as in
+  `if let .Some(held) = held { ... }`, when the payload has no copy. The name
+  was previously reported as already moved.
+- `??` and `handle` inside a closure can return a captured resource as their
+  fallback. The compiler previously failed.
+- `E_MUST_CONSUME` for a temporary points at the expression that made the value
+  instead of the whole function.
+- A generic body reached through a trait bound, an associated function or a
+  trait object has its requirements checked for each instance. `==` on a type
+  without `Eq` in such a body previously failed inside the compiler.
+- A generic body that copies a collection's elements, as in
+  `fn dup<T>(v: Vec<T>) -> Vec<T> { v.clone() }`, is refused at the call that
+  gives it an element type with no copy. The same holds for `HashMap` keys
+  and pipelines such as `filter` and `map`. These calls previously failed inside
+  the compiler.
+- A lambda actor can take a captured value with no copy, or the payload of a
+  captured enum, when it stores a replacement on every path, as a named actor
+  can with a `var` field. One that can finish without a replacement is refused
+  where it gives the value away. Taking the whole capture and replacing it on
+  some paths, or renaming it as in `let kept = lock`, previously failed inside
+  the compiler.
+- A named actor can read the payload of an enum in a field in place, as in
+  `.Some(lock) => lock.n`, also through a nested `match`. One that takes a payload
+  out of its state is refused at the move instead of at the pattern.
+- A tuple or record pattern inside a payload, as in
+  `.Pair((lock, count)) => lock.n + count`, reads a borrowed parameter, a
+  capture or actor state in place. It was refused, with an error that named an
+  internal variable.
+- `.clone()` on a `Vec`, `HashMap`, `HashSet`, `Option` or record that holds a
+  resource reports `E_NOT_CLONEABLE`. The error had no code.
+- A resource field of a borrowed value or a capture can be passed to a
+  borrowing parameter, as in `peek(entry.lock)`.
 - The compiler checks reserved metric names against the same built-in
   series as the runtime. Glob errors are classified by cause, independently
   of the host's wording.
@@ -374,8 +554,56 @@ schema` also says what each command writes, contacts and runs.
   divides a large program and compiles its parts in parallel, unless the build
   uses `-g`, AddressSanitizer, `--emit-llvm` or `--emit-obj`.
 
+### Changed
+
+- An impl that targets a bare type parameter, `impl<T> Trait for T` or
+  `impl<T> T`, is reported by the checker as `E_BLANKET_IMPL`, with the rest of
+  the program's errors, instead of failing later in lowering.
+
 ### Changed (breaking)
 
+- A type is a `Shown` only where its own impls of `Shown`'s supertraits apply.
+  With `trait Shown: Display`, `impl<T> Shown for Wrap<T>` and
+  `impl<T: Display> Display for Wrap<T>`, a `Wrap<Plain>` passed to a
+  `U: Shown` bound, coerced to `dyn Shown` or given a `Shown` default to call
+  is refused with `E_TRAIT_BOUND`, directly or at each instance of a generic
+  caller, and so is a concrete `Wrap<Plain>` meeting an impl condition
+  `U: Shown`. Rendering a `Wrap<T>` through the `Shown` impl alone is refused
+  too. These used to fail inside the compiler, or compiled when nothing
+  rendered the value.
+- `instant` does not satisfy a `Num` bound, matching its operators:
+  `math.max(a, b)` and `fn total<T: Num>(a: T, b: T) -> T` refuse two
+  instants with `E_TRAIT_BOUND`.
+- An explicit `.clone()` of a `dyn (Trait + Clone)` runs the implementor's
+  `Clone` at the call and gives the copy a box of its own, so the copy counts
+  against `#[max_heap]` at once. It used to share the box, and a copy that was
+  only read never ran the `Clone`.
+- A written `impl Send` or `impl Sync` is refused with
+  `E_DERIVED_PREDICATE_IMPL`. The compiler derives both from a type's fields,
+  and a written impl let a type holding an `Rc` cross an actor boundary.
+- A trait method's `where Self: ..` clause is proved at each call and at each
+  coercion to `dyn` of the trait. A receiver that does not satisfy it was
+  accepted, so a default could send an `Rc` to another actor or fail inside
+  the compiler. A clause on an associated type or on the trait's own parameter,
+  such as `where Self.Item: Display`, is proved the same way.
+- A trait method's `where` clause binds an impl's written body as it binds an
+  inherited default. A receiver that does not satisfy it can no longer call the
+  method or become a trait object of the trait.
+- A borrowed parameter whose type has an authored `Clone` runs it where the
+  body copies the parameter, even when the caller does not use the argument
+  again. Declare the parameter `consume` to take the caller's value instead.
+- Parentheses around the name of a record literal, as in `(.point) { x: 1 }`,
+  are a syntax error for every kind of name.
+- A closure that takes a captured resource out of its capture is call-once and
+  closes it exactly once, whichever form takes it. Destructuring, matching,
+  recovering, spawning with or updating such a capture previously failed inside
+  the compiler. A closure that takes a captured generic value and can run again
+  is refused at the call that instantiates it with a type that has no copy; the
+  error names the capture and the ways out.
+- A lambda actor that renames the payload of a captured enum, as in
+  `.Some(lock) => { let kept = lock; kept.n }`, and does not replace it is
+  refused (`E_USE_AFTER_CONSUME`) when the payload has no copy, as in a named
+  actor.
 - A generic type written as an annotation needs its type arguments, and a
   selective import of a private name is refused.
 - A `Result` that ends a loop body or a branch of an `if` or `match` statement,
@@ -420,9 +648,42 @@ schema` also says what each command writes, contacts and runs.
 - A call inside a trait's default method runs that trait's own method. It
   previously ran a same-named method from another trait the type implements,
   or the type's inherent method of that name.
+- An `impl` for a function type, `()`, `dyn Trait` or `instant` is refused with
+  `E_IMPL_RECEIVER`: these impls are not supported yet. Declare a named
+  record that holds the value. A type that holds an `instant`, such as
+  `Vec<instant>`, is refused too.
+- Two impls of one trait whose arguments differ only in `instant` and `i64`
+  conflict (`E_CONFLICTING_IMPL`). Direct calls chose the right impl, but a
+  generic call ran the `i64` impl for both. Use a record that holds the
+  `instant`.
+- An impl for `i64` no longer meets a bound for an `instant`, as a type argument
+  or an associated type (`E_TRAIT_BOUND`). The call ran the `i64` impl.
+- A type that contains itself by value through an associated type is refused
+  with `E_RECURSIVE_TYPE`.
+- A call that needs an unbounded number of versions of a generic function is
+  refused in a function that nothing calls, too (`E_LIMIT_SPECIALIZATION`).
+- An `impl Hash` whose `hash` is not `(self) -> i64`, or an `impl Eq` whose `eq`
+  is not `(self, other: Self) -> bool`, is refused with
+  `E_TRAIT_IMPL_SIGNATURE`. So is an impl method with more or fewer type
+  parameters than its trait method.
+- A trait default declared `consume self` takes its receiver. A borrowing
+  default can no longer call it on a resource or another type that cannot be
+  copied (`E_OWN_CONSUME_BORROWED`).
+- A resource passed to a `consume self` trait default closes when the default
+  returns, not when the caller's binding goes out of scope.
+- An impl whose trait arguments do not meet the bounds on the trait's
+  parameters is refused with `E_TRAIT_BOUND`. An impl that inherits a default
+  using `==` must supply a type with `Eq`, or it is refused with
+  `E_NOT_COMPARABLE`.
 - `hew build`, `hew run` and `hew test` optimize by default. `-g` builds for a
   debugger, without optimization, and `--opt-level 0` compiles fastest.
   `--release` still trims paths and writes to `target/release`.
+- On Windows, starting a child with a missing working directory returns
+  `ProcessError.NotFound` rather than `LaunchFailed`, matching the other
+  hosts and the `ProcessError` documentation.
+- On macOS 15, starting a child whose working directory is a file returns
+  `ProcessError.LaunchFailed` rather than `NotFound`, matching the other
+  hosts and the `ProcessError` documentation.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

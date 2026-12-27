@@ -140,11 +140,8 @@ fn method_visible_from_root(tc: &TypeCheckOutput, sig: &FnSig) -> bool {
 
 fn instantiate_receiver_projections(tc: &TypeCheckOutput, mut sig: FnSig) -> FnSig {
     let instantiate = |ty: &Ty| {
-        tc.associated_type_schemas.instantiate_receiver_type(
-            ty,
-            &sig.receiver_obligations,
-            &tc.defs,
-        )
+        tc.associated_type_schemas
+            .instantiate_receiver_type(ty, &sig.receiver_obligations)
     };
     sig.params = sig
         .params

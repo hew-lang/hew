@@ -85,6 +85,10 @@ impl<'de> Deserialize<'de> for NonFinite {
             fn visit_str<E>(self, _: &str) -> Result<NonFinite, E> {
                 Ok(NonFinite(false))
             }
+            /// A binary map key: `rmp_serde` reads one as a string.
+            fn visit_bytes<E>(self, _: &[u8]) -> Result<NonFinite, E> {
+                Ok(NonFinite(false))
+            }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<NonFinite, A::Error> {
                 let mut found = false;
                 while let Some(NonFinite(item)) = seq.next_element()? {

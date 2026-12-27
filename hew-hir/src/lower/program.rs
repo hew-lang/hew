@@ -204,11 +204,11 @@ pub fn lower_program(
             }
             Item::Impl(impl_decl) => {
                 // Impl methods are registered as `<SelfType>::<method>`.
-                if let TypeExpr::Named {
-                    type_args: target_type_args,
-                    ..
-                } = &impl_decl.target_type.0
-                {
+                if impl_decl.target_type.0.is_impl_target() {
+                    let target_type_args = match &impl_decl.target_type.0 {
+                        TypeExpr::Named { type_args, .. } => type_args.as_deref(),
+                        _ => None,
+                    };
                     let Some(name) = ctx.impl_target_symbol_owner(&impl_decl.target_type) else {
                         continue;
                     };
@@ -217,7 +217,6 @@ pub fn lower_program(
                     // `lower_impl_block`.
                     let symbol_name: std::borrow::Cow<str> = if impl_type_params.is_empty() {
                         let concrete_args: Vec<hew_types::ResolvedTy> = target_type_args
-                            .as_deref()
                             .unwrap_or(&[])
                             .iter()
                             .map(|a| ctx.lower_type(a))
@@ -1532,6 +1531,7 @@ pub fn lower_program(
                 ctx.current_module_name = Some(source_module.clone());
                 let diag_start = ctx.diagnostics.len();
                 let item_start = items.len();
+                let lambda_actor_start = ctx.pending_lambda_actors.len();
                 let imported_private_closure = collect_imported_private_fn_closure(
                     &ctx,
                     module,
@@ -1721,7 +1721,7 @@ pub fn lower_program(
                             ) {
                                 continue;
                             }
-                            if matches!(&impl_decl.target_type.0, TypeExpr::Named { .. }) {
+                            if impl_decl.target_type.0.is_impl_target() {
                                 let self_type_name = ctx
                                     .impl_target_symbol_owner(&impl_decl.target_type)
                                     .unwrap_or_else(|| "<unresolved>".to_string());
@@ -1810,6 +1810,11 @@ pub fn lower_program(
                     &items[item_start..],
                     &source_module,
                     &mut diagnostic_source_modules,
+                );
+                diagnostic_source_modules.extend(
+                    ctx.pending_lambda_actors[lambda_actor_start..]
+                        .iter()
+                        .map(|actor| (actor.id, source_module.clone())),
                 );
             }
         }
@@ -1981,6 +1986,11 @@ pub fn lower_program(
             &mut diagnostic_source_modules,
         );
     }
+
+    // A materialized trait default sits in its impl's module but indexes the
+    // trait's file.
+    diagnostic_source_modules.retain(|id, _| !ctx.root_item_ids.contains(id));
+    diagnostic_source_modules.extend(std::mem::take(&mut ctx.default_body_modules));
 
     // An `#[extern_symbol]` method declares its C boundary with its own Hew
     // signature. Emit one extern declaration per dispatched method so later

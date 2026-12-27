@@ -83,15 +83,9 @@ impl Checker {
             Ty::Named { args, .. } => args.as_slice(),
             _ => &[],
         };
-        let substitutions: HashMap<_, _> = td
-            .type_params
-            .iter()
-            .copied()
-            .zip(args.iter().cloned())
-            .collect();
         let mut planned = Vec::with_capacity(fields.len());
         for (index, (name, ty)) in fields.iter().enumerate() {
-            let ty = ty.substitute_type_params_parallel(&substitutions);
+            let ty = self.instantiate_type_def_member(ty, &td.type_params, args);
             let value = if let Some(source_index) = source
                 .iter()
                 .position(|(field, _)| field.name.as_str() == name)

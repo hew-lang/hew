@@ -1,0 +1,27 @@
+// Without a `Send` bound a type parameter crosses no lambda actor boundary.
+fn captured<T>(consume value: T) {
+    let holder = actor move |n: i64| {
+        let _kept = value;
+        println(n);
+    };
+    stop(holder);
+}
+
+fn delivered<T>(consume value: T) {
+    let sink = actor |message: T| {
+        let _kept = message;
+    };
+    let _ = sink(value);
+    stop(sink);
+}
+
+fn replied<T>(consume value: T) {
+    let source = actor move || -> T { value };
+    stop(source);
+}
+
+fn main() {
+    captured("text");
+    delivered("text");
+    replied("text");
+}

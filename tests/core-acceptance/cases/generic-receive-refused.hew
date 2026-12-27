@@ -1,0 +1,37 @@
+// A `receive fn` cannot declare type parameters, with or without a lambda
+// actor over them in its body.
+
+actor Plain {
+    let tag: i64;
+    receive fn go<U: Send>(x: U) -> i64 {
+        let _kept = x;
+        tag
+    }
+}
+
+actor Holding {
+    let tag: i64;
+    receive fn go<U: Send>(x: U) -> i64 {
+        let worker = actor |message: U| {
+            let _kept = message;
+            println("held");
+        };
+        let _ = worker(x);
+        stop(worker);
+        stopped(worker);
+        tag
+    }
+}
+
+fn main() {
+    let plain = spawn Plain { tag: 7 };
+    match plain.go("text") {
+        .Ok(n) => println(n),
+        .Err(_) => println("err"),
+    }
+    let holding = spawn Holding { tag: 8 };
+    match holding.go("text") {
+        .Ok(n) => println(n),
+        .Err(_) => println("err"),
+    }
+}

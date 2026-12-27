@@ -1,0 +1,77 @@
+// An unbounded generic impl inherits a default that renders through a trait
+// its receiver has only through a conditional impl: the default is lowered
+// for each instance, so an instance that meets the condition renders, whether
+// the default renders `self` through an f-string or `println`, `self` under a
+// supertrait, or a value built from `self`.
+trait Show {
+    fn get(self) -> i64;
+
+    fn show(self) -> string where Self: Display {
+        f"<{self}>"
+    }
+}
+
+trait Say {
+    fn say(self) where Self: Display {
+        println(self);
+    }
+}
+
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Wrap<T> {
+    fn fmt(self) -> string {
+        f"W({self.v})"
+    }
+}
+
+impl<T> Show for Wrap<T> {
+    fn get(self) -> i64 {
+        1
+    }
+}
+
+type Quiet<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Quiet<T> {
+    fn fmt(self) -> string {
+        f"Q({self.v})"
+    }
+}
+
+impl<T> Show for Quiet<T> {
+    fn get(self) -> i64 {
+        2
+    }
+}
+
+impl<T> Say for Wrap<T> {}
+
+trait Shown: Display {
+    fn shown(self) -> string {
+        f"<{self}>"
+    }
+}
+
+impl<T> Shown for Wrap<T> {}
+
+trait Wrapped {
+    fn wrapped(self) -> string where Self: Display {
+        let w = Wrap { v: self };
+        f"{w}"
+    }
+}
+
+impl<T> Wrapped for Quiet<T> {}
+
+fn main() {
+    println(Wrap { v: 3 }.show());
+    println(Quiet { v: 4 }.show());
+    Wrap { v: 5 }.say();
+    println(Wrap { v: 6 }.shown());
+    println(Quiet { v: "q" }.wrapped());
+}

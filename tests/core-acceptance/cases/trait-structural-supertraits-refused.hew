@@ -1,0 +1,67 @@
+// A tuple or array impl is refused where its receiver lacks a supertrait, a
+// derived predicate cannot be implemented for one, and a default whose
+// `where Self:` clause it does not satisfy is not callable on it.
+trait Named {
+    fn name(self) -> string;
+}
+
+trait Tag: Named {
+}
+
+trait Dup: Clone {
+}
+
+trait Same: Eq {
+}
+
+trait Ship {
+    fn val(self) -> i64;
+    fn go(self) -> i64 where Self: Send {
+        self.val()
+    }
+    fn show(self) -> string where Self: Display {
+        f"{self}"
+    }
+}
+
+#[resource]
+type Res {
+    tag: i64;
+}
+
+impl Res {
+    fn close(consume self) {
+        println(self.tag);
+    }
+}
+
+impl Tag for (i64, i64) {}
+
+impl Dup for (Res, i64) {}
+
+impl<A, B> Dup for (A, B, i64) {}
+
+impl Dup for [Res; 2] {}
+
+impl Same for (fn(i64) -> i64, i64) {}
+
+impl Send for (i64, i64) {}
+
+impl<A, B> Ship for (A, B) {
+    fn val(self) -> i64 {
+        1
+    }
+}
+
+impl Ship for [Rc<i64>; 2] {
+    fn val(self) -> i64 {
+        1
+    }
+}
+
+fn main() {
+    println((1, Rc.new(1)).go());
+    let r: [Rc<i64>; 2] = [Rc.new(1), Rc.new(2)];
+    println(r.go());
+    println((1, Rc.new(1)).val());
+}

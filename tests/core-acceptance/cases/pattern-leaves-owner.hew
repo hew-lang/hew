@@ -1,0 +1,175 @@
+// A pattern that leaves an owner out does not take it. The closure, borrowed
+// parameter or actor that holds the value keeps it, and its resource closes
+// exactly once when that owner goes.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+type Entry<T> {
+    value: T;
+    count: i64;
+}
+
+type Shelf<T> {
+    entry: Entry<T>;
+    name: string;
+    size: Option<i64>;
+}
+
+type Tag<T> {
+    id: i64;
+}
+
+fn peek(lock: Lock) -> i64 {
+    lock.n
+}
+
+fn captured_wildcard<T>(consume pair: (T, i64)) -> i64 {
+    let run = move || {
+        match pair {
+            _ => 50,
+        }
+    };
+    run() + run()
+}
+
+fn captured_tuple<T>(consume pair: (T, i64)) -> i64 {
+    let run = move || {
+        let (_, count) = pair;
+        match pair {
+            (_, 9) => 0,
+            (_, other) if other > 100 => 0,
+            (_, other) => count + other,
+        }
+    };
+    run() + run()
+}
+
+fn captured_nested<T>(consume shelf: Shelf<T>) -> i64 {
+    let run = move || {
+        let Shelf { entry: Entry { count, .. }, name, .. } = shelf;
+        let size = match shelf {
+            Shelf { size: .Some(found), .. } => found,
+            _ => 0,
+        };
+        count + name.len() + size
+    };
+    run() + run()
+}
+
+fn captured_variant(consume pair: (Option<Lock>, i64)) -> i64 {
+    let run = move || {
+        match pair {
+            (.Some(_), count) => count,
+            (.None, _) => 0,
+        }
+    };
+    run() + run()
+}
+
+fn captured_field(consume entry: Entry<Lock>) -> i64 {
+    let run = move || peek(entry.value) + entry.count;
+    run() + run()
+}
+
+fn captured_tag<T>(consume tag: Tag<T>) -> i64 {
+    let run = move || {
+        let copy = tag;
+        copy.id
+    };
+    run() + run()
+}
+
+fn captured_discard<T>(consume value: T) -> i64 {
+    let run = move || {
+        let _ = value;
+        3
+    };
+    run() + run()
+}
+
+fn borrowed(pair: (Lock, string)) -> i64 {
+    let (_, name) = pair;
+    match pair {
+        (_, "none") => 0,
+        (_, text) => name.len() + text.len(),
+    }
+}
+
+actor Keeper {
+    var pair: (Lock, i64);
+    var nested: ((Lock, i64), string);
+
+    receive fn replace(n: i64) -> i64 {
+        let ((_, count), name) = nested;
+        nested = ((Lock { n: n }, count + 1), name);
+        count
+    }
+
+    receive fn count() -> i64 {
+        let (_, first) = pair;
+        match pair {
+            (_, second) => first + second,
+        }
+    }
+}
+
+fn ignored(consume lock: Lock) -> i64 {
+    match lock {
+        _ => 1,
+    }
+}
+
+fn ignored_after_guard(consume lock: Lock) -> i64 {
+    match lock {
+        Lock { n } if n > 100 => n,
+        _ => 2,
+    }
+}
+
+fn make(n: i64) -> Lock {
+    Lock { n: n }
+}
+
+fn main() {
+    println(captured_wildcard((Lock { n: 1 }, 5)));
+    println(captured_wildcard(("text", 5)));
+    println(captured_tuple((Lock { n: 2 }, 5)));
+    println(captured_tuple(("text", 5)));
+    println(captured_nested(Shelf {
+        entry: Entry { value: Lock { n: 3 }, count: 5 },
+        name: "abc",
+        size: .Some(2),
+    }));
+    println(captured_variant((.Some(Lock { n: 4 }), 7)));
+    println(captured_field(Entry { value: Lock { n: 5 }, count: 1 }));
+    let tag: Tag<Lock> = Tag { id: 8 };
+    println(captured_tag(tag));
+    println(captured_discard(Lock { n: 14 }));
+    println(captured_discard("text"));
+    println(borrowed((Lock { n: 6 }, "abcd")));
+    println(ignored(Lock { n: 8 }));
+    println(ignored_after_guard(Lock { n: 9 }));
+    match make(10) {
+        _ => println("ignored"),
+    }
+    if let _ = make(11) {
+        println("ignored");
+    }
+    let keeper = spawn Keeper {
+        pair: (Lock { n: 7 }, 3),
+        nested: ((Lock { n: 12 }, 4), "name"),
+    };
+    println(keeper.count().expect("first count"));
+    println(keeper.count().expect("second count"));
+    println(keeper.replace(13).expect("replaced"));
+    stop(keeper);
+}

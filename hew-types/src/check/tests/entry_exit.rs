@@ -215,9 +215,9 @@ fn result_main_carries_resolved_display_declaration() {
     };
     assert!(
         output
-            .impl_method_declaration_ids
-            .values()
-            .any(|resolved| resolved == declaration),
+            .fn_sigs
+            .get(declaration)
+            .is_some_and(|signature| signature.impl_method.is_some()),
         "Display target must be one of the checker's resolved impl declarations"
     );
     assert_eq!(instance, &EntryCallableInstance::Declared);

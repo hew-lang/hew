@@ -1,0 +1,19 @@
+[[case]]
+id = "generic-receive-refused"
+intent = "A `receive fn` with type parameters of its own is refused at its declaration."
+source = "cases/generic-receive-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_GENERIC_HANDLER"
+line = 6
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_GENERIC_HANDLER"
+line = 14
+column = 5

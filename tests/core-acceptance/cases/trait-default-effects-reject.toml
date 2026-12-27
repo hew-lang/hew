@@ -1,0 +1,17 @@
+[[case]]
+id = "trait-default-effects-reject"
+intent = "A trait default waits when the method its impl selects waits, per receiver and per trait application"
+source = "cases/trait-default-effects-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 59
+column = 1
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 69
+column = 1

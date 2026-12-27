@@ -1,0 +1,57 @@
+// Closure and lambda actor bodies see the bounds of the code around them: an
+// impl's type parameter bounds and a trait's associated type bounds.
+type Wrap<T> {
+    item: T;
+}
+
+impl<T: Send + Display> Wrap<T> {
+    fn show(self) -> string {
+        let item = self.item;
+        let a = actor move |n: i64| -> string {
+            f"{item} {n}"
+        };
+        match a(1) {
+            .Ok(v) => v,
+            .Err(_) => "closed",
+        }
+    }
+
+    fn closed(self) -> string {
+        let item = self.item;
+        let f = move |n: i64| -> string {
+            f"{item} {n}"
+        };
+        f(2)
+    }
+}
+
+trait Source {
+    type Item: Send + Display;
+
+    fn next(self) -> Self.Item;
+
+    fn shown(self) -> string {
+        let item = self.next();
+        let a = actor move |n: i64| -> string {
+            f"{item} {n}"
+        };
+        match a(3) {
+            .Ok(v) => v,
+            .Err(_) => "closed",
+        }
+    }
+}
+
+impl Source for i64 {
+    type Item = string;
+
+    fn next(self) -> string {
+        f"item {self}"
+    }
+}
+
+fn main() {
+    println(Wrap { item: 5 }.show());
+    println(Wrap { item: "w" }.closed());
+    println(4.shown());
+}

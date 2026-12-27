@@ -1,0 +1,12 @@
+[[case]]
+id = "trait-default-consume-twice-reject"
+intent = "A consuming default that moves a resource receiver twice is refused at the second use."
+source = "cases/trait-default-consume-twice-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "E_OWN_USE_AFTER_MOVE"
+line = 16
+column = 23

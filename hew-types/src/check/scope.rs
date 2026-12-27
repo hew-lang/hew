@@ -309,6 +309,31 @@ impl Scopes {
             .unwrap_or(file)
     }
 
+    /// Whether an import of `file` names this trait, or a module that declares
+    /// or re-exports it.
+    #[must_use]
+    pub(crate) fn imports_trait(&self, file: ModuleId, trait_id: DefId, owner: ModuleId) -> bool {
+        let Some(scope) = self.files.get(&file) else {
+            return false;
+        };
+        scope
+            .imports
+            .values()
+            .map(|(binding, _)| binding)
+            .chain(scope.ambiguous.values().flatten())
+            .any(|binding| match binding {
+                Binding::Trait(id) => *id == trait_id,
+                Binding::Module(module) => {
+                    let namespace = self.namespace_of(*module);
+                    namespace == self.namespace_of(owner)
+                        || self.items.get(&namespace).is_some_and(|items| {
+                            items.values().any(|item| *item == Binding::Trait(trait_id))
+                        })
+                }
+                _ => false,
+            })
+    }
+
     /// Record that `file` joins `namespace`'s items.
     pub fn join_namespace(&mut self, file: ModuleId, namespace: ModuleId) {
         self.files.entry(file).or_default().namespace = Some(namespace);

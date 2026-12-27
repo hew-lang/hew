@@ -1,0 +1,13 @@
+import std.math;
+
+fn size<T: Num>(x: T) -> T {
+    math.abs(x)
+}
+
+fn main() {
+    let owner = "owned before overflow".repeat(4);
+    let minimum: i8 = -128;
+    let impossible = size(minimum);
+    println(owner);
+    println(impossible);
+}

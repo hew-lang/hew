@@ -1,0 +1,25 @@
+[[case]]
+id = "resource-container-clone-reject"
+intent = "A collection or option that holds a resource has no clone"
+source = "cases/resource-container-clone-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_NOT_CLONEABLE"
+line = 16
+column = 21
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_NOT_CLONEABLE"
+line = 18
+column = 21
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_NOT_CLONEABLE"
+line = 20
+column = 20

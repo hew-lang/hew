@@ -88,7 +88,7 @@ pub unsafe extern "C" fn hew_supervisor_handle_crash(
     child: *mut HewActor,
 ) {
     cabi_guard!(sup.is_null() || child.is_null());
-    let (child_index, child_id, exit_state, crash_code) = {
+    let (child_index, child_id, incarnation, exit_state, crash_code) = {
         // SAFETY: caller keeps `sup` live; the guard prevents remove/restart
         // from reclaiming `child` while its event scalars are copied out.
         let guard = unsafe { &(*sup).roster }.lock_or_recover();
@@ -117,6 +117,10 @@ pub unsafe extern "C" fn hew_supervisor_handle_crash(
         (
             child_index,
             child_ref.id,
+            crate::lifetime::live_actors::ActorIncarnation::from_parts(
+                child_ref.id,
+                child_ref.local_pid_id,
+            ),
             child_ref.actor_state.load(Ordering::Acquire),
             child_ref.error_code.load(Ordering::Acquire),
         )
@@ -128,14 +132,8 @@ pub unsafe extern "C" fn hew_supervisor_handle_crash(
     // here without a record would be a fault the process exits `0` over.
     let record = if exit_state == HewActorState::Crashed as c_int {
         // Publish the ruling with the record, exactly as the trap path does.
-        // SAFETY: the caller keeps `sup` and `child` live through this call.
-        unsafe {
-            publish_crash_ruling(
-                sup,
-                child_index,
-                crate::lifetime::live_actors::ActorIncarnation::of(child),
-            )
-        }
+        // SAFETY: the caller keeps `sup` live through this call.
+        unsafe { publish_crash_ruling(sup, child_index, incarnation) }
     } else {
         FaultRecord::NONE
     };

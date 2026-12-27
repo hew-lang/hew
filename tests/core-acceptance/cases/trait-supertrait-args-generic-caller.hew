@@ -1,0 +1,48 @@
+// A supertrait whose arguments name a generic caller's parameters is proved
+// at each instance with those arguments filled in. `SubX<X>: Conv<X>` holds for
+// `G<T>` at any `T` through the unconditional `impl<T> Conv<T> for G<T>`, so
+// a default call, a bound and a trait object built from a generic `T` all run.
+trait Conv<X> {
+    fn conv(self) -> X;
+}
+
+trait SubX<X>: Conv<X> {
+    fn get(self) -> X {
+        self.conv()
+    }
+}
+
+type G<T> {
+    v: T;
+}
+
+impl<T> Conv<T> for G<T> {
+    fn conv(self) -> T {
+        self.v
+    }
+}
+
+impl<T> SubX<T> for G<T> {}
+
+fn by_default<T>(t: T) -> T {
+    G { v: t }.get()
+}
+
+fn take<X, U: SubX<X>>(u: U) -> X {
+    u.get()
+}
+
+fn by_bound<T>(t: T) -> T {
+    take(G { v: t })
+}
+
+fn by_object<T>(t: T) -> T {
+    let d: dyn SubX<T> = G { v: t };
+    d.get()
+}
+
+fn main() {
+    println(by_default(7));
+    println(by_bound("eight"));
+    println(by_object(9));
+}

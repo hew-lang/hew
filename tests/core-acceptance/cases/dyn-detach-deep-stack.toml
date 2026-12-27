@@ -1,0 +1,13 @@
+[[case]]
+id = "dyn-detach-deep-stack"
+intent = "An authored Clone that detaches each next link through a write recurses into a recoverable StackOverflow on a deep chain."
+source = "cases/dyn-detach-deep-stack.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+# Build all 200,000 links of the chain.
+vm_step_budget = 20_000_000
+
+[case.expected]
+stdout = "1\n-1\n"
+exit = 0

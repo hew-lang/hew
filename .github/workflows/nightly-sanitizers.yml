@@ -55,6 +55,44 @@ jobs:
         run: make asan SANITIZER_RUST_TARGET=x86_64-unknown-linux-gnu
 
   # ─────────────────────────────────────────────────────────────────────────
+  # Rust runtime TSan — data races in the actor runtime, QUIC included
+  # ─────────────────────────────────────────────────────────────────────────
+  rust-runtime-tsan:
+    name: Rust runtime TSan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/llvm-version
+
+      - uses: ./.github/actions/setup-ubuntu-dns
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-03-27
+        with:
+          toolchain: nightly
+          # -Zbuild-std instruments std and libtest from source.
+          components: rust-src
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/
+            ~/.cargo/git/
+            target/sanitizer-runtime-tsan/
+          key: runtime-tsan-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: runtime-tsan-${{ runner.os }}-
+
+      - name: Run hew-runtime TSan tests
+        # Make owns the instrumented std build, suppressions and serial test
+        # execution; any report fails the job.
+        run: make tsan SANITIZER_RUST_TARGET=x86_64-unknown-linux-gnu TSAN_TEST_ARGS="--tests --no-fail-fast --features full"
+
+  # ─────────────────────────────────────────────────────────────────────────
   # Generated-code and runtime ownership cases share the instrumented build.
   # The explicit safety integrations below exercise the C and host-client edges.
   # ─────────────────────────────────────────────────────────────────────────

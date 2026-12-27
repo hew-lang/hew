@@ -1,0 +1,11 @@
+[[case]]
+id = "generic-doubling-hook-unrefused"
+intent = "A runtime hook that calls a bounded instance of a doubling chain is accepted when nothing follows the chain past the specialization bound"
+source = "cases/generic-doubling-hook-unrefused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "run"
+
+[case.expected]
+stdout = "35\n"
+exit = 0

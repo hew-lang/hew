@@ -100,15 +100,143 @@ impl Checker {
         })
     }
 
+    /// The type whose methods answer a call on an alias that has no such method
+    /// of its own. `None` when the receiver is no alias or answers itself.
+    pub(in crate::check) fn method_alias_target(
+        &mut self,
+        receiver: &Ty,
+        method: &str,
+        required_trait: Option<crate::DefId>,
+    ) -> Option<Ty> {
+        use crate::check::dispatch_table::{MethodOwner, MethodSelection};
+        let mut found = None;
+        loop {
+            let current = found.as_ref().unwrap_or(receiver).clone();
+            let Ty::Named { head, args } = &current else {
+                return found;
+            };
+            let Some(target) = self.alias_target_for_instance(*head, args) else {
+                return found;
+            };
+            let answers = if let Some(required) = required_trait {
+                let name = Symbol::intern(method);
+                self.dispatch_receiver(&current).is_some_and(|(head, _)| {
+                    self.dispatch.methods_of(head).any(|(entry, owner, _)| {
+                        entry == name && owner == MethodOwner::Trait(required)
+                    })
+                })
+            } else {
+                crate::method_resolution::lookup_named_method_sig(
+                    &self.defs,
+                    &self.type_defs,
+                    self.sigs(),
+                    *head,
+                    args,
+                    method,
+                )
+                .is_some()
+                    || matches!(
+                        self.select_method(&current, method),
+                        MethodSelection::Unique(..)
+                    )
+            };
+            if answers {
+                return found;
+            }
+            found = Some(target);
+        }
+    }
+
+    /// Help for a method that only an alias of this type implements.
+    pub(in crate::check) fn alias_impls_of_method(
+        &mut self,
+        receiver: &Ty,
+        method: &str,
+    ) -> Vec<String> {
+        use crate::check::dispatch_table::MethodOwner;
+        let name = Symbol::intern(method);
+        let mut help = Vec::new();
+        for (alias, alias_ty) in self.aliases_of(receiver) {
+            let Some((head, _)) = self.dispatch_receiver(&alias_ty) else {
+                continue;
+            };
+            let mut traits: Vec<_> = self
+                .dispatch
+                .methods_of(head)
+                .filter_map(|(entry, owner, _)| match owner {
+                    MethodOwner::Trait(trait_id) if entry == name => Some(trait_id),
+                    _ => None,
+                })
+                .collect();
+            traits.sort_unstable();
+            traits.dedup();
+            help.extend(
+                traits
+                    .into_iter()
+                    .map(|trait_id| self.alias_impl_help(alias, trait_id, receiver)),
+            );
+        }
+        help
+    }
+
+    /// Help for a bound that only an alias of this type satisfies.
+    pub(in crate::check) fn alias_impls_of_bound(
+        &mut self,
+        ty: &Ty,
+        bound: &TraitRef,
+    ) -> Vec<String> {
+        let mut help = Vec::new();
+        for (alias, alias_ty) in self.aliases_of(ty) {
+            if self.type_implements_trait_ref(&alias_ty, bound) {
+                help.push(self.alias_impl_help(alias, bound.trait_id, ty));
+            }
+        }
+        help
+    }
+
+    fn alias_impl_help(&self, alias: crate::DefId, trait_id: crate::DefId, ty: &Ty) -> String {
+        let shown = ty.user_facing();
+        format!(
+            "the impl of `{}` for the alias `{}` does not apply to `{shown}`; write the impl for \
+             `{shown}` instead",
+            self.defs.display(trait_id),
+            self.defs.display(alias),
+        )
+    }
+
+    /// The aliases without parameters that this file can see and that name
+    /// exactly this type.
+    fn aliases_of(&self, ty: &Ty) -> Vec<(crate::DefId, Ty)> {
+        let ty = self.normalize_for_use(ty).materialize_literal_defaults();
+        let Some(site) = self.scope_site() else {
+            return Vec::new();
+        };
+        self.type_aliases
+            .iter()
+            .filter(|(alias, definition)| {
+                definition.type_params.is_empty()
+                    && self.declaration_is_visible_from(**alias, site.file)
+            })
+            .filter_map(|(alias, _)| {
+                let head =
+                    self.head_of_declaration(crate::NominalId::from_minted_declaration(*alias));
+                let alias_ty = Ty::named_head(head, Vec::new());
+                (self.normalize_for_use(&alias_ty) == ty).then_some((*alias, alias_ty))
+            })
+            .collect()
+    }
+
     /// The receiver declaration a dot call dispatches on and, when the
     /// receiver's arguments are known, its exact instance.
     pub(in crate::check) fn dispatch_receiver(
         &self,
         receiver: &Ty,
-    ) -> Option<(crate::TypeHead, Option<crate::ReceiverInstance>)> {
+    ) -> Option<(crate::ReceiverHead, Option<crate::ReceiverInstance>)> {
         let resolved = self.subst.resolve(receiver);
         let head_only = match &resolved {
             Ty::Named { head, .. } => Ty::named_head(*head, Vec::new()),
+            Ty::Tuple(elements) => Ty::Tuple(vec![Ty::Unit; elements.len()]),
+            Ty::Array(_, length) => Ty::Array(Box::new(Ty::Unit), *length),
             other => other.clone(),
         };
         let head = ResolvedTy::from_ty(&head_only)
@@ -582,6 +710,7 @@ impl Checker {
                 match self.record_clone_admissibility(*head, type_args, span) {
                     RecordCloneAdmissibility::Admissible => {
                         let record_ty = receiver_ty.clone();
+                        self.require_element_copy("clone", "value", receiver_ty, span);
                         self.record_method_call_rewrite(
                             span,
                             MethodCallRewrite::RecordCloneInplace {
@@ -666,6 +795,7 @@ impl Checker {
                         // The concrete copy path is selected per-mono in MIR
                         // (`subst_ty(T)` → value-class dispatch).
                         let param_ty = receiver_ty.clone();
+                        self.require_element_copy("clone", "value", receiver_ty, span);
                         self.record_method_call_rewrite(
                             span,
                             MethodCallRewrite::RecordCloneInplace {
@@ -685,6 +815,7 @@ impl Checker {
                         // keyed by the monomorphized layout, so a generic
                         // instantiation never registers a dead bare key.
                         let enum_ty = receiver_ty.clone();
+                        self.require_element_copy("clone", "value", receiver_ty, span);
                         self.record_method_call_rewrite(
                             span,
                             MethodCallRewrite::RecordCloneInplace {
@@ -707,11 +838,13 @@ impl Checker {
             let (expr, sp) = arg.expr();
             self.synthesize(expr, sp);
         }
+        let mut suggestions = self.similar_methods(receiver_ty, method_name);
+        suggestions.extend(self.conditional_method_help(receiver_ty, method_name));
         self.report_error_with_suggestions(
             TypeErrorKind::UndefinedMethod,
             span,
             format!("no method `{method_name}` on {type_display_name}"),
-            self.similar_methods(receiver_ty, method_name),
+            suggestions,
         );
         Ty::Error
     }
@@ -740,8 +873,7 @@ impl Checker {
         let type_def = self.head_type_def(*head)?.clone();
         let name = &type_def.name;
         let field_ty = type_def.fields.get(method_name)?;
-        let field_ty =
-            Self::instantiate_type_def_member(field_ty, &type_def.type_params, type_args);
+        let field_ty = self.instantiate_type_def_member(field_ty, &type_def.type_params, type_args);
         if !self.check_record_field_visible(*head, method_name, span) {
             return Some(Ty::Error);
         }
@@ -860,7 +992,9 @@ impl Checker {
     }
 
     pub(in crate::check) fn ty_to_dispatch_pattern(&self, ty: &Ty) -> TyPattern {
-        let resolved = self.subst.resolve(ty).materialize_literal_defaults();
+        let resolved = self
+            .bind_associated_schema_type(&self.normalize_preserving_aliases(ty))
+            .materialize_literal_defaults();
         if let Some(name) = Self::dispatch_primitive_pattern_name(&resolved) {
             return TyPattern::Primitive(name.to_string());
         }

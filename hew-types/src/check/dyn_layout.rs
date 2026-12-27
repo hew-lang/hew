@@ -171,9 +171,12 @@ impl Checker {
         traits: &[crate::ty::TraitObjectBound],
         span: &Span,
     ) -> Option<ResolvedTy> {
-        let target = self.finalize_type_for_handoff(&Ty::TraitObject {
+        let object = self.normalize_for_use(&Ty::TraitObject {
             traits: traits.to_vec(),
         });
+        let target = self
+            .intern_associated_schema_type(&object)
+            .materialize_literal_defaults();
         if let Ok(resolved) = ResolvedTy::from_ty(&target) {
             return Some(resolved);
         }
@@ -201,14 +204,62 @@ impl Checker {
         Some(layout.slots[slot as usize].effect)
     }
 
+    /// A default's trait objects can name its trait's binders, as
+    /// `dyn Source<Item = Self.Item>` does. Each impl that inherits the default
+    /// has a body where they stand for its own types.
+    fn settle_default_body_layouts(
+        &self,
+        layouts: &mut std::collections::HashMap<
+            Vec<crate::ty::TraitObjectBound>,
+            TraitObjectLayout,
+        >,
+    ) {
+        let written: Vec<_> = layouts
+            .iter()
+            .map(|(traits, layout)| {
+                let object = self.finalize_type_for_handoff(&Ty::TraitObject {
+                    traits: traits.clone(),
+                });
+                (object, layout.clone())
+            })
+            .collect();
+        for (_, bindings) in self.default_body_bindings() {
+            for (object, layout) in &written {
+                if !bindings
+                    .keys()
+                    .any(|binder| object.mentions_type_param(*binder))
+                {
+                    continue;
+                }
+                let settle = |ty: &Ty| self.instantiate_schema_type(ty, &bindings);
+                let Ty::TraitObject { traits } = settle(object) else {
+                    continue;
+                };
+                let mut layout = layout.clone();
+                for slot in &mut layout.slots {
+                    for argument in &mut slot.trait_args {
+                        *argument = settle(argument);
+                    }
+                    for param in &mut slot.signature.params {
+                        param.ty = settle(&param.ty);
+                    }
+                    slot.signature.return_type = settle(&slot.signature.return_type);
+                }
+                layouts.entry(traits).or_insert(layout);
+            }
+        }
+    }
+
     /// Publish the recorded layouts keyed by their finalized trait-object
     /// type. A layout whose type does not resolve names no value that
     /// reaches lowering.
     pub(super) fn finalize_trait_object_layouts(
         &mut self,
     ) -> std::collections::BTreeMap<ResolvedTy, TraitObjectLayout> {
+        let mut layouts = std::mem::take(&mut self.trait_object_layouts);
+        self.settle_default_body_layouts(&mut layouts);
         let mut published = std::collections::BTreeMap::new();
-        for (traits, mut layout) in std::mem::take(&mut self.trait_object_layouts) {
+        for (traits, mut layout) in layouts {
             let ty = self.finalize_type_for_handoff(&Ty::TraitObject { traits });
             let Ok(key) = ResolvedTy::from_ty(&ty) else {
                 continue;

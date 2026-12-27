@@ -1,0 +1,13 @@
+[[case]]
+id = "projection-nesting-depth-limit"
+intent = "The item of the deepest source a call supports is passed on as the type it names"
+source = "cases/projection-nesting-depth-limit.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+
+[case.expected]
+exit = 0
+stdout = """
+5
+<5>
+"""

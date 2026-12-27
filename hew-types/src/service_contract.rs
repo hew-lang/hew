@@ -142,17 +142,25 @@ impl TypeFactService {
         arguments: &[ResolvedTy],
         width: PointerWidth,
     ) -> Result<Vec<u8>, String> {
-        let substitute = |ty: &ResolvedTy| ty.substitute_type_params(parameters, arguments);
+        let substitute = |ty: &ResolvedTy| {
+            self.instantiate_member(ty, parameters, arguments)
+                .map_err(|error| error.to_string())
+        };
         let public = protocol
             .service_interface
             .as_ref()
-            .map(|(_, args)| args.iter().map(substitute).collect::<Vec<_>>());
+            .map(|(_, args)| args.iter().map(substitute).collect::<Result<Vec<_>, _>>())
+            .transpose()?;
         let public = public.as_deref().unwrap_or(arguments);
         let mut payloads = Payloads::default();
         let mut handlers = Vec::new();
         for handler in protocol.handlers.iter().filter(|h| h.wire) {
-            let request = handler.param_tys.iter().map(substitute).collect::<Vec<_>>();
-            let reply = substitute(&handler.return_ty);
+            let request = handler
+                .param_tys
+                .iter()
+                .map(substitute)
+                .collect::<Result<Vec<_>, _>>()?;
+            let reply = substitute(&handler.return_ty)?;
             for ty in request.iter().chain([&reply]) {
                 payloads.collect(ty, self);
             }

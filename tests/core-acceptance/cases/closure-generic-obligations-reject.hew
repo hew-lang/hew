@@ -1,0 +1,37 @@
+// A closure in a trait default renders a value whose `Display` impl compares
+// a field without `Eq`. The impl that inherits the default supplies that type.
+type Pair<T> {
+    value: T;
+}
+
+impl<T> Display for Pair<T> {
+    fn fmt(self) -> string {
+        if self.value == self.value { "same" } else { "different" }
+    }
+}
+
+type Callback {
+    run: fn() -> i64;
+}
+
+trait Source {
+    type Item: Display;
+    fn get(self) -> Self.Item;
+    fn text(self) -> string {
+        let item = self.get();
+        let render = move || f"{item}!";
+        render()
+    }
+}
+
+impl Source for i64 {
+    type Item = Pair<Callback>;
+    fn get(self) -> Pair<Callback> {
+        Pair { value: Callback { run: || 1 } }
+    }
+}
+
+fn main() {
+    let n: i64 = 1;
+    println(n.text());
+}

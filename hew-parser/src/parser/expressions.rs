@@ -157,7 +157,14 @@ impl Parser<'_> {
             Expr::GenericApplySuffix { .. } | Expr::QualifiedAssoc(_) => true,
             _ => false,
         };
+        // A record literal starts with a name; `(.c) { .. }` is no more one
+        // than `(Name) { .. }` is.
+        let parenthesized = self
+            .pos
+            .checked_sub(1)
+            .is_some_and(|last| self.peek_at(last) == Some(&Token::RightParen));
         eligible
+            && !parenthesized
             && (explicit_generic || !self.no_struct_literal())
             && self.peek() == Some(&Token::LeftBrace)
             && self.probe_struct_init_brace()

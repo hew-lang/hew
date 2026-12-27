@@ -1109,8 +1109,11 @@ fn record_base_comments_keep_their_place() {
 }
 
 #[test]
-fn a_range_before_a_leading_dot_operand_stays_two_dots() {
+fn dots_before_a_leading_dot_operand_stay_two_dots() {
     for source in [
+        "const I: c = [.. .o];",
+        "const I: c = [a, ..\t.o(1)];",
+        "const I: c = n { p, ..\n.o.c } > y;",
         "const I: c = ..\t.o;",
         "const I: c = a.. .o;",
         "const I: c = ..=.o.p;",

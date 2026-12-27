@@ -466,7 +466,7 @@ fn direct_call_without_checker_target_fails_closed() {
     assert!(
         matches!(&function.0, hew_parser::ast::Expr::Ident(name) if name.name.as_str() == "helper")
     );
-    let call_key = SpanKey::from(call_span);
+    let call_key = SpanKey::in_module(call_span, 0);
     assert!(
         tc_output.direct_call_targets.contains_key(&call_key),
         "checker must publish an ordinary-call target for helper()"

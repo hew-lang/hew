@@ -160,6 +160,7 @@ fn unit_block_with_tail(tail: HirExpr) -> HirBlock {
         tail: Some(Box::new(tail)),
         ty: ResolvedTy::Unit,
         span: dummy_span(),
+        continues: false,
     }
 }
 
@@ -546,6 +547,7 @@ fn walker_recurses_into_let_stmt_initializer() {
         tail: None,
         ty: ResolvedTy::Unit,
         span: dummy_span(),
+        continues: false,
     };
     let main = HirItem::Function(HirFn {
         failure_domain: hew_types::CallableFailureDomain::HewFault,

@@ -56,8 +56,8 @@ pub struct HirModule {
     /// id: the receiver a person names the method by (`i64` in `i64.describe`).
     pub item_receivers: HashMap<ItemId, ResolvedTy>,
     /// Function items whose bodies provably index the root file's source:
-    /// those lowered from module index 0, excluding generated trait
-    /// default-method bodies, which index the imported trait's source.
+    /// those lowered from module index 0, excluding trait default bodies
+    /// whose trait lives in another file, which index that file's source.
     ///
     /// A positive record: presence makes a caret against the root source
     /// safe, absence degrades to a bare diagnostic line. It is never inferred
@@ -243,7 +243,7 @@ pub struct HirImplBlock {
     /// Checker-owned receiver type head of the impl target, as a receiver of
     /// that type dispatches through it (`ResolvedTy::impl_receiver_instance`).
     /// `None` when the target cannot anchor trait dispatch.
-    pub self_type: Option<hew_types::TypeHead>,
+    pub self_type: Option<hew_types::ReceiverHead>,
     /// Outer type parameters on the impl, e.g. `["T"]` for
     /// `impl<T> Iterator for VecIter<T>`.
     pub type_params: Vec<hew_types::ParamHead>,
@@ -757,6 +757,10 @@ pub struct HirBlock {
     /// (implicit closes and task scope joins). `None` for synthetic blocks
     /// without an authored closing delimiter.
     pub exit: Option<(SiteId, Span)>,
+    /// This block is what follows a lending `let ... else` in its enclosing
+    /// block. The source opens no scope there: the enclosing block's defers
+    /// run before anything this one declares is released.
+    pub continues: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2137,6 +2141,7 @@ mod chain_tests {
                             ty: ResolvedTy::I64,
                             span: 0..1,
                             exit: None,
+                            continues: false,
                         }),
                         _ => HirExprKind::Block(super::HirBlock {
                             node: HirNodeId(1),
@@ -2146,6 +2151,7 @@ mod chain_tests {
                             ty: ResolvedTy::I64,
                             span: 0..1,
                             exit: None,
+                            continues: false,
                         }),
                     });
                 }

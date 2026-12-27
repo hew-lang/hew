@@ -1,0 +1,12 @@
+[[case]]
+id = "generic-actor-handler-count"
+intent = "Actors with many handlers do not count towards the limit on generic functions"
+source = "cases/generic-actor-handler-count.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+
+[case.expected]
+exit = 0
+stdout = """
+256
+"""

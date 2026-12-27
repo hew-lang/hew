@@ -1,0 +1,27 @@
+import std.math;
+
+type Pair { a: string; b: string; }
+
+fn pick(text: string) -> string {
+    println(f"pick {text}");
+    text
+}
+
+fn main() {
+    let xs = ["pear", "apple", "fig"];
+    var best = xs[0];
+    for i in 1..xs.len() {
+        if math.replaces_min(xs[i], best, xs[i] < best) {
+            best = xs[i];
+        }
+    }
+    println(best);
+    let p = Pair { a: "kiwi", b: "lime" };
+    println(math.replaces_max(p.a, p.b, p.a > p.b));
+    println(math.replaces_min(1, 2, true));
+    let b = "m";
+    println(math.replaces_min(b + "z", b, false));
+    println(math.replaces_min(pick("a"), b, pick("b") < b));
+    let nums = [3.5, 1.25];
+    println(math.replaces_min(nums[1], nums[0], nums[1] < nums[0]));
+}

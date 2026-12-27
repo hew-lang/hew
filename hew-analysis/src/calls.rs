@@ -47,6 +47,7 @@ pub fn checked_call_target(
             | CallTarget::RangeAdapter(_)
             | CallTarget::Builtin { .. }
             | CallTarget::RuntimeCollection(_)
+            | CallTarget::NumericMath(_)
             | CallTarget::IndirectFunctionValue
             | CallTarget::Unsupported { .. } => None,
         };

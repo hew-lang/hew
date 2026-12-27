@@ -1,0 +1,72 @@
+import std.vec;
+
+fn shown(x: f64) -> string {
+    if x.is_nan() {
+        "nan"
+    } else if x == 0.0 && x.is_sign_negative() {
+        "-0"
+    } else {
+        f"{x}"
+    }
+}
+
+fn both(values: Vec<f64>) -> string {
+    let low = vec.min(values) ?? 99.0;
+    let high = vec.max(values) ?? 99.0;
+    f"{shown(low)} {shown(high)}"
+}
+
+fn opaque(text: string) -> f64 {
+    text.to_float().expect("a float literal")
+}
+
+// A generic wrapper and impl: the element type is substituted before the
+// float rule is chosen.
+fn smallest<T: PartialOrd + Clone>(values: Vec<T>) -> Option<T> {
+    vec.min(values)
+}
+
+type Bag<T> { items: Vec<T>; }
+
+impl<T: PartialOrd + Clone> Bag<T> {
+    fn largest(self) -> Option<T> { vec.max(self.items) }
+}
+
+type Tag { rank: i64; name: string; }
+
+impl PartialOrd for Tag {
+    fn lt(self, other: Tag) -> bool { self.rank < other.rank }
+    fn le(self, other: Tag) -> bool { self.rank <= other.rank }
+    fn gt(self, other: Tag) -> bool { self.rank > other.rank }
+    fn ge(self, other: Tag) -> bool { self.rank >= other.rank }
+}
+
+fn main() {
+    let nan = 0.0 / 0.0;
+    println(both([nan, 1.0, 3.0]));
+    println(both([1.0, 3.0, nan]));
+    println(both([nan, nan]));
+    println(both([nan]));
+    println(both([-0.0, 0.0]));
+    println(both([0.0, -0.0]));
+    let empty: Vec<f64> = Vec.new();
+    println(both(empty));
+
+    let unknown = opaque("0.0") / opaque("0.0");
+    println(both([unknown, opaque("2.0"), opaque("-0.0"), opaque("0.0")]));
+    println(both([opaque("0.0"), opaque("-0.0"), unknown]));
+
+    println(shown(smallest([nan, 0.0, -0.0]) ?? 99.0));
+    let bag = Bag { items: [-0.0, nan, 0.0] };
+    println(shown(bag.largest() ?? 99.0));
+
+    let narrow: Vec<f32> = [nan as f32, 0.0 as f32, -0.0 as f32, -1.5 as f32];
+    println(f"{shown((vec.min(narrow) ?? 9.0 as f32) as f64)} {shown((vec.max(narrow) ?? 9.0 as f32) as f64)}");
+
+    // Other ordered types keep their order, and equal elements keep the first.
+    let tags = [Tag { rank: 2, name: "first two" }, Tag { rank: 1, name: "first one" }, Tag { rank: 2, name: "second two" }, Tag { rank: 1, name: "second one" }];
+    let low = vec.min(tags).map(|tag: Tag| tag.name) ?? "none";
+    let high = vec.max(tags).map(|tag: Tag| tag.name) ?? "none";
+    println(f"{low} {high}");
+    println(f"{vec.min([3, -2, 7]) ?? 0} {vec.max(["b", "c", "a"]) ?? ""}");
+}

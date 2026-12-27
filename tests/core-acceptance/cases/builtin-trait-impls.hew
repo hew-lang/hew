@@ -1,0 +1,110 @@
+trait Tag {
+    fn id(self) -> i64;
+    fn tag(self) -> string {
+        f"<{self.id()}>"
+    }
+}
+
+trait Other {
+    fn id(self) -> i64 {
+        9
+    }
+}
+
+impl Tag for Option<i64> {
+    fn id(self) -> i64 {
+        self ?? 0
+    }
+}
+
+impl Other for Option<i64> {}
+
+impl<T> Tag for Result<T, string> {
+    fn id(self) -> i64 {
+        match self {
+            .Ok(_) => 1,
+            .Err(_) => 2,
+        }
+    }
+}
+
+impl Tag for Range<i64> {
+    fn id(self) -> i64 {
+        3
+    }
+}
+
+impl<T> Tag for Rc<T> {
+    fn id(self) -> i64 {
+        4
+    }
+}
+
+impl<T> Tag for Weak<T> {
+    fn id(self) -> i64 {
+        5
+    }
+}
+
+impl Tag for duration {
+    fn id(self) -> i64 {
+        6
+    }
+}
+
+impl<T> Tag for Vec<Option<T>> {
+    fn id(self) -> i64 {
+        self.len()
+    }
+}
+
+impl<V> Tag for HashMap<string, V> {
+    fn id(self) -> i64 {
+        self.len()
+    }
+}
+
+trait Pair {
+    type Item;
+    fn item(self) -> Self.Item;
+    fn two(self) -> (Self.Item, Self.Item) {
+        (self.item(), self.item())
+    }
+}
+
+impl<T: Clone> Pair for Option<T> {
+    type Item = Option<T>;
+    fn item(self) -> Option<T> {
+        self.clone()
+    }
+}
+
+fn bound<T: Tag>(value: T) -> string {
+    value.tag()
+}
+
+fn object(value: dyn Tag) -> string {
+    value.tag()
+}
+
+fn main() {
+    let some: Option<i64> = .Some(7);
+    println(Tag.id(some) * 10 + Other.id(some));
+    println(some.tag());
+    println(bound(some));
+    println(object(some));
+    let (a, b) = some.two();
+    println(a == b);
+    let ok: Result<i64, string> = .Ok(1);
+    println(ok.tag());
+    println(bound(ok));
+    println((0..3).tag());
+    println(bound(0..3));
+    let shared = Rc.new(4);
+    println(shared.tag());
+    println(bound(shared.downgrade()));
+    println(bound(5s));
+    println([Option.Some(1), .None].tag());
+    let map: HashMap<string, i64> = {"a": 1};
+    println(map.tag());
+}

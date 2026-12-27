@@ -409,6 +409,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_dyn_box_free", Some(Abi::Scalar("pwwv", "")), Some(Abi::Scalar("pwwv", ""))),
     ("hew_dyn_box_release", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),
     ("hew_dyn_shared_alloc", Some(Abi::Scalar("wwp", "")), Some(Abi::Scalar("wwp", ""))),
+    ("hew_dyn_shared_clone", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
     ("hew_dyn_shared_detach", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
     ("hew_dyn_shared_drop", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),
     ("hew_dyn_shared_release", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),

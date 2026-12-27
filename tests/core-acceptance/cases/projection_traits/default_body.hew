@@ -1,0 +1,27 @@
+pub trait Named {
+    fn name(self) -> string;
+}
+
+pub trait Source {
+    type Item: Named;
+    fn get(self) -> Self.Item;
+}
+
+fn first_name<S: Source>(source: S) -> string {
+    source.get().name()
+}
+
+pub trait Listed: Source {
+    fn wrap(self) -> Option<Self.Item>;
+    fn label(self) -> string {
+        let items: Vec<Self.Item> = [self.get(), self.get()];
+        var text = first_name(self);
+        for item in items {
+            text = text + "," + item.name();
+        }
+        match self.wrap() {
+            .Some(item) => text + "," + item.name(),
+            .None => text,
+        }
+    }
+}

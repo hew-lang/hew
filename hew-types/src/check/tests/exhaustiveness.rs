@@ -1021,13 +1021,15 @@ fn generic_enum_constructor_expected_context_coerces_payload_literal() {
         output.errors
     );
     assert_eq!(
-        output.expr_types.get(&SpanKey::from(literal_span)),
+        output.expr_types.get(&SpanKey::in_module(literal_span, 0)),
         Some(&Ty::I64),
         "constructor payload literal should coerce to `i64`: {:?}",
         output.expr_types
     );
     assert_eq!(
-        output.expr_types.get(&SpanKey::from(inner_call_span)),
+        output
+            .expr_types
+            .get(&SpanKey::in_module(inner_call_span, 0)),
         Some(&Ty::named_in(&output.defs, "Option", vec![Ty::I64])),
         "constructor call should resolve to `Option<i64>`: {:?}",
         output.expr_types
@@ -1081,25 +1083,25 @@ fn builtin_result_constructors_materialize_output_types_without_call_type_args()
     assert!(
         !output
             .call_type_args
-            .contains_key(&SpanKey::from(ok_call_span)),
+            .contains_key(&SpanKey::in_module(ok_call_span, 0)),
         "builtin `Ok(...)` should not be serialized as a generic call: {:?}",
         output.call_type_args
     );
     assert!(
         !output
             .call_type_args
-            .contains_key(&SpanKey::from(err_call_span)),
+            .contains_key(&SpanKey::in_module(err_call_span, 0)),
         "builtin `Err(...)` should not be serialized as a generic call: {:?}",
         output.call_type_args
     );
     assert_eq!(
-        output.expr_types.get(&SpanKey::from(ok_call_span)),
+        output.expr_types.get(&SpanKey::in_module(ok_call_span, 0)),
         Some(&Ty::result(Ty::I64, Ty::I64)),
         "expected `Ok(7)` output type to materialize fully before serialization: {:?}",
         output.expr_types
     );
     assert_eq!(
-        output.expr_types.get(&SpanKey::from(err_call_span)),
+        output.expr_types.get(&SpanKey::in_module(err_call_span, 0)),
         Some(&Ty::result(Ty::I64, Ty::I64)),
         "expected `Err(9)` output type to materialize fully before serialization: {:?}",
         output.expr_types
@@ -1247,26 +1249,26 @@ fn builtin_result_constructor_composite_output_type_fallbacks_materialize() {
     assert!(
         !output
             .call_type_args
-            .contains_key(&SpanKey::from(ok_call_span)),
+            .contains_key(&SpanKey::in_module(ok_call_span, 0)),
         "builtin `Ok(...)` should not be serialized as a generic call: {:?}",
         output.call_type_args
     );
     assert!(
         !output
             .call_type_args
-            .contains_key(&SpanKey::from(err_call_span)),
+            .contains_key(&SpanKey::in_module(err_call_span, 0)),
         "builtin `Err(...)` should not be serialized as a generic call: {:?}",
         output.call_type_args
     );
     let expected = Ty::result(Ty::option(Ty::I64), Ty::option(Ty::I64));
     assert_eq!(
-        output.expr_types.get(&SpanKey::from(ok_call_span)),
+        output.expr_types.get(&SpanKey::in_module(ok_call_span, 0)),
         Some(&expected),
         "expected `Ok(Some(7))` output type to preserve composite fallback: {:?}",
         output.expr_types
     );
     assert_eq!(
-        output.expr_types.get(&SpanKey::from(err_call_span)),
+        output.expr_types.get(&SpanKey::in_module(err_call_span, 0)),
         Some(&expected),
         "expected `Err(Some(9))` output type to preserve composite fallback: {:?}",
         output.expr_types

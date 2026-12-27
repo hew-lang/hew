@@ -1,0 +1,9 @@
+// Two modules hold lambda actors at the same span. Each spawn starts the
+// body written in its own module.
+import alpha;
+import beta;
+
+fn main() {
+    alpha.captured("a");
+    beta.captured("b");
+}

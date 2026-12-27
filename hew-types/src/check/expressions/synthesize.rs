@@ -581,6 +581,7 @@ impl Checker {
                 let ty = self.synthesize(&inner.0, &inner.1);
                 self.record_receiver_output(self.env.has_pending_defers());
                 let ty = self.subst.resolve(&ty);
+                self.consume_captured_operand(&inner.0, &inner.1, &ty);
                 if ty.as_option().is_some() || ty.as_result().is_some() {
                     self.check_propagating_actor_exit(span, ty.as_result().is_some());
                 }
@@ -1075,7 +1076,9 @@ impl Checker {
         // same answer a range slice and cloning iteration get. A plain
         // trait object and a `Stream` are drop-only in the class table
         // (`CloneKind::None`), so they refuse here without a second rule.
-        if let Some(blocker) = self.element_clone_blocker(&elem_ty) {
+        if let Some(blocker) =
+            self.copied_element_blocker(&elem_ty, "[T; N]", "repeated element", span)
+        {
             if let Some(param) = blocker.unbounded_param() {
                 let param = param.to_string();
                 self.report_unbounded_param_copy(&param, "[T; N]", span);
@@ -1221,6 +1224,7 @@ impl Checker {
             SpanKey::in_module(span, self.current_module_idx),
             recovery_kind,
         );
+        self.consume_captured_operand(&operand.0, &operand.1, &container);
         let entry = self.env.ownership_snapshot();
         self.env.push_scope();
         if let Some((Some(name), binding_span)) = error {
@@ -1234,6 +1238,7 @@ impl Checker {
         } else {
             self.check_expr_with_expected(&body.0, &body.1, &payload)
         };
+        self.record_value_transfer(&body.0, &body.1);
         let taken = BranchArmExit {
             ownership: self.env.ownership_snapshot(),
             diverges: Self::arm_skips_join(&body_ty),
@@ -1484,6 +1489,9 @@ impl Checker {
         // authority on that rule) and so are assignment targets, which
         // write rather than read.
         if !is_moved && !is_write_target {
+            if shadowed {
+                self.env.note_lent_read(binding_id, &[], span, false);
+            }
             if !shadowed {
                 self.report_place_use_after_move(ident, &[], span);
             } else if let Some(moved) = moved_projection {
@@ -1576,6 +1584,7 @@ impl Checker {
             acquisition: crate::ClosureCaptureAcquisition::Snapshot,
             access: crate::ClosureCaptureAccess::Read,
             consumption: crate::ClosureCaptureConsumption::Retained,
+            taken: None,
             is_send: false,
             is_sync: false,
             use_span: span.clone(),
@@ -1893,7 +1902,7 @@ impl Checker {
             };
         }
 
-        let resolved_obj = self.subst.resolve(&obj_ty);
+        let resolved_obj = self.normalize_for_use(&obj_ty);
         if resolved_obj.named_builtin() == Some(BuiltinType::Children) {
             self.report_error(
                 TypeErrorKind::InvalidOperation,
@@ -1969,7 +1978,9 @@ impl Checker {
                             self.borrowed_element_index_reads
                                 .insert(SpanKey::in_module(span, self.current_module_idx));
                         }
-                        Some(super::types::VecIterationMode::Clone) => {}
+                        Some(super::types::VecIterationMode::Clone) => {
+                            self.require_element_copy("xs[i]", "element", &args[0], span);
+                        }
                         None => return Ty::Error,
                     }
                 }
@@ -2100,7 +2111,9 @@ impl Checker {
                             self.borrowed_element_index_reads
                                 .insert(SpanKey::in_module(span, self.current_module_idx));
                         }
-                        Some(super::types::VecIterationMode::Clone) => {}
+                        Some(super::types::VecIterationMode::Clone) => {
+                            self.require_element_copy("xs[i]", "element", elem, span);
+                        }
                         None => return Ty::Error,
                     }
                 }
@@ -2175,6 +2188,11 @@ impl Checker {
                 span,
                 "Call and Outcome cannot be stored in another value".to_string(),
             );
+        }
+        // Value facts are keyed by binder, so a projection takes its binder
+        // when a value first has it.
+        if ty.contains_assoc_type() {
+            self.intern_associated_schema_type(ty);
         }
         let key = SpanKey::in_module(span, self.current_module_idx);
         self.expr_type_source_modules

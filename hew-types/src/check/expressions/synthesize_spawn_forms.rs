@@ -548,7 +548,12 @@ impl Checker {
 
         let scrutinee_place = self.expr_place(&scrutinee.0);
         let scrutinee_loan = self.reads_affine_loan(&scrutinee.0, &scrutinee.1);
-        self.record_scrutinee_take(scrutinee, scrutinee_ty, scrutinee_loan);
+        self.record_scrutinee_take(
+            scrutinee,
+            scrutinee_ty,
+            scrutinee_loan,
+            arms.iter().map(|arm| &arm.pattern),
+        );
         // If the enclosing context supplies a concrete expected type (e.g. the
         // function's declared return type), pre-seed result_ty so every arm body
         // is checked with check_against rather than having the first arm's
@@ -934,6 +939,18 @@ impl Checker {
         let prev_capture_depth = self.lambda_capture_depth;
         let prev_captures = std::mem::take(&mut self.lambda_captures);
         let prev_capture_facts = std::mem::take(&mut self.lambda_capture_facts);
+        let prev_capture_takes = std::mem::take(&mut self.capture_takes);
+        // A task body runs once, and so does a closure whose destination calls
+        // it at most once.
+        let runs_once = is_fork_body
+            || expected.is_some_and(|expected| {
+                self.subst
+                    .resolve(expected)
+                    .callable_signature()
+                    .is_some_and(|(capabilities, _, _)| {
+                        capabilities.call == crate::CallableCallMode::Once
+                    })
+            });
         let prev_actor_handler_context = self.in_actor_handler_context;
         self.in_actor_handler_context = false;
         // A lambda body does not inherit the lexical task scope it is written
@@ -988,6 +1005,13 @@ impl Checker {
         let expected = contextual
             .as_ref()
             .map(|signature| (signature.params.as_slice(), &signature.return_type));
+        // The body is checked as the closure's own declaration, so the
+        // enclosing signature's bounds (an impl's `T: Display`, a trait
+        // default's `where Self: ..`) stay in scope as a frame.
+        let enclosing_bounds = self
+            .checking_signature()
+            .map_or_else(ParamBounds::default, |signature| signature.bounds.clone());
+        self.current_type_param_bounds.push(enclosing_bounds);
         self.current_type_param_bounds.push(generic_bounds.clone());
         let previous_function = self.current_function.clone();
         let owner = self.declare_callable_owner(span, crate::DeclarationKind::Closure);
@@ -1002,6 +1026,9 @@ impl Checker {
         );
         self.record_call_edge(&key);
         self.current_function = Some(key);
+        if let Some(enclosing) = self.current_callable_declaration() {
+            self.enclosing_bodies.insert(owner, enclosing);
+        }
         let previous_declaration = self.checking_declaration.replace(owner);
 
         self.env.push_scope();
@@ -1147,9 +1174,12 @@ impl Checker {
         self.failure_edge_inferred = prev_failure_edge_inferred;
         self.in_actor_handler_context = prev_actor_handler_context;
         self.task_scope_depth = prev_task_scope_depth;
-        self.in_lambda_actor_body = prev_in_lambda_actor_body;
         self.in_generator = prev_in_generator;
         self.pop_scope_with_cleanup();
+        if self.in_lambda_actor_body {
+            self.report_actor_state_holes(None);
+        }
+        self.in_lambda_actor_body = prev_in_lambda_actor_body;
 
         let signature = self
             .fn_sigs
@@ -1159,6 +1189,7 @@ impl Checker {
         signature.return_type = ret_ty.clone();
         self.current_function = previous_function;
         self.checking_declaration = previous_declaration;
+        self.current_type_param_bounds.pop();
         self.current_type_param_bounds.pop();
         self.generic_ctx.pop();
 
@@ -1191,9 +1222,10 @@ impl Checker {
         let body_environment = std::mem::replace(&mut self.env, outer_environment);
         self.env.merge_closure_reads(&body_environment);
         let raw_capture_facts = std::mem::take(&mut self.lambda_capture_facts);
+        let capture_takes = std::mem::replace(&mut self.capture_takes, prev_capture_takes);
         // Acquisition happens in the enclosing scope, not in the new closure.
         self.lambda_capture_depth = prev_capture_depth;
-        let capture_facts = self.finish_closure_captures(
+        let mut capture_facts = self.finish_closure_captures(
             raw_capture_facts,
             &body_environment,
             is_move,
@@ -1201,6 +1233,7 @@ impl Checker {
             is_fork_body,
             capture_owner,
         );
+        self.settle_capture_takes(&mut capture_facts, capture_takes, runs_once, capture_owner);
         let capabilities = self.closure_capabilities(&capture_facts);
         self.record_once_capture_cleanup(
             SpanKey::in_module(span, self.current_module_idx),
@@ -1829,6 +1862,15 @@ impl Checker {
                         base_span,
                         format!("functional-update base must be of type `{expected}`, found `{base_ty}`"),
                     );
+                }
+                for (field, declared) in &td.fields {
+                    if !fields
+                        .iter()
+                        .any(|(written, _)| written.name.as_str() == field)
+                    {
+                        let inherited = declared.substitute_type_params_parallel(&type_arg_map);
+                        self.consume_captured_operand(base_expr, base_span, &inherited);
+                    }
                 }
             } else {
                 // No base: all fields must be explicitly provided.

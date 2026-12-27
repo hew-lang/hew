@@ -1278,18 +1278,16 @@ fn compiler_fingerprint(hew_bin: &Path) -> Result<String> {
         Command::new(hew_bin).arg("--version"),
         Duration::from_secs(10),
     )? {
+        CommandResult::Completed { status, stdout, .. } if status.success() => {
+            Ok(stdout.trim().to_string())
+        }
         CommandResult::Completed {
-            status,
-            stdout,
-            stderr: _,
-        } if status.success() => Ok(stdout.trim().to_string()),
-        CommandResult::Completed {
-            status,
+            ended,
             stdout,
             stderr,
+            ..
         } => Err(format!(
-            "environment failure: compiler fingerprint exited {:?}: {}{}",
-            status.code(),
+            "environment failure: compiler fingerprint {ended}: {}{}",
             summarise(&stdout),
             summarise(&stderr)
         )),
@@ -1397,13 +1395,14 @@ impl Runner<'_> {
             }
             CommandResult::Completed {
                 status,
+                ended,
                 stdout,
                 stderr,
             } => {
                 let Some(actual_exit) = status.code() else {
                     let _ = writeln!(
                         log,
-                        "FAIL {} profile={} class=compiler-crash{}{}",
+                        "FAIL {} profile={} class=compiler-crash ended=\"{ended}\"{}{}",
                         case.id,
                         case.kind.label(),
                         summarise(&stdout),
@@ -1427,10 +1426,10 @@ impl Runner<'_> {
         // A clean check exits 0 and a refused one does not: that is
         // the contract the kind verifies, not a per-case expectation.
         // `check` pins the exact diagnostic set, warnings and notes included,
-        // and the exit follows from it: 1 when an error is among them, 0
-        // when the program is accepted with only advisory diagnostics or
-        // none. `reject` only proves the compile was refused, and a refusal
-        // by a compiler limitation exits 3.
+        // and the exit follows from it: 3 when a compiler limitation is
+        // among the errors, 1 when only the program's are, 0 when the
+        // program is accepted with only advisory diagnostics or none.
+        // `reject` only proves the compile was refused.
         let actual: Vec<ActualDiagnostic> = match serde_json::from_str(stdout) {
             Ok(diagnostics) => diagnostics,
             Err(err) => {
@@ -1444,17 +1443,20 @@ impl Runner<'_> {
                 return false;
             }
         };
-        let reported_error = actual.iter().any(|got| got.severity == "error");
-        let wrong_exit = match case.kind {
-            CaseKind::Reject => actual_exit == 0,
-            CaseKind::Check if reported_error => actual_exit != 1,
-            CaseKind::Check | CaseKind::Run => actual_exit != 0,
+        let errors = actual.iter().filter(|got| got.severity == "error");
+        let error_exit = errors
+            .map(|got| if got.channel == "limitation" { 3 } else { 1 })
+            .max();
+        let wrong_exit = match (case.kind, error_exit) {
+            (CaseKind::Reject, _) => actual_exit == 0,
+            (CaseKind::Check, Some(exit)) => actual_exit != exit,
+            (CaseKind::Check, None) | (CaseKind::Run, _) => actual_exit != 0,
         };
         if wrong_exit {
-            let expected_exit = match case.kind {
-                CaseKind::Reject => "non-zero",
-                CaseKind::Check if reported_error => "1",
-                _ => "0",
+            let expected_exit = match (case.kind, error_exit) {
+                (CaseKind::Reject, _) => "non-zero".to_string(),
+                (CaseKind::Check, Some(exit)) => exit.to_string(),
+                _ => "0".to_string(),
             };
             let _ = writeln!(
                 log,
@@ -1688,6 +1690,7 @@ impl Runner<'_> {
             }
             CommandResult::Completed {
                 status,
+                ended,
                 stdout,
                 stderr,
             } if !status.success() => {
@@ -1701,11 +1704,10 @@ impl Runner<'_> {
                 };
                 let _ = writeln!(
                     log,
-                    "FAIL {} profile={} class={} exit={:?}{}{}",
+                    "FAIL {} profile={} class={} ended=\"{ended}\"{}{}",
                     case.id,
                     profile.label(),
                     class,
-                    status.code(),
                     summarise(&stdout),
                     summarise(&stderr)
                 );
@@ -1845,12 +1847,13 @@ impl Runner<'_> {
             }
             CommandResult::Completed {
                 status,
+                ended,
                 stdout,
                 stderr,
             } if status.code().is_none() => {
                 let _ = writeln!(
                     log,
-                    "FAIL {} profile={} class=program-crash{}{}",
+                    "FAIL {} profile={} class=program-crash ended=\"{ended}\"{}{}",
                     case.id,
                     profile_label,
                     summarise(&stdout),
@@ -1862,6 +1865,7 @@ impl Runner<'_> {
                 status,
                 stdout,
                 stderr,
+                ..
             } => {
                 let actual_exit = status.code().expect("checked above");
                 Outcome::of(self.report_run(
@@ -1989,7 +1993,7 @@ fn configure_safety_environment(command: &mut Command) {
 }
 
 /// The slice of `hew check --format json`'s `JsonDiagnostic` this runner
-/// needs. Serde ignores the rest of the object (message, channel, source,
+/// needs. Serde ignores the rest of the object (message, source,
 /// notes, fixes) — the JSON diagnostics array is the one authority, read
 /// directly, never re-derived from the text renderer.
 #[derive(Debug, Deserialize)]
@@ -1999,6 +2003,9 @@ struct ActualDiagnostic {
     reason: Option<serde_json::Value>,
     #[serde(default = "default_severity")]
     severity: String,
+    /// `limitation` for what the compiler does not support yet.
+    #[serde(default)]
+    channel: String,
     span: ActualSpan,
     #[serde(default)]
     file: Option<String>,
@@ -3106,6 +3113,7 @@ exit 1
             reason: Some(serde_json::json!({"kind": "sent"})),
             code: "E_ACTOR_METHOD_OUTSIDE".to_string(),
             severity: "error".to_string(),
+            channel: "user".to_string(),
             span: ActualSpan {
                 start_line: 10,
                 start_col: 9,
@@ -3135,6 +3143,7 @@ exit 1
             reason: None,
             code: "InvalidOperation".to_string(),
             severity: "error".to_string(),
+            channel: "user".to_string(),
             span: ActualSpan {
                 start_line: 10,
                 start_col: 9,
@@ -3168,6 +3177,7 @@ exit 1
             reason: None,
             code: "E_BOUNDARY_RESOURCE_MUST_CONSUME".to_string(),
             severity: "error".to_string(),
+            channel: "user".to_string(),
             span: ActualSpan {
                 start_line: 13,
                 start_col: 5,
@@ -3196,6 +3206,7 @@ exit 1
             reason: None,
             code: "E_BOUNDARY_RESOURCE_MUST_CONSUME".to_string(),
             severity: "error".to_string(),
+            channel: "user".to_string(),
             span: ActualSpan {
                 start_line: 13,
                 start_col: 5,
@@ -3228,6 +3239,7 @@ exit 1
             reason: None,
             code: "UnusedVariable".to_string(),
             severity: "error".to_string(),
+            channel: "user".to_string(),
             span: ActualSpan {
                 start_line: 4,
                 start_col: 13,
@@ -3326,6 +3338,68 @@ exit 1
     fn compile_deadline_must_be_positive() {
         let _ = parse_options(&["--compile-timeout-seconds".into(), "0".into()])
             .expect_err("a zero compiler deadline must be refused");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_case_refused_by_a_limitation_expects_its_exit() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = manifest_root_with_source("cases/probe.hew");
+        let check = |exit: i32| {
+            let fake_hew = directory.path().join(format!("fake-hew-{exit}"));
+            let script = format!(
+                "#!/bin/sh\ncat <<'JSON'\n[{{{}{}{}}}]\nJSON\nexit {exit}\n",
+                r#""code":"E_LIMIT_SPECIALIZATION","severity":"error","channel":"limitation","#,
+                r#""source":"hew-types","file":"probe.hew","#,
+                r#""span":{"start_line":3,"start_col":5,"end_line":3,"end_col":9,"start_byte":0,"end_byte":0},"message":"cap exceeded","notes":[],"fixes":[]"#,
+            );
+            fs::write(&fake_hew, script).unwrap();
+            fs::set_permissions(&fake_hew, fs::Permissions::from_mode(0o700)).unwrap();
+            let options = Options {
+                suite: "acceptance".to_string(),
+                cases: Vec::new(),
+                kinds: Vec::new(),
+                jobs: 1,
+                partition: None,
+                list: false,
+                matching: Vec::new(),
+                repeat: 1,
+                seed: None,
+                profiles: Profile::ALL.to_vec(),
+                hew_bin: fake_hew,
+                timeout_seconds: None,
+                compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
+            };
+            let runner = Runner {
+                options: &options,
+                root: directory.path(),
+                run_dir: directory.path(),
+                instrumentation_request: "none",
+            };
+            let case = make_case(
+                CaseKind::Check,
+                vec![ExpectedDiagnostic {
+                    reason: None,
+                    code: "E_LIMIT_SPECIALIZATION".to_string(),
+                    line: Some(3),
+                    column: Some(5),
+                    severity: None,
+                    file: None,
+                }],
+                &["acceptance"],
+                "cases/probe.hew",
+            );
+            let mut log = String::new();
+            (runner.run_check(&case, &mut log), log)
+        };
+        let (passed, log) = check(3);
+        assert!(
+            passed,
+            "a limitation refuses the program with exit 3: {log}"
+        );
+        let (passed, log) = check(1);
+        assert!(!passed, "exit 1 is wrong for a limitation");
+        assert!(log.contains("class=wrong-exit expected=3"), "{log}");
     }
 
     #[cfg(unix)]

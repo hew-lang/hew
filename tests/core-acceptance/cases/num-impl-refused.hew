@@ -1,0 +1,13 @@
+import std.math;
+
+type Meters { value: f64; }
+
+impl Num for Meters {}
+
+fn shorter<T: Num>(a: T, b: T) -> T {
+    math.min(a, b)
+}
+
+fn main() {
+    println(shorter(1.5, 2.5));
+}

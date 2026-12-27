@@ -1,0 +1,11 @@
+[[case]]
+id = "generic-collection-copy"
+intent = "A generic body copies a collection whose elements have a copy and loops over one whose elements have none"
+source = "cases/generic-collection-copy.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "3\nb\n41\ntrue\n4\nclose 1\nclose 2\ndone\n"
+exit = 0

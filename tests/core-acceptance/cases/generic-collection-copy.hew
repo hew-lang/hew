@@ -1,0 +1,51 @@
+// A generic body copies a collection whose elements have a copy, and reads one
+// whose elements have none.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"close {self.n}");
+    }
+}
+
+fn dup<T>(v: Vec<T>) -> Vec<T> {
+    v.clone()
+}
+
+fn dup_map<K: Hash + Eq>(m: HashMap<K, i64>) -> HashMap<K, i64> {
+    m.clone()
+}
+
+fn dup_set<K: Hash + Eq + Clone>(s: HashSet<K>) -> HashSet<K> {
+    s.clone()
+}
+
+fn count<T>(v: Vec<T>) -> i64 {
+    var n = 0;
+    for _ in v {
+        n += 1;
+    }
+    for _ in v.iter() {
+        n += 1;
+    }
+    n
+}
+
+fn main() {
+    println(dup([1, 2, 3]).len());
+    let names = dup(["a", "b"]);
+    println(names[1]);
+    var ages: HashMap<string, i64> = {};
+    ages.insert("ann", 41);
+    let copy = dup_map(ages);
+    println(copy["ann"]);
+    var seen: HashSet<string> = HashSet.new();
+    seen.insert("x");
+    println(dup_set(seen).contains("x"));
+    println(count([Lock { n: 1 }, Lock { n: 2 }]));
+    println("done");
+}

@@ -447,6 +447,10 @@ pub enum OpKind {
     ConstBytes { dst: u32, bytes: u32 },
     #[serde(rename = "copy_value")]
     CopyValue { dst: u32, source: u32 },
+    /// The source's `.clone()` of a shared trait object: a box of its own
+    /// holding the payload's Clone, never a share of the source's box.
+    #[serde(rename = "dyn.clone")]
+    DynClone { dst: u32, source: u32 },
     #[serde(rename = "move")]
     Move { dst: u32, source: u32 },
     #[serde(rename = "fork")]

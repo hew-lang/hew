@@ -1,0 +1,57 @@
+// A trait default's `where Self: ..` is proved for the receiver at each call
+// and at each coercion to `dyn`, so a type that holds an `Rc` cannot reach a
+// body that sends `self` to an actor, and `f"{self}"` needs `Self: Display`.
+trait Ship {
+    fn val(self) -> i64;
+
+    fn[suspends] ship(self) where Self: Send {
+        let me = self;
+        let a = actor move |n: i64| {
+            println(me.val() + n);
+        };
+        let _ = a(1);
+        stop(a);
+        stopped(a);
+    }
+
+    fn show(self) -> string where Self: Display {
+        f"<{self}>"
+    }
+}
+
+type Holder {
+    r: Rc<i64>;
+}
+
+impl Ship for Holder {
+    fn val(self) -> i64 {
+        self.r.get()
+    }
+}
+
+type Wrap<T> {
+    v: T;
+    n: i64;
+}
+
+impl<T> Ship for Wrap<T> {
+    fn val(self) -> i64 {
+        self.n
+    }
+}
+
+fn any<T: Ship>(t: T) {
+    t.ship();
+}
+
+fn through(d: dyn Ship) {
+    d.ship();
+}
+
+fn main() {
+    let shared = Rc.new(41);
+    Holder { r: shared.clone() }.ship();
+    Wrap { v: Rc.new(1), n: 6 }.ship();
+    println(Holder { r: shared.clone() }.show());
+    through(Holder { r: shared });
+}

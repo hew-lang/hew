@@ -1,0 +1,33 @@
+// An arm that only reads an actor field's payload leaves the field whole, so
+// every turn finds it and the actor closes it once.
+
+#[resource]
+type Conn {
+    id: i64;
+}
+
+impl Conn {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+actor Booth {
+    var slot: Option<Conn>;
+
+    receive fn peekid() -> i64 {
+        match slot {
+            .Some(c) => c.id,
+            .None => -1,
+        }
+    }
+}
+
+fn main() {
+    let b = spawn Booth { slot: .Some(Conn { id: 1 }) };
+    for _ in 0..2 {
+        println(b.peekid().expect("answer"));
+    }
+    stop(b);
+    stopped(b);
+}

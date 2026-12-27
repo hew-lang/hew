@@ -1,0 +1,12 @@
+[[case]]
+id = "projection-recursion-reject"
+intent = "A function recursing through its argument's associated type reaches the specialization limit"
+source = "cases/projection-recursion-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 9
+column = 32

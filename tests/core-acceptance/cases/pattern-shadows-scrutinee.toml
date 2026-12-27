@@ -1,0 +1,11 @@
+[[case]]
+id = "pattern-shadows-scrutinee"
+intent = "A pattern can reuse the name of the value it matches"
+source = "cases/pattern-shadows-scrutinee.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "unlock 1\n1\nunlock 2\n2\nunlock 3\n13\n"
+exit = 0

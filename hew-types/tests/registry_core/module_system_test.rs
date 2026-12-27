@@ -257,7 +257,7 @@ pub fn describe<T: Describable>(item: T) -> string {
 
     let inferred = output
         .call_type_args
-        .get(&SpanKey::from(&call_span))
+        .get(&SpanKey::in_module(&call_span, 0))
         .expect("imported generic call should record inferred type args");
     // The glob import PUBLISHES `Label` bare, so a bare `Label` binds to its
     // owner's QUALIFIED identity (`myapp.widgets.Label`) — the per-module-type-identity

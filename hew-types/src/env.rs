@@ -31,6 +31,99 @@ pub struct MovedPlace {
     pub moved_at: Span,
 }
 
+/// Identity of one arm that reads an enum in the place that keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LentArmId(u32);
+
+/// A place an arm matched and nothing on the current path has refilled since.
+///
+/// Lowering empties the place when it selects the arm, if the arm gives a
+/// payload away anywhere. That is known only once the arm's body is checked,
+/// so the fact stays with the place until [`TypeEnv::pop_scope`] settles it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LentPlace {
+    /// Projection steps from the binding root; empty for the whole binding.
+    pub path: PlacePath,
+    pub arm: LentArmId,
+}
+
+#[derive(Debug, Clone)]
+struct LentArm {
+    /// The binding whose place the arm matched.
+    owner: TypeBindingId,
+    /// Where the arm first gave a payload away.
+    taken: Option<CaptureTakeSite>,
+    /// The arm's names are out of scope, so `taken` is final.
+    settled: bool,
+}
+
+type LentArms = std::collections::HashMap<LentArmId, LentArm>;
+
+/// What reached a lent place before its arm gave the payload away.
+#[derive(Debug, Clone)]
+pub(crate) enum LentUseKind {
+    /// Read the place `path` of the owner.
+    Read { path: PlacePath },
+    /// Left a body whose actor state the owner is, declared at `declaration`.
+    Exit { declaration: Span },
+    /// Called an actor method that may read the owner.
+    ActorInput(crate::DefId),
+}
+
+/// A use of a place an arm lends. It stands only if the arm gives a payload
+/// away, since lowering then empties the place where the arm begins.
+#[derive(Debug, Clone)]
+pub(crate) struct LentUse {
+    pub(crate) owner: TypeBindingId,
+    pub(crate) name: Ident,
+    pub(crate) ty: Ty,
+    pub(crate) lent: LentPlace,
+    pub(crate) span: Span,
+    pub(crate) kind: LentUseKind,
+}
+
+/// The move state of a binding, on the current path or in a snapshot.
+struct MoveState<'state> {
+    is_moved: &'state mut bool,
+    moved_at: &'state mut Option<Span>,
+    moved_places: &'state mut Vec<MovedPlace>,
+    lent_places: &'state mut Vec<LentPlace>,
+}
+
+impl MoveState<'_> {
+    /// Turn each place a settled arm took into a moved one, and forget those
+    /// the arm only read.
+    fn settle(self, arms: &LentArms) {
+        let Self {
+            is_moved,
+            moved_at,
+            moved_places,
+            lent_places,
+        } = self;
+        lent_places.retain(|place| {
+            let arm = &arms[&place.arm];
+            if !arm.settled {
+                return true;
+            }
+            let Some(taken) = &arm.taken else {
+                return false;
+            };
+            if place.path.is_empty() {
+                if !*is_moved {
+                    *is_moved = true;
+                    *moved_at = Some(taken.span.clone());
+                }
+            } else if !moved_places.iter().any(|moved| moved.path == place.path) {
+                moved_places.push(MovedPlace {
+                    path: place.path.clone(),
+                    moved_at: taken.span.clone(),
+                });
+            }
+            false
+        });
+    }
+}
+
 /// A place definitely re-initialized, on the current path, since the start of
 /// each of the outermost `regions` active flow regions.
 ///
@@ -62,6 +155,20 @@ pub enum PlaceConflict {
     /// The use is a whole-value use of a partially-moved place
     /// (`h` after `h.sock`).
     WholeOfPartial,
+}
+
+/// How a use of `path` collides with the unavailable place `gone`.
+pub(crate) fn place_conflict(gone: &[String], path: &[String]) -> Option<PlaceConflict> {
+    if gone == path {
+        Some(PlaceConflict::Exact)
+    } else if path_extends(path, gone) {
+        Some(PlaceConflict::UnderMoved)
+    } else if path_extends(gone, path) {
+        Some(PlaceConflict::WholeOfPartial)
+    } else {
+        // Disjoint siblings: independent storage, independent owners.
+        None
+    }
 }
 
 /// Whether `path` is `prefix` or extends it.
@@ -177,6 +284,18 @@ fn loop_carried_moves(
     carried
 }
 
+/// Consume one strict sub-place of a binding.
+fn move_binding_place(binding: &mut Binding, path: PlacePath, span: Span) {
+    binding.capture_consumption = crate::ClosureCaptureConsumption::Consumed;
+    binding.consumed_at.get_or_insert_with(|| span.clone());
+    if !binding.moved_places.iter().any(|moved| moved.path == path) {
+        binding.moved_places.push(MovedPlace {
+            path,
+            moved_at: span,
+        });
+    }
+}
+
 /// Re-initialize `binding` at `path`: the place gets a fresh owner, which
 /// discharges every consumed place at or under it. The empty `path` also
 /// clears the whole-binding move and its close obligation.
@@ -205,6 +324,9 @@ fn reinit_binding(binding: &mut Binding, path: &[String], regions: usize) {
     binding
         .moved_places
         .retain(|moved| !path_extends(&moved.path, path));
+    binding
+        .lent_places
+        .retain(|lent| !path_extends(&lent.path, path));
     if path.is_empty() {
         binding.borrowed_value = false;
         binding.is_moved = false;
@@ -335,6 +457,17 @@ impl BindingDeclaration {
     }
 }
 
+/// Where a closure body takes a captured value, and the name it takes: the
+/// capture, or a name an arm bound out of a captured enum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureTakeSite {
+    pub name: String,
+    pub ty: Ty,
+    pub span: Span,
+    /// Whether `ty` implements `Clone`, so the body could take a copy instead.
+    pub cloneable: bool,
+}
+
 /// A binding in the type environment.
 #[derive(Debug, Clone)]
 #[expect(
@@ -371,6 +504,8 @@ pub struct Binding {
     /// `h` while leaving `h`'s other fields perfectly usable. Keyed by
     /// projection path so sibling fields stay independent.
     pub moved_places: Vec<MovedPlace>,
+    /// Places a live arm reads its payload out of. See [`LentPlace`].
+    pub lent_places: Vec<LentPlace>,
     /// The first consuming use of this binding or one of its places on any
     /// path. Unlike `moved_at`, re-initialization and ownership restores
     /// leave it set: an actor handler that consumes a state field and stores
@@ -396,6 +531,8 @@ pub struct Binding {
     /// Any-path consuming use while checking the current closure body.
     /// This is a body capability fact, independent of the current path's moves.
     pub(crate) capture_consumption: crate::ClosureCaptureConsumption,
+    /// The first take behind `capture_consumption` in the current closure body.
+    pub(crate) capture_take: Option<CaptureTakeSite>,
     /// Source span of the definition, for diagnostics. None for synthetic bindings.
     pub def_span: Option<Span>,
     /// Exact written sites for diagnostic edits; absent for synthetic bindings.
@@ -463,7 +600,36 @@ pub enum InitState {
     Assigned,
 }
 
+impl OwnershipState {
+    fn move_state(&mut self) -> MoveState<'_> {
+        MoveState {
+            is_moved: &mut self.is_moved,
+            moved_at: &mut self.moved_at,
+            moved_places: &mut self.moved_places,
+            lent_places: &mut self.lent_places,
+        }
+    }
+}
+
 impl Binding {
+    /// The first place of this binding the current path took, and where.
+    pub(crate) fn first_moved_place(&self) -> Option<(PlacePath, Span)> {
+        if self.is_moved {
+            return Some((PlacePath::new(), self.moved_at.clone()?));
+        }
+        let moved = self.moved_places.first()?;
+        Some((moved.path.clone(), moved.moved_at.clone()))
+    }
+
+    fn move_state(&mut self) -> MoveState<'_> {
+        MoveState {
+            is_moved: &mut self.is_moved,
+            moved_at: &mut self.moved_at,
+            moved_places: &mut self.moved_places,
+            lent_places: &mut self.lent_places,
+        }
+    }
+
     /// Whether this binding is a deferred actor init field.
     #[must_use]
     pub fn deferred_init(&self) -> bool {
@@ -513,6 +679,8 @@ pub struct OwnershipState {
     pub moved_at: Option<Span>,
     /// Strict sub-places consumed on this path.
     pub moved_places: Vec<MovedPlace>,
+    /// See [`Binding::lent_places`].
+    pub lent_places: Vec<LentPlace>,
     /// Where the close obligation was discharged on this path.
     pub released_at: Option<Span>,
     /// See [`Binding::loop_fresh`].
@@ -708,6 +876,8 @@ pub(crate) enum DeferredConflictKind {
 struct DeferFrame {
     actions: Vec<Arc<DeferredAction>>,
     hidden: Vec<(Ident, Binding)>,
+    /// Arms whose names this scope holds.
+    arms: Vec<LentArmId>,
 }
 
 /// Ownership state of every visible binding at one point in the control flow.
@@ -798,6 +968,13 @@ pub struct TypeEnv {
     /// taken while it is set resolve or feed that mutation (`n = n + 1`), so
     /// they do not count as observations of its result.
     mutation_root: Option<TypeBindingId>,
+    lent_arms: LentArms,
+    /// Uses of lent places whose arms are still being checked.
+    lent_uses: Vec<LentUse>,
+    /// Uses that found a place its arm took, for the checker to report.
+    refused_uses: Vec<(LentUse, CaptureTakeSite)>,
+    /// The first identity of the current body: an earlier one is a capture.
+    body_start: u32,
     next_binding_id: u32,
 }
 
@@ -819,6 +996,10 @@ impl TypeEnv {
             initialization_floors: Vec::new(),
             deadline_scope_floors: Vec::new(),
             mutation_root: None,
+            lent_arms: LentArms::new(),
+            lent_uses: Vec::new(),
+            refused_uses: Vec::new(),
+            body_start: 0,
             next_binding_id: 0,
         }
     }
@@ -844,9 +1025,171 @@ impl TypeEnv {
     /// Panics if there are no scopes to pop.
     pub fn pop_scope(&mut self) {
         self.scopes.pop().expect("cannot pop empty scope stack");
-        self.deferred_scopes
+        let frame = self
+            .deferred_scopes
             .pop()
             .expect("cannot pop empty defer-scope stack");
+        self.settle_arms(&frame.arms);
+    }
+
+    /// Open an arm in the current scope that reads the place `path` of
+    /// `owner` in place.
+    pub(crate) fn lend_place(&mut self, owner: TypeBindingId, path: PlacePath) -> LentArmId {
+        let arm = LentArmId(self.next_binding_id().0);
+        self.lent_arms.insert(
+            arm,
+            LentArm {
+                owner,
+                taken: None,
+                settled: false,
+            },
+        );
+        if let Some(frame) = self.deferred_scopes.last_mut() {
+            frame.arms.push(arm);
+        }
+        if let Some(binding) = self.binding_by_id_mut(owner) {
+            binding.lent_places.push(LentPlace { path, arm });
+        }
+        arm
+    }
+
+    /// Record that `arm` gives away a payload of `owner`. The place is empty
+    /// from here on unless this path has refilled it since the arm began.
+    pub(crate) fn take_lent_place(
+        &mut self,
+        owner: TypeBindingId,
+        path: &[String],
+        arm: LentArmId,
+        site: CaptureTakeSite,
+    ) {
+        let span = site.span.clone();
+        if let Some(arm) = self.lent_arms.get_mut(&arm) {
+            arm.taken.get_or_insert(site);
+        }
+        let Some(binding) = self.binding_by_id_mut(owner) else {
+            return;
+        };
+        binding.consumed_at.get_or_insert_with(|| span.clone());
+        let lent = binding.lent_places.len();
+        binding.lent_places.retain(|place| place.arm != arm);
+        if binding.lent_places.len() != lent {
+            self.move_by_id(owner, path.to_vec(), span);
+        }
+    }
+
+    /// The payload an arm gave away at `span` out of `owner`.
+    pub(crate) fn payload_taken_at(
+        &self,
+        owner: TypeBindingId,
+        span: &Span,
+    ) -> Option<&CaptureTakeSite> {
+        self.lent_arms
+            .values()
+            .filter(|arm| arm.owner == owner)
+            .filter_map(|arm| arm.taken.as_ref())
+            .find(|taken| taken.span == *span)
+    }
+
+    /// Note a use of `owner` that finds `lent` empty if its arm takes.
+    pub(crate) fn note_lent_use(
+        &mut self,
+        owner: TypeBindingId,
+        lent: LentPlace,
+        span: &Span,
+        kind: LentUseKind,
+    ) {
+        let Some((name, binding)) = self.binding_name_by_id(owner) else {
+            return;
+        };
+        self.lent_uses.push(LentUse {
+            owner,
+            name: *name,
+            ty: binding.ty.clone(),
+            lent,
+            span: span.clone(),
+            kind,
+        });
+    }
+
+    /// Note a read of the place `path` of `owner` that collides with a lent
+    /// one. `projection_base` marks a read that only projects further.
+    pub(crate) fn note_lent_read(
+        &mut self,
+        owner: TypeBindingId,
+        path: &[String],
+        span: &Span,
+        projection_base: bool,
+    ) {
+        let Some(binding) = self.binding_by_id(owner) else {
+            return;
+        };
+        let lent: Vec<_> = binding
+            .lent_places
+            .iter()
+            .filter(|lent| {
+                // The root's own read reports a whole-value move once.
+                (!lent.path.is_empty() || path.is_empty())
+                    && place_conflict(&lent.path, path).is_some_and(|conflict| {
+                        conflict != PlaceConflict::WholeOfPartial || !projection_base
+                    })
+            })
+            .cloned()
+            .collect();
+        for lent in lent {
+            let kind = LentUseKind::Read {
+                path: path.to_vec(),
+            };
+            self.note_lent_use(owner, lent, span, kind);
+        }
+    }
+
+    /// Uses the arms that ended since the last call refuse, with the take that
+    /// emptied the place each one found.
+    pub(crate) fn take_refused_uses(&mut self) -> Vec<(LentUse, CaptureTakeSite)> {
+        std::mem::take(&mut self.refused_uses)
+    }
+
+    /// The places of `binding` an arm of the current body lends.
+    pub(crate) fn places_lent_here(&self, binding: &Binding) -> Vec<LentPlace> {
+        binding
+            .lent_places
+            .iter()
+            .filter(|lent| lent.arm.0 >= self.body_start)
+            .cloned()
+            .collect()
+    }
+
+    /// Retire arms whose names went out of scope: every place one of them took
+    /// is empty on each path that has not refilled it.
+    fn settle_arms(&mut self, arms: &[LentArmId]) {
+        if arms.is_empty() {
+            return;
+        }
+        for arm in arms {
+            if let Some(arm) = self.lent_arms.get_mut(arm) {
+                arm.settled = true;
+            }
+        }
+        for binding in self.scopes.iter_mut().flat_map(IndexMap::values_mut) {
+            binding.move_state().settle(&self.lent_arms);
+        }
+        for used in std::mem::take(&mut self.lent_uses) {
+            let arm = &self.lent_arms[&used.lent.arm];
+            if !arm.settled {
+                self.lent_uses.push(used);
+            } else if let Some(taken) = &arm.taken {
+                self.refused_uses.push((used, taken.clone()));
+            }
+        }
+    }
+
+    /// `snapshot` with the arms that ended since it was taken settled.
+    fn settled_snapshot(&self, snapshot: &OwnershipSnapshot) -> OwnershipSnapshot {
+        let mut snapshot = snapshot.clone();
+        for state in snapshot.states.values_mut() {
+            state.move_state().settle(&self.lent_arms);
+        }
+        snapshot
     }
 
     /// Lift the innermost scope off the stack, bindings and defers intact,
@@ -1070,6 +1413,9 @@ impl TypeEnv {
         if body_completes {
             frame.back_edges.push(completion.clone());
         }
+        for edge in &mut frame.back_edges {
+            *edge = self.settled_snapshot(edge);
+        }
         let site = &frame.candidate_site;
         let value_candidates = region.entry.states.iter().map(|(id, entry)| {
                 let mut candidates = entry.value_candidates.clone();
@@ -1161,6 +1507,7 @@ impl TypeEnv {
             binding.is_moved = false;
             binding.moved_at = None;
             binding.moved_places.clear();
+            binding.lent_places.clear();
             binding.released_at = None;
         }
         self.regions.push(FlowRegion {
@@ -1239,6 +1586,7 @@ impl TypeEnv {
         for action in actions {
             for exposed in &action.uses {
                 self.note_use_by_id(exposed.binding, &exposed.path, &exposed.span, exposed.kind);
+                self.note_deferred_lent_use(exposed);
                 let Some((name, binding)) = self.action_binding(exposed.binding, &mut hidden)
                 else {
                     continue;
@@ -1261,6 +1609,37 @@ impl TypeEnv {
             }
         }
         conflicts
+    }
+
+    fn note_deferred_lent_use(&mut self, exposed: &ExposedUse) {
+        match exposed.kind {
+            PlaceUse::Read { projection_base } => self.note_lent_read(
+                exposed.binding,
+                &exposed.path,
+                &exposed.span,
+                projection_base,
+            ),
+            PlaceUse::ActorInput(method) => {
+                self.note_lent_input(exposed.binding, method, &exposed.span);
+            }
+            PlaceUse::Consume | PlaceUse::Release => {}
+        }
+    }
+
+    /// Note a call of `method` that may read `owner` while an arm lends it.
+    pub(crate) fn note_lent_input(
+        &mut self,
+        owner: TypeBindingId,
+        method: crate::DefId,
+        span: &Span,
+    ) {
+        let lent = self
+            .binding_by_id(owner)
+            .map(|binding| binding.lent_places.clone())
+            .unwrap_or_default();
+        for lent in lent {
+            self.note_lent_use(owner, lent, span, LentUseKind::ActorInput(method));
+        }
     }
 
     /// The binding an action names: visible, or hidden by a redeclaration in
@@ -1328,6 +1707,7 @@ impl TypeEnv {
                 init_state: InitState::Assigned,
                 moved_at: None,
                 moved_places: Vec::new(),
+                lent_places: Vec::new(),
                 consumed_at: None,
                 released_at: None,
                 loop_fresh: Vec::new(),
@@ -1335,6 +1715,7 @@ impl TypeEnv {
                 observing_reads: 0,
                 mutation: MutationState::Unwritten,
                 capture_consumption: crate::ClosureCaptureConsumption::Retained,
+                capture_take: None,
                 declaration: None,
                 def_span: None,
                 shadow_span: None,
@@ -1458,6 +1839,7 @@ impl TypeEnv {
                 init_state: InitState::Assigned,
                 moved_at: None,
                 moved_places: Vec::new(),
+                lent_places: Vec::new(),
                 consumed_at: None,
                 released_at: None,
                 loop_fresh: Vec::new(),
@@ -1465,6 +1847,7 @@ impl TypeEnv {
                 observing_reads: 0,
                 mutation: MutationState::Unwritten,
                 capture_consumption: crate::ClosureCaptureConsumption::Retained,
+                capture_take: None,
                 declaration: None,
                 def_span: Some(span.clone()),
                 shadow_span: Some(span),
@@ -1567,6 +1950,7 @@ impl TypeEnv {
                 init_state: InitState::Assigned,
                 moved_at: None,
                 moved_places: Vec::new(),
+                lent_places: Vec::new(),
                 consumed_at: None,
                 released_at: None,
                 loop_fresh: Vec::new(),
@@ -1574,6 +1958,7 @@ impl TypeEnv {
                 observing_reads: 0,
                 mutation: MutationState::Unwritten,
                 capture_consumption: crate::ClosureCaptureConsumption::Retained,
+                capture_take: None,
                 declaration: None,
                 def_span: None,
                 shadow_span: Some(span),
@@ -1592,6 +1977,7 @@ impl TypeEnv {
         // A closure body may run after the enclosing deadline scope has ended.
         environment.deadline_scope_floors.clear();
         environment.mutation_root = None;
+        environment.body_start = environment.next_binding_id;
         for frame in &mut environment.deferred_scopes {
             *frame = DeferFrame::default();
         }
@@ -1602,6 +1988,8 @@ impl TypeEnv {
             binding.is_mutable = true;
             binding.mutation = MutationState::Unwritten;
             binding.capture_consumption = crate::ClosureCaptureConsumption::Retained;
+            binding.capture_take = None;
+            binding.consumed_at = None;
             binding.loop_fresh.clear();
         }
         environment
@@ -1611,6 +1999,9 @@ impl TypeEnv {
     /// its private mutations or invocation-time moves to the enclosing scope.
     pub(crate) fn merge_closure_reads(&mut self, body: &Self) {
         self.next_binding_id = body.next_binding_id;
+        // An enclosing arm decides the uses the body made of what it lends.
+        self.lent_uses.clone_from(&body.lent_uses);
+        self.refused_uses.clone_from(&body.refused_uses);
         for binding in self.scopes.iter_mut().flat_map(IndexMap::values_mut) {
             if let Some(checked) = body.binding_by_id(binding.id) {
                 let captured = checked.read_count > binding.read_count;
@@ -1642,6 +2033,22 @@ impl TypeEnv {
             .find(|binding| binding.id == id)
     }
 
+    /// The name and type of the binding `id`.
+    pub(crate) fn named_binding(&self, id: TypeBindingId) -> Option<(String, Ty)> {
+        self.scopes
+            .iter()
+            .flatten()
+            .find(|(_, binding)| binding.id == id)
+            .map(|(name, binding)| (name.name.as_str().to_string(), binding.ty.clone()))
+    }
+
+    /// Record where a closure body takes `id`, keeping the first place.
+    pub(crate) fn note_capture_take(&mut self, id: TypeBindingId, take: CaptureTakeSite) {
+        if let Some(binding) = self.binding_by_id_mut(id) {
+            binding.capture_take.get_or_insert(take);
+        }
+    }
+
     /// Mark a variable as moved, returning `true` if found.
     pub fn mark_moved(&mut self, name: hew_parser::ast::Ident, span: Span) -> bool {
         for scope in self.scopes.iter_mut().rev() {
@@ -1656,18 +2063,45 @@ impl TypeEnv {
         false
     }
 
-    /// Mark a binding as moved by its stable [`TypeBindingId`].
-    pub(crate) fn mark_moved_by_id(&mut self, id: TypeBindingId, span: Span) -> bool {
-        for scope in self.scopes.iter_mut().rev() {
-            if let Some(binding) = scope.values_mut().find(|binding| binding.id == id) {
-                binding.capture_consumption = crate::ClosureCaptureConsumption::Consumed;
-                binding.is_moved = true;
-                binding.consumed_at.get_or_insert_with(|| span.clone());
-                binding.moved_at = Some(span);
-                return true;
-            }
+    /// Record that a closure body gives up the binding it captured.
+    pub(crate) fn mark_capture_consumed(&mut self, id: TypeBindingId) {
+        if let Some(binding) = self.binding_by_id_mut(id) {
+            binding.capture_consumption = crate::ClosureCaptureConsumption::Consumed;
         }
-        false
+    }
+
+    /// Mark a binding as moved by its stable [`TypeBindingId`].
+    pub(crate) fn mark_moved_by_id(&mut self, id: TypeBindingId, span: Span) {
+        if let Some(binding) = self.binding_by_id_mut(id) {
+            binding.capture_consumption = crate::ClosureCaptureConsumption::Consumed;
+            binding.is_moved = true;
+            binding.consumed_at.get_or_insert_with(|| span.clone());
+            binding.moved_at = Some(span);
+        }
+    }
+
+    /// Mark a place of the binding `id` moved: the whole for an empty path.
+    pub(crate) fn move_by_id(&mut self, id: TypeBindingId, path: PlacePath, span: Span) {
+        if path.is_empty() {
+            self.mark_moved_by_id(id, span);
+        } else if let Some(binding) = self.binding_by_id_mut(id) {
+            move_binding_place(binding, path, span);
+        }
+    }
+
+    fn binding_by_id_mut(&mut self, id: TypeBindingId) -> Option<&mut Binding> {
+        self.scopes
+            .iter_mut()
+            .rev()
+            .flat_map(IndexMap::values_mut)
+            .find(|binding| binding.id == id)
+    }
+
+    /// The scope depth `id` was defined at.
+    pub(crate) fn binding_depth(&self, id: TypeBindingId) -> Option<usize> {
+        self.scopes
+            .iter()
+            .position(|scope| scope.values().any(|binding| binding.id == id))
     }
 
     /// Snapshot and reset per-body capture observation state on all currently
@@ -1740,14 +2174,7 @@ impl TypeEnv {
         debug_assert!(!path.is_empty(), "empty place path is `mark_moved`");
         for scope in self.scopes.iter_mut().rev() {
             if let Some(binding) = scope.get_mut(&name) {
-                binding.capture_consumption = crate::ClosureCaptureConsumption::Consumed;
-                binding.consumed_at.get_or_insert_with(|| span.clone());
-                if !binding.moved_places.iter().any(|m| m.path == path) {
-                    binding.moved_places.push(MovedPlace {
-                        path,
-                        moved_at: span,
-                    });
-                }
+                move_binding_place(binding, path, span);
                 return true;
             }
         }
@@ -1768,16 +2195,7 @@ impl TypeEnv {
     ) -> Option<(PlaceConflict, PlacePath, Span)> {
         let binding = self.lookup_ref(name)?;
         binding.moved_places.iter().find_map(|moved| {
-            let kind = if moved.path == path {
-                PlaceConflict::Exact
-            } else if path_extends(path, &moved.path) {
-                PlaceConflict::UnderMoved
-            } else if path_extends(&moved.path, path) {
-                PlaceConflict::WholeOfPartial
-            } else {
-                // Disjoint siblings: independent storage, independent owners.
-                return None;
-            };
+            let kind = place_conflict(&moved.path, path)?;
             Some((kind, moved.path.clone(), moved.moved_at.clone()))
         })
     }
@@ -1874,6 +2292,7 @@ impl TypeEnv {
                         init_state: binding.init_state,
                         moved_at: binding.moved_at.clone(),
                         moved_places: binding.moved_places.clone(),
+                        lent_places: binding.lent_places.clone(),
                         released_at: binding.released_at.clone(),
                         loop_fresh: binding.loop_fresh.clone(),
                     },
@@ -1889,7 +2308,7 @@ impl TypeEnv {
     /// Bindings created after the snapshot are absent from it and are left
     /// alone, as are lint accumulators on every binding.
     pub fn restore_ownership(&mut self, snap: &OwnershipSnapshot) {
-        Self::apply_ownership(&mut self.scopes, &snap.states);
+        Self::apply_ownership(&mut self.scopes, &snap.states, &self.lent_arms);
     }
 
     /// Apply only the moves introduced by a selected pattern. Guards run
@@ -1920,6 +2339,11 @@ impl TypeEnv {
                     binding.moved_places.push(place.clone());
                 }
             }
+            for lent in &selected.lent_places {
+                if !before.lent_places.contains(lent) && !binding.lent_places.contains(lent) {
+                    binding.lent_places.push(lent.clone());
+                }
+            }
         }
     }
 
@@ -1939,6 +2363,11 @@ impl TypeEnv {
         entry: &OwnershipSnapshot,
         exits: &[OwnershipSnapshot],
     ) -> OwnershipJoin {
+        let settled: Vec<_> = exits
+            .iter()
+            .map(|exit| self.settled_snapshot(exit))
+            .collect();
+        let exits = settled.as_slice();
         let mut merged: IndexMap<TypeBindingId, OwnershipState> =
             IndexMap::with_capacity(entry.states.len());
         let mut conflicts = Vec::new();
@@ -1974,6 +2403,11 @@ impl TypeEnv {
                         state.moved_places.push(place.clone());
                     }
                 }
+                for lent in &exit_state.lent_places {
+                    if !state.lent_places.contains(lent) {
+                        state.lent_places.push(lent.clone());
+                    }
+                }
                 if state.released_at.is_none() {
                     state.released_at.clone_from(&exit_state.released_at);
                 }
@@ -1997,14 +2431,14 @@ impl TypeEnv {
                         && exit.init_state == InitState::Assigned
                     {
                         let mut residual = binding.clone();
-                        Self::apply_binding_ownership(&mut residual, exit);
+                        Self::apply_binding_ownership(&mut residual, exit, &self.lent_arms);
                         cleanup.push(residual);
                     }
                 }
             }
             merged.insert(*id, state);
         }
-        Self::apply_ownership(&mut self.scopes, &merged);
+        Self::apply_ownership(&mut self.scopes, &merged, &self.lent_arms);
         conflicts.sort_unstable_by_key(|id| id.0);
         conflicts.dedup();
         OwnershipJoin { conflicts, cleanup }
@@ -2013,17 +2447,18 @@ impl TypeEnv {
     fn apply_ownership(
         scopes: &mut [IndexMap<Ident, Binding>],
         states: &IndexMap<TypeBindingId, OwnershipState>,
+        arms: &LentArms,
     ) {
         for scope in scopes.iter_mut() {
             for binding in scope.values_mut() {
                 if let Some(state) = states.get(&binding.id) {
-                    Self::apply_binding_ownership(binding, state);
+                    Self::apply_binding_ownership(binding, state, arms);
                 }
             }
         }
     }
 
-    fn apply_binding_ownership(binding: &mut Binding, state: &OwnershipState) {
+    fn apply_binding_ownership(binding: &mut Binding, state: &OwnershipState, arms: &LentArms) {
         binding.value_candidates.clone_from(&state.value_candidates);
         binding
             .parameter_replacements
@@ -2033,8 +2468,10 @@ impl TypeEnv {
         binding.init_state = state.init_state;
         binding.moved_at.clone_from(&state.moved_at);
         binding.moved_places.clone_from(&state.moved_places);
+        binding.lent_places.clone_from(&state.lent_places);
         binding.released_at.clone_from(&state.released_at);
         binding.loop_fresh.clone_from(&state.loop_fresh);
+        binding.move_state().settle(arms);
     }
 
     /// Mark a variable as written (reassigned after definition).
@@ -2093,9 +2530,11 @@ impl TypeEnv {
     )]
     pub fn pop_scope_with_warnings(&mut self) -> Vec<ScopeWarning> {
         let scope = self.scopes.pop().expect("cannot pop empty scope stack");
-        self.deferred_scopes
+        let frame = self
+            .deferred_scopes
             .pop()
             .expect("cannot pop empty defer-scope stack");
+        self.settle_arms(&frame.arms);
         let mut warnings = Vec::new();
         for (name, binding) in &scope {
             if name.name.as_str().starts_with('_') {
@@ -2390,6 +2829,10 @@ impl TypeEnv {
         {
             binding.value_candidates = candidates;
         }
+    }
+
+    pub(crate) fn visible_names(&self) -> impl Iterator<Item = (&Ident, &Binding)> {
+        self.scopes.iter().flat_map(IndexMap::iter)
     }
 
     pub(crate) fn visible_bindings(&self) -> impl Iterator<Item = &Binding> {

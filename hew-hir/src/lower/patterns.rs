@@ -152,6 +152,15 @@ pub(super) enum PatternArmBody<'a> {
     /// body. `lower_let_else` destructures the packed value back into fresh
     /// bindings that escape into the enclosing scope.
     Bindings(Span),
+    /// The statements after a `let PAT = expr else { ... }` whose names read
+    /// the scrutinee in place, and the block's tail.
+    Rest {
+        stmts: &'a [Spanned<Stmt>],
+        tail: Option<&'a Spanned<Expr>>,
+        expected_ty: &'a ResolvedTy,
+        close: Option<Span>,
+        span: Span,
+    },
 }
 
 /// What a pattern condition does when an operand fails: run `if let`'s `else`
@@ -176,7 +185,7 @@ impl PatternArm<'_> {
         match &self.body {
             PatternArmBody::Expr(expr) => expr.1.end,
             PatternArmBody::Condition { body_span, .. } => body_span.end,
-            PatternArmBody::Bindings(span) => span.end,
+            PatternArmBody::Rest { span, .. } | PatternArmBody::Bindings(span) => span.end,
         }
     }
 }
@@ -852,39 +861,20 @@ impl LowerCtx<'_> {
     ) -> (Vec<HirStmt>, bool) {
         let mut prelude = Vec::new();
         let mut had_error = false;
-        let field_tys = self
-            .lookup_variant_ctor(ctor_name, Some(scrutinee_ty))
-            .map(|(type_name, _, kind)| match kind {
-                HirVariantKind::Tuple(field_tys) => {
-                    let scrutinee_args = match scrutinee_ty {
-                        ResolvedTy::Named { args, .. } => args.as_slice(),
-                        _ => &[],
-                    };
-                    let type_params = self
-                        .enum_type_params
-                        .get(&type_name)
-                        .cloned()
-                        .unwrap_or_default();
-                    if type_params.len() == scrutinee_args.len() {
-                        field_tys
-                            .iter()
-                            .map(|ty| substitute_type_params(ty, &type_params, scrutinee_args))
-                            .collect()
-                    } else {
-                        field_tys.clone()
-                    }
-                }
-                HirVariantKind::Unit | HirVariantKind::Struct(_) => Vec::new(),
-            })
-            .unwrap_or_default();
         for (field_idx, (sub_pat, sub_span)) in sub_patterns.iter().enumerate() {
             if !payload_aggregate_subpattern(sub_pat)
                 || nested.iter().any(|pattern| pattern.field_idx == field_idx)
             {
                 continue;
             }
-            let Some(field_ty) = field_tys.get(field_idx).cloned() else {
-                continue;
+            let field_ty = match self.instantiated_variant_fields(ctor_name, scrutinee_ty) {
+                Ok(mut fields) if field_idx < fields.len() => fields.swap_remove(field_idx).1,
+                Ok(_) => continue,
+                Err(reason) => {
+                    self.missing_checked_fact(sub_span.clone(), reason, owning_pass);
+                    had_error = true;
+                    continue;
+                }
             };
             let Ok(field_idx_u32) = u32::try_from(field_idx) else {
                 self.missing_checked_fact(
@@ -933,38 +923,6 @@ impl LowerCtx<'_> {
     ) -> (Vec<HirStmt>, bool) {
         let mut prelude = Vec::new();
         let mut had_error = false;
-        // Declared struct-variant fields in declaration order, with generic
-        // type params substituted from the scrutinee's type args.
-        let field_decls: Vec<(String, ResolvedTy)> = self
-            .lookup_variant_ctor(variant_name, Some(scrutinee_ty))
-            .map(|(type_name, _, kind)| match kind {
-                HirVariantKind::Struct(field_decls) => {
-                    let scrutinee_args = match scrutinee_ty {
-                        ResolvedTy::Named { args, .. } => args.as_slice(),
-                        _ => &[],
-                    };
-                    let type_params = self
-                        .enum_type_params
-                        .get(&type_name)
-                        .cloned()
-                        .unwrap_or_default();
-                    if type_params.len() == scrutinee_args.len() {
-                        field_decls
-                            .iter()
-                            .map(|(name, ty)| {
-                                (
-                                    name.clone(),
-                                    substitute_type_params(ty, &type_params, scrutinee_args),
-                                )
-                            })
-                            .collect()
-                    } else {
-                        field_decls.clone()
-                    }
-                }
-                HirVariantKind::Unit | HirVariantKind::Tuple(_) => Vec::new(),
-            })
-            .unwrap_or_default();
         for pf in fields {
             let Some((sub_pat, sub_span)) = &pf.pattern else {
                 continue;
@@ -972,11 +930,18 @@ impl LowerCtx<'_> {
             if !payload_aggregate_subpattern(sub_pat) {
                 continue;
             }
-            let Some((field_idx, field_ty)) = field_decls
-                .iter()
+            let field_decls = match self.instantiated_variant_fields(variant_name, scrutinee_ty) {
+                Ok(fields) => fields,
+                Err(reason) => {
+                    self.missing_checked_fact(sub_span.clone(), reason, owning_pass);
+                    had_error = true;
+                    continue;
+                }
+            };
+            let Some((field_idx, (_, field_ty))) = field_decls
+                .into_iter()
                 .enumerate()
                 .find(|(_, (name, _))| name == pf.name.name.as_str())
-                .map(|(idx, (_, ty))| (idx, ty.clone()))
             else {
                 continue;
             };
@@ -1629,6 +1594,24 @@ impl LowerCtx<'_> {
                 block_result_ty,
                 body_span,
             ),
+            PatternArmBody::Rest {
+                stmts,
+                tail,
+                expected_ty,
+                close,
+                span,
+            } => {
+                let mut block = self.lower_block_items(stmts, *tail, expected_ty, close.clone());
+                block.continues = true;
+                HirExpr {
+                    node: self.ids.node(),
+                    site: self.ids.site(),
+                    ty: block.ty.clone(),
+                    intent: IntentKind::Read,
+                    kind: HirExprKind::Block(block),
+                    span: span.clone(),
+                }
+            }
             PatternArmBody::Bindings(span) => {
                 self.pack_arm_bindings(bindings, nested, body_prelude, span.clone())
             }

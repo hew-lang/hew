@@ -1,0 +1,31 @@
+import std.math;
+import std.vec;
+
+fn opaque(text: string) -> f64 {
+    text.to_float().expect("a float literal")
+}
+
+fn hex(x: f64) -> string {
+    if x.to_bits() == 0x7ff8_0000_0000_0000 {
+        "+nan"
+    } else if x.to_bits() == 0xfff8_0000_0000_0000 {
+        "-nan"
+    } else {
+        f"{x}"
+    }
+}
+
+fn main() {
+    let positive = math.from_bits(0x7ff8_0000_0000_0000);
+    let negative = math.from_bits(0xfff8_0000_0000_0000);
+    // Runtime NaNs of both signs, so neither the optimiser nor the engine
+    // can choose between them early.
+    let zero = opaque("0.0");
+    let runtime_positive = math.from_bits(positive.to_bits() + (zero as u64));
+    let runtime_negative = math.from_bits(negative.to_bits() + (zero as u64));
+    println(f"{hex(math.min(negative, positive))} {hex(math.min(positive, negative))} {hex(math.max(negative, positive))} {hex(math.max(positive, negative))}");
+    println(f"{hex(math.min(runtime_negative, runtime_positive))} {hex(math.min(runtime_positive, runtime_negative))} {hex(math.max(runtime_negative, runtime_positive))} {hex(math.max(runtime_positive, runtime_negative))}");
+    let low = vec.min([runtime_negative, runtime_positive]) ?? 0.0;
+    let high = vec.max([runtime_positive, runtime_negative]) ?? 0.0;
+    println(f"{hex(low)} {hex(high)}");
+}

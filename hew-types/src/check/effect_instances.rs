@@ -193,9 +193,7 @@ impl Checker {
         actuals: &Actuals,
     ) -> Option<(crate::DefId, Actuals)> {
         let receiver_ty = self
-            .subst
-            .resolve(raw_receiver)
-            .substitute_type_params_parallel(actuals)
+            .instantiate_schema_type(&self.subst.resolve(raw_receiver), actuals)
             .materialize_literal_defaults();
         // Invocation receivers retain their inference-time types.
         // Apply the settled numeric defaults before crossing the
@@ -205,9 +203,7 @@ impl Checker {
             .iter()
             .map(|ty| {
                 let ty = self
-                    .subst
-                    .resolve(ty)
-                    .substitute_type_params_parallel(actuals)
+                    .instantiate_schema_type(&self.subst.resolve(ty), actuals)
                     .materialize_literal_defaults();
                 crate::ResolvedTy::from_ty(&ty).ok()
             })

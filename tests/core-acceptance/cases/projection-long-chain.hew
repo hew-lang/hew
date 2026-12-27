@@ -1,0 +1,1045 @@
+// Growth is counted along one chain of calls that need longer types, so a
+// program with many generic functions does not reach the limit.
+trait Source {
+    type Item: Clone;
+    fn get(self) -> Self.Item;
+}
+
+impl Source for i64 {
+    type Item = i64;
+    fn get(self) -> i64 {
+        self
+    }
+}
+
+fn f0<S: Source>(source: S) -> S.Item {
+    source.get().clone()
+}
+
+fn f1<S: Source>(source: S) -> S.Item {
+    f0(source)
+}
+
+fn f2<S: Source>(source: S) -> S.Item {
+    f1(source)
+}
+
+fn f3<S: Source>(source: S) -> S.Item {
+    f2(source)
+}
+
+fn f4<S: Source>(source: S) -> S.Item {
+    f3(source)
+}
+
+fn f5<S: Source>(source: S) -> S.Item {
+    f4(source)
+}
+
+fn f6<S: Source>(source: S) -> S.Item {
+    f5(source)
+}
+
+fn f7<S: Source>(source: S) -> S.Item {
+    f6(source)
+}
+
+fn f8<S: Source>(source: S) -> S.Item {
+    f7(source)
+}
+
+fn f9<S: Source>(source: S) -> S.Item {
+    f8(source)
+}
+
+fn f10<S: Source>(source: S) -> S.Item {
+    f9(source)
+}
+
+fn f11<S: Source>(source: S) -> S.Item {
+    f10(source)
+}
+
+fn f12<S: Source>(source: S) -> S.Item {
+    f11(source)
+}
+
+fn f13<S: Source>(source: S) -> S.Item {
+    f12(source)
+}
+
+fn f14<S: Source>(source: S) -> S.Item {
+    f13(source)
+}
+
+fn f15<S: Source>(source: S) -> S.Item {
+    f14(source)
+}
+
+fn f16<S: Source>(source: S) -> S.Item {
+    f15(source)
+}
+
+fn f17<S: Source>(source: S) -> S.Item {
+    f16(source)
+}
+
+fn f18<S: Source>(source: S) -> S.Item {
+    f17(source)
+}
+
+fn f19<S: Source>(source: S) -> S.Item {
+    f18(source)
+}
+
+fn f20<S: Source>(source: S) -> S.Item {
+    f19(source)
+}
+
+fn f21<S: Source>(source: S) -> S.Item {
+    f20(source)
+}
+
+fn f22<S: Source>(source: S) -> S.Item {
+    f21(source)
+}
+
+fn f23<S: Source>(source: S) -> S.Item {
+    f22(source)
+}
+
+fn f24<S: Source>(source: S) -> S.Item {
+    f23(source)
+}
+
+fn f25<S: Source>(source: S) -> S.Item {
+    f24(source)
+}
+
+fn f26<S: Source>(source: S) -> S.Item {
+    f25(source)
+}
+
+fn f27<S: Source>(source: S) -> S.Item {
+    f26(source)
+}
+
+fn f28<S: Source>(source: S) -> S.Item {
+    f27(source)
+}
+
+fn f29<S: Source>(source: S) -> S.Item {
+    f28(source)
+}
+
+fn f30<S: Source>(source: S) -> S.Item {
+    f29(source)
+}
+
+fn f31<S: Source>(source: S) -> S.Item {
+    f30(source)
+}
+
+fn f32<S: Source>(source: S) -> S.Item {
+    f31(source)
+}
+
+fn f33<S: Source>(source: S) -> S.Item {
+    f32(source)
+}
+
+fn f34<S: Source>(source: S) -> S.Item {
+    f33(source)
+}
+
+fn f35<S: Source>(source: S) -> S.Item {
+    f34(source)
+}
+
+fn f36<S: Source>(source: S) -> S.Item {
+    f35(source)
+}
+
+fn f37<S: Source>(source: S) -> S.Item {
+    f36(source)
+}
+
+fn f38<S: Source>(source: S) -> S.Item {
+    f37(source)
+}
+
+fn f39<S: Source>(source: S) -> S.Item {
+    f38(source)
+}
+
+fn f40<S: Source>(source: S) -> S.Item {
+    f39(source)
+}
+
+fn f41<S: Source>(source: S) -> S.Item {
+    f40(source)
+}
+
+fn f42<S: Source>(source: S) -> S.Item {
+    f41(source)
+}
+
+fn f43<S: Source>(source: S) -> S.Item {
+    f42(source)
+}
+
+fn f44<S: Source>(source: S) -> S.Item {
+    f43(source)
+}
+
+fn f45<S: Source>(source: S) -> S.Item {
+    f44(source)
+}
+
+fn f46<S: Source>(source: S) -> S.Item {
+    f45(source)
+}
+
+fn f47<S: Source>(source: S) -> S.Item {
+    f46(source)
+}
+
+fn f48<S: Source>(source: S) -> S.Item {
+    f47(source)
+}
+
+fn f49<S: Source>(source: S) -> S.Item {
+    f48(source)
+}
+
+fn f50<S: Source>(source: S) -> S.Item {
+    f49(source)
+}
+
+fn f51<S: Source>(source: S) -> S.Item {
+    f50(source)
+}
+
+fn f52<S: Source>(source: S) -> S.Item {
+    f51(source)
+}
+
+fn f53<S: Source>(source: S) -> S.Item {
+    f52(source)
+}
+
+fn f54<S: Source>(source: S) -> S.Item {
+    f53(source)
+}
+
+fn f55<S: Source>(source: S) -> S.Item {
+    f54(source)
+}
+
+fn f56<S: Source>(source: S) -> S.Item {
+    f55(source)
+}
+
+fn f57<S: Source>(source: S) -> S.Item {
+    f56(source)
+}
+
+fn f58<S: Source>(source: S) -> S.Item {
+    f57(source)
+}
+
+fn f59<S: Source>(source: S) -> S.Item {
+    f58(source)
+}
+
+fn f60<S: Source>(source: S) -> S.Item {
+    f59(source)
+}
+
+fn f61<S: Source>(source: S) -> S.Item {
+    f60(source)
+}
+
+fn f62<S: Source>(source: S) -> S.Item {
+    f61(source)
+}
+
+fn f63<S: Source>(source: S) -> S.Item {
+    f62(source)
+}
+
+fn f64<S: Source>(source: S) -> S.Item {
+    f63(source)
+}
+
+fn f65<S: Source>(source: S) -> S.Item {
+    f64(source)
+}
+
+fn f66<S: Source>(source: S) -> S.Item {
+    f65(source)
+}
+
+fn f67<S: Source>(source: S) -> S.Item {
+    f66(source)
+}
+
+fn f68<S: Source>(source: S) -> S.Item {
+    f67(source)
+}
+
+fn f69<S: Source>(source: S) -> S.Item {
+    f68(source)
+}
+
+fn f70<S: Source>(source: S) -> S.Item {
+    f69(source)
+}
+
+fn f71<S: Source>(source: S) -> S.Item {
+    f70(source)
+}
+
+fn f72<S: Source>(source: S) -> S.Item {
+    f71(source)
+}
+
+fn f73<S: Source>(source: S) -> S.Item {
+    f72(source)
+}
+
+fn f74<S: Source>(source: S) -> S.Item {
+    f73(source)
+}
+
+fn f75<S: Source>(source: S) -> S.Item {
+    f74(source)
+}
+
+fn f76<S: Source>(source: S) -> S.Item {
+    f75(source)
+}
+
+fn f77<S: Source>(source: S) -> S.Item {
+    f76(source)
+}
+
+fn f78<S: Source>(source: S) -> S.Item {
+    f77(source)
+}
+
+fn f79<S: Source>(source: S) -> S.Item {
+    f78(source)
+}
+
+fn f80<S: Source>(source: S) -> S.Item {
+    f79(source)
+}
+
+fn f81<S: Source>(source: S) -> S.Item {
+    f80(source)
+}
+
+fn f82<S: Source>(source: S) -> S.Item {
+    f81(source)
+}
+
+fn f83<S: Source>(source: S) -> S.Item {
+    f82(source)
+}
+
+fn f84<S: Source>(source: S) -> S.Item {
+    f83(source)
+}
+
+fn f85<S: Source>(source: S) -> S.Item {
+    f84(source)
+}
+
+fn f86<S: Source>(source: S) -> S.Item {
+    f85(source)
+}
+
+fn f87<S: Source>(source: S) -> S.Item {
+    f86(source)
+}
+
+fn f88<S: Source>(source: S) -> S.Item {
+    f87(source)
+}
+
+fn f89<S: Source>(source: S) -> S.Item {
+    f88(source)
+}
+
+fn f90<S: Source>(source: S) -> S.Item {
+    f89(source)
+}
+
+fn f91<S: Source>(source: S) -> S.Item {
+    f90(source)
+}
+
+fn f92<S: Source>(source: S) -> S.Item {
+    f91(source)
+}
+
+fn f93<S: Source>(source: S) -> S.Item {
+    f92(source)
+}
+
+fn f94<S: Source>(source: S) -> S.Item {
+    f93(source)
+}
+
+fn f95<S: Source>(source: S) -> S.Item {
+    f94(source)
+}
+
+fn f96<S: Source>(source: S) -> S.Item {
+    f95(source)
+}
+
+fn f97<S: Source>(source: S) -> S.Item {
+    f96(source)
+}
+
+fn f98<S: Source>(source: S) -> S.Item {
+    f97(source)
+}
+
+fn f99<S: Source>(source: S) -> S.Item {
+    f98(source)
+}
+
+fn f100<S: Source>(source: S) -> S.Item {
+    f99(source)
+}
+
+fn f101<S: Source>(source: S) -> S.Item {
+    f100(source)
+}
+
+fn f102<S: Source>(source: S) -> S.Item {
+    f101(source)
+}
+
+fn f103<S: Source>(source: S) -> S.Item {
+    f102(source)
+}
+
+fn f104<S: Source>(source: S) -> S.Item {
+    f103(source)
+}
+
+fn f105<S: Source>(source: S) -> S.Item {
+    f104(source)
+}
+
+fn f106<S: Source>(source: S) -> S.Item {
+    f105(source)
+}
+
+fn f107<S: Source>(source: S) -> S.Item {
+    f106(source)
+}
+
+fn f108<S: Source>(source: S) -> S.Item {
+    f107(source)
+}
+
+fn f109<S: Source>(source: S) -> S.Item {
+    f108(source)
+}
+
+fn f110<S: Source>(source: S) -> S.Item {
+    f109(source)
+}
+
+fn f111<S: Source>(source: S) -> S.Item {
+    f110(source)
+}
+
+fn f112<S: Source>(source: S) -> S.Item {
+    f111(source)
+}
+
+fn f113<S: Source>(source: S) -> S.Item {
+    f112(source)
+}
+
+fn f114<S: Source>(source: S) -> S.Item {
+    f113(source)
+}
+
+fn f115<S: Source>(source: S) -> S.Item {
+    f114(source)
+}
+
+fn f116<S: Source>(source: S) -> S.Item {
+    f115(source)
+}
+
+fn f117<S: Source>(source: S) -> S.Item {
+    f116(source)
+}
+
+fn f118<S: Source>(source: S) -> S.Item {
+    f117(source)
+}
+
+fn f119<S: Source>(source: S) -> S.Item {
+    f118(source)
+}
+
+fn f120<S: Source>(source: S) -> S.Item {
+    f119(source)
+}
+
+fn f121<S: Source>(source: S) -> S.Item {
+    f120(source)
+}
+
+fn f122<S: Source>(source: S) -> S.Item {
+    f121(source)
+}
+
+fn f123<S: Source>(source: S) -> S.Item {
+    f122(source)
+}
+
+fn f124<S: Source>(source: S) -> S.Item {
+    f123(source)
+}
+
+fn f125<S: Source>(source: S) -> S.Item {
+    f124(source)
+}
+
+fn f126<S: Source>(source: S) -> S.Item {
+    f125(source)
+}
+
+fn f127<S: Source>(source: S) -> S.Item {
+    f126(source)
+}
+
+fn f128<S: Source>(source: S) -> S.Item {
+    f127(source)
+}
+
+fn f129<S: Source>(source: S) -> S.Item {
+    f128(source)
+}
+
+fn f130<S: Source>(source: S) -> S.Item {
+    f129(source)
+}
+
+fn f131<S: Source>(source: S) -> S.Item {
+    f130(source)
+}
+
+fn f132<S: Source>(source: S) -> S.Item {
+    f131(source)
+}
+
+fn f133<S: Source>(source: S) -> S.Item {
+    f132(source)
+}
+
+fn f134<S: Source>(source: S) -> S.Item {
+    f133(source)
+}
+
+fn f135<S: Source>(source: S) -> S.Item {
+    f134(source)
+}
+
+fn f136<S: Source>(source: S) -> S.Item {
+    f135(source)
+}
+
+fn f137<S: Source>(source: S) -> S.Item {
+    f136(source)
+}
+
+fn f138<S: Source>(source: S) -> S.Item {
+    f137(source)
+}
+
+fn f139<S: Source>(source: S) -> S.Item {
+    f138(source)
+}
+
+fn f140<S: Source>(source: S) -> S.Item {
+    f139(source)
+}
+
+fn f141<S: Source>(source: S) -> S.Item {
+    f140(source)
+}
+
+fn f142<S: Source>(source: S) -> S.Item {
+    f141(source)
+}
+
+fn f143<S: Source>(source: S) -> S.Item {
+    f142(source)
+}
+
+fn f144<S: Source>(source: S) -> S.Item {
+    f143(source)
+}
+
+fn f145<S: Source>(source: S) -> S.Item {
+    f144(source)
+}
+
+fn f146<S: Source>(source: S) -> S.Item {
+    f145(source)
+}
+
+fn f147<S: Source>(source: S) -> S.Item {
+    f146(source)
+}
+
+fn f148<S: Source>(source: S) -> S.Item {
+    f147(source)
+}
+
+fn f149<S: Source>(source: S) -> S.Item {
+    f148(source)
+}
+
+fn f150<S: Source>(source: S) -> S.Item {
+    f149(source)
+}
+
+fn f151<S: Source>(source: S) -> S.Item {
+    f150(source)
+}
+
+fn f152<S: Source>(source: S) -> S.Item {
+    f151(source)
+}
+
+fn f153<S: Source>(source: S) -> S.Item {
+    f152(source)
+}
+
+fn f154<S: Source>(source: S) -> S.Item {
+    f153(source)
+}
+
+fn f155<S: Source>(source: S) -> S.Item {
+    f154(source)
+}
+
+fn f156<S: Source>(source: S) -> S.Item {
+    f155(source)
+}
+
+fn f157<S: Source>(source: S) -> S.Item {
+    f156(source)
+}
+
+fn f158<S: Source>(source: S) -> S.Item {
+    f157(source)
+}
+
+fn f159<S: Source>(source: S) -> S.Item {
+    f158(source)
+}
+
+fn f160<S: Source>(source: S) -> S.Item {
+    f159(source)
+}
+
+fn f161<S: Source>(source: S) -> S.Item {
+    f160(source)
+}
+
+fn f162<S: Source>(source: S) -> S.Item {
+    f161(source)
+}
+
+fn f163<S: Source>(source: S) -> S.Item {
+    f162(source)
+}
+
+fn f164<S: Source>(source: S) -> S.Item {
+    f163(source)
+}
+
+fn f165<S: Source>(source: S) -> S.Item {
+    f164(source)
+}
+
+fn f166<S: Source>(source: S) -> S.Item {
+    f165(source)
+}
+
+fn f167<S: Source>(source: S) -> S.Item {
+    f166(source)
+}
+
+fn f168<S: Source>(source: S) -> S.Item {
+    f167(source)
+}
+
+fn f169<S: Source>(source: S) -> S.Item {
+    f168(source)
+}
+
+fn f170<S: Source>(source: S) -> S.Item {
+    f169(source)
+}
+
+fn f171<S: Source>(source: S) -> S.Item {
+    f170(source)
+}
+
+fn f172<S: Source>(source: S) -> S.Item {
+    f171(source)
+}
+
+fn f173<S: Source>(source: S) -> S.Item {
+    f172(source)
+}
+
+fn f174<S: Source>(source: S) -> S.Item {
+    f173(source)
+}
+
+fn f175<S: Source>(source: S) -> S.Item {
+    f174(source)
+}
+
+fn f176<S: Source>(source: S) -> S.Item {
+    f175(source)
+}
+
+fn f177<S: Source>(source: S) -> S.Item {
+    f176(source)
+}
+
+fn f178<S: Source>(source: S) -> S.Item {
+    f177(source)
+}
+
+fn f179<S: Source>(source: S) -> S.Item {
+    f178(source)
+}
+
+fn f180<S: Source>(source: S) -> S.Item {
+    f179(source)
+}
+
+fn f181<S: Source>(source: S) -> S.Item {
+    f180(source)
+}
+
+fn f182<S: Source>(source: S) -> S.Item {
+    f181(source)
+}
+
+fn f183<S: Source>(source: S) -> S.Item {
+    f182(source)
+}
+
+fn f184<S: Source>(source: S) -> S.Item {
+    f183(source)
+}
+
+fn f185<S: Source>(source: S) -> S.Item {
+    f184(source)
+}
+
+fn f186<S: Source>(source: S) -> S.Item {
+    f185(source)
+}
+
+fn f187<S: Source>(source: S) -> S.Item {
+    f186(source)
+}
+
+fn f188<S: Source>(source: S) -> S.Item {
+    f187(source)
+}
+
+fn f189<S: Source>(source: S) -> S.Item {
+    f188(source)
+}
+
+fn f190<S: Source>(source: S) -> S.Item {
+    f189(source)
+}
+
+fn f191<S: Source>(source: S) -> S.Item {
+    f190(source)
+}
+
+fn f192<S: Source>(source: S) -> S.Item {
+    f191(source)
+}
+
+fn f193<S: Source>(source: S) -> S.Item {
+    f192(source)
+}
+
+fn f194<S: Source>(source: S) -> S.Item {
+    f193(source)
+}
+
+fn f195<S: Source>(source: S) -> S.Item {
+    f194(source)
+}
+
+fn f196<S: Source>(source: S) -> S.Item {
+    f195(source)
+}
+
+fn f197<S: Source>(source: S) -> S.Item {
+    f196(source)
+}
+
+fn f198<S: Source>(source: S) -> S.Item {
+    f197(source)
+}
+
+fn f199<S: Source>(source: S) -> S.Item {
+    f198(source)
+}
+
+fn f200<S: Source>(source: S) -> S.Item {
+    f199(source)
+}
+
+fn f201<S: Source>(source: S) -> S.Item {
+    f200(source)
+}
+
+fn f202<S: Source>(source: S) -> S.Item {
+    f201(source)
+}
+
+fn f203<S: Source>(source: S) -> S.Item {
+    f202(source)
+}
+
+fn f204<S: Source>(source: S) -> S.Item {
+    f203(source)
+}
+
+fn f205<S: Source>(source: S) -> S.Item {
+    f204(source)
+}
+
+fn f206<S: Source>(source: S) -> S.Item {
+    f205(source)
+}
+
+fn f207<S: Source>(source: S) -> S.Item {
+    f206(source)
+}
+
+fn f208<S: Source>(source: S) -> S.Item {
+    f207(source)
+}
+
+fn f209<S: Source>(source: S) -> S.Item {
+    f208(source)
+}
+
+fn f210<S: Source>(source: S) -> S.Item {
+    f209(source)
+}
+
+fn f211<S: Source>(source: S) -> S.Item {
+    f210(source)
+}
+
+fn f212<S: Source>(source: S) -> S.Item {
+    f211(source)
+}
+
+fn f213<S: Source>(source: S) -> S.Item {
+    f212(source)
+}
+
+fn f214<S: Source>(source: S) -> S.Item {
+    f213(source)
+}
+
+fn f215<S: Source>(source: S) -> S.Item {
+    f214(source)
+}
+
+fn f216<S: Source>(source: S) -> S.Item {
+    f215(source)
+}
+
+fn f217<S: Source>(source: S) -> S.Item {
+    f216(source)
+}
+
+fn f218<S: Source>(source: S) -> S.Item {
+    f217(source)
+}
+
+fn f219<S: Source>(source: S) -> S.Item {
+    f218(source)
+}
+
+fn f220<S: Source>(source: S) -> S.Item {
+    f219(source)
+}
+
+fn f221<S: Source>(source: S) -> S.Item {
+    f220(source)
+}
+
+fn f222<S: Source>(source: S) -> S.Item {
+    f221(source)
+}
+
+fn f223<S: Source>(source: S) -> S.Item {
+    f222(source)
+}
+
+fn f224<S: Source>(source: S) -> S.Item {
+    f223(source)
+}
+
+fn f225<S: Source>(source: S) -> S.Item {
+    f224(source)
+}
+
+fn f226<S: Source>(source: S) -> S.Item {
+    f225(source)
+}
+
+fn f227<S: Source>(source: S) -> S.Item {
+    f226(source)
+}
+
+fn f228<S: Source>(source: S) -> S.Item {
+    f227(source)
+}
+
+fn f229<S: Source>(source: S) -> S.Item {
+    f228(source)
+}
+
+fn f230<S: Source>(source: S) -> S.Item {
+    f229(source)
+}
+
+fn f231<S: Source>(source: S) -> S.Item {
+    f230(source)
+}
+
+fn f232<S: Source>(source: S) -> S.Item {
+    f231(source)
+}
+
+fn f233<S: Source>(source: S) -> S.Item {
+    f232(source)
+}
+
+fn f234<S: Source>(source: S) -> S.Item {
+    f233(source)
+}
+
+fn f235<S: Source>(source: S) -> S.Item {
+    f234(source)
+}
+
+fn f236<S: Source>(source: S) -> S.Item {
+    f235(source)
+}
+
+fn f237<S: Source>(source: S) -> S.Item {
+    f236(source)
+}
+
+fn f238<S: Source>(source: S) -> S.Item {
+    f237(source)
+}
+
+fn f239<S: Source>(source: S) -> S.Item {
+    f238(source)
+}
+
+fn f240<S: Source>(source: S) -> S.Item {
+    f239(source)
+}
+
+fn f241<S: Source>(source: S) -> S.Item {
+    f240(source)
+}
+
+fn f242<S: Source>(source: S) -> S.Item {
+    f241(source)
+}
+
+fn f243<S: Source>(source: S) -> S.Item {
+    f242(source)
+}
+
+fn f244<S: Source>(source: S) -> S.Item {
+    f243(source)
+}
+
+fn f245<S: Source>(source: S) -> S.Item {
+    f244(source)
+}
+
+fn f246<S: Source>(source: S) -> S.Item {
+    f245(source)
+}
+
+fn f247<S: Source>(source: S) -> S.Item {
+    f246(source)
+}
+
+fn f248<S: Source>(source: S) -> S.Item {
+    f247(source)
+}
+
+fn f249<S: Source>(source: S) -> S.Item {
+    f248(source)
+}
+
+fn f250<S: Source>(source: S) -> S.Item {
+    f249(source)
+}
+
+fn f251<S: Source>(source: S) -> S.Item {
+    f250(source)
+}
+
+fn f252<S: Source>(source: S) -> S.Item {
+    f251(source)
+}
+
+fn f253<S: Source>(source: S) -> S.Item {
+    f252(source)
+}
+
+fn f254<S: Source>(source: S) -> S.Item {
+    f253(source)
+}
+
+fn f255<S: Source>(source: S) -> S.Item {
+    f254(source)
+}
+
+fn f256<S: Source>(source: S) -> S.Item {
+    f255(source)
+}
+
+fn main() {
+    println(f256(7));
+}

@@ -1,0 +1,12 @@
+[[case]]
+id = "capture-repeated-operator-reject"
+intent = "An instance only an operator selects still refuses a repeated take of a capture with no copy"
+source = "cases/capture-repeated-operator-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_OWN_CONSUME_BORROWED"
+line = 26
+column = 32

@@ -1,0 +1,181 @@
+// A written `impl Clone` meets a `Clone` bound, but a type with a function in it
+// still has no copy, and neither does a type that holds it. Each instantiation
+// proves the copy that its body makes.
+type Fold<T> {
+    apply: fn(T) -> T;
+    seed: T;
+}
+
+impl Clone for Fold<i64> {
+    fn clone(self) -> Fold<i64> {
+        Fold { apply: |x: i64| x, seed: self.seed }
+    }
+}
+
+fn fold() -> Fold<i64> {
+    Fold { apply: |x: i64| x + 1, seed: 9 }
+}
+
+type Hold<T> {
+    it: T;
+}
+
+trait Source {
+    type Item;
+    fn get(self) -> Self.Item;
+}
+
+type Folds {
+    n: i64;
+}
+
+impl Source for Folds {
+    type Item = Fold<i64>;
+    fn get(self) -> Fold<i64> {
+        fold()
+    }
+}
+
+type Held<S: Source> {
+    it: S.Item;
+}
+
+trait Twin: Clone {}
+
+impl<T: Clone> Twin for Hold<T> {}
+
+trait Size {
+    fn size(self) -> i64;
+}
+
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Clone> Size for Wrap<T> {
+    fn size(self) -> i64 {
+        1
+    }
+}
+
+fn size<X: Size>(x: X) -> i64 {
+    x.size()
+}
+
+fn walk<X: IntoIterator>(consume x: X) -> i64 {
+    var count = 0;
+    for _item in x {
+        count += 1;
+    }
+    count
+}
+
+fn copy<X: Clone>(x: X) -> X {
+    x.clone()
+}
+
+fn twin<X: Twin>(x: X) -> X {
+    x.clone()
+}
+
+fn held<S: Source>(s: S) -> S.Item where S.Item: Clone {
+    copy(Held<S> { it: s.get() }).it
+}
+
+fn hold<T: Clone>(consume t: T) -> T {
+    copy(Hold { it: t }).it
+}
+
+fn through<T: Clone>(consume t: T) -> T {
+    hold(t)
+}
+
+fn method<T: Clone>(consume t: T) -> Hold<T> {
+    let held = Hold { it: t };
+    held.clone()
+}
+
+fn pair<T: Clone>(consume t: T) -> i64 {
+    let pair = (t, 1);
+    pair.clone().1
+}
+
+fn list<T: Clone>(consume t: T) -> i64 {
+    let list = [Hold { it: t }];
+    list.clone().len()
+}
+
+fn read<T: Clone>(consume t: T) -> i64 {
+    let list = [Hold { it: t }];
+    let _first = list[0];
+    list.len()
+}
+
+fn get<T: Clone>(consume t: T) -> bool {
+    let list = [Hold { it: t }];
+    list.get(0).is_some()
+}
+
+fn slice<T: Clone>(consume t: T) -> i64 {
+    let list = [Hold { it: t }];
+    list[0..1].len()
+}
+
+fn lookup<T: Clone>(consume t: T) -> i64 {
+    let map = {"k": Hold { it: t }};
+    let _value = map["k"];
+    map.len()
+}
+
+fn duplicate<T: Clone>(consume t: T) -> i64 {
+    let map = {"k": Hold { it: t }};
+    map.clone().len()
+}
+
+fn entries<T: Clone>(consume t: T) -> i64 {
+    let map = {"k": Hold { it: t }};
+    var count = 0;
+    for _entry in map {
+        count += 1;
+    }
+    count
+}
+
+fn literal<T: Clone>(consume t: T) -> i64 {
+    let _pair = copy((t, 1));
+    1
+}
+
+fn conditional<T: Clone>(consume t: T) -> i64 {
+    size(Wrap { v: Hold { it: t } })
+}
+
+fn erased<T: Clone>(consume t: T) -> i64 {
+    let sized: dyn Size = Wrap { v: Hold { it: t } };
+    sized.size()
+}
+
+fn walked<T: Clone>(consume t: T) -> i64 {
+    walk({"k": Hold { it: t }})
+}
+
+fn main() {
+    println(copy(fold()).seed);
+    println(held(Folds { n: 9 }).seed);
+    println(hold(fold()).seed);
+    println(through(fold()).seed);
+    println(method(fold()).it.seed);
+    println(pair(fold()));
+    println(list(fold()));
+    println(twin(Hold { it: fold() }).it.seed);
+    println(read(fold()));
+    println(get(fold()));
+    println(slice(fold()));
+    println(lookup(fold()));
+    println(duplicate(fold()));
+    println(entries(fold()));
+    println(literal(fold()));
+    println(conditional(fold()));
+    println(erased(fold()));
+    println(walked(fold()));
+}

@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-qualified-calls"
+intent = "Trait.method(value) runs that trait's method for records, built-in types, bounds and trait objects, beside an inherent or other trait method of the same name"
+source = "cases/trait-qualified-calls.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "100\n3\n4\n30\n6\n2\n304\n203\n910\n6\n16\nate 9\n5\nate 5\n<3>\n4\n6\n3\n4\n"
+exit = 0

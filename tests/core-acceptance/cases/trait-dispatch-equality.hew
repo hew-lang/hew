@@ -1,0 +1,57 @@
+// A generic impl owes equality only where a method that compares is reached:
+// a caller that never dispatches to it, or an impl that overrides it, may use
+// a type without `Eq`.
+
+trait Keyed<K> {
+    fn key(self) -> K;
+    fn same(self) -> bool {
+        self.key() == self.key()
+    }
+}
+
+type Cell<T> {
+    v: T;
+}
+
+impl<T: Clone> Keyed<T> for Cell<T> {
+    fn key(self) -> T {
+        self.v.clone()
+    }
+}
+
+type Fixed<T> {
+    v: T;
+}
+
+impl<T: Clone> Keyed<T> for Fixed<T> {
+    fn key(self) -> T {
+        self.v.clone()
+    }
+    fn same(self) -> bool {
+        false
+    }
+}
+
+fn same<K, X: Keyed<K>>(value: X, _key: K) -> bool {
+    value.same()
+}
+
+fn second<X: Keyed<[i64; 2]>>(value: X) -> i64 {
+    value.key()[1]
+}
+
+fn fixed<X: Keyed<[i64; 2]>>(value: X) -> bool {
+    value.same()
+}
+
+fn main() {
+    let block: [i64; 2] = [1, 2];
+    println(second(Cell { v: block }));
+    println(fixed(Fixed { v: block }));
+    let object: dyn Keyed<[i64; 2]> = Fixed { v: block };
+    println(object.same());
+    println(same(Cell { v: 3 }, 0));
+    println(same(Cell { v: "text" }, ""));
+    let compared: dyn Keyed<i64> = Cell { v: 4 };
+    println(compared.same());
+}

@@ -1,0 +1,39 @@
+// Inside `same`, only `==` selects this impl, whose closure takes its capture
+// on every call. The instance has no copy to take.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+type Maker<T> {
+    make: fn[clone]() -> T;
+}
+
+fn give<T>(consume value: T) -> i64 {
+    1
+}
+
+impl<T> Eq for Maker<T> {
+    fn eq(self, _other: Maker<T>) -> bool {
+        let value = (self.make)();
+        let run = move || give(value);
+        run() + run() > 1
+    }
+}
+
+fn same<E: Eq>(left: E, right: E) -> bool {
+    left == right
+}
+
+fn main() {
+    let left = Maker { make: || Lock { n: 1 } };
+    let right = Maker { make: || Lock { n: 2 } };
+    println(same(left, right));
+}

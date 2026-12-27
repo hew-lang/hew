@@ -120,6 +120,7 @@ impl Checker {
     /// Mark `root` moved. Whether a failure can find it empty is decided
     /// by SIR, which knows which steps can fail.
     pub(in crate::check) fn move_binding(&mut self, root: Ident, span: &Span) {
+        self.give_up_payload_named(root, span);
         self.env.mark_moved(root, span.clone());
     }
 
@@ -130,6 +131,7 @@ impl Checker {
         path: crate::env::PlacePath,
         span: &Span,
     ) {
+        self.give_up_payload_named(root, span);
         self.env.mark_place_moved(root, path, span.clone());
     }
 
@@ -493,6 +495,33 @@ impl Checker {
         );
     }
 
+    /// The impl method an implicit call on a concrete receiver runs, with its
+    /// applied signature and impl arguments.
+    fn checked_for_implementation(
+        &mut self,
+        receiver: &Ty,
+        required_trait: crate::DefId,
+        method: &str,
+    ) -> Option<(crate::DefId, crate::FnSig, Vec<Ty>)> {
+        if Self::canonical_primitive_or_builtin_key(receiver).is_some() {
+            let (declaring, signature, arguments) = self
+                .select_primitive_trait_method(receiver, method, Some(required_trait))
+                .ok()??;
+            if declaring != required_trait {
+                return None;
+            }
+            let declaration = signature.impl_method.as_ref()?.declaration;
+            return Some((declaration, signature, arguments));
+        }
+        let super::dispatch_table::MethodSelection::Unique(_, declaration, Some(arguments)) =
+            self.select_trait_method_by_name(receiver, required_trait, method)
+        else {
+            return None;
+        };
+        let signature = self.selected_dot_method_sig(receiver, declaration, Some(&arguments))?;
+        Some((declaration, signature, arguments))
+    }
+
     /// Select an implicit receiver call through the same bound/impl selectors
     /// ordinary method calls use, without manufacturing an AST call site.
     fn checked_for_method(
@@ -529,6 +558,7 @@ impl Checker {
                     &selected,
                 );
                 let (declaring_trait, method) = self.trait_method_ids_of(*declaring, method)?;
+                self.record_trait_dispatch_site(&receiver, bound, method, &[], span);
                 (
                     signature,
                     CallTarget::StaticTraitMethod {
@@ -555,28 +585,8 @@ impl Checker {
                 )
             } else {
                 let (declaration, signature, arguments) =
-                    if Self::canonical_primitive_or_builtin_key(&receiver).is_some() {
-                        let (declaring, signature, arguments) = self
-                            .select_primitive_trait_method(&receiver, method, Some(required_trait))
-                            .ok()??;
-                        if declaring != required_trait {
-                            return None;
-                        }
-                        let declaration = signature.impl_method.as_ref()?.declaration;
-                        (declaration, signature, arguments)
-                    } else {
-                        let super::dispatch_table::MethodSelection::Unique(
-                            _,
-                            declaration,
-                            Some(arguments),
-                        ) = self.select_trait_method_by_name(&receiver, required_trait, method)
-                        else {
-                            return None;
-                        };
-                        let signature =
-                            self.selected_dot_method_sig(&receiver, declaration, Some(&arguments))?;
-                        (declaration, signature, arguments)
-                    };
+                    self.checked_for_implementation(&receiver, required_trait, method)?;
+                self.record_selected_implementation(declaration, arguments.iter().cloned(), span);
                 impl_args = arguments;
                 (
                     signature,
@@ -646,7 +656,9 @@ impl Checker {
         into_iterator: crate::DefId,
         span: &Span,
     ) -> Option<super::types::CheckedForLoop> {
-        let into_iter = if self.type_satisfies_trait(receiver, into_iterator) {
+        let into_iter = if self.prove_with_clones(span, |checker| {
+            checker.type_satisfies_trait(receiver, into_iterator)
+        }) {
             self.defer_inferred_receiver_bound(receiver, into_iterator, span);
             Some(self.checked_for_method(receiver, into_iterator, "into_iter", span)?)
         } else {
@@ -655,7 +667,9 @@ impl Checker {
         let cursor_type = into_iter
             .as_ref()
             .map_or_else(|| receiver.clone(), |call| call.return_type.clone());
-        if !self.type_satisfies_trait(&cursor_type, iterator) {
+        if !self.prove_with_clones(span, |checker| {
+            checker.type_satisfies_trait(&cursor_type, iterator)
+        }) {
             return None;
         }
         let next = self.checked_for_method(&cursor_type, iterator, "next", span)?;
@@ -806,14 +820,19 @@ impl Checker {
                 Ty::Named {
                     head: crate::TypeHead::Builtin(BuiltinType::VecIter),
                     args,
-                } if args.len() == 1 && self.borrows_vector_cursor(iterable, &args[0]) => (
-                    args[0].clone(),
-                    Kind::Sequence {
-                        length: RuntimeCallFamily::Vector(VecValueOp::Len),
-                        borrowed: true,
-                        iter_receiver: true,
-                    },
-                ),
+                } if args.len() == 1 && self.borrows_vector_cursor(iterable, &args[0]) => {
+                    // The loop runs over the vector itself, so the program
+                    // never instantiates the snapshot `iter` takes.
+                    self.forget_generic_instantiation(&iterable.1);
+                    (
+                        args[0].clone(),
+                        Kind::Sequence {
+                            length: RuntimeCallFamily::Vector(VecValueOp::Len),
+                            borrowed: true,
+                            iter_receiver: true,
+                        },
+                    )
+                }
                 Ty::Error => return Some(Ty::Error),
                 Ty::Never => (Ty::Never, Kind::Diverges),
                 _ => return self.check_iterator_loop(iterable, &receiver, span),
@@ -825,15 +844,36 @@ impl Checker {
             self.record_value_transfer(&iterable.0, &iterable.1);
         }
         if item_type != Ty::Error {
-            self.for_loop_plans.insert(
-                SpanKey::in_module(span, self.current_module_idx),
-                super::types::CheckedForLoop {
-                    item_type: item_type.clone(),
-                    kind,
-                },
-            );
+            self.record_direct_loop(&item_type, kind, &iterable.1, span);
         }
         Some(item_type)
+    }
+
+    /// Record the plan of a loop that needs no iterator. One that steps by
+    /// index and does not borrow copies each element.
+    fn record_direct_loop(
+        &mut self,
+        item_type: &Ty,
+        kind: super::types::CheckedForLoopKind,
+        source: &Span,
+        span: &Span,
+    ) {
+        if matches!(
+            kind,
+            super::types::CheckedForLoopKind::Sequence {
+                borrowed: false,
+                ..
+            }
+        ) {
+            self.require_element_copy("for", "element", item_type, source);
+        }
+        self.for_loop_plans.insert(
+            SpanKey::in_module(span, self.current_module_idx),
+            super::types::CheckedForLoop {
+                item_type: item_type.clone(),
+                kind,
+            },
+        );
     }
 
     fn check_for_stream_item(&mut self, iterable: &Spanned<Expr>, args: &[Ty]) -> Ty {
@@ -1761,8 +1801,13 @@ impl Checker {
                         self.record_value_transfer(value, span);
                     }
                 }
+                // `_` binds nothing: a place keeps its value, and a temporary
+                // is cleaned up at the end of the statement.
                 if matches!(pattern.0, Pattern::Wildcard) && !borrowed_value {
-                    if let Some((value, span)) = value {
+                    if let Some((value, span)) = value
+                        .as_ref()
+                        .filter(|(value, _)| self.expr_place(value).is_none())
+                    {
                         self.record_value_transfer(value, span);
                         self.record_expression_cleanup_effect(value, span, &val_ty);
                     }
@@ -1822,12 +1867,13 @@ impl Checker {
                     // skip the gate when the value type is unresolved — the root
                     // error has already fired and cascades would obscure it.
                     let resolved_val_ty = self.subst.resolve(&val_ty);
-                    // A wildcard took the whole initializer above.
-                    if let Some(value) = value
-                        .as_ref()
-                        .filter(|_| !matches!(pattern.0, Pattern::Wildcard))
-                    {
-                        self.record_scrutinee_take(value, &resolved_val_ty, borrowed_value);
+                    if let Some(value) = value.as_ref() {
+                        self.record_scrutinee_take(
+                            value,
+                            &resolved_val_ty,
+                            borrowed_value,
+                            [pattern],
+                        );
                     }
                     let maybe_refutable_kind =
                         self.binding_refutable_kind(&pattern.0, &resolved_val_ty);
@@ -2391,6 +2437,7 @@ impl Checker {
                             .insert(SpanKey::in_module(&target.1, self.current_module_idx));
                     }
                     if let Some((root, path)) = self.expr_place(&target.0) {
+                        self.take_changed_place(root, &path, &target.1);
                         self.env.reinit_place(root, &path);
                         if path.is_empty() {
                             self.env.set_borrowed_value(root, borrowed_value);
@@ -2670,7 +2717,12 @@ impl Checker {
     ) {
         let scrutinee_place = self.expr_place(&scrutinee.0);
         let scrutinee_loan = self.reads_affine_loan(&scrutinee.0, &scrutinee.1);
-        self.record_scrutinee_take(scrutinee, scrutinee_ty, scrutinee_loan);
+        self.record_scrutinee_take(
+            scrutinee,
+            scrutinee_ty,
+            scrutinee_loan,
+            arms.iter().map(|arm| &arm.pattern),
+        );
         let ownership_entry = self.env.ownership_snapshot();
         let mut fall_through = ownership_entry.clone();
         let mut arm_exits = Vec::with_capacity(arms.len());

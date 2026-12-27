@@ -31,7 +31,9 @@ impl Checker {
     /// value class gives a copy path — the same answer `xs[i]`, a range slice
     /// and cloning iteration get.
     pub(super) fn refuse_uncopyable_spread_element(&mut self, elem_ty: &Ty, span: &Span) {
-        let Some(blocker) = self.element_clone_blocker(elem_ty) else {
+        let Some(blocker) =
+            self.copied_element_blocker(elem_ty, "[..xs]", "vector's elements", span)
+        else {
             return;
         };
         if let Some(param) = blocker.unbounded_param() {
@@ -150,7 +152,7 @@ impl Checker {
                     .map(|definition| definition.type_params.as_slice())
                     .unwrap_or_default();
                 let carries = members.iter().any(|member| {
-                    let member = Self::instantiate_type_def_member(member, parameters, args);
+                    let member = self.instantiate_type_def_member(member, parameters, args);
                     self.carries_resource_handle_on_graph(&member, walk)
                 });
                 carries
@@ -302,35 +304,26 @@ impl Checker {
         if definition.type_params.len() != args.len() {
             return None;
         }
-        let substitutions = definition
-            .type_params
-            .iter()
-            .copied()
-            .zip(args.iter().cloned())
-            .collect();
         definition
             .fields
             .get(field)
-            .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+            .map(|ty| self.instantiate_type_def_member(ty, &definition.type_params, args))
     }
 
-    pub(super) fn independent_record_or_tuple_field(&self, parent: &Ty, field: &str) -> Option<Ty> {
+    pub(in crate::check) fn independent_record_or_tuple_field(
+        &self,
+        parent: &Ty,
+        field: &str,
+    ) -> Option<Ty> {
         match parent {
             Ty::Tuple(items) => items.get(field.parse::<usize>().ok()?).cloned(),
             Ty::Named { head, args } => {
                 let definition = self.independent_record(*head, args)?;
-                let substitutions = definition
-                    .type_params
-                    .iter()
-                    .copied()
-                    .zip(args.iter().cloned())
-                    .collect();
-                Some(
-                    definition
-                        .fields
-                        .get(field)?
-                        .substitute_type_params_parallel(&substitutions),
-                )
+                Some(self.instantiate_type_def_member(
+                    definition.fields.get(field)?,
+                    &definition.type_params,
+                    args,
+                ))
             }
             _ => None,
         }
@@ -599,6 +592,8 @@ impl Checker {
                 .contains(&SpanKey::in_module(site, self.current_module_idx))
         }) {
             err = err.with_suggestion("use the handle through the actor that now owns it");
+        } else if let Some(capture) = self.call_once_capture(ty) {
+            err = self.explain_call_once(err, capture);
         } else if self.registry.implements_marker(ty, MarkerTrait::Clone)
             && !self.place_read_transfers_ownership(ty)
         {
@@ -634,6 +629,10 @@ impl Checker {
         }
         self.env
             .note_place_use(root, path, span, self.place_base_depth > 0);
+        if let Some(owner) = self.env.lookup_ref(root).map(|binding| binding.id) {
+            self.env
+                .note_lent_read(owner, path, span, self.place_base_depth > 0);
+        }
         let conflict = self.env.place_move_conflict(root, path);
         let moved_at = conflict.as_ref().map(|(_, _, moved_at)| moved_at.clone());
         if self.reads_moved_argument(root, path, moved_at.as_ref()) {
@@ -814,7 +813,7 @@ impl Checker {
                         .map(|definition| definition.type_params.as_slice())
                         .unwrap_or_default();
                     let carries = members.iter().any(|member| {
-                        let member = Self::instantiate_type_def_member(member, parameters, args);
+                        let member = self.instantiate_type_def_member(member, parameters, args);
                         self.ty_contains_affine_actor_transfer_on_graph(&member, walk)
                     });
                     carries
@@ -834,11 +833,12 @@ impl Checker {
 
     pub(super) fn enforce_spawn_transfer(&mut self, expr: &Expr, span: &Span, ty: &Ty) {
         let ty = self.normalize_for_use(ty);
+        self.consume_captured_operand(expr, span, &ty);
         if self.type_is_send(&ty)
             || self.ty_message_payload_contains_opaque(&ty).is_none()
-            || !self.registry.spawn_transfer(&ty, &|param, marker| {
-                self.param_carries_marker(param.id, marker)
-            })
+            || !self
+                .registry
+                .spawn_transfer(&ty, &|leaf, marker| self.leaf_carries_marker(leaf, marker))
         {
             self.enforce_actor_boundary_send(expr, span, span, &ty);
             return;

@@ -721,6 +721,13 @@ impl Checker {
         // table before any semantic registration; aliases and later graph
         // visits resolve the existing module/path rows and cannot mint again.
         let identity_module = self.defs.mint_module(module_full_path, &[]);
+        // Only the compiler's embedded copies have no source file.
+        if self.defs.module_source(identity_module).is_none() {
+            self.defs.set_module_package(
+                identity_module,
+                crate::def_table::PackageOrigin::StandardLibrary,
+            );
+        }
         let item_sources = self
             .module_item_sources
             .get(module_full_path)
@@ -1214,7 +1221,7 @@ impl Checker {
                     self.report_unsupported_impl_drop(span);
                     continue;
                 }
-                if matches!(&id.target_type.0, TypeExpr::Named { .. }) {
+                if id.target_type.0.is_impl_target() {
                     let saved_importer_module =
                         self.current_module.replace(module_full_path.to_string());
                     // Set current_self_type for resolving `Self` in method parameters
@@ -2289,7 +2296,7 @@ impl Checker {
                 .unwrap_or(fallback_file_idx);
             let saved_importer_module = self.current_module.replace(module_full_path.to_string());
             self.current_module_idx = declaring_file_idx;
-            if matches!(&id.target_type.0, TypeExpr::Named { .. }) {
+            if id.target_type.0.is_impl_target() {
                 let prev_self_type = self.current_self_type.take();
                 let self_ty = self.resolve_impl_target(id);
                 let type_name = self.impl_target_identity(&self_ty);

@@ -1,0 +1,46 @@
+// `to_string` renders a value whose `Display` comes from a generic impl, as
+// `println` and an f-string do: called on a concrete instance, from a generic
+// function, and from a trait default that renders `self`.
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Wrap<T> {
+    fn fmt(self) -> string {
+        f"W({self.v})"
+    }
+}
+
+type Box<T> {
+    v: T;
+}
+
+impl<T> Display for Box<T> {
+    fn fmt(self) -> string {
+        "B"
+    }
+}
+
+trait Said {
+    fn said(self) -> string where Self: Display {
+        to_string(self)
+    }
+}
+
+impl<T> Said for Box<T> {}
+
+impl<T: Display> Said for Wrap<T> {}
+
+fn render<T: Display>(x: T) -> string {
+    to_string(x)
+}
+
+fn main() {
+    println(to_string(Wrap { v: 1 }));
+    println(to_string(Box { v: "b" }));
+    println(render(Wrap { v: "two" }));
+    println(render(Box { v: 3 }));
+    println(render(4));
+    println(Box { v: 5 }.said());
+    println(Wrap { v: 6 }.said());
+}

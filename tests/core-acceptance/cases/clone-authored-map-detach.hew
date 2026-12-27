@@ -1,0 +1,41 @@
+// A HashMap copy, its own `.clone()` included, shares its values. Each
+// value's authored Clone runs once, when a write detaches the copy, and a
+// copy that is never written runs none.
+type P {
+    n: i64;
+}
+
+impl Clone for P {
+    fn clone(self) -> P {
+        println(f"clone {self.n}");
+        P { n: self.n + 100 }
+    }
+}
+
+fn main() {
+    println("-- plain copy");
+    var a: HashMap<string, P> = HashMap.new();
+    a.insert("x", P { n: 1 });
+    var b = a;
+    println("copied");
+    b.insert("y", P { n: 2 });
+    println("written");
+    println(b.len());
+    println(a.len());
+
+    println("-- read-only clone");
+    var e: HashMap<string, P> = HashMap.new();
+    e.insert("x", P { n: 7 });
+    let f = e.clone();
+    println(f"{f.len()} {e.len()}");
+
+    println("-- explicit clone");
+    var c: HashMap<string, P> = HashMap.new();
+    c.insert("x", P { n: 4 });
+    var d = c.clone();
+    println("cloned");
+    d.insert("y", P { n: 5 });
+    println("written");
+    println(d.len());
+    println(c.len());
+}

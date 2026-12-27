@@ -9,5 +9,5 @@ kind = "check"
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_MUST_CONSUME"
-line = 17
-column = 1
+line = 19
+column = 14

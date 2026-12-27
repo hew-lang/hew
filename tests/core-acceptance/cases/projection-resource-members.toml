@@ -1,0 +1,11 @@
+[[case]]
+id = "projection-resource-members"
+intent = "A resource held through an associated type closes once with the enum or record that holds it"
+source = "cases/projection-resource-members.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "held\nclose 1\ngot\nclose 2\nfrom\nmatched 4\nclose 4\n"
+exit = 0

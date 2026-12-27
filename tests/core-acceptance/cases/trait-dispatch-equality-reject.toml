@@ -1,0 +1,77 @@
+[[case]]
+id = "trait-dispatch-equality-reject"
+intent = "Bounds, trait objects, loops and rendering reach the equality an impl method needs"
+source = "cases/trait-dispatch-equality-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 128
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 129
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 130
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 131
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 132
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 133
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 134
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 135
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 136
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 137
+column = 38
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 139
+column = 36
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 141
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 144
+column = 16
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 145
+column = 5

@@ -1,0 +1,72 @@
+import std.math;
+
+fn smaller<T: Num>(a: T, b: T) -> T {
+    math.min(a, b)
+}
+
+fn larger<T: Num>(a: T, b: T) -> T {
+    math.max(a, b)
+}
+
+fn size<T: Num>(x: T) -> T {
+    math.abs(x)
+}
+
+// Nested generics: each layer substitutes `T` again before the operation is chosen.
+fn spread<T: Num>(a: T, b: T) -> T {
+    larger(smaller(a, b), size(b))
+}
+
+type Span<T> { low: T; high: T; }
+
+impl<T: Num> Span<T> {
+    fn least(self) -> T { math.min(self.low, self.high) }
+    fn most(self) -> T { math.max(self.low, self.high) }
+}
+
+fn opaque(text: string) -> f64 {
+    text.to_float().expect("a float literal")
+}
+
+fn bits(x: f64) -> string {
+    if x.is_nan() {
+        "nan"
+    } else if x == 0.0 && x.is_sign_negative() {
+        "-0"
+    } else {
+        f"{x}"
+    }
+}
+
+fn main() {
+    // Integers keep their own width and signedness.
+    println(f"{smaller(3, -2)} {larger(3, -2)} {size(-7)}");
+    println(f"{smaller(3 as i32, -2 as i32)} {larger(3 as i32, -2 as i32)} {size(-7 as i32)}");
+    println(f"{smaller(200 as u8, 7 as u8)} {larger(200 as u8, 7 as u8)} {size(200 as u8)}");
+    let big: u64 = 18446744073709551615;
+    println(f"{smaller(big, 1 as u64)} {larger(big, 1 as u64)}");
+    println(f"{size(-128 as i16)} {size(-5 as isize)} {spread(-9, 4)}");
+    let ints = Span { low: 12 as i32, high: -4 as i32 };
+    println(f"{ints.least()} {ints.most()}");
+
+    // Floats at both widths, through generic fns, impls and nesting.
+    println(f"{smaller(2.5, 1.0)} {larger(2.5, 1.0)} {size(-2.5)} {spread(-3.5, 2.0)}");
+    let narrow = Span { low: 1.5 as f32, high: -0.25 as f32 };
+    println(f"{narrow.least()} {narrow.most()} {size(-0.75 as f32)}");
+
+    // IEEE 754-2019 minimumNumber/maximumNumber, with literal operands.
+    let nan = 0.0 / 0.0;
+    println(f"{bits(math.min(-0.0, 0.0))} {bits(math.min(0.0, -0.0))} {bits(math.max(-0.0, 0.0))} {bits(math.max(0.0, -0.0))}");
+    println(f"{bits(math.min(nan, 3.0))} {bits(math.min(3.0, nan))} {bits(math.max(nan, 3.0))} {bits(math.max(3.0, nan))} {bits(math.min(nan, nan))} {bits(math.max(nan, nan))}");
+    println(f"{bits(math.abs(-0.0))} {bits(math.abs(nan))}");
+
+    // The same rows with operands the optimiser cannot see, and through generics.
+    let negative_zero = opaque("-0.0");
+    let positive_zero = opaque("0.0");
+    let three = opaque("3.0");
+    let unknown = positive_zero / positive_zero;
+    println(f"{bits(smaller(negative_zero, positive_zero))} {bits(smaller(positive_zero, negative_zero))} {bits(larger(negative_zero, positive_zero))} {bits(larger(positive_zero, negative_zero))}");
+    println(f"{bits(smaller(unknown, three))} {bits(smaller(three, unknown))} {bits(larger(unknown, three))} {bits(larger(three, unknown))} {bits(smaller(unknown, unknown))}");
+    let zeros = Span { low: positive_zero as f32, high: negative_zero as f32 };
+    println(f"{bits(zeros.least() as f64)} {bits(zeros.most() as f64)} {bits(size(negative_zero))}");
+}

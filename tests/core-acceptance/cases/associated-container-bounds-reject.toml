@@ -1,0 +1,22 @@
+[[case]]
+id = "associated-container-bounds-reject"
+intent = "A container of an associated type does not meet a bound its trait does not declare for the associated type"
+source = "cases/associated-container-bounds-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 20
+column = 17
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 28
+column = 17
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 32
+column = 17

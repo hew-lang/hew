@@ -1,0 +1,11 @@
+[[case]]
+id = "math-abs-narrow-overflow"
+intent = "Absolute value of a narrow signed integer's minimum, reached through a generic body, reports IntegerOverflow at that width rather than widening."
+source = "cases/math-abs-narrow-overflow.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = ""
+exit = 1

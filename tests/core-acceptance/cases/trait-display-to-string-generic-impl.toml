@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-display-to-string-generic-impl"
+intent = "`to_string` renders a value whose `Display` comes from a generic impl, called on a concrete instance, from a generic function and from a trait default."
+source = "cases/trait-display-to-string-generic-impl.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "W(1)\nB\nW(two)\nB\n4\nB\nW(6)\n"
+exit = 0

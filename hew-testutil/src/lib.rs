@@ -1,5 +1,6 @@
 //! Shared integration-test helpers.
 
+pub mod exit;
 pub mod schedule;
 pub mod test_plan;
 

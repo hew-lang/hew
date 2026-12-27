@@ -1,0 +1,78 @@
+// A deep authored Clone that recovers a fault of its own: one link's copy
+// runs a scope that fails and handles the failure. The copy goes on to its
+// last link, and the handler that made it is not cancelled: it still
+// suspends, forks and finishes normally.
+trait Link {
+    fn depth(self) -> i64;
+}
+
+type Node {
+    next: Option<dyn (Link + Clone + Send)>;
+    // The link whose copy fails and recovers.
+    fails: bool;
+}
+
+fn fail_and_recover() -> i64 {
+    scope {
+        let empty: Vec<i64> = Vec.new();
+        empty[3]
+    } handle failure { -1 }
+}
+
+impl Clone for Node {
+    fn clone(self) -> Node {
+        if self.fails {
+            println(f"recovered {fail_and_recover()}");
+        }
+        match self.next {
+            .Some(n) => Node { next: .Some(n.clone()), fails: false },
+            .None => {
+                println("last link copied");
+                Node { next: .None, fails: false }
+            },
+        }
+    }
+}
+
+impl Link for Node {
+    fn depth(self) -> i64 {
+        match self.next {
+            .Some(_) => 2,
+            .None => 1,
+        }
+    }
+}
+
+fn twice(n: i64) -> i64 {
+    n * 2
+}
+
+actor Cloner {
+    receive fn go(links: i64, fails_at: i64) -> i64 {
+        var cur: dyn (Link + Clone + Send) = Node { next: .None, fails: false };
+        var i = 1;
+        while i < links {
+            cur = Node { next: .Some(cur), fails: links - i == fails_at };
+            i = i + 1;
+        }
+        let copy = cur.clone();
+        // A cancelled handler would fail at this suspension and this fork.
+        sleep(1ms);
+        let forked = scope {
+            let t = fork twice(21);
+            await t
+        };
+        println(f"after the copy {forked}");
+        copy.depth()
+    }
+}
+
+fn main() {
+    let a = spawn Cloner;
+    match a.go(1000, 800) {
+        .Ok(n) => println(f"copied {n}"),
+        .Err(e) => println(f"err {e}"),
+    }
+    stop(a);
+    println(f"down {stopped(a):?}");
+}

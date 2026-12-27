@@ -1,0 +1,58 @@
+// A trait whose supertrait is a compiler predicate accepts every type the
+// predicate holds of, whether derived or written, as a bound would.
+trait Stored: Serializable {
+    fn label(self) -> string;
+}
+
+trait Dup: Clone {
+}
+
+type Plain {
+    id: i64;
+    name: string;
+}
+
+type Counter {
+    n: i64;
+}
+
+impl Clone for Counter {
+    fn clone(self) -> Counter {
+        Counter { n: self.n + 1 }
+    }
+}
+
+impl Stored for Plain {
+    fn label(self) -> string {
+        f"plain {self.id} {self.name}"
+    }
+}
+
+impl Stored for string {
+    fn label(self) -> string {
+        f"text {self}"
+    }
+}
+
+impl Stored for f64 {
+    fn label(self) -> string {
+        f"real {self}"
+    }
+}
+
+impl Dup for Counter {}
+
+fn show<T: Stored>(value: T) {
+    println(value.label());
+}
+
+fn copied<T: Dup>(value: T) -> T {
+    value.clone()
+}
+
+fn main() {
+    show(Plain { id: 1, name: "a" });
+    show("b");
+    show(2.5);
+    println(copied(Counter { n: 1 }).n);
+}

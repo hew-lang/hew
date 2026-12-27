@@ -1,0 +1,88 @@
+trait Ops {
+    fn add(var self, n: i64) -> i64;
+    fn go(self) -> i64;
+    fn eat(consume self) -> i64;
+    fn make() -> i64;
+}
+
+type Point {
+    x: i64;
+}
+
+impl Ops for Point {
+    fn add(var self, n: i64) -> i64 {
+        self.x += n;
+        self.x
+    }
+    fn go(self) -> i64 {
+        1
+    }
+    fn eat(consume self) -> i64 {
+        self.x
+    }
+    fn make() -> i64 {
+        1
+    }
+}
+
+impl Ops for i64 {
+    fn add(var self, n: i64) -> i64 {
+        self += n;
+        self
+    }
+    fn go(self) -> i64 {
+        1
+    }
+    fn eat(consume self) -> i64 {
+        self
+    }
+    fn make() -> i64 {
+        1
+    }
+}
+
+type Other {
+    x: i64;
+}
+
+#[resource]
+type Handle {
+    n: i64;
+}
+
+impl Handle {
+    fn close(consume self) {
+        println(self.n);
+    }
+}
+
+impl Ops for Handle {
+    fn add(var self, n: i64) -> i64 {
+        self.n
+    }
+    fn go(self) -> i64 {
+        1
+    }
+    fn eat(consume self) -> i64 {
+        self.n
+    }
+    fn make() -> i64 {
+        1
+    }
+}
+
+fn main() {
+    let point = Point { x: 0 };
+    Ops.add(point, 2);
+    Ops.go(Other { x: 1 });
+    Ops.go();
+    Ops.nope(point);
+    Ops.go(point, 3);
+    Ops.make(point);
+    let count = 1;
+    count.add(2);
+    Ops.add(count, 2);
+    let handle = Handle { n: 1 };
+    Ops.eat(handle);
+    Ops.go(handle);
+}

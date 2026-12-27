@@ -1,0 +1,77 @@
+trait Src {
+    type Item;
+    fn get(self) -> Self.Item;
+    fn first(self) -> Self.Item {
+        self.get()
+    }
+    fn two(self) -> Vec<Self.Item> {
+        [self.get(), self.first()]
+    }
+    fn via(self, other: dyn Src<Item = Self.Item>) -> Self.Item {
+        other.get()
+    }
+}
+
+impl Src for i64 {
+    type Item = string;
+    fn get(self) -> string {
+        f"g{self}"
+    }
+}
+
+type Pass<W> {
+    inner: W;
+}
+
+impl<W: Src> Src for Pass<W> {
+    type Item = W.Item;
+    fn get(self) -> W.Item {
+        self.inner.get()
+    }
+}
+
+type Many<W> {
+    inner: W;
+}
+
+impl<W: Src> Src for Many<W> {
+    type Item = Vec<W.Item>;
+    fn get(self) -> Vec<W.Item> {
+        [self.inner.get()]
+    }
+}
+
+impl<W: Src> Pass<W> {
+    fn object(self) -> W.Item {
+        let object: dyn Src<Item = W.Item> = Pass { inner: self.inner };
+        object.get()
+    }
+}
+
+impl<W: Src> Many<W> {
+    fn count(self) -> i64 {
+        let object: dyn Src<Item = Vec<W.Item>> = Many { inner: self.inner };
+        object.get().len()
+    }
+}
+
+fn open<I>(object: dyn Src<Item = I>) -> I {
+    object.get()
+}
+
+fn wrap<W: Src>(inner: W) -> W.Item {
+    open(Pass { inner: inner })
+}
+
+fn main() {
+    let three: i64 = 3;
+    let five: i64 = 5;
+    println(three.via(five));
+    println(Many { inner: three }.via(Many { inner: five }).len());
+    println(Pass { inner: three }.first());
+    println(Pass { inner: Pass { inner: three } }.two().len());
+    println(Pass { inner: five }.object());
+    println(Many { inner: five }.count());
+    println(wrap(three));
+    println(Pass { inner: three }.via(five));
+}

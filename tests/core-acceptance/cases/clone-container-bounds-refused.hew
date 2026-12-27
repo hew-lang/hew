@@ -1,0 +1,62 @@
+#[resource]
+type Handle {
+    n: i64;
+}
+
+impl Handle {
+    fn close(consume self) {
+        println(self.n);
+    }
+}
+
+type Owner {
+    handle: Handle;
+}
+
+type Callback {
+    call: fn(i64) -> i64;
+}
+
+type Rec<T> {
+    item: T;
+}
+
+type Unit<T> {
+    item: T;
+}
+
+trait Copier<T: Clone> {
+    fn copy(self, value: T) -> T {
+        value.clone()
+    }
+}
+
+trait Src {
+    type Item: Clone;
+}
+
+fn dup<T: Clone>(value: T) -> T {
+    value.clone()
+}
+
+impl Copier<Owner> for i64 {}
+
+impl Copier<Callback> for string {}
+
+impl<T> Copier<Vec<T>> for Unit<T> {}
+
+impl<T> Copier<Rec<T>> for Rec<T> {}
+
+impl Src for i64 {
+    type Item = Vec<Owner>;
+}
+
+fn list<T>(value: Vec<T>) -> i64 {
+    dup(value).len()
+}
+
+fn main() {
+    let _owner = dup(Owner { handle: Handle { n: 1 } });
+    let _callback = dup(Callback { call: |x| x });
+    list([1]);
+}

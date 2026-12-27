@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-element-copy"
+intent = "Trait defaults copy collections of Self, a trait parameter or an associated type"
+source = "cases/trait-default-element-copy.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "2\n2\n2\n32\n1\n45\n3\n2\n1\n2\n3\n"
+exit = 0

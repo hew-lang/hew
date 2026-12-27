@@ -939,7 +939,7 @@ pub unsafe extern "C" fn hew_supervisor_role_ask_with_channel(
         // `data`/`ch` follow this fn's contract. The pin refuses closed
         // (returns None) once the resolved incarnation retired, so no
         // wrong-actor enqueue can occur here.
-        unsafe { crate::actor::ask_with_channel_pinned(pin.as_ptr(), msg_type, data, size, ch) }
+        unsafe { crate::actor::ask_with_channel_pinned(pin, msg_type, data, size, ch) }
     })
     .unwrap_or_else(|| role_ask_refuse_retired(token, key, child))
 }

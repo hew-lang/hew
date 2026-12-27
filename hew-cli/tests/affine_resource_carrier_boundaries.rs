@@ -461,7 +461,7 @@ fn channel_handle_clone_terminals_match_runtime_semantics() {
     compile_rejected(
         "receiver_clone",
         CHANNEL_RECEIVER_CLONE_BODY,
-        "InvalidOperation",
+        "E_NOT_CLONEABLE",
     );
 }
 

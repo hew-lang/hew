@@ -1,0 +1,91 @@
+#[resource]
+type Conn {
+    id: i64;
+}
+
+impl Conn {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+trait Session {
+    fn size(self) -> i64;
+
+    fn describe(self) -> string {
+        f"size {self.size()}"
+    }
+
+    fn finish(consume self) -> i64 {
+        println("finish");
+        self.size()
+    }
+}
+
+impl Session for (Conn, i64) {
+    fn size(self) -> i64 {
+        self.1
+    }
+}
+
+impl Session for [string; 2] {
+    fn size(self) -> i64 {
+        self[0].len() + self[1].len()
+    }
+}
+
+fn run<S: Session>(consume session: S) -> i64 {
+    println(session.describe());
+    session.finish()
+}
+
+trait Place {
+    fn place(self) -> string;
+}
+
+impl Place for ((i64, i64), i64) {
+    fn place(self) -> string {
+        "left"
+    }
+}
+
+impl Place for (i64, (i64, i64)) {
+    fn place(self) -> string {
+        "right"
+    }
+}
+
+impl Place for Option<(string, i64)> {
+    fn place(self) -> string {
+        "option"
+    }
+}
+
+impl Place for Vec<(string, i64)> {
+    fn place(self) -> string {
+        "vec of strings"
+    }
+}
+
+impl Place for Vec<(i64, i64)> {
+    fn place(self) -> string {
+        "vec of numbers"
+    }
+}
+
+fn main() {
+    let session = (Conn { id: 1 }, 5);
+    println(session.describe());
+    println(session.finish());
+    println(run((Conn { id: 2 }, 6)));
+    let words: [string; 2] = ["abc", "de"];
+    let erased: dyn Session = words;
+    println(erased.describe());
+    println(run(words));
+    println(((1, 2), 3).place());
+    println((1, (2, 3)).place());
+    let found: Option<(string, i64)> = .Some(("a", 1));
+    println(found.place());
+    println([("a", 1)].place());
+    println([(1, 2)].place());
+}

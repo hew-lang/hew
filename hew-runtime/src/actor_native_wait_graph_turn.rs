@@ -8,7 +8,7 @@
 
 use super::slot::{PendingNode, WaitSlot};
 use super::sync::{
-    AtomicBool, AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Mutex, MutexGuard, Ordering,
+    AtomicBool, AtomicI32, AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Mutex, MutexGuard, Ordering,
 };
 use super::{OwnedWaker, TaskRoot};
 use crate::lifetime::live_actors::ActorIncarnation;
@@ -70,6 +70,8 @@ pub(crate) struct ActorTurn {
     /// When the turn began its message, on the runtime clock; zero while
     /// nothing reads turn times.
     began_ns: AtomicU64,
+    /// The message type of the turn's message, kept while its handler parks.
+    message: AtomicI32,
     pub(crate) edge: crate::edges::OpenEdge,
     pub(crate) handler: WaitSlot,
     /// While the reader holds an item, a new handler cannot start even
@@ -225,6 +227,15 @@ impl ActorTurn {
 
     pub(crate) fn set_began_ns(&self, began_ns: u64) {
         self.began_ns.store(began_ns, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_message(&self, message: i32) {
+        self.message.store(message, Ordering::Relaxed);
+    }
+
+    /// The message type of the turn in progress or parked.
+    pub(crate) fn message(&self) -> i32 {
+        self.message.load(Ordering::Relaxed)
     }
 
     /// When the message in progress began, if one is and turns are timed.

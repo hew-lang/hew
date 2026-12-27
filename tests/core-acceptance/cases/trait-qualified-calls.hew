@@ -1,0 +1,146 @@
+trait Low {
+    fn go(self) -> i64;
+    fn both(self) -> i64 {
+        Low.go(self) * 10
+    }
+}
+
+trait High {
+    fn go(self) -> i64;
+}
+
+type Point {
+    x: i64;
+}
+
+impl Point {
+    fn go(self) -> i64 {
+        100
+    }
+}
+
+impl Low for Point {
+    fn go(self) -> i64 {
+        self.x
+    }
+}
+
+impl High for Point {
+    fn go(self) -> i64 {
+        self.x + 1
+    }
+}
+
+impl Low for i64 {
+    fn go(self) -> i64 {
+        self
+    }
+}
+
+impl High for i64 {
+    fn go(self) -> i64 {
+        self + 1
+    }
+}
+
+impl<X> Low for Vec<X> {
+    fn go(self) -> i64 {
+        self.len()
+    }
+}
+
+impl<X> High for Vec<X> {
+    fn go(self) -> i64 {
+        self.len() + 1
+    }
+}
+
+fn bound<V: Low + High>(value: V) -> i64 {
+    Low.go(value) * 100 + High.go(value)
+}
+
+fn object(value: dyn (Low + High)) -> i64 {
+    Low.go(value) * 100 + High.go(value)
+}
+
+trait Ops {
+    fn add(var self, n: i64, k: i64) -> i64;
+    fn eat(consume self) -> string;
+    fn twice(var self) -> i64 {
+        Ops.add(self, 1, 1) + Ops.add(self, 2, 1)
+    }
+}
+
+impl Ops for Point {
+    fn add(var self, n: i64, k: i64) -> i64 {
+        self.x += n * k;
+        self.x
+    }
+    fn eat(consume self) -> string {
+        f"ate {self.x}"
+    }
+}
+
+impl Ops for i64 {
+    fn add(var self, n: i64, k: i64) -> i64 {
+        self += n * k;
+        self
+    }
+    fn eat(consume self) -> string {
+        f"ate {self}"
+    }
+}
+
+trait Map {
+    fn apply<U>(self, f: fn(i64) -> U) -> U;
+}
+
+impl Map for Point {
+    fn apply<U>(self, f: fn(i64) -> U) -> U {
+        f(self.x)
+    }
+}
+
+trait Src {
+    type Item;
+    fn item(self) -> Self.Item;
+}
+
+impl Src for Point {
+    type Item = i64;
+    fn item(self) -> i64 {
+        self.x * 2
+    }
+}
+
+fn item<S: Src>(source: S) -> S.Item {
+    Src.item(source)
+}
+
+fn main() {
+    let point = Point { x: 3 };
+    println(point.go());
+    println(Low.go(point));
+    println(High.go(point));
+    println(point.both());
+    println(High.go(5));
+    println(Low.go([1, 2]));
+    println(bound(point));
+    println(bound([1, 2]));
+    println(object(Point { x: 9 }));
+    var moving = Point { x: 0 };
+    println(Ops.add(moving, k: 2, n: 3));
+    println(Ops.twice(moving));
+    println(Ops.eat(moving));
+    var count = 1;
+    println(Ops.add(count, 2, 2));
+    println(Ops.eat(count));
+    println(Map.apply<string>(point, |x| f"<{x}>"));
+    println(Map.apply(point, |x| x + 1));
+    println(item(point));
+    println(Option.Some(point).map(|p| Low.go(p)) ?? 0);
+    scope {
+        let task = fork High.go(point);
+        println(await task);
+    }
+}

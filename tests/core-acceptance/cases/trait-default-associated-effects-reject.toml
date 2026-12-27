@@ -1,0 +1,22 @@
+[[case]]
+id = "trait-default-associated-effects-reject"
+intent = "A default or adaptor that waits through an associated type's method is refused where waiting is not allowed"
+source = "cases/trait-default-associated-effects-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 51
+column = 1
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 56
+column = 1
+
+[[case.expected.diagnostics]]
+code = "E_DYN_SLOT_SUSPENDS"
+line = 63
+column = 43

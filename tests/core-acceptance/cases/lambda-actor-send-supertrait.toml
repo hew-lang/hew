@@ -1,0 +1,11 @@
+[[case]]
+id = "lambda-actor-send-supertrait"
+intent = "A bound whose trait has `Send` as a direct or inherited supertrait admits the type parameter as a lambda actor capture and message."
+source = "cases/lambda-actor-send-supertrait.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "captured 1 <5>\ncaptured 1 parcel 7\ncaptured 1 holder text\ndelivered crate parcel 9\n"
+exit = 0

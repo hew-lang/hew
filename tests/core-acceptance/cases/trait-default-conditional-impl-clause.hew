@@ -1,0 +1,77 @@
+// A `where Self: ..` default that renders a value inherits into an unbounded
+// generic impl where the rendering holds for every instance: the receiver's
+// `Display` is unconditional though the clause's trait is not, or the
+// rendered value is an associated type whose binding is `Display`.
+type Wrap<T> {
+    v: T;
+}
+
+impl<T> Display for Wrap<T> {
+    fn fmt(self) -> string {
+        "W"
+    }
+}
+
+trait Named: Display {
+    fn nm(self) -> string;
+}
+
+impl<T: Display> Named for Wrap<T> {
+    fn nm(self) -> string {
+        f"n{self.v}"
+    }
+}
+
+impl<T: Display> Error for Wrap<T> {}
+
+trait Show {
+    fn named(self) -> string where Self: Named {
+        f"<{self}>"
+    }
+
+    fn failed(self) -> string where Self: Error {
+        f"!{self}!"
+    }
+}
+
+impl<T> Show for Wrap<T> {}
+
+type Box<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Box<T> {
+    fn fmt(self) -> string {
+        f"B({self.v})"
+    }
+}
+
+trait Out {
+    type Item: Display;
+
+    fn item(self) -> Self.Item;
+
+    fn rendered(self) -> string where Self: Display {
+        let item = self.item();
+        f"<{item}>"
+    }
+
+    fn printed(self) where Self: Display {
+        println(self.item());
+    }
+}
+
+impl<T> Out for Box<T> {
+    type Item = i64;
+
+    fn item(self) -> i64 {
+        5
+    }
+}
+
+fn main() {
+    println(Wrap { v: 3 }.named());
+    println(Wrap { v: 4 }.failed());
+    println(Box { v: 6 }.rendered());
+    Box { v: 7 }.printed();
+}

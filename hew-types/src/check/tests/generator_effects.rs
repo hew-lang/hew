@@ -356,3 +356,25 @@ fn generator_send_tracks_match_and_if_let_wildcard_scrutinees() {
         }
     }
 }
+
+/// A generator that recurses at a growing type argument has a frame that holds
+/// a deeper generator at every level. Classifying that frame terminates, and
+/// the call is refused like the same recursion in a plain function.
+#[test]
+fn generator_recursion_at_a_growing_type_is_refused_at_the_call() {
+    let source = "gen fn g<T>(x: Option<T>, n: i64) -> i64 {\n\
+         yield n;\n\
+         if n > 0 { let y: Option<Option<T>> = .None; for v in g(y, n - 1) { yield v; } }\n\
+         }\n\
+         fn main() { let x: Option<i64> = .None; for v in g(x, 2) { println(v); } }\n";
+    let output = check_source(source);
+    let [error] = output.errors.as_slice() else {
+        panic!("expected one error, got: {:#?}", output.errors);
+    };
+    assert_eq!(
+        error.kind,
+        crate::error::TypeErrorKind::SpecializationLimit,
+        "{error:#?}"
+    );
+    assert_eq!(&source[error.span.clone()], "g(x, 2)");
+}

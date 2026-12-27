@@ -969,28 +969,89 @@ pub unsafe extern "C" fn hew_actor_publish_native(
             construction.end();
         }
     }
+    // SAFETY: the constructor retains its live invocation.
+    let hold = unsafe { &*construction }
+        .execution()
+        .adoption_hold()
+        .cloned();
     registration.take();
     if crate::program_end::main_can_handoff() {
         // SAFETY: the construction pin retains the actor and its mailbox.
         unsafe { &*actor.mailbox.cast::<HewMailbox>() }.allow_first_main_turn();
     }
+    if let Some(hold) = hold {
+        drop(registration);
+        // A supervised member takes no turn its supervisor could not rule
+        // on: the start that adopts it enables its queued messages.
+        hold.hold(actor.local_pid_id);
+        return 0;
+    }
     actor
         .actor_state
         .swap(HewActorState::Idle as i32, Ordering::AcqRel);
     drop(registration);
+    // SAFETY: the pin retains the actor and its mailbox.
+    unsafe { wake_published(raw, actor) };
+    0
+}
+
+/// Schedule the work a newly `Idle` actor received while it was constructed.
+///
+/// # Safety
+/// `raw` is the live actor `actor` borrows.
+unsafe fn wake_published(raw: *mut HewActor, actor: &HewActor) {
     // Producers that linked work during construction could not wake it.
     // Publish Idle before checking both lanes, then share their wake CAS;
     // a later producer either wins that CAS or finds its work scheduled.
-    // SAFETY: the send guard retains the actor and its mailbox.
+    // SAFETY: the caller retains the actor and its mailbox.
     let pending = unsafe {
         mailbox::hew_mailbox_has_messages(actor.mailbox.cast()) != 0
             || mailbox::mailbox_is_closed(actor.mailbox.cast())
     };
     if pending || actor.pending_external_trap_code.load(Ordering::Acquire) != 0 {
-        // SAFETY: the send guard pins the actor through its wake handoff.
+        // SAFETY: the caller pins the actor through its wake handoff.
         unsafe { finish_mailbox_enqueue(raw, actor) };
     }
-    0
+}
+
+/// The first turn of a set member, held from its publication until the start
+/// that constructed it has adopted it or given it up. A member that ran
+/// before its supervisor held it could end with no roster to report to, and
+/// its start could not then say that it had run.
+#[derive(Debug, Default)]
+pub(crate) struct AdoptionHold {
+    member: std::sync::atomic::AtomicUsize,
+}
+
+impl AdoptionHold {
+    fn hold(&self, member: crate::lifetime::local_handles::HewLocalPidId) {
+        let member = crate::lifetime::local_handles::hew_actor_handle_retain(member);
+        let previous = self.member.swap(member.as_usize(), Ordering::AcqRel);
+        debug_assert_eq!(previous, 0, "a start constructs one member");
+    }
+
+    /// Enable the held member's first turn. The supervisor has adopted it, or
+    /// is about to stop it.
+    pub(crate) fn release(&self) {
+        let member = crate::lifetime::local_handles::HewLocalPidId::from_usize(
+            self.member.swap(0, Ordering::AcqRel),
+        );
+        if let Some(pin) = live_actors::pin_actor(member) {
+            let actor = pin.actor();
+            actor
+                .actor_state
+                .swap(HewActorState::Idle as i32, Ordering::AcqRel);
+            // SAFETY: the pin retains the published actor and its mailbox.
+            unsafe { wake_published(pin.as_ptr(), actor) };
+        }
+        crate::lifetime::local_handles::hew_actor_handle_release(member);
+    }
+}
+
+impl Drop for AdoptionHold {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 /// Return failed construction to the actor's ordinary terminal cleanup owner.

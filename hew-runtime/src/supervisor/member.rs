@@ -277,6 +277,7 @@ impl HewMemberStart {
                 config.data.cast_const(),
                 waker,
                 native::caller_token(),
+                true,
             )
         });
         Ok(true)
@@ -331,12 +332,24 @@ impl HewMemberStart {
         Some(result)
     }
 
-    fn complete(&mut self, sup: &HewSupervisor, token: HewLocalPidId, cancelled: bool) -> Outcome {
-        if !cancelled {
-            if let Some(result) = self.publish(sup, token) {
-                self.result = result;
-                return Outcome::Started;
-            }
+    /// Adopt the member `invocation` constructed, or stop it. Either way its
+    /// first turn begins here, never before its supervisor could hold it.
+    fn complete(
+        &mut self,
+        sup: &HewSupervisor,
+        invocation: &native::NativeInvocation,
+        token: HewLocalPidId,
+        cancelled: bool,
+    ) -> Outcome {
+        let published = if cancelled {
+            None
+        } else {
+            self.publish(sup, token)
+        };
+        invocation.release_member();
+        if let Some(result) = published {
+            self.result = result;
+            return Outcome::Started;
         }
         if let Some(pin) = crate::lifetime::live_actors::pin_actor(token) {
             let raw = ptr::from_ref(sup).cast_mut();
@@ -389,7 +402,7 @@ impl HewMemberStart {
         let caller = native::caller_token();
         // SAFETY: this poll exclusively owns the boxed invocation and config.
         let outcome = unsafe { invocation.poll(Some(through)) }?;
-        let _invocation = self.invocation.take();
+        let invocation = self.invocation.take().expect("constructor acquired");
         // A stackful init can park and observe cancellation before this
         // same poll returns. Recheck before publishing a member or fault.
         let cancelled = cancellation != 0
@@ -397,7 +410,7 @@ impl HewMemberStart {
                 // SAFETY: the outer invocation owns the token throughout this poll.
                 && unsafe { crate::cancel_token::hew_cancel_token_is_requested(caller) } != 0);
         let outcome = match outcome {
-            Ok(token) => self.complete(sup, token, cancelled),
+            Ok(token) => self.complete(sup, &invocation, token, cancelled),
             Err(fault) => {
                 // SAFETY: the invocation transferred its owned fault, while
                 // the config still retains the diagnostic's code image.

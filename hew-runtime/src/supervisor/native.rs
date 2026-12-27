@@ -31,10 +31,14 @@ pub(super) struct NativeInvocation {
     frame: *mut c_void,
     started: bool,
     control: Arc<local_handles::SupervisorControl>,
+    /// A set member's first turn, held until its start adopts it.
+    member: Option<Arc<actor::AdoptionHold>>,
 }
 
 impl NativeInvocation {
     /// The supervisor retains config until this invocation has been drained.
+    /// `member` says the callback starts one set member from its keys: that
+    /// member takes its first turn only once [`Self::release_member`] runs.
     #[expect(
         clippy::unnecessary_box_returns,
         reason = "callback output pointers must retain this allocation's address across suspension"
@@ -45,6 +49,7 @@ impl NativeInvocation {
         config: *const c_void,
         waker: &OwnedWaker,
         caller: *mut crate::cancel_token::HewCancellationToken,
+        member: bool,
     ) -> Box<Self> {
         // SAFETY: The caller retains the supervisor/config; this owner creates its independent state and stable output storage.
         unsafe {
@@ -71,7 +76,13 @@ impl NativeInvocation {
                 }
                 *registration = Some(cancellation);
             }
+            let member = member.then(|| {
+                let hold = Arc::<actor::AdoptionHold>::default();
+                (*state).execution_mut().await_adoption(Arc::clone(&hold));
+                hold
+            });
             Box::new(Self {
+                member,
                 callback,
                 owner,
                 config,
@@ -87,6 +98,14 @@ impl NativeInvocation {
 
     pub(super) fn cancel(&self, reason: i32) {
         self.control.cancel_construction(reason);
+    }
+
+    /// Enable the constructed member's first turn: its supervisor has
+    /// adopted it, or refused it and is about to stop it.
+    pub(super) fn release_member(&self) {
+        if let Some(hold) = &self.member {
+            hold.release();
+        }
     }
 
     /// Resume only after readiness; the caller serializes every poll and keeps
@@ -252,6 +271,7 @@ impl HewSupervisorConstruction {
                 config.cast_const(),
                 &self.waker,
                 caller_token(),
+                false,
             ));
         }
     }
@@ -655,10 +675,11 @@ impl NativePublication {
     }
 
     /// Read the callback and exact-generation publication facts together.
+    /// The last field says the callback replays one set member's keys.
     unsafe fn snapshot(
         sup: *mut HewSupervisor,
         role: RestartChildRole,
-    ) -> Option<(Self, HewNativeChildSpawnFn, *const c_void)> {
+    ) -> Option<(Self, HewNativeChildSpawnFn, *const c_void, bool)> {
         // SAFETY: The caller retains the parent; the roster lock protects each declaration and borrowed config snapshot.
         unsafe {
             let roster = (*sup).roster.lock_or_recover();
@@ -679,6 +700,7 @@ impl NativePublication {
                         },
                         spec.native_spawn?,
                         spec.config.cast_const(),
+                        spec.replay.is_some(),
                     ))
                 }
                 RestartChildRole::Supervisor { index, identity } => {
@@ -698,6 +720,7 @@ impl NativePublication {
                         },
                         spawn,
                         config,
+                        false,
                     ))
                 }
             }
@@ -905,14 +928,21 @@ impl NativeReconstruction {
                     continue;
                 }
                 if self.invocation.is_none() {
-                    let Some((publication, callback, config)) =
+                    let Some((publication, callback, config, member)) =
                         NativePublication::snapshot(sup, self.roles[self.next])
                     else {
                         return Some(Built::Refused);
                     };
                     self.invocation = Some((
                         publication,
-                        NativeInvocation::new(sup, callback, config, waker, ptr::null_mut()),
+                        NativeInvocation::new(
+                            sup,
+                            callback,
+                            config,
+                            waker,
+                            ptr::null_mut(),
+                            member,
+                        ),
                     ));
                     // An end whose cut found no invocation registered arrived
                     // before this registration, so this look sees it.
@@ -928,7 +958,9 @@ impl NativeReconstruction {
                 let overtaken = crate::program_end::end_epoch() != self.began;
                 let built = match outcome {
                     Ok(token) => {
-                        if publication.publish(sup, token) {
+                        let published = publication.publish(sup, token);
+                        invocation.release_member();
+                        if published {
                             Built::Complete
                         } else {
                             discard_native_result(
@@ -978,6 +1010,7 @@ impl NativeReconstruction {
             };
             match outcome {
                 Ok(token) => {
+                    invocation.release_member();
                     discard_native_result(sup, publication.kind(), publication.index(), token);
                 }
                 Err(fault) => crate::fault::hew_fault_drop(fault),
@@ -1618,6 +1651,143 @@ mod tests {
             crate::supervisor::lifecycle::tests::wait_for_published_stops();
             local_handles::hew_actor_handle_release(owner);
         }
+    }
+
+    thread_local! {
+        /// The worker-less scheduler a fixture runs ready turns on.
+        static WORKER: std::cell::Cell<*const crate::scheduler::NoWorkerSchedulerForTest> =
+            const { std::cell::Cell::new(ptr::null()) };
+    }
+
+    /// Run every turn and task that is ready, as an idle worker would.
+    fn run_ready() {
+        // SAFETY: the test that set the pointer keeps its scheduler installed.
+        let worker = unsafe { &*WORKER.get() };
+        while worker.activate_one_global() || worker.poll_one_task() {}
+    }
+
+    unsafe extern "C-unwind" fn end_on_first_message(
+        _ctx: *mut crate::execution_context::HewExecutionContext,
+        _state: *mut c_void,
+        _msg_type: i32,
+        _data: *mut c_void,
+        _size: usize,
+        _borrow_mode: i32,
+    ) -> *mut c_void {
+        actor::hew_actor_self_stop();
+        ptr::null_mut()
+    }
+
+    /// Start a member as compiled code does. Its `init` queues its own first
+    /// message, and a worker is free before the start resumes.
+    unsafe extern "C-unwind" fn start_quick_member(
+        owner: HewLocalPidId,
+        _config: *const c_void,
+        result: *mut HewLocalPidId,
+        _fault: *mut *mut HewFault,
+        state: *mut HewCoroState,
+    ) -> *mut c_void {
+        unsafe extern "C" fn release_state(_state: *mut c_void) {}
+        unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
+            crate::mem::buf_alloc(1)
+        }
+        // SAFETY: the invocation keeps its state and output slot live, and
+        // the fixture owns the construction it nests in that state.
+        unsafe {
+            let mut construction = std::mem::MaybeUninit::uninit();
+            coro_state::hew_coro_state_init_construction(construction.as_mut_ptr(), state);
+            let construction = construction.as_mut_ptr();
+            let mut fault = ptr::null_mut();
+            let token = actor::hew_actor_construct_native(
+                crate::mem::buf_alloc(1),
+                1,
+                end_on_first_message,
+                release_state,
+                clone_state,
+                None,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                &raw mut fault,
+                None,
+                0,
+                None,
+                ptr::null_mut(),
+                construction,
+                0,
+                ptr::null(),
+            );
+            assert_eq!(actor::hew_local_pid_send(token, 1, ptr::null_mut(), 0), 0);
+            assert_eq!(
+                actor::hew_actor_publish_native(
+                    token,
+                    ptr::null(),
+                    0,
+                    construction,
+                    &raw mut fault
+                ),
+                0
+            );
+            coro_state::hew_coro_state_free(construction);
+            run_ready();
+            result.write(token);
+            local_handles::hew_actor_handle_release(owner);
+            coro_state::hew_coro_state_finish(state, 0);
+            ptr::null_mut()
+        }
+    }
+
+    /// A member takes its first turn under its supervisor, however soon a
+    /// worker is free: the start that ran reports that it started, and the
+    /// member's end reaches the set.
+    #[test]
+    fn a_member_that_ends_on_its_first_turn_still_starts() {
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        let (_, waker) = crate::wake::blocking::Readiness::new();
+        for policy in [RESTART_TEMPORARY, RESTART_TRANSIENT] {
+            let owner = empty_set_with_policy(1, policy);
+            // SAFETY: the operation is polled to completion before its take.
+            unsafe {
+                let op = hew_supervisor_member_new(
+                    local_handles::hew_actor_handle_retain(owner),
+                    0,
+                    start_quick_member,
+                    ptr::null_mut(),
+                    None,
+                    waker.descriptor(),
+                    ptr::null(),
+                );
+                assert_eq!(hew_supervisor_member_poll(op, 0), 1);
+                let mut token = HewLocalPidId::INVALID;
+                let mut info = ptr::null();
+                assert_eq!(
+                    hew_supervisor_member_take(op, &raw mut token, &raw mut info),
+                    0,
+                    "a start that ran reports Started"
+                );
+                hew_supervisor_member_free(op);
+                assert_eq!(hew_supervisor_children_len(owner, 0), 1);
+                run_ready();
+                assert_eq!(
+                    hew_supervisor_children_len(owner, 0),
+                    0,
+                    "the member ended under its supervisor, which frees its place"
+                );
+                local_handles::hew_actor_handle_release(token);
+                let parent = local_handles::pin_current_supervisor(owner)
+                    .unwrap()
+                    .supervisor();
+                hew_supervisor_stop(parent);
+                run_ready();
+                local_handles::hew_actor_handle_release(owner);
+            }
+        }
+        WORKER.set(ptr::null());
     }
 
     #[test]

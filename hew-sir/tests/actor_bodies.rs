@@ -4,8 +4,8 @@
 
 use hew_hir::{lower_program_host_target, ResolutionCtx};
 use hew_sir::{
-    verify_module, BoundaryDecision, SemCallableKind, SemModule, SemParamPassing, SemTerminator,
-    SirDiagnosticKind, SirLoweringStatus,
+    verify_module, BoundaryDecision, SemCallableKind, SemModule, SemOpKind, SemParamPassing,
+    SemTerminator, SirDiagnosticKind, SirLoweringStatus,
 };
 use hew_types::{module_registry::ModuleRegistry, Checker};
 
@@ -493,6 +493,47 @@ fn main() {
 }
 ",
     );
+}
+
+/// Only a scope with children or a deadline exists at run time, whatever else
+/// its function does, and it hangs from its nearest remaining ancestor.
+#[test]
+fn only_scopes_with_children_or_a_deadline_remain() {
+    let module = lower_source(
+        r"fn leaf(n: i64) -> i64 { n }
+fn recovers(n: i64) -> i64 {
+    if n < 0 { return scope { 100 / n } handle failure { 0 }; }
+    n
+}
+fn forks(n: i64) -> i64 {
+    scope {
+        let inner = scope { let t = fork leaf(n); await t };
+        inner + scope within 1s { 100 / n }
+    } handle failure { 0 }
+}
+fn main() { println(recovers(1) + forks(2)); }
+",
+    );
+    let scopes = |name: &str| -> Vec<_> {
+        let body = body_named(&module, name);
+        module
+            .functions
+            .iter()
+            .find(|function| function.callable == body)
+            .expect("the callable has a body")
+            .blocks
+            .iter()
+            .flat_map(hew_sir::SemBlock::operations)
+            .filter_map(|op| match &op.kind {
+                SemOpKind::TaskScopeEnter {
+                    parent, duration, ..
+                } => Some((*parent, duration.is_some())),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(scopes("recovers"), []);
+    assert_eq!(scopes("forks"), [(None, false), (None, true)]);
 }
 
 #[test]

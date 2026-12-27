@@ -14,7 +14,7 @@ pub(super) type Undo = smallvec::SmallVec<[(usize, Option<Retention>); 1]>;
 
 /// Ranges index the destination acquisition. A source that still owns an
 /// alias stops at the parent and never replays its children.
-pub(super) type LeafEdges = std::collections::HashMap<usize, std::ops::Range<usize>>;
+pub(super) type LeafEdges = rustc_hash::FxHashMap<usize, std::ops::Range<usize>>;
 type Replay<'a> = (&'a LeafEdges, &'a [ManagedStorage]);
 
 pub(super) struct Walk<'a> {

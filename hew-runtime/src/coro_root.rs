@@ -176,8 +176,7 @@ pub unsafe extern "C" fn hew_coro_run_root(
 /// Run a hook body, such as an authored `clone`, to its end from code that
 /// cannot suspend. A hook never waits, so a body that suspends has only yielded
 /// at a poll and is resumed at once. It belongs to the invocation that is
-/// running on this thread and shares that invocation's cancellation, which
-/// its polls observe and which it cannot request.
+/// running on this thread, whose cancellation its polls observe.
 ///
 /// Nothing else runs meanwhile. The caller is in the middle of a copy, which
 /// another actor on this thread must not enter.
@@ -225,7 +224,7 @@ pub unsafe extern "C" fn hew_coro_run_hook(
             };
         }
         // SAFETY: the parent stays live underneath this call.
-        let mut child = unsafe { crate::coro_state::hook_child(parent) };
+        let mut child = unsafe { crate::coro_state::operation_child(parent) };
         // A release may run this for another account than its caller's.
         child.execution_mut().value_owner = crate::owned_value_budget::current_owner();
         return drive(&raw mut child);
@@ -416,9 +415,8 @@ mod tests {
     /// `clone` of a linked structure runs the `clone` of the next link.
     struct Nest {
         remaining: usize,
-        /// Tokens and subscriptions along each hook's ancestry, summed: the
-        /// cancellation work the whole chain does.
-        work: usize,
+        /// Tokens and subscriptions along the innermost hook's ancestry.
+        load: (usize, usize),
         /// What the innermost hook does; it ends with the status returned.
         innermost: fn(*mut HewCoroState, &mut Nest) -> i32,
         cancelled: bool,
@@ -439,7 +437,7 @@ mod tests {
         unsafe {
             let outer = crate::turn_poll::publish_invocation(state);
             let (tokens, subscriptions, _) = ancestry_load(hew_coro_state_token(state));
-            (*nest).work += tokens + subscriptions;
+            (*nest).load = (tokens, subscriptions);
             let status = if (*nest).remaining == 0 {
                 let status = ((*nest).innermost)(state, &mut *nest);
                 if status != 0 {
@@ -471,7 +469,7 @@ mod tests {
             let before = ancestry_load(token);
             let mut nest = Nest {
                 remaining: depth,
-                work: 0,
+                load: (0, 0),
                 innermost,
                 cancelled: false,
                 parent_token: token,
@@ -487,11 +485,8 @@ mod tests {
             crate::turn_poll::publish_invocation(outer);
             assert_eq!(status == 0, fault.is_null());
             crate::fault::hew_fault_drop(fault);
-            // Every hook gave back its references and subscriptions. A
-            // cancellation also clears the parent's own subscription.
-            let after = ancestry_load(token);
-            assert_eq!((after.0, after.2), (before.0, before.2));
-            assert!(after.1 <= before.1);
+            // Every hook gave back its references and subscriptions.
+            assert_eq!(ancestry_load(token), before);
             let cancelled = hew_coro_state_is_cancelled(parent) != 0;
             hew_coro_state_free(parent);
             (nest, status, cancelled)
@@ -509,16 +504,12 @@ mod tests {
     }
 
     #[test]
-    fn a_chain_of_hooks_does_linear_cancellation_work() {
-        let (short, _, _) = run_nest(16, observe);
-        let (long, _, _) = run_nest(64, observe);
-        // Four times the depth, at most four times the work, plus the parent.
-        assert!(
-            long.work <= 4 * short.work + 4,
-            "16 hooks did {} units, 64 did {}",
-            short.work,
-            long.work
-        );
+    fn a_hook_adds_one_token_and_one_subscription_at_any_depth() {
+        // The parent invocation holds one of each.
+        for depth in [0, 16, 64] {
+            let (nest, _, _) = run_nest(depth, observe);
+            assert_eq!(nest.load, (depth + 2, depth + 2));
+        }
     }
 
     #[test]

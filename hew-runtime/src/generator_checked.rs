@@ -26,6 +26,11 @@ use std::sync::{Arc, Mutex};
 /// Notifications retain this relay, never a generator or LLVM frame address.
 /// Registering the next consumer and taking readiness use the same lock, so a
 /// completion cannot be lost while a generator moves between invocation owners.
+///
+/// A registration is woken once: the first notification takes it, and a
+/// consumer that still waits registers again with its next poll. Of a nest of
+/// generators that end together, each then wakes only the consumers that no
+/// other has woken, instead of every one above it.
 #[derive(Debug, Default)]
 pub(crate) struct WakeRelay {
     inner: Mutex<(bool, Option<OwnedWaker>)>,
@@ -50,7 +55,7 @@ impl WakeRelay {
                 let target = {
                     let mut inner = relay.inner.lock_or_recover();
                     inner.0 = true;
-                    inner.1.clone()
+                    inner.1.take()
                 };
                 let Some(target) = target else { return };
                 if std::ptr::fn_addr_eq(

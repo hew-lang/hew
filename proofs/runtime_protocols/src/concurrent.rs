@@ -123,6 +123,50 @@ fn cancellation_delivery(detach: bool) {
     });
 }
 
+/// A child made while its parent's ancestor is cancelled takes the request from
+/// its parent or from the sweep. Losing a race never masks the outer request.
+fn cancellation_inheritance() {
+    let model = crate::loom_model(Some(2));
+    model.check(|| unsafe {
+        use crate::cancel_token::*;
+        let root = hew_cancel_token_new_child(std::ptr::null_mut());
+        let parent = hew_cancel_token_new_child(root);
+        let trace = Trace::new(true);
+        trace.gate.begin();
+        let target = trace.clone();
+        let address = parent as usize;
+        let child = thread::spawn(move || {
+            let child = hew_cancel_token_new_child(address as *mut _);
+            let observer = hew_cancel_observe(child, &descriptor(&target));
+            hew_cancel_token_release(child);
+            (child as usize, observer as usize)
+        });
+        let race = thread::spawn(move || {
+            hew_cancel_token_cancel(address as *mut _, crate::fault::HEW_FAULT_RACE_LOST);
+        });
+        hew_cancel_token_cancel(root, 11);
+        let (child, observer) = child.join().unwrap();
+        race.join().unwrap();
+        assert!(
+            trace.wakes.load(Ordering::SeqCst) >= 1,
+            "protocol: a new child missed its ancestor's cancellation"
+        );
+        assert_eq!(
+            cancel_token_reason(child as *mut _),
+            11,
+            "protocol: a lost race masked the enclosing cancellation"
+        );
+        hew_cancel_unobserve(observer as *mut _);
+        hew_cancel_token_release(parent);
+        hew_cancel_token_release(root);
+        assert_eq!(
+            Arc::strong_count(&trace),
+            1,
+            "protocol: detached subscription retained its target"
+        );
+    });
+}
+
 struct Cleanup {
     registration: *mut crate::await_cancel::HewAwaitCancel,
     trace: Arc<Trace>,
@@ -339,6 +383,7 @@ pub(crate) fn models() -> Vec<Model<'static>> {
     vec![
         models::model("cancellation_delivery", || cancellation_delivery(false)),
         models::model("cancellation_delivery", || cancellation_delivery(true)),
+        models::model("cancellation_delivery", cancellation_inheritance),
         models::model("await_race", || await_race(0)),
         models::model("await_race", || await_race(1)),
         models::model("await_race", || await_race(2)),

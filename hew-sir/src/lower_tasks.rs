@@ -1,5 +1,7 @@
 //! Source task lifetimes and result transfer through explicit suspension edges.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::SirLoweringError;
 
 use super::{
@@ -17,7 +19,7 @@ fn edge(target: crate::BlockId) -> Edge {
 
 pub(super) fn contains_task(ty: &ResolvedTy) -> bool {
     let mut pending = vec![ty.clone()];
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     while let Some(ty) = pending.pop() {
         if !seen.insert(ty.clone()) {
             continue;
@@ -30,49 +32,58 @@ pub(super) fn contains_task(ty: &ResolvedTy) -> bool {
     false
 }
 
+/// Remove every task scope that starts no child and sets no deadline.
+///
+/// Every callable has an implicit lexical lifetime, and most lexical scopes
+/// have no children of their own. Without one, a drain is an identity
+/// operation and needs neither runtime storage nor a resumable ABI. This is
+/// determined from lowered operations, not HIR shape. A scope that stays takes
+/// its nearest remaining ancestor as its parent. Recovering a scope's failure
+/// needs no scope at run time: the fault travels on control-flow edges.
 pub(super) fn remove_empty_scopes(function: &mut SemFunction) {
-    if function
-        .blocks
-        .iter()
-        .any(|block| matches!(block.terminator, SemTerminator::RecoverFault { .. }))
-    {
+    let mut parents = BTreeMap::new();
+    let mut kept = BTreeSet::new();
+    for op in function.blocks.iter().flat_map(crate::SemBlock::operations) {
+        match &op.kind {
+            SemOpKind::TaskScopeEnter {
+                scope,
+                parent,
+                duration,
+            } => {
+                parents.insert(*scope, *parent);
+                if duration.is_some() {
+                    kept.insert(*scope);
+                }
+            }
+            SemOpKind::TaskSpawn { scope, .. } | SemOpKind::TaskInvoke { scope, .. } => {
+                kept.insert(*scope);
+            }
+            _ => {}
+        }
+    }
+    if kept.len() == parents.len() {
         return;
     }
-    if function
-        .blocks
-        .iter()
-        .flat_map(crate::SemBlock::operations)
-        .any(|op| {
-            matches!(
-                op.kind,
-                SemOpKind::TaskSpawn { .. }
-                    | SemOpKind::TaskInvoke { .. }
-                    | SemOpKind::TaskScopeEnter {
-                        duration: Some(_),
-                        ..
-                    }
-            )
-        })
-    {
-        return;
-    }
-    // Every callable has an implicit lexical lifetime. Without a child, its
-    // drain is an identity operation and needs neither runtime storage nor a
-    // resumable ABI. This is determined from lowered operations, not HIR shape.
     for block in &mut function.blocks {
-        block.ops.retain(|op| {
-            !matches!(
-                op.kind,
-                SemOpKind::TaskScopeEnter { .. } | SemOpKind::TaskScopeClose { .. }
-            )
+        block.ops.retain_mut(|op| match &mut op.kind {
+            SemOpKind::TaskScopeEnter { scope, parent, .. } => {
+                while let Some(removed) = parent.filter(|parent| !kept.contains(parent)) {
+                    *parent = parents[&removed];
+                }
+                kept.contains(scope)
+            }
+            SemOpKind::TaskScopeClose { scope } => kept.contains(scope),
+            _ => true,
         });
         if let SemTerminator::Suspend {
-            kind: SuspendKind::Join { .. },
+            kind: SuspendKind::Join { scope, .. },
             resumes,
             ..
         } = &block.terminator
         {
-            block.terminator = SemTerminator::Goto(resumes[0].clone());
+            if !kept.contains(scope) {
+                block.terminator = SemTerminator::Goto(resumes[0].clone());
+            }
         }
     }
 }

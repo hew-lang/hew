@@ -298,11 +298,10 @@ What to check:
   `hew wire check <file.hew> --against baseline.hew`.
 - Treat field tags as stable IDs. Do not renumber or reuse them.
 - An `added required field` error means older writers cannot supply the field.
-  Use an `optional` field of type `Option<T>` with a fresh tag. A `since`
-  annotation records a version and cannot supply a missing value.
+  Use an `optional` field of type `Option<T>` with a fresh tag.
 - Reserve the tag when deleting an optional field. Adding or removing required
-  fields, changing field presence, extending a closed enum and setting
-  `min_version` above the baseline version all fail compatibility checks.
+  fields, changing field presence and extending a closed enum all fail
+  compatibility checks.
 - For `ActorError.Refused` or `ServiceError.Incompatible`, check the operation
   and member named by the diagnostic, including any nested variant payload.
   Both nodes must support structural service contracts.

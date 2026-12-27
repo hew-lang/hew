@@ -6,6 +6,9 @@
 
 - `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. It was
   accepted and had no effect. The `deprecated` wire field modifier is unchanged.
+- The wire field qualifier `since N` and the `min_version` argument of
+  `#[wire(...)]` are removed, and an unknown argument on a wire type is refused
+  with `E_ATTRIBUTE_ARGUMENT`. `hew wire check` compares schemas by shape.
 
 ## [0.15.0-rc2]
 

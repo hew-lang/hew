@@ -570,6 +570,9 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   later argument leaves alone, and not for a variable passed to a `consume`
   parameter that a later argument reads. Its side effects no longer appear
   there.
+- A destructuring `for` loop runs an authored `Clone` at most once per item,
+  and not at all over a collection it consumes, where it used to run two or
+  three times.
 - **A resource passed to a `consume self` trait default closes when the
   default returns**, not when the caller's binding leaves scope. Move work
   that needs it open before the call or into the default.

@@ -336,8 +336,10 @@ pub struct DeadLocalTransferReport {
 /// the release that follows, so the read transfers the contents instead and
 /// the place is left uninitialized.
 ///
-/// Only a whole local root whose holders the program cannot observe
-/// transfers (`ownership::holders_are_silent`). A value that reaches
+/// A whole local root transfers, and so does one field of a root that nothing
+/// reads again and that is never assigned whole, such as the parts a pattern
+/// takes apart. Only values whose holders the program cannot observe
+/// transfer (`ownership::holders_are_silent`). A value that reaches
 /// an `Rc`, a `Weak` or a resource keeps every copy as a holder until its
 /// scope ends, so its count, upgrades and `close` run where the body says.
 ///
@@ -352,15 +354,17 @@ pub fn transfer_module_dead_local_reads(
         defs,
         type_facts,
         aggregate_shapes,
+        variant_shapes,
         resources,
         functions,
         ..
     } = module;
+    let shapes = (aggregate_shapes.as_slice(), variant_shapes.as_slice());
     functions
         .iter_mut()
         .map(|function| {
             let transferred_reads =
-                transfer_dead_local_reads(defs, function, aggregate_shapes, type_facts, resources);
+                transfer_dead_local_reads(defs, function, shapes, type_facts, resources);
             (
                 function.callable,
                 DeadLocalTransferReport { transferred_reads },
@@ -373,30 +377,24 @@ pub fn transfer_module_dead_local_reads(
 pub(crate) fn dead_local_reads(
     defs: &hew_types::DefTable,
     function: &SemFunction,
-    aggregate_shapes: &[crate::SemAggregateShape],
+    shapes: Shapes<'_>,
     facts: &TypeFactTable,
 ) -> Vec<crate::OpId> {
     // Only a record's own `close` body needs its release recipe here, and a
     // resource never transfers.
-    transfer_dead_local_reads(
-        defs,
-        &mut function.clone(),
-        aggregate_shapes,
-        facts,
-        &BTreeMap::new(),
-    )
+    transfer_dead_local_reads(defs, &mut function.clone(), shapes, facts, &BTreeMap::new())
 }
 
 /// Rewrite one body's dead-after copying reads and report the operations moved.
 fn transfer_dead_local_reads(
     defs: &hew_types::DefTable,
     function: &mut SemFunction,
-    aggregate_shapes: &[crate::SemAggregateShape],
+    shapes: Shapes<'_>,
     facts: &TypeFactTable,
     resources: &std::collections::BTreeMap<hew_types::ResolvedTy, crate::ResourceRelease>,
 ) -> Vec<crate::OpId> {
     let Ok(plan) =
-        crate::projection::place_plan_for_body(defs, function, aggregate_shapes, facts, resources)
+        crate::projection::place_plan_for_body(defs, function, shapes.0, facts, resources)
     else {
         return Vec::new();
     };
@@ -409,6 +407,13 @@ fn transfer_dead_local_reads(
     };
     let flow = PlaceFlow::new(function, &plan, &roots);
     let live = flow.live_out_sets(function, &defers);
+    let fields = transferable_fields(function, &plan, facts, shapes, &roots);
+    // A read transfers when nothing reads its root again: a whole root, or
+    // one field of a root that is never assigned whole afterwards.
+    let dead = |place: &crate::PlaceId, after: &BTreeSet<crate::PlaceId>| {
+        (roots.contains(place) && !after.contains(place))
+            || fields.get(place).is_some_and(|root| !after.contains(root))
+    };
 
     let mut transferred = Vec::new();
     for block in &mut function.blocks {
@@ -423,11 +428,7 @@ fn transfer_dead_local_reads(
                 operation, normal, ..
             } => {
                 let take = match operation.kind {
-                    SemOpKind::LoadCopy { place }
-                        if roots.contains(&place) && !after.contains(&place) =>
-                    {
-                        Some(place)
-                    }
+                    SemOpKind::LoadCopy { place } if dead(&place, &after) => Some(place),
                     _ => None,
                 };
                 if let Some(place) = take {
@@ -444,7 +445,7 @@ fn transfer_dead_local_reads(
         };
         for operation in block.ops.iter_mut().rev() {
             if let SemOpKind::LoadCopy { place } = operation.kind {
-                if roots.contains(&place) && !after.contains(&place) {
+                if dead(&place, &after) {
                     operation.kind = SemOpKind::LoadTake { place };
                     transferred.push(operation.id);
                 }
@@ -462,6 +463,117 @@ fn transfer_dead_local_reads(
     }
     transferred.sort_unstable();
     transferred
+}
+
+/// Fields of transferable roots, each with its root, whose copies can
+/// transfer once the root is dead: their own holders are silent, and the root
+/// is never stored whole, so its release meets only the fields still there.
+/// A field whose copy runs an authored `Clone` keeps its copy unless only the
+/// compiler names its root.
+fn transferable_fields(
+    function: &SemFunction,
+    plan: &crate::PlacePlan,
+    facts: &TypeFactTable,
+    shapes: Shapes<'_>,
+    roots: &BTreeSet<crate::PlaceId>,
+) -> BTreeMap<crate::PlaceId, crate::PlaceId> {
+    let root_of = |place: crate::PlaceId| match plan.projection(place) {
+        Some(found) if !found.path.is_empty() => match found.root {
+            crate::OwnerRoot::Local(root) if roots.contains(&root) => Some(root),
+            _ => None,
+        },
+        _ => None,
+    };
+    // A root only the compiler names, such as a loop's item that its
+    // pattern takes apart, is always dead once read, so taking its field
+    // never depends on what else the body does.
+    let hidden: BTreeSet<_> = function
+        .bindings
+        .iter()
+        .filter(|binding| binding.origin != crate::BindingOrigin::Authored)
+        .filter_map(|binding| match binding.target {
+            crate::BindingTarget::Place(root) => Some(root),
+            crate::BindingTarget::Value(_) => None,
+        })
+        .collect();
+    let mut stored = BTreeSet::new();
+    for operation in function.blocks.iter().flat_map(crate::SemBlock::operations) {
+        if let SemOpKind::StoreAssign { place, .. } = operation.kind {
+            stored.insert(place);
+            stored.extend(root_of(place));
+        }
+    }
+    function
+        .places
+        .iter()
+        .filter_map(|place| Some((place, root_of(place.id)?)))
+        .filter(|(place, root)| !stored.contains(root) && !stored.contains(&place.id))
+        .filter(|(place, root)| {
+            copy_transfers(facts, &place.ty)
+                && (hidden.contains(root) || !copy_runs_authored_clone(facts, shapes, &place.ty))
+        })
+        .map(|(place, root)| (place.id, root))
+        .collect()
+}
+
+/// The aggregate and variant shapes of a module.
+pub(crate) type Shapes<'a> = (&'a [crate::SemAggregateShape], &'a [crate::SemVariantShape]);
+
+/// Whether copying a `ty` value runs an authored `Clone`, directly or through
+/// a part copied field by field. Taking a field instead of copying it would
+/// change how many times that `Clone` runs, so such a field keeps its copy.
+/// A type whose parts are unknown counts as one that does.
+fn copy_runs_authored_clone(
+    facts: &TypeFactTable,
+    (aggregates, variants): Shapes<'_>,
+    ty: &hew_types::ResolvedTy,
+) -> bool {
+    let mut pending = vec![ty.clone()];
+    let mut seen = BTreeSet::new();
+    while let Some(ty) = pending.pop() {
+        if !seen.insert(ty.clone()) {
+            continue;
+        }
+        let Some(row) = facts.get(&hew_types::TypeInstanceKey(ty.clone())) else {
+            return true;
+        };
+        match row.clone {
+            hew_types::CloneKind::DeepCopy
+                if matches!(
+                    ty,
+                    hew_types::ResolvedTy::Named {
+                        head: hew_types::TypeHead::Nominal(_),
+                        ..
+                    }
+                ) =>
+            {
+                return true;
+            }
+            hew_types::CloneKind::FieldWise => {
+                match crate::derived_capability_components(&ty, aggregates, variants) {
+                    Ok(parts) => pending.extend(parts),
+                    Err(_) => return true,
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether a copy of a `ty` value can become a transfer unnoticed.
+fn copy_transfers(facts: &TypeFactTable, ty: &hew_types::ResolvedTy) -> bool {
+    facts
+        .get(&hew_types::TypeInstanceKey(ty.clone()))
+        .is_some_and(|row| {
+            crate::ownership::holders_are_silent(row.class)
+                && matches!(
+                    row.clone,
+                    hew_types::CloneKind::DeepCopy
+                        | hew_types::CloneKind::FieldWise
+                        | hew_types::CloneKind::Retain
+                )
+        })
 }
 
 /// Whole local roots whose copies can transfer without the program noticing.
@@ -510,19 +622,7 @@ fn transferable_roots(
             // liveness sees nothing; leave those roots to their copies.
             !open_borrows.contains(&place.id)
         })
-        .filter(|place| {
-            facts
-                .get(&hew_types::TypeInstanceKey(place.ty.clone()))
-                .is_some_and(|row| {
-                    crate::ownership::holders_are_silent(row.class)
-                        && matches!(
-                            row.clone,
-                            hew_types::CloneKind::DeepCopy
-                                | hew_types::CloneKind::FieldWise
-                                | hew_types::CloneKind::Retain
-                        )
-                })
-        })
+        .filter(|place| copy_transfers(facts, &place.ty))
         .map(|place| place.id)
         .collect()
 }

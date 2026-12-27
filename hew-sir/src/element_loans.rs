@@ -118,8 +118,12 @@ impl Pass<'_> {
         if sites.is_empty() {
             return;
         }
-        let moved =
-            crate::optimize::dead_local_reads(self.defs, function, self.aggregates, self.facts);
+        let moved = crate::optimize::dead_local_reads(
+            self.defs,
+            function,
+            (self.aggregates, self.variants),
+            self.facts,
+        );
         let mut attempts = MAX_ATTEMPTS;
         self.lend_sites(function, &sites, &moved, &mut attempts);
     }
@@ -193,8 +197,12 @@ impl Pass<'_> {
                     .collect(),
             );
         }
-        let still =
-            crate::optimize::dead_local_reads(self.defs, function, self.aggregates, self.facts);
+        let still = crate::optimize::dead_local_reads(
+            self.defs,
+            function,
+            (self.aggregates, self.variants),
+            self.facts,
+        );
         let mut lost = Conflicts::new();
         for block in &function.blocks {
             for op in block.operations() {

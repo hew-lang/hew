@@ -415,8 +415,13 @@ impl Builder<'_, '_> {
             }
         }
 
-        if self.destructure_in_place(value, shape, &recipes, fields)?
-            || self.destructure_kept_elsewhere(value, shape, &recipes, fields, following)?
+        // A loop's hidden item that its pattern takes apart moves into the
+        // pattern whole, so no field is copied. An authored binding keeps
+        // its value: the pattern copies what it names.
+        let takes_carrier = value.intent == IntentKind::Consume && self.owns_carrier(value)?;
+        if !takes_carrier
+            && (self.destructure_in_place(value, shape, &recipes, fields)?
+                || self.destructure_kept_elsewhere(value, shape, &recipes, fields, following)?)
         {
             return Ok(());
         }
@@ -425,7 +430,11 @@ impl Builder<'_, '_> {
             self,
             value,
             "aggregate destructure source",
-            OwnedBindingUse::Copy,
+            if takes_carrier {
+                OwnedBindingUse::Move
+            } else {
+                OwnedBindingUse::Copy
+            },
         )?;
         if self.value_own_kind(aggregate).is_none() {
             return Err(format!(
@@ -446,6 +455,32 @@ impl Builder<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether `value` names a hidden carrier, which nothing else can name,
+    /// that owns what it holds rather than a loan of an element the loop only
+    /// borrows.
+    fn owns_carrier(&mut self, value: &HirExpr) -> Result<bool, SirLoweringError> {
+        let HirExprKind::BindingRef {
+            resolved: ResolvedRef::Binding(binding),
+            ..
+        } = &value.kind
+        else {
+            return Ok(false);
+        };
+        let hidden = self
+            .binding_declarations
+            .get(binding)
+            .is_some_and(|&declaration| {
+                self.source_bindings[declaration].origin != crate::BindingOrigin::Authored
+            });
+        Ok(hidden
+            && match self.binding_target(*binding)? {
+                BindingTarget::Value(root) => self.value_own_kind(root) == Some(OwnKind::Owned),
+                BindingTarget::Place(root) => {
+                    self.places[root.0 as usize].origin == PlaceOrigin::Local
+                }
+            })
     }
 
     /// Read each named field of a destructure straight out of the source's own

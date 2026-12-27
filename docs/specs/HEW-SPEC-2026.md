@@ -12370,6 +12370,11 @@ fn main() {
   includes `b`, also when `b` is the largest value of its type.
 - `for x in values` visits the items `values` held when the loop started;
   changing the collection in the body does not change the items visited.
+- A destructuring binding such as `for (k, v) in pairs` takes each item apart
+  without copying its parts. An item is copied at most once, when the loop
+  reads it from a collection that another holder keeps, so an authored
+  `Clone` runs at most once per item and not at all when the loop consumes
+  the collection.
 - `while condition` evaluates its condition before every iteration, the
   first included.
 - Each iteration binds a fresh variable, so a closure that captures it keeps

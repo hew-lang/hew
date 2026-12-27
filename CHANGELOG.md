@@ -134,6 +134,9 @@
 - A consuming trait method called on a generic or `dyn` receiver may read the
   receiver in its arguments, as on a concrete type:
   `request.respond(request.label())` no longer reports a use after move.
+- A destructuring `for` loop such as `for (k, v) in pairs` copies each item
+  at most once, and not at all when it consumes the collection. It used to
+  run an authored `Clone` two or three times per item.
 
 ## [0.15.0-rc1] - 2026-12-27
 

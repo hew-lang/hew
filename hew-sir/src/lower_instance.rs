@@ -1381,7 +1381,7 @@ impl<'a> InstanceService<'a> {
         let moved = crate::optimize::dead_local_reads(
             &self.module.defs,
             function,
-            &self.aggregate_shapes,
+            (&self.aggregate_shapes, &self.variant_shapes),
             self.checked_facts.rows(),
         );
         let copied: HashSet<_> = function

@@ -1,5 +1,5 @@
 // A supertrait reached by two paths, across modules, is no cycle.
-import "supertrait-diamond/shapes.hew";
+import shapes.{Named, Sized2};
 
 trait Drawn: Named {
     fn draw(self) -> string;

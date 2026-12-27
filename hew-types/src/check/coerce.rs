@@ -1185,10 +1185,11 @@ impl Checker {
     /// at `span` to a trait object whose `applied` table holds `body`.
     ///
     /// A trait impl's method carries its trait declaration's clauses as
-    /// receiver obligations. An inherent method that fills the slot
-    /// structurally carries none, so the slot's clauses are added here: the
-    /// trait's `where Self: ..` holds of every type coerced to the object,
-    /// whichever declaration supplies the body.
+    /// receiver obligations. A method from anywhere else that fills the slot,
+    /// an inherent method or another trait's impl, carries none of the slot
+    /// trait's, so they are added here: the trait's `where Self: ..` holds of
+    /// every type coerced to the object, whichever declaration supplies the
+    /// body.
     fn dyn_slot_clauses_hold(
         &mut self,
         body: crate::DefId,
@@ -1205,11 +1206,12 @@ impl Checker {
             || self.defs.name(body).to_string(),
             |implementation| implementation.name.clone(),
         );
-        let fills_structurally = self
+        let from_slot_trait = self
             .impl_method_binders
             .get(&body)
-            .is_some_and(|binders| binders.implemented_trait.is_none());
-        if fills_structurally {
+            .and_then(|binders| binders.implemented_trait.as_ref())
+            .is_some_and(|implemented| implemented.trait_id == applied.trait_id);
+        if !from_slot_trait {
             obligations.extend(self.written_method_trait_obligations(applied, concrete, &method));
         }
         for obligation in obligations {

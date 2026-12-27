@@ -2101,12 +2101,24 @@ fn main() {
     };
     tell(&mut client, &port);
     wait_for_line(&client.lines, "MAIN_DONE");
-    // Two reports in a row are the program's end loop finding it held open.
-    for _ in 0..2 {
+    let only_consumer =
+        |actors: &[String]| actors.len() == 1 && actors[0].starts_with("hew:   Consumer#");
+    // Keeper's reply reaches main before its turn ends, so a report can still
+    // find it running.
+    let deadline = Instant::now() + PROCESS_TIMEOUT;
+    loop {
         let actors = await_main_returned(&client);
-        assert_eq!(actors.len(), 1, "{actors:?}");
-        assert!(actors[0].starts_with("hew:   Consumer#"), "{actors:?}");
+        if only_consumer(&actors) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Keeper kept holding the program: {actors:?}"
+        );
     }
+    // A second report is the program's end loop finding it held open.
+    let actors = await_main_returned(&client);
+    assert!(only_consumer(&actors), "{actors:?}");
     tell(&mut server, "send");
     wait_for_line(&client.lines, "hello");
     let (status, _stdout, stderr) = finish_fixture(client);

@@ -1037,6 +1037,91 @@ impl Checker {
         Some(ty)
     }
 
+    /// Refuse each cycle in the supertrait graph once, at the first trait
+    /// of the cycle in declaration order, naming the cycle in order
+    /// (`A → B → A`). The graph is over trait declarations, so a cycle
+    /// through generic supertraits (`trait A<T>: B<T>`) counts as well.
+    pub(in crate::check) fn report_supertrait_cycles(&mut self) {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Visit {
+            Active,
+            Done,
+        }
+        let mut roots: Vec<crate::DefId> = self.trait_super.keys().copied().collect();
+        roots.sort_unstable();
+        let mut state: HashMap<crate::DefId, Visit> = HashMap::new();
+        let mut cycles: Vec<Vec<crate::DefId>> = Vec::new();
+        for root in roots {
+            if state.contains_key(&root) {
+                continue;
+            }
+            state.insert(root, Visit::Active);
+            let mut stack: Vec<(crate::DefId, Vec<crate::DefId>)> = vec![(root, {
+                let mut supers: Vec<_> = self.trait_supers(root).collect();
+                supers.reverse();
+                supers
+            })];
+            while let Some((node, pending)) = stack.last_mut() {
+                let node = *node;
+                let Some(next) = pending.pop() else {
+                    state.insert(node, Visit::Done);
+                    stack.pop();
+                    continue;
+                };
+                match state.get(&next).copied() {
+                    Some(Visit::Active) => {
+                        let start = stack
+                            .iter()
+                            .position(|(id, _)| *id == next)
+                            .expect("an active trait is on the stack");
+                        cycles.push(stack[start..].iter().map(|(id, _)| *id).collect());
+                    }
+                    Some(Visit::Done) => {}
+                    None => {
+                        state.insert(next, Visit::Active);
+                        let mut supers: Vec<_> = self.trait_supers(next).collect();
+                        supers.reverse();
+                        stack.push((next, supers));
+                    }
+                }
+            }
+        }
+        let mut reported: Vec<Vec<crate::DefId>> = Vec::new();
+        for cycle in cycles {
+            let mut members = cycle.clone();
+            members.sort_unstable();
+            if reported.contains(&members) {
+                continue;
+            }
+            reported.push(members);
+            let declaration = cycle[0];
+            let path = cycle
+                .iter()
+                .chain(std::iter::once(&declaration))
+                .map(|id| self.defs.name(*id).to_string())
+                .collect::<Vec<_>>()
+                .join(" → ");
+            let span = self
+                .defs
+                .site(declaration)
+                .map(crate::def_table::DeclarationOccurrence::span)
+                .unwrap_or_default();
+            let mut error = TypeError::new(
+                TypeErrorKind::SupertraitCycle,
+                span,
+                format!(
+                    "trait `{}` is its own supertrait ({path}); supertraits cannot \
+                     form a cycle",
+                    self.defs.name(declaration)
+                ),
+            );
+            error.source_module = self
+                .trait_info(declaration)
+                .and_then(|info| info.source_module.clone());
+            self.errors.push(error);
+        }
+    }
+
     /// Record trait `trait_id`'s super-traits and the bounds on its type
     /// parameters and associated types, resolved where `td` declares them.
     pub(in crate::check) fn register_trait_supers(

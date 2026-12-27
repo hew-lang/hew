@@ -4550,6 +4550,12 @@ each of its instances, and `Wrap<i64>` is accepted. A concrete `Wrap<Plain>`
 does not meet an impl condition `U: Shown`, so `Holder<Wrap<Plain>>` is not
 `Display` under `impl<U: Shown> Display for Holder<U>`.
 
+Supertraits form no cycle. A trait that is its own supertrait, directly as in
+`trait A: A` or through others as in `trait A: B` with `trait B: A`, is
+refused at its declaration (`E_SUPERTRAIT_CYCLE`), and the error names the
+cycle in order (`A → B → A`). Trait arguments do not break a cycle:
+`trait A<T>: B<T>` with `trait B<T>: A<T>` is refused the same way.
+
 #### 3.8.3 Trait Bounds
 
 **Inline bounds:**

@@ -1,0 +1,38 @@
+// A supertrait reached by two paths, across modules, is no cycle.
+import "supertrait-diamond/shapes.hew";
+
+trait Drawn: Named {
+    fn draw(self) -> string;
+}
+
+trait Shape: Sized2 + Drawn {}
+
+type Square {
+    side: i64;
+}
+
+impl Named for Square {
+    fn name(self) -> string { "square" }
+}
+
+impl Sized2 for Square {
+    fn area(self) -> i64 { self.side * self.side }
+}
+
+impl Drawn for Square {
+    fn draw(self) -> string { f"[{self.side}]" }
+}
+
+impl Shape for Square {}
+
+fn describe<T: Shape>(value: T) -> string {
+    f"{value.name()} {value.area()} {value.draw()}"
+}
+
+fn main() {
+    let square = Square { side: 3 };
+    println(describe(square));
+    let shape: dyn Shape = Square { side: 2 };
+    println(shape.name());
+    println(shape.area());
+}

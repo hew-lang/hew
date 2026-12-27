@@ -1,4 +1,4 @@
-// A method neither trait of a cyclic supertrait hierarchy declares is
+// After the supertrait cycle is refused, a method neither trait declares is
 // reported as missing, qualified, through a bound and on a trait object.
 trait Left: Right {
     fn left(self) -> i64;

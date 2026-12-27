@@ -552,6 +552,7 @@ impl Checker {
         }
 
         self.report_recursive_alias_declarations();
+        self.report_supertrait_cycles();
         self.collect_declared_type_param_names(program);
         self.impls_registered = true;
     }

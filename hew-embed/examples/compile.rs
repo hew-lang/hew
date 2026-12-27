@@ -17,10 +17,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .to_string();
     for _ in 0..repeat {
         let started = std::time::Instant::now();
-        let compiled = compiler.compile(&project)?;
+        let answer = compiler.compile(&project)?;
         println!("compile {:.1?}", started.elapsed());
-        println!("{}", serde_json::to_string(&compiled.diagnostics)?);
-        if let Some(module) = compiled.module {
+        println!("{}", serde_json::to_string(&answer.diagnostics)?);
+        if let Some(module) = answer.module {
             println!("{} bytes", module.len());
             std::fs::write(output, module)?;
         }

@@ -16,7 +16,7 @@ pub struct HewEmbedResult {
     pub module_len: usize,
 }
 
-fn c_string(text: String) -> *mut c_char {
+fn c_string(text: &str) -> *mut c_char {
     CString::new(text.replace('\0', "\u{fffd}"))
         .expect("NULs were replaced")
         .into_raw()
@@ -74,7 +74,7 @@ pub unsafe extern "C" fn hew_embed_new(
         Ok(compiler) => Box::into_raw(Box::new(compiler)),
         Err(message) => {
             // SAFETY: the caller promises a writable pointer.
-            unsafe { *error = c_string(message) };
+            unsafe { *error = c_string(&message) };
             std::ptr::null_mut()
         }
     }
@@ -92,18 +92,18 @@ pub unsafe extern "C" fn hew_embed_compile(
     compiler: *const Compiler,
     project: *const c_char,
 ) -> HewEmbedResult {
-    let compiled = guarded(|| {
+    let answer = guarded(|| {
         // SAFETY: the caller promises both pointers.
         let (compiler, project) = unsafe { (&*compiler, CStr::from_ptr(project)) };
         compiler.compile(project.to_str().map_err(|error| error.to_string())?)
     });
-    let (json, module) = match compiled {
-        Ok(compiled) => (
+    let (json, module) = match answer {
+        Ok(answer) => (
             serde_json::json!({
-                "diagnostics": compiled.diagnostics.iter().map(coded).collect::<Vec<_>>(),
-                "used_files": compiled.used_files,
+                "diagnostics": answer.diagnostics.iter().map(coded).collect::<Vec<_>>(),
+                "used_files": answer.used_files,
             }),
-            compiled.module,
+            answer.module,
         ),
         Err(message) => (serde_json::json!({ "error": message }), None),
     };
@@ -113,7 +113,7 @@ pub unsafe extern "C" fn hew_embed_compile(
         (Box::into_raw(module).cast::<u8>(), len)
     });
     HewEmbedResult {
-        json: c_string(json.to_string()),
+        json: c_string(&json.to_string()),
         module,
         module_len,
     }

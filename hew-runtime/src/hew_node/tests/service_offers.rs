@@ -662,6 +662,104 @@ fn buried_session_fails_its_pending_offers_and_receives() {
     pair.stop();
 }
 
+/// Fill `pair`'s issuer with the recipient's lookup grants, up to the
+/// per-recipient limit, and return how many it holds and the first of them.
+fn exhaust_lookup_grants(pair: &Pair) -> (usize, u64) {
+    let exports = &pair.issuer_manager().service_exports;
+    let peer = pair.recipient_session();
+    // SAFETY: the pair owns the live actor.
+    let id = unsafe { (*pair.actor).id };
+    let target = connection::local_location_for_actor(pair.issuer_manager(), id).unwrap();
+    let mut first = 0;
+    for request in 1..=256 {
+        let pending = exports.begin_lookup(peer, request).unwrap();
+        match exports.grant(
+            peer,
+            request,
+            target,
+            service_contract(HANDLER),
+            None,
+            Some(&pending),
+        ) {
+            Ok(offer) if request == 1 => first = offer.grant_id,
+            Ok(_) => {}
+            Err(AskError::WorkerAtCapacity) => break,
+            Err(other) => panic!("unexpected refusal {other:?}"),
+        }
+    }
+    let held = exports.lookup_count_for_test();
+    assert!(held > 0 && pair.admits(first));
+    (held, first)
+}
+
+/// The recipient stops without releasing its handles. Its departure frees the
+/// issuer's slots, and the old grants answer as dead handles.
+#[test]
+fn a_recipient_that_leaves_frees_its_grants() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(703, 704);
+    let exports = Arc::clone(&pair.issuer_manager().service_exports);
+    let (export, _) = pair.export(900);
+    let (_, grant) = exhaust_lookup_grants(&pair);
+    let peer = pair.recipient_session();
+    // SAFETY: no other thread uses the recipient after this stop.
+    assert_eq!(unsafe { hew_node_stop(pair.recipient.as_ptr()) }, 0);
+    assert!(eventually(|| exports.lookup_count_for_test() == 0));
+    assert!(!exports.holds_grants_for_test(peer));
+    // SAFETY: the pair owns the live actor.
+    let id = unsafe { (*pair.actor).id };
+    let target = connection::local_location_for_actor(pair.issuer_manager(), id).unwrap();
+    assert_eq!(
+        exports.claim_observation(target, peer, grant, &AtomicBool::new(false), || ()),
+        Err(AskError::StaleRef)
+    );
+    drop(export);
+    pair.stop();
+}
+
+/// A member buried DEAD can refute and come back at the same session, so it
+/// keeps its grants until membership retires it.
+#[test]
+fn a_buried_recipient_keeps_its_grants_until_it_is_retired() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(705, 706);
+    let manager = pair.issuer_manager();
+    let exports = &manager.service_exports;
+    let peer = pair.recipient_session();
+    let (held, grant) = exhaust_lookup_grants(&pair);
+
+    // A session that publishes again after it was retired is a new member.
+    exports.end_retired_session(peer);
+    assert_eq!(exports.lookup_count_for_test(), held);
+
+    let connection = connection::claim_send_by_identity(manager, pair.recipient_id(), None)
+        .unwrap()
+        .connection_id();
+    // SAFETY: the running issuer owns this manager.
+    unsafe { connection::hew_connmgr_remove((*pair.issuer.as_ptr()).conn_mgr, connection) };
+    // SAFETY: the issuer node and its cluster are live.
+    let cluster = unsafe { &*(*pair.issuer.as_ptr()).cluster };
+    // SAFETY: the recipient node is live.
+    let slot = unsafe { (*pair.recipient.as_ptr()).route_slot };
+    cluster.apply_swim_gossip(&[(
+        slot,
+        peer.session_incarnation,
+        crate::cluster::MEMBER_DEAD,
+        u64::MAX / 2,
+    )]);
+    assert_eq!(cluster.member_state(slot), crate::cluster::MEMBER_DEAD);
+    assert_eq!(exports.lookup_count_for_test(), held);
+    assert!(pair.admits(grant));
+
+    assert!(eventually(|| {
+        connection::retire_departed_peers(manager, 0);
+        connection::retire_departed_peers(manager, u64::MAX / 2);
+        cluster.member_state(slot) == -1
+    }));
+    assert!(eventually(|| exports.lookup_count_for_test() == 0));
+    pair.stop();
+}
+
 /// Membership callbacks settle the observing node's waits even when another
 /// node in the same runtime is `CURRENT_NODE`.
 #[test]
@@ -971,13 +1069,17 @@ fn cluster_publication_checks_the_gossip_byte_limit_before_binding() {
 }
 
 fn publish_ledger(pair: &Pair) -> *mut names::HewPublication {
+    publish_ledger_as(pair.actor)
+}
+
+fn publish_ledger_as(actor: *mut crate::actor::HewActor) -> *mut names::HewPublication {
     let data = service_contract(HANDLER).encode().unwrap();
     let name = hew_cabi::string::string_from_str("ledger");
     let mut publication = ptr::null_mut();
-    // SAFETY: the pair holds the live actor, all descriptors are immutable and
+    // SAFETY: the caller holds the live actor, all descriptors are immutable and
     // the publication output is writable for the duration of the call.
     unsafe {
-        let token = crate::lifetime::live_actors::ActorIncarnation::of(pair.actor).token();
+        let token = crate::lifetime::live_actors::ActorIncarnation::of(actor).token();
         assert_eq!(
             names::hew_node_publish(
                 name,
@@ -1357,6 +1459,49 @@ fn revoked_lookup_preserves_an_independent_session_grant() {
     drop(descriptor);
     crate::lifetime::local_handles::hew_actor_handle_release(handle);
     drop(independent);
+    pair.stop();
+}
+
+/// A name moves to another actor and then its first actor stops. The grants
+/// issued under the first publication end with that actor, although its lease
+/// is still open.
+#[test]
+fn an_actor_whose_name_moved_frees_its_grants_when_it_stops() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(707, 708);
+    let first = spawn_remote_test_actor(noop_dispatch);
+    let displaced = publish_ledger_as(first);
+    let (readiness, waker) = crate::wake::blocking::Readiness::new();
+    let acquire = || {
+        let operation = lookup::RemoteLookup::start(
+            pair.recipient_manager(),
+            "ledger",
+            Some(service_contract(HANDLER)),
+            &waker,
+        )
+        .unwrap();
+        while !operation.ready() {
+            readiness.wait();
+        }
+        lookup::Lookup::Remote(operation).take().unwrap()
+    };
+    let old = acquire();
+    let publication = publish_ledger(&pair);
+    let current = acquire();
+    let issuer = &pair.issuer_manager().service_exports;
+    assert_eq!(issuer.lookup_count_for_test(), 2);
+
+    // SAFETY: the test owns this actor and does not use it again.
+    unsafe { crate::actor::hew_actor_free(first) };
+    assert_eq!(issuer.lookup_count_for_test(), 1);
+
+    crate::lifetime::local_handles::hew_actor_handle_release(old);
+    crate::lifetime::local_handles::hew_actor_handle_release(current);
+    // SAFETY: this test owns both publication leases.
+    unsafe {
+        names::hew_publication_close(displaced);
+        names::hew_publication_close(publication);
+    }
     pair.stop();
 }
 

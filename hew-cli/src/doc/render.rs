@@ -268,23 +268,23 @@ fn impl_target_name(target: &str) -> &str {
         .trim()
 }
 
-/// Index `Type.method` for every trait method surfaced on a declared type.
+/// Index `Type.method` for every trait method surfaced on a documented type.
 ///
-/// The type's own entry carries the `method.Type.name` anchor whatever the
+/// A type's own entry carries the `method.Type.name` anchor whatever the
 /// trait's visibility, so a reference to `Type.method` does not depend on
-/// whether the trait that supplies it is public.
+/// whether the trait that supplies it is public. Only `module.types` entries
+/// list trait methods; a builtin, alias or machine target has no such anchor.
 fn add_trait_method_references(
     index: &mut ReferenceIndex,
     module: &DocModule,
     filename: &str,
     module_name: &str,
     alias: &str,
-    declared: &HashSet<&str>,
 ) {
     for tr in &module.traits {
         for target in &tr.implementation_targets {
             let target = impl_target_name(target);
-            if !declared.contains(target) {
+            if !module.types.iter().any(|ty| ty.name == target) {
                 continue;
             }
             for method in &tr.methods {
@@ -378,14 +378,7 @@ pub fn build_reference_index(modules: &[DocModule]) -> ReferenceIndex {
             .chain(module.machines.iter().map(|machine| machine.name.as_str()))
             .chain(module.type_aliases.iter().map(|alias| alias.name.as_str()))
             .collect::<HashSet<_>>();
-        add_trait_method_references(
-            &mut index,
-            module,
-            &filename,
-            &module_name,
-            alias,
-            &declared,
-        );
+        add_trait_method_references(&mut index, module, &filename, &module_name, alias);
         for implementation in &module.impls {
             let target = impl_target_name(&implementation.target);
             if !declared.contains(target) {
@@ -427,6 +420,9 @@ fn build_type_index(module: &DocModule, references: &ReferenceIndex) -> TypeInde
     for tr in &module.traits {
         for target in &tr.implementation_targets {
             let target = impl_target_name(target);
+            if !module.types.iter().any(|ty| ty.name == target) {
+                continue;
+            }
             for method in &tr.methods {
                 index.insert(
                     format!("{target}.{}", method.name),
@@ -1988,6 +1984,22 @@ impl Value {
         assert!(html.contains("href=\"#method.Value.get\""));
         assert_eq!(html.matches("id=\"method.Value.get\"").count(), 1);
         assert_eq!(html.matches("id=\"method.ValueMethods.get\"").count(), 1);
+    }
+
+    /// Only a documented type's entry lists trait methods, so a reference to a
+    /// builtin's or an alias's trait method stays plain code.
+    #[test]
+    fn trait_methods_of_undocumented_targets_do_not_link() {
+        for source in [
+            "//! Use `i64.shout`.\npub trait Shout { fn shout(self) -> string; }\nimpl Shout for i64 { fn shout(self) -> string { \"x\" } }\n",
+            "//! See `Meters.double`.\npub type Meters = f64;\npub trait Double { fn double(self) -> f64; }\nimpl Double for Meters { fn double(self) -> f64 { self * 2.0 } }\n",
+        ] {
+            let result = hew_parser::parse(source);
+            let module = extract_docs(&result.program, "test");
+            let html = render_module(&module);
+            assert!(!html.contains("href=\"#method.i64.shout\""), "{html}");
+            assert!(!html.contains("href=\"#method.Meters.double\""), "{html}");
+        }
     }
 
     /// A trait whose methods do NOT take the type as first param does not

@@ -240,6 +240,97 @@ impl JsonArray {
         Some(total)
     }
 
+    /// Compute the canonical element capacity after one push, shared by both
+    /// native checked edits and the sandbox bridge.
+    #[must_use]
+    pub fn next_capacity(&self, unique: bool) -> Option<usize> {
+        match self {
+            Self::Empty => Some(4),
+            Self::Frozen(slice) => Some(slice.len().checked_mul(2)?.max(4)),
+            Self::Owned(arc) if unique => {
+                if arc.len() < arc.capacity() {
+                    Some(arc.capacity())
+                } else {
+                    Some(arc.capacity().checked_mul(2)?.max(4))
+                }
+            }
+            Self::Owned(arc) => {
+                let needed = arc.len().checked_add(1)?;
+                if needed > arc.capacity() {
+                    Some(arc.capacity().checked_mul(2)?.max(4))
+                } else {
+                    Some(arc.capacity().max(4))
+                }
+            }
+        }
+    }
+
+    /// Reconstruct a [`JsonArray`] with exact retained capacity or frozen state
+    /// for the sandbox codec bridge. Returns `None` on capacity overflow.
+    #[must_use]
+    pub fn from_parts(items: Vec<JsonValue>, capacity: usize, frozen: bool) -> Option<Self> {
+        if items.is_empty() && capacity == 0 {
+            return Some(Self::Empty);
+        }
+        if frozen {
+            return Some(Self::Frozen(Arc::from(items)));
+        }
+        let mut vec = Vec::new();
+        vec.try_reserve_exact(capacity.max(items.len())).ok()?;
+        vec.extend(items);
+        Some(Self::Owned(Arc::new(vec)))
+    }
+
+    /// Append an element using the exact canonical capacity policy
+    /// (`next_capacity`), returning `false` on capacity overflow.
+    pub fn push_checked_capacity(&mut self, child: JsonValue, detach: bool) -> bool {
+        let unique = !detach && self.is_unique();
+        let Some(new_cap) = self.next_capacity(unique) else {
+            return false;
+        };
+        match self {
+            Self::Empty => {
+                let mut vec = Vec::new();
+                if vec.try_reserve_exact(new_cap).is_err() {
+                    return false;
+                }
+                vec.push(child);
+                *self = Self::Owned(Arc::new(vec));
+            }
+            Self::Frozen(slice) => {
+                let mut vec = Vec::new();
+                if vec.try_reserve_exact(new_cap).is_err() {
+                    return false;
+                }
+                vec.extend(slice.iter().cloned());
+                vec.push(child);
+                *self = Self::Owned(Arc::new(vec));
+            }
+            Self::Owned(arc) if unique => {
+                let vec = Arc::get_mut(arc).expect("unique owned JSON array");
+                if vec.len() == vec.capacity() {
+                    let mut replacement = Vec::new();
+                    if replacement.try_reserve_exact(new_cap).is_err() {
+                        return false;
+                    }
+                    replacement.append(vec);
+                    *vec = replacement;
+                }
+                vec.push(child);
+            }
+            Self::Owned(arc) => {
+                let mut vec = Vec::new();
+                if vec.try_reserve_exact(new_cap).is_err() {
+                    return false;
+                }
+                vec.extend(arc.iter().cloned());
+                vec.push(child);
+                *arc = Arc::new(vec);
+            }
+        }
+        true
+    }
+
     /// Append an element on the unbounded fast path, detaching only if shared.
     pub fn push_unbounded(&mut self, child: JsonValue) {
         match self {
@@ -376,6 +467,19 @@ impl JsonObject {
             }
         }
         Some(total)
+    }
+
+    /// Reconstruct a [`JsonObject`] from sorted entries for the sandbox bridge.
+    #[must_use]
+    pub fn from_entries(entries: Vec<(JsonStr, JsonValue)>, frozen: bool) -> Self {
+        if entries.is_empty() {
+            return Self::Empty;
+        }
+        if frozen {
+            Self::Frozen(Arc::from(entries))
+        } else {
+            Self::Owned(Arc::new(entries.into_iter().collect()))
+        }
     }
 
     /// Insert or overwrite a key on the unbounded fast path, detaching only if shared.

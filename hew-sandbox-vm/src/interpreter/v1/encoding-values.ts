@@ -12,6 +12,7 @@ import {
   extractEncoding,
   mutateEncoding,
   releaseEncoding,
+  type ManagedTree,
 } from "./encoding-storage.js";
 
 /** Lossless positional bridge to each format's native Value. Null denotes an invalid
@@ -135,12 +136,7 @@ export function executeEncoding(
       text?: string;
       error?: string;
       failure?: string;
-      managed?: {
-        bytes: string;
-        copy_bytes: string;
-        shared_copy: boolean;
-        capacities: unknown;
-      };
+      managed?: ManagedTree;
     };
     if (result.failure) throw new Error(result.failure);
     host.encodingError!(format, result.error ?? "");

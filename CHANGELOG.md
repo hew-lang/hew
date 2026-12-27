@@ -602,6 +602,11 @@
 
 ### Changed
 
+- `json.Value` copies and extracted fields (`get_field`, `array_get`, and value
+  clones) now share copy-on-write subtrees and inline short strings instead of
+  deep-copying on read, detaching only on mutation. Actor `#[max_heap]`
+  accounting charges each shared JSON backing once per actor on both native and
+  sandbox engines.
 - An impl that targets a bare type parameter, `impl<T> Trait for T` or
   `impl<T> T`, is reported by the checker as `E_BLANKET_IMPL`, with the rest of
   the program's errors, instead of failing later in lowering.

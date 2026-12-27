@@ -1194,6 +1194,19 @@ test("actor-owned JSON mutation follows native retained capacity", async () => {
   assert.equal(result.exit_code, 1, JSON.stringify(result));
 });
 
+test("actor-owned shared JSON copies and subtrees follow native max_heap", async () => {
+  const source = fs.readFileSync(
+    path.join(
+      repoRoot,
+      "tests/core-acceptance/cases/actor-owned-budget-encoding-json-shared.hew",
+    ),
+    "utf8",
+  );
+  const result = await runProgram(source, "");
+  assert.equal(result.stdout, "17\ndetach limit\n", JSON.stringify(result));
+  assert.equal(result.exit_code, 1, JSON.stringify(result));
+});
+
 test("actor-owned generator adoption transfers a live gated task scope", async () => {
   const source = fs.readFileSync(
     path.join(

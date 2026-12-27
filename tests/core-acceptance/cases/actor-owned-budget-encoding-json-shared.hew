@@ -1,0 +1,54 @@
+import std.encoding.json;
+
+const DOC: string = "{\"meta\":{\"note\":\"shared-payload-note\",\"tag\":\"v1\"},\"items\":[10,20,30,40,50,60,70,80],\"payload\":\"0123456789abcdef0123456789abcdef0123456789abcdef\"}";
+
+// 300B root + 4x12B shared handles (copy1, copy2, sub, arr) = 348B;
+// detaching `sub` via `set("x", 1)` adds 89B -> 437B (fits 500B; deep copies need >600B for copy1 alone).
+// Detaching `arr` via `push(99)` adds 192B (16 slots x 12B) -> 629B (traps at 500B).
+#[max_heap(500)]
+actor SharedJson {
+    receive fn copy_and_detach() -> i64 {
+        let doc = json.parse(DOC).expect("parse");
+        let copy1 = doc;
+        let copy2 = doc;
+        var sub = doc.get_field("meta").expect("object").expect("meta");
+        let arr = doc.get_field("items").expect("object").expect("items");
+        sub.set("x", json.from_int(1)).expect("detach fits");
+        let x = sub.get_field("x").expect("object").expect("x").get_int().expect("int");
+        let orig_meta = doc.get_field("meta").expect("object").expect("meta");
+        if orig_meta.get_field("x").expect("object").is_some() {
+            return -1;
+        }
+        let copy_meta = copy1.get_field("meta").expect("object").expect("meta");
+        if copy_meta.get_field("x").expect("object").is_some() {
+            return -2;
+        }
+        let copy_items = copy2.get_field("items").expect("object").expect("items");
+        x + arr.array_len().expect("array") + copy_items.array_len().expect("array")
+    }
+
+    receive fn detach_past_limit() -> i64 {
+        let doc = json.parse(DOC).expect("parse");
+        let copy1 = doc;
+        let copy2 = doc;
+        var sub = doc.get_field("meta").expect("object").expect("meta");
+        var arr = doc.get_field("items").expect("object").expect("items");
+        sub.set("x", json.from_int(1)).expect("detach fits");
+        arr.push(json.from_int(99)).expect("array");
+        copy1.get_field("meta").expect("object").expect("meta").keys().expect("keys").array_len().expect("len") + copy2.get_field("items").expect("object").expect("items").array_len().expect("len") + arr.array_len().expect("len")
+    }
+}
+
+fn main() -> i64 {
+    let fits = spawn SharedJson;
+    println(fits.copy_and_detach().expect("shared copies and detach fit"));
+    stop(fits);
+    stopped(fits);
+    let limited = spawn SharedJson;
+    match limited.detach_past_limit() {
+        .Err(.Trapped(_)) => println("detach limit"),
+        _ => return 2,
+    }
+    stopped(limited);
+    0
+}

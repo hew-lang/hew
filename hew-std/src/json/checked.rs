@@ -464,33 +464,13 @@ struct ArrayPlan {
 fn plan_array_push(arr: &JsonArray, child: &JsonValue, unique: bool) -> Option<ArrayPlan> {
     let child_inline = child_inline_bytes(child);
     let old_shallow = arr.shallow_bytes()?;
-    let (new_cap, growth) = match arr {
-        JsonArray::Empty => {
+    let new_cap = arr.next_capacity(unique)?;
+    let growth = match arr {
+        JsonArray::Owned(arc) if unique && arc.len() < arc.capacity() => None,
+        _ => {
             let mut vec = Vec::new();
-            vec.try_reserve_exact(4).ok()?;
-            (4, Some(vec))
-        }
-        JsonArray::Frozen(slice) => {
-            let cap = slice.len().checked_mul(2)?.max(4);
-            let mut vec = Vec::new();
-            vec.try_reserve_exact(cap).ok()?;
-            (cap, Some(vec))
-        }
-        JsonArray::Owned(arc) if unique => {
-            let growth = crate::managed_tree::array_growth(arc).ok()?;
-            let cap = growth.as_ref().map_or(arc.capacity(), Vec::capacity);
-            (cap, growth)
-        }
-        JsonArray::Owned(arc) => {
-            let needed = arc.len().checked_add(1)?;
-            let cap = if needed > arc.capacity() {
-                arc.capacity().checked_mul(2)?.max(4)
-            } else {
-                arc.capacity().max(4)
-            };
-            let mut vec = Vec::new();
-            vec.try_reserve_exact(cap).ok()?;
-            (cap, Some(vec))
+            vec.try_reserve_exact(new_cap).ok()?;
+            Some(vec)
         }
     };
     let delta_slots = u64::try_from(new_cap.checked_sub(arr.capacity())?)

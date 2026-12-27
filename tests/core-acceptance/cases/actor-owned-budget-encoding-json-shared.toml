@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-owned-budget-encoding-json-shared"
+intent = "Shared JSON copies and extracted subtrees charge their backings once per actor, detach on edit, and refuse detaches past max_heap."
+source = "cases/actor-owned-budget-encoding-json-shared.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+workers = [2]
+
+[case.expected]
+stdout = "17\ndetach limit\n"
+exit = 1

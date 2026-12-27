@@ -32,10 +32,16 @@ export interface ManagedRoot {
   slots?: boolean;
   identity?: object;
 }
+export interface ManagedBacking {
+  identity: object;
+  bytes: bigint;
+  children?: readonly ManagedBacking[];
+}
 export interface ManagedProjection {
   identity: object;
   bytes: bigint;
   children: readonly ManagedRoot[];
+  backings?: readonly ManagedBacking[];
 }
 export interface ManagedLease {
   readonly roots?: readonly ManagedRoot[];
@@ -347,7 +353,7 @@ export class ManagedLayouts {
   collect(
     root: ManagedRoot,
     allocations: Allocations,
-    substitution?: { before: VmValue; after: VmValue },
+    substitution?: { before: VmValue; after: VmValue; retired?: VmValue },
     stringGrowth?: { value: VmValue; identity: object; capacity: number },
     retained?: (value: VmValue, type: number) => void,
     providerGraph = this.retained,
@@ -410,6 +416,7 @@ export class ManagedLayouts {
     };
     const visit = (value: VmValue, type: number): void => {
       if (substitution?.before === value) value = substitution.after;
+      else if (substitution?.retired === value) return;
       if (this.retired.has(value)) return;
       if (value.kind === "unit") return;
       this.stamp(value, type);
@@ -579,7 +586,17 @@ export class ManagedLayouts {
           if (!providerGraph)
             throw new Error("managed provider has no retained-value visitor");
           const graph = providerGraph(value, type);
+          const visitBacking = (backing: ManagedBacking): void => {
+            allocation(backing.identity, backing.bytes, () => {
+              if (backing.children) {
+                for (const child of backing.children) visitBacking(child);
+              }
+            });
+          };
           allocation(graph.identity, graph.bytes, () => {
+            if (graph.backings) {
+              for (const backing of graph.backings) visitBacking(backing);
+            }
             for (const child of graph.children) {
               if (child.slots)
                 allocation(
@@ -635,7 +652,7 @@ export class ManagedBudget {
 
   allocations(
     extra: readonly ManagedRoot[] = [],
-    substitution?: { before: VmValue; after: VmValue },
+    substitution?: { before: VmValue; after: VmValue; retired?: VmValue },
     stringGrowth?: { value: VmValue; identity: object; capacity: number },
   ): Allocations {
     const allocations: Allocations = new Map();
@@ -815,8 +832,13 @@ export class ManagedBudget {
     }
   }
 
-  checkMutation(before: VmValue, after: VmValue, detached = false): void {
-    const allocations = this.allocations([], { before, after });
+  checkMutation(
+    before: VmValue,
+    after: VmValue,
+    detached = false,
+    retired?: VmValue,
+  ): void {
+    const allocations = this.allocations([], { before, after, retired });
     if (detached)
       this.layouts.collect(
         { value: before, type: this.layouts.type(before) },

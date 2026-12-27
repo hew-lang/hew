@@ -124,6 +124,16 @@
 - A record literal evaluates its `..base` before its fields, wherever the base
   is written, as `hew fmt` writes it. `Q { ..q, a: { q.b = 99; 7 } }` used to
   read `q` after the field and carry `99`.
+- A call no longer copies an argument because a later argument is a call or
+  names another variable: `inspect(p, text)` and `read(t, one())` lend `p`
+  and `t` instead of running their authored `Clone`. A later argument that
+  changes the first one still leaves the call the value it was given.
+- A variable passed to a `consume` parameter, declared or inferred, moves
+  after the arguments that read it, so `eat(d, d.n)` runs no `Clone` and
+  `v = grow(v, v.len())` grows the vector in place.
+- A consuming trait method called on a generic or `dyn` receiver may read the
+  receiver in its arguments, as on a concrete type:
+  `request.respond(request.label())` no longer reports a use after move.
 
 ## [0.15.0-rc1] - 2026-12-27
 

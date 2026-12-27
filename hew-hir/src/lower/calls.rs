@@ -110,24 +110,15 @@ impl LowerCtx<'_> {
     }
 
     /// Lower the arguments of a callee that takes positional arguments only;
-    /// the checker refused names for it, so no slot fact can exist.
+    /// the checker refused names for it, so no slot fact can exist. These
+    /// callees keep their arguments in written order, so an argument the
+    /// checker would move last is read where it is written.
     pub(super) fn lower_positional_call_args(
         &mut self,
         args: &[CallArg],
         span: &Span,
     ) -> Vec<HirExpr> {
-        let lowered = self.lower_call_args(args, span);
-        if !lowered.evaluation_order.is_empty() {
-            self.diagnostics.push(HirDiagnostic::new(
-                HirDiagnosticKind::CheckerBoundaryViolation {
-                    name: "named call arguments".to_string(),
-                    reason: "callee takes positional arguments only".to_string(),
-                },
-                span.clone(),
-                "checker bound named arguments for a positional callee",
-            ));
-        }
-        lowered.args
+        self.lower_call_args(args, span).args
     }
 
     /// Whether the checker typed `span` as `Sink<T>` or `Stream<T>`. Absent

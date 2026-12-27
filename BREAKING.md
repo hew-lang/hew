@@ -566,6 +566,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   written. It used to be evaluated after them, so a field that printed or
   changed the base's variable ran first. A base moved out of a variable,
   because a field it supplies has no copy, still moves last.
+- An authored `Clone` runs less often in calls: not for an argument that a
+  later argument leaves alone, and not for a variable passed to a `consume`
+  parameter that a later argument reads. Its side effects no longer appear
+  there.
 - **A resource passed to a `consume self` trait default closes when the
   default returns**, not when the caller's binding leaves scope. Move work
   that needs it open before the call or into the default.

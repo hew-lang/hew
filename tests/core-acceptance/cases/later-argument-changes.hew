@@ -1,0 +1,172 @@
+// A later argument that changes an earlier argument's variable, by any
+// route, leaves the earlier argument with the value it read.
+
+type Count {
+    n: i64;
+}
+
+impl Count {
+    fn step(var self) -> i64 {
+        self.n = self.n + 1;
+        self.n
+    }
+}
+
+fn show(s: string, n: i64) -> string {
+    f"{s} {n}"
+}
+
+fn show_count(c: Count, n: i64) -> string {
+    f"{c.n} {n}"
+}
+
+fn show_items(v: Vec<string>, n: i64) -> string {
+    f"{v.len()} {n}"
+}
+
+fn take(consume s: string) -> i64 {
+    s.len()
+}
+
+gen fn numbers(start: i64) -> i64 {
+    yield start;
+    yield start + 1;
+}
+
+gen fn shown(label: string) -> string {
+    var s = label;
+    yield show(s, {
+        s = "changed";
+        yield "inner";
+        1
+    });
+    yield s;
+}
+
+actor Tally {
+    var label: string = "old";
+
+    fn relabel() -> i64 {
+        label = "new";
+        1
+    }
+
+    receive fn read_then_relabel() -> string {
+        show(label, relabel())
+    }
+
+    receive fn read_then_await() -> string {
+        var s = "old";
+        show(s, {
+            let n = fork {
+                2
+            };
+            s = "new";
+            await n
+        })
+    }
+}
+
+fn early_return(flag: bool) -> string {
+    var s = "old";
+    let shown = show(s, {
+        if flag {
+            return f"returned {s}";
+        }
+        s = "new";
+        1
+    });
+    f"{shown} then {s}"
+}
+
+fn early_break() -> string {
+    var s = "old";
+    var out = "none";
+    for i in 0..3 {
+        out = show(s, {
+            if i == 1 {
+                break;
+            }
+            s = f"new{i}";
+            i
+        });
+    }
+    f"{out} then {s}"
+}
+
+fn main() {
+    // A closure holds its own copy of what it captures.
+    let s = "old";
+    var bump = || {
+        s = "closure";
+        1
+    };
+    println(f"closure {show(s, bump())} then {s}");
+
+    // A generator holds its own copy of its arguments.
+    let g = numbers(1);
+    let v = "old";
+    println(f"generator {show(v, g.next() ?? 0)}");
+
+    // Every assignment form in a later argument.
+    var a = "old";
+    println(f"assign {show(a, {
+        a = "new";
+        1
+    })} then {a}");
+    var b = "old";
+    println(f"compound {show(b, {
+        b += "er";
+        1
+    })} then {b}");
+    var c = Count { n: 0 };
+    println(f"var self {show_count(c, c.step())} then {c.n}");
+    var items = ["a", "b"];
+    println(f"swap {show(items[0], {
+        items.swap(0, 1);
+        1
+    })} then {items[0]}");
+    var grid = [["a"]];
+    println(f"push through index {show_items(grid[0], {
+        grid[0].push("b");
+        1
+    })} then {grid[0].len()}");
+    var m = "old";
+    println(f"match arm {show(m, match m.len() {
+        3 => {
+            m = "new";
+            1
+        },
+        _ => 0,
+    })} then {m}");
+    var n = "old";
+    println(f"nested block {show(n, {
+        {
+            n = "new";
+        }
+        1
+    })} then {n}");
+    let t = "old";
+    println(f"moved later {show(t, take(t))}");
+
+    // A deferred change runs after the call.
+    var d = "old";
+    {
+        defer {
+            d = "deferred";
+        }
+        println(f"defer {show(d, 1)}");
+    };
+    println(f"after defer {d}");
+    let tally = spawn Tally;
+    println(f"actor field {tally.read_then_relabel().expect("tally")}");
+    println(f"actor await {tally.read_then_await().expect("tally")}");
+    stop(tally);
+    let shown_values = shown("old");
+    for value in shown_values {
+        println(f"yield {value}");
+    }
+    println(early_return(true));
+    println(early_return(false));
+    println(early_break());
+}

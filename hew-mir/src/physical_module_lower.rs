@@ -325,6 +325,9 @@ fn lower_physical_with_inventory(
         structural_glue[index].is_resumable =
             callees.iter().any(|callee| resumable.contains(callee));
     }
+    for id in structural::recursive_recipes(&structural_glue) {
+        structural_glue[id.0 as usize].is_recursive = true;
+    }
 
     let vtables = module
         .vtables

@@ -486,6 +486,7 @@ pub mod random;
 pub mod rc;
 pub(crate) mod recycle;
 pub mod release_walker;
+pub mod render_walk;
 pub mod string;
 pub mod trait_object;
 pub mod value_walk;

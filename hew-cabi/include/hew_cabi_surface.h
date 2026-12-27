@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1392u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1395u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1392] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1395] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -5785,6 +5785,26 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1392] = {
      "{\"native\": \"fn hew_remote_call_take( *mut HewRemoteCall, *mut c_void, "
      ") -> i32\"}",
      "native", "non-declarable", "not-applicable", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_render_walk",
+     "{\"native\": \"fn hew_render_walk( HewRenderStep, *const c_void, *mut "
+     "c_void, *mut *mut c_void, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_render_walk( HewRenderStep, *const c_void, *mut c_void, *mut *mut "
+     "c_void, ) -> i32\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_render_walk_member",
+     "{\"native\": \"fn hew_render_walk_member( *mut HewRenderWalk, "
+     "HewRenderStep, *const c_void, bool, )\", \"wasm32-wasip1\": \"fn "
+     "hew_render_walk_member( *mut HewRenderWalk, HewRenderStep, *const "
+     "c_void, bool, )\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_render_walk_text",
+     "{\"native\": \"fn hew_render_walk_text( *mut HewRenderWalk, *const u8, "
+     "u32)\", \"wasm32-wasip1\": \"fn hew_render_walk_text( *mut "
+     "HewRenderWalk, *const u8, u32)\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable", "length-or-count",
      HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_reply_channel_cancel",
      "{\"native\": \"fn hew_reply_channel_cancel( *mut HewReplyChannel)\", "

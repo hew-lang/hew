@@ -172,8 +172,7 @@ impl PhysicalModule {
     pub fn recursive_value_operations(
         &self,
     ) -> Result<BTreeSet<(ResolvedTy, ValueCapability)>, PhysicalError> {
-        let mut waiting = BTreeMap::new();
-        let mut dependents = BTreeMap::<_, Vec<_>>::new();
+        let mut graph = BTreeMap::new();
         for ((ty, capability), plan) in &self.value_capabilities {
             if plan.is_resumable {
                 continue;
@@ -184,35 +183,42 @@ impl PhysicalModule {
                     .into_iter()
                     .collect(),
             };
-            waiting.insert((ty, *capability), demands.len());
-            for demand in demands {
-                dependents
-                    .entry(demand)
-                    .or_default()
-                    .push((ty, *capability));
-            }
+            graph.insert((ty, *capability), demands);
         }
-        // Peel off operations whose components all end. What is left does not.
-        let mut finite: Vec<_> = waiting
-            .iter()
-            .filter_map(|(key, count)| (*count == 0).then_some(*key))
-            .collect();
-        while let Some(key) = finite.pop() {
-            waiting.remove(&key);
-            for dependent in dependents.remove(&key).into_iter().flatten() {
-                if let Some(count) = waiting.get_mut(&dependent) {
-                    *count -= 1;
-                    if *count == 0 {
-                        finite.push(dependent);
-                    }
-                }
-            }
-        }
-        Ok(waiting
-            .into_keys()
+        Ok(reaching_cycles(&graph)
+            .into_iter()
             .map(|(ty, capability)| (ty.clone(), capability))
             .collect())
     }
+}
+
+/// The nodes from which a path never has to end.
+pub(super) fn reaching_cycles<K: Ord + Copy>(graph: &BTreeMap<K, BTreeSet<K>>) -> BTreeSet<K> {
+    let mut waiting = BTreeMap::new();
+    let mut dependents = BTreeMap::<_, Vec<_>>::new();
+    for (node, demands) in graph {
+        waiting.insert(*node, demands.len());
+        for demand in demands {
+            dependents.entry(*demand).or_default().push(*node);
+        }
+    }
+    // Peel off nodes whose demands all end. What is left does not.
+    let mut finite: Vec<_> = waiting
+        .iter()
+        .filter_map(|(node, count)| (*count == 0).then_some(*node))
+        .collect();
+    while let Some(node) = finite.pop() {
+        waiting.remove(&node);
+        for dependent in dependents.remove(&node).into_iter().flatten() {
+            if let Some(count) = waiting.get_mut(&dependent) {
+                *count -= 1;
+                if *count == 0 {
+                    finite.push(dependent);
+                }
+            }
+        }
+    }
+    waiting.into_keys().collect()
 }
 
 /// The selected operations a structural capability invokes: its components'

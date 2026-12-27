@@ -1,0 +1,17 @@
+[[case]]
+id = "recursive-rendering-fault"
+intent = "A fault in an authored Display method deep inside a recursive value stops the rendering and releases the partial text and the formatter's locals."
+source = "cases/recursive-rendering-fault.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+INNER
+OUTER 0
+OUTER 1
+Group { named: {}, rest: [Group { named: {FIRST: Group { named: {}, rest: [], share: INNER:3 }}, rest: [], share: OUTER 0:4 }], share: OUTER 1:4 }
+INNER
+"""
+exit = 1

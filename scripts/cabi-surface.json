@@ -17494,6 +17494,51 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_render_walk( HewRenderStep, *const c_void, *mut c_void, *mut *mut c_void, ) -> i32",
+        "wasm32-wasip1": "fn hew_render_walk( HewRenderStep, *const c_void, *mut c_void, *mut *mut c_void, ) -> i32"
+      },
+      "symbol": "hew_render_walk"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_render_walk_member( *mut HewRenderWalk, HewRenderStep, *const c_void, bool, )",
+        "wasm32-wasip1": "fn hew_render_walk_member( *mut HewRenderWalk, HewRenderStep, *const c_void, bool, )"
+      },
+      "symbol": "hew_render_walk_member"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable",
+      "extent": "length-or-count",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_render_walk_text( *mut HewRenderWalk, *const u8, u32)",
+        "wasm32-wasip1": "fn hew_render_walk_text( *mut HewRenderWalk, *const u8, u32)"
+      },
+      "symbol": "hew_render_walk_text"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_reply_channel_cancel( *mut HewReplyChannel)",
         "wasm32-wasip1": "fn hew_reply_channel_cancel( *mut HewReplyChannel)"
       },

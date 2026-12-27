@@ -18,7 +18,7 @@ pub enum Lane {
     Suites,
     /// `hew check` over every Hew source in the repository.
     Corpus,
-    /// Documentation examples.
+    /// Documentation examples and the generated API reference.
     Docs,
     /// WASI side modules under Node and in browsers.
     WasmHost,
@@ -257,6 +257,7 @@ const RULES: &[Rule] = &[
     rule("tools/downstream/", &[], Tests::None),
     rule("scripts/tests/", &[], Tests::None),
     rule("scripts/miri-tests.sh", &[], Tests::None),
+    rule("scripts/check-reference-links.py", &[Docs], Tests::None),
     rule("scripts/check-", &[], Tests::None),
     rule(".github/ISSUE_TEMPLATE/", &[], Tests::None),
     rule(".github/workflows/advisories.yml", &[], Tests::None),
@@ -448,6 +449,20 @@ mod tests {
             .nextest()
             .unwrap()
             .starts_with("((binary_id(hew-cli::await_e2e)))"));
+    }
+
+    #[test]
+    fn reference_inputs_build_the_api_reference() {
+        for path in [
+            "std/net/http/codec/codec.hew",
+            "hew-cli/src/doc/render.rs",
+            "docs/docs-site.toml",
+            "docs/language/basics.hew",
+            "scripts/check-reference-links.py",
+        ] {
+            let plan = Plan::for_paths([path]);
+            assert!(plan.runs(Lane::Docs) && !plan.is_full(), "{path}");
+        }
     }
 
     #[test]

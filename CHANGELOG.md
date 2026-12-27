@@ -260,7 +260,8 @@
 - Each build writes its intermediate objects to a directory of its own.
   Outputs that share a stem, such as `program.one` and `program.two`, used to
   share `program.o`, so one build could delete an object that `--emit-obj` had
-  written and concurrent builds could link each other's program.
+  written and concurrent builds could link each other's program. An
+  interrupted build removes the directory.
 - An actor that calls `unlink` no longer crashes from that link when the target
   had already crashed. The notice could be queued behind the running handler
   and arrive after it.

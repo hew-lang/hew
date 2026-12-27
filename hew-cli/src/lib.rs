@@ -1166,6 +1166,7 @@ fn compile_build_binary_with_hew_lib(
     hew_lib: Option<&Path>,
 ) -> Result<Vec<PathBuf>, DiagChannel> {
     let wall_started = std::time::Instant::now();
+    let intermediates = intermediate_dir(output_path)?;
     let lower_started = std::time::Instant::now();
     let (physical, inputs, sources) =
         lower_program_to_physical(input, target, options, &mut |_, _| ())?;
@@ -1173,7 +1174,6 @@ fn compile_build_binary_with_hew_lib(
         refuse_native_for_wasm(&inputs)?;
     }
     measure_compile_phase("physical lowering", lower_started.elapsed());
-    let intermediates = intermediate_dir(output_path)?;
     let module_name = output_path
         .file_stem()
         .and_then(|name| name.to_str())
@@ -1227,11 +1227,23 @@ fn measure_compile_phase(phase: &str, elapsed: std::time::Duration) {
 }
 
 /// A directory of its own beside `output` for the intermediate files of one
-/// build, removed when the build ends. No two builds share one, whatever
-/// outputs they name, so neither can link or delete the other's objects. It
-/// sits beside `output` so that a requested artefact moves out of it by a
-/// rename on the same file system.
-pub(crate) fn intermediate_dir(output: &Path) -> Result<tempfile::TempDir, DiagChannel> {
+/// build, removed when the build ends or is interrupted. No two builds share
+/// one, whatever outputs they name, so neither can link or delete the other's
+/// objects. It sits beside `output` so that a requested artefact moves out of
+/// it by a rename on the same file system.
+pub(crate) struct Intermediates {
+    // Removed before the interrupt watch ends.
+    dir: tempfile::TempDir,
+    _interrupts: Option<process::BuildInterrupts>,
+}
+
+impl Intermediates {
+    pub(crate) fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+pub(crate) fn intermediate_dir(output: &Path) -> Result<Intermediates, DiagChannel> {
     let parent = match output.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
@@ -1246,10 +1258,17 @@ pub(crate) fn intermediate_dir(output: &Path) -> Result<tempfile::TempDir, DiagC
         ))
     };
     std::fs::create_dir_all(parent).map_err(|error| cannot("prepare", error))?;
-    tempfile::Builder::new()
+    // A build inside a watched directory, as `hew run` makes, goes with it.
+    let armed = (!process::build_interrupts_watched()).then(process::BuildInterrupts::arm);
+    let dir = tempfile::Builder::new()
         .prefix(".hew-build-")
         .tempdir_in(parent)
-        .map_err(|error| cannot("create", error))
+        .map_err(|error| cannot("create", error))?;
+    let interrupts = armed.map(|armed| armed.watch(dir.path()));
+    Ok(Intermediates {
+        dir,
+        _interrupts: interrupts,
+    })
 }
 
 /// Move an artefact the build was asked for from its intermediate directory

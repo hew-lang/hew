@@ -735,6 +735,15 @@ pub(crate) fn end_immediately(end: ProgramEnd) -> ! {
     }
 }
 
+/// How many builds watch a directory for interrupts. A build inside one, such
+/// as the compile of `hew run`, is removed with that directory.
+static WATCHED_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Whether an interrupt already removes a directory this build writes into.
+pub(crate) fn build_interrupts_watched() -> bool {
+    WATCHED_BUILDS.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
 /// Armed signal/console handlers for a temporary build whose directory has not
 /// been created yet.
 ///
@@ -761,6 +770,7 @@ impl ArmedBuildInterrupts {
             let _ = std::fs::remove_dir_all(directory);
             end_immediately(end);
         }
+        WATCHED_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let watcher = {
             let stop = std::sync::Arc::clone(&stop);
@@ -824,10 +834,13 @@ impl BuildInterrupts {
 
     /// The build is complete: stop watching, keeping the dispositions.
     pub(crate) fn finish(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if self.stop.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         if let Some(watcher) = self.watcher.take() {
             let _ = watcher.join();
         }
+        WATCHED_BUILDS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

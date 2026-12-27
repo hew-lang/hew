@@ -339,3 +339,63 @@ fn wasi_builds_of_outputs_with_one_stem_keep_each_others_artefacts() {
     }
     assert_no_build_directory_left(dir);
 }
+
+/// Ctrl-C during a build removes its intermediate directory; the default
+/// disposition used to end the build and leave the directory behind.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_build_leaves_no_intermediate_directory() {
+    use std::fmt::Write as _;
+    support::require_codegen();
+    let directory = support::tempdir();
+    let dir = directory.path();
+    // Enough code that the debug compiler spends a visible while on it.
+    let mut text = String::new();
+    for index in 0..4000 {
+        let _ = writeln!(
+            text,
+            "fn step{index}(x: i64) -> i64 {{\n    if x > {index} {{ x - 1 }} else {{ x + {index} }}\n}}"
+        );
+    }
+    text.push_str("fn main() {\n    println(step0(1));\n}\n");
+    std::fs::write(dir.join("large.hew"), text).unwrap();
+    let out = dir.join("out");
+    let builds = || {
+        std::fs::read_dir(&out).map_or_else(
+            |_| Vec::new(),
+            |entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.starts_with(".hew-build-"))
+                    .collect::<Vec<_>>()
+            },
+        )
+    };
+    let build = support::hew_command()
+        .args(["build", "large.hew", "-o", "out/large"])
+        .current_dir(dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while builds().is_empty() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_mins(1),
+            "the build never made its directory"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // SAFETY: the build is an unreaped child of this test.
+    let sent = unsafe { libc::kill(build.id().cast_signed(), libc::SIGINT) };
+    assert_eq!(sent, 0);
+    let output = build.wait_with_output().unwrap();
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&output.status),
+        Some(libc::SIGINT),
+        "{}",
+        describe_output(&output)
+    );
+    assert_eq!(builds(), Vec::<String>::new());
+    assert!(!out.join("large").exists());
+}

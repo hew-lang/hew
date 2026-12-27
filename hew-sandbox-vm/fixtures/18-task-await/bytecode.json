@@ -14,7 +14,7 @@
       "id": 0
     }
   ],
-  "compiler_version": "hew-wasm-0.13.1",
+  "compiler_version": "hew-wasm-0.15.0",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -25,16 +25,7 @@
       "blocks": [
         {
           "id": 0,
-          "ops": [
-            {
-              "dst": null,
-              "duration": null,
-              "op": "task_scope.enter",
-              "parent": null,
-              "scope": 0,
-              "span": null
-            }
-          ],
+          "ops": [],
           "params": [],
           "term": {
             "cancel": {
@@ -68,7 +59,7 @@
               "dst": null,
               "duration": null,
               "op": "task_scope.enter",
-              "parent": 0,
+              "parent": null,
               "scope": 2,
               "span": null
             }
@@ -139,44 +130,21 @@
           "ops": [],
           "params": [],
           "term": {
-            "cancel": {
+            "edge": {
               "args": [],
               "to": 5
             },
-            "detail": {
-              "mode": "propagate_fault",
-              "scope": 0
-            },
-            "error_shape": null,
-            "inputs": [],
-            "kind": "Join",
-            "op": "suspend",
-            "request_shapes": null,
-            "result": null,
-            "result_shape": null,
-            "resumes": [
-              {
-                "args": [],
-                "to": 5
-              }
-            ],
-            "span": null,
-            "unwind": {
-              "args": [],
-              "to": 5
+            "op": "goto",
+            "source_site": 2,
+            "span": {
+              "end": 121,
+              "start": 121
             }
           }
         },
         {
           "id": 5,
-          "ops": [
-            {
-              "dst": null,
-              "op": "task_scope.close",
-              "scope": 0,
-              "span": null
-            }
-          ],
+          "ops": [],
           "params": [],
           "term": {
             "edge": {
@@ -296,7 +264,11 @@
                 "to": 10
               }
             ],
-            "span": null,
+            "source_site": 3,
+            "span": {
+              "end": 119,
+              "start": 119
+            },
             "unwind": {
               "args": [],
               "to": 10
@@ -310,7 +282,11 @@
               "dst": null,
               "op": "task_scope.close",
               "scope": 2,
-              "span": null
+              "source_site": 3,
+              "span": {
+                "end": 119,
+                "start": 119
+              }
             }
           ],
           "params": [],
@@ -351,7 +327,7 @@
               "op": "load.take",
               "own": "owned",
               "place": 0,
-              "source_site": 2,
+              "source_site": 4,
               "span": {
                 "end": 108,
                 "start": 108
@@ -369,7 +345,7 @@
               "op": "move",
               "own": "owned",
               "source": 4,
-              "source_site": 2,
+              "source_site": 4,
               "span": {
                 "end": 108,
                 "start": 108
@@ -413,7 +389,7 @@
                 "to": 19
               }
             ],
-            "source_site": 3,
+            "source_site": 5,
             "span": {
               "end": 102,
               "start": 102
@@ -465,7 +441,11 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "source_site": 1,
+              "span": {
+                "end": 75,
+                "start": 75
+              },
               "value": 1
             }
           ],
@@ -484,31 +464,15 @@
           "ops": [],
           "params": [],
           "term": {
-            "cancel": {
+            "edge": {
               "args": [],
               "to": 18
             },
-            "detail": {
-              "mode": "propagate_fault",
-              "scope": 0
-            },
-            "error_shape": null,
-            "inputs": [],
-            "kind": "Join",
-            "op": "suspend",
-            "request_shapes": null,
-            "result": null,
-            "result_shape": null,
-            "resumes": [
-              {
-                "args": [],
-                "to": 18
-              }
-            ],
-            "span": null,
-            "unwind": {
-              "args": [],
-              "to": 18
+            "op": "goto",
+            "source_site": 2,
+            "span": {
+              "end": 121,
+              "start": 121
             }
           }
         },
@@ -538,7 +502,11 @@
                 "to": 17
               }
             ],
-            "span": null,
+            "source_site": 3,
+            "span": {
+              "end": 119,
+              "start": 119
+            },
             "unwind": {
               "args": [],
               "to": 17
@@ -552,7 +520,11 @@
               "dst": null,
               "op": "task_scope.close",
               "scope": 2,
-              "span": null
+              "source_site": 3,
+              "span": {
+                "end": 119,
+                "start": 119
+              }
             }
           ],
           "params": [],
@@ -567,14 +539,7 @@
         },
         {
           "id": 18,
-          "ops": [
-            {
-              "dst": null,
-              "op": "task_scope.close",
-              "scope": 0,
-              "span": null
-            }
-          ],
+          "ops": [],
           "params": [],
           "term": {
             "edge": {
@@ -613,7 +578,7 @@
             "result": null,
             "result_member_shapes": [],
             "result_shape": null,
-            "source_site": 4,
+            "source_site": 6,
             "span": {
               "end": 94,
               "start": 94
@@ -632,7 +597,7 @@
               "to": 24
             },
             "op": "goto",
-            "source_site": 3,
+            "source_site": 5,
             "span": {
               "end": 102,
               "start": 102
@@ -649,7 +614,7 @@
               "to": 24
             },
             "op": "goto",
-            "source_site": 3,
+            "source_site": 5,
             "span": {
               "end": 102,
               "start": 102
@@ -663,7 +628,11 @@
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
-              "span": null
+              "source_site": 3,
+              "span": {
+                "end": 119,
+                "start": 119
+              }
             }
           ],
           "params": [],
@@ -681,31 +650,15 @@
           "ops": [],
           "params": [],
           "term": {
-            "cancel": {
+            "edge": {
               "args": [],
               "to": 26
             },
-            "detail": {
-              "mode": "propagate_fault",
-              "scope": 0
-            },
-            "error_shape": null,
-            "inputs": [],
-            "kind": "Join",
-            "op": "suspend",
-            "request_shapes": null,
-            "result": null,
-            "result_shape": null,
-            "resumes": [
-              {
-                "args": [],
-                "to": 26
-              }
-            ],
-            "span": null,
-            "unwind": {
-              "args": [],
-              "to": 26
+            "op": "goto",
+            "source_site": 2,
+            "span": {
+              "end": 121,
+              "start": 121
             }
           }
         },
@@ -735,7 +688,11 @@
                 "to": 25
               }
             ],
-            "span": null,
+            "source_site": 3,
+            "span": {
+              "end": 119,
+              "start": 119
+            },
             "unwind": {
               "args": [],
               "to": 25
@@ -749,7 +706,11 @@
               "dst": null,
               "op": "task_scope.close",
               "scope": 2,
-              "span": null
+              "source_site": 3,
+              "span": {
+                "end": 119,
+                "start": 119
+              }
             }
           ],
           "params": [],
@@ -764,14 +725,7 @@
         },
         {
           "id": 26,
-          "ops": [
-            {
-              "dst": null,
-              "op": "task_scope.close",
-              "scope": 0,
-              "span": null
-            }
-          ],
+          "ops": [],
           "params": [],
           "term": {
             "edge": {
@@ -808,10 +762,10 @@
                 "to": 28
               }
             ],
-            "source_site": 4,
+            "source_site": 3,
             "span": {
-              "end": 94,
-              "start": 94
+              "end": 119,
+              "start": 119
             },
             "unwind": {
               "args": [],
@@ -826,46 +780,34 @@
               "dst": null,
               "op": "task_scope.close",
               "scope": 2,
-              "span": null
+              "source_site": 3,
+              "span": {
+                "end": 119,
+                "start": 119
+              }
             },
             {
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
-              "span": null
+              "source_site": 3,
+              "span": {
+                "end": 119,
+                "start": 119
+              }
             }
           ],
           "params": [],
           "term": {
-            "cancel": {
+            "edge": {
               "args": [],
-              "to": 31
+              "to": 30
             },
-            "detail": {
-              "mode": "wait",
-              "scope": 0
-            },
-            "error_shape": null,
-            "inputs": [],
-            "kind": "Join",
-            "op": "suspend",
-            "request_shapes": null,
-            "result": null,
-            "result_shape": null,
-            "resumes": [
-              {
-                "args": [],
-                "to": 30
-              }
-            ],
-            "source_site": 4,
+            "op": "goto",
+            "source_site": 2,
             "span": {
-              "end": 94,
-              "start": 94
-            },
-            "unwind": {
-              "args": [],
-              "to": 31
+              "end": 121,
+              "start": 121
             }
           }
         },
@@ -876,7 +818,11 @@
               "dst": null,
               "op": "task_scope.close",
               "scope": 2,
-              "span": null
+              "source_site": 3,
+              "span": {
+                "end": 119,
+                "start": 119
+              }
             }
           ],
           "params": [],
@@ -886,7 +832,7 @@
               "to": 23
             },
             "op": "goto",
-            "source_site": 4,
+            "source_site": 6,
             "span": {
               "end": 94,
               "start": 94
@@ -895,47 +841,16 @@
         },
         {
           "id": 30,
-          "ops": [
-            {
-              "dst": null,
-              "op": "task_scope.close",
-              "scope": 0,
-              "span": null
-            }
-          ],
+          "ops": [],
           "params": [],
           "term": {
             "op": "return",
-            "source_site": 4,
+            "source_site": 6,
             "span": {
               "end": 94,
               "start": 94
             },
             "value": null
-          }
-        },
-        {
-          "id": 31,
-          "ops": [
-            {
-              "dst": null,
-              "op": "task_scope.close",
-              "scope": 0,
-              "span": null
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 3
-            },
-            "op": "goto",
-            "source_site": 4,
-            "span": {
-              "end": 94,
-              "start": 94
-            }
           }
         }
       ],
@@ -1097,11 +1012,7 @@
               "to": 9
             },
             "op": "goto",
-            "source_site": 1,
-            "span": {
-              "end": 75,
-              "start": 75
-            }
+            "span": null
           }
         },
         {
@@ -1190,7 +1101,7 @@
       ],
       "entry": 0,
       "id": 1,
-      "name": "__hew_fn_main$closure$93",
+      "name": "__hew_fn_main$closure$124",
       "params": [
         {
           "managed_type": 2,
@@ -1247,7 +1158,7 @@
               "dst": 0,
               "op": "const.int",
               "own": "none",
-              "source_site": 6,
+              "source_site": 8,
               "span": {
                 "end": 22,
                 "start": 22
@@ -1263,10 +1174,10 @@
               "to": 6
             },
             "op": "goto",
-            "source_site": 6,
+            "source_site": 9,
             "span": {
-              "end": 22,
-              "start": 22
+              "end": 26,
+              "start": 26
             }
           }
         },
@@ -1302,7 +1213,11 @@
               "to": 5
             },
             "op": "goto",
-            "span": null
+            "source_site": 9,
+            "span": {
+              "end": 26,
+              "start": 26
+            }
           }
         },
         {
@@ -1324,7 +1239,7 @@
           "params": [],
           "term": {
             "op": "return",
-            "source_site": 6,
+            "source_site": 8,
             "span": {
               "end": 22,
               "start": 22
@@ -1341,10 +1256,10 @@
       "name": "__hew_fn_compute",
       "params": [],
       "places": [],
-      "source_site": 5
+      "source_site": 7
     }
   ],
-  "hew_version": "0.13.1",
+  "hew_version": "0.15.0",
   "managed_types": [
     {
       "id": 0,
@@ -1407,6 +1322,16 @@
       "line": 4
     },
     {
+      "column": 1,
+      "file": "playground.hew",
+      "line": 7
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 6
+    },
+    {
       "column": 23,
       "file": "playground.hew",
       "line": 5
@@ -1428,6 +1353,11 @@
     },
     {
       "column": 23,
+      "file": "playground.hew",
+      "line": 1
+    },
+    {
+      "column": 27,
       "file": "playground.hew",
       "line": 1
     }

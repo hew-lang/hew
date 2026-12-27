@@ -321,6 +321,9 @@
 - What a `close` drops is released before the `close` goes on, also when the
   closed value is an element of a collection. A loop in such a `close` could
   exceed the actor's heap limit with values it had already dropped.
+- Comparing or hashing a value nested very deeply through vectors, maps or
+  sets, such as a chain of 300,000 records that each hold the next in a
+  vector, no longer overflows the stack.
 - Encoding a value nested more than 127 levels deep, such as a linked list of
   a million nodes, fails with
   `cannot encode: nesting exceeds the limit of 127`. TOML also refuses more

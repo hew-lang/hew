@@ -3116,6 +3116,9 @@ by negating the reverse strict comparison.
   its own slot in any table with at least as many slots as variants. A
   recursive (indirect) enum is neither `Eq` nor `Hash`. An explicit `impl Hash`
   on a record or enum replaces the derived hash and must agree with its `Eq`.
+- Derived comparison and hashing accept values nested to any depth. An authored
+  `eq` or `hash` that compares its own nested values recurses like any other
+  function, and uses stack for each level.
 - `bytes` is ordinary data and carries `Eq` and `Hash` like `string` (D451):
   both are valid `HashMap` keys on their own, and a record or enum with a
   `bytes` field derives `Eq`/`Hash` over it structurally like any other field.

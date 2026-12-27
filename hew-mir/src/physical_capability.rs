@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hew_types::{ResolvedTy, ValueCapability, ValueMethodPlan};
 
@@ -62,10 +62,10 @@ pub(super) fn callees(
     module: &PhysicalModule,
     ty: &ResolvedTy,
     capability: ValueCapability,
-) -> Result<std::collections::BTreeSet<hew_sir::CallableId>, PhysicalError> {
+) -> Result<BTreeSet<hew_sir::CallableId>, PhysicalError> {
     let mut pending = vec![(ty, capability)];
-    let mut seen = std::collections::BTreeSet::new();
-    let mut callees = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut callees = BTreeSet::new();
     while let Some((ty, capability)) = pending.pop() {
         if !seen.insert((ty, capability)) {
             continue;
@@ -159,6 +159,60 @@ pub(super) fn verify(module: &PhysicalModule) -> Result<(), PhysicalError> {
         }
     }
     Ok(())
+}
+
+impl PhysicalModule {
+    /// Value operations that can reach themselves through their components, so
+    /// a value can nest them to any depth. Anything that reaches one of these
+    /// counts too: it can join their walk. A resumable operation keeps its own
+    /// frame and is left out.
+    ///
+    /// # Errors
+    /// Refuses a derived operation whose recipe belongs to another type.
+    pub fn recursive_value_operations(
+        &self,
+    ) -> Result<BTreeSet<(ResolvedTy, ValueCapability)>, PhysicalError> {
+        let mut waiting = BTreeMap::new();
+        let mut dependents = BTreeMap::<_, Vec<_>>::new();
+        for ((ty, capability), plan) in &self.value_capabilities {
+            if plan.is_resumable {
+                continue;
+            }
+            let demands = match plan.method {
+                PhysicalValueMethod::User(_) => BTreeSet::new(),
+                method => derived_demands(self, ty, method, *capability)?
+                    .into_iter()
+                    .collect(),
+            };
+            waiting.insert((ty, *capability), demands.len());
+            for demand in demands {
+                dependents
+                    .entry(demand)
+                    .or_default()
+                    .push((ty, *capability));
+            }
+        }
+        // Peel off operations whose components all end. What is left does not.
+        let mut finite: Vec<_> = waiting
+            .iter()
+            .filter_map(|(key, count)| (*count == 0).then_some(*key))
+            .collect();
+        while let Some(key) = finite.pop() {
+            waiting.remove(&key);
+            for dependent in dependents.remove(&key).into_iter().flatten() {
+                if let Some(count) = waiting.get_mut(&dependent) {
+                    *count -= 1;
+                    if *count == 0 {
+                        finite.push(dependent);
+                    }
+                }
+            }
+        }
+        Ok(waiting
+            .into_keys()
+            .map(|(ty, capability)| (ty.clone(), capability))
+            .collect())
+    }
 }
 
 /// The selected operations a structural capability invokes: its components'

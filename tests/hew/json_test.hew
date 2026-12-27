@@ -177,3 +177,40 @@ fn test_float_constructor_rejects_nonfinite_values() {
     let finite_max = json.parse("1.7976931348623157e308").expect("parse succeeds").get_float().expect("get_float succeeds");
     assert(json.from_float(finite_max).expect("from_float succeeds").get_float().expect("get_float succeeds") == finite_max);
 }
+
+#[test]
+fn test_extracted_and_cloned_subtrees_remain_independent_on_mutation() {
+    let doc = json.parse("{\"nested\":{\"name\":\"original\",\"items\":[1,2]},\"long_key_exceeding_22_bytes\":\"long_value_exceeding_22_bytes_here\"}").expect("parse succeeds");
+    var sub = doc.get_field("nested").expect("object").expect("nested exists");
+    var items = sub.get_field("items").expect("object").expect("items exists");
+    sub.set("name", json.from_string("mutated")).expect("set succeeds");
+    items.push(json.from_int(3)).expect("push succeeds");
+
+    // Mutating extracted handles must not alter the parent document or each other.
+    let doc_nested = doc.get_field("nested").expect("object").expect("nested exists");
+    assert(doc_nested.get_field("name").expect("object").expect("name").get_string().expect("string") == "original");
+    assert(doc_nested.get_field("items").expect("object").expect("items").array_len().expect("array") == 2);
+    assert(sub.get_field("name").expect("object").expect("name").get_string().expect("string") == "mutated");
+    assert(sub.get_field("items").expect("object").expect("items").array_len().expect("array") == 2);
+    assert(items.array_len().expect("array") == 3);
+
+    // Constructed containers stay independent when inserted and mutated afterwards.
+    var built = json.object();
+    built.set("k", json.from_int(10)).expect("set succeeds");
+    var holder = json.array();
+    holder.push(built).expect("push succeeds");
+    built.set("k", json.from_int(20)).expect("set succeeds");
+    let held = holder.array_get(0).expect("array").expect("item");
+    assert(held.get_field("k").expect("object").expect("k").get_int().expect("int") == 10);
+    assert(built.get_field("k").expect("object").expect("k").get_int().expect("int") == 20);
+
+    // Self-insertion (`a.push(a)` and `o.set("k", o)`) snapshots cleanly.
+    var arr = json.array();
+    arr.push(json.from_int(1)).expect("push succeeds");
+    arr.push(arr).expect("self-push succeeds");
+    assert(arr.stringify().expect("stringify succeeds") == "[1,[1]]");
+    var obj = json.object();
+    obj.set("x", json.from_int(1)).expect("set succeeds");
+    obj.set("k", obj).expect("self-set succeeds");
+    assert(obj.stringify().expect("stringify succeeds") == "{\"k\":{\"x\":1},\"x\":1}");
+}

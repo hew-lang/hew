@@ -297,7 +297,7 @@ fn json_transform_stays_within_its_budget() {
                 "json_dynamic",
                 268,
                 RoundBudget {
-                    allocations: 173,
+                    allocations: 54,
                     string_bytes: 0,
                     string_retains: 0,
                     slots: 0,

@@ -4,6 +4,7 @@
 use hew_cabi::host_error::{publish, publish_unit, read_utf8, HewError, HewText, HostErrorCode};
 use hew_cabi::string::{string_as_str, string_from_str_nonnull};
 
+use super::value::{parse_json, stringify_with, JsonStr, JsonValue};
 use super::{boxed_value, hew_json_free, HewJsonValue};
 
 /// Copy and parse a borrowed UTF-8 document, returning an owned error directly.
@@ -20,7 +21,7 @@ pub unsafe extern "C" fn hew_host_json_parse(
 ) -> i32 {
     // SAFETY: the caller supplies a live byte range for this borrow.
     let result = unsafe { read_utf8(data, len) }.and_then(|text| {
-        serde_json::from_str(text)
+        parse_json(text)
             .map(boxed_value)
             .map_err(|err| HewError::new(HostErrorCode::InvalidJson, err.to_string()))
     });
@@ -90,13 +91,15 @@ pub unsafe extern "C" fn hew_host_json_set_text(
     // SAFETY: the caller supplies a live key byte range.
     let result = unsafe { read_utf8(key, key_len) }.and_then(|key| {
         // SAFETY: the caller exclusively borrows the live JSON value.
-        let object = unsafe { &mut *value }
-            .inner
-            .as_object_mut()
-            .ok_or_else(|| HewError::new(HostErrorCode::WrongKind, "json: expected an object"))?;
+        let JsonValue::Object(object) = &mut unsafe { &mut *value }.inner else {
+            return Err(HewError::new(
+                HostErrorCode::WrongKind,
+                "json: expected an object",
+            ));
+        };
         // SAFETY: the caller supplies a live borrowed managed string.
-        let replacement = serde_json::Value::String(unsafe { string_as_str(text) }.to_owned());
-        object.insert(key.to_owned(), replacement);
+        let replacement = JsonValue::String(JsonStr::new(unsafe { string_as_str(text) }));
+        object.insert_unbounded(key, replacement);
         Ok(())
     });
     // SAFETY: error is a writable initially empty slot, disjoint from inputs.
@@ -114,8 +117,7 @@ pub unsafe extern "C" fn hew_host_json_encode(
     error: *mut *mut HewError,
 ) -> i32 {
     // SAFETY: the caller borrows a live JSON value.
-    let result = serde_json::to_string(&unsafe { &*value }.inner)
-        .map(|text| string_from_str_nonnull(&text))
+    let result = stringify_with(&unsafe { &*value }.inner, string_from_str_nonnull)
         .map_err(|err| HewError::new(HostErrorCode::EncodeError, err.to_string()));
     // SAFETY: the caller supplies distinct writable empty pointer slots.
     unsafe { publish(result, out, error) }

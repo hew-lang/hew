@@ -29,25 +29,33 @@ fn link_unreachable(
     target: Location,
     policy_tag: u8,
 ) -> i32 {
-    let fire = ref_id.is_none_or(|ref_id| {
+    let reason = crate::monitor::DownReason::MonitorLost as u32;
+    let crash_kind = crate::internal::types::CrashKind::PartitionDetected.tag();
+    let down = if let Some(ref_id) = ref_id {
         rt.monitors
-            .deliver_link_down_to_ref(
-                ref_id,
-                target,
-                0,
-                crate::monitor::DownReason::MonitorLost as u32,
-                crate::internal::types::CrashKind::PartitionDetected.tag(),
-            )
-            .is_some()
-    });
-    if fire {
+            .deliver_link_down_to_ref(ref_id, target, 0, reason, crash_kind)
+    } else {
+        // Setup never registered the link, so no registry entry leaves its
+        // exit pending.
+        let down = crate::monitor::LinkDown {
+            local_actor_id,
+            target,
+            reason: 0,
+            end_reason: reason,
+            crash_kind,
+            policy_tag,
+        };
+        crate::link::expect_cross_node_exit(&down);
+        Some(down)
+    };
+    if down.is_some() {
         let _ = crate::link::deliver_cross_node_link_exit(
             local_actor_id,
             target,
             0,
-            crate::monitor::DownReason::MonitorLost as u32,
+            reason,
             policy_tag,
-            crate::internal::types::CrashKind::PartitionDetected.tag(),
+            crash_kind,
         );
     }
     0

@@ -442,9 +442,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   `stream.from_generator`, which takes a `Send` generator.
 - `receive gen fn rows() -> Y` now returns
   `Stream<Result<Y, ActorError<Never>>>`. With `fails E` it returns
-  `Stream<Result<Y, ActorError<E>>>`. Match each item as `Ok(y)`. A declared
-  failure gives one final `Err(.Failed(e))` and a producer crash one final
-  `Err(.Trapped(info))`, then the end. `ActorError.split()` separates a
+  `Stream<Result<Y, ActorError<E>>>`. Match each item as `.Ok(y)`. A declared
+  failure gives one final `.Err(.Failed(e))` and a producer crash one final
+  `.Err(.Trapped(info))`, then the end. `ActorError.split()` separates a
   declared failure from the other actor errors. Because a `receive gen fn`
   yielding `bytes` now returns `Stream<Result<bytes, ActorError<E>>>` rather
   than `Stream<bytes>`, `.lines()`, `.chunks(n)` and direct
@@ -466,7 +466,7 @@ Old spellings and layouts quoted below are history, not current guidance.
 - `CrashInfo` gains `stage: Option<DeliveryStage>`. Add `stage: .None` to a
   `CrashInfo` built by hand outside a delivery.
 - `net.Connection.recv() -> Option<bytes> fails fs.IoError` returns
-  `Result<Option<bytes>, fs.IoError>`; only `Ok(None)` is clean EOF. A file
+  `Result<Option<bytes>, fs.IoError>`; only `.Ok(.None)` is clean EOF. A file
   opened with `stream.open`, the read half of `Connection.split()` and piped
   child stdout and stderr yield `Result<bytes, fs.IoError>`. Handle each item
   with `?` or a match. Lines yield `Result<string, fs.IoError>`, chunks yield
@@ -903,7 +903,7 @@ Old spellings and layouts quoted below are history, not current guidance.
 - **Rust callers of `hew-auth`** receive `JwtErrorDetail` on JWT errors.
   Read its `code` and `detail` fields. Validation returns the status
   alongside that detail. `WorkLimit::hash` and `WorkLimit::verify` return
-  `Result` with `PasswordAuthError`. A password mismatch is `Ok(false)`.
+  `Result` with `PasswordAuthError`. A password mismatch is `.Ok(false)`.
 - **Compiler integrations** should remove `returns_receiver_identity`
   from `FnSig` and `MethodCallRewrite` and
   `method_call_preserves_receiver_identity` from `TypeCheckOutput`.

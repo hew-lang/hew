@@ -618,7 +618,8 @@ The node reads these deployment settings once at startup.
 - `HEW_NODE_GRANT_LIMIT` sets the maximum simultaneous grants per recipient
   node identity (default 64, capped at 255). Lookup grants and explicit
   session exports share the node's 256 slots. Opening another connection
-  does not increase a recipient's quota.
+  does not increase a recipient's quota. The end of a recipient's session
+  frees its grants (§7.1).
 
 Both settings accept positive 32-bit unsigned integers. Missing, malformed
 or zero values select the defaults. Only after visibility and type admission
@@ -767,12 +768,20 @@ the recipient's session rather than to one connection:
   interface is refused. It remembers at most 256 imported grants. At capacity,
   a new session-scoped import is refused with `WorkerAtCapacity` before any
   value is delivered; duplicate offers are still acknowledged. A retraction or
-  replacement of the issuer session frees history capacity. A queued offer
+  replacement of the issuer session frees history capacity, and so does the end
+  of that session (see below). A queued offer
   remains queued when a receive is refused for capacity, and a waiting receive
   remains pending when a new offer is refused.
 - A `peer.receive_service` wait belongs to the issuer session and survives the
   loss of one connection. Membership burying that session fails it with
   `Partition`.
+- A recipient session ends for the issuer when membership records it LEFT, or
+  when membership retires it after burying it DEAD (§11). The issuer then frees
+  every grant the session holds, whether from an export or a lookup, with its
+  retractions and queued offers. A session that is buried DEAD and refutes
+  before retirement keeps its grants. One that returns after retirement is a
+  new member: a handle it obtained by lookup before then answers
+  `ActorError.Dead`, and a handle from an export is refused.
 - Closing an `Export` revokes the grant at the issuer and sends
   `CTRL_SERVICE_RETRACT` naming the grant and its target. The recipient removes a
   queued offer for that grant, so it can no longer be received, and forgets the

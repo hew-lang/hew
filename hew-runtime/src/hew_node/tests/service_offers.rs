@@ -573,7 +573,7 @@ fn closed_grant_is_not_retracted_to_a_peer_without_service_sessions() {
         payload: crate::envelope::encode_service_offer_payload(&fence).unwrap(),
     })
     .unwrap();
-    assert!(claim.submit(move || Some(bytes), |_| {}).is_ok());
+    assert!(claim.queue(bytes));
     assert!(eventually(|| exports.holds_offer(issuer, fence.grant_id)));
 
     assert!(exports.holds_offer(issuer, offer.grant_id));
@@ -841,9 +841,8 @@ fn send_without_a_pool_worker_reports_local_capacity() {
     // SAFETY: the runtime outlives the entered scope, which ends below.
     let entered = unsafe { crate::runtime::enter(&runtime) };
     // SAFETY: the entered runtime owns its live pool.
-    unsafe { &*crate::blocking_pool::shared_blocking_pool_opt().unwrap() }
-        .fail_thread_starts_for_test(true);
-    let refused = claim.submit(|| None, |_| {}).unwrap_err();
+    unsafe { &*crate::blocking_pool::writer_pool_opt().unwrap() }.fail_thread_starts_for_test(true);
+    let refused = claim.submit(0, || None, |_| {}).unwrap_err();
     drop(entered);
     assert_eq!(refused, AskError::WorkerAtCapacity);
     assert_eq!(
@@ -1731,6 +1730,7 @@ fn remote_lookup_preserves_connection_drop_and_timeout_errors() {
         msg_type: 0,
         reply_size: 0,
         failure: None,
+        blocked: None,
     };
     let mut out_handle: usize = 0;
     // SAFETY: `call` and `out_handle` are valid for this call.

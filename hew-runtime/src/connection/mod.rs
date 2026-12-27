@@ -57,6 +57,8 @@ mod handshake;
 mod identity_claim;
 pub(crate) use identity_claim::expire_refuting_claims;
 mod manager;
+mod outbox;
+pub(crate) use outbox::Queued;
 mod peer;
 mod reader;
 mod reconnect;

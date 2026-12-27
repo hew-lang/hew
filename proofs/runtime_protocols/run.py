@@ -10,13 +10,18 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parent
 LOGS = ROOT / "target/proof-logs"
+
+# Wall-clock limit for replaying failed harnesses, including Cargo and CBMC.
+REPLAY_SECONDS = 120
 
 # Features whose Kani harnesses run.
 KANI = [
@@ -171,14 +176,31 @@ def command(root, feature, playback=False, harnesses=None):
     return args
 
 
-def execute(name, args):
+def kill_group(process):
+    """Stop a command and its solvers, which would otherwise outlive Cargo."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def execute(name, args, limit=None):
     start = time.monotonic()
     LOGS.mkdir(parents=True, exist_ok=True)
     log = LOGS / f"{name}.log"
     with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
-        proc = subprocess.Popen(args, stdout=out_f, stderr=err_f)
+        proc = subprocess.Popen(
+            args, stdout=out_f, stderr=err_f, start_new_session=limit is not None
+        )
+        timer = threading.Timer(limit, kill_group, [proc]) if limit else None
+        if timer:
+            timer.start()
         if hasattr(os, "wait4"):
-            _, status, rusage = os.wait4(proc.pid, 0)
+            try:
+                _, status, rusage = os.wait4(proc.pid, 0)
+            finally:
+                if timer:
+                    timer.cancel()
             returncode = os.waitstatus_to_exitcode(status)
             # ru_maxrss is KiB on Linux and bytes on macOS.
             peak_kib = (
@@ -187,7 +209,11 @@ def execute(name, args):
                 else rusage.ru_maxrss
             )
         else:
-            returncode = proc.wait()
+            try:
+                returncode = proc.wait()
+            finally:
+                if timer:
+                    timer.cancel()
             peak_kib = None
         out_f.seek(0)
         err_f.seek(0)
@@ -265,11 +291,17 @@ def verify_kani(feature, harness_shard=None):
     )
     problem = kani_problem(result, expected_total=expected_total)
     if problem:
-        replay, replay_log, _, _ = execute(
+        failure = f"Kani {label}: {problem}; see {log}"
+        failed = re.findall(r"^Verification failed for - (.+)$", result.stdout, re.M)
+        if not failed:
+            return failure
+        _, replay_log, elapsed, _ = execute(
             f"{log_name}-counterexample",
-            command(ROOT, feature, playback=True, harnesses=harnesses),
+            command(ROOT, feature, playback=True, harnesses=failed),
+            limit=REPLAY_SECONDS,
         )
-        return f"Kani {label}: {problem}; see {log} and {replay_log}"
+        stopped = " (replay stopped at its limit)" if elapsed >= REPLAY_SECONDS else ""
+        return f"{failure} and {replay_log}{stopped}"
     print(
         f"Verified {label} with Kani ({format_metrics(elapsed, peak_kib)})", flush=True
     )

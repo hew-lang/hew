@@ -1,0 +1,121 @@
+import std.failure.{CrashNotification};
+
+// `unlink` after the target has crashed: the notice is already on its way, and
+// must not arrive.
+
+actor Target {
+    receive fn fail() {
+        panic("target failed");
+    }
+}
+
+actor Plain {
+    receive fn unlink_after_crash(target: Target) {
+        link(target).expect("link");
+        assert(target.fail().is_err());
+        stopped(target);
+        unlink(target);
+    }
+    receive fn unlink_before_crash(target: Target) {
+        link(target).expect("link");
+        unlink(target);
+        assert(target.fail().is_err());
+        stopped(target);
+    }
+    receive fn unlink_late_link(target: Target) {
+        // The target crashed before the link, so the link reports it at once.
+        link(target).expect("link");
+        unlink(target);
+    }
+    receive fn alive() -> bool {
+        true
+    }
+}
+
+actor Counter {
+    var notices: i64 = 0;
+
+    receive fn keep_one_of_two(removed: Target, kept: Target) {
+        link(removed).expect("link");
+        link(kept).expect("link");
+        assert(removed.fail().is_err());
+        assert(kept.fail().is_err());
+        stopped(removed);
+        stopped(kept);
+        unlink(removed);
+    }
+    receive fn link_again(target: Target) {
+        link(target).expect("link");
+        assert(target.fail().is_err());
+        stopped(target);
+        unlink(target);
+        link(target).expect("link the crashed target again");
+    }
+    receive fn link_another(removed: Target, live: Target) {
+        link(removed).expect("link");
+        assert(removed.fail().is_err());
+        stopped(removed);
+        unlink(removed);
+        link(live).expect("link a live target");
+    }
+    receive fn notices() -> i64 {
+        notices
+    }
+
+    #[on(link)]
+    fn on_crash(note: CrashNotification) {
+        notices = notices + 1;
+    }
+}
+
+supervisor Pool {
+    strategy: one_for_one;
+    intensity: 10 within 60s;
+    child member: Target;
+}
+
+actor RoleLinker {
+    receive fn unlink_after_restart(member: Target) {
+        link(member).expect("link");
+        assert(member.fail().is_err());
+        // The role has a new occupant, which this actor never linked to.
+        restarted(member);
+        unlink(member);
+    }
+    receive fn alive() -> bool {
+        true
+    }
+}
+
+fn main() {
+    let plain = spawn Plain;
+    plain.unlink_after_crash(spawn Target).expect("handler");
+    assert(plain.alive().expect("unlinked after the crash"));
+    plain.unlink_before_crash(spawn Target).expect("handler");
+    assert(plain.alive().expect("unlinked before the crash"));
+    let gone = spawn Target;
+    assert(gone.fail().is_err());
+    stopped(gone);
+    plain.unlink_late_link(gone).expect("handler");
+    assert(plain.alive().expect("unlinked a late link"));
+
+    // A notice arrives inside each call, so each count queues behind it.
+    let counter = spawn Counter;
+    counter.keep_one_of_two(spawn Target, spawn Target).expect("handler");
+    assert(counter.notices().expect("count") == 1);
+    counter.link_again(spawn Target).expect("handler");
+    assert(counter.notices().expect("count") == 2);
+    let live = spawn Target;
+    counter.link_another(spawn Target, live).expect("handler");
+    assert(counter.notices().expect("count") == 2);
+    assert(live.fail().is_err());
+    stopped(live);
+    assert(counter.notices().expect("count") == 3);
+    let pool = spawn Pool;
+    let linker = spawn RoleLinker;
+    linker.unlink_after_restart(pool.member).expect("handler");
+    assert(linker.alive().expect("unlinked through a restarted role"));
+    stop(pool);
+    stopped(pool);
+    println("an unlinked crash never arrives");
+}

@@ -55,7 +55,8 @@ pub use pipeline::{
     TypeCheckResult,
 };
 pub use session::{
-    CheckSet, DiagnosticPolicy, Session, SessionError, SessionOutput, SessionTarget,
+    admitted_source_files, CheckSet, DiagnosticPolicy, Session, SessionError, SessionOutput,
+    SessionTarget,
 };
 pub use source_paths::{
     display_source_path, register_source_path, source_path_policy, table_source_path,

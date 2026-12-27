@@ -6,12 +6,12 @@
 use std::collections::BTreeMap;
 
 use hew_cabi::wasm_side::LOADER_PROVIDED;
-pub(crate) use hew_cabi::wasm_side::{with_custom_section, RUNTIME_MODULE, RUNTIME_SECTION};
-pub(crate) use wasmparser::ExternalKind;
+pub use hew_cabi::wasm_side::{with_custom_section, RUNTIME_MODULE, RUNTIME_SECTION};
+pub use wasmparser::ExternalKind;
 
 /// What a side module needs from, or records about, the runtime module.
 #[derive(Debug, Default)]
-pub(crate) struct ModuleFacts {
+pub struct ModuleFacts {
     pub identity: Option<String>,
     pub exports: BTreeMap<String, ExternalKind>,
     /// `(module, name, kind)` for every import.
@@ -49,7 +49,12 @@ fn loader_provided_binding(name: &str) -> Option<LoaderBinding> {
     }
 }
 
-pub(crate) fn module_facts(bytes: &[u8]) -> Result<ModuleFacts, String> {
+/// Read a wasm module's imports, exports and recorded runtime identity.
+///
+/// # Errors
+///
+/// Returns a message for a malformed module or identity section.
+pub fn module_facts(bytes: &[u8]) -> Result<ModuleFacts, String> {
     let mut facts = ModuleFacts::default();
     for payload in wasmparser::Parser::new(0).parse_all(bytes) {
         match payload.map_err(|e| format!("cannot parse wasm module: {e}"))? {
@@ -90,9 +95,49 @@ pub(crate) fn module_facts(bytes: &[u8]) -> Result<ModuleFacts, String> {
     Ok(facts)
 }
 
+/// Arguments that link one program object into a side module.
+#[must_use]
+pub fn link_arguments<'a>(object: &'a str, output: &'a str) -> [&'a str; 6] {
+    [
+        "--experimental-pic",
+        "-shared",
+        "--unresolved-symbols=import-dynamic",
+        object,
+        "-o",
+        output,
+    ]
+}
+
+/// Check a linked side module against the runtime it will run on, and record
+/// that runtime's identity in it.
+///
+/// # Errors
+///
+/// Returns a message for a malformed module, a runtime without an identity,
+/// or an import the runtime does not provide.
+pub fn bind_to_runtime(side: Vec<u8>, runtime: &ModuleFacts) -> Result<Vec<u8>, String> {
+    let identity = runtime
+        .identity
+        .as_deref()
+        .ok_or_else(|| format!("{RUNTIME_MODULE} has no {RUNTIME_SECTION} section"))?;
+    let unresolved = unresolved_imports(&module_facts(&side)?, runtime);
+    if !unresolved.is_empty() {
+        return Err(format!(
+            "{RUNTIME_MODULE} does not provide imports this program needs: {}",
+            unresolved.join(", ")
+        ));
+    }
+    Ok(with_custom_section(
+        side,
+        RUNTIME_SECTION,
+        identity.as_bytes(),
+    ))
+}
+
 /// Imports of `side` that neither the runtime nor the side module itself
 /// provides with a matching external kind, as `module.name`.
-pub(crate) fn unresolved_imports(side: &ModuleFacts, runtime: &ModuleFacts) -> Vec<String> {
+#[must_use]
+pub fn unresolved_imports(side: &ModuleFacts, runtime: &ModuleFacts) -> Vec<String> {
     let export_is = |facts: &ModuleFacts, name: &str, expected: ExternalKind| {
         facts.exports.get(name) == Some(&expected)
     };

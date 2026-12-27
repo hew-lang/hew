@@ -5,6 +5,7 @@
 pub mod llvm;
 pub mod physical;
 pub(crate) mod sanitizer;
+pub mod side_module;
 
 pub use llvm::{
     entry_body_symbol_for_triple, native_emission_triple, CodegenError, EmitArtefacts, OptLevel,

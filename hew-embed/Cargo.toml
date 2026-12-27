@@ -1,0 +1,40 @@
+[package]
+name = "hew-embed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The Hew compiler as a library that runs inside a phone app"
+repository = "https://github.com/hew-lang/hew"
+readme = "README.md"
+keywords = ["hew", "compiler", "wasm", "android", "ios"]
+categories = ["compilers", "wasm"]
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[lints]
+workspace = true
+
+[features]
+# Link programs with the LLD libraries under `HEW_LLD_PREFIX` instead of
+# starting `wasm-ld`. Phone apps need it: iOS lets no app start a process.
+lld = ["dep:cc", "dep:shlex"]
+
+[dependencies]
+hew-codegen-rs = { path = "../hew-codegen-rs", default-features = false }
+hew-compile = { path = "../hew-compile" }
+hew-hir = { path = "../hew-hir" }
+hew-types = { path = "../hew-types" }
+hew-wasm = { path = "../hew-wasm" }
+serde.workspace = true
+serde_json.workspace = true
+stacker.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+hew-testutil = { path = "../hew-testutil" }
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+shlex = { version = "2", optional = true }

@@ -418,6 +418,32 @@ fn source_files(
         .collect()
 }
 
+/// Measure the admitted text of every file `module` indexes, by file span
+/// index. A browser document may share a path with a host file, so nothing is
+/// read from disk.
+#[must_use]
+pub fn admitted_source_files(
+    sources: &crate::SourceSnapshot,
+    module: &hew_sir::SemModule,
+) -> std::collections::BTreeMap<u32, hew_mir::physical::PhysicalSourceFile> {
+    let mut files = std::collections::BTreeMap::new();
+    for function in &module.functions {
+        let Some(file) = module.debug.item_file(function.id) else {
+            continue;
+        };
+        if let std::collections::btree_map::Entry::Vacant(entry) = files.entry(file) {
+            if let Some((text, name)) = sources.unit_source(&function.source_origin) {
+                entry.insert(hew_mir::physical::PhysicalSourceFile::new(
+                    name.clone().into(),
+                    name,
+                    &text,
+                ));
+            }
+        }
+    }
+    files
+}
+
 /// Verified semantic compilation result, independent of the execution host.
 #[derive(Debug)]
 pub struct SessionOutput {
@@ -432,9 +458,13 @@ pub struct SessionOutput {
 
 impl SessionOutput {
     /// Attach the admitted [`SourceSnapshot`] so [`Self::cost_report`] resolves
-    /// positions from unsaved buffers rather than re-reading disk.
+    /// positions from unsaved buffers rather than re-reading disk. A program
+    /// with no files on disk takes its fault lines from it too.
     #[must_use]
     pub fn with_sources(mut self, sources: std::sync::Arc<crate::SourceSnapshot>) -> Self {
+        if self.sources.is_empty() {
+            self.sources = admitted_source_files(&sources, &self.sir.lowered().module);
+        }
         self.sources_snapshot = Some(sources);
         self
     }

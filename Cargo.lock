@@ -1847,6 +1847,7 @@ dependencies = [
  "serde_json",
  "shlex",
  "tempfile",
+ "wasmparser 0.262.0",
 ]
 
 [[package]]
@@ -1870,6 +1871,24 @@ dependencies = [
 [[package]]
 name = "hew-debug-abi"
 version = "0.15.0"
+
+[[package]]
+name = "hew-embed"
+version = "0.15.0"
+dependencies = [
+ "cc",
+ "hew-codegen-rs",
+ "hew-compile",
+ "hew-hir",
+ "hew-testutil",
+ "hew-types",
+ "hew-wasm",
+ "serde",
+ "serde_json",
+ "shlex",
+ "stacker",
+ "tempfile",
+]
 
 [[package]]
 name = "hew-expand"

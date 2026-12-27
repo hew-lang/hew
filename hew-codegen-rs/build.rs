@@ -26,6 +26,7 @@ fn main() {
         "llvm-sys binds LLVM {llvm_sys_major} but {} reports {version}",
         llvm_config.display()
     );
+    println!("cargo:config_path={}", llvm_config.display());
     // ASan execution links with the same toolchain used by llvm-sys.
     println!(
         "cargo:rustc-env=HEW_LLVM_BINDIR={}",

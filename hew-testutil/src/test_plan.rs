@@ -216,6 +216,7 @@ const RULES: &[Rule] = &[
     rule("hew-parity-gen/", &[], Tests::Owner),
     rule("hew-wasm/", &[Playground, SandboxParity], Tests::None),
     rule("hew-sandbox-vm/", &[Playground, SandboxParity], Tests::None),
+    rule("hew-embed/", &[], Tests::Owner),
     rule("hew-wasm-host/", &[WasmHost], Tests::None),
     // Hew sources used as test inputs.
     rule(

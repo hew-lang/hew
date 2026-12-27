@@ -64,7 +64,6 @@ mod query;
 mod reload;
 mod router;
 mod run_temp;
-mod side_module;
 #[cfg(unix)]
 mod signal;
 mod source_paths;

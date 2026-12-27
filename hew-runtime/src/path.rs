@@ -256,13 +256,14 @@ pub unsafe extern "C" fn hew_glob(pattern: *const HewString) -> *mut HewGlobResu
 
 /// Perform the glob expansion and return the matched strings.
 ///
-/// Unix uses `libc::glob`. Windows and WASI use the `glob` crate.
+/// Unix uses `libc::glob`. Windows, WASI and Android, whose older releases have
+/// no `glob(3)`, use the `glob` crate.
 fn glob_expand(pattern: &CStr) -> GlobExpansion {
-    #[cfg(target_family = "unix")]
+    #[cfg(all(target_family = "unix", not(target_os = "android")))]
     {
         glob_expand_unix(pattern)
     }
-    #[cfg(not(target_family = "unix"))]
+    #[cfg(any(not(target_family = "unix"), target_os = "android"))]
     {
         glob_expand_portable(pattern)
     }
@@ -281,7 +282,7 @@ fn non_utf8_glob_error(pattern_text: &str) -> GlobFailure {
 /// matching) aborts the whole expansion. Note that `glob` 0.3 filters non-UTF-8
 /// directory entries internally before yielding `PathBuf` items; if a yielded
 /// path still cannot convert to UTF-8, fail closed with [`non_utf8_glob_error`].
-#[cfg(not(target_family = "unix"))]
+#[cfg(any(not(target_family = "unix"), target_os = "android"))]
 fn glob_expand_portable(pattern: &CStr) -> GlobExpansion {
     let pattern_text = pattern.to_string_lossy();
 
@@ -330,7 +331,7 @@ fn glob_expand_portable(pattern: &CStr) -> GlobExpansion {
 
 /// Decode one POSIX `glob(3)` result entry, failing closed with
 /// [`GlobFailure::Io`] on non-UTF-8 bytes instead of silently dropping it.
-#[cfg(target_family = "unix")]
+#[cfg(all(target_family = "unix", not(target_os = "android")))]
 fn decode_unix_glob_entry(entry: &CStr, pattern_text: &str) -> Result<String, GlobFailure> {
     entry
         .to_str()
@@ -338,7 +339,7 @@ fn decode_unix_glob_entry(entry: &CStr, pattern_text: &str) -> Result<String, Gl
         .map_err(|_| non_utf8_glob_error(pattern_text))
 }
 
-#[cfg(target_family = "unix")]
+#[cfg(all(target_family = "unix", not(target_os = "android")))]
 fn glob_expand_unix(pattern: &CStr) -> GlobExpansion {
     use libc::{glob as libc_glob, glob_t, globfree, GLOB_ABORTED, GLOB_ERR, GLOB_NOMATCH};
 

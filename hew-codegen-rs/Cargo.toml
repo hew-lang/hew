@@ -9,6 +9,14 @@ repository = "https://github.com/hew-lang/hew"
 readme = "../README.md"
 keywords = ["hew", "compiler", "llvm", "codegen", "wasm"]
 categories = ["compilers"]
+# Hands `hew-embed` the llvm-config this crate was built against.
+links = "hew_llvm"
+
+[features]
+default = ["native-targets"]
+# Emit x86-64 and AArch64 objects. An LLVM built with only the WebAssembly
+# target, as in `hew-embed`, links without it.
+native-targets = ["inkwell/target-x86", "inkwell/target-aarch64"]
 
 [dependencies]
 hew-cabi = { path = "../hew-cabi" }
@@ -21,13 +29,12 @@ hew-parser = { path = "../hew-parser" }
 hew-runtime = { path = "../hew-runtime", default-features = false }
 inkwell = { version = "0.11", default-features = false, features = [
   "llvm23-1",
-  "target-x86",
-  "target-aarch64",
   "target-webassembly",
 ] }
 # Provides the exact LLVM toolchain path to the sanitizer test build setup.
 llvm-sys = "231"
 tempfile.workspace = true
+wasmparser = "0.262.0"
 
 [build-dependencies]
 # Compiles the LLVM C++ shims into this crate's static archive.

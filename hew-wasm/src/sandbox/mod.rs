@@ -7,7 +7,9 @@ pub mod bytecode;
 pub mod package;
 mod project;
 pub mod sir_emit;
-pub use project::{compile_project_to_sandbox_bytecode, ProjectCompileOutput};
+pub use project::{
+    compile_project_to_sandbox_bytecode, lower_project, LoweredProject, ProjectCompileOutput,
+};
 
 /// The shipped standard-library sources, as `("std/<relative path>", source)`.
 mod std_sources {
@@ -141,6 +143,20 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
+    /// An error from the stages after the frontend, which has no source span.
+    #[must_use]
+    pub fn from_codegen(
+        kind: &str,
+        channel: hew_types::error::DiagChannel,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            channel: channel.as_json_str().to_string(),
+            phase: "codegen".to_string(),
+            ..Self::profile_error(0..0, kind, message)
+        }
+    }
+
     fn profile_error(span: std::ops::Range<usize>, kind: &str, message: impl Into<String>) -> Self {
         let diag_span = DiagnosticSpan::from_span(&span);
         Self {
@@ -468,10 +484,77 @@ fn has_error_diagnostics(diagnostics: &[Diagnostic]) -> bool {
         .any(|diagnostic| diagnostic.severity == "error")
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one frontend-to-package boundary preserves diagnostics and test metadata"
-)]
+/// One source buffer taken through the shared frontend and ownership SIR.
+pub(crate) struct Lowered {
+    pub diagnostics: Vec<Diagnostic>,
+    pub inputs: Vec<hew_types::compile_time::CompilationInput>,
+    /// Present only when no diagnostic is an error.
+    pub program: Option<(
+        hew_compile::SessionOutput,
+        std::sync::Arc<hew_compile::SourceSnapshot>,
+    )>,
+}
+
+/// Lower one buffer for `options.target`, resolving imports from its documents
+/// and the embedded standard library.
+pub(crate) fn lower_source(
+    source: &str,
+    source_label: &str,
+    mut options: hew_compile::FrontendOptions,
+) -> Lowered {
+    add_embedded_standard_library(&mut options);
+    let state = hew_compile::run_source_frontend(source, source_label, &options);
+    let inputs = state.typecheck_result.as_ref().map_or_else(
+        || {
+            state
+                .stopped
+                .as_ref()
+                .map(|failure| failure.inputs.clone())
+                .unwrap_or_default()
+        },
+        |checked| checked.sources.inputs(),
+    );
+    let mut diagnostics: Vec<_> = state.diagnostics.iter().map(frontend_diagnostic).collect();
+    let checked = state
+        .typecheck_result
+        .as_ref()
+        .and_then(|result| Some((result.tco.as_ref()?, &result.sources)));
+    let mut program = None;
+    if !has_error_diagnostics(&diagnostics) {
+        if let Some((types, sources)) = checked {
+            let session =
+                hew_compile::Session::new(options.target, hew_compile::DiagnosticPolicy::default());
+            match session.lower_program(&state.program, types) {
+                Ok(output) => {
+                    let output = output.with_sources(std::sync::Arc::clone(sources));
+                    program = Some((output, std::sync::Arc::clone(sources)));
+                }
+                Err(error) => diagnostics.extend(
+                    hew_compile::session_error_to_frontend(error, sources)
+                        .iter()
+                        .map(frontend_diagnostic),
+                ),
+            }
+        } else {
+            diagnostics.push(Diagnostic::profile_error(
+                0..0,
+                "frontend_stopped",
+                state
+                    .stopped
+                    .as_ref()
+                    .map_or("type checking did not run", |failure| {
+                        failure.message.as_str()
+                    }),
+            ));
+        }
+    }
+    Lowered {
+        diagnostics,
+        inputs,
+        program,
+    }
+}
+
 fn compile_from_semantics(
     source: &str,
     profile: Option<&str>,
@@ -499,26 +582,15 @@ fn compile_from_semantics(
         }
     };
 
-    // The shared frontend, not a second one: it resolves this buffer's imports
-    // into the module graph, so an imported declaration reaches HIR with a
-    // body instead of an unresolved binding. Always pin the browser session
-    // target so compiling `hew-wasm` for `wasm32` never leaks a 32-bit host
-    // width into browser VM semantics.
+    // Always pin the browser session target so compiling `hew-wasm` for
+    // `wasm32` never leaks a 32-bit host width into browser VM semantics.
     options.target = hew_compile::SessionTarget::browser();
-    add_embedded_standard_library(&mut options);
-    let state = hew_compile::run_source_frontend(source, source_label, &options);
-    let inputs = state.typecheck_result.as_ref().map_or_else(
-        || {
-            state
-                .stopped
-                .as_ref()
-                .map(|failure| failure.inputs.clone())
-                .unwrap_or_default()
-        },
-        |checked| checked.sources.inputs(),
-    );
-    let mut diagnostics: Vec<_> = state.diagnostics.iter().map(frontend_diagnostic).collect();
-    if has_error_diagnostics(&diagnostics) {
+    let Lowered {
+        diagnostics,
+        inputs,
+        program,
+    } = lower_source(source, source_label, options);
+    let Some((mut semantics, sources)) = program else {
         return Ok((
             CompileOutput {
                 diagnostics,
@@ -526,88 +598,15 @@ fn compile_from_semantics(
             },
             inputs,
         ));
-    }
-
-    let Some(type_output) = state
-        .typecheck_result
-        .as_ref()
-        .and_then(|result| result.tco.as_ref())
-    else {
-        if !has_error_diagnostics(&diagnostics) {
-            diagnostics.push(Diagnostic::profile_error(
-                0..0,
-                "frontend_stopped",
-                state
-                    .stopped
-                    .as_ref()
-                    .map_or("type checking did not run", |failure| {
-                        failure.message.as_str()
-                    }),
-            ));
-        }
-        return Ok((
-            CompileOutput {
-                diagnostics,
-                bytecode: None,
-            },
-            inputs,
-        ));
-    };
-    if has_error_diagnostics(&diagnostics) {
-        return Ok((
-            CompileOutput {
-                diagnostics,
-                bytecode: None,
-            },
-            inputs,
-        ));
-    }
-    let program = &state.program;
-
-    let session = hew_compile::Session::new(
-        hew_compile::SessionTarget::browser(),
-        hew_compile::DiagnosticPolicy::default(),
-    );
-    let mut semantics = match session.lower_program(program, type_output) {
-        Ok(output) => output,
-        Err(error) => {
-            let sources = &state
-                .typecheck_result
-                .as_ref()
-                .expect("checked frontend")
-                .sources;
-            diagnostics.extend(
-                hew_compile::session_error_to_frontend(error, sources)
-                    .iter()
-                    .map(frontend_diagnostic),
-            );
-            return Ok((
-                CompileOutput {
-                    diagnostics,
-                    bytecode: None,
-                },
-                inputs,
-            ));
-        }
     };
 
     if let Some(map) = coverage {
-        *map = semantics.instrument_coverage(
-            &state
-                .typecheck_result
-                .as_ref()
-                .expect("checked frontend")
-                .sources,
-        );
+        *map = semantics.instrument_coverage(&sources);
     }
     let module = &semantics.semantics().module;
     let package = sir_emit::emit_package(
         &semantics,
-        &state
-            .typecheck_result
-            .as_ref()
-            .expect("checked frontend")
-            .sources,
+        &sources,
         &canonical_profile,
         env!("CARGO_PKG_VERSION"),
         &format!("hew-wasm-{}", env!("CARGO_PKG_VERSION")),

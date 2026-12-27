@@ -1479,8 +1479,8 @@ pub(crate) fn link_wasm_side_module(
     output_path: &str,
     target: &str,
 ) -> Result<(), Failure> {
-    use crate::side_module::{
-        module_facts, unresolved_imports, with_custom_section, RUNTIME_MODULE, RUNTIME_SECTION,
+    use hew_codegen_rs::side_module::{
+        bind_to_runtime, link_arguments, module_facts, RUNTIME_MODULE, RUNTIME_SECTION,
     };
 
     let exe =
@@ -1506,23 +1506,16 @@ pub(crate) fn link_wasm_side_module(
         .map_err(|e| missing_tool(format!("cannot read {}: {e}", runtime_path.display())))?;
     let runtime = module_facts(&runtime_bytes)
         .map_err(|e| missing_tool(format!("{}: {e}", runtime_path.display())))?;
-    let identity = runtime.identity.clone().ok_or_else(|| {
-        missing_tool(format!(
+    if runtime.identity.is_none() {
+        return Err(missing_tool(format!(
             "{} has no {RUNTIME_SECTION} section; rebuild it with `make wasm-runtime`",
             runtime_path.display()
-        ))
-    })?;
+        )));
+    }
 
     let wasm_ld = find_wasm_ld().map_err(missing_tool)?;
     let output = std::process::Command::new(&wasm_ld)
-        .args([
-            "--experimental-pic",
-            "-shared",
-            "--unresolved-symbols=import-dynamic",
-            object_path,
-            "-o",
-            output_path,
-        ])
+        .args(link_arguments(object_path, output_path))
         .output()
         .map_err(|e| missing_tool(format!("cannot invoke wasm-ld: {e}")))?;
     let stderr_text = String::from_utf8_lossy(&output.stderr);
@@ -1539,25 +1532,12 @@ pub(crate) fn link_wasm_side_module(
             format!("cannot read linked WASM `{output_path}`: {e}"),
         )
     })?;
-    let side = module_facts(&side_bytes)
-        .map_err(|e| Failure::new(Kind::Link, format!("{output_path}: {e}")))?;
-    let unresolved = unresolved_imports(&side, &runtime);
-    if !unresolved.is_empty() {
+    let bound = bind_to_runtime(side_bytes, &runtime).map_err(|error| {
         let _ = std::fs::remove_file(output_path);
-        return Err(Failure::new(
-            Kind::Link,
-            format!(
-                "{} does not provide imports this program needs: {}",
-                runtime_path.display(),
-                unresolved.join(", ")
-            ),
-        ));
-    }
-    std::fs::write(
-        output_path,
-        with_custom_section(side_bytes, RUNTIME_SECTION, identity.as_bytes()),
-    )
-    .map_err(|e| Failure::new(Kind::File, format!("cannot write `{output_path}`: {e}")))
+        Failure::new(Kind::Link, format!("{output_path}: {error}"))
+    })?;
+    std::fs::write(output_path, bound)
+        .map_err(|e| Failure::new(Kind::File, format!("cannot write `{output_path}`: {e}")))
 }
 
 fn link_wasm(

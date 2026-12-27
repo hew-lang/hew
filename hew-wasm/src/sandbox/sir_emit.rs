@@ -366,23 +366,7 @@ impl<'m> Walker<'m> {
     }
 
     fn new(module: &'m SemModule, sources: &hew_compile::SourceSnapshot) -> Self {
-        // Index only admitted text. A browser document may share a path
-        // with a host file and must never be resolved through that file.
-        let mut files = BTreeMap::new();
-        for function in &module.functions {
-            let Some(file) = module.debug.item_file(function.id) else {
-                continue;
-            };
-            if let std::collections::btree_map::Entry::Vacant(entry) = files.entry(file) {
-                if let Some((text, name)) = sources.unit_source(&function.source_origin) {
-                    entry.insert(hew_mir::physical::PhysicalSourceFile::new(
-                        name.clone().into(),
-                        name,
-                        &text,
-                    ));
-                }
-            }
-        }
+        let files = hew_compile::admitted_source_files(sources, module);
         let strings = module
             .string_literals
             .keys()

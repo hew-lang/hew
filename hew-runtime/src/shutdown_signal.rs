@@ -491,7 +491,7 @@ mod unix {
 
     /// The calling thread's `errno`, preserved across the handler's write.
     mod errno {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
+        #[cfg(target_os = "linux")]
         unsafe fn location() -> *mut libc::c_int {
             // SAFETY: thread-local errno pointer lookup is valid on any OS thread.
             unsafe { libc::__errno_location() }
@@ -501,7 +501,7 @@ mod unix {
             // SAFETY: thread-local errno pointer lookup is valid on any OS thread.
             unsafe { libc::__error() }
         }
-        #[cfg(any(target_os = "netbsd", target_os = "openbsd"))]
+        #[cfg(any(target_os = "netbsd", target_os = "openbsd", target_os = "android"))]
         unsafe fn location() -> *mut libc::c_int {
             // SAFETY: thread-local errno pointer lookup is valid on any OS thread.
             unsafe { libc::__errno() }

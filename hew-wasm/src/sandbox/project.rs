@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{compile_from_semantics, CompileError, CompileOutput, Diagnostic};
+use super::{compile_from_semantics, lower_source, CompileError, CompileOutput, Diagnostic};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +55,141 @@ fn invalid(message: impl Into<String>) -> ProjectCompileOutput {
     }
 }
 
+/// An admitted project: its entry, and frontend options holding its files.
+struct Opened {
+    root: PathBuf,
+    entry: String,
+    supplied: BTreeSet<String>,
+    documents: hew_compile::SourceSet,
+}
+
+impl Opened {
+    fn parse(request: &str) -> Result<Self, String> {
+        let project: Project = serde_json::from_str(request)
+            .map_err(|error| format!("invalid project request: {error}"))?;
+        if !package_path(&project.entry)
+            || Path::new(&project.entry)
+                .extension()
+                .is_none_or(|ext| ext != "hew")
+        {
+            return Err(
+                "entry must be a canonical package-relative .hew path outside std/".to_string(),
+            );
+        }
+        // Native package membership consumes absolute source identities. This root
+        // exists only in the source set; no directory or host file is accessed.
+        let root = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("/"))
+            .join(".hew-browser-project");
+        let mut supplied = BTreeSet::new();
+        let mut documents = hew_compile::SourceSet::in_memory();
+        for file in &project.files {
+            if !package_path(&file.path) {
+                return Err(format!("invalid project source path: {}", file.path));
+            }
+            if !supplied.insert(file.path.clone()) {
+                return Err(format!("duplicate project source path: {}", file.path));
+            }
+            documents.insert(root.join(&file.path), &file.source);
+        }
+        if !supplied.contains(&project.entry) {
+            return Err("project entry is absent from files".to_string());
+        }
+        Ok(Self {
+            root,
+            entry: project.entry,
+            supplied,
+            documents,
+        })
+    }
+
+    fn entry_path(&self) -> PathBuf {
+        self.root.join(&self.entry)
+    }
+
+    fn source(&self) -> &str {
+        self.documents
+            .get(&self.entry_path())
+            .expect("an admitted project holds its entry")
+    }
+
+    fn options(&self, target: hew_compile::SessionTarget) -> hew_compile::FrontendOptions {
+        hew_compile::FrontendOptions {
+            target,
+            documents: self.documents.clone(),
+            project_dir: Some(self.root.clone()),
+            ..Default::default()
+        }
+    }
+
+    fn relative_diagnostics(&self, diagnostics: &mut [Diagnostic]) {
+        for diagnostic in diagnostics {
+            if let Some(identity) = &mut diagnostic.source_module {
+                project_identity(identity, &self.root);
+            }
+            for note in &mut diagnostic.notes {
+                if let Some(identity) = &mut note.source_module {
+                    project_identity(identity, &self.root);
+                }
+            }
+        }
+    }
+
+    /// The supplied `.hew` files the frontend read, the entry included.
+    fn resolved_files(
+        &self,
+        inputs: Vec<hew_types::compile_time::CompilationInput>,
+    ) -> Vec<String> {
+        let mut resolved = BTreeSet::from([self.entry.clone()]);
+        for input in inputs.into_iter().filter(|input| input.sha256.is_some()) {
+            let path = input.path.strip_prefix(&self.root).unwrap_or(&input.path);
+            let path = path.to_string_lossy().replace('\\', "/");
+            if Path::new(&path).extension().is_some_and(|ext| ext == "hew")
+                && self.supplied.contains(&path)
+            {
+                resolved.insert(path);
+            }
+        }
+        resolved.into_iter().collect()
+    }
+}
+
+/// A project taken through the frontend and ownership SIR for one target.
+#[derive(Debug)]
+pub struct LoweredProject {
+    pub diagnostics: Vec<Diagnostic>,
+    pub resolved_files: Vec<String>,
+    /// Present only when no diagnostic is an error.
+    pub program: Option<hew_compile::SessionOutput>,
+}
+
+/// Lower the project [`compile_project_to_sandbox_bytecode`] accepts, for
+/// `target` instead of the sandbox VM.
+#[must_use]
+pub fn lower_project(request: &str, target: hew_compile::SessionTarget) -> LoweredProject {
+    let project = match Opened::parse(request) {
+        Ok(project) => project,
+        Err(message) => {
+            return LoweredProject {
+                diagnostics: vec![Diagnostic::profile_error(0..0, "invalid_project", message)],
+                resolved_files: Vec::new(),
+                program: None,
+            }
+        }
+    };
+    let mut lowered = lower_source(
+        project.source(),
+        &project.entry_path().to_string_lossy(),
+        project.options(target),
+    );
+    project.relative_diagnostics(&mut lowered.diagnostics);
+    LoweredProject {
+        diagnostics: lowered.diagnostics,
+        resolved_files: project.resolved_files(lowered.inputs),
+        program: lowered.program.map(|(output, _)| output),
+    }
+}
+
 /// Compile a JSON `{entry, files: [{path, source}]}` project in isolation.
 ///
 /// Files use canonical package-relative paths; the entry is a `.hew` source.
@@ -69,87 +204,27 @@ pub fn compile_project_to_sandbox_bytecode(
     request: &str,
     profile: Option<&str>,
 ) -> Result<ProjectCompileOutput, CompileError> {
-    let project: Project = match serde_json::from_str(request) {
+    let project = match Opened::parse(request) {
         Ok(project) => project,
-        Err(error) => return Ok(invalid(format!("invalid project request: {error}"))),
+        Err(message) => return Ok(invalid(message)),
     };
-    if !package_path(&project.entry)
-        || Path::new(&project.entry)
-            .extension()
-            .is_none_or(|ext| ext != "hew")
-    {
-        return Ok(invalid(
-            "entry must be a canonical package-relative .hew path outside std/",
-        ));
-    }
-    // Native package membership consumes absolute source identities. This root
-    // exists only in the source set; no directory or host file is accessed.
-    let root = std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("/"))
-        .join(".hew-browser-project");
-    let mut paths = BTreeSet::new();
-    let mut inputs = hew_compile::SourceSet::in_memory();
-    for file in &project.files {
-        if !package_path(&file.path) {
-            return Ok(invalid(format!(
-                "invalid project source path: {}",
-                file.path
-            )));
-        }
-        if !paths.insert(file.path.clone()) {
-            return Ok(invalid(format!(
-                "duplicate project source path: {}",
-                file.path
-            )));
-        }
-        inputs.insert(root.join(&file.path), &file.source);
-    }
-    let Some(source) = inputs.get(&root.join(&project.entry)) else {
-        return Ok(invalid("project entry is absent from files"));
-    };
-    let entry = root.join(&project.entry);
     let (mut output, admitted_inputs) = compile_from_semantics(
-        source,
+        project.source(),
         profile,
-        &entry.to_string_lossy(),
-        hew_compile::FrontendOptions {
-            target: hew_compile::SessionTarget::browser(),
-            documents: inputs.clone(),
-            project_dir: Some(root.clone()),
-            ..Default::default()
-        },
+        &project.entry_path().to_string_lossy(),
+        project.options(hew_compile::SessionTarget::browser()),
         &mut Vec::new(),
         None,
     )?;
     if let Some(package) = &mut output.bytecode {
         for site in &mut package.source_sites {
-            project_identity(&mut site.file, &root);
+            project_identity(&mut site.file, &project.root);
         }
     }
-    for diagnostic in &mut output.diagnostics {
-        if let Some(identity) = &mut diagnostic.source_module {
-            project_identity(identity, &root);
-        }
-        for note in &mut diagnostic.notes {
-            if let Some(identity) = &mut note.source_module {
-                project_identity(identity, &root);
-            }
-        }
-    }
-    let mut resolved = BTreeSet::from([project.entry]);
-    for input in admitted_inputs
-        .into_iter()
-        .filter(|input| input.sha256.is_some())
-    {
-        let path = input.path.strip_prefix(&root).unwrap_or(&input.path);
-        let path = path.to_string_lossy().replace('\\', "/");
-        if Path::new(&path).extension().is_some_and(|ext| ext == "hew") && paths.contains(&path) {
-            resolved.insert(path);
-        }
-    }
+    project.relative_diagnostics(&mut output.diagnostics);
     Ok(ProjectCompileOutput {
         output,
-        resolved_files: resolved.into_iter().collect(),
+        resolved_files: project.resolved_files(admitted_inputs),
     })
 }
 

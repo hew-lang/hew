@@ -8,6 +8,7 @@ use hew_cabi::managed::{
     TRANSFER_PENDING, UNDESCRIBED,
 };
 use hew_cabi::value::HewValueLayout;
+use std::collections::HashSet;
 
 thread_local! {
     /// Retired transfer-walk blocks, reused by the next walk on this thread.
@@ -32,7 +33,7 @@ struct TransferWalk {
 #[derive(Debug, Default)]
 struct SeenStorage {
     first: Option<usize>,
-    rest: super::account::IdentitySet,
+    rest: HashSet<usize>,
 }
 
 impl SeenStorage {

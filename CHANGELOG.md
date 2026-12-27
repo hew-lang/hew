@@ -147,8 +147,6 @@
   at each link no longer pays for every level it is nested in.
 - A `scope ... handle failure` in a branch that is not taken costs nothing. A
   function that contained one used to open a scope on every call.
-- Messages to an actor with a memory budget do about a quarter less accounting
-  work.
 - On Linux before 6.13, every coroutine stack has a guard page while the
   process has memory mappings to spare, up to an eighth of
   `vm.max_map_count` stacks. Only the first of each 64 stacks had one.

@@ -1,9 +1,6 @@
 //! Managed heap ledger and transactional allocation guards used by `ValueOwner`.
 use crate::runtime_sync::{Mutex, MutexGuard};
-use smallvec::SmallVec;
-use std::collections::hash_map::{Entry, HashMap};
-use std::collections::HashSet;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,55 +24,11 @@ pub(super) struct Retention {
     pub(super) references: u64,
 }
 
-impl Retention {
-    /// Check that this holding covers `release`.
-    fn validate(&self, release: &Self) {
-        assert_eq!(
-            self.bytes, release.bytes,
-            "managed backing capacity changed without reservation"
-        );
-        assert!(
-            self.references >= release.references,
-            "managed reference underflow"
-        );
-    }
-}
-
-/// The distinct backings of one operation, each with its number of interests.
-/// Most operations concern one.
-type Pending = SmallVec<[(usize, Retention); 2]>;
-
-/// Collections keyed by storage identity.
-pub(super) type IdentityMap<T> = HashMap<usize, T, BuildHasherDefault<IdentityHasher>>;
-pub(super) type IdentitySet = HashSet<usize, BuildHasherDefault<IdentityHasher>>;
-
-/// Hashes one storage identity. An identity is an allocation address, which no
-/// input chooses, so a fixed multiplier is safe. The product is 64 bits wide on
-/// every target: in one the width of a 32-bit address, the zero low bits of
-/// aligned addresses crowd a large table into a few buckets.
-#[derive(Debug, Default)]
-pub(super) struct IdentityHasher(u64);
-
-impl Hasher for IdentityHasher {
-    fn write(&mut self, _: &[u8]) {
-        unreachable!("a storage identity hashes as one word");
-    }
-
-    fn write_usize(&mut self, identity: usize) {
-        self.0 = (identity as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    }
-
-    fn finish(&self) -> u64 {
-        // A table indexes by the low bits; the high ones are the best mixed.
-        self.0 ^ (self.0 >> 32)
-    }
-}
-
 #[derive(Debug, Default)]
 pub(super) struct Ledger {
     pub(super) live: u64,
     pub(super) reserved: u64,
-    pub(super) storage: IdentityMap<Retention>,
+    pub(super) storage: HashMap<usize, Retention>,
     pub(super) cleanup: CleanupWindow,
 }
 
@@ -159,7 +112,7 @@ impl ValueOwner {
         replacements: &[ManagedStorage],
     ) -> Result<(), i32> {
         use hew_cabi::managed::UNDESCRIBED;
-        let mut identities = IdentitySet::default();
+        let mut identities = std::collections::HashSet::new();
         let mut total = 0_u64;
         for replacement in replacements {
             if replacement.identity == 0 || !identities.insert(replacement.identity) {
@@ -256,7 +209,7 @@ impl ValueOwner {
         ledger.live += bytes;
         Ok(Acquisition {
             owner: self.clone(),
-            storage: SmallVec::from_slice(storage),
+            storage: smallvec::SmallVec::from_slice(storage),
             committed: false,
         })
     }
@@ -275,28 +228,43 @@ impl ValueOwner {
     /// # Panics
     /// Panics if a backing, capacity or reference count differs from its retained ownership.
     pub fn release(&self, storage: &[ManagedStorage]) {
-        let pending = storage_counts(storage);
-        let mut ledger = self.ledger();
-        let ledger = &mut *ledger;
-        // Validate every backing before refunding the first one. A single
-        // backing is validated and refunded in one lookup.
-        if pending.len() > 1 {
-            for (identity, release) in &pending {
-                ledger
-                    .storage
-                    .get(identity)
-                    .expect("unrelated managed storage release")
-                    .validate(release);
+        match storage {
+            [backing] if backing.identity != 0 => {
+                let release = Retention {
+                    bytes: backing.bytes,
+                    references: 1,
+                };
+                self.release_counts(std::iter::once((&backing.identity, &release)));
             }
+            _ => self.release_counts(storage_counts(storage).iter()),
+        }
+    }
+
+    fn release_counts<'a>(
+        &self,
+        pending: impl Iterator<Item = (&'a usize, &'a Retention)> + Clone,
+    ) {
+        let mut ledger = self.ledger();
+        // Validate every backing before refunding the first one.
+        for (identity, release) in pending.clone() {
+            let retained = ledger
+                .storage
+                .get(identity)
+                .expect("unrelated managed storage release");
+            assert_eq!(
+                retained.bytes, release.bytes,
+                "managed backing capacity changed without reservation"
+            );
+            assert!(
+                retained.references >= release.references,
+                "managed reference underflow"
+            );
         }
         for (identity, release) in pending {
-            let Entry::Occupied(mut retained) = ledger.storage.entry(identity) else {
-                panic!("unrelated managed storage release");
-            };
-            retained.get().validate(&release);
-            retained.get_mut().references -= release.references;
-            if retained.get().references == 0 {
-                retained.remove();
+            let retained = ledger.storage.get_mut(identity).unwrap();
+            retained.references -= release.references;
+            if retained.references == 0 {
+                ledger.storage.remove(identity);
                 ledger.live -= release.bytes;
             }
         }
@@ -442,40 +410,33 @@ impl ValueOwner {
     }
 }
 
-fn storage_counts(storage: &[ManagedStorage]) -> Pending {
-    let mut pending: Pending = storage
-        .iter()
-        .filter(|backing| backing.identity != 0 || backing.bytes != 0)
-        .map(|backing| {
-            assert_ne!(
-                backing.identity, 0,
-                "nonempty managed backing has no identity"
-            );
-            let interest = Retention {
-                bytes: backing.bytes,
-                references: 1,
-            };
-            (backing.identity, interest)
-        })
-        .collect();
-    if pending.len() > 1 {
-        pending.sort_unstable_by_key(|(identity, _)| *identity);
-        pending.dedup_by(|(identity, repeated), (kept, retained)| {
-            if identity != kept {
-                return false;
-            }
-            assert_eq!(
-                retained.bytes, repeated.bytes,
-                "inconsistent typed backing capacity"
-            );
-            retained.references += repeated.references;
-            true
+fn storage_counts(storage: &[ManagedStorage]) -> HashMap<usize, Retention> {
+    let mut pending = HashMap::<usize, Retention>::new();
+    for backing in storage {
+        if backing.identity == 0 && backing.bytes == 0 {
+            continue;
+        }
+        assert_ne!(
+            backing.identity, 0,
+            "nonempty managed backing has no identity"
+        );
+        let retained = pending.entry(backing.identity).or_insert(Retention {
+            bytes: backing.bytes,
+            references: 0,
         });
+        assert_eq!(
+            retained.bytes, backing.bytes,
+            "inconsistent typed backing capacity"
+        );
+        retained.references = retained
+            .references
+            .checked_add(1)
+            .expect("managed reference overflow");
     }
     pending
 }
 
-fn additional_bytes(ledger: &Ledger, pending: &Pending) -> Option<u64> {
+fn additional_bytes(ledger: &Ledger, pending: &HashMap<usize, Retention>) -> Option<u64> {
     pending
         .iter()
         .try_fold(0_u64, |bytes, (identity, acquired)| {
@@ -491,7 +452,7 @@ fn additional_bytes(ledger: &Ledger, pending: &Pending) -> Option<u64> {
         })
 }
 
-fn insert_storage(ledger: &mut Ledger, pending: Pending) {
+fn insert_storage(ledger: &mut Ledger, pending: HashMap<usize, Retention>) {
     for (identity, acquired) in pending {
         let retained = ledger.storage.entry(identity).or_insert(Retention {
             bytes: acquired.bytes,
@@ -563,7 +524,7 @@ impl Drop for BackingChange {
 #[derive(Debug)]
 pub struct Acquisition {
     pub(super) owner: ValueOwner,
-    pub(super) storage: SmallVec<[ManagedStorage; 1]>,
+    pub(super) storage: smallvec::SmallVec<[ManagedStorage; 1]>,
     pub(super) committed: bool,
 }
 impl Acquisition {
@@ -666,35 +627,6 @@ impl Drop for ResizePermit<'_> {
     fn drop(&mut self) {
         if !self.committed {
             self.ledger.reserved -= self.reserved;
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn identities_spread_over_a_large_table_on_every_word_size() {
-        const BUCKETS: usize = 1 << 18;
-        for stride in [16, 32, 48, 80, 256, 4096] {
-            for base in [0x1_0000_usize, 0x0123_4560] {
-                let occupied: HashSet<_> = (0..BUCKETS / 2)
-                    .map(|index| {
-                        let mut hasher = IdentityHasher::default();
-                        hasher.write_usize((base + index * stride) & 0xffff_ffff);
-                        // A table on a 32-bit target sees only this half.
-                        hasher.finish() & (BUCKETS as u64 - 1)
-                    })
-                    .collect();
-                // Random placement would fill about 0.39 of the buckets.
-                assert!(
-                    occupied.len() > BUCKETS / 4,
-                    "stride {stride}: {} identities share {} buckets",
-                    BUCKETS / 2,
-                    occupied.len()
-                );
-            }
         }
     }
 }

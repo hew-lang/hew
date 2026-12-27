@@ -728,6 +728,9 @@
 - A one-way send to a full `drop_old` or `coalesce` mailbox no longer waits
   for the receiver's next dequeue after it met a parked call being admitted.
   A receiver whose next handler called the sender back could wait forever.
+- A stalled program cancels a turn that was resuming when the stall asked
+  and that then waits again. The request found the turn running, woke
+  nobody, and the turn parked for good with its cancellation still pending.
 
 ### Changed
 

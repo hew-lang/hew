@@ -5690,6 +5690,53 @@ mod tests {
         }
     }
 
+    /// A stall's turn cancellation asked for while a resumed handler runs
+    /// finds `Running` and wakes nobody. When that handler waits again, the
+    /// park requeues the actor and the next resume takes the cancellation.
+    #[test]
+    fn a_turn_cancel_asked_for_during_a_resume_requeues_the_parking_actor() {
+        let sched = NoWorkerSchedulerForTest::install();
+        // SAFETY: fresh mailbox, no preconditions.
+        let mailbox = unsafe { mailbox::hew_mailbox_new() };
+        assert!(!mailbox.is_null());
+        let mut actor = stub_actor();
+        actor.mailbox = mailbox.cast();
+        actor
+            .actor_state
+            .store(HewActorState::Running as i32, Ordering::Release);
+        let actor_ptr: *mut HewActor = (&raw const actor).cast_mut();
+
+        // The resumed handler has waited again: its frame is parked and the
+        // activation still holds `Running`.
+        let frame = crate::coro_exec::test_support::ScratchFrameOwner::new(1);
+        assert!(crate::coro_exec::begin_park(&actor).is_ok());
+        // SAFETY: `frame` outlives the park.
+        unsafe { crate::coro_exec::finish_park(&actor, frame.handle()) };
+        // The stall asked while the handler ran, so it woke nobody.
+        // SAFETY: the mailbox is live.
+        assert!(unsafe { mailbox::mailbox_request_turn_cancel(mailbox.cast()) });
+
+        // SAFETY: this test owns the activation.
+        unsafe { crate::activation::settle_pending_resume(actor_ptr) };
+        assert_eq!(
+            actor.actor_state.load(Ordering::Acquire),
+            HewActorState::Runnable as i32,
+            "the park leaves the cancelled turn runnable"
+        );
+        assert_eq!(sched.pop_global(), Some(actor_ptr));
+
+        activate_actor(actor_ptr);
+        assert!(
+            // SAFETY: the mailbox is live.
+            !unsafe { mailbox::mailbox_turn_cancel_pending(mailbox.cast()) },
+            "the resume takes the cancellation"
+        );
+        assert_eq!(frame.resumes.load(Ordering::Acquire), 1);
+        assert_eq!(frame.destroyed.load(Ordering::Acquire), 1);
+        // SAFETY: nothing else references the mailbox.
+        unsafe { mailbox::hew_mailbox_free(mailbox) };
+    }
+
     #[test]
     fn xorshift64_produces_different_values() {
         let mut rng = Xorshift64::new(42);

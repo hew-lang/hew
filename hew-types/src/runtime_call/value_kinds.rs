@@ -718,8 +718,9 @@ impl RuntimeSemanticContract {
                 RuntimeLogicalFailure::CallbackFault,
                 RuntimeLogicalFailure::HeapExceeded,
             ],
-            // A checked row already owns its quota edge; its dedicated
-            // lowering charges the result and never reaches the common one.
+            // A checked row already has its quota edge and keeps it. Its
+            // lowering may refuse before allocating and still fall through to
+            // the common publication, which charges the result on that edge.
             [RuntimeLogicalFailure::HeapExceeded] => self.failures,
             _ => panic!("managed result publication needs an explicit combined failure contract"),
         };

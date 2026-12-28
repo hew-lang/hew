@@ -1,0 +1,64 @@
+// Two leaves of a permanent nested supervisor crash together each round, and
+// both hooks escalate once both crashes have happened. Root has intensity 2:
+// it restarts Inner twice, and on the third escalation reports that it gives
+// up and stops, before main stops it. The crash it could not recover fails
+// the program (spec 5.5, 5.8).
+import std.failure;
+
+actor Crashes {
+    var seen: i64 = 0;
+    receive fn crashed() {
+        seen += 1;
+    }
+    receive fn count() -> i64 {
+        seen
+    }
+}
+
+actor Leaf {
+    let crashes: Crashes;
+    init(c: Crashes) {
+        crashes = c;
+    }
+    receive fn fail() {
+        panic("leaf failed");
+    }
+    #[on(crash)]
+    fn crashed(info: failure.CrashInfo) -> failure.CrashAction {
+        mailbox(crashes).crashed().expect("count");
+        let target = (crashes.count().expect("c") + 1) / 2 * 2;
+        while crashes.count().expect("crashes") < target {}
+        failure.CrashAction.Escalate
+    }
+}
+
+supervisor Inner(c: Crashes) {
+    intensity: 10 within 60s;
+    child a: Leaf { c: c };
+    child b: Leaf { c: c };
+}
+
+supervisor Root(c: Crashes) {
+    intensity: 2 within 60s;
+    child inner: Inner { c: c };
+}
+
+fn round(root: Root) {
+    let a = root.inner.a;
+    let _ = root.inner.a.fail();
+    let _ = root.inner.b.fail();
+    restarted(a);
+}
+
+fn main() {
+    let crashes = spawn Crashes;
+    let root = spawn Root { c: crashes };
+    for i in 0..3 {
+        round(root);
+        println(f"round {i} back");
+    }
+    stop(root);
+    stopped(root);
+    stop(crashes);
+    stopped(crashes);
+}

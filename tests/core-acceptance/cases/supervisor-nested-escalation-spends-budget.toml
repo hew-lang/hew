@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-nested-escalation-spends-budget"
+intent = "A parent whose restart budget an escalation finds spent reports its give-up as it rules on the escalation, on every engine, even when the program stops it before the nested supervisor has ended."
+source = "cases/supervisor-nested-escalation-spends-budget.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "round 0 back\nround 1 back\nround 2 back\n"
+exit = 1

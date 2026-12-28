@@ -105,6 +105,8 @@ pub(super) unsafe fn restart_children_for_strategy(
         // SAFETY: no roster reference crosses cancellation/escalation.
         return unsafe { group_restart_ruling(sup, false, record) };
     }
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::Take, sup as usize);
     // SAFETY: the caller keeps `sup` live; the guard ends with this statement.
     let pending = unsafe { &(*sup).roster }
         .lock_or_recover()
@@ -337,6 +339,8 @@ pub(super) unsafe fn return_group_restart(sup: *mut HewSupervisor, mut group: Pe
         group.stops_can_advance(),
         group.readiness.is_ready()
     );
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::GroupReturning, sup as usize);
     let (abandoned, look_again) = {
         // SAFETY: the caller keeps `sup` live; the guard ends with this block.
         let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
@@ -366,6 +370,8 @@ unsafe fn advance_native_construction(
     mut group: PendingGroupRestart,
 ) -> GroupStep {
     let complete = loop {
+        #[cfg(test)]
+        order_hooks::hit(order_hooks::Point::Constructing, sup as usize);
         group.readiness.clear();
         let restarting = crate::exit_status::restarting(
             group.failures.iter().map(|(_, record)| *record).collect(),
@@ -417,6 +423,8 @@ unsafe fn advance_native_construction(
         wake_restart_waiters(sup);
         return GroupStep::Done(None);
     }
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::Built, sup as usize);
     let overtaken = group
         .construction
         .take()
@@ -700,18 +708,18 @@ unsafe fn stop_group_role(
                         let stop_ns = roster.child_supervisor_specs[index]
                             .as_ref()
                             .map_or(-1, |spec| spec.stop_ns);
-                        Some((child, token, stop_ns, stays_down))
+                        Some((child, token, stop_ns))
                     }
                     _ => None,
                 }
             };
-            let Some((child, token, stop_ns, stays_down)) = entry else {
+            let Some((child, token, stop_ns)) = entry else {
                 return true;
             };
             // A crash below that the stopping subtree can no longer rule on
-            // joins the record this group answers first, when the group
-            // brings the subtree back.
-            if let Some(&(_, record)) = group.failures.first().filter(|_| !stays_down) {
+            // joins the record this group answers first, whether the group
+            // brings the subtree back or leaves it down.
+            if let Some(&(_, record)) = group.failures.first() {
                 crate::exit_status::hand_over_subtree(token, record);
             }
             let control =
@@ -771,6 +779,8 @@ fn stop_detached_nested_supervisor(
         // SAFETY: the claim above is the unique teardown authority.
         unsafe { finish_claimed_supervisor(child, false, teardown) };
     }
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::NestedStopBegun, parent as usize);
 }
 
 /// Spawn every role of a group restart; whether all of them came back.

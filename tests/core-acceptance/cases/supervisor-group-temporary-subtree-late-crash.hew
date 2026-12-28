@@ -1,0 +1,85 @@
+// Under a one_for_all Root, x crashes. The group restart brings x back and
+// stops the temporary Inner for good. Inner's child b is in a handler when
+// that stop begins, and crashes only once the stop has reached a third child.
+// The crash is in a subtree the group took over, so it settles with the
+// group's restart, which recovered, and the program ends successfully
+// (spec 5.2, 5.5).
+
+// Tells main that the holder is in its handler. Its end lets the holder go:
+// the third child stops it once Inner's stop reaches that child.
+actor Gate {
+    var holding: bool = false;
+    receive fn hold() {
+        holding = true;
+    }
+    receive fn is_holding() -> bool {
+        holding
+    }
+}
+
+actor X {
+    receive fn fail() {
+        panic("x failed");
+    }
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor Holder {
+    let gate: Gate;
+    init(g: Gate) {
+        gate = g;
+    }
+
+    receive fn hold() {
+        mailbox(gate).hold().expect("hold");
+        stopped(gate);
+        panic("late sibling failed");
+    }
+}
+
+// Stopped before the holder, as Inner stops its children in reverse order.
+actor Opener {
+    let gate: Gate;
+    init(g: Gate) {
+        gate = g;
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(stop)]
+    fn stopping() {
+        stop(gate);
+    }
+}
+
+supervisor Inner(g: Gate) {
+    child b: Holder { g: g };
+    child c: Opener { g: g };
+}
+
+supervisor Root(g: Gate) {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+    child x: X;
+    child inner: Inner { g: g } restart: temporary;
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let root = spawn Root { g: gate };
+    let inner = root.inner;
+    let x = root.x;
+    let held = fork root.inner.b.hold();
+    while !gate.is_holding().expect("holding") {}
+    let _ = root.x.fail();
+    restarted(x);
+    stopped(inner);
+    let _ = await held;
+    println(f"x back: {root.x.ping().is_ok()}");
+    stop(root);
+    stopped(root);
+}

@@ -264,6 +264,16 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Actors and concurrency
 
+- A service contract that reaches two payload types with one declaration
+  name, such as `orders.Event` and `audit.Event`, is refused with
+  `E_WIRE_SERVICE_CONTRACT` at `Node.publish`, `Node.lookup`, `peer.export` or
+  `peer.receive_service`. A metadata key whose value reaches two such types is
+  refused with `E_META_SCHEMA`. These compiled, and the contract named both
+  types by module path, so adding the second type renamed the first for every
+  existing client and broke its lookup. Give the types distinct names, such as
+  `AuditEvent`. For a dependency's type, declare a `#[wire]` copy of it under
+  another name and convert where it is used. A `#[serial(skip)]` field's type
+  does not count.
 - **Mailboxes are bounded by default.** An actor without a `mailbox`
   declaration queues at most 1,024 messages and parks at most 1,024 callers;
   both were unbounded. Keep `mailbox 256;` for equal limits or
@@ -509,6 +519,17 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 ### Behaviour changes
 
+- Lookup and session-offer admission match each `#[wire]` field and variant
+  by its number and its text key together: the `#[serial(key)]` value or the
+  case-converted name. Two peers that number two same-typed fields, or two
+  unit variants, the other way round are refused with
+  `LookupError.TypeMismatch` or the incompatible-offer error. They used to be
+  admitted, and each side read the other's values in the wrong field. A
+  member whose key changes at the same number is still admitted.
+- A metadata key's schema fingerprint covers each field and variant text key
+  with its number. Renaming a member of the value type, or exchanging two
+  numbers, makes the old and new keys incompatible. Upgrade the peers that
+  share the key together.
 - A remote client that stays unreachable until the cluster forgets it, 30
   seconds after declaring it dead by default, loses its actor handles. Handles
   from `Node.lookup` then answer `ActorError.Dead`. They used to work again
@@ -791,6 +812,9 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Distributed peers
 
+- **0.15.0-rc1 and 0.15.0 nodes do not interoperate.** Final nodes refuse
+  service contracts that rc1 nodes admit, and metadata schema fingerprints
+  changed. Upgrade every rc1 node together.
 - **Wire protocol 15.** The distributed wire protocol moves from version 14 to
   15, and older peers are refused during the handshake: upgrade
   communicating nodes together, rebuild native and WASI programs and
@@ -946,6 +970,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Rust crates using Hew's libraries
 
+- **`hew-types`:** `service_contract::Payloads::name` is removed; a payload
+  type's contract name is its declaration name.
+- **`hew-codec`:** `contract::Member` equality compares `label`, and a
+  contract whose table has an empty or repeated member label is invalid.
 - **`hew-cabi`:** `HewManagedStorageVisitor` has new `leaf_edges` and
   `pending` fields; set them to `None` and null when you build a visitor. A
   visitor handed to `visit_value` still has everything below the slot

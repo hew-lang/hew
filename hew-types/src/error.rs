@@ -2173,7 +2173,9 @@ impl TypeErrorKind {
             Self::ConstInitializer => {
                 "Module `const` initializer uses an unsupported expression, forms a dependency cycle, or fails compile-time evaluation."
             }
-            Self::WireServiceContract => "A service descriptor cannot be sent in a bounded offer.",
+            Self::WireServiceContract => {
+                "A service descriptor names two payload types alike or does not fit a bounded offer."
+            }
             Self::WireOptionalFieldRequiresOption => {
                 "`#[wire]` field marked `optional` must have type `Option<T>`."
             }
@@ -2206,7 +2208,9 @@ impl TypeErrorKind {
             Self::TraceContext => "Trace contexts are read-only and their identifiers are opaque.",
             Self::MetaKey => "Metadata requires a constant declared with `MetaKey.new()`.",
             Self::MetaDuplicate => "A metadata scope binds the same key twice.",
-            Self::MetaSchema => "A metadata key needs a value type that is `Send` and wire-encodable.",
+            Self::MetaSchema => {
+                "A metadata key needs a value type that is `Send`, wire-encodable and free of two payload types with one name."
+            }
             Self::InterceptWait => "An interceptor may wait only through `call.proceed()`.",
             Self::OwnMutateBorrowed => {
                 "Mutating a borrowed place requires ownership or an independent copy."

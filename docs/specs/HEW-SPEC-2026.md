@@ -1191,8 +1191,14 @@ Actors may declare `#[max_heap(N)]` to limit their owned managed payload to
 values and typed values retained by tasks, generators and streams. Collection
 storage is charged by retained capacity, using compiler-defined payload sizes
 that are the same on native and browser execution. Primitive stack locals and
-runtime, allocator and foreign-resource bookkeeping are outside this budget.
-Use host process isolation for a total process memory limit.
+runtime, allocator and foreign-resource bookkeeping are outside this budget,
+so a bounded actor may hold any `#[opaque]` handle: a socket, file, pattern,
+URL, child process or a package's own FFI type. What such a handle returns is
+an ordinary value and is charged when the actor receives it. The standard
+library's `stream.StreamPair` keeps typed Hew values the budget cannot see; a
+`#[max_heap]` actor field that can hold one is refused at compile time with
+`E_MAX_HEAP_UNDESCRIBED`. Use host process isolation for a total process
+memory limit.
 
 Aliases within one actor share a backing-storage charge. If several actors
 retain the same immutable backing, each actor pays for it. Suspended frames

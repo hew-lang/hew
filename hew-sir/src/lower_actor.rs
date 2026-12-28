@@ -294,6 +294,32 @@ impl InstanceService<'_> {
         let state_ty = ResolvedTy::Tuple(fields.iter().map(|field| field.ty.clone()).collect());
         self.require_type_facts(ty)?;
         self.require_type_facts(&state_ty)?;
+        if source.max_heap_bytes.is_some() {
+            // The state's shape closure is registered above; a view of it is
+            // enough to classify what each field retains.
+            let shapes = crate::SemModule {
+                aggregate_shapes: self.aggregate_shapes.clone(),
+                variant_shapes: self.variant_shapes.clone(),
+                ..crate::SemModule::default()
+            };
+            for (field, lowered) in source.state_fields.iter().zip(&fields) {
+                if let Some(opaque) =
+                    crate::managed_storage::undescribed_opaque(&shapes, &lowered.ty)
+                {
+                    return Err(SirLoweringError::Ownership {
+                        kind: crate::SirOwnershipError::BudgetUndescribed,
+                        message: format!(
+                            "`#[max_heap]` actor `{}` cannot hold field `{}`: `{}` keeps Hew values its heap budget cannot see",
+                            self.module.defs.path(source.declaration),
+                            field.name,
+                            opaque.user_facing(),
+                        ),
+                        span: Some(field.span.clone()),
+                        detail: None,
+                    });
+                }
+            }
+        }
         let id = crate::ActorId(
             u32::try_from(self.actors.len())
                 .map_err(|_| SirLoweringError::from("actor count exceeds u32"))?,

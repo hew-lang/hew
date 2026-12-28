@@ -406,3 +406,93 @@ fn bounded_tcp_reader_traps_alone_with_its_location() {
         describe_output(&refused)
     );
 }
+
+/// A bounded actor holding a regex pattern, a URL and a child process spawns
+/// on a small budget: opaque handles are foreign bookkeeping. What they hand
+/// back is charged, so a handler that keeps every match traps alone, at its
+/// own site. WASI refuses the program (`process-execution` in
+/// `wasm-capability-manifest.toml`).
+#[test]
+fn bounded_actor_holds_foreign_handles_and_charges_their_results() {
+    require_codegen();
+    let dir = tempdir();
+    let source =
+        repo_root().join("tests/core-acceptance/cases/actor-owned-budget-foreign-handles.hew");
+    for level in ["0", "2"] {
+        let output = run(dir.path(), &source, &["--opt-level", level]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.stdout == b"14890\nhoarder trapped: HeapExceeded\nmain continues\n"
+                && stderr.contains("hew: failure: HeapExceeded (200) at ")
+                && stderr.contains("actor-owned-budget-foreign-handles.hew:40:")
+                && stderr.contains("in actor Holder#1 handler Holder.hoard")
+                && !stderr.contains("main.spawn"),
+            "O{level}: the holder spawns and only its hoarding handler traps:\n{}",
+            describe_output(&output)
+        );
+    }
+    let refused = run(dir.path(), &source, &["--target", "wasm32-wasi"]);
+    assert!(
+        !refused.status.success()
+            && String::from_utf8_lossy(&refused.stderr).contains("E_TARGET_UNSUPPORTED"),
+        "WASI must refuse process execution:\n{}",
+        describe_output(&refused)
+    );
+}
+
+/// An opaque handle whose runtime state keeps Hew values the account cannot
+/// see is refused when a bounded actor declares a field of it, naming the
+/// actor, the field and the type, before anything runs. The same actor
+/// without a budget compiles.
+#[test]
+fn bounded_actor_field_of_value_retaining_handle_is_refused_by_name() {
+    require_codegen();
+    let dir = tempdir();
+    let program = |budget: &str| {
+        format!(
+            r#"import std.stream;
+
+extern "C" {{
+    fn hew_stream_channel(capacity: i64) -> stream.StreamPair;
+}}
+
+{budget}
+actor Holder {{
+    let pair: stream.StreamPair;
+
+    receive fn ping() -> i64 {{
+        1
+    }}
+}}
+
+fn main() {{
+    let holder = spawn Holder {{ pair: unsafe {{ hew_stream_channel(4) }} }};
+    println(holder.ping().expect("ping"));
+    stop(holder);
+    stopped(holder);
+}}
+"#
+        )
+    };
+    let bounded = dir.path().join("bounded.hew");
+    std::fs::write(&bounded, program("#[max_heap(4096)]")).expect("write bounded holder");
+    let refused = run(dir.path(), &bounded, &["--opt-level", "0"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success()
+            && stderr.contains("bounded.hew:9:9: error[E_MAX_HEAP_UNDESCRIBED]")
+            && stderr.contains(
+                "`#[max_heap]` actor `Holder` cannot hold field `pair`: `std.stream.StreamPair`"
+            ),
+        "a bounded actor must refuse the field by name:\n{}",
+        describe_output(&refused)
+    );
+    let unbounded = dir.path().join("unbounded.hew");
+    std::fs::write(&unbounded, program("")).expect("write unbounded holder");
+    let output = run(dir.path(), &unbounded, &["--opt-level", "0"]);
+    assert!(
+        output.status.success() && output.stdout == b"1\n",
+        "without a budget the holder runs:\n{}",
+        describe_output(&output)
+    );
+}

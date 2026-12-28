@@ -1,0 +1,63 @@
+// A bounded actor holds a handle from a package's own `#[opaque]` FFI type.
+// Its runtime state is foreign, so the actor spawns on a small budget, uses
+// it and closes it once on teardown.
+
+#[opaque]
+type RingHandle {
+}
+
+#[resource]
+type Ring {
+    handle: RingHandle;
+}
+
+impl Ring {
+    fn push(self, value: i64) {
+        unsafe {
+            hew_deque_push_back(self.handle, value)
+        };
+    }
+    fn pop(self) -> i64 {
+        unsafe {
+            hew_deque_pop_front(self.handle)
+        }
+    }
+    fn close(consume self) {
+        unsafe {
+            hew_deque_free(self.handle)
+        };
+        println("closed");
+    }
+}
+
+extern "C" {
+    fn hew_deque_new() -> RingHandle;
+    fn hew_deque_push_back(ring: RingHandle, value: i64);
+    fn hew_deque_pop_front(ring: RingHandle) -> i64;
+    fn hew_deque_free(consume ring: RingHandle);
+}
+
+#[max_heap(4096)]
+actor Holder {
+    let ring: Ring;
+
+    receive fn run(rounds: i64) -> i64 {
+        var total = 0;
+        for round in 0..rounds {
+            ring.push(round);
+            let label = f"round {round}";
+            total = total + ring.pop() + label.len();
+        }
+        total
+    }
+}
+
+fn main() {
+    let ring = Ring { handle: unsafe {
+        hew_deque_new()
+    } };
+    let holder = spawn Holder { ring: ring };
+    println(holder.run(5000).expect("run"));
+    stop(holder);
+    stopped(holder);
+}

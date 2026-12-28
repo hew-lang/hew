@@ -1,0 +1,40 @@
+// A transient nested supervisor that gives up has crashed, not stopped: its
+// parent restarts it, the fault is recovered, and the program exits 0.
+actor Worker {
+    receive fn boom() { panic("fault"); }
+    receive fn get() -> i64 { 1 }
+
+    #[on(start)]
+    fn started() { println("worker start"); }
+
+    #[on(stop)]
+    fn wind() { println("worker stop hook"); }
+}
+
+supervisor Sub {
+    intensity: 0 within 60s;
+    child worker: Worker;
+}
+
+supervisor Root {
+    intensity: 3 within 60s;
+    child sub: Sub restart: transient;
+}
+
+fn answer(worker: Worker) -> string {
+    match worker.get() {
+        .Ok(_) => "running",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    let root = spawn Root;
+    let worker = root.sub.worker;
+    let _ = worker.boom();
+    restarted(worker);
+    println(answer(worker));
+    stop(root);
+    stopped(root);
+}

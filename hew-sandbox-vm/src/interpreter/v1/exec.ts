@@ -11639,7 +11639,23 @@ class ExecutorV1 {
     }
     const parent = owner.supervisor;
     // From here the subtree is the parent's to rule on.
-    if (parent && debts.length > 0) owner.handedTo ??= debts[0];
+    if (parent && debts.length > 0) {
+      owner.handedTo ??= debts[0];
+      // Giving up is the nested role's own fault, not a requested stop: its
+      // restart kind rules it as a crash (matching native).
+      this.rule(parent.owner, parent.child, {
+        kind: "faulted",
+        target: { kind: "supervisor", id: owner.id },
+        debt: debts[0]!,
+        returns:
+          !parent.owner.spent.has(parent.child) &&
+          restartPolicyRestarts(
+            parent.owner.book[parent.child]!.declaration.spec.restart,
+            "Crashed",
+          ) &&
+          this.budgetAllows(parent.owner, parent.child),
+      });
+    }
     if (parent) parent.owner.recovering.add(parent.child);
     owner.closed.push(() => {
       if (parent) this.restartChild(parent.owner, parent.child, debts);

@@ -91,6 +91,10 @@
 - A crash that the program's own policy leaves down, in a `temporary` child or
   after a crash hook answers `GiveUp`, no longer makes the program exit 1 when
   it arrives while its supervisor is stopping during a member start.
+- In the playground, a `transient` nested supervisor that gives up is
+  restarted by its parent, as it is in a compiled program. The playground
+  treated the give-up as a requested stop: the subtree stayed down, calls to
+  it answered `Dead`, and the program exited 1.
 - A one-way send to a full `drop_old` or `coalesce` mailbox no longer waits
   for the receiver's next dequeue after it met a parked call being admitted.
   A receiver whose next handler called the sender back could wait forever.

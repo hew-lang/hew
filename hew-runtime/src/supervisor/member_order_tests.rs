@@ -282,6 +282,14 @@ impl Start {
         unsafe { member::hew_supervisor_member_poll(self.op, 0) == 1 }
     }
 
+    /// Poll once on behalf of a cancelled caller; whether it is final.
+    fn poll_cancelled(&self) -> bool {
+        // SAFETY: this test is the operation's only poller.
+        unsafe {
+            member::hew_supervisor_member_poll(self.op, crate::fault::HEW_FAULT_CANCELLED) == 1
+        }
+    }
+
     /// Poll until final, waiting for a wake between polls.
     fn finish(&self) {
         while !self.poll() {
@@ -646,4 +654,108 @@ fn a_member_init_starts_a_member_of_its_own_set() {
     tree.stop();
     wait_all_released();
     crate::exit_status::reset_process_exit_status();
+}
+
+/// What ends a start parked behind a group restart.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ParkedEnd {
+    /// The supervisor is stopped.
+    Stop,
+    /// The caller waiting for the start is cancelled.
+    Cancel,
+}
+
+/// A member whose `init` returned waits to publish behind a group restart
+/// that still waits on a sibling's stop. Its start no longer has a member
+/// cancellation registered, so a stop reaches it only through the
+/// supervisor's start wake, and its reservation holds the teardown until it
+/// answers. Either end answers the start, stops the built member, which
+/// releases its state once, and lets the teardown finish.
+fn a_start_parked_behind_a_group_restart(end: ParkedEnd) {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order::Reset::install();
+    let tree = Tree::spawn(STRATEGY_ONE_FOR_ALL);
+    let published = tree.start(spawn_quick);
+    published.finish();
+    let (outcome, sibling_token) = published.take();
+    assert_eq!(outcome, 0);
+    let sibling = actor_id(sibling_token);
+    order::hold(
+        Point::ActorEnd,
+        usize::try_from(sibling).expect("an actor id fits"),
+    );
+
+    let parked = tree.start(spawn_gated);
+    assert!(!parked.poll(), "the gated init waits");
+    fail(latest(NAMED));
+    // The group restart is stopping the published sibling.
+    order::wait_held(Point::ActorEnd);
+    OPEN.store(true, Ordering::Release);
+    assert!(!parked.poll(), "publication waits for the group restart");
+    assert_eq!(built(MEMBER), 2, "the parked member was built");
+    let built_member = latest(MEMBER);
+    let starts_left = local_handles::pin_current_supervisor(tree.owner)
+        .expect("the tree is live")
+        .control()
+        .member_starts_len();
+    assert_eq!(
+        starts_left, 0,
+        "a built member no longer registers a cancellation"
+    );
+
+    let outcome = std::thread::scope(|scope| {
+        let answered = match end {
+            ParkedEnd::Stop => {
+                teardown::request_supervisor_shutdown(tree.sup);
+                scope.spawn(|| {
+                    parked.finish();
+                    parked
+                })
+            }
+            ParkedEnd::Cancel => {
+                assert!(
+                    parked.poll_cancelled(),
+                    "a cancelled caller is answered at once"
+                );
+                scope.spawn(|| parked)
+            }
+        };
+        let parked = answered.join().expect("poller");
+        let (outcome, token) = parked.take();
+        assert_eq!(
+            token,
+            HewLocalPidId::INVALID,
+            "{end:?}: nothing was published"
+        );
+        outcome
+    });
+    let expected = match end {
+        ParkedEnd::Stop => 5,
+        ParkedEnd::Cancel => 4,
+    };
+    assert_eq!(outcome, expected, "{end:?}");
+    order::release(Point::ActorEnd);
+    while is_live(built_member) {
+        std::thread::yield_now();
+    }
+    local_handles::hew_actor_handle_release(sibling_token);
+    tree.stop();
+    wait_all_released();
+    assert_eq!(
+        RELEASED.load(Ordering::Acquire),
+        built(NAMED) + built(MEMBER),
+        "{end:?}: every counter, the parked member's included, released once"
+    );
+    crate::exit_status::reset_process_exit_status();
+}
+
+#[test]
+fn a_stop_answers_a_start_parked_behind_a_group_restart() {
+    a_start_parked_behind_a_group_restart(ParkedEnd::Stop);
+}
+
+#[test]
+fn a_cancelled_caller_answers_a_start_parked_behind_a_group_restart() {
+    a_start_parked_behind_a_group_restart(ParkedEnd::Cancel);
 }

@@ -1,0 +1,196 @@
+// A replacement's init that waits inside its supervisor's restart, on work
+// that does arrive, is not a stall: a sleep, file work, a blocking foreign
+// call, a socket, a call to an actor that is itself waiting, and a member
+// start on another supervisor that is busy rebuilding. Each restart
+// finishes, both while main waits for it and after main has returned.
+import std.fs;
+import std.net;
+import std.os;
+
+extern "C" {
+    #[offload]
+    fn hew_sleep_ns(ns: i64);
+}
+
+actor Gate {
+    var attempts: i64 = 0;
+    receive fn attempt() -> i64 {
+        attempts = attempts + 1;
+        attempts
+    }
+}
+
+actor Napper {
+    init(gate: Gate) {
+        if gate.attempt().expect("attempt") > 1 {
+            sleep(30ms);
+        }
+    }
+    receive fn fail() { panic("napper failed"); }
+}
+
+actor Filer {
+    init(gate: Gate, path: string) {
+        if gate.attempt().expect("attempt") > 1 {
+            fs.write(path, "payload").expect("write");
+            if fs.read(path).expect("read") != "payload" { panic("bad read"); }
+        }
+    }
+    receive fn fail() { panic("filer failed"); }
+}
+
+actor Blocker {
+    init(gate: Gate) {
+        if gate.attempt().expect("attempt") > 1 {
+            let _ = unsafe { hew_sleep_ns(30000000) };
+        }
+    }
+    receive fn fail() { panic("blocker failed"); }
+}
+
+actor Slow {
+    receive fn work() -> i64 {
+        sleep(30ms);
+        let _ = unsafe { hew_sleep_ns(10000000) };
+        1
+    }
+}
+
+actor Asker {
+    init(gate: Gate, slow: Slow) {
+        if gate.attempt().expect("attempt") > 1 {
+            if slow.work().expect("work") != 1 { panic("bad work"); }
+        }
+    }
+    receive fn fail() { panic("asker failed"); }
+}
+
+actor Server {
+    let listener: net.Listener;
+    receive fn serve() {
+        let conn = listener.accept().expect("accept");
+        sleep(30ms);
+        conn.send(b"hello").expect("send");
+        conn.close();
+    }
+}
+
+actor Dialer {
+    init(gate: Gate, addr: string) {
+        if gate.attempt().expect("attempt") > 1 {
+            let conn = net.connect(addr).expect("connect");
+            match conn.recv().expect("recv") {
+                .Some(got) => if got.len() != 5 { panic("bad reply"); },
+                .None => panic("closed early"),
+            }
+            conn.close();
+        }
+    }
+    receive fn fail() { panic("dialer failed"); }
+}
+
+actor Job {
+    receive fn hi() -> i64 { 1 }
+}
+
+actor Sleeper {
+    init(gate: Gate) {
+        if gate.attempt().expect("attempt") > 1 {
+            sleep(30ms);
+        }
+    }
+    receive fn fail() { panic("sleeper failed"); }
+}
+
+supervisor Other(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child sleeper: Sleeper { gate: gate };
+    children jobs: Job;
+}
+
+actor Hirer {
+    init(gate: Gate, other: Other) {
+        if gate.attempt().expect("attempt") > 1 {
+            match spawn other.jobs {} {
+                .Ok(job) => if job.hi().expect("job") != 1 { panic("bad job"); },
+                .Err(_) => panic("member start refused"),
+            }
+        }
+    }
+    receive fn fail() { panic("hirer failed"); }
+}
+
+supervisor App(
+    naps: Gate,
+    files: Gate,
+    path: string,
+    blocks: Gate,
+    asks: Gate,
+    slow: Slow,
+    dials: Gate,
+    addr: string,
+    hires: Gate,
+    other: Other,
+) {
+    strategy: one_for_one;
+    intensity: 20 within 60s;
+    child napper: Napper { gate: naps };
+    child filer: Filer { gate: files, path: path };
+    child blocker: Blocker { gate: blocks };
+    child asker: Asker { gate: asks, slow: slow };
+    child dialer: Dialer { gate: dials, addr: addr };
+    child hirer: Hirer { gate: hires, other: other };
+}
+
+fn tree(path: string, addr: string) -> (App, Other) {
+    let other = spawn Other { gate: spawn Gate };
+    let app = spawn App {
+        naps: spawn Gate,
+        files: spawn Gate,
+        path: path,
+        blocks: spawn Gate,
+        asks: spawn Gate,
+        slow: spawn Slow,
+        dials: spawn Gate,
+        addr: addr,
+        hires: spawn Gate,
+        other: other,
+    };
+    (app, other)
+}
+
+fn main() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let addr = f"127.0.0.1:{listener.local_port()}";
+    let server = spawn Server { listener };
+    let path = f"{os.temp_dir()}/hew-restart-init-waits-{os.pid()}.txt";
+    let (app, other) = tree(path, addr);
+    scope {
+        fork {
+            let _ = server.serve();
+        };
+        let _ = other.sleeper.fail();
+        let _ = app.napper.fail();
+        let _ = app.filer.fail();
+        let _ = app.blocker.fail();
+        let _ = app.asker.fail();
+        let _ = app.dialer.fail();
+        let _ = app.hirer.fail();
+        restarted(app.napper);
+        restarted(app.filer);
+        restarted(app.blocker);
+        restarted(app.asker);
+        restarted(app.dialer);
+        restarted(app.hirer);
+    };
+    fs.delete(path).expect("delete");
+    println("every restart finished while main waited");
+    let (late, late_other) = tree(f"{os.temp_dir()}/unused", "127.0.0.1:1");
+    let _ = late_other.sleeper.fail();
+    let _ = late.napper.fail();
+    let _ = late.blocker.fail();
+    let _ = late.asker.fail();
+    let _ = late.hirer.fail();
+    println("main returns during the restarts");
+}

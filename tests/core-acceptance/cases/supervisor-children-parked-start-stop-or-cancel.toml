@@ -1,0 +1,15 @@
+[[case]]
+id = "supervisor-children-parked-start-stop-or-cancel"
+intent = "A member whose init returned while a group restart still stops a sibling waits to join its set; a stop of the supervisor or the cancellation of its caller then answers the start, and the built member stops and closes its seat once."
+source = "cases/supervisor-children-parked-start-stop-or-cancel.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "close seat 1\nstopping\nclose seat 2\ncancelled\n"
+exit = 0

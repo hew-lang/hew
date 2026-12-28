@@ -558,6 +558,12 @@ impl SupervisorControl {
         }
     }
 
+    /// How many member starts still have their `init` under way.
+    #[cfg(test)]
+    pub(crate) fn member_starts_len(&self) -> usize {
+        self.member_starts.lock_or_recover().len()
+    }
+
     /// Register a member start's cancellation and return its number.
     pub(crate) fn register_member_start(
         &self,

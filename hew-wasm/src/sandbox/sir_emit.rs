@@ -898,6 +898,8 @@ impl<'m> Walker<'m> {
                     | ResolvedTy::Char
                     | ResolvedTy::String => StructuralRecipe::Scalar,
                     ResolvedTy::Tuple(_) => StructuralRecipe::Tuple { members },
+                    // The VM holds a fixed array as a vector of its elements.
+                    ResolvedTy::Array(..) => StructuralRecipe::Vector { members },
                     ResolvedTy::Named {
                         head, is_opaque, ..
                     } => {

@@ -74,7 +74,8 @@ pub enum PhysicalStructuralShape {
     Enum {
         cases: Vec<PhysicalStructuralCase>,
     },
-    /// `[a, b]` through the runtime's borrowed element walk.
+    /// `[a, b]` through the runtime's borrowed element walk, for a `Vec` and
+    /// for a fixed array, which shares its runtime storage.
     Vector {
         element: PhysicalStructuralId,
     },
@@ -232,6 +233,14 @@ impl StructuralGlue {
                     .map(|member| self.intern_source(module, member))
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(PhysicalStructuralShape::Tuple { fields })
+            }
+            ResolvedTy::Array(..) => {
+                let [element] = members else {
+                    return Err(refusal(ty));
+                };
+                Ok(PhysicalStructuralShape::Vector {
+                    element: self.intern_source(module, element)?,
+                })
             }
             ResolvedTy::Named {
                 head, is_opaque, ..

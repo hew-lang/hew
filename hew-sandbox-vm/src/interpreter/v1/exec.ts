@@ -191,8 +191,7 @@ type Fault = (
 };
 
 type CallerStamp =
-  | { kind: "Task" | "Timer" }
-  | { kind: "Actor"; identity: bigint };
+  { kind: "Task" | "Timer" } | { kind: "Actor"; identity: bigint };
 
 /// How a cut or a stall ends `main`.
 const CANCELLED_MAIN: Fault = {
@@ -334,8 +333,7 @@ interface ActorMessage {
 const CRASH_ACTION_ROLES = Object.values(CRASH_ACTION_ROLE_BY_LEGACY_NAME);
 
 type NotificationTargetPayload =
-  | { kind: "local"; serial: bigint }
-  | { kind: "role"; roleId: bigint };
+  { kind: "local"; serial: bigint } | { kind: "role"; roleId: bigint };
 
 type SystemMessage =
   | {
@@ -733,10 +731,14 @@ class Halt extends Error {
 /// Page stdin travels as a replay input and is handed out one line per read at
 /// run time, so a loop sees successive lines. A line keeps its terminator and
 /// the unterminated tail is returned as it is, matching native
-/// `hew_stdin_read_line`; `null` is end of input.
+/// `hew_stdin_read_line`; `null` is end of input. Bytes the program returns
+/// with `hew_stdin_unread` are read again first. They were recorded when first
+/// read, so `fresh` leaves them out and the records still concatenate to the
+/// input the program consumed.
 class StdinReader {
-  private readonly bytes: Uint8Array;
+  private bytes: Uint8Array;
   private offset = 0;
+  private returned = 0;
 
   constructor(stdin: string) {
     this.bytes = new TextEncoder().encode(stdin);
@@ -753,14 +755,27 @@ class StdinReader {
     );
   }
 
-  readLine(): Uint8Array | null {
+  readLine(): { line: Uint8Array; fresh: Uint8Array } | null {
     if (this.offset >= this.bytes.length) {
       return null;
     }
     const start = this.offset;
     const newline = this.bytes.indexOf(0x0a, start);
     this.offset = newline < 0 ? this.bytes.length : newline + 1;
-    return this.bytes.slice(start, this.offset);
+    const line = this.bytes.slice(start, this.offset);
+    const reread = Math.min(this.returned, line.length);
+    this.returned -= reread;
+    return { line, fresh: line.subarray(reread) };
+  }
+
+  unread(bytes: Uint8Array): void {
+    const rest = this.bytes.subarray(this.offset);
+    const joined = new Uint8Array(bytes.length + rest.length);
+    joined.set(bytes);
+    joined.set(rest, bytes.length);
+    this.bytes = joined;
+    this.offset = 0;
+    this.returned += bytes.length;
   }
 }
 
@@ -1122,6 +1137,7 @@ class ExecutorV1 {
           : this.pipes.cloneSink(value);
       },
       newPipe: (capacity) => this.newPipe(capacity),
+      unreadStdin: (bytes) => this.stdin.unread(bytes),
       writeStdout: (text) => this.trace.writeStdout(text, null),
       writeStderr: (text) => this.trace.writeStderr(text, null),
       prng: new Mt19937(),
@@ -5595,10 +5611,14 @@ class ExecutorV1 {
         }
         // The record is the raw line,
         // so the records concatenate to the stdin the program consumed.
-        const line = this.stdin.readLine() ?? new Uint8Array();
+        const read = this.stdin.readLine();
+        const line = read?.line ?? new Uint8Array();
         act.context.fileError = null;
         this.trace.recordReplayInput(
-          { kind: "stdin", data: new TextDecoder().decode(line) },
+          {
+            kind: "stdin",
+            data: new TextDecoder().decode(read?.fresh ?? line),
+          },
           false,
         );
         this.park(act, term)(bytesValue(line));
@@ -8486,7 +8506,7 @@ class ExecutorV1 {
   /// The chain of makers is walked in a loop: a recursion through Clone
   /// nests one maker per level, as deep as the frame limit.
   private pollsSuppressed(context: FrameContext): boolean {
-    for (let at: FrameContext | undefined = context; at; ) {
+    for (let at: FrameContext | undefined = context; at;) {
       if (at.pollSuppression) return true;
       at = at.copiedFor?.context;
     }
@@ -8909,12 +8929,7 @@ class ExecutorV1 {
     actor: ActorInstance,
     message: ActorMessage,
   ):
-    | "accepted"
-    | "discarded"
-    | "would_wait"
-    | "refused"
-    | "closed"
-    | "trapped" {
+    "accepted" | "discarded" | "would_wait" | "refused" | "closed" | "trapped" {
     if (!actor.alive || actor.closing) return "closed";
     const full = this.mailboxFull(actor);
     let declared = full ? actor.layout.overflow : null;
@@ -11926,13 +11941,11 @@ class ExecutorV1 {
             },
             (fault) => {
               actor.terminalHook = null;
-              if (
-                !(
-                  actor.terminating &&
-                  fault.kind === "panic" &&
-                  fault.cancelled
-                )
-              )
+              if (!(
+                actor.terminating &&
+                fault.kind === "panic" &&
+                fault.cancelled
+              ))
                 actor.closingFault = combineFaults(actor.closingFault, fault);
               hooks.length = 0;
               next();

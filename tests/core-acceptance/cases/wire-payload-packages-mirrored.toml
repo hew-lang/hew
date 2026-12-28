@@ -1,0 +1,10 @@
+[[case]]
+id = "wire-payload-packages-mirrored"
+intent = "Mirroring one dependency's type in a `#[wire]` type of the program's own and converting at the handler lets one service carry both packages' data. Calls through a typed lookup and a CBOR round trip keep every field."
+source = "fixtures/wire-payload-packages/mirrored.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "7\nada 9\nada 9\n"
+exit = 0

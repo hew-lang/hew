@@ -889,6 +889,15 @@ impl Checker {
             }
             None => {}
         }
+        // The job's copy is released on a pool thread, possibly while the
+        // caller still uses its own, so it must satisfy the predicate that
+        // guards actor messages.
+        if !self.type_is_send(ty) {
+            return Some(
+                "is not `Send`; the job's copy is used and released on a blocking-pool thread \
+                 while its caller may still hold the original",
+            );
+        }
         let Ok(resolved) = ResolvedTy::from_ty(&ty.materialize_literal_defaults()) else {
             return Some("has no checked value class");
         };

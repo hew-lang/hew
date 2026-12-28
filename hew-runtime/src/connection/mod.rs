@@ -56,6 +56,8 @@ mod gossip;
 mod handshake;
 mod identity_claim;
 pub(crate) use identity_claim::expire_refuting_claims;
+#[cfg(test)]
+pub(crate) use identity_claim::install_published_peer_for_test;
 mod manager;
 mod peer;
 mod reader;

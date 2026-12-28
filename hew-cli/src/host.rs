@@ -73,10 +73,7 @@ pub(super) fn emit(
     let export =
         HostExport::with_async(&physical, &selected[..sync_count], &selected[sync_count..])
             .map_err(|error| fail(&error.to_string()))?;
-    let out_dir = output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let intermediates = crate::intermediate_dir(output)?;
     let stem = output
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -86,7 +83,7 @@ pub(super) fn emit(
         &export,
         &PhysicalEmitOptions {
             module_name: stem,
-            out_dir,
+            out_dir: intermediates.path(),
             target_triple: Some(&triple),
             opt_level,
             emit_llvm,
@@ -105,8 +102,9 @@ pub(super) fn emit(
         .native_obj_path
         .or(artefacts.wasm_obj_path)
         .ok_or_else(|| fail("C export produced no object"))?;
-    if produced != output {
-        std::fs::rename(&produced, output).map_err(|error| fail(&error.to_string()))?;
+    crate::publish_artefact(&produced, output)?;
+    if let Some(ll) = &artefacts.ll_path {
+        crate::publish_artefact(ll, &output.with_extension("ll"))?;
     }
     std::fs::write(output.with_extension("h"), export.header())
         .map_err(|error| fail(&error.to_string()))?;

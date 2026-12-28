@@ -347,12 +347,13 @@ fn http_routing_stays_within_its_budget() {
 
 #[test]
 fn a_flood_of_header_lines_is_refused_without_reading_them_all() {
-    // One check of a head with 16,000 lines per round. A line that is read
-    // costs a string, so the budget allows only a copy of the head.
-    let refused = |allocations| RoundBudget {
-        allocations,
+    // One check of a head with 16,000 lines per round. Reading a line as text
+    // costs a string, so refusing the head must cost none. A check may
+    // share the whole text with a helper once or twice.
+    let refused = |string_retains| RoundBudget {
+        allocations: 0,
         string_bytes: 0,
-        string_retains: 0,
+        string_retains,
         slots: 0,
         retains: 0,
         detaches: 0,
@@ -360,9 +361,9 @@ fn a_flood_of_header_lines_is_refused_without_reading_them_all() {
     assert_rounds(
         "http_header_flood",
         &[
-            ("open_head", 1, refused(0)),
+            ("open_head", 1, refused(1)),
             ("whole_head", 1, refused(1)),
-            ("parse", 1, refused(1)),
+            ("parse", 1, refused(2)),
         ],
     );
 }

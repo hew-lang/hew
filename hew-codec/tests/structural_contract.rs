@@ -1,5 +1,7 @@
 //! Contract validation and comparison without a transport.
-use hew_codec::contract::{Comparison, Contract, Key, Member, Shape, Signature, Table, MAX_BYTES};
+use hew_codec::contract::{
+    Comparison, Contract, Key, Member, Payload, Shape, Signature, Table, MAX_BYTES,
+};
 
 fn tree() -> Contract {
     Contract::single(
@@ -45,8 +47,9 @@ fn record(contract: &mut Contract) -> &mut Table<String> {
 fn recursive_contracts_compare_shared_edges_and_report_the_operation_and_member() {
     let old = tree();
     let mut current = Contract::decode(&old.encode().unwrap()).unwrap();
+    // A rename keeps the number, so it is compatible but no longer exact.
     record(&mut current).members[0].label = "branches".into();
-    assert_eq!(old, current);
+    assert_ne!(old, current);
     current.compare(&old, Comparison::Admission).unwrap();
     record(&mut current).members[0].key = Key::Tag(3);
     let issue = current.compare(&old, Comparison::Admission).unwrap_err();
@@ -246,4 +249,66 @@ fn differences_identify_openness_reservations_and_text_presence_separately() {
     )
     .unwrap_err();
     assert_eq!(diff.reason, "removed optional field `Note.note`");
+}
+
+#[test]
+fn admission_refuses_same_typed_members_that_exchange_numbers() {
+    use hew_codec::contract::compare_shape;
+    fn member<T>(label: &str, tag: u64, value: T) -> Member<T> {
+        Member {
+            label: label.into(),
+            key: Key::Tag(tag),
+            flags: 0,
+            value,
+        }
+    }
+    fn table<T>(mut members: Vec<Member<T>>) -> Table<T> {
+        members.sort_by(|a, b| a.key.cmp(&b.key));
+        Table {
+            tagged: true,
+            open: false,
+            version: None,
+            reserved: vec![],
+            members,
+        }
+    }
+    let field = |label, tag| member(label, tag, String::from("string"));
+    let fields =
+        |first, second| Shape::Record(table(vec![field("first", first), field("second", second)]));
+    let variants = |low, high| {
+        Shape::Enum(table(vec![
+            member("Low", low, Payload::Unit),
+            member("High", high, Payload::Unit),
+        ]))
+    };
+    for (name, current, swapped) in [
+        ("Pair", fields(1, 2), fields(2, 1)),
+        ("Level", variants(0, 1), variants(1, 0)),
+    ] {
+        for mode in [Comparison::Admission, Comparison::Against] {
+            for (old, new) in [(&current, &swapped), (&swapped, &current)] {
+                let issue = compare_shape(name, old, new, mode).unwrap_err();
+                assert!(issue.reason.contains("changed tag"), "{issue:?}");
+            }
+        }
+        compare_shape(name, &current, &current.clone(), Comparison::Admission).unwrap();
+    }
+    // A rename that keeps each number is still admitted.
+    let renamed = Shape::Record(table(vec![field("given", 1), field("family", 2)]));
+    compare_shape("Pair", &fields(1, 2), &renamed, Comparison::Admission).unwrap();
+}
+
+#[test]
+fn descriptors_refuse_missing_or_repeated_member_names() {
+    for label in ["", "children"] {
+        let mut contract = tree();
+        let table = record(&mut contract);
+        table.reserved.clear();
+        table.members[0].label = label.into();
+        let mut second = table.members[0].clone();
+        second.key = Key::Tag(2);
+        table.members.push(second);
+        assert!(!contract.valid(), "{label:?}");
+        assert!(Contract::decode(&rmp_serde::to_vec(&contract).unwrap()).is_err());
+    }
 }

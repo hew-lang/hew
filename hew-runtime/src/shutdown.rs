@@ -366,12 +366,14 @@ pub(crate) fn can_progress() -> bool {
         || turns_moved() != opening
 }
 
-/// Grows whenever an actor is scheduled and whenever a turn parks or ends.
+/// Grows whenever an actor is scheduled, whenever a turn parks or ends, and
+/// whenever parked work takes what it waits on further.
 pub(crate) fn turns_moved() -> u64 {
     scheduler::TASKS_SPAWNED
         .load(Ordering::Relaxed)
         .wrapping_add(crate::activation::ACTIVATIONS_COMPLETED.load(Ordering::Relaxed))
         .wrapping_add(crate::observe::coroutine_snapshot().suspends_total)
+        .wrapping_add(crate::program_end::WAITER_MOVES.load(Ordering::Relaxed))
 }
 
 fn has_wake_source() -> bool {

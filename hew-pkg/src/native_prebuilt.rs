@@ -427,6 +427,7 @@ pub fn build(root: &Path, target: &str) -> Result<crate::tarball::PackResult, St
         &embedded_rustc_identity(),
         target,
         &paths,
+        None,
     )?;
     if !is_library_file(&artifact, "staticlib") {
         return Err(

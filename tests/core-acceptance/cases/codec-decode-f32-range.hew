@@ -1,0 +1,33 @@
+import std.encoding.wire;
+import std.encoding.cbor;
+import std.encoding.json;
+import std.encoding.msgpack;
+
+fn show(label: string, result: Result<f32, wire.DecodeError>) {
+    match result {
+        .Ok(value) => println(f"{label} ok {value}"),
+        .Err(error) => println(f"{label} {error}"),
+    }
+}
+
+#[wire]
+type Reading {
+    level: f32;
+}
+
+fn main() {
+    // A finite number past the f32 range is a range error, as 300 is for i8.
+    show("json 1e39", json.decode<f32>("1e39"));
+    show("json -1e300", json.decode<f32>("-1e300"));
+    show("json f32 max", json.decode<f32>("3.4028235e38"));
+    show("json 1.5", json.decode<f32>("1.5"));
+    show("json tiny", json.decode<f32>("1e-50"));
+    show("json Infinity", json.decode<f32>("\"Infinity\""));
+    show("cbor 1e300", cbor.decode<f32>(cbor.encode<f64>(1.0e300)));
+    show("msgpack -1e300", msgpack.decode<f32>(msgpack.encode<f64>(-1.0e300)));
+    show("msgpack 2.5", msgpack.decode<f32>(msgpack.encode<f64>(2.5)));
+    match json.decode<Reading>("{\"level\": 1e40}") {
+        .Ok(reading) => println(f"field ok {reading.level}"),
+        .Err(error) => println(f"field {error}"),
+    }
+}

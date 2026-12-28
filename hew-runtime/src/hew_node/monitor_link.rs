@@ -1192,7 +1192,7 @@ pub(crate) fn resume_held_observations(
     }
 }
 
-fn resume_observation(
+pub(super) fn resume_observation(
     conn_mgr: *mut HewConnMgr,
     conn_id: c_int,
     publication: u64,
@@ -1256,14 +1256,19 @@ fn resume_observation(
     let claim = connection::claim_send(unsafe { &*conn_mgr }, conn_id, Some(publication));
     let table = Arc::clone(&crate::runtime::rt_current().node.tables().reply_table);
     let completion = Arc::clone(&table);
+    let observed = crate::runtime::rt_current()
+        .monitors
+        .observation_check(observation.ref_id);
     let submitted = claim.ok_or(AskError::SendFailed).and_then(|claim| {
         claim.submit(
             move || {
-                table
-                    .pending
-                    .lock_or_recover()
-                    .contains_key(&setup_id)
-                    .then_some(bytes)
+                // A close removes the observation, then sends its own frame,
+                // which can go out before this one. The peer would then keep
+                // the watcher. The channel's writer lock is held from this
+                // check until this frame is written, so a close that goes
+                // first is always seen here.
+                let pending = table.pending.lock_or_recover().contains_key(&setup_id);
+                (pending && observed()).then_some(bytes)
             },
             move |result| {
                 if result.is_err() {

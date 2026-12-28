@@ -274,10 +274,43 @@ pub(crate) trait EdgeWaiter: Send + Sync {
     /// Publish the parked work to run again. Called with no lock held that
     /// the work's own poll takes.
     fn wake(self: std::sync::Arc<Self>);
+
+    /// What the parked work is and where it waits.
+    #[cfg(feature = "stall-dump")]
+    fn describe(&self) -> String {
+        String::from("a waiter")
+    }
+}
+
+/// The parked waits, each with the progress stamp it parked on.
+#[cfg(feature = "stall-dump")]
+pub(crate) fn describe_parked(out: &mut String) {
+    let Ok(parked) = PARKED.try_lock() else {
+        out.push_str("parked waits: locked\n");
+        return;
+    };
+    let _ = writeln!(
+        out,
+        "parked waits={} progress={} looked_again={} waking={} edges={} edge_waiters={}",
+        parked.len(),
+        crate::platform::executor::progress_stamp(),
+        LOOKED_AGAIN.load(Ordering::SeqCst),
+        WAKING_PARKED.load(Ordering::SeqCst),
+        EDGES.load(Ordering::SeqCst),
+        EDGE_WAITERS.load(Ordering::SeqCst),
+    );
+    for entry in parked.iter() {
+        let _ = writeln!(
+            out,
+            "  parked at progress={} {}",
+            entry.stamp,
+            entry.waiter.describe()
+        );
+    }
 }
 
 /// Work parked until an edge: its sample keeps raises counted while it waits,
-/// and its stamp is the program's progress when it last looked.
+/// and its stamp is the program's progress as it was before it last looked.
 struct Parked {
     waiter: std::sync::Arc<dyn EdgeWaiter>,
     _edge: EdgeSample,
@@ -292,11 +325,13 @@ static PARKED: Mutex<Vec<Parked>> = Mutex::new(Vec::new());
 static LOOKED_AGAIN: AtomicU64 = AtomicU64::new(0);
 
 /// Park `waiter` until the next idle edge. `edge` was sampled before the
-/// waiter last looked, so an edge raised since then wakes it at once.
+/// waiter last looked, so an edge raised since then wakes it at once, and a
+/// turn that ended since then, which raises no edge of its own, has the next
+/// idle point wake it.
 /// Once no worker is left to run it, the waiter runs again at once, to the
 /// wait it can never leave.
 pub(crate) fn park_until_edge(waiter: std::sync::Arc<dyn EdgeWaiter>, edge: EdgeSample) {
-    let stamp = crate::platform::executor::progress_stamp();
+    let stamp = edge.stamp;
     let mut parked = PARKED.lock_or_recover();
     if edge.is_current()
         && (crate::driver::active() || crate::platform::executor::actor_progress_available())
@@ -311,6 +346,17 @@ pub(crate) fn park_until_edge(waiter: std::sync::Arc<dyn EdgeWaiter>, edge: Edge
     let _waking = WakingParkedGuard::enter();
     drop(parked);
     waiter.wake();
+}
+
+/// Looks by parked work that took what it waits on further: a teardown that
+/// moved on to its next wait, or finished. Such a look runs as scheduled
+/// work, which no turn counts, so it counts here: work parked before it looks
+/// again at the next idle point. A look that changes nothing counts nothing.
+pub(crate) static WAITER_MOVES: AtomicU64 = AtomicU64::new(0);
+
+/// A parked waiter's look took its work further.
+pub(crate) fn waiter_moved() {
+    WAITER_MOVES.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Waiters popped from [`PARKED`] (or rejected at park) whose `wake()` has
@@ -429,19 +475,26 @@ pub(crate) fn all_idle() {
     recover_if_main_stuck();
 }
 
-/// The idle edges as a waiter found them before it looked at the program.
-pub(crate) struct EdgeSample(u64);
+/// The idle edges, and the program's progress, as a waiter found them before
+/// it looked at the program.
+pub(crate) struct EdgeSample {
+    edges: u64,
+    stamp: u64,
+}
 
 impl EdgeSample {
     pub(crate) fn take() -> Self {
         EDGE_WAITERS.fetch_add(1, Ordering::SeqCst);
         std::sync::atomic::fence(Ordering::SeqCst);
-        Self(EDGES.load(Ordering::SeqCst))
+        Self {
+            edges: EDGES.load(Ordering::SeqCst),
+            stamp: crate::platform::executor::progress_stamp(),
+        }
     }
 
     /// Whether no edge was raised since the sample.
     pub(crate) fn is_current(&self) -> bool {
-        EDGES.load(Ordering::SeqCst) == self.0
+        EDGES.load(Ordering::SeqCst) == self.edges
     }
 
     /// Sleep until an edge is raised since the sample, or until `until` on
@@ -1244,6 +1297,8 @@ fn write_stall_report() {
         &work,
     );
     crate::exit_status::record_unfinished_work();
+    #[cfg(feature = "stall-dump")]
+    crate::stall_dump::write();
 }
 
 /// Rung 1: cancel every handler turn parked where nothing can wake it,
@@ -2373,5 +2428,39 @@ mod tests {
         });
         assert!(!stuck);
         assert!(!waking_parked());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn work_that_parks_after_a_turn_ended_looks_again_at_the_idle_point() {
+        struct Looks(AtomicUsize);
+        impl EdgeWaiter for Looks {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let _test_guard = crate::runtime_test_guard();
+        let _scheduler = crate::scheduler::RealSchedulerForTest::install();
+        // Stamps from an earlier test's driver do not order with this one's.
+        LOOKED_AGAIN.store(0, Ordering::SeqCst);
+        let waiter = std::sync::Arc::new(Looks(AtomicUsize::new(0)));
+
+        // The waiter looks and finds that it must wait.
+        let edge = EdgeSample::take();
+        // A turn changes what it waits for and ends. The program is not
+        // watched and a worker is still awake, so the turn's end raises no
+        // edge: the last worker to park is left to find the change.
+        crate::activation::ACTIVATIONS_COMPLETED.fetch_add(1, Ordering::Relaxed);
+        // Only then does the waiter park.
+        park_until_edge(waiter.clone(), edge);
+
+        // The idle point: every worker has parked.
+        wake_stale_parked();
+        assert_eq!(
+            waiter.0.load(Ordering::SeqCst),
+            1,
+            "the look came before the turn ended, so the waiter looks again"
+        );
+        wake_parked(false);
     }
 }

@@ -270,13 +270,46 @@ impl<'t> Source<'t> {
     ///
     /// # Errors
     /// `Type` when the value is not a number.
+    pub fn read_f64(&mut self) -> Result<f64, DecodeError> {
+        let number = self.take_number()?;
+        self.finish_read(number)
+    }
+
+    /// A number as the nearest `f32`, widened back to `f64`. A finite number
+    /// past the `f32` range has no nearest `f32` and is refused, as an integer
+    /// past its target type is.
+    ///
+    /// A text format's decimal has already been rounded to `f64`, so this
+    /// rounds it twice: a value within half an `f64` unit of an `f32`
+    /// midpoint may round differently from direct decimal-to-`f32` parsing,
+    /// and one just below the overflow midpoint is refused.
+    ///
+    /// # Errors
+    /// `Type` when the value is not a number, `Range` when it does not fit.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the narrowing is the read; an overflow to infinity is refused"
+    )]
+    pub fn read_f32(&mut self) -> Result<f64, DecodeError> {
+        let number = self.take_number()?;
+        let narrowed = number as f32;
+        if number.is_finite() && narrowed.is_infinite() {
+            return Err(DecodeError::Range {
+                path: self.path(),
+                value: format!("{number:e}"),
+                target: "f32".into(),
+            });
+        }
+        self.finish_read(f64::from(narrowed))
+    }
+
     #[expect(
         clippy::cast_precision_loss,
         reason = "an integer written for a float field reads as the nearest float"
     )]
-    pub fn read_f64(&mut self) -> Result<f64, DecodeError> {
+    fn take_number(&mut self) -> Result<f64, DecodeError> {
         let value = self.take();
-        let number = match &value {
+        Ok(match &value {
             Value::Float(number) => *number,
             Value::Int(number) => *number as f64,
             Value::Str(text) if self.format == Format::Json => match text.as_str() {
@@ -286,8 +319,7 @@ impl<'t> Source<'t> {
                 _ => return Err(self.mismatch("float", &value)),
             },
             _ => return Err(self.mismatch("float", &value)),
-        };
-        self.finish_read(number)
+        })
     }
 
     /// # Errors

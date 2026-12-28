@@ -1,0 +1,25 @@
+[[case]]
+id = "debug-fixed-array"
+intent = "`{:?}` renders a fixed array as `[a, b]` on its own and inside records, generic records, enum payloads, tuples, vectors, options and other arrays."
+source = "cases/debug-fixed-array.hew"
+suites = ["acceptance"]
+kind = "run"
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+[1, 2, 3]
+P { id: 1, c: [4, 5, 6] }
+Named { tags: [a, b] }
+Boxed { items: [true, false] }
+Grid([[1, 2], [3, 4]])
+Empty
+([1.5, 2], x)
+[[7, 8], [9, 10]]
+Some([11])
+[P { id: 2, c: [0, 0, 1] }, P { id: 3, c: [1, 0, 0] }]
+[]
+Plan { steps: [step a, step b] }
+"""
+exit = 0

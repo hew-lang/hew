@@ -779,13 +779,12 @@ impl LowerCtx<'_> {
             return (HirExprKind::ArrayRepeat { value }, vec_ty);
         }
 
-        // Owned (non-BitCopy) elements are cloned per slot by the runtime push
-        // path: push_str / push_bytes creates an independent copy, and push_owned
-        // calls the element clone thunk. The checker's synthesize_array_repeat
-        // already rejected unclonable owned types, so any non-BitCopy element
-        // that reaches here is guaranteed Clone-admissible. The source value
-        // binding lives until the block exits and is dropped exactly once by
-        // scope-exit drop elaboration (N runtime clones + 1 source drop).
+        // Owned (non-BitCopy) elements are copied per slot by the push path.
+        // The checker's synthesize_array_repeat already rejected unclonable
+        // owned types, so any non-BitCopy element that reaches here is
+        // guaranteed Clone-admissible. The last slot takes the source when
+        // that is its last read; otherwise the source binding is dropped once
+        // at scope exit.
 
         let block_scope = self.ids.scope();
         self.push_scope();
@@ -850,14 +849,39 @@ impl LowerCtx<'_> {
 
         let i_name = format!("__hew_repeat_i_{}", self.ids.binding().0);
         let i_binding = self.bind(i_name, ResolvedTy::I64, false, span.clone());
-        let start = self.make_i64_literal(0, span.clone());
-        let end = self.make_binding_ref(
-            count_name,
-            count_id,
-            ResolvedTy::I64,
-            IntentKind::Read,
-            count.1.clone(),
-        );
+        // Every slot but the last is filled in the loop and the last one after
+        // it, so the source's last read is the final push: a temporary, or a
+        // variable read for the last time, moves into the last slot instead of
+        // being copied (§3.4.3).
+        let start = self.make_i64_literal(1, span.clone());
+        let count_ref = |this: &mut Self| {
+            this.make_binding_ref(
+                count_name.clone(),
+                count_id,
+                ResolvedTy::I64,
+                IntentKind::Read,
+                count.1.clone(),
+            )
+        };
+        let end = count_ref(self);
+        // Element pushed into a slot: for a value-producing source, the
+        // eval-once temp's binding-ref (the temp is the sole owner, cloned per
+        // slot); for a place source, a FRESH `Read`-load of the place, re-read
+        // for every slot so each slot is an independent clone and no aliasing
+        // temp is ever created.
+        let push_elem = |this: &mut Self| match &value_binding_ref {
+            Some((value_name, value_id)) => this.make_binding_ref(
+                value_name.clone(),
+                *value_id,
+                elem_ty.clone(),
+                IntentKind::Read,
+                value.1.clone(),
+            ),
+            None => this.lower_expr(value, IntentKind::Read),
+        };
+        let repeated = push_elem(self);
+        let last = push_elem(self);
+        self.release_place_operands(hoisted);
         let vec_ref = self.make_binding_ref(
             vec_name.clone(),
             vec_id,
@@ -865,23 +889,7 @@ impl LowerCtx<'_> {
             IntentKind::Read,
             span.clone(),
         );
-        // Element pushed each iteration: for a value-producing source, the
-        // eval-once temp's binding-ref (the temp is the sole owner, cloned per
-        // slot); for a place source, a FRESH `Read`-load of the place, re-read
-        // every iteration so each slot is an independent clone and no aliasing
-        // temp is ever created.
-        let push_elem = match &value_binding_ref {
-            Some((value_name, value_id)) => self.make_binding_ref(
-                value_name.clone(),
-                *value_id,
-                elem_ty.clone(),
-                IntentKind::Read,
-                value.1.clone(),
-            ),
-            None => self.lower_expr(value, IntentKind::Read),
-        };
-        self.release_place_operands(hoisted);
-        let push_expr = self.make_vec_push_expr(vec_ref, push_elem, span.clone());
+        let push_expr = self.make_vec_push_expr(vec_ref, repeated, span.clone());
         let push_stmt = HirStmt {
             node: self.ids.node(),
             kind: HirStmtKind::Expr(push_expr),
@@ -904,6 +912,58 @@ impl LowerCtx<'_> {
         statements.push(HirStmt {
             node: self.ids.node(),
             kind: HirStmtKind::Expr(for_expr),
+            span: span.clone(),
+        });
+        let vec_ref = self.make_binding_ref(
+            vec_name.clone(),
+            vec_id,
+            vec_ty.clone(),
+            IntentKind::Read,
+            span.clone(),
+        );
+        let last_push = self.make_vec_push_expr(vec_ref, last, span.clone());
+        let last_push = HirStmt {
+            node: self.ids.node(),
+            kind: HirStmtKind::Expr(last_push),
+            span: span.clone(),
+        };
+        let then_block =
+            self.make_unit_block(vec![last_push], None, ResolvedTy::Unit, span.clone());
+        let then_expr = self.make_expr(
+            HirExprKind::Block(then_block),
+            ResolvedTy::Unit,
+            IntentKind::Read,
+            span.clone(),
+        );
+        let first = count_ref(self);
+        let zero = self.make_i64_literal(0, span.clone());
+        let nonempty = self.make_expr(
+            HirExprKind::Binary {
+                first: Box::new(first),
+                steps: vec![crate::HirBinaryStep {
+                    dispatch: None,
+                    op: BinaryOp::Greater,
+                    right: zero,
+                    result: None,
+                }],
+            },
+            ResolvedTy::Bool,
+            IntentKind::Read,
+            span.clone(),
+        );
+        let fill_last = self.make_expr(
+            HirExprKind::If {
+                condition: Box::new(nonempty),
+                then_expr: Box::new(then_expr),
+                else_expr: None,
+            },
+            ResolvedTy::Unit,
+            IntentKind::Read,
+            span.clone(),
+        );
+        statements.push(HirStmt {
+            node: self.ids.node(),
+            kind: HirStmtKind::Expr(fill_last),
             span: span.clone(),
         });
 

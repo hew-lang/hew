@@ -47,7 +47,8 @@
   `.Err(DecodeError.Range)`, where it used to be `.Ok` with an infinity.
 - `gzip_decompress` returns every gzip member, and `gzip_decompress`,
   `zlib_decompress` and `deflate_decompress` refuse bytes after the compressed
-  data as corrupt input. Trailing bytes used to be ignored.
+  data as corrupt input. Trailing bytes used to be ignored. Zero padding after
+  the last gzip member is still accepted.
 - `string.to_float()` results are correctly rounded, so some values differ in
   the last bit, and a magnitude past the `f64` range is an infinity rather
   than a hang, a trap or NaN.

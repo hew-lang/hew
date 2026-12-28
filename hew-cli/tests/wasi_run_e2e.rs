@@ -2115,6 +2115,9 @@ fn main() {
     members.append(gz);
     println(compress.gzip_decompress(members, 1024).expect("two members").len() == 2 * raw.len());
     println(compress.gzip_decompress(members, raw.len() + 1).is_err());
+    var padded = members;
+    padded.append(b"\x00\x00\x00\x00");
+    println(compress.gzip_decompress(padded, 1024).expect("zero padding").len() == 2 * raw.len());
     var trailing = zl;
     trailing.append(b"junk");
     println(compress.zlib_decompress(trailing, 1024).is_err());
@@ -2165,7 +2168,7 @@ fn main() {
     );
     assert_eq!(
         native_stdout,
-        "true\ntrue\ntrue\ntrue\ntrue\n<h1>Hi <strong>WASI</strong></h1>\n<p><a href=\"https://example.test\">ok</a> <a href=\"about:blank#refused\">bad</a></p>\n{\"n\":7}\nwasi:9\ntrue:42:hew\n7|<root id=\"7\"><item>ok</item></root>\nfalse\n"
+        "true\ntrue\ntrue\ntrue\ntrue\ntrue\n<h1>Hi <strong>WASI</strong></h1>\n<p><a href=\"https://example.test\">ok</a> <a href=\"about:blank#refused\">bad</a></p>\n{\"n\":7}\nwasi:9\ntrue:42:hew\n7|<root id=\"7\"><item>ok</item></root>\nfalse\n"
     );
     assert_eq!(
         wasi_stdout, native_stdout,

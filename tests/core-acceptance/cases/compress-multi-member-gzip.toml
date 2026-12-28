@@ -1,10 +1,10 @@
 [[case]]
 id = "compress-multi-member-gzip"
-intent = "`gzip_decompress` returns every member of a multi-member file under one output limit, and each decompressor refuses bytes after the compressed data."
+intent = "`gzip_decompress` returns every member of a multi-member file under one output limit, ignores zero padding after the last gzip member, and each decompressor refuses other bytes after the compressed data."
 source = "cases/compress-multi-member-gzip.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "two members: 7300 bytes, in order true\nlimit below the sum: compress: output exceeded 5210 byte limit\nlimit at the sum: 7300 bytes\ngzip and garbage: compress: corrupt input: stream read failed: unexpected end of file\nzlib and garbage: compress: corrupt input: stream read failed: trailing data after the compressed stream\ndeflate and garbage: compress: corrupt input: stream read failed: trailing data after the compressed stream\nzlib alone: 5200 bytes\n"
+stdout = "two members: 7300 bytes, in order true\nlimit below the sum: compress: output exceeded 5210 byte limit\nlimit at the sum: 7300 bytes\ngzip and garbage: compress: corrupt input: stream read failed: unexpected end of file\none member and zeros: 5200 bytes\ntwo members and zeros: 7300 bytes, in order true\nlimit at the sum with zeros: 7300 bytes\nzeros then a byte: compress: corrupt input: stream read failed: invalid gzip header\nzeros between members: compress: corrupt input: stream read failed: invalid gzip header\nzlib and garbage: compress: corrupt input: stream read failed: trailing data after the compressed stream\ndeflate and garbage: compress: corrupt input: stream read failed: trailing data after the compressed stream\nzlib and zeros: compress: corrupt input: stream read failed: trailing data after the compressed stream\nzlib alone: 5200 bytes\n"
 exit = 0

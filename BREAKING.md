@@ -708,7 +708,9 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   multi-member file, and the output limit covers their sum. It used to return
   the first member. `gzip_decompress`, `zlib_decompress` and
   `deflate_decompress` refuse bytes after the compressed data as corrupt
-  input; they used to ignore them.
+  input; they used to ignore them. Zero bytes after the last gzip member,
+  the padding of a block-padded `.tar.gz`, are still accepted, as GNU gzip
+  accepts them.
 - **`string.to_float()` rounds correctly.** Some results differ from 0.14 in
   the last bit, `"0e400"` is `0.0` rather than NaN, `"5e-324"` is the least
   subnormal rather than `0.0`, and an exponent of 13 or more digits gives an

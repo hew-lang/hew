@@ -7,6 +7,14 @@ fn show(label: string, result: Result<bytes, compress.CompressError>) {
     }
 }
 
+fn zeros(count: i64) -> bytes {
+    var out = bytes.new();
+    for _ in 0..count {
+        out.push(0);
+    }
+    out
+}
+
 fn main() {
     let first = "first member\n".repeat(400).to_bytes();
     let second = "second\n".repeat(300).to_bytes();
@@ -24,11 +32,32 @@ fn main() {
     var garbage = compress.gzip_compress(first).expect("gzip");
     garbage.append(b"junk");
     show("gzip and garbage", compress.gzip_decompress(garbage, 1000000));
+    // Zero padding after the last member, as block-padded files carry, ends
+    // the input; zeros before more bytes do not.
+    var padded = compress.gzip_compress(first).expect("gzip");
+    padded.append(zeros(512));
+    show("one member and zeros", compress.gzip_decompress(padded, 1000000));
+    var two_padded = two;
+    two_padded.append(zeros(512));
+    let both_padded = compress.gzip_decompress(two_padded, 1000000).expect("two members and zeros");
+    println(f"two members and zeros: {both_padded.len()} bytes, in order {both_padded == expected}");
+    show("limit at the sum with zeros", compress.gzip_decompress(two_padded, first.len() + second.len()));
+    var zeros_then_more = padded;
+    zeros_then_more.push(1);
+    show("zeros then a byte", compress.gzip_decompress(zeros_then_more, 1000000));
+    var zeros_between = compress.gzip_compress(first).expect("gzip");
+    zeros_between.append(zeros(512));
+    zeros_between.append(compress.gzip_compress(second).expect("gzip"));
+    show("zeros between members", compress.gzip_decompress(zeros_between, 1000000));
     var zlib = compress.zlib_compress(first).expect("zlib");
     zlib.append(b"junk");
     show("zlib and garbage", compress.zlib_decompress(zlib, 1000000));
     var deflate = compress.deflate_compress(first).expect("deflate");
     deflate.append(b"junk");
     show("deflate and garbage", compress.deflate_decompress(deflate, 1000000));
+    // zlib and raw deflate have no padding convention: zeros are refused.
+    var zlib_zeros = compress.zlib_compress(first).expect("zlib");
+    zlib_zeros.append(zeros(512));
+    show("zlib and zeros", compress.zlib_decompress(zlib_zeros, 1000000));
     show("zlib alone", compress.zlib_decompress(compress.zlib_compress(first).expect("zlib"), 1000000));
 }

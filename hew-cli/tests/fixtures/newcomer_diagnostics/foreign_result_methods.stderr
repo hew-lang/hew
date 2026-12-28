@@ -1,14 +1,14 @@
 hew-cli/tests/fixtures/newcomer_diagnostics/foreign_result_methods.hew:3:13: error[E_UNDEFINED_METHOD]: no method `unwrap_or` on `Result<i64, std.string.NumberError>`
  3 |     println(r.unwrap_or(0));
    |             ^^^^^^^^^^^^^^
-  = help: `handle` supplies a default for a failed `Result`, as in `value handle _ { 0 }`
+  = help: `handle` supplies a default for a failed `Result`, as in `value handle _ { fallback }`
 hew-cli/tests/fixtures/newcomer_diagnostics/foreign_result_methods.hew:4:13: error[E_UNDEFINED_METHOD]: no method `unwrap` on `Result<i64, std.string.NumberError>`
  4 |     println(r.unwrap());
    |             ^^^^^^^^^^
   = help: use `.expect("reason")` to state why the value must be there
   = help: use `?` to propagate the failure to the caller
-  = help: `handle` supplies a default for a failed `Result`, as in `value handle _ { 0 }`
+  = help: use `handle` to recover, with the error in hand, as in `value handle error { fallback }`
 hew-cli/tests/fixtures/newcomer_diagnostics/foreign_result_methods.hew:5:13: error[E_TRY_OPERAND]: `??` requires Option, found `Result<i64, std.string.NumberError>`
  5 |     println(r ?? 0);
    |             ^^^^^^
-  = help: `handle` supplies a default for a failed `Result`, as in `value handle _ { 0 }`
+  = help: `handle` supplies a default for a failed `Result`, as in `value handle _ { fallback }`

@@ -2755,7 +2755,7 @@ impl Checker {
                                 .to_string(),
                             "use `?` to propagate the failure to the caller".to_string(),
                             if is_result {
-                                crate::check::advice::RESULT_DEFAULT.to_string()
+                                crate::check::advice::RESULT_RECOVERY.to_string()
                             } else {
                                 "use `??` to supply a default".to_string()
                             },

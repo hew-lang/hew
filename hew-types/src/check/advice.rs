@@ -52,13 +52,16 @@ fn option_advice(method: &str) -> Option<&'static str> {
 
 /// How to replace a failed `Result` with a value; `??` takes only an `Option`.
 pub(super) const RESULT_DEFAULT: &str =
-    "`handle` supplies a default for a failed `Result`, as in `value handle _ { 0 }`";
+    "`handle` supplies a default for a failed `Result`, as in `value handle _ { fallback }`";
+
+pub(super) const RESULT_RECOVERY: &str =
+    "use `handle` to recover, with the error in hand, as in `value handle error { fallback }`";
 
 fn result_advice(method: &str) -> Option<&'static str> {
     Some(match method {
         "unwrap_or" | "getOrElse" | "or_default" | "unwrap_or_default" => RESULT_DEFAULT,
         "unwrap_or_else" => {
-            "`handle` runs its block only on failure, with the error, as in `value handle error { ... }`"
+            "`handle` runs its block only on failure, as in `value handle error { fallback }`"
         }
         _ => return None,
     })

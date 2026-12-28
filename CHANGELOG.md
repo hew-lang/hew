@@ -257,9 +257,8 @@
 - Reading a field of an element that holds an `Rc`, or calling a borrowing
   method on one, no longer copies the element: `v[0].r.strong_count()` counts
   the holders the program made, not one more.
-- The help for `unwrap`, `unwrap_or` and `??` on a `Result` shows
-  `value handle _ { 0 }`. It used to suggest `??`, which takes only an
-  `Option`.
+- The help for `unwrap`, `unwrap_or` and `??` on a `Result` shows how to recover
+  with `handle`. It used to suggest `??`, which takes only an `Option`.
 - `compileToSandboxBytecode(source)` from `@hew-lang/wasm` works without its
   second argument, as the README shows. It used to throw a `TypeError`.
 - `hew-wasm-run --stdin -` gives a program the command's own standard input, and

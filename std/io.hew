@@ -24,11 +24,17 @@ import std.fs;
 import std.stream;
 
 fn last_io_error() -> fs.IoError {
-    unsafe {
+    let error = unsafe {
         let kind = hew_stream_last_error_kind() as i64;
         let errno = hew_stream_last_errno() as i64;
         let detail = hew_stream_last_error();
         fs.io_error_from_detail(kind, errno, detail)
+    };
+    // Standard I/O has no OS timeout, so a timeout is the read's or write's
+    // deadline. It carries no OS error, whose text would describe a socket.
+    match error {
+        .TimedOut(_) => fs.io_error_timed_out(),
+        other => other,
     }
 }
 

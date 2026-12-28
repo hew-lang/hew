@@ -144,7 +144,10 @@ import std.io;
 fn main() {
     match io.read_line(timeout: 200ms) {
         .Ok(line) => println(f"early {line ?? "eof"}"),
-        .Err(_) => println("timed out"),
+        .Err(error) => {
+            println(f"error {error}");
+            println("timed out");
+        }
     }
     println(f"line [{io.read_line().expect("standard I/O") ?? "eof"}]");
 }
@@ -156,7 +159,7 @@ import std.io;
 fn main() {
     match io.read_line(timeout: 200ms) {
         .Ok(line) => println(f"early {line ?? "eof"}"),
-        .Err(_) => println("timed out"),
+        .Err(error) => println(f"timed out: {error}"),
     }
     let line = io.read_line().expect("standard I/O") ?? "eof";
     println(f"line of {line.len()} bytes, all x {line.replace("x", "").is_empty()}");
@@ -413,7 +416,12 @@ fn a_timed_out_read_line_keeps_the_part_of_the_line_it_had() {
                 (After::Printed("timed out"), b"ial\n"),
             ],
         );
-        assert_eq!(stdout, "timed out\nline [partial]\n", "{opt}");
+        // Input that has gone idle times out with the same platform-neutral
+        // error as input that keeps arriving.
+        assert_eq!(
+            stdout, "error TimedOut(0)\ntimed out\nline [partial]\n",
+            "{opt}"
+        );
     }
 }
 
@@ -447,7 +455,7 @@ fn a_line_deadline_holds_while_input_keeps_arriving() {
             stdin.write_all(&[b'x'; 4096]).expect("write stdin");
             std::thread::sleep(Duration::from_millis(2));
         };
-        assert_eq!(first, "timed out", "{opt}");
+        assert_eq!(first, "timed out: TimedOut(0)", "{opt}");
         stdin.write_all(b"\n").expect("write stdin");
         drop(stdin);
         let second = printed
@@ -502,8 +510,10 @@ fn a_timed_out_read_all_returns_what_it_read() {
                 (After::Printed("timed out"), b"ee\n"),
             ],
         );
+        // A deadline is not an OS error: the text is the same on every
+        // platform and names no socket.
         assert!(
-            stdout.starts_with("read_all failed: TimedOut"),
+            stdout.starts_with("read_all failed: TimedOut(0)\ntimed out\n"),
             "{opt}: {stdout}"
         );
         assert!(

@@ -141,7 +141,7 @@ fn attempt_with(
         match interrupt() {
             Interrupt::None => {}
             Interrupt::Ended => return None,
-            Interrupt::TimedOut => return Some(Err(IoFailure::read_timeout())),
+            Interrupt::TimedOut => return Some(Err(IoFailure::timed_out())),
         }
         match fill(buffer) {
             Ok(true) => {}

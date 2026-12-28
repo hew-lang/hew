@@ -86,6 +86,9 @@
 - `io.read_line(timeout:)` ends at its deadline while input keeps arriving
   without a newline, and the part of the line already read stays for the next
   read. A worker used to stay in the read past the deadline and past `SIGTERM`.
+- A standard input or output deadline prints as `TimedOut(0)` on every
+  platform. It carried the socket timeout code, so Windows described a stdin
+  timeout as a failed connection.
 - `stream.forward_io` returns `IoError.TimedOut` when a socket write passes its
   deadline partway through an item, and `IoError.Cancelled` when it is
   cancelled. It used to report success.

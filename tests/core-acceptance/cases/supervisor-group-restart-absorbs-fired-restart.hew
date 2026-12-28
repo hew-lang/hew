@@ -6,6 +6,18 @@ import std.restart;
 // waiting restart neither brings the role back nor charges the budget, so
 // `intensity: 1` holds this one group restart and the supervisor keeps
 // running.
+//
+// The order needs the delay, armed before the group restart begins, to pass
+// while the group waits. Nothing a program sees marks the delay between its
+// arming and its firing, so on worker threads the order would rest on a
+// wall-clock margin. The case runs only on virtual time: the driver, WASI and
+// the sandbox VM, with an exact clock on the driver's seeded schedules. There
+// the clock moves only by compute, so a 500 ms delay cannot pass before
+// the group begins, and the 1 s stop hook outlasts it.
+// `a_group_restart_absorbs_a_fired_restart_in_the_mailbox`,
+// `..._behind_a_construction` and
+// `a_group_restart_absorbs_a_restart_that_fires_while_it_stops_a_sibling` in
+// `hew-runtime/src/supervisor/native.rs` force the same orders directly.
 actor Tally {
     var starts: i64 = 0;
     receive fn started() { starts += 1; }

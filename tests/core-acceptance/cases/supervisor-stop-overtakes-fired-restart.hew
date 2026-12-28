@@ -5,6 +5,17 @@ import std.restart;
 // stop settles the role: the supervisor does not take the restart it
 // overtook, its other children keep running, and the crash stays
 // unrecovered, so the program exits 1.
+//
+// The order needs the delay, armed before the sibling's restart begins, to
+// pass while that restart runs. Nothing a program sees marks the delay
+// between its arming and its firing, so on worker threads the order would
+// rest on a wall-clock margin. The case runs only on virtual time: the
+// driver, WASI and the sandbox VM, with an exact clock on the driver's seeded
+// schedules. There the clock moves only by compute, so a 500 ms delay cannot
+// pass before the restart begins, and the 1 s wait in `init` outlasts it.
+// `a_stop_overtakes_a_fired_restart_in_the_mailbox` and
+// `..._behind_a_construction` in `hew-runtime/src/supervisor/native.rs`
+// force the same order directly.
 actor Worker {
     receive fn boom() { panic("fault"); }
     receive fn get() -> i64 { 1 }

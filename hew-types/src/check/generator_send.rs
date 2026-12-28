@@ -336,11 +336,16 @@ impl Checker {
                     span,
                     crate::env::PlaceUse::Consume,
                 );
-                if !self
+                if self
                     .env
                     .binding_by_id(capture.binding_id)
                     .is_some_and(|binding| binding.is_moved)
                 {
+                    // The body moved the value itself. The generator still
+                    // took it from the body around it, which a closure or a
+                    // task must know to run only once.
+                    self.env.mark_capture_consumed(capture.binding_id);
+                } else {
                     self.env.mark_moved_by_id(capture.binding_id, span.clone());
                 }
             }

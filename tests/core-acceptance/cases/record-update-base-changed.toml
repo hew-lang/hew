@@ -1,0 +1,23 @@
+[[case]]
+id = "record-update-base-changed"
+intent = "A record update base moved out of a variable keeps the value the variable had when a field assigns the variable, as a consumed argument does."
+source = "cases/record-update-base-changed.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+close 1
+call 13
+close 4
+callq 46
+lit 7 1
+read 10 2
+close 10
+close 7
+close 8
+close 5
+close 2
+"""
+exit = 0

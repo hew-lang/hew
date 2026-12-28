@@ -833,12 +833,17 @@ impl Builder<'_, '_> {
         // The base is evaluated first, wherever it is written, so the
         // literal reads the way `hew fmt` writes it. A base the literal moves
         // out of a variable moves last instead, as a consumed argument does,
-        // so the fields may still read it.
+        // so the fields may still read it. A field that may change the
+        // variable leaves the base where it is written, so the literal keeps
+        // the value the variable had.
         let mut base = base;
         if let Some(source) = base {
-            if !(Self::names_variable(source)
-                && self.update_base_transfers(&aggregate_ty, shape, &carried)?)
-            {
+            let moves_last = Self::variable_root(source).is_some_and(|binding| {
+                !fields
+                    .iter()
+                    .any(|(_, field)| Self::may_change_binding(field, binding))
+            }) && self.update_base_transfers(&aggregate_ty, shape, &carried)?;
+            if !moves_last {
                 self.lower_aggregate_update_base(
                     source,
                     &aggregate_ty,
@@ -928,14 +933,17 @@ impl Builder<'_, '_> {
         Ok(false)
     }
 
-    /// Whether `expr` names a variable or a field of one.
-    pub(super) fn names_variable(expr: &HirExpr) -> bool {
+    /// The binding `expr` names, directly or through fields of it.
+    fn variable_root(expr: &HirExpr) -> Option<hew_hir::BindingId> {
         match &expr.kind {
             HirExprKind::FieldAccess { object, .. }
             | HirExprKind::TupleIndex { tuple: object, .. }
-            | HirExprKind::SubsumedValue { source: object } => Self::names_variable(object),
-            HirExprKind::BindingRef { .. } => true,
-            _ => false,
+            | HirExprKind::SubsumedValue { source: object } => Self::variable_root(object),
+            HirExprKind::BindingRef {
+                resolved: hew_hir::ResolvedRef::Binding(binding),
+                ..
+            } => Some(*binding),
+            _ => None,
         }
     }
 

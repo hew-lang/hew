@@ -253,7 +253,7 @@ impl Builder<'_, '_> {
 
     /// Whether `expr` may change `binding`: a plain read of it does not, and
     /// any form not looked into is assumed to.
-    fn may_change_binding(expr: &HirExpr, binding: hew_hir::BindingId) -> bool {
+    pub(super) fn may_change_binding(expr: &HirExpr, binding: hew_hir::BindingId) -> bool {
         Self::may_use_binding(expr, binding, true)
     }
 

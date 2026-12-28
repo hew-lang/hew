@@ -126,7 +126,8 @@
   last use.
 - A record literal evaluates its `..base` before its fields, wherever the base
   is written, as `hew fmt` writes it. `Q { ..q, a: { q.b = 99; 7 } }` used to
-  read `q` after the field and carry `99`.
+  read `q` after the field and carry `99`. A base moved out of a variable
+  that a field assigns keeps the value the variable had.
 - A call no longer copies an argument because a later argument is a call or
   names another variable: `inspect(p, text)` and `read(t, one())` lend `p`
   and `t` instead of running their authored `Clone`. A later argument that

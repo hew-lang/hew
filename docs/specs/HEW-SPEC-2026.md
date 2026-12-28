@@ -11530,7 +11530,8 @@ The node reads these deployment settings once at startup.
 - `HEW_NODE_GRANT_LIMIT` sets the maximum simultaneous grants per recipient
   node identity (default 64, capped at 255). Lookup grants and explicit
   session exports share the node's 256 slots. Opening another connection
-  does not increase a recipient's quota.
+  does not increase a recipient's quota. The end of a recipient's session
+  frees its grants.
 
 Both settings accept positive 32-bit unsigned integers. Missing, malformed
 or zero values select the defaults. Only after visibility and type admission

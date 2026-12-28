@@ -124,18 +124,30 @@ pub struct HewPublication(Arc<Entry>);
 
 #[derive(Default)]
 pub(crate) struct LocalNames {
-    // An Arc's identity is unique for the life of the lease. Repointing
-    // drops the old index references but never closes those leases.
-    entries: Mutex<FxHashMap<Box<str>, Vec<Arc<Entry>>>>,
+    index: Mutex<Index>,
+}
+
+#[derive(Default)]
+struct Index {
+    entries: FxHashMap<Box<str>, Vec<Arc<Entry>>>,
+    /// Open leases whose name now points elsewhere. They keep their grants
+    /// until they close or their actor retires.
+    displaced: Vec<Arc<Entry>>,
 }
 
 impl LocalNames {
     fn current(&self, name: &str) -> Option<Arc<Entry>> {
-        self.entries.lock_or_recover().get(name)?.last().cloned()
+        self.index
+            .lock_or_recover()
+            .entries
+            .get(name)?
+            .last()
+            .cloned()
     }
 
     fn bind(&self, name: &str, entry: &Arc<Entry>) -> bool {
-        let mut entries = self.entries.lock_or_recover();
+        let mut index = self.index.lock_or_recover();
+        let Index { entries, displaced } = &mut *index;
         // Terminal withdrawal takes this same lock. A retiring actor cannot
         // acquire another name between withdrawal and releasing its identity.
         if !live(entry.handle) || !entry.authority.is_live() {
@@ -147,7 +159,7 @@ impl LocalNames {
             .filter(|old| old.advertised())
             .map(|old| old.handle);
         if leases.last().is_some_and(|old| !entry.same_binding(old)) {
-            leases.clear();
+            displaced.append(leases);
         }
         leases.push(Arc::clone(entry));
         let observer = if entry.advertised() {
@@ -157,7 +169,7 @@ impl LocalNames {
         } else {
             None
         };
-        drop(entries);
+        drop(index);
         if let Some(observer) = observer {
             observer.notify();
         }
@@ -165,12 +177,13 @@ impl LocalNames {
     }
 
     fn close(&self, entry: &Entry) {
-        let mut entries = self.entries.lock_or_recover();
+        let mut index = self.index.lock_or_recover();
         entry.authority.revoke();
+        index.displaced.retain(|lease| lease.authority.is_live());
         // A lookup may itself have been published under another name. Remove
         // all dependent bindings, leaving independent duplicate leases live.
         let mut observers = Vec::new();
-        entries.retain(|name, leases| {
+        index.entries.retain(|name, leases| {
             let advertised = leases
                 .last()
                 .filter(|current| current.advertised())
@@ -181,7 +194,7 @@ impl LocalNames {
             }
             !leases.is_empty()
         });
-        drop(entries);
+        drop(index);
         reclaim_revoked_lookups();
         for observer in observers {
             observer.notify();
@@ -257,8 +270,9 @@ pub(crate) fn publish_all() {
     let Some(handles) = current_handles() else {
         return;
     };
-    let entries = handles.names.entries.lock_or_recover();
-    let observers: Vec<_> = entries
+    let index = handles.names.index.lock_or_recover();
+    let observers: Vec<_> = index
+        .entries
         .iter()
         .filter_map(|(name, leases)| {
             let entry = leases.last()?;
@@ -269,7 +283,7 @@ pub(crate) fn publish_all() {
             }
         })
         .collect();
-    drop(entries);
+    drop(index);
     for observer in observers {
         observer.notify();
     }
@@ -279,9 +293,17 @@ fn retire(matches: impl Fn(HewLocalPidId) -> bool) {
     let Some(handles) = current_handles() else {
         return;
     };
-    let mut entries = handles.names.entries.lock_or_recover();
+    let mut index = handles.names.index.lock_or_recover();
     let mut revoked = false;
-    entries.retain(|_, leases| {
+    index.displaced.retain(|entry| {
+        let retired = matches(entry.handle);
+        if retired {
+            entry.authority.revoke();
+            revoked = true;
+        }
+        !retired
+    });
+    index.entries.retain(|_, leases| {
         if leases.last().is_some_and(|entry| matches(entry.handle)) {
             for entry in leases {
                 entry.authority.revoke();
@@ -292,7 +314,7 @@ fn retire(matches: impl Fn(HewLocalPidId) -> bool) {
             true
         }
     });
-    drop(entries);
+    drop(index);
     if revoked {
         reclaim_revoked_lookups();
     }

@@ -466,6 +466,41 @@ impl ServiceState {
             .is_ok()
     }
 
+    /// Whether `peer` has a current publication on this node.
+    fn publishes(&self, peer: NodeSessionIdentity) -> bool {
+        if self.closed || self.manager.is_null() {
+            return false;
+        }
+        // SAFETY: an open state's manager outlives this lock; see `manager`.
+        let manager = unsafe { &*self.manager };
+        crate::connection::claim_send_by_identity(manager, peer.node_id, None)
+            .is_some_and(|claim| claim.peer_session() == peer)
+    }
+
+    /// Free what is held for `peer`, a session that will not return, and for
+    /// any earlier session of that node. Releases owed to it as an issuer
+    /// stay: a peer that retires this node later still counts those grants.
+    fn forget_session(&mut self, peer: NodeSessionIdentity) {
+        let kept = |session: NodeSessionIdentity| {
+            session.node_id != peer.node_id
+                || session.session_incarnation > peer.session_incarnation
+        };
+        self.pending.retain(|(session, _), cancelled| {
+            let keep = kept(*session);
+            if !keep {
+                cancelled.store(true, Ordering::Release);
+            }
+            keep
+        });
+        self.exports
+            .retain(|_, record| kept(record.offer.recipient));
+        self.retractions
+            .retain(|retraction| kept(retraction.recipient));
+        self.offers
+            .retain(|queued| kept(issuer_session(&queued.offer)));
+        self.imported.retain(|offer| kept(issuer_session(offer)));
+    }
+
     fn reclaim_revoked_lookups(&mut self) {
         self.exports.retain(|_, record| {
             !(record.lookup
@@ -743,6 +778,24 @@ impl ServiceExports {
         }
     }
 
+    /// `peer` left the cluster: free every grant, offer and history entry held
+    /// for its session, after failing the waits on it.
+    pub(crate) fn end_session(&self, peer: NodeSessionIdentity) {
+        self.retire_session(peer);
+        self.state.lock_or_recover().forget_session(peer);
+    }
+
+    /// Membership retired the buried `peer`. A session that has published a
+    /// connection since then was admitted as a new member and keeps what it
+    /// holds.
+    pub(crate) fn end_retired_session(&self, peer: NodeSessionIdentity) {
+        self.retire_session(peer);
+        let mut state = self.state.lock_or_recover();
+        if !state.publishes(peer) {
+            state.forget_session(peer);
+        }
+    }
+
     /// Settle the lookups of connections already marked removed, releasing the
     /// claims their removal waits for.
     pub(crate) fn withdraw_lookups(&self) {
@@ -1004,6 +1057,15 @@ impl ServiceExports {
             .values()
             .filter(|record| record.lookup)
             .count()
+    }
+
+    #[cfg(test)]
+    pub(super) fn holds_grants_for_test(&self, peer: NodeSessionIdentity) -> bool {
+        self.state
+            .lock_or_recover()
+            .exports
+            .values()
+            .any(|record| record.offer.recipient == peer)
     }
 
     /// Send an exported grant's offer and repeat it on each publication of the

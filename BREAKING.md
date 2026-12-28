@@ -665,6 +665,19 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Command line and packages
 
+- **`--locked` checks every local package and installed copy.** `hew build`,
+  `hew run` and `hew check` with `--locked` refuse a `hew.lock` whose local
+  packages no longer match their manifests, including a path dependency of a
+  path dependency that moved or changed its requirement. They used to build
+  with the packages the lock had linked. Run `hew pkg install` to update the
+  lock. `--locked` also checksums each registry package in `.hew/packages`
+  against `hew.lock` on every build, and installs again one that differs, so a
+  locked build reads each of those packages in full.
+- **Copied path dependencies refuse links.** On Windows, a path dependency
+  that Hew copies because a junction cannot reach it, on a network share or a
+  FAT or exFAT volume, may no longer hold a symbolic link or junction. The
+  copy used to follow the link; it is now refused, as `hew pkg publish`
+  refuses one. Replace the link with the files it points to.
 - **Commands moved.** The old spellings are refused, and exit with 2:
   - registry and package commands are under `hew pkg`: `hew pkg install`,
     `publish`, `native build`, `key generate`, `outdated`, `search`, `info`,

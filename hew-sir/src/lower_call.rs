@@ -575,10 +575,12 @@ impl Builder<'_, '_> {
     }
 
     /// The borrowing read for `a[i]` or `m[k]` read in place from a
-    /// variable's collection, when copying the element would run an
-    /// authored `Clone`. A field read, or a call that borrows the element,
-    /// copies nothing, so no `Clone` runs (§3.4.3). Other elements are lent
-    /// after lowering, where the copy is unobservable.
+    /// variable's collection, when a copy of the element would show: it
+    /// runs an authored `Clone`, or the element's holders can be counted,
+    /// as an `Rc` inside it is. A field read, or a call that borrows the
+    /// element, copies nothing, so no `Clone` runs and no count rises
+    /// (§3.4.3). Other elements are lent after lowering, where the copy is
+    /// unobservable.
     fn lent_element_family(
         &mut self,
         expr: &HirExpr,
@@ -612,10 +614,10 @@ impl Builder<'_, '_> {
         };
         let ty = self.ty(&expr.ty);
         self.service.require_type_facts(&ty)?;
-        Ok(self
-            .service
-            .copy_reaches_authored_clone(&ty, &|| false)
-            .then_some(family))
+        let counted = !crate::ownership::holders_are_silent(
+            self.service.checked_facts.rows()[&TypeInstanceKey(ty.clone())].class,
+        );
+        Ok((counted || self.service.copy_reaches_authored_clone(&ty, &|| false)).then_some(family))
     }
 
     /// Borrow the element `expr` names. The loan and the collection's loan

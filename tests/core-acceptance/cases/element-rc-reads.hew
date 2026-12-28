@@ -1,0 +1,32 @@
+// Reading a field of an element that holds an `Rc`, or calling a borrowing
+// method on it, lends the element in place: the strong count does not rise.
+
+type H {
+    r: Rc<i64>;
+    n: i64;
+}
+
+impl H {
+    fn count(self) -> i64 {
+        self.r.strong_count()
+    }
+}
+
+fn main() {
+    let r = Rc.new(5);
+    let hs = [H { r: r, n: 1 }];
+    println(f"local {r.strong_count()}");
+    println(f"field read {hs[0].r.strong_count()}");
+    println(f"method {hs[0].count()}");
+    println(f"plain field {hs[0].n}");
+    var m: HashMap<string, H> = HashMap.new();
+    m.insert("k", H { r: r, n: 2 });
+    println(f"map local {r.strong_count()}");
+    println(f"map field read {m["k"].r.strong_count()}");
+    println(f"map method {m["k"].count()}");
+    let copy = hs[0];
+    println(f"bound copy {copy.r.strong_count()}");
+    let w = r.downgrade();
+    println(f"weak {w.upgrade().is_some()} {r.strong_count()}");
+    println(f"after {r.strong_count()} {hs.len()} {m.len()} {copy.n}");
+}

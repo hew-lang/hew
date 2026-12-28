@@ -1232,14 +1232,31 @@ fn measure_compile_phase(phase: &str, elapsed: std::time::Duration) {
 /// objects. It sits beside `output` so that a requested artefact moves out of
 /// it by a rename on the same file system.
 pub(crate) struct Intermediates {
-    // Removed before the interrupt watch ends.
-    dir: tempfile::TempDir,
+    dir: Option<tempfile::TempDir>,
+    /// The output's directories that this build created, deepest first. A
+    /// build that publishes nothing leaves them empty, and they go with it.
+    created: Vec<PathBuf>,
     _interrupts: Option<process::BuildInterrupts>,
 }
 
 impl Intermediates {
     pub(crate) fn path(&self) -> &Path {
-        self.dir.path()
+        self.dir
+            .as_ref()
+            .expect("the directory lives until drop")
+            .path()
+    }
+}
+
+impl Drop for Intermediates {
+    fn drop(&mut self) {
+        // Removed before the interrupt watch ends.
+        drop(self.dir.take());
+        for dir in &self.created {
+            if std::fs::remove_dir(dir).is_err() {
+                break;
+            }
+        }
     }
 }
 
@@ -1257,6 +1274,11 @@ pub(crate) fn intermediate_dir(output: &Path) -> Result<Intermediates, DiagChann
             ),
         ))
     };
+    let created = parent
+        .ancestors()
+        .take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists())
+        .map(Path::to_path_buf)
+        .collect::<Vec<_>>();
     std::fs::create_dir_all(parent).map_err(|error| cannot("prepare", error))?;
     // A build inside a watched directory, as `hew run` makes, goes with it.
     let armed = (!process::build_interrupts_watched()).then(process::BuildInterrupts::arm);
@@ -1266,7 +1288,8 @@ pub(crate) fn intermediate_dir(output: &Path) -> Result<Intermediates, DiagChann
         .map_err(|error| cannot("create", error))?;
     let interrupts = armed.map(|armed| armed.watch(dir.path()));
     Ok(Intermediates {
-        dir,
+        dir: Some(dir),
+        created,
         _interrupts: interrupts,
     })
 }

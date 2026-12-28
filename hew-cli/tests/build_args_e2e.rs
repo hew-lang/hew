@@ -399,3 +399,22 @@ fn an_interrupted_build_leaves_no_intermediate_directory() {
     assert_eq!(builds(), Vec::<String>::new());
     assert!(!out.join("large").exists());
 }
+
+/// A build that fails leaves no output directory that it made itself.
+#[test]
+fn a_failed_build_leaves_no_output_directory_behind() {
+    let directory = support::tempdir();
+    let dir = directory.path();
+    std::fs::write(
+        dir.join("bad.hew"),
+        "fn main() { let x: i64 = \"text\"; }\n",
+    )
+    .unwrap();
+    let output = support::bounded_hew_command(
+        ["build", "bad.hew", "-o", "out/nested/bad"],
+        dir,
+        "failed build",
+    );
+    assert!(!output.status.success(), "{}", describe_output(&output));
+    assert!(!dir.join("out").exists(), "{}", describe_output(&output));
+}

@@ -7158,8 +7158,14 @@ is rejected (§3.7.8). Actor state is not shared mutable capture storage.
 
 An unbound `fork` gives up direct access to the result, but its parent still
 drains the child. It is not detached work, and discarding its handle does not
-suppress a structured fault. When the child's result is a Result, a bare
-`fork` statement is `E_RESULT_DROPPED`: await the task, or write
+suppress a structured fault. A child leaves its scope once it has finished
+and its handle is gone, whether or not the scope forks again: an awaited
+child leaves when its await ends, and a discarded child releases its result
+as it finishes. A `close` that fails there is reported when the scope exits.
+A child that failed stays until the scope reports its fault, and a discarded
+result whose release can suspend is released at the scope's exit. When the
+child's result is a Result, a bare `fork` statement is `E_RESULT_DROPPED`:
+await the task, or write
 `let _ = fork call();` to record a deliberate discard. A forked actor call
 whose handler declares no failure is exempt, because the runtime reports an
 actor that crashes.

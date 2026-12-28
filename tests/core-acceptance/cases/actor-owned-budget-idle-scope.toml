@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-owned-budget-idle-scope"
+intent = "A handler that forks a burst and then only waits stops charging the burst's discarded results once they finish, without another fork; a handle kept across the burst still takes its result, and a child failing afterwards still reaches its scope's failure handler or fails its handler."
+source = "cases/actor-owned-budget-idle-scope.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "6042\na child failed after the burst\nthe failing child failed its handler\n"
+exit = 1

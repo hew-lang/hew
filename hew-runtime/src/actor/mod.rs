@@ -1336,6 +1336,12 @@ pub struct HewActor {
     /// requests cancellation, and the resumed activation publishes `Crashed`
     /// only after it has cleared [`Self::checked_invocation`].
     pub pending_external_trap_code: AtomicI32,
+
+    /// Ends of this actor that are terminal but not yet published to its
+    /// supervisor. Only an actor without a native completion counts them: its
+    /// supervisor's teardown has nothing else that says the publication,
+    /// which reads the supervisor, is over.
+    pub ends_unpublished: std::sync::atomic::AtomicU32,
     /// Per-actor parse/FFI last-error slots (lazy; zero heap allocation until
     /// an error is recorded). Appended at the tail so codegen-mirrored offsets
     /// (`id`, `state`) remain fixed.

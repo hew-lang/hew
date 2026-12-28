@@ -751,6 +751,7 @@ mod tests {
             checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
             #[cfg(not(target_arch = "wasm32"))]
             pending_external_trap_code: AtomicI32::new(0),
+            ends_unpublished: std::sync::atomic::AtomicU32::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),

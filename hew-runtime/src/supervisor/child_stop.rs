@@ -256,7 +256,10 @@ impl ChildStop {
                 // No terminate callback is still running.
                 let callback_done = !child.terminate_called.load(Ordering::Acquire)
                     || child.terminate_finished.load(Ordering::Acquire);
-                callback_done && actor_is_supervisor_quiescent(self.child)
+                // Its end, if it ended by itself, has reached this supervisor:
+                // the publication reads the supervisor a finished stop frees.
+                let published = child.ends_unpublished.load(Ordering::Acquire) == 0;
+                callback_done && actor_is_supervisor_quiescent(self.child) && published
             },
             |completion| completion.is_finished(),
         )
@@ -357,4 +360,87 @@ fn arm_stop_bound(
         return None;
     }
     Some((wheel, timer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where the crashed child's end stands: 1 once it is terminal and about
+    /// to reach its supervisor, 2 once it may.
+    static END: (Mutex<u8>, Condvar) = (Mutex::new(0), Condvar::new());
+
+    thread_local! {
+        /// Whether this thread carries the crash.
+        static CARRIES_END: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn end_is_at(stage: u8) {
+        *END.0.lock_or_recover() = stage;
+        END.1.notify_all();
+    }
+
+    fn wait_for_end_at(stage: u8) {
+        let (at, moved) = &END;
+        let (_at, wait) = moved
+            .wait_timeout_while(
+                at.lock_or_recover(),
+                std::time::Duration::from_secs(30),
+                |at| *at != stage,
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!wait.timed_out(), "the end never reached stage {stage}");
+    }
+
+    fn hold_the_end(event: std::ffi::c_int) {
+        if event == actor::HEW_ACTOR_CRASH_TEARDOWN_AFTER_EXIT_PROPAGATION && CARRIES_END.get() {
+            end_is_at(1);
+            wait_for_end_at(2);
+        }
+    }
+
+    /// A child with no native completion crashes on another thread, which is
+    /// held after the child is terminal and before it tells its supervisor.
+    /// The child's stop is not finished until that publication has returned:
+    /// it reads the supervisor, which a finished stop lets its owner free.
+    #[test]
+    fn a_stop_of_a_crashed_child_waits_for_its_end_to_reach_the_supervisor() {
+        struct Child(*mut HewActor);
+        // SAFETY: the test keeps the actor live until both threads are done.
+        unsafe impl Send for Child {}
+
+        let _runtime = crate::runtime_test_guard();
+        let _scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+        end_is_at(0);
+        // SAFETY: an empty actor owns no state.
+        let child = unsafe { actor::hew_actor_spawn(ptr::null_mut(), 0, None) };
+        actor::hew_actor_set_crash_teardown_order_hook(Some(hold_the_end));
+        let carried = Child(child);
+        let (held, stop) = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let carried = carried;
+                CARRIES_END.set(true);
+                // SAFETY: the test keeps the actor live through the trap.
+                unsafe {
+                    actor::hew_actor_trap(carried.0, crate::internal::types::HEW_TRAP_USER_PANIC);
+                }
+            });
+            wait_for_end_at(1);
+            // SAFETY: the test owns the live child, which no slot holds.
+            let stop = unsafe { ChildStop::begin(child, 0, None, None, None, None) };
+            let held = stop.finished();
+            end_is_at(2);
+            (held, stop)
+        });
+        actor::hew_actor_set_crash_teardown_order_hook(None);
+        let published = stop.finished();
+        drop(stop);
+        // SAFETY: the crash has ended and nothing else holds the actor.
+        unsafe { actor::hew_actor_free(child) };
+        assert_eq!(
+            (held, published),
+            (false, true),
+            "(finished while the end was held, finished once it was published)"
+        );
+    }
 }

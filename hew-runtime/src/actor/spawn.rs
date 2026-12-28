@@ -276,6 +276,7 @@ fn build_spawned_actor(
         parked_ask_channel: AtomicPtr::new(std::ptr::null_mut()),
         checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
         pending_external_trap_code: AtomicI32::new(0),
+        ends_unpublished: std::sync::atomic::AtomicU32::new(0),
         native: config.native,
         parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
         state_lock: ActorStateLock::new(),

@@ -2765,6 +2765,27 @@ unsafe fn publish_owned_crash_ruling(
     }
 }
 
+/// Move `a` to `terminal` with `error_code`, unless it is already terminal.
+/// Whether this call made the move.
+fn claim_terminal(a: &HewActor, terminal: i32, error_code: i32) -> bool {
+    loop {
+        let current = a.actor_state.load(Ordering::Acquire);
+        if current == HewActorState::Stopped as i32 || current == HewActorState::Crashed as i32 {
+            return false;
+        }
+        a.error_code.store(error_code, Ordering::Release);
+        if a.actor_state
+            .compare_exchange(current, terminal, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            // This terminal edge has consumed any deferred request. The
+            // scheduler may now only observe its already-published terminal.
+            a.pending_external_trap_code.store(0, Ordering::Release);
+            return true;
+        }
+    }
+}
+
 /// Implementation seam for [`hew_actor_trap`].
 ///
 /// Tests use `OmitForTest` to omit only the queued-mailbox reclaim edge.
@@ -2823,21 +2844,11 @@ pub(crate) unsafe fn hew_actor_trap_inner(
     // `HEW_TRAP_ACTOR_SEND_FAILED`, so the codes agree; a second site with its
     // own code would need state and code packed into one atomic claimed by a
     // single compare_exchange.
-    loop {
-        let current = a.actor_state.load(Ordering::Acquire);
-        if current == HewActorState::Stopped as i32 || current == HewActorState::Crashed as i32 {
-            return;
-        }
-        a.error_code.store(error_code, Ordering::Release);
-        if a.actor_state
-            .compare_exchange(current, terminal, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            // This terminal edge has consumed any deferred request. The
-            // scheduler may now only observe its already-published terminal.
-            a.pending_external_trap_code.store(0, Ordering::Release);
-            break;
-        }
+    // Counted before the terminal state shows, so a supervisor that finds
+    // this actor ended also finds its end still to be published.
+    let _unpublished = a.native.is_none().then(|| UnpublishedEnd::begin(a));
+    if !claim_terminal(a, terminal, error_code) {
+        return;
     }
     // A supervisor adopting this actor concurrently refuses it only once it
     // sees the terminal state; otherwise its edge is visible past this fence.
@@ -2944,6 +2955,25 @@ pub(crate) unsafe fn hew_actor_trap_inner(
         // SAFETY: legacy terminal publication retains the same supervisor
         // lifetime through this tail as the original trap activation.
         unsafe { notice.publish_terminal_notification(None) };
+    }
+}
+
+/// One end of an actor without a native completion, from before its terminal
+/// state shows until its publication to the supervisor has returned.
+struct UnpublishedEnd<'a>(&'a HewActor);
+
+impl<'a> UnpublishedEnd<'a> {
+    fn begin(actor: &'a HewActor) -> Self {
+        actor.ends_unpublished.fetch_add(1, Ordering::AcqRel);
+        Self(actor)
+    }
+}
+
+impl Drop for UnpublishedEnd<'_> {
+    fn drop(&mut self) {
+        self.0.ends_unpublished.fetch_sub(1, Ordering::AcqRel);
+        // A teardown that waited on this publication looks again.
+        crate::program_end::idle_edge();
     }
 }
 

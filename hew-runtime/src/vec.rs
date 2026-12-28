@@ -428,6 +428,10 @@ unsafe fn validate_bitcopy_layout_operation(v: *const HewVec, layout: *const Hew
 
 /// Create a new `HewVec` with the given element size.
 ///
+/// The vector has no element descriptor, so a `#[max_heap]` actor that
+/// receives it traps with `HeapExceeded`; use
+/// [`hew_vec_new_with_elem_layout`] for a vector Hew code may hold.
+///
 /// # Safety
 ///
 /// The returned pointer must eventually be freed with [`hew_vec_free`].

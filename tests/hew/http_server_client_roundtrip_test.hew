@@ -8,6 +8,8 @@ import std.net.http.client;
 
 import std.net.http.server as http;
 
+import std.os;
+
 /// The `Client` runs the blocking outbound request on its own worker; the test
 /// thread serves the single request. `status`/`body` are read back via asks
 /// that the mailbox necessarily processes AFTER `fetch` completes.
@@ -65,13 +67,28 @@ fn test_server_client_roundtrip_returns_200_and_echoes_path() {
     }
 }
 
+/// Another process can take an ephemeral port as soon as it is released, so a
+/// port that this test binds twice comes from below their range.
+fn listen_below_ephemeral_ports(limits: http.Limits) -> http.Server {
+    var port = 6100 + os.pid() % 800;
+    loop {
+        match http.listen_with(f"127.0.0.1:{port}", limits) {
+            .Ok(server) => return server,
+            .Err(NetError.AddressInUse(_)) => {
+                port += 1;
+            }
+            .Err(error) => panic(f"listen: {error}"),
+        }
+    }
+}
+
 fn configured_listeners() fails net.NetError {
     let limits = http.Limits {
         max_connections: 64,
         request_timeout: 3s,
         max_connection_age: .Some(15s),
     };
-    let first = http.listen_with("127.0.0.1:0", limits)?;
+    let first = listen_below_ephemeral_ports(limits);
     let second = http.listen_with("127.0.0.1:0", limits)?;
     assert(first.port() != second.port());
     let addr = f"127.0.0.1:{first.port()}";

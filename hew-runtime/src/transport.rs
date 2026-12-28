@@ -3213,15 +3213,7 @@ mod tests {
             "HEW_RUNTIME_TCP_COUNTERS_ERRORS",
             || {
                 let _guard = crate::runtime_test_guard();
-                let unused_listener =
-                    TcpListener::bind("127.0.0.1:0").expect("bind unused-port probe listener");
-                let unused_addr = unused_listener
-                    .local_addr()
-                    .expect("read unused-port probe addr");
-                drop(unused_listener);
-
-                let connect_addr =
-                    CString::new(unused_addr.to_string()).expect("addr contains no interior nuls");
+                let connect_addr = CString::new("127.0.0.1:1").unwrap();
                 let before_connect = tcp_counters_snapshot();
                 // SAFETY: `connect_addr` is a valid address string.
                 let result = unsafe { hew_tcp_connect(connect_addr.as_ptr()) };

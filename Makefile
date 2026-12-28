@@ -28,7 +28,7 @@
 # line; scripts/make-help.py renders them and refuses a malformed annotation.
 # ============================================================================
 
-.PHONY: all build bootstrap install-hooks help shell-script-lint test-install-version-resolution actionlint hew hew-debug hew-native shared-host-debug observe-functional-test observe-protocol-generate observe-protocol-check mqtt-broker-e2e libhew-link-race-test runtime stdlib wasm-runtime wasm wasm-capability wasm-capability-check playground-manifest playground-manifest-check sandbox-fixtures sandbox-fixtures-check sandbox-fixtures-record sandbox-vm-deps sandbox-vm-test sandbox-parity playground-check playground-wasi-check preflight ci-local-linux release licenses licenses-check dependency-policy release-checks baselines baselines-check
+.PHONY: all build bootstrap install-hooks pre-push help shell-script-lint test-install-version-resolution actionlint hew hew-debug hew-native shared-host-debug observe-functional-test observe-protocol-generate observe-protocol-check mqtt-broker-e2e libhew-link-race-test runtime stdlib wasm-runtime wasm wasm-capability wasm-capability-check playground-manifest playground-manifest-check sandbox-fixtures sandbox-fixtures-check sandbox-fixtures-record sandbox-vm-deps sandbox-vm-test sandbox-parity playground-check playground-wasi-check preflight ci-local-linux release licenses licenses-check dependency-policy release-checks baselines baselines-check
 .PHONY: test test-strict test-cabi test-compiler-pipeline test-pkg-import test-package-install test-runtime-unit test-hew-ratchet test-o2-differential o2-differential-selftest test-release-lib-link asan tsan miri lint lint-rust structural-lint structural-lint-bootstrap-install test-ast-grep-contract stdlib-errno-gate hew-fmt-check hew-fmt-fidelity test-build-harness core-acceptance
 .PHONY: test-packaged-sdk
 .PHONY: stdlib-user-build-clean
@@ -244,7 +244,7 @@ MAKEFILE_ROOT := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
 # input. Keep shared targets tied to the checkout selected by this invocation.
 # Only release/packaging goals track working-tree dirty state via git status so
 # ordinary dev builds avoid dirty/clean rebuild churn between cargo and make.
-HEW_BUILD_TRACK_DIRTY ?= $(if $(filter release release-host release-smoke-artifacts assemble-release dev-dist pre-release test-release-lib-link live-release-artifacts live-sdk-release stage-release-package install,$(MAKECMDGOALS)),1,0)
+HEW_BUILD_TRACK_DIRTY ?= $(if $(filter release release-host assemble-release dev-dist pre-release test-release-lib-link live-release-artifacts live-sdk-release stage-release-package install,$(MAKECMDGOALS)),1,0)
 include $(dir $(firstword $(MAKEFILE_LIST)))scripts/build-source-identity.mk
 
 # Cargo profile directory names.
@@ -1102,6 +1102,9 @@ wasi-actor-lifecycle-check: wasm-runtime hew-native wasi-actor-drain-check ## Te
 # stays opt-in locally because Playwright Chromium/WebKit browsers are provisioned
 # only in CI's `wasm-host` job.
 .NOTPARALLEL: preflight
+pre-push: ## Check: what the pre-push hook checks: commit messages, formatting, Clippy and seeds
+	@bash scripts/pre-push-ci-preflight.sh </dev/null
+
 preflight: actionlint lint test-tooling wasm-host-test ci-shard-1 ci-shard-2 ci-shard-3 ## Develop: run unconditional local branch gates
 	@:
 
@@ -1314,7 +1317,7 @@ assemble: require-host-cargo-target | hew assemble-host-debug libhew-cross-relea
 
 # Host release product. Other release gates and scripts consume this target
 # instead of repeating its Cargo package/profile selection.
-.PHONY: release-compiler release-host release-smoke-artifacts
+.PHONY: release-compiler release-host
 # Full LTO exhausted the 14 GiB FreeBSD builder. Bound concurrent ThinLTO
 # work for the compiler only. The shipped archive has its own profile.
 RELEASE_COMPILER_FLAGS = $(if $(filter x86_64-unknown-freebsd,$(HOST_TRIPLE)),--config 'profile.release.lto="thin"' --jobs 2)
@@ -1323,11 +1326,6 @@ release-compiler: require-host-cargo-target
 
 release-host: release-compiler
 	$(RELEASE_LIB_BUILD) "$(RELEASE_LIBHEW)" -- cargo build -p hew-lib --profile release-lib $(CARGO_TARGET_FLAG)
-
-# Build the native smoke compiler and archive together in a single profile.
-RELEASE_SMOKE_PROFILE ?= release
-release-smoke-artifacts: require-host-cargo-target ## Release: build the compiler and runtime for native smoke
-	cargo build -p hew-cli -p hew-lib --profile "$(RELEASE_SMOKE_PROFILE)" $(CARGO_TARGET_FLAG)
 
 # Build everything in release mode and repoint the build/ symlinks. Cargo's
 # workspace config owns platform defaults while allowing caller overrides.

@@ -97,6 +97,12 @@ make test                                   # whole workspace, ratcheted
 make preflight                              # the local equivalent of Linux CI
 ```
 
+Before every push, `make pre-push` checks commit messages, formatting, Clippy
+on the changed crates and the fuzz seeds, and names the sibling repositories
+the change affects; run `make preflight` in each of those. The pre-push hook
+runs the same script (`make install-hooks`, which `scripts/dev-setup.sh` does
+for you).
+
 Before a pull request, run the focused tests, `make lint` and
 `make test-affected`. Leave the whole suite to CI, which runs it on main;
 run `make test` or `make preflight` for changes that reach across crates in

@@ -1082,28 +1082,10 @@ fn service_payloads_are_named_by_their_declaration_alone() {
     );
 }
 
-#[test]
-fn wire_emit_leaves_out_skipped_fields_and_the_types_only_they_name() {
-    let root = support::tempdir();
-    for module in ["orders", "audit"] {
-        std::fs::write(
-            root.path().join(format!("{module}.hew")),
-            "#[wire] pub type Event { value: i64 @1; }",
-        )
-        .unwrap();
-    }
-    let path = root.path().join("server.hew");
-    std::fs::write(
-        &path,
-        r"import orders; import audit;
-#[wire] type Carrier { order: orders.Event @1; #[serial(skip)] cache: Option<audit.Event> @2; }
-actor Store { #[wire] receive fn put(value: Carrier) -> i64 { value.order.value } }
-",
-    )
-    .unwrap();
+fn emit_to(server: &Path, client: &Path) {
     let output = Command::new(hew_binary())
         .args(["wire", "emit"])
-        .arg(&path)
+        .arg(server)
         .args(["--actor", "Store"])
         .current_dir(repo_root())
         .output()
@@ -1113,11 +1095,72 @@ actor Store { #[wire] receive fn put(value: Carrier) -> i64 { value.order.value 
         "{}",
         support::describe_output(&output)
     );
-    let source = String::from_utf8(output.stdout).unwrap();
+    std::fs::write(client, output.stdout).unwrap();
+}
+
+fn assert_compatible(current: &Path, baseline: &Path) {
+    let output = check_paths(current, baseline);
     assert!(
-        source.contains("order: Event @1") && !source.contains("cache"),
-        "{source}"
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
     );
+}
+
+#[test]
+fn wire_emit_leaves_out_skipped_fields_and_keeps_the_other_numbers() {
+    let root = support::tempdir();
+    for module in ["orders", "audit"] {
+        std::fs::write(
+            root.path().join(format!("{module}.hew")),
+            "#[wire] pub type Event { value: i64 @1; }",
+        )
+        .unwrap();
+    }
+    // A skipped field first and another in the middle. The first names a
+    // type whose name the contract already uses.
+    let server = root.path().join("server.hew");
+    std::fs::write(
+        &server,
+        r"import orders; import audit;
+#[wire] type Carrier {
+    #[serial(skip)] cache: Option<audit.Event> @1;
+    order: orders.Event @2;
+    #[serial(skip)] note: Option<string> @3;
+    n: i64 @4;
+}
+actor Store { #[wire] receive fn put(value: Carrier) -> i64 { value.n } }
+",
+    )
+    .unwrap();
+    let client = root.path().join("client.hew");
+    emit_to(&server, &client);
+    assert_compatible(&client, &server);
+    assert_compatible(&server, &client);
+}
+
+#[test]
+fn a_client_emitted_from_a_skipped_field_admits_the_field_made_optional() {
+    let root = support::tempdir();
+    let server = root.path().join("server.hew");
+    let provider = |cache: &str| {
+        std::fs::write(
+            &server,
+            format!(
+                "#[wire] type Carrier {{ {cache} n: i64 @2; }}
+actor Store {{ #[wire] receive fn put(value: Carrier) -> i64 {{ value.n }} }}
+"
+            ),
+        )
+        .unwrap();
+    };
+    provider("#[serial(skip)] cache: Option<string> @1;");
+    let client = root.path().join("client.hew");
+    emit_to(&server, &client);
+    // The provider starts sending the field. A client built from the first
+    // emit has no claim on @1, so it is still compatible.
+    provider("cache: Option<string> @1 optional;");
+    assert_compatible(&server, &client);
 }
 
 #[test]

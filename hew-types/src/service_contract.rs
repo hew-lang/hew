@@ -23,7 +23,7 @@ impl Payloads {
     fn record(&mut self, defs: &DefTable, ty: &ResolvedTy) {
         let children = match ty {
             ResolvedTy::Named { head, args, .. } => {
-                if let crate::TypeHead::Nominal(nominal) | crate::TypeHead::Actor(nominal) = head {
+                if let crate::TypeHead::Nominal(nominal) = head {
                     self.0
                         .entry(defs.name(nominal.id.declaration()))
                         .or_default()
@@ -54,10 +54,9 @@ impl Payloads {
     pub fn collect(&mut self, ty: &ResolvedTy, facts: &TypeFactService) {
         let children = match ty {
             ResolvedTy::Named { head, args, .. } => {
-                if let crate::TypeHead::Nominal(nominal) | crate::TypeHead::Actor(nominal) = head {
+                if let crate::TypeHead::Nominal(nominal) = head {
                     let name = facts.defs().name(nominal.id.declaration());
-                    let first = self.0.entry(name).or_default().insert(nominal.id);
-                    if first && matches!(head, crate::TypeHead::Nominal(_)) {
+                    if self.0.entry(name).or_default().insert(nominal.id) {
                         for member in encoded_members(ty, nominal.id, facts) {
                             self.collect(&member, facts);
                         }
@@ -212,32 +211,23 @@ fn encoded_members(
     facts: &TypeFactService,
 ) -> Vec<ResolvedTy> {
     let layout = facts.context().serial_layout(id);
-    let member = |index: usize| layout.and_then(|layout| layout.members.get(index));
-    let skipped = |member: Option<&crate::data_shape::SerialMember>| {
-        member.is_some_and(|member| member.flags & hew_codec::Member::SKIP != 0)
+    let skipped = |index: usize| {
+        layout
+            .and_then(|layout| layout.members.get(index))
+            .is_some_and(|member| member.flags & hew_codec::Member::SKIP != 0)
     };
     if let Ok((_, fields)) = facts.record_fields(ty) {
         return fields
             .into_iter()
             .enumerate()
-            .filter(|(index, _)| !skipped(member(*index)))
+            .filter(|(index, _)| !skipped(*index))
             .map(|(_, (_, ty))| ty)
             .collect();
     }
     if let Ok(variants) = facts.data_variants(ty) {
         return variants
             .into_iter()
-            .enumerate()
-            .flat_map(|(index, variant)| {
-                variant
-                    .fields
-                    .into_iter()
-                    .enumerate()
-                    .filter(move |(field, _)| {
-                        !skipped(member(index).and_then(|member| member.fields.get(*field)))
-                    })
-                    .map(|(_, (_, ty))| ty)
-            })
+            .flat_map(|variant| variant.fields.into_iter().map(|(_, ty)| ty))
             .collect();
     }
     facts

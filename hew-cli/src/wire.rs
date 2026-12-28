@@ -624,7 +624,7 @@ fn wire_data_program(
             projected_type(ty, defs, data.type_params.as_deref().unwrap_or_default())
         };
         let ty = declaration_type(id, facts)?;
-        let skipped = |index, field| skipped_member(facts, id, index, field);
+        let skipped = |index| skipped_member(facts, id, index);
         match data.kind {
             TypeDeclKind::Struct => {
                 let (_, fields) = facts.record_fields(&ty)?;
@@ -647,18 +647,14 @@ fn wire_data_program(
                     *doc_comment = None;
                     *ty = project(&resolved)?;
                 }
-                let mut index = 0;
-                data.body.retain(|_| {
-                    index += 1;
-                    !skipped(index - 1, None)
-                });
+                drop_skipped_fields(&mut data, &skipped)?;
             }
             TypeDeclKind::Enum => {
                 let variants = facts.data_variants(&ty)?;
                 if variants.len() != data.body.len() {
                     return Err(format!("missing checked variants of `{name}`"));
                 }
-                for (index, (item, resolved)) in data.body.iter_mut().zip(variants).enumerate() {
+                for (item, resolved) in data.body.iter_mut().zip(variants) {
                     let TypeBodyItem::Variant(variant) = item else {
                         return Err(format!("expected variant in `{name}`"));
                     };
@@ -671,9 +667,7 @@ fn wire_data_program(
                         VariantKind::Struct(
                             fields
                                 .into_iter()
-                                .enumerate()
-                                .filter(|(field, _)| !skipped(index, Some(*field)))
-                                .map(|(_, (name, ty))| {
+                                .map(|(name, ty)| {
                                     Ok((hew_parser::ast::Ident::new(&name), project(&ty)?))
                                 })
                                 .collect::<Result<_, String>>()?,
@@ -696,21 +690,46 @@ fn wire_data_program(
     Ok(output)
 }
 
+/// Drop each skipped field with its wire metadata, and write every remaining
+/// number out so the fields after a gap keep theirs. The gap stays open, as
+/// in the provider's contract.
+fn drop_skipped_fields(data: &mut TypeDecl, skipped: &dyn Fn(usize) -> bool) -> Result<(), String> {
+    let mut meta = data
+        .wire
+        .as_mut()
+        .map(|wire| std::mem::take(&mut wire.field_meta).into_iter());
+    if meta
+        .as_ref()
+        .is_some_and(|meta| meta.len() != data.body.len())
+    {
+        return Err(format!("missing wire numbers of `{}`", data.name));
+    }
+    let mut kept = Vec::new();
+    for (index, item) in std::mem::take(&mut data.body).into_iter().enumerate() {
+        let field = meta.as_mut().and_then(Iterator::next);
+        if skipped(index) {
+            continue;
+        }
+        data.body.push(item);
+        kept.extend(field.map(|mut field| {
+            field.field_number_explicit = true;
+            field
+        }));
+    }
+    if let Some(wire) = &mut data.wire {
+        wire.field_meta = kept;
+    }
+    Ok(())
+}
+
 /// A `#[serial(skip)]` member never crosses the wire, so the public copy
 /// leaves it out with whatever types it names.
-fn skipped_member(
-    facts: &TypeFactService,
-    id: hew_types::NominalId,
-    index: usize,
-    field: Option<usize>,
-) -> bool {
-    let layout = facts.context().serial_layout(id);
-    let member = layout.and_then(|layout| layout.members.get(index));
-    let member = match field {
-        Some(field) => member.and_then(|member| member.fields.get(field)),
-        None => member,
-    };
-    member.is_some_and(|member| member.flags & hew_codec::Member::SKIP != 0)
+fn skipped_member(facts: &TypeFactService, id: hew_types::NominalId, index: usize) -> bool {
+    facts
+        .context()
+        .serial_layout(id)
+        .and_then(|layout| layout.members.get(index))
+        .is_some_and(|member| member.flags & hew_codec::Member::SKIP != 0)
 }
 
 // Preserve generic binders and construct local references from the checked

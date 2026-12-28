@@ -91,7 +91,9 @@
   monitor's repeated registration, which nothing then took back.
 - **Registry packages with Rust code compile once.** Every `hew run` compiled
   their crate and all its dependencies again. When the installed Rust version is
-  wrong, the error now names a fix you can apply.
+  wrong, the error now names a fix you can apply. The first build says
+  that it is compiling the crate, and Cargo's own output appears only if it
+  fails. For a crate of your own, Cargo's output appears as it is written.
 
 ## [0.15.0-rc1] - 2026-12-27
 

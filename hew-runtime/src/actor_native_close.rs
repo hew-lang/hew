@@ -588,6 +588,11 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
     // before `stopped` can return, so no observer then reaches it.
     // SAFETY: terminal cleanup is complete and the caller retains the actor.
     unsafe { crate::actor::retire_terminal_runtime_actor(actor) };
+    #[cfg(test)]
+    crate::supervisor::order_hooks::hit(
+        crate::supervisor::order_hooks::Point::ActorEnd,
+        usize::try_from(actor_id).unwrap_or(usize::MAX),
+    );
     completion.finish(result);
 }
 

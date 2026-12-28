@@ -105,6 +105,8 @@ pub(super) unsafe fn restart_children_for_strategy(
         // SAFETY: no roster reference crosses cancellation/escalation.
         return unsafe { group_restart_ruling(sup, false, record) };
     }
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::Take, sup as usize);
     // SAFETY: the caller keeps `sup` live; the guard ends with this statement.
     let pending = unsafe { &(*sup).roster }
         .lock_or_recover()
@@ -328,6 +330,8 @@ pub(super) unsafe fn return_group_restart(sup: *mut HewSupervisor, mut group: Pe
         group.stops_can_advance(),
         group.readiness.is_ready()
     );
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::GroupReturning, sup as usize);
     let (abandoned, look_again) = {
         // SAFETY: the caller keeps `sup` live; the guard ends with this block.
         let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
@@ -357,6 +361,8 @@ unsafe fn advance_native_construction(
     mut group: PendingGroupRestart,
 ) -> GroupStep {
     let complete = loop {
+        #[cfg(test)]
+        order_hooks::hit(order_hooks::Point::Constructing, sup as usize);
         group.readiness.clear();
         let restarting = crate::exit_status::restarting(
             group.failures.iter().map(|(_, record)| *record).collect(),
@@ -408,6 +414,8 @@ unsafe fn advance_native_construction(
         wake_restart_waiters(sup);
         return GroupStep::Done(None);
     }
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::Built, sup as usize);
     let overtaken = group
         .construction
         .take()
@@ -764,6 +772,8 @@ fn stop_detached_nested_supervisor(
         // SAFETY: the claim above is the unique teardown authority.
         unsafe { finish_claimed_supervisor(child, false, teardown) };
     }
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::NestedStopBegun, parent as usize);
 }
 
 /// Spawn every role of a group restart; whether all of them came back.

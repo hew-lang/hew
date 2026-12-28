@@ -2382,6 +2382,8 @@ fn escalate_to_parent(sup: *mut HewSupervisor, record: FaultRecord) -> bool {
     let sup_actor_id = supervisor_actor_id(sup);
     // SAFETY: the child retains its parent through this synchronous handoff.
     let accepted = unsafe { admit_child_event(parent, ConstructionEvent::Escalated(event)) };
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::EscalationSent, parent as usize);
 
     // Observability (read-only side effect, AFTER the escalation decision and
     // dispatch): record that this supervisor escalated to its parent. Never
@@ -3079,9 +3081,13 @@ mod child;
 mod child_stop;
 mod crash;
 mod declaration;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod escalation_order_tests;
 mod lifecycle;
 mod member;
 mod native;
+#[cfg(test)]
+pub(crate) mod order_hooks;
 mod restart;
 mod role;
 mod role_book;

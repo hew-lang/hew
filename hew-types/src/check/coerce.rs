@@ -1162,6 +1162,13 @@ impl Checker {
                     ) {
                         continue;
                     }
+                    self.effect_graph.erased_methods.insert(
+                        (
+                            SpanKey::in_module(span, self.current_module_idx),
+                            selection.declaration,
+                        ),
+                        (self.effect_graph.current_body.clone(), substitution.clone()),
+                    );
                     self.record_generic_instantiation_site(
                         self.current_callable_declaration(),
                         selection.declaration,

@@ -65,6 +65,8 @@ pub(crate) struct HeldValue {
     candidates: IndirectCallCandidates,
     /// The binding's name. A temporary has none.
     pub(crate) name: Option<String>,
+    /// The binding's value was moved away before the `yield`.
+    moved: bool,
     pub(crate) suspension: super::SpanKey,
 }
 
@@ -200,6 +202,7 @@ impl Checker {
                 ty: binding.ty.clone(),
                 candidates: binding.value_candidates.clone(),
                 name: Some(name.to_string()),
+                moved: binding.is_moved,
                 suspension: suspension.clone(),
             });
         }
@@ -227,6 +230,7 @@ impl Checker {
                 ty: ty.clone(),
                 candidates: candidates.clone(),
                 name: None,
+                moved: false,
                 suspension: suspension.clone(),
             }));
         // The yielded value leaves the frame; what built it stays.
@@ -238,6 +242,7 @@ impl Checker {
                     ty: value.ty.clone(),
                     candidates: candidates(&value.site),
                     name: None,
+                    moved: false,
                     suspension: suspension.clone(),
                 }),
         );
@@ -952,13 +957,14 @@ impl Checker {
             let at = &held.suspension;
             let module = self.expr_type_source_modules.get(at).cloned().flatten();
             if let Some(name) = &held.name {
-                error = error.with_note_source(
-                    at.start..at.end,
-                    format!("`{name}` is in scope at this `yield`"),
-                    module,
-                );
+                let note = if held.moved {
+                    format!("`{name}` was moved earlier and is still in scope at this `yield`")
+                } else {
+                    format!("`{name}` is in scope at this `yield`")
+                };
+                error = error.with_note_source(at.start..at.end, note, module);
                 error.suggestions.push(format!(
-                    "end the scope of `{name}` before the `yield` by declaring and using it in a block, as in `{{ let {name} = ...; ... }}`"
+                    "declare and use `{name}` in an inner block, as in `{{ let {name} = ...; ... }}`, or in a helper function, so that it is out of scope before the `yield`"
                 ));
             } else {
                 error = error.with_note_source(

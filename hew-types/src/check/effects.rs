@@ -310,6 +310,10 @@ enum ObligationSlot {
     },
 }
 
+/// The body that coerces a value to a trait object, and the type arguments
+/// the coercion gives the impl of a method in the object's table.
+pub(super) type ErasedMethod = (Option<EffectBody>, HashMap<crate::ParamHead, Ty>);
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct EffectGraph {
     /// The checked trait body and its substitutions for each materialized default.
@@ -317,6 +321,11 @@ pub(super) struct EffectGraph {
     /// Generic value construction is an instantiation, but does not
     /// execute the body or contribute its effect to the enclosing code.
     pub(super) value_uses: HashMap<SpanKey, crate::DefId>,
+    /// The impl methods a coercion to a trait object puts in the object's
+    /// table, with the body that coerces and the impl's type arguments
+    /// there. The table instantiates each method whether or not a call
+    /// reaches it.
+    pub(super) erased_methods: HashMap<(SpanKey, crate::DefId), ErasedMethod>,
     pub(super) argument_sites: HashMap<(SpanKey, usize), SpanKey>,
     /// Diagnostic context only. The ordinary callable qualifiers enforce
     /// the predicate contract, including through forwarded arguments.

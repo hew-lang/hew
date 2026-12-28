@@ -51,6 +51,10 @@
   that type. Every instance the recursion builds is checked, through one
   function, two, a closure or a trait method, and so is a callback passed
   where a `fn[nowait]` is expected.
+- A generic impl method that a trait object's table holds is checked for
+  `Send` and waiting in the instance each coercion builds. `let w: dyn Walk =
+Holder { x: Rc.new(1) };` is refused when `Holder<T>`'s `walk` sends a
+  generator holding the `Rc`, whether or not a call names that method.
 - A generator that keeps a value alive at a `yield` on some path only, or in
   a temporary of the statement around the `yield`, is no longer `Send` when
   that value is not. The error names the binding, its type and the `yield`.

@@ -176,17 +176,38 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   each temporary of a statement that has not finished there. A binding counts
   even when its value was moved away earlier in the same scope, so a generator
   that hands its only `Rc` to a callee before the `yield`, or on one branch,
-  can no longer cross to a task or an actor (`E_NOT_SEND`). End the scope in a
-  block before the `yield`, as in
-  `let n = { let r = Rc.new(1); r.get() }; yield n;`. A binding that a
-  `yield r;` reads counts too: yield the result of a call instead, as in
-  `yield Rc.new(1);`.
+  can no longer cross to a task or an actor (`E_NOT_SEND`). Declare and use
+  the value in an inner block or a helper function, so that it is out of
+  scope before the `yield`. A binding that a `yield r;` reads counts too:
+  yield the result of a call instead, as in `yield Rc.new(1);`.
+
+  ```hew
+  // Before: `r` is moved into `keep`, and is still in scope at the `yield`.
+  gen fn counts() -> i64 {
+      let r = Rc.new(1);
+      let n = keep(r);
+      yield n;
+  }
+
+  // After: the scope of `r` ends with the block.
+  gen fn counts() -> i64 {
+      let n = {
+          let r = Rc.new(1);
+          keep(r)
+      };
+      yield n;
+  }
+  ```
+
 - **Generic recursion is checked in every instance it builds.** A generic
   function that calls itself, directly or through another function, is
   checked for `Send` and for waiting in each instance. `fn f<T>(consume x: T,
-  n: i64)` that sends a generator holding `x` and then calls
+n: i64)` that sends a generator holding `x` and then calls
   `f(Rc.new(1), n - 1)` is refused with `E_NOT_SEND`, and a callback that
   waits in one such instance is refused where a `fn[nowait]` is expected.
+  The same holds for a generic impl method that a coercion to `dyn Trait`
+  puts in the object's table: `let w: dyn Walk = Holder { x: Rc.new(1) };` is
+  refused when `Holder<T>`'s `walk` sends a generator holding `x`.
   When the instances cannot all be listed, the call is refused. Give the
   recursive call a type that is `Send`, or move the part that sends or must
   not wait into a function the recursion does not reach.

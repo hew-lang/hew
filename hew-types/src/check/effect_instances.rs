@@ -51,6 +51,8 @@ struct Edges {
     /// Indices of the calls the body makes, in source order.
     calls: BTreeSet<usize>,
     uses: BTreeSet<(SpanKey, crate::DefId)>,
+    /// Impl methods the body puts in a trait object's table.
+    erasures: BTreeSet<(SpanKey, crate::DefId)>,
     /// Closures the body constructs, which run in its instance.
     bodies: BTreeSet<EffectBody>,
 }
@@ -260,22 +262,27 @@ impl Checker {
         if construction.edges.contains_key(&None) {
             construction.queue.push_back((None, (Actuals::new(), None)));
         }
-        self.propagate_construction(&mut construction);
+        self.propagate_construction(graph, &mut construction);
         construction.inherit_unproven();
         construction.solved
     }
 
-    /// Find the bodies whose instances can reach a root, and the edges that
-    /// carry an instance from one to the next.
-    fn discover_constructing_bodies(
+    /// The calls that name each declaration, and the calls that name each
+    /// trait method slot, as indices into `calls`.
+    #[expect(
+        clippy::type_complexity,
+        reason = "two indices over the same call list"
+    )]
+    fn index_call_targets(
         &self,
-        graph: &EffectGraph,
-        roots: impl IntoIterator<Item = EffectBody>,
-        construction: &mut Construction<'_>,
+        calls: &[(&EffectCallSite, &Invocation)],
+    ) -> (
+        HashMap<crate::DefId, Vec<usize>>,
+        HashMap<(crate::DefId, crate::DefId), Vec<usize>>,
     ) {
         let mut direct: HashMap<crate::DefId, Vec<usize>> = HashMap::new();
         let mut slots: HashMap<(crate::DefId, crate::DefId), Vec<usize>> = HashMap::new();
-        for (index, (site, _)) in construction.calls.iter().enumerate() {
+        for (index, (site, _)) in calls.iter().enumerate() {
             match self.effect_call_target(site) {
                 Some(CallTarget::User(id) | CallTarget::ImplMethod(id)) => {
                     direct.entry(*id).or_default().push(index);
@@ -290,6 +297,18 @@ impl Checker {
                 _ => {}
             }
         }
+        (direct, slots)
+    }
+
+    /// Find the bodies whose instances can reach a root, and the edges that
+    /// carry an instance from one to the next.
+    fn discover_constructing_bodies(
+        &self,
+        graph: &EffectGraph,
+        roots: impl IntoIterator<Item = EffectBody>,
+        construction: &mut Construction<'_>,
+    ) {
+        let (direct, slots) = self.index_call_targets(&construction.calls);
         let mut uses: HashMap<crate::DefId, Vec<&SpanKey>> = HashMap::new();
         for (site, declaration) in &graph.value_uses {
             uses.entry(*declaration).or_default().push(site);
@@ -341,6 +360,16 @@ impl Checker {
                             .insert(((*site).clone(), *declaration));
                         owners.push(owner);
                     }
+                    for (site, (owner, _)) in &graph.erased_methods {
+                        if site.1 == *declaration {
+                            edges
+                                .entry(owner.clone())
+                                .or_default()
+                                .erasures
+                                .insert(site.clone());
+                            owners.push(owner.clone());
+                        }
+                    }
                 }
                 EffectBody::Closure(span) => {
                     if let Some(owner) = graph.expression_owners.get(span) {
@@ -382,7 +411,7 @@ impl Checker {
     /// Carry each instance of an owner through its calls, the generic
     /// functions it uses as values and the closures it builds, until no edge
     /// adds an instance.
-    fn propagate_construction(&self, construction: &mut Construction<'_>) {
+    fn propagate_construction(&self, graph: &EffectGraph, construction: &mut Construction<'_>) {
         let Construction {
             calls,
             solved,
@@ -446,6 +475,30 @@ impl Checker {
                 });
                 solved.insert(
                     &EffectBody::Declaration(*declaration),
+                    applied,
+                    Some(entered),
+                    queue,
+                );
+            }
+            for site in &out.erasures {
+                let Some((_, arguments)) = graph.erased_methods.get(site) else {
+                    continue;
+                };
+                let applied = arguments
+                    .iter()
+                    .map(|(parameter, ty)| (*parameter, self.instantiate_schema_type(ty, &actuals)))
+                    .collect();
+                let entered = boundary.clone().unwrap_or_else(|| {
+                    (
+                        site.0.clone(),
+                        self.expr_type_source_modules
+                            .get(&site.0)
+                            .cloned()
+                            .flatten(),
+                    )
+                });
+                solved.insert(
+                    &EffectBody::Declaration(site.1),
                     applied,
                     Some(entered),
                     queue,

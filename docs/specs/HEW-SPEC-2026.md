@@ -8062,7 +8062,7 @@ frame, as in `yield Rc.new(1);`, but a binding it is read from counts like
 any other, and so do the temporaries that built it, until the statement ends.
 
 A value that is not `Send` stays out of the frame when its scope ends before
-the `yield`:
+the `yield`, in an inner block or in a helper function:
 
 ```hew
 gen fn counts() -> i64 {
@@ -8079,7 +8079,8 @@ generator, returning it from a helper, pulling an item or placing it in a
 `Vec` or `Option` preserves the inferred producer. A generator that captures
 an `Rc` stays local. A generic function that builds a generator is checked
 for every instance the program builds, including instances a recursive call
-builds; when those instances cannot all be listed, the generator is not
+builds and the impl methods a coercion to `dyn Trait` puts in the object's
+table; when those instances cannot all be listed, the generator is not
 `Send`.
 
 Like a plain `fn()` (§3.8.6), a written `Generator<Y, R>` type is local-only.

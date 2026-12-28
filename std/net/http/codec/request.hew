@@ -158,7 +158,9 @@ impl Request {
     ///
     /// Start the next read with it: `raw = request.remaining();`. A request
     /// without `Content-Length` has no body, so everything after its head is
-    /// here.
+    /// here. When using [`RequestReader`], the reader already retains these
+    /// trailing bytes (plus any incomplete UTF-8 lead bytes) for the next
+    /// `parse()` call; do not also parse or feed `remaining()` back in.
     pub fn remaining(self) -> string {
         self.rest_text
     }
@@ -349,7 +351,7 @@ fn scan_head(raw: string, max_total_bytes: i64, max_header_bytes: i64, max_body_
         .None => match mode {
             .Complete => return .Open,
             _ => {
-                if raw.byte_len() > max_header_bytes || open_head_has_too_many_lines(raw) {
+                if (raw.byte_len() > max_header_bytes && raw.byte_len() - open_terminator_tail(raw) > max_header_bytes) || open_head_has_too_many_lines(raw) {
                     return .TooLarge;
                 }
                 return .Open;
@@ -433,6 +435,20 @@ fn scan_head(raw: string, max_total_bytes: i64, max_header_bytes: i64, max_body_
         cl_valid: cl_valid,
         cl_value: cl_value,
     })
+}
+
+/// Bytes at the end of an open head that could be an incomplete `\r\n\r\n`
+/// terminator (`\r`, `\r\n`, or `\r\n\r`).
+fn open_terminator_tail(raw: string) -> i64 {
+    if raw.ends_with("\r\n\r") {
+        3
+    } else if raw.ends_with("\r\n") {
+        2
+    } else if raw.ends_with("\r") {
+        1
+    } else {
+        0
+    }
 }
 
 /// Whether a head without its blank line already holds too many header lines.

@@ -96,7 +96,10 @@ pub type Response {
 impl Response {
     /// The text buffered after this response, such as a second response on the
     /// same connection. Empty when the buffer ended with the body, and always
-    /// when the body runs until the server closes.
+    /// when the body runs until the server closes. When using
+    /// [`ResponseReader`], the reader already retains these trailing bytes
+    /// (plus any incomplete UTF-8 lead bytes) for the next `parse()` call; do
+    /// not also parse or feed `remaining()` back in.
     pub fn remaining(self) -> string {
         self.rest_text
     }
@@ -318,7 +321,7 @@ pub fn parse_response(raw: string) -> Option<Response> fails ResponseError {
         .TooLarge => return error ResponseError.TooLarge,
     };
     let after_head_bytes = raw.byte_len() - head.head_bytes - 4;
-    if after_head_bytes > CLIENT_MAX_BODY_BYTES {
+    if head.cl_count == 0 && after_head_bytes > CLIENT_MAX_BODY_BYTES {
         return error ResponseError.TooLarge;
     }
     let code = parse_status_code(raw, head.start_end);

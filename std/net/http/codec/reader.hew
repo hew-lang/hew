@@ -1,0 +1,301 @@
+//! Incremental byte-oriented HTTP/1.1 framing readers.
+
+import std.encoding.utf8;
+
+const READER_MAX_REQUEST_READS: i64 = 16384;
+const READER_MAX_RESPONSE_READS: i64 = 32768;
+
+enum ReaderPhase {
+    Open;
+    Closed;
+    TooLarge;
+}
+
+enum Unfinished {
+    Incomplete;
+    InvalidUtf8;
+    TooLarge;
+}
+
+type FrameState {
+    is_response: bool;
+    raw: string;
+    pending: bytes;
+    phase: ReaderPhase;
+    bad_utf8: bool;
+    head_end: i64;
+    body_end: i64; // -1 for read-to-close responses without Content-Length
+    scan_pos: i64;
+    lines_seen: i64;
+    reads: i64;
+}
+
+/// Incremental HTTP/1.1 request reader accepting `bytes` chunks from `conn.recv()`.
+pub type RequestReader {
+    inner: FrameState;
+}
+
+/// Incremental HTTP/1.1 response reader accepting `bytes` chunks from `conn.recv()`.
+pub type ResponseReader {
+    inner: FrameState;
+}
+
+/// Create an empty incremental HTTP/1.1 request reader.
+pub fn request_reader() -> RequestReader {
+    RequestReader { inner: frame_state(false, "", bytes.new(), false) }
+}
+
+/// Create an empty incremental HTTP/1.1 response reader.
+pub fn response_reader() -> ResponseReader {
+    ResponseReader { inner: frame_state(true, "", bytes.new(), false) }
+}
+
+fn finish_request(why: Unfinished) -> Option<Request> fails RequestError {
+    match why {
+        .Incomplete => .None,
+        .InvalidUtf8 => return error RequestError.Malformed("invalid UTF-8"),
+        .TooLarge => return error RequestError.TooLarge,
+    }
+}
+
+fn finish_response(why: Unfinished) -> Option<Response> fails ResponseError {
+    match why {
+        .Incomplete => .None,
+        .InvalidUtf8 => return error ResponseError.Malformed("invalid UTF-8"),
+        .TooLarge => return error ResponseError.TooLarge,
+    }
+}
+
+impl RequestReader {
+    /// Append received bytes; returns `true` when the read loop should stop
+    /// and call `parse()`. If a caller ignores `true` and keeps pushing,
+    /// further chunks are discarded once buffered bytes reach
+    /// `MAX_REQUEST_BYTES` (or after the read limit or an error), so the
+    /// buffer stays bounded to at most `MAX_REQUEST_BYTES` plus the single
+    /// chunk that crossed it.
+    pub fn push(var self, chunk: bytes) -> bool {
+        self.inner.push_bytes(chunk)
+    }
+
+    /// Parse the buffered request. On `.Some(req)`, the reader retains any
+    /// trailing bytes (including an incomplete UTF-8 lead sequence) for the
+    /// next `parse()` and `push()` calls; do not also process `req.remaining()`,
+    /// or the next request will be handled twice.
+    pub fn parse(var self) -> Option<Request> fails RequestError {
+        match self.inner.phase {
+            .TooLarge => return error RequestError.TooLarge,
+            .Open => return finish_request(self.inner.unfinished())?,
+            .Closed => {}
+        }
+        match parse_request(self.inner.raw)? {
+            .Some(req) => {
+                self.inner.reset(req.remaining());
+                .Some(req)
+            }
+            .None => finish_request(self.inner.unfinished())?,
+        }
+    }
+}
+
+impl ResponseReader {
+    /// Append received bytes; returns `true` when the read loop should stop
+    /// and call `parse()`. If a caller ignores `true` and keeps pushing,
+    /// further chunks are discarded once buffered bytes reach
+    /// `CLIENT_MAX_RESPONSE_BYTES` (or after the read limit or an error), so
+    /// the buffer stays bounded to at most `CLIENT_MAX_RESPONSE_BYTES` plus
+    /// the single chunk that crossed it.
+    pub fn push(var self, chunk: bytes) -> bool {
+        self.inner.push_bytes(chunk)
+    }
+
+    /// Parse the buffered response. On `.Some(resp)`, the reader retains any
+    /// trailing bytes (including an incomplete UTF-8 lead sequence) for the
+    /// next `parse()` and `push()` calls; do not also process `resp.remaining()`,
+    /// or the next response will be handled twice. A response without
+    /// `Content-Length` ending mid-character returns `.None`.
+    pub fn parse(var self) -> Option<Response> fails ResponseError {
+        match self.inner.phase {
+            .TooLarge => return error ResponseError.TooLarge,
+            .Open => return finish_response(self.inner.unfinished())?,
+            .Closed => {}
+        }
+        match parse_response(self.inner.raw)? {
+            .Some(resp) => {
+                if self.inner.body_end < 0 && (self.inner.bad_utf8 || !self.inner.pending.is_empty()) {
+                    return finish_response(self.inner.unfinished())?;
+                }
+                self.inner.reset(resp.remaining());
+                .Some(resp)
+            }
+            .None => finish_response(self.inner.unfinished())?,
+        }
+    }
+}
+
+fn frame_state(is_response: bool, raw: string, pending: bytes, bad_utf8: bool) -> FrameState {
+    FrameState {
+        is_response: is_response,
+        raw: raw,
+        pending: pending,
+        phase: .Open,
+        bad_utf8: bad_utf8,
+        head_end: 0,
+        body_end: 0,
+        scan_pos: 0,
+        lines_seen: 0,
+        reads: 0,
+    }
+}
+
+impl FrameState {
+    fn max_total(self) -> i64 {
+        if self.is_response { CLIENT_MAX_RESPONSE_BYTES } else { MAX_REQUEST_BYTES }
+    }
+
+    fn buffered(self) -> i64 {
+        self.raw.byte_len() + self.pending.len()
+    }
+
+    fn unfinished(self) -> Unfinished {
+        if self.bad_utf8 {
+            return .InvalidUtf8;
+        }
+        if self.buffered() >= self.max_total() {
+            return .TooLarge;
+        }
+        .Incomplete
+    }
+
+    fn reset(var self, leftover: string) {
+        let pending = self.pending;
+        self = frame_state(self.is_response, leftover, bytes.new(), self.bad_utf8);
+        if !pending.is_empty() {
+            self.decode_buf(pending);
+        }
+        if !self.raw.is_empty() {
+            let _ = self.advance();
+        }
+    }
+
+    fn push_bytes(var self, chunk: bytes) -> bool {
+        if let .TooLarge = self.phase {
+            return true;
+        }
+        let max_total = self.max_total();
+        let max_reads = if self.is_response {
+            READER_MAX_RESPONSE_READS
+        } else {
+            READER_MAX_REQUEST_READS
+        };
+        if self.bad_utf8 || self.reads >= max_reads || self.buffered() >= max_total {
+            return true;
+        }
+        self.reads += 1;
+        if !chunk.is_empty() {
+            if self.pending.is_empty() {
+                self.decode_buf(chunk);
+            } else {
+                self.pending.append(chunk);
+                let buf = self.pending;
+                self.pending = bytes.new();
+                self.decode_buf(buf);
+            }
+        }
+        self.advance() || self.bad_utf8 || self.reads >= max_reads || self.buffered() >= max_total
+    }
+
+    fn decode_buf(var self, buf: bytes) {
+        if self.bad_utf8 || buf.is_empty() {
+            return;
+        }
+        let room = self.max_total() - self.raw.byte_len();
+        if room <= 0 {
+            self.pending = buf;
+            return;
+        }
+        let take = if buf.len() <= room { buf.len() } else { room };
+        let slice = if take == buf.len() { buf } else { buf[0..take] };
+        match utf8.decode(slice) {
+            .Ok(text) => {
+                if self.raw.is_empty() {
+                    self.raw = text;
+                } else {
+                    self.raw += text;
+                }
+                if take < buf.len() {
+                    self.pending = buf[take..buf.len()];
+                }
+            }
+            .Err(err) => {
+                if err.valid_up_to > 0 {
+                    let prefix = utf8.decode(slice[0..err.valid_up_to]).expect("valid UTF-8 prefix");
+                    if self.raw.is_empty() {
+                        self.raw = prefix;
+                    } else {
+                        self.raw += prefix;
+                    }
+                }
+                if let .Some(_) = err.error_len {
+                    self.bad_utf8 = true;
+                } else {
+                    self.pending = buf[err.valid_up_to..buf.len()];
+                }
+            }
+        }
+    }
+
+    fn advance(var self) -> bool {
+        let max_total = self.max_total();
+        let max_body = if self.is_response { CLIENT_MAX_BODY_BYTES } else { MAX_BODY_BYTES };
+        let buffered = self.buffered();
+        if let .Open = self.phase {
+            let sep_from = if self.scan_pos >= 3 { self.scan_pos - 3 } else { 0 };
+            if let .None = self.raw.find_from("\r\n\r\n", sep_from) {
+                if buffered > MAX_HEADER_BYTES && (!self.pending.is_empty() || buffered - open_terminator_tail(self.raw) > MAX_HEADER_BYTES) {
+                    self.phase = .TooLarge;
+                    return true;
+                }
+                var pos = self.scan_pos;
+                while let .Some(end) = self.raw.find_from("\r\n", pos) {
+                    self.lines_seen += 1;
+                    pos = end + 2;
+                    if self.lines_seen >= HEADER_LINE_LIMIT + 2 {
+                        self.phase = .TooLarge;
+                        return true;
+                    }
+                }
+                let n = self.raw.len();
+                self.scan_pos = n;
+                if n > pos && char_code_at(self.raw, n - 1) == 13 {
+                    self.scan_pos = n - 1;
+                }
+                return false;
+            }
+            match scan_head(self.raw, max_total, MAX_HEADER_BYTES, max_body, .Framing) {
+                .TooLarge => {
+                    self.phase = .TooLarge;
+                    return true;
+                }
+                .Open => return false,
+                .Closed(info) => {
+                    self.phase = .Closed;
+                    self.head_end = info.head_bytes + 4;
+                    self.body_end = self.head_end + info.cl_value;
+                    if self.is_response {
+                        let code = parse_status_code(self.raw, info.start_end);
+                        if code >= 100 && (code < 200 || code == 204 || code == 304) {
+                            self.body_end = self.head_end;
+                        } else if info.cl_count == 0 {
+                            self.body_end = -1;
+                        }
+                    }
+                }
+            }
+        }
+        if self.is_response && self.body_end < 0 && (buffered > max_total || buffered - self.head_end > max_body) {
+            self.phase = .TooLarge;
+            return true;
+        }
+        self.body_end >= 0 && self.raw.byte_len() >= self.body_end
+    }
+}

@@ -4,8 +4,6 @@
 
 ### Changed (breaking)
 
-- A node closes a connection whose peer reads nothing for 10 seconds, and limits
-  the unsent data it holds for each peer to 64 MiB.
 - The `where` clause of a trait method binds any method that fills a trait
   object's slot without coming from an impl of the trait, such as an inherent
   method or another trait's method of the same name. A type that does not
@@ -19,15 +17,29 @@
 - `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
   follows from `remaining()`, and refuses header lines that other HTTP servers
   can read as different headers.
+- A node closes a connection whose peer reads nothing for 10 seconds, and limits
+  the unsent data it holds for each peer to 64 MiB.
 - A remote client that the cluster has forgotten after an outage must look its
   actors up again.
 
 ### Fixed
 
-- A peer that stops reading no longer delays calls, relayed circuits or failure
-  detection on a node's other connections.
-- `Node.shutdown()` sends the replies of handlers that finish while the node
-  drains.
+- An editor rename changes every use of a name and nothing else, or refuses
+  and says what is in the way. Renaming an actor handler, a parameter that
+  calls label, a field that a pattern names, or a method or constant used
+  inside an f-string used to leave uses behind. Renaming a parameter to the
+  name of a constant in the same function used to change what the function
+  computes. An `extern "C"` function keeps its name, because the linker looks
+  it up, unless `#[extern_symbol(name)]` gives the symbol separately.
+  In a large package, renaming a method that shares its old or new name with a
+  trait's method can take up to a minute. The editor keeps answering
+  meanwhile, and shows a message from which the rename can be cancelled.
+- `hew query refs`, `hew query calls` and "Find references" include actor
+  handler calls, argument and `spawn` labels, shorthand field patterns, uses
+  under an import alias, uses inside f-strings, and names such as `state` that
+  are keywords elsewhere. They leave out builtins that only share a name. A
+  query lists the places that could be uses but that the compiler cannot
+  confirm, in text and as `unresolved` in JSON, instead of leaving them out.
 - A recursive type alias, or a declaration that redeclares a protected prelude
   name, in a peer file of a directory module is reported in that file instead
   of the module's first file. The prelude refusal no longer adds an internal
@@ -42,6 +54,10 @@
 - `std.net.http.codec` no longer puts a pipelined request in the previous
   body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
   second `Host`.
+- A peer that stops reading no longer delays calls, relayed circuits or failure
+  detection on a node's other connections.
+- `Node.shutdown()` sends the replies of handlers that finish while the node
+  drains.
 - A node frees the actor handles held by a client that shut down, or that the
   cluster has forgotten after a crash. They used to count against the node's
   256 grants until it restarted, so later clients got `LookupError.AtCapacity`.

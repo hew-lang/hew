@@ -800,6 +800,9 @@ pub struct TypeCheckOutput {
     /// by the label's token. That token is also the value expression, whose
     /// binding `resolutions` holds; tooling reads both for one occurrence.
     pub shorthand_field_labels: HashMap<SpanKey, (crate::NominalId, u32)>,
+    /// The callable whose parameter each argument label (`area(side: 2)`)
+    /// names, with the parameter's declared name, keyed by the label's token.
+    pub argument_labels: HashMap<SpanKey, (crate::DefId, String)>,
     /// The authored declaration a compiler-generated machine variant stands
     /// for, in its declaring file: the `state`, compound or `events` entry
     /// whose name it carries. The variant's own occurrence is generated.
@@ -2678,6 +2681,18 @@ pub enum ActorMethodKind {
     StreamProducer(crate::DefId, Ty),
 }
 
+impl ActorMethodKind {
+    /// The handler's declaration, or a lambda actor's `call` protocol row.
+    #[must_use]
+    pub fn method(&self) -> crate::DefId {
+        match self {
+            Self::Message { method, .. }
+            | Self::Ask { method, .. }
+            | Self::StreamProducer(method, _) => *method,
+        }
+    }
+}
+
 /// Checker-authoritative machine method dispatch discriminator.
 ///
 /// Keyed by the method-call span in `machine_method_dispatch`.
@@ -4240,6 +4255,8 @@ pub struct Checker {
     /// call with named arguments outside this set reached a callee that
     /// takes positional arguments only.
     pub(super) named_argument_calls: HashSet<SpanKey>,
+    /// See [`TypeCheckOutput::argument_labels`].
+    pub(super) argument_labels: HashMap<SpanKey, (crate::DefId, String)>,
     pub(super) effect_graph: super::effects::EffectGraph,
     pub(super) direct_call_targets: HashMap<SpanKey, crate::check::dispatch::CallTarget>,
     pub(super) indirect_call_candidates: HashMap<SpanKey, IndirectCallCandidates>,
@@ -5284,6 +5301,7 @@ impl Checker {
             supervisor_restart_budgets: HashMap::new(),
             supervisor_child_edges: std::collections::BTreeMap::new(),
             named_argument_calls: HashSet::new(),
+            argument_labels: HashMap::new(),
             effect_graph: super::effects::EffectGraph::default(),
             direct_call_targets: HashMap::new(),
             indirect_call_candidates: HashMap::new(),

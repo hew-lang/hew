@@ -2148,7 +2148,8 @@ fn verify_locked_registry_packages(
             })?
             .ok_or_else(|| {
                 format!(
-                    "locked package {}@{} is missing from cache",
+                    "locked package {}@{} is missing from cache; run `hew pkg install` \
+                     online to fetch it again",
                     entry.name, entry.version
                 )
             })?;
@@ -2162,7 +2163,8 @@ fn verify_locked_registry_packages(
         let path = pin.path();
         if !path.join("hew.toml").is_file() {
             return Err(format!(
-                "locked package {}@{} is missing from cache at {}",
+                "locked package {}@{} is missing from cache at {}; run `hew pkg install` \
+                 online to fetch it again",
                 entry.name,
                 entry.version,
                 path.display()
@@ -2170,12 +2172,19 @@ fn verify_locked_registry_packages(
         }
         let manifest =
             manifest::parse_manifest(&path.join("hew.toml")).map_err(|error| error.to_string())?;
-        let provenance = registry::source_provenance(path, &manifest)?.ok_or_else(|| {
-            format!(
-                "locked package {}@{} is missing explicit source provenance",
-                entry.name, entry.version
-            )
-        })?;
+        let provenance = registry::source_provenance(path, &manifest)
+            .map_err(|error| {
+                format!(
+                    "locked package {}@{} in the package cache: {error}",
+                    entry.name, entry.version
+                )
+            })?
+            .ok_or_else(|| {
+                format!(
+                    "locked package {}@{} is missing explicit source provenance",
+                    entry.name, entry.version
+                )
+            })?;
         let actual_source = if provenance.origin == registry::CacheOrigin::LocalPublication {
             "local"
         } else {

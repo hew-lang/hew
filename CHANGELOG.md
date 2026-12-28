@@ -52,7 +52,9 @@
   `hew pkg install --locked` does. A build used to keep the package the lock
   had linked. A build judges registry packages by their copies in
   `.hew/packages`, so it still works after the package cache is cleared, and
-  replaces a copy edited since the install.
+  replaces a copy edited since the install. A registry copy that has lost its
+  provenance is reinstalled from the package cache, checked against the
+  checksum in `hew.lock`; the build used to refuse it.
 - Each build writes its intermediate objects to a directory of its own.
   Outputs that share a stem, such as `program.one` and `program.two`, used to
   share `program.o`, so one build could delete an object that `--emit-obj` had

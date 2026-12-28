@@ -811,13 +811,20 @@ impl ReplyRoutingTable {
 
     /// Fail every pending reply and wake all blocked waiters.
     fn fail_all(&self) {
-        let pending = {
-            let mut map = self
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.drain().map(|(_, pending)| pending).collect::<Vec<_>>()
-        };
+        Self::fail_taken(self.take_all());
+    }
+
+    /// Remove every pending reply, so no later answer can complete one.
+    fn take_all(&self) -> Vec<Arc<PendingReply>> {
+        let mut map = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.drain().map(|(_, pending)| pending).collect()
+    }
+
+    /// Fail replies already taken from the table with `ConnectionDropped`.
+    fn fail_taken(pending: Vec<Arc<PendingReply>>) {
         for pending in pending {
             Self::fail_pending(&pending);
         }
@@ -2276,6 +2283,24 @@ fn announce_leave(node: &HewNode) -> Option<JoinHandle<()>> {
     Some(announcer)
 }
 
+/// Take a stopping node's pending calls under the current-node lock, which
+/// call setup holds while it checks that the node runs and registers, and
+/// fail them once the lock is released, so no waker runs under it. `retire`
+/// runs under the same lock.
+fn sweep_pending_calls(node: *mut HewNode, retire: impl FnOnce(&mut usize)) {
+    let stranded = with_current_node(|guard| {
+        let taken = (*guard == node as usize)
+            .then(reply_table_opt)
+            .flatten()
+            .map(|table| table.take_all());
+        retire(guard);
+        taken
+    });
+    if let Some(stranded) = stranded {
+        ReplyRoutingTable::fail_taken(stranded);
+    }
+}
+
 /// Stop the node runtime.
 ///
 /// # Safety
@@ -2316,30 +2341,41 @@ pub unsafe extern "C" fn hew_node_stop(node: *mut HewNode) -> c_int {
                 // SAFETY: conn_mgr is valid here and remains live until after the drain.
                 unsafe { connection::hew_connmgr_inbound_ask_active(node.conn_mgr) }
             };
+            #[cfg(test)]
+            inbound::NODE_STOP_INBOUND_DRAIN_HOOK.hit();
             drain_inbound_requests(inbound_active_arc.as_ref());
             if !node.conn_mgr.is_null() {
                 // SAFETY: the node still owns its manager. Admission is closed, and
                 // cancellation drops pending request/reply owners without a worker.
                 unsafe { (*node.conn_mgr).inbound_asks.cancel_all() };
             }
+            // The drain let accepted requests finish, and the calls they waited
+            // on take their answers. A peer that learns of the leave refuses
+            // what it has not yet served, so settle this node's pending calls
+            // first: whatever a peer answers from here, the caller sees the
+            // dropped connection. Calls start only while the node runs and
+            // register under the current-node lock, so none registers after the sweep.
+            sweep_pending_calls(node_ptr, |_| {});
             // Replies are flushed; tell peers this node is leaving while their
             // connections still carry frames, so they record LEFT, not a crash.
             let leave = announce_leave(node);
+            #[cfg(test)]
+            inbound::NODE_STOP_AFTER_LEAVE_HOOK.hit();
 
             {
                 // A router still preparing a rejection may outlive the drain
                 // ceiling. This barrier finishes publication before freeing its
                 // manager; later replies observe shutdown without dereferencing it.
-                with_current_node(|guard| {
+                // Setups that a reconnect resumes or an accepted link request
+                // opens do not wait for the node to run; fail any that
+                // registered since the sweep above.
+                sweep_pending_calls(node_ptr, |guard| {
                     if !node.conn_mgr.is_null() {
                         // SAFETY: node owns this connection manager until teardown completes.
                         unsafe { connection::hew_connmgr_mark_stopping(node.conn_mgr) };
                     }
                     if *guard == node_ptr as usize {
                         *guard = 0;
-                        if let Some(table) = reply_table_opt() {
-                            table.fail_all();
-                        }
                     }
                 });
             }

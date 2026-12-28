@@ -1729,7 +1729,9 @@ spread operand's length is a run-time value.
 In a record literal, `..base` supplies every field the literal does not name.
 `base` has the literal's own type, a literal takes at most one base, and a
 named field takes precedence over the base regardless of where the base
-appears in the field list. The base written first is the taught spelling:
+appears in the field list. The base is evaluated first, before the fields,
+wherever it appears (§12.11). The base written first is the taught spelling,
+and `hew fmt` writes it there:
 
 ```hew
 type Point {
@@ -2261,14 +2263,19 @@ sending a value the caller keeps runs that `Clone` once, at the send. For
 such a type the in-place `v = add(v, x)` above therefore holds only when the
 parameter is declared `consume`; a borrowed one copies on every call. This
 exact placement applies to a value whose static type runs an authored `Clone`.
+A repeat `[x; n]` runs an authored `Clone` once for each element, or one time
+fewer where `x` moves into an element at its last use. Whether an element is
+copied from `x` or from another element is not specified.
 A value held in a copy-on-write container or shared box (`Vec`, `HashMap`,
 `dyn (Trait + Clone)`) is copied with its holder: a copy of the
 holder, including a collection's own `.clone()`, shares the storage, and each
 held value's `Clone` runs once, when a write or consuming call detaches that
-copy. An explicit `.clone()` of a `dyn (Trait + Clone)` is the one exception:
-it runs the implementor's `Clone` at the call (§3.8.2), wherever the `dyn`
-value is reached, so `r.d.clone()`, `v[0].clone()` and a `.clone()` of the
-value `m.get(k)` yields each run it. A copy of a holder still shares: a
+copy. A `VecIter` copies only the items it yields: while another holder is
+alive, each yielded item's `Clone` runs when it is yielded, and items never
+taken are not copied (§3.8.1). An explicit `.clone()` of a
+`dyn (Trait + Clone)` is the one exception: it runs the implementor's `Clone`
+at the call (§3.8.2), wherever the `dyn` value is reached, so `r.d.clone()`,
+`v[0].clone()` and a `.clone()` of the value `m.get(k)` yields each run it. A copy of a holder still shares: a
 derived `r.clone()`, `v.clone()` of a `Vec<dyn (Trait + Clone)>` and
 `.clone()` of an `Option<dyn (Trait + Clone)>` share the box. A
 parameter's declared contract, borrowed or `consume`, is what callers and
@@ -3776,6 +3783,17 @@ fn eval(e: Expr) -> i64 {
   the composite drop releases, so cloning such an aggregate is balanced. Map and
   set shapes retain their own independent key, value, `Eq`, `Hash`, and ABI
   restrictions
+- A copy of a value that holds `Rc` or `Weak` handles, with no authored
+  `Clone` on the way, is a holder the counts see. When a body binds such a
+  copy, as in `let b = a;`, `a` keeps its own until its scope ends, even if it
+  is never read again, so `strong_count()` counts both and `Weak.upgrade()`
+  still finds the payload. A last use that hands the value over moves it
+  instead: an argument for a `consume` parameter, a value pushed or inserted
+  into a collection, a message, a return, a `match` on its enum variant, or
+  an assignment back to the same variable as in `x = f(x)`. A tuple, record,
+  nested-payload or `let` pattern copies the parts it binds, and the
+  variable keeps its value until its scope ends. A value whose copy runs an
+  authored `Clone` moves at its last use without running it (§3.7)
 
 ```hew
 fn main() {
@@ -4417,8 +4435,10 @@ semantics: a copyable vector stays usable when needed again, while a vector
 of affine elements moves. The iterator owns its remaining elements, including
 cleanup on early termination. `VecIter` takes ownership of the vector's live
 range in O(1) time without an additional element buffer. Either end advances
-in O(1) time and moves the yielded item without cloning it. Copying a source
-or cursor retains its buffer and copies no element (§3.4.3).
+in O(1) time. While the cursor is the only holder, either end moves the item
+without cloning it. While another holder is alive, the yielded item is a copy,
+and an authored `Clone` runs once for each item yielded, when it is yielded.
+Copying a source or cursor retains its buffer and copies no element (§3.4.3).
 Taking an end element changes only the cursor's header; writing shared storage
 detaches it as needed.
 Untaken elements are released in their original index order. A `Clone` bound
@@ -5320,11 +5340,13 @@ The pool job owns a copy of every argument and its result until it finishes.
 Cancelling the caller, for example by a `scope within` deadline, resumes it at
 once; the call already running in C finishes on the pool, and its result is
 released there. Cancellation abandons the result, not the effect. Because the
-job must own its inputs, every parameter and the result must be a value the
-compiler can copy into the job: scalars, `string`, `bytes`, and collections and
-records of those. `consume` parameters, variadic functions, single-owner
-types, and `#[opaque]` handles and raw pointers, including those held inside a
-record, enum, tuple or collection, are refused with `E_OFFLOAD_SIGNATURE`. The runtime's
+job must own its inputs and uses them on another thread, every parameter and
+the result must be `Send` (§3.6) and a value the compiler can copy into the
+job: scalars, `string`, `bytes`, and collections and records of those.
+`consume` parameters, variadic functions, single-owner types, types that are
+not `Send` such as `Rc<T>` and `Weak<T>` (§3.7.5), and `#[opaque]` handles and raw
+pointers, including those held inside a record, enum, tuple or collection, are
+refused with `E_OFFLOAD_SIGNATURE`. The runtime's
 I/O error slot set by the function travels back to the caller with the result;
 other thread-local state of the C library does not.
 
@@ -9372,8 +9394,10 @@ when one was running.
 SIGTERM and SIGINT on Unix, and Ctrl-C and console close on Windows, are
 termination requests. By default a request is a shutdown request (§5.9.2);
 `main` keeps running and observes it only through refused calls and cancelled
-waits. A program with no actors keeps the platform default and ends without
-cleanup. SIGQUIT, SIGINFO and Ctrl-Break are not requests: they print the
+waits. A program that never starts the actor runtime keeps the platform
+default and ends without cleanup. Actors and tasks start it, and so do library
+operations that wait on I/O, offload work or read a stream, such as
+`io.read_line`. SIGQUIT, SIGINFO and Ctrl-Break are not requests: they print the
 held-open report (§5.9.5) and the program carries on.
 
 **Operator deadline.** `HEW_SHUTDOWN_WITHIN=<duration>` in the environment
@@ -10254,7 +10278,9 @@ the same item type can send more items after an `Err`.
 
 On these transports, `lines()` yields `Result<string, fs.IoError>` and
 `chunks(n)` yields `Result<bytes, fs.IoError>`. Only clean EOF flushes
-a partial line or chunk. Collecting the lines returns `string fails fs.IoError`.
+a partial line or chunk. A line that is not UTF-8, including one that EOF
+cuts off partway through a character, is the stream's
+`Err(IoError.InvalidUtf8(error))`, and the stream then ends. Collecting the lines returns `string fails fs.IoError`.
 
 Every actor stream reports errors in the same domain as
 a completion call. Its final `Err` carries `ActorError<E>`. The producer's
@@ -10379,7 +10405,10 @@ buffer unchanged unless the codec discarded a malformed record); `encode`
 returns one item's frame. The shape follows value semantics: a `var`
 parameter is the callee's own copy, so a codec hands the remaining bytes
 back instead of advancing the caller's buffer in place. `std.stream` ships
-`Lines` (`Codec<string>`) and three `Codec<bytes>` framings:
+`Lines` (`Codec<string>`), whose line holds at most 1 MiB (1,048,576
+bytes) before its newline and is otherwise
+`FrameTooLarge { declared: 1048577, max: 1048576 }` whether or not the
+newline has arrived, and three `Codec<bytes>` framings:
 `FixedWidth.new(width)`, records of exactly `width` bytes;
 `LengthPrefixed { width, order, max }`, a 1-, 2- or 4-byte length in
 either byte order whose declared length above `max` is
@@ -10390,8 +10419,11 @@ resynchronize; `CodecError` also distinguishes `InvalidConfig(string)`,
 END and never errors. Because `encode` returns `bytes`, an item past a
 codec's bound panics and names the codec. The `lines()` convenience
 retains its existing line-normalization and EOF behaviour; `frames(Lines {})`
-delivers typed codec errors. If real EOF arrives partway through a UTF-8
-character, `lines()` faults. A character split across Close decodes normally.
+delivers typed codec errors. On a file, socket or child stream, a line that
+is not UTF-8, including one that real EOF cuts off partway through a
+character, is the stream's one `Err(IoError.InvalidUtf8(error))`; the lines
+after it are not read and the stream ends (§6.4.4). On a `Stream<bytes>`,
+whose items cannot carry an error, `lines()` faults on such a line. A character split across Close decodes normally.
 
 `input.frames(codec)` consumes a `Stream<bytes>` and a `Codec<T> + Send`
 value, returning `Stream<Result<T, CodecError>>` for `T: Send`. The adapter
@@ -10970,6 +11002,13 @@ Codec surface:
   `@N` schema every format module reads.
 - `wire.DecodeError` names the path of the value that failed. A malformed
   document returns `Err`; it does not trap.
+- An `f32` field reads its number as the nearest `f64` and narrows that to
+  the nearest `f32`; a finite number past the `f32` range is
+  `DecodeError.Range`. In a text format the decimal is rounded twice, so a
+  value within half an `f64` unit of the midpoint between two `f32` values
+  may round differently from direct decimal-to-`f32` parsing, including a
+  `Range` error for a value just below the overflow midpoint. Binary formats
+  carry an exact `f64` and round once.
 - `toml.encode` and `toml.decode` refuse a non-record root and a `#[wire]`
   record with a required `Option` field (`E_FORMAT_CANNOT_REPRESENT`).
 
@@ -12377,6 +12416,11 @@ fn main() {
   includes `b`, also when `b` is the largest value of its type.
 - `for x in values` visits the items `values` held when the loop started;
   changing the collection in the body does not change the items visited.
+- A destructuring binding such as `for (k, v) in pairs` takes each item apart
+  without copying its parts. An item is copied at most once, when the loop
+  reads it from a collection that another holder keeps, so an authored
+  `Clone` runs at most once per item and not at all when the loop consumes
+  the collection.
 - `while condition` evaluates its condition before every iteration, the
   first included.
 - Each iteration binds a fresh variable, so a closure that captures it keeps
@@ -12699,9 +12743,13 @@ one, that the call takes by `consume` moves after the other arguments are
 evaluated. They can read it wherever they stand, so `keep(t.id, t)`,
 `keep(t, t.id)` and `req.respond_text(200, req.path())` are valid. Another
 argument that changes or moves a value after reading it, or a closure that
-captures it, is refused (`E_OWN_USE_AFTER_MOVE`). The receiver of a
-`consume self` call through a `dyn` object moves first. When a later argument
-faults, the owners that earlier arguments produced are released. Every
+captures it, is refused (`E_OWN_USE_AFTER_MOVE`). A copyable variable that
+another argument may change is passed where it is written instead, so the
+call receives the value the variable had: `eat(v, v.pop())` passes `v` as it
+was before the `pop`. This holds for the receiver of a `consume self` call
+through a generic bound or a `dyn` object too, so `d.consume_it(d.label())`
+is valid. Actor state, which a call may change without naming it, is passed
+where it is written. When a later argument faults, the owners that earlier arguments produced are released. Every
 parameter without a default must be supplied exactly once. A parameter with
 `= expression` may be omitted; a name alone does not make it optional.
 
@@ -12934,7 +12982,11 @@ operands; it does not reorder them, so `a() + b() * c()` calls `a`, `b` and
   before `note`. A variable that the call consumes moves last.
 - Tuple, array and `Vec` literal elements, record literal fields and the
   parts of an `f"..."` string are evaluated left to right as written, whatever
-  order the record type declares its fields in.
+  order the record type declares its fields in. A record literal's `..base`
+  is evaluated before its fields, wherever it is written, so `R { a: f(), ..r }`
+  reads `r` before calling `f`. A base that the literal moves out of a
+  variable, because a field it supplies has no copy, moves last, as a
+  consumed argument does.
 - An assignment evaluates the target's index and field expressions, then the
   right-hand side, then stores. A compound assignment reads its target before
   the right-hand side, as its expansion does: `v[i] += x` evaluates `i`, reads

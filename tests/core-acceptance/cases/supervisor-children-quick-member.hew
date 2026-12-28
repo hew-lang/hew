@@ -1,0 +1,86 @@
+// A member whose `init` queues its own work can finish that work, and end,
+// as soon as a worker is free. Its start still ran: it reports the member,
+// nothing is refused, and no job runs twice through `retry()`.
+actor Tally {
+    var runs: i64 = 0;
+    receive fn ran() {
+        runs += 1;
+    }
+    receive fn total() -> i64 {
+        runs
+    }
+}
+
+actor Job {
+    let tally: Tally;
+    init(t: Tally) {
+        tally = t;
+        mailbox(self).run().expect("queue own work");
+    }
+    receive fn run() {
+        mailbox(tally).ran().expect("tally");
+        stop(self);
+    }
+}
+
+supervisor Jobs {
+    strategy: one_for_one;
+    children once: Job;
+    children again: Job restart: transient;
+    children few: Job max: 2;
+}
+
+type Starts {
+    started: i64;
+    stopping: i64;
+    full: i64;
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let jobs = spawn Jobs;
+    var starts = Starts { started: 0, stopping: 0, full: 0 };
+    for _ in 0..200 {
+        match spawn jobs.once { t: tally } {
+            .Ok(job) => {
+                stopped(job);
+                starts.started += 1;
+            }
+            .Err(.Stopping(_)) => { starts.stopping += 1; }
+            .Err(.Full(_)) => { starts.full += 1; }
+            .Err(_) => panic("a temporary start faulted"),
+        }
+        match spawn jobs.again { t: tally } {
+            .Ok(job) => {
+                stopped(job);
+                starts.started += 1;
+            }
+            .Err(.Stopping(.Some(keys))) => {
+                starts.stopping += 1;
+                // The documented recovery: it must never repeat a job that ran.
+                match keys.retry() {
+                    .Ok(job) => { stopped(job); }
+                    .Err(_) => {}
+                }
+            }
+            .Err(.Stopping(.None)) => { starts.stopping += 1; }
+            .Err(.Full(_)) => { starts.full += 1; }
+            .Err(_) => panic("a transient start faulted"),
+        }
+        match spawn jobs.few { t: tally } {
+            .Ok(job) => {
+                stopped(job);
+                starts.started += 1;
+            }
+            .Err(.Stopping(_)) => { starts.stopping += 1; }
+            .Err(.Full(_)) => { starts.full += 1; }
+            .Err(_) => panic("a bounded start faulted"),
+        }
+    }
+    let runs = tally.total().expect("tally");
+    println(f"started={starts.started} stopping={starts.stopping} full={starts.full} runs={runs}");
+    stop(jobs);
+    stopped(jobs);
+    stop(tally);
+    stopped(tally);
+}

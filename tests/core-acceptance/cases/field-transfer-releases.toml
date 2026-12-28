@@ -1,0 +1,21 @@
+[[case]]
+id = "field-transfer-releases"
+intent = "A field read last moves out of its record unless its copy runs an authored Clone, and the record releases each remaining field once on every path."
+source = "cases/field-transfer-releases.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+one.b one.d
+two.d two.b
+three.i three.c
+four.c four.c
+five.c
+none
+six0.csix1.csix2.cseven.cseven.c
+clone eight.t
+eight.t'
+"""
+exit = 0

@@ -247,6 +247,20 @@ mod remote {
     }
 
     impl HeldOwner {
+        /// Remove every held publication of one peer session from `held`,
+        /// returning them.
+        fn take_session(held: &mut Vec<Self>, node: NodeId, session: u32) -> Vec<u64> {
+            let mut taken = Vec::new();
+            held.retain(|owner| {
+                let matches = owner.node == node && owner.session == session;
+                if matches {
+                    taken.push(owner.publication);
+                }
+                !matches
+            });
+            taken
+        }
+
         fn covers(held: &[Self], target: Location, publication: u64) -> bool {
             held.iter().any(|owner| {
                 owner.node == target.node()
@@ -573,15 +587,7 @@ mod remote {
         /// so their observations can be settled.
         pub(crate) fn take_held_owner(&self, node: NodeId, session: u32) -> Vec<u64> {
             let mut held = crate::util::MutexExt::lock_or_recover(&self.remote.held);
-            let mut taken = Vec::new();
-            held.retain(|owner| {
-                let matches = owner.node == node && owner.session == session;
-                if matches {
-                    taken.push(owner.publication);
-                }
-                !matches
-            });
-            taken
+            HeldOwner::take_session(&mut held, node, session)
         }
 
         /// Release every held publication of `node` from a session other than
@@ -605,7 +611,9 @@ mod remote {
 
         /// The peer session came back on `publication`: rebind every held
         /// observation to it and return them to be registered with the peer
-        /// again.
+        /// again. A publication that is itself held has dropped already, so
+        /// nothing moves to it: everything stays held for the connection
+        /// that publishes the session next.
         pub(crate) fn resume_held_owner(
             &self,
             node: NodeId,
@@ -613,7 +621,18 @@ mod remote {
             publication: u64,
         ) -> Vec<ResumedObservation> {
             let mut entries = crate::util::MutexExt::lock_or_recover(&*self.observations);
-            let held = self.take_held_owner(node, session);
+            let held = {
+                let mut held = crate::util::MutexExt::lock_or_recover(&self.remote.held);
+                let target = HeldOwner {
+                    node,
+                    session,
+                    publication,
+                };
+                if held.contains(&target) {
+                    return Vec::new();
+                }
+                HeldOwner::take_session(&mut held, node, session)
+            };
             if held.is_empty() {
                 return Vec::new();
             }
@@ -3468,6 +3487,35 @@ mod tests {
         earlier.sort_unstable();
         assert_eq!(earlier, vec![(1, 10), (1, 11)]);
         assert_eq!(state.take_held_owner(node, 2), vec![20]);
+    }
+
+    /// A resume onto a publication that has itself dropped moves nothing and
+    /// leaves the session's holds for its next publication.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_resume_onto_a_dropped_publication_leaves_everything_held() {
+        let state = MonitorState::new();
+        let node = NodeId::from_bytes([10; 16]);
+        state.insert_admitted_observation(
+            51,
+            Location::direct(node, 13, 1).unwrap(),
+            WatcherAction::Monitor {
+                watcher_actor_id: 98,
+            },
+            ObservationAuthority {
+                grant: 1,
+                publication: 10,
+                watcher: remote_location(8, 99, 1),
+            },
+            None,
+        );
+        state.hold_owner(node, 1, 10);
+        state.hold_owner(node, 1, 20);
+        assert!(state.resume_held_owner(node, 1, 20).is_empty());
+        let resumed = state.resume_held_owner(node, 1, 30);
+        assert_eq!(resumed.len(), 1);
+        assert_eq!(resumed[0].ref_id, 51);
+        assert_eq!(resumed[0].authority.publication, 30);
     }
 
     #[test]

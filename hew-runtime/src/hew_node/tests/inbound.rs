@@ -1832,9 +1832,13 @@ fn close_overtakes_repeated_setup(link: bool) {
             connection::claim_send_by_identity(client_manager, location.node(), None).unwrap();
         let (connection, publication) = (to_server.connection_id(), to_server.publication_token);
         drop(to_server);
-        monitors.hold_owner(location.node(), location.incarnation(), publication);
-        let resumed =
-            monitors.resume_held_owner(location.node(), location.incarnation(), publication);
+        // Stand the monitor on an earlier publication of the session that
+        // dropped and is held, then resume it onto the live one.
+        let (node, session, dropped) = (location.node(), location.incarnation(), !publication);
+        monitors.hold_owner(node, session, publication);
+        assert_eq!(monitors.resume_held_owner(node, session, dropped).len(), 1);
+        monitors.hold_owner(node, session, dropped);
+        let resumed = monitors.resume_held_owner(node, session, publication);
         assert_eq!(resumed.len(), 1);
         if link {
             crate::link::hew_native_actor_unlink(token);

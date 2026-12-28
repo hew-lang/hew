@@ -274,6 +274,39 @@ pub(crate) trait EdgeWaiter: Send + Sync {
     /// Publish the parked work to run again. Called with no lock held that
     /// the work's own poll takes.
     fn wake(self: std::sync::Arc<Self>);
+
+    /// What the parked work is and where it waits.
+    #[cfg(feature = "stall-dump")]
+    fn describe(&self) -> String {
+        String::from("a waiter")
+    }
+}
+
+/// The parked waits, each with the progress stamp it parked on.
+#[cfg(feature = "stall-dump")]
+pub(crate) fn describe_parked(out: &mut String) {
+    let Ok(parked) = PARKED.try_lock() else {
+        out.push_str("parked waits: locked\n");
+        return;
+    };
+    let _ = writeln!(
+        out,
+        "parked waits={} progress={} looked_again={} waking={} edges={} edge_waiters={}",
+        parked.len(),
+        crate::platform::executor::progress_stamp(),
+        LOOKED_AGAIN.load(Ordering::SeqCst),
+        WAKING_PARKED.load(Ordering::SeqCst),
+        EDGES.load(Ordering::SeqCst),
+        EDGE_WAITERS.load(Ordering::SeqCst),
+    );
+    for entry in parked.iter() {
+        let _ = writeln!(
+            out,
+            "  parked at progress={} {}",
+            entry.stamp,
+            entry.waiter.describe()
+        );
+    }
 }
 
 /// Work parked until an edge: its sample keeps raises counted while it waits,
@@ -323,7 +356,7 @@ pub(crate) static WAITER_MOVES: AtomicU64 = AtomicU64::new(0);
 
 /// A parked waiter's look took its work further.
 pub(crate) fn waiter_moved() {
-    WAITER_MOVES.fetch_add(1, Ordering::Relaxed);
+    WAITER_MOVES.fetch_add(1, Ordering::Release);
 }
 
 /// Waiters popped from [`PARKED`] (or rejected at park) whose `wake()` has
@@ -1264,6 +1297,8 @@ fn write_stall_report() {
         &work,
     );
     crate::exit_status::record_unfinished_work();
+    #[cfg(feature = "stall-dump")]
+    crate::stall_dump::write();
 }
 
 /// Rung 1: cancel every handler turn parked where nothing can wake it,
@@ -2177,6 +2212,36 @@ mod tests {
         assert_eq!(lock().main, MainTask::Cancelled);
         finish_root();
         crate::exit_status::reset_process_exit_status();
+        reset();
+        // SAFETY: the creator reference is consumed once.
+        unsafe { hew_cancel_token_release(token) };
+    }
+
+    /// A wake reaches `main`'s latch before `main` leaves its park. An idle
+    /// point between the two reads the wake, and does not find `main` stuck.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_main_whose_wake_has_fired_is_not_stuck_before_it_leaves_its_park() {
+        let _runtime = crate::runtime_test_guard();
+        crate::exit_status::reset_process_exit_status();
+        // SAFETY: the token is owned here until released below.
+        let token =
+            unsafe { crate::cancel_token::hew_cancel_token_new_child(std::ptr::null_mut()) };
+        let (readiness, waker) = Readiness::new();
+        // SAFETY: the token is live, and the latch outlives the root.
+        let main =
+            unsafe { MainRoot::enter(token, &readiness) }.expect("the outermost root is main");
+        // `main` is in its park, and nothing else in the program can run.
+        let parked = PROGRAM.main_wait.fetch_add(1, Ordering::SeqCst) + 1;
+        assert!(stuck_while(main_is_still), "a parked main with no wake");
+
+        // The waker fires. `main` has not run yet.
+        waker.wake();
+        assert!(!stuck_while(main_is_still), "its wake is on the way");
+
+        readiness.wait_then(|| PROGRAM.main_wait.store(parked + 1, Ordering::SeqCst));
+        main.finish(false);
+        finish_root();
         reset();
         // SAFETY: the creator reference is consumed once.
         unsafe { hew_cancel_token_release(token) };

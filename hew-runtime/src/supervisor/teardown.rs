@@ -955,6 +955,12 @@ impl TeardownTask {
             ready: crate::wake::scheduled::ReadyState::queued(),
             stop: Mutex::new(Some(stop)),
         });
+        #[cfg(feature = "stall-dump")]
+        {
+            let mut tasks = TASKS.lock_or_recover();
+            tasks.retain(|task| task.strong_count() > 0);
+            tasks.push(Arc::downgrade(&task));
+        }
         task.schedule();
     }
 
@@ -1003,6 +1009,14 @@ impl crate::wake::scheduled::ReadyWork for TeardownTask {
         loop {
             // Sampled before the look, so an edge raised while it looks wakes
             // it again.
+            #[cfg(test)]
+            let who = self
+                .stop
+                .lock_or_recover()
+                .as_ref()
+                .map_or(0, |stop| stop.sup as usize);
+            #[cfg(test)]
+            order_hooks::hit(order_hooks::Point::TeardownPoll, who);
             let edge = crate::program_end::EdgeSample::take();
             let outcome = {
                 let mut guard = self.stop.lock_or_recover();
@@ -1018,6 +1032,8 @@ impl crate::wake::scheduled::ReadyWork for TeardownTask {
                     return;
                 }
                 Some(TeardownPoll::Done(_)) => {
+                    #[cfg(test)]
+                    order_hooks::hit(order_hooks::Point::TeardownDone, who);
                     crate::program_end::waiter_moved();
                     let _ = self.ready.finish(true);
                     return;
@@ -1031,6 +1047,7 @@ impl crate::wake::scheduled::ReadyWork for TeardownTask {
                         // Notified while it looked: look again.
                         self.ready.begin();
                     } else {
+                        stall_note!("a teardown parks: {}", self.describe());
                         crate::program_end::park_until_edge(self, edge);
                         return;
                     }
@@ -1044,6 +1061,79 @@ impl crate::program_end::EdgeWaiter for TeardownTask {
     fn wake(self: Arc<Self>) {
         if self.ready.notify() {
             self.schedule();
+        }
+    }
+
+    #[cfg(feature = "stall-dump")]
+    fn describe(&self) -> String {
+        TeardownTask::describe(self)
+    }
+}
+
+/// Every teardown published and not yet dropped.
+#[cfg(feature = "stall-dump")]
+static TASKS: Mutex<Vec<std::sync::Weak<TeardownTask>>> = Mutex::new(Vec::new());
+
+/// Each teardown still held, with the stage it waits in.
+#[cfg(feature = "stall-dump")]
+pub(super) fn describe_teardowns(out: &mut String) {
+    use std::fmt::Write as _;
+    for task in TASKS
+        .lock_or_recover()
+        .iter()
+        .filter_map(std::sync::Weak::upgrade)
+    {
+        let _ = writeln!(out, "{}", task.describe());
+    }
+}
+
+#[cfg(feature = "stall-dump")]
+impl SupervisorTeardown {
+    fn describe(&self) -> String {
+        let stage = match &self.stage {
+            Stage::SelfActor => format!("SelfActor quiescent={}", self.self_actor_quiescent()),
+            Stage::Constructor(group) => format!(
+                "Constructor stopping={} construction={}",
+                group.stopping.len(),
+                group.construction.is_some()
+            ),
+            Stage::Pins(access) => format!("Pins has_pins={}", access.control.has_pins()),
+            Stage::Children => String::from("Children"),
+            Stage::Nested { teardown, .. } => format!(
+                "Nested[{}] retiring_finished={}",
+                teardown
+                    .as_ref()
+                    .map_or_else(|| String::from("none"), |nested| nested.describe()),
+                self.retiring_finished()
+            ),
+            Stage::Stopping { stop, index } => format!(
+                "Stopping index={index} finished={} left={} reports_end={}",
+                stop.finished(),
+                stop.left(),
+                stop.reports_end()
+            ),
+            Stage::Retiring => format!("Retiring finished={}", self.retiring_finished()),
+            Stage::Done => String::from("Done"),
+        };
+        format!(
+            "{}: {stage} can_advance={}",
+            lifecycle::supervisor_label(self.sup),
+            self.can_advance()
+        )
+    }
+}
+
+#[cfg(feature = "stall-dump")]
+impl TeardownTask {
+    fn describe(&self) -> String {
+        let parked = self.ready.parked();
+        match self.stop.try_lock() {
+            Ok(stop) => format!(
+                "teardown parked={parked} {}",
+                stop.as_ref()
+                    .map_or_else(|| String::from("taken"), SupervisorTeardown::describe)
+            ),
+            Err(_) => format!("teardown parked={parked} locked"),
         }
     }
 }

@@ -1,0 +1,52 @@
+[[case]]
+id = "array-repeat-copies"
+intent = "A Vec or fixed array repeat runs Clone once per element, or once fewer when its operand moves into an element at its last use."
+source = "cases/array-repeat-copies.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+clone
+vec1 place 0 x
+clone
+vec1 kept 0 x
+vec1 last 1
+vec1 temporary 1
+clone
+fixed1 place 0 x
+clone
+fixed1 kept 0 x
+fixed1 last 1
+fixed1 temporary 1
+clone
+clone
+clone
+vec3 place 0 x
+clone
+clone
+clone
+vec3 kept 0 x
+clone
+clone
+vec3 last 1
+clone
+clone
+vec3 temporary 1
+clone
+clone
+clone
+fixed3 place 0 x
+clone
+clone
+clone
+fixed3 kept 0 x
+clone
+clone
+fixed3 last 1
+clone
+clone
+fixed3 temporary 1
+"""
+exit = 0

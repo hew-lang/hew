@@ -24,11 +24,17 @@ import std.fs;
 import std.stream;
 
 fn last_io_error() -> fs.IoError {
-    unsafe {
+    let error = unsafe {
         let kind = hew_stream_last_error_kind() as i64;
         let errno = hew_stream_last_errno() as i64;
         let detail = hew_stream_last_error();
         fs.io_error_from_detail(kind, errno, detail)
+    };
+    // Standard I/O has no OS timeout, so a timeout is the read's or write's
+    // deadline. It carries no OS error, whose text would describe a socket.
+    match error {
+        .TimedOut(_) => fs.io_error_timed_out(),
+        other => other,
     }
 }
 
@@ -40,8 +46,10 @@ fn last_io_error() -> fs.IoError {
 /// without a newline is still returned first. Read failures return `fs.IoError`.
 ///
 /// Concurrent reads take lines in the order they started, each line going to
-/// exactly one of them. A read that a deadline or an enclosing scope cancels
-/// consumes nothing: the next read returns the line that was pending.
+/// exactly one of them. A deadline covers the whole line, however much input
+/// arrives before its newline. A read that a deadline or an enclosing scope
+/// cancels consumes nothing: the bytes of the line that had arrived stay
+/// buffered, and the next read returns them with the rest of the line.
 #[io_timeout]
 pub fn read_line() -> Option<string> fails fs.IoError {
     var line = next_line()?;
@@ -126,15 +134,27 @@ pub fn write_err(s: string) fails fs.IoError {
 /// Read standard input to its end.
 ///
 /// Waits like `read_line`, and returns `fs.IoError` on failure. Invalid UTF-8 becomes
-/// U+FFFD.
+/// U+FFFD. A read that fails, times out or is cancelled consumes nothing: the
+/// input it had read is returned to standard input, so the next read starts
+/// with it.
 #[io_timeout]
 pub fn read_all() -> string fails fs.IoError {
-    var all = next_line()?;
-    var reading = !all.is_empty();
-    while reading {
-        let more = next_line()?;
-        reading = !more.is_empty();
-        all.append(more);
+    var all = bytes.new();
+    loop {
+        match next_line() {
+            .Ok(more) => {
+                if more.is_empty() {
+                    break;
+                }
+                all.append(more);
+            }
+            .Err(failure) => {
+                unsafe {
+                    hew_stdin_unread(all);
+                };
+                return error failure;
+            }
+        }
     }
     utf8.decode_lossy(all)
 }
@@ -284,6 +304,8 @@ extern "C" {
     // One line with its newline, or the unterminated last line; empty at
     // end of input. A waiting call: it suspends the task.
     fn hew_stdin_read_line() -> bytes;
+    // Return bytes to the front of standard input, ahead of unread input.
+    fn hew_stdin_unread(data: bytes);
     fn hew_stream_has_error() -> bool;
     fn hew_stream_last_error() -> string;
     fn hew_stream_last_errno() -> i32;

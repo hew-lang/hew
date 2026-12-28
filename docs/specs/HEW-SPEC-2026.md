@@ -3786,9 +3786,10 @@ fn eval(e: Expr) -> i64 {
   is never read again, so `strong_count()` counts both and `Weak.upgrade()`
   still finds the payload. A last use that hands the value over moves it
   instead: an argument for a `consume` parameter, a value pushed or inserted
-  into a collection, a message, a return, or an assignment back to the same
-  variable as in `x = f(x)`. A value whose copy runs an authored `Clone`
-  moves at its last use without running it (§3.7)
+  into a collection, a message, a return, a `match` that takes it apart, or
+  an assignment back to the same variable as in `x = f(x)`. A value whose
+  copy runs an authored `Clone` moves at its last use without running it
+  (§3.7)
 
 ```hew
 fn main() {

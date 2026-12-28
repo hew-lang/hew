@@ -678,6 +678,10 @@ fn handover_reads(
                         SemOpKind::StoreAssign { place, .. } => {
                             return root_of(*place) == Some(root);
                         }
+                        // A pattern takes the value apart for its bindings.
+                        SemOpKind::Destructure { .. } | SemOpKind::VariantDestructure { .. } => {
+                            return true;
+                        }
                         _ => return false,
                     }
                 }
@@ -699,6 +703,10 @@ fn handover_reads(
                     if let Some(next) = forwarded {
                         value = next;
                         continue;
+                    }
+                    // A match on the value takes it apart for its arms.
+                    if let crate::SemTerminator::SwitchVariant { scrutinee, .. } = terminator {
+                        return scrutinee.value == value;
                     }
                     let mut moved = false;
                     terminator.visit_boundary_operands(|_, operand| {

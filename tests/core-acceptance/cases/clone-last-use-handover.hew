@@ -1,6 +1,6 @@
-// A last use that hands a value over moves it, also when the value holds an
-// `Rc`: no authored `Clone` runs and the count does not rise. A copy the body
-// binds stays a holder until its scope ends.
+// A last use that hands a value over, or that a match takes apart, moves it,
+// also when the value holds an `Rc`: no authored `Clone` runs and the count
+// does not rise. A copy the body binds stays a holder until its scope ends.
 
 type Item {
     n: i64;
@@ -25,6 +25,25 @@ indirect enum List {
 
 type Holder {
     rc: Rc<i64>;
+}
+
+enum Slot {
+    Full(Holder);
+    Empty;
+}
+
+fn open(consume s: Slot) -> i64 {
+    match s {
+        .Full(h) => h.rc.strong_count(),
+        .Empty => 0,
+    }
+}
+
+fn open_option(consume o: Option<Holder>) -> i64 {
+    match o {
+        .Some(h) => h.rc.strong_count(),
+        .None => 0,
+    }
 }
 
 fn len(l: List) -> i64 {
@@ -62,4 +81,10 @@ fn main() {
     let a = Holder { rc: other };
     let b = a;
     println(f"bound holder {b.rc.strong_count()}");
+    let fresh = Rc.new(3);
+    let slot: Slot = .Full(Holder { rc: fresh });
+    println(f"match slot {open(slot)}");
+    println(f"match option {open_option(.Some(Holder { rc: fresh }))}");
+    println(f"match literal {open(.Full(Holder { rc: fresh }))}");
+    println(f"after match {fresh.strong_count()}");
 }

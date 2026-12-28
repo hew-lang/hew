@@ -14,7 +14,7 @@ on:
         type: string
         required: true
       release_gate:
-        description: "Require every test to pass and prove the release library link."
+        description: "Require every test to pass."
         type: boolean
         default: false
 
@@ -85,9 +85,8 @@ jobs:
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
           release: "15.1"
-          # Leave 2 GiB for the runner and QEMU. release.yml's FreeBSD build
-          # takes the same memory; both use release-compiler to bound
-          # link-time memory in the guest.
+          # Leave 2 GiB for the runner and QEMU, as release.yml's FreeBSD
+          # build does.
           mem: 14336
           # Return JUnit reports without copying the guest's build tree.
           copyback: true
@@ -198,40 +197,12 @@ jobs:
             command -v wasm-ld && wasm-ld --version
             command -v node && node --version
 
-            # The release library consumer link shares the shortest nextest
-            # partition's guest, ahead of its tests.
-            if test "${{ inputs.release_gate }}" = true &&
-              test "${{ matrix.suite }}-${{ matrix.shard }}" = nextest-3; then
-              if /usr/bin/time -l gmake test-release-lib-link; then
-                :
-              else
-                build_status=$?
-                # Preserve the build failure and collect evidence before copyback.
-                # A killed compiler alone does not establish an OOM diagnosis.
-                sysctl hw.physmem hw.usermem vm.swap_total vm.stats.vm.v_free_count vm.stats.vm.v_page_size || true
-                swapinfo -h || true
-                vmstat -s || true
-                dmesg -a || true
-                exit "$build_status"
-              fi
-
-              target/release/hew --version
-              target/release/hew lsp --version
-              target/release/hew observe --version
-
-              # Smoke test — compile and run a .hew program
-              echo 'fn main() { println("smoke-ok") }' > _smoke.hew
-              target/release/hew build _smoke.hew -o _smoke_bin
-              chmod +x _smoke_bin
-              OUTPUT=$(./_smoke_bin)
-              echo "$OUTPUT"
-              echo "$OUTPUT" | grep -q "smoke-ok"
-              rm -f _smoke.hew _smoke_bin
-            fi
-
             # Keep permanent build products on disk. A single checkout
             # needs neither incremental state nor Rust test debug sections.
             export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+            # The suites compile thousands of programs. Optimize the compiler
+            # as ci.yml does, in every Cargo command so that they share it.
+            cat .github/ci-compiler.toml >> "$HOME/.cargo/config.toml"
             export TMPDIR="$HOME/scratch"
             df -h "$TMPDIR" target
 

@@ -59,16 +59,6 @@ fn probed_addresses(port: u16) -> String {
         .join(", ")
 }
 
-/// Discover a port that is free on the wildcard, not merely on loopback: the
-/// server binds the wildcard, so a port free only on `127.0.0.1` would collide.
-fn pick_free_udp_port() -> u16 {
-    UdpSocket::bind("0.0.0.0:0")
-        .expect("bind udp socket for port discovery")
-        .local_addr()
-        .expect("discover local udp port")
-        .port()
-}
-
 fn udp_port_is_bound(port: u16) -> Result<bool, String> {
     for host in BIND_PROBE_HOSTS {
         match UdpSocket::bind((host, port)) {
@@ -225,7 +215,7 @@ fn quic_service_example_round_trip_succeeds() {
     build_example_binary(&example_dir.join("server.hew"), &server_binary);
     build_example_binary(&example_dir.join("client.hew"), &client_binary);
 
-    let port = pick_free_udp_port();
+    let port = hew_testutil::port::reserve_loopback_port();
     let port_str = port.to_string();
 
     let mut server = RunningChild::spawn({

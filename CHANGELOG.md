@@ -2,11 +2,30 @@
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
+  follows from `remaining()`, and refuses header lines that other HTTP servers
+  can read as different headers.
+- A remote client that the cluster has forgotten after an outage must look its
+  actors up again.
+
 ### Fixed
 
 - Comparing, hashing or printing with `{:?}` a value nested very deeply, such
   as a chain of 300,000 records that each hold the next in a vector, no longer
   overflows the stack.
+- `std.net.http.codec` no longer puts a pipelined request in the previous
+  body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
+  second `Host`.
+- A node frees the actor handles held by a client that shut down, or that the
+  cluster has forgotten after a crash. They used to count against the node's
+  256 grants until it restarted, so later clients got `LookupError.AtCapacity`.
+  It also frees them when an actor stops after its name was published again
+  for another actor.
+- `runInWorker` in `@hew-lang/wasm-host` starts a queued run's time limit when
+  that run starts, so a run no longer pays for the one ahead of it. Runs that
+  share a thread or worker now take turns.
 
 ## [0.15.0-rc1] - 2026-12-27
 
@@ -94,7 +113,8 @@
   list exactly what `hew` accepts.
 - `hew build`, `hew check`, `hew run` and `hew test` install missing
   dependencies before they compile. `--locked` refuses to change `hew.lock`
-  and `--offline` refuses to use the network.
+  and `--offline` refuses to use the network, though it can still write
+  `hew.lock` and install local and cached packages.
 - `hew explain` explains lints, keywords and the shipped standard library as
   well as error codes, as in `hew explain select` and
   `hew explain Vec.push`. `hew explain --search TEXT` searches all of them.
@@ -164,7 +184,8 @@
 - `Node.publish(name, actor, visibility: ...)` publishes an actor under a
   name and returns a `Publication` whose `close()` withdraws the name and
   revokes every handle acquired through it. `.Local`, `.Cluster` and
-  `.Filter(fn[nowait, send](PeerInfo) -> bool)` choose who can see it.
+  `.Filter(fn[nowait, send](PeerInfo) -> bool)` choose who can see it. A
+  `.Cluster` name over 1,024 bytes of UTF-8 is `PublishError.InvalidName`.
   `Node.lookup<A>(name)` returns a typed handle after visibility and contract
   checks, and `cluster.snapshot()` and `cluster.wait_registered(name)` give
   location metadata.
@@ -711,8 +732,8 @@ and the diagnostic for each change.
 - **Command line and packages:** package commands moved under `hew pkg`,
   `hew watch` became `--watch`, `hew check --fix` became `hew fix`,
   `hew check --explain-cow` became `hew query cow`, and `hew tool live` is
-  removed; machine output is `--format json` everywhere and `HEW_FORMAT`
-  applies to every command; failures exit with 5 or 2 and carry a code;
+  removed; machine output is `--format json` and `HEW_FORMAT` selects it
+  wherever a command offers it; failures exit with 5 or 2 and carry a code;
   builds optimize by default; commands install missing dependencies;
   `hew eval` keeps values and has no default time limit; whole packages are
   checked; `hew test` fails on unresolved imports and leaves out unlisted

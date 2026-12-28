@@ -6815,7 +6815,9 @@ Build requests with `build_get(host, path)` / `build_request(...)`, handling
 A complete response provides `status()` / `body()` / `header(name)` /
 `content_type()`. The server side uses `parse_request`, returning
 `Result<Option<Request>, RequestError>`, then reads `method()` / `path()` /
-`header(name)` from a complete request. `response_text` / `response_json` build
+`header(name)` from a complete request. `remaining()` returns what the buffer
+held after the body, so a pipelined request starts the next parse.
+`response_text` / `response_json` build
 replies with checked `BuildError` results. A handler can open its own `Listener` or `Connection`.
 An actor can also own a handle passed at construction. A supervisor that
 needs to restart a child must be able to recreate its inputs. Full client+server program (two routes):
@@ -7283,9 +7285,17 @@ it must look its actors up again. Excluded callers receive only
 `LookupError.NotFound`. Filtered names stay out of the registration list. Use typed lookup directly
 once the provider signals that the publication is ready.
 
+A filtered name is not a secret. A caller cannot know which node publishes it,
+so `Node.lookup` sends the name and the contract of `A` to every connected peer,
+including peers that do not publish it. The same happens for a cluster name the
+caller has not yet learnt. A successful lookup returns with the first grant. An
+unsuccessful one waits until every peer has answered or disconnected, or until
+the caller's deadline expires.
+
 Publishing works before `Node.start`. The node advertises existing cluster
 publications when it starts. Empty names and names containing NUL return
-`PublishError.InvalidName`. Publishing an actor that has ended returns
+`PublishError.InvalidName`, as does a `.Cluster` name longer than 1,024 bytes
+of UTF-8. Publishing an actor that has ended returns
 `PublishError.Dead`. Use an actor or interface as the type argument to
 `Node.lookup<A>(name)`. If you publish a local `Counter` that implements
 `Reader`, callers can look it up as either `Counter` or `Reader`. A

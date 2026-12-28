@@ -32,10 +32,8 @@ fn test_unsupported_method_returns_invalid_request_error() {
 #[test]
 #[real_time]
 fn test_transport_failure_returns_connect_error() {
-    let listener = net.listen("127.0.0.1:0").expect("reserve port");
-    let port = listener.local_port();
-    listener.close();
-    match client.get_string(f"http://127.0.0.1:{port}/") {
+    // Nothing listens on port 1.
+    match client.get_string("http://127.0.0.1:1/") {
         .Err(client.HttpError.Connect(detail)) => assert(!detail.is_empty()),
         _ => panic("closed port must return a Connect error"),
     }

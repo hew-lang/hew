@@ -1,0 +1,41 @@
+// A temporary nested supervisor gives up while its parent is stopping. The
+// stopping parent cannot rule on the escalation, but the role was declared
+// to stay down, so the program exits 0.
+import std.failure;
+
+actor Leaf {
+    receive fn fail() {
+        panic("leaf failed");
+    }
+
+    #[on(crash)]
+    fn crashed(info: failure.CrashInfo) -> failure.CrashAction {
+        failure.CrashAction.Escalate
+    }
+}
+
+actor Healthy {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor Inner {
+    intensity: 10 within 60s;
+    child a: Leaf;
+    child c: Healthy;
+}
+
+supervisor Root {
+    intensity: 10 within 60s;
+    child inner: Inner restart: temporary;
+    child d: Healthy;
+}
+
+fn main() {
+    let root = spawn Root;
+    mailbox(root.inner.a).fail().expect("queue");
+    stop(root);
+    stopped(root);
+    println("root down");
+}

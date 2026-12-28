@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-temporary-subtree-gives-up-while-root-stops"
+intent = "A temporary nested supervisor whose child's crash hook escalates while its parent is stopping is left down as declared, so the program exits 0."
+source = "cases/supervisor-temporary-subtree-gives-up-while-root-stops.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "root down\n"
+exit = 0

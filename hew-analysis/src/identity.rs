@@ -396,14 +396,18 @@ pub fn is_callable_parameter(parsed: &ParseResult, span: OffsetSpan) -> bool {
     })
 }
 
-/// Whether `span` names a parameter of an actor's `init`.
+/// Whether `span` names a parameter that constructs an actor or a supervisor.
 #[must_use]
-pub fn is_init_parameter(parsed: &ParseResult, span: OffsetSpan) -> bool {
-    parsed.program.items.iter().any(|(item, _)| {
-        matches!(item, Item::Actor(decl)
-        if decl.init.iter().flat_map(|init| &init.params).any(|param| {
-            param.name_span.start == span.start && param.name_span.end == span.end
-        }))
+pub fn is_constructor_parameter(parsed: &ParseResult, span: OffsetSpan) -> bool {
+    let declares = |params: &[Param]| {
+        params
+            .iter()
+            .any(|param| param.name_span.start == span.start && param.name_span.end == span.end)
+    };
+    parsed.program.items.iter().any(|(item, _)| match item {
+        Item::Actor(decl) => decl.init.iter().any(|init| declares(&init.params)),
+        Item::Supervisor(decl) => declares(&decl.params),
+        _ => false,
     })
 }
 

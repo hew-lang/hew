@@ -432,6 +432,24 @@ fn a_builtin_call_is_not_a_use_of_its_namesake() {
 }
 
 #[test]
+fn a_supervisor_parameter_can_be_filled_through_wiring() {
+    let project = Project::new();
+    project.write(
+        "pools.hew",
+        "actor Base { receive fn a() -> i64 { 1 } }\n\
+         supervisor Inner(peer: Base) { strategy: one_for_one; child k: Base; }\n\
+         supervisor Outer { strategy: one_for_one; child b: Base; \
+         child i: Inner wired_to: { peer: b }; }\n",
+    );
+    let refs = project.json(&["query", "refs", &project.at("pools.hew", "peer", 0)]);
+    assert_eq!(
+        places(&refs["unresolved"]),
+        [project.at("pools.hew", "peer", 1)],
+        "{refs}"
+    );
+}
+
+#[test]
 fn names_that_are_keywords_elsewhere_are_found() {
     let project = Project::new();
     project.write(

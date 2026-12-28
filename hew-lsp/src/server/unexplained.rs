@@ -93,16 +93,16 @@ pub(super) fn reference_leaf(
 /// A parameter that calls or `spawn` can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Parameter {
-    /// Of an actor's `init`, so that a supervisor can wire a sibling to it.
-    OfInit,
+    /// Of an actor's `init` or a supervisor, so that `wired_to` can fill it.
+    OfConstructor,
     Other,
 }
 
 impl Parameter {
     /// The parameter whose name is at `span`.
     pub(super) fn at(parsed: &hew_parser::ParseResult, span: OffsetSpan) -> Option<Self> {
-        if hew_analysis::identity::is_init_parameter(parsed, span) {
-            Some(Self::OfInit)
+        if hew_analysis::identity::is_constructor_parameter(parsed, span) {
+            Some(Self::OfConstructor)
         } else {
             hew_analysis::identity::is_callable_parameter(parsed, span).then_some(Self::Other)
         }
@@ -135,7 +135,7 @@ impl Place {
     pub(super) fn can_name_local(self, parameter: Option<Parameter>, beside: bool) -> bool {
         match self {
             Place::ArgumentLabel => parameter.is_some(),
-            Place::WiredKey => parameter == Some(Parameter::OfInit),
+            Place::WiredKey => parameter == Some(Parameter::OfConstructor),
             Place::Member => false,
             Place::Label | Place::Other => beside,
         }
@@ -156,7 +156,7 @@ pub(super) fn runtime_callees(doc: &DocumentState) -> HashSet<usize> {
 }
 
 /// Whether an identifier is a key of a supervisor child's `wired_to`, which
-/// names a parameter of the child's `init`.
+/// names a parameter that constructs the child.
 fn wires_a_child(doc: &DocumentState, span: OffsetSpan) -> bool {
     let name = &doc.source[span.start..span.end];
     doc.parse_result.program.items.iter().any(|(item, whole)| {

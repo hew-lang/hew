@@ -338,10 +338,12 @@ pub struct DeadLocalTransferReport {
 ///
 /// A whole local root transfers, and so does one field of a root that nothing
 /// reads again and that is never assigned whole, such as the parts a pattern
-/// takes apart. Only values whose holders the program cannot observe
-/// transfer (`ownership::holders_are_silent`). A value that reaches
-/// an `Rc`, a `Weak` or a resource keeps every copy as a holder until its
-/// scope ends, so its count, upgrades and `close` run where the body says.
+/// takes apart. A copy that only retains the `Rc` or `Weak` handles a value
+/// holds, with no authored `Clone`, makes a holder the program can count:
+/// when the body binds such a copy, the variable it came from keeps its own
+/// until its scope ends. A last read that hands the value over (to a
+/// `consume` parameter, a collection, a message, a return or back into the
+/// variable itself) still moves it.
 ///
 /// # Errors
 ///
@@ -402,16 +404,33 @@ fn transfer_dead_local_reads(
     if roots.is_empty() {
         return Vec::new();
     }
+    let hidden = hidden_roots(function);
+    // Roots whose copy makes a holder the program counts: they transfer
+    // only where the read hands the value over.
+    let counted: BTreeSet<_> = function
+        .places
+        .iter()
+        .filter(|place| roots.contains(&place.id) && !hidden.contains(&place.id))
+        .filter(|place| copy_makes_counted_holder(facts, shapes, &place.ty))
+        .map(|place| place.id)
+        .collect();
+    let handovers = if counted.is_empty() {
+        BTreeSet::new()
+    } else {
+        handover_reads(function, &plan, &counted)
+    };
     let Ok(defers) = crate::defer::plan(function) else {
         return Vec::new();
     };
     let flow = PlaceFlow::new(function, &plan, &roots);
     let live = flow.live_out_sets(function, &defers);
-    let fields = transferable_fields(function, &plan, facts, shapes, &roots);
+    let fields = transferable_fields(function, &plan, facts, shapes, &roots, &hidden);
     // A read transfers when nothing reads its root again: a whole root, or
     // one field of a root that is never assigned whole afterwards.
-    let dead = |place: &crate::PlaceId, after: &BTreeSet<crate::PlaceId>| {
-        (roots.contains(place) && !after.contains(place))
+    let dead = |operation: &crate::SemOp, place: &crate::PlaceId, after: &BTreeSet<_>| {
+        (roots.contains(place)
+            && !after.contains(place)
+            && (!counted.contains(place) || handovers.contains(&operation.id)))
             || fields.get(place).is_some_and(|root| !after.contains(root))
     };
 
@@ -428,7 +447,7 @@ fn transfer_dead_local_reads(
                 operation, normal, ..
             } => {
                 let take = match operation.kind {
-                    SemOpKind::LoadCopy { place } if dead(&place, &after) => Some(place),
+                    SemOpKind::LoadCopy { place } if dead(operation, &place, &after) => Some(place),
                     _ => None,
                 };
                 if let Some(place) = take {
@@ -445,7 +464,7 @@ fn transfer_dead_local_reads(
         };
         for operation in block.ops.iter_mut().rev() {
             if let SemOpKind::LoadCopy { place } = operation.kind {
-                if dead(&place, &after) {
+                if dead(operation, &place, &after) {
                     operation.kind = SemOpKind::LoadTake { place };
                     transferred.push(operation.id);
                 }
@@ -476,6 +495,7 @@ fn transferable_fields(
     facts: &TypeFactTable,
     shapes: Shapes<'_>,
     roots: &BTreeSet<crate::PlaceId>,
+    hidden: &BTreeSet<crate::PlaceId>,
 ) -> BTreeMap<crate::PlaceId, crate::PlaceId> {
     let root_of = |place: crate::PlaceId| match plan.projection(place) {
         Some(found) if !found.path.is_empty() => match found.root {
@@ -484,18 +504,6 @@ fn transferable_fields(
         },
         _ => None,
     };
-    // A root only the compiler names, such as a loop's item that its
-    // pattern takes apart, is always dead once read, so taking its field
-    // never depends on what else the body does.
-    let hidden: BTreeSet<_> = function
-        .bindings
-        .iter()
-        .filter(|binding| binding.origin != crate::BindingOrigin::Authored)
-        .filter_map(|binding| match binding.target {
-            crate::BindingTarget::Place(root) => Some(root),
-            crate::BindingTarget::Value(_) => None,
-        })
-        .collect();
     let mut stored = BTreeSet::new();
     for operation in function.blocks.iter().flat_map(crate::SemBlock::operations) {
         if let SemOpKind::StoreAssign { place, .. } = operation.kind {
@@ -510,6 +518,7 @@ fn transferable_fields(
         .filter(|(place, root)| !stored.contains(root) && !stored.contains(&place.id))
         .filter(|(place, root)| {
             copy_transfers(facts, &place.ty)
+                && crate::ownership::holders_are_silent(class_of(facts, &place.ty))
                 && (hidden.contains(root) || !copy_runs_authored_clone(facts, shapes, &place.ty))
         })
         .map(|(place, root)| (place.id, root))
@@ -561,19 +570,161 @@ fn copy_runs_authored_clone(
     false
 }
 
-/// Whether a copy of a `ty` value can become a transfer unnoticed.
+/// Whether a copy of a `ty` value builds a new value, or retains a shared
+/// immutable one, so the place it came from can hand over its contents
+/// instead. A bare `Rc` or `Weak` keeps its count, and a resource has no copy.
 fn copy_transfers(facts: &TypeFactTable, ty: &hew_types::ResolvedTy) -> bool {
     facts
         .get(&hew_types::TypeInstanceKey(ty.clone()))
         .is_some_and(|row| {
-            crate::ownership::holders_are_silent(row.class)
-                && matches!(
-                    row.clone,
-                    hew_types::CloneKind::DeepCopy
-                        | hew_types::CloneKind::FieldWise
-                        | hew_types::CloneKind::Retain
-                )
+            matches!(
+                row.clone,
+                hew_types::CloneKind::DeepCopy | hew_types::CloneKind::FieldWise
+            ) || (row.class == hew_types::ValueClass::CowValue
+                && row.clone == hew_types::CloneKind::Retain)
         })
+}
+
+fn class_of(facts: &TypeFactTable, ty: &hew_types::ResolvedTy) -> hew_types::ValueClass {
+    facts
+        .get(&hew_types::TypeInstanceKey(ty.clone()))
+        .map_or(hew_types::ValueClass::AffineResource, |row| row.class)
+}
+
+/// Whether a copy of `ty` only retains the counted handles it holds, so the
+/// copy is a holder `strong_count()`, `Weak.upgrade()` and `close` can see.
+/// A copy that runs an authored `Clone` makes a value of its own instead.
+fn copy_makes_counted_holder(
+    facts: &TypeFactTable,
+    shapes: Shapes<'_>,
+    ty: &hew_types::ResolvedTy,
+) -> bool {
+    !crate::ownership::holders_are_silent(class_of(facts, ty))
+        && !copy_runs_authored_clone(facts, shapes, ty)
+}
+
+/// Roots only the compiler names, such as a loop's item that its pattern
+/// takes apart. Nothing in the body can see them as holders, and they are
+/// dead once read, so taking from them never depends on what else the body
+/// does.
+fn hidden_roots(function: &SemFunction) -> BTreeSet<crate::PlaceId> {
+    function
+        .bindings
+        .iter()
+        .filter(|binding| binding.origin != crate::BindingOrigin::Authored)
+        .filter_map(|binding| match binding.target {
+            crate::BindingTarget::Place(root) => Some(root),
+            crate::BindingTarget::Value(_) => None,
+        })
+        .collect()
+}
+
+/// The copying reads of `roots` whose copy the body hands over rather than
+/// keeps: the copy, or a record, tuple, variant or array built from it,
+/// moves into a call, a message or a return, or is assigned back to the
+/// root it was read from, as in `x = f(x)`. A copy the body binds stays a
+/// holder.
+fn handover_reads(
+    function: &SemFunction,
+    plan: &crate::PlacePlan,
+    roots: &BTreeSet<crate::PlaceId>,
+) -> BTreeSet<crate::OpId> {
+    let uses = crate::analysis::build_def_use(function);
+    let operations: BTreeMap<_, _> = function
+        .blocks
+        .iter()
+        .flat_map(crate::SemBlock::operations)
+        .map(|operation| (operation.id, operation))
+        .collect();
+    let blocks: BTreeMap<_, _> = function
+        .blocks
+        .iter()
+        .map(|block| (block.id, block))
+        .collect();
+    let root_of = |place: crate::PlaceId| match plan.projection(place).map(|found| found.root) {
+        Some(crate::OwnerRoot::Local(root)) => Some(root),
+        _ => None,
+    };
+    let hands_over = |mut value: ValueId, root: crate::PlaceId| {
+        let mut seen = BTreeSet::new();
+        loop {
+            if !seen.insert(value) {
+                return false;
+            }
+            // A release on a failure path is not where the value goes.
+            let mut sites = uses.uses_of(value).iter().filter(|site| {
+                !matches!(site, crate::UseSite::Operation { op, .. }
+                if operations.get(op).is_some_and(|operation| {
+                    matches!(operation.kind, SemOpKind::DestroyValue { .. })
+                }))
+            });
+            let (Some(site), None) = (sites.next(), sites.next()) else {
+                return false;
+            };
+            match site {
+                crate::UseSite::Operation { op, .. } => {
+                    let Some(operation) = operations.get(op) else {
+                        return false;
+                    };
+                    match &operation.kind {
+                        SemOpKind::AggregateMake { .. }
+                        | SemOpKind::TupleMake { .. }
+                        | SemOpKind::VariantMake { .. }
+                        | SemOpKind::ArrayMake { .. }
+                        | SemOpKind::Move { .. } => match operation.results.as_slice() {
+                            [result] => value = result.id,
+                            _ => return false,
+                        },
+                        SemOpKind::StoreAssign { place, .. } => {
+                            return root_of(*place) == Some(root);
+                        }
+                        _ => return false,
+                    }
+                }
+                crate::UseSite::Terminator { block, .. } => {
+                    let Some(terminator) = blocks.get(block).map(|block| &block.terminator) else {
+                        return false;
+                    };
+                    // A value forwarded along an edge continues as the target's
+                    // block argument.
+                    let mut forwarded = None;
+                    terminator.visit_successors(|edge| {
+                        if let Some(index) = edge.args.iter().position(|arg| arg.value == value) {
+                            forwarded = blocks
+                                .get(&edge.target)
+                                .and_then(|block| block.args.get(index))
+                                .map(|arg| arg.value);
+                        }
+                    });
+                    if let Some(next) = forwarded {
+                        value = next;
+                        continue;
+                    }
+                    let mut moved = false;
+                    terminator.visit_boundary_operands(|_, operand| {
+                        moved |= operand.operand.value == value
+                            && operand.decision == crate::BoundaryDecision::Move;
+                    });
+                    return moved;
+                }
+            }
+        }
+    };
+    function
+        .blocks
+        .iter()
+        .flat_map(crate::SemBlock::operations)
+        .filter_map(
+            |operation| match (&operation.kind, operation.results.as_slice()) {
+                (SemOpKind::LoadCopy { place }, [result])
+                    if roots.contains(place) && hands_over(result.id, *place) =>
+                {
+                    Some(operation.id)
+                }
+                _ => None,
+            },
+        )
+        .collect()
 }
 
 /// Whole local roots whose copies can transfer without the program noticing.

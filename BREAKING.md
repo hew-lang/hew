@@ -558,10 +558,12 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 - `into_iter()` on a vector that is still used afterwards runs the element's
   authored `Clone` once for each item it yields. 0.14.0 yielded those items
   without running it.
-- A value that holds an `Rc` or `Weak`, such as a record with an `Rc` field,
-  is no longer moved out of a variable at its last read. Its copies keep the
-  count up until their scopes end, a resource it shares closes later, and a
-  type with an authored `Clone` that holds one runs that `Clone` at the copy.
+- A value that holds an `Rc` or `Weak` and has no authored `Clone`, such as a
+  record with an `Rc` field, is no longer moved out of a variable when the
+  body binds a copy of it at its last read, as in `let b = a;`. `a` stays a
+  holder until its scope ends, so the count is one higher there and a
+  resource it shares closes later. Handing the value to a `consume`
+  parameter, a collection or back to its own variable still moves it.
 - A record literal's `..base` is evaluated before its fields, wherever it is
   written. It used to be evaluated after them, so a field that printed or
   changed the base's variable ran first. A base moved out of a variable,

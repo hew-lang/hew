@@ -121,6 +121,9 @@
   a holder until its own scope ends. With `{ let b = a; }`, `a` used to be
   emptied at the copy, so `strong_count()` read one too few, `Weak.upgrade()`
   gave `.None` while `a` was still in scope and a resource closed early.
+  A value handed to a `consume` parameter, a collection or back to its own
+  variable, and one whose copy runs an authored `Clone`, still moves at its
+  last use.
 - A record literal evaluates its `..base` before its fields, wherever the base
   is written, as `hew fmt` writes it. `Q { ..q, a: { q.b = 99; 7 } }` used to
   read `q` after the field and carry `99`.

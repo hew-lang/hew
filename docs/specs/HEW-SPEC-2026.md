@@ -3780,6 +3780,15 @@ fn eval(e: Expr) -> i64 {
   the composite drop releases, so cloning such an aggregate is balanced. Map and
   set shapes retain their own independent key, value, `Eq`, `Hash`, and ABI
   restrictions
+- A copy of a value that holds `Rc` or `Weak` handles, with no authored
+  `Clone` on the way, is a holder the counts see. When a body binds such a
+  copy, as in `let b = a;`, `a` keeps its own until its scope ends, even if it
+  is never read again, so `strong_count()` counts both and `Weak.upgrade()`
+  still finds the payload. A last use that hands the value over moves it
+  instead: an argument for a `consume` parameter, a value pushed or inserted
+  into a collection, a message, a return, or an assignment back to the same
+  variable as in `x = f(x)`. A value whose copy runs an authored `Clone`
+  moves at its last use without running it (§3.7)
 
 ```hew
 fn main() {

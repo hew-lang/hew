@@ -1,0 +1,65 @@
+// A last use that hands a value over moves it, also when the value holds an
+// `Rc`: no authored `Clone` runs and the count does not rise. A copy the body
+// binds stays a holder until its scope ends.
+
+type Item {
+    n: i64;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        println(f"clone {self.n}");
+        Item { n: self.n + 100 }
+    }
+}
+
+type Entry {
+    rc: Rc<i64>;
+    item: Item;
+}
+
+indirect enum List {
+    Cons(Entry, List);
+    Nil;
+}
+
+type Holder {
+    rc: Rc<i64>;
+}
+
+fn len(l: List) -> i64 {
+    match l {
+        .Cons(_, rest) => 1 + len(rest),
+        .Nil => 0,
+    }
+}
+
+fn eat(consume h: Holder, rc: Rc<i64>) -> i64 {
+    rc.strong_count() + h.rc.strong_count() * 0
+}
+
+fn main() {
+    let rc = Rc.new(1);
+    var list: List = .Nil;
+    for n in 0..3 {
+        list = .Cons(Entry { rc: rc, item: Item { n: n } }, list);
+    }
+    println(f"len {len(list)} rc {rc.strong_count()}");
+    let e = Entry { rc: rc, item: Item { n: 9 } };
+    let f = e;
+    println(f"moved {f.item.n} rc {rc.strong_count()}");
+    var v: Vec<Entry> = Vec.new();
+    let g = Entry { rc: rc, item: Item { n: 7 } };
+    v.push(g);
+    println(f"pushed {v.len()} rc {rc.strong_count()}");
+    let other = Rc.new(2);
+    let h = Holder { rc: other };
+    println(f"consumed {eat(h, other)}");
+    var held: Vec<Holder> = Vec.new();
+    let k = Holder { rc: other };
+    held.push(k);
+    println(f"pushed holder {other.strong_count()}");
+    let a = Holder { rc: other };
+    let b = a;
+    println(f"bound holder {b.rc.strong_count()}");
+}

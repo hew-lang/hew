@@ -81,7 +81,9 @@ pub(super) fn command() -> Command {
     thread_local! { static RUNNER: Arc<Runner> = runner(); }
     RUNNER.with(|runner| {
         let mut command = Command::new("node");
-        command.arg(&runner.entry);
+        // Node sizes its default heap from the machine's memory; fix it so a
+        // row passes or fails the same on every host.
+        command.arg("--max-old-space-size=3072").arg(&runner.entry);
         command
     })
 }

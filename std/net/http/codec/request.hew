@@ -73,6 +73,11 @@ import std.iter;
 /// larger than this fails closed with `413` rather than buffering unbounded.
 pub const MAX_HEADER_BYTES: i64 = 65536;
 
+/// Maximum header lines accepted in a request or a response. A read loop looks
+/// through the head after every read, so this bounds what a peer can make each
+/// read cost.
+const HEADER_LINE_LIMIT: i64 = 256;
+
 /// Maximum bytes accepted in the request body — also the `Content-Length`
 /// ceiling. A declared or buffered body larger than this fails closed with `413`.
 pub const MAX_BODY_BYTES: i64 = 8388608;
@@ -179,11 +184,12 @@ pub fn request_complete(raw: string) -> bool {
 
 /// Whether `raw` has exceeded a size bound and the read loop must STOP and fail
 /// closed (F2). True when the buffered bytes exceed the total ceiling, the head
-/// exceeds the header ceiling (even before a terminator is seen), or the declared
-/// `Content-Length` exceeds the body ceiling. The acceptor's read loop checks
-/// this before [`request_complete`](#fn.request_complete) so a malicious peer
-/// cannot exhaust the worker's buffer by
-/// streaming an unbounded head/body or declaring an enormous `Content-Length`.
+/// exceeds the header ceiling or 256 header lines (even before a terminator is
+/// seen), or the declared `Content-Length` exceeds the body ceiling. The
+/// acceptor's read loop checks this before
+/// [`request_complete`](#fn.request_complete) so a malicious peer cannot exhaust
+/// the worker's buffer by streaming an unbounded head/body or declaring an
+/// enormous `Content-Length`.
 pub fn over_limit(raw: string) -> bool {
     if raw.byte_len() > MAX_REQUEST_BYTES {
         return true;
@@ -191,10 +197,10 @@ pub fn over_limit(raw: string) -> bool {
     let sep = match raw.find("\r\n\r\n") {
         .Some(i) => i,
         // No header terminator yet: bound the head we are willing to buffer.
-        .None => return raw.byte_len() > MAX_HEADER_BYTES,
+        .None => return raw.byte_len() > MAX_HEADER_BYTES || open_head_has_too_many_lines(raw),
     };
     let head = raw[0..sep];
-    if head.byte_len() > MAX_HEADER_BYTES {
+    if head.byte_len() > MAX_HEADER_BYTES || has_more_line_ends(head, HEADER_LINE_LIMIT) {
         return true;
     }
     let declared = content_length_of(header_section_after_request_line(head));
@@ -317,6 +323,27 @@ fn status_text(status: i64) -> string {
 }
 
 // ── Internal parsing helpers ──────────────────────────────────────────
+/// Whether `text` holds more than `limit` line ends. Stops at the first one
+/// past the limit.
+fn has_more_line_ends(text: string, limit: i64) -> bool {
+    var start = 0;
+    for _ in 0 .. limit + 1 {
+        match text.find_from("\r\n", start) {
+            .Some(end) => {
+                start = end + 2;
+            }
+            .None => return false,
+        }
+    }
+    true
+}
+
+/// Whether a head without its blank line already holds too many header lines.
+/// The start line and every header line received whole have a line end.
+fn open_head_has_too_many_lines(raw: string) -> bool {
+    has_more_line_ends(raw, HEADER_LINE_LIMIT + 1)
+}
+
 /// The `index`-th space-separated token of `line`, or the empty string.
 fn token_at(line: string, index: i64) -> string {
     if (line).is_empty() {

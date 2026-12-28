@@ -567,8 +567,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   body binds a copy of it at its last read, as in `let b = a;`. `a` stays a
   holder until its scope ends, so the count is one higher there and a
   resource it shares closes later. Handing the value to a `consume`
-  parameter, a collection, a `match` or back to its own variable still moves
-  it.
+  parameter, a collection, a `match` on its enum variant or back to its own
+  variable still moves it. A tuple, record, nested-payload or `let` pattern
+  copies the parts it binds, and the variable keeps its value until its
+  scope ends.
 - A record literal's `..base` is evaluated before its fields, wherever it is
   written. It used to be evaluated after them, so a field that printed or
   changed the base's variable ran first. A base moved out of a variable,

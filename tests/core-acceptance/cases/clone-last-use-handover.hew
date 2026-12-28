@@ -1,6 +1,7 @@
-// A last use that hands a value over, or that a match takes apart, moves it,
-// also when the value holds an `Rc`: no authored `Clone` runs and the count
-// does not rise. A copy the body binds stays a holder until its scope ends.
+// A last use that hands a value over, or a match on its enum variant, moves
+// it, also when the value holds an `Rc`: no authored `Clone` runs and the
+// count does not rise. A copy the body binds stays a holder until its scope
+// ends.
 
 type Item {
     n: i64;

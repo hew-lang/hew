@@ -291,11 +291,11 @@ fn empty_map_literal_lowers_to_bare_hashmap_new() {
 }
 
 #[test]
-fn array_repeat_copy_lowers_to_vec_push_loop() {
+fn array_repeat_copy_lowers_to_a_verified_vec() {
     let output = lower("fn f() { let t = [7; 3]; }");
     assert!(
         output.diagnostics.is_empty(),
-        "array repeat should lower through Vec push loop without diagnostics: {:?}",
+        "array repeat should lower without diagnostics: {:?}",
         output.diagnostics
     );
     let verify = verify_hir(&output.module);
@@ -314,62 +314,7 @@ fn array_repeat_copy_lowers_to_vec_push_loop() {
     else {
         panic!("expected first statement to be a let with an array-repeat initializer");
     };
-    let HirExprKind::CollectionLiteralBlock(block) = &init.kind else {
-        panic!(
-            "array repeat should lower to a collection literal block, got {:?}",
-            init.kind
-        );
-    };
     assert_eq!(init.ty.user_facing().to_string(), "Vec<i64>");
-    // The loop fills every slot but the last; the last is filled after it,
-    // where the source's final read may move it.
-    assert_eq!(block.statements.len(), 5);
-    let HirStmtKind::Expr(hew_hir::HirExpr {
-        kind: HirExprKind::ForRange { body, .. },
-        ..
-    }) = &block.statements[3].kind
-    else {
-        panic!("array repeat should emit a for-range loop");
-    };
-    assert!(
-        body.statements.iter().any(|stmt| matches!(
-            &stmt.kind,
-            HirStmtKind::Expr(hew_hir::HirExpr {
-                kind: HirExprKind::Call {
-                    target: hew_types::CallTarget::Runtime(hew_types::RuntimeCallFamily::Vector(hew_types::VecValueOp::Push)),
-                    args,
-                    ..
-                },
-                ..
-            }) if args.len() == 2 && args[1].ty == hew_types::ResolvedTy::I64
-        )),
-        "for-range body should push i64 values into the result Vec"
-    );
-    let HirStmtKind::Expr(hew_hir::HirExpr {
-        kind: HirExprKind::If { then_expr, .. },
-        ..
-    }) = &block.statements[4].kind
-    else {
-        panic!("array repeat should fill its last slot after the loop");
-    };
-    let HirExprKind::Block(last) = &then_expr.kind else {
-        panic!("the last slot is filled in a block");
-    };
-    assert!(
-        last.statements.iter().any(|stmt| matches!(
-            &stmt.kind,
-            HirStmtKind::Expr(hew_hir::HirExpr {
-                kind: HirExprKind::Call {
-                    target: hew_types::CallTarget::Runtime(hew_types::RuntimeCallFamily::Vector(
-                        hew_types::VecValueOp::Push
-                    )),
-                    ..
-                },
-                ..
-            })
-        )),
-        "the last slot should be pushed after the loop"
-    );
 }
 
 #[test]

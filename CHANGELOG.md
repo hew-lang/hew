@@ -122,9 +122,6 @@
 - A QUIC `send` or `send_timeout` that a deadline or cancellation stops partway
   resets the stream's send side, so later sends fail instead of following a
   truncated item.
-- A supervisor whose group restart signal is refused from a timer or I/O
-  thread, after every worker has gone idle, sends it again at once. The retry
-  waited for the program's next idle point, which could not come.
 - `std.net.http.codec` reads the headers once per call. Parsing a small
   request takes about 85% fewer instructions, and a client that sends 64 KB of
   headers and then single bytes costs a server less than half the CPU it did.

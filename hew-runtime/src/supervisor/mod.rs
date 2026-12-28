@@ -884,14 +884,6 @@ thread_local! {
 /// and looks at every idle edge. A signal the mailbox refuses is sent again
 /// at the program's next idle edge.
 fn signal_group_restart(supervisor: crate::lifetime::local_handles::HewLocalPidId) {
-    send_group_restart_signal(supervisor, true);
-}
-
-/// Send the signal. `first` is false for a retry at an idle edge.
-fn send_group_restart_signal(
-    supervisor: crate::lifetime::local_handles::HewLocalPidId,
-    first: bool,
-) {
     let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(supervisor) else {
         return;
     };
@@ -934,14 +926,6 @@ fn send_group_restart_signal(
                 Arc::new(GroupSignalRetry(supervisor)),
                 crate::program_end::EdgeSample::take(),
             );
-            // A reactor or timer thread may refuse after the last worker
-            // parked, when no edge is left to come. The retry it parks
-            // raises that edge once; a retry refused again waits for the
-            // program's next edge, so a mailbox that keeps refusing cannot
-            // wake itself in a loop.
-            if first {
-                crate::program_end::idle_edge_if_parked();
-            }
         }
     }
 }
@@ -952,7 +936,7 @@ struct GroupSignalRetry(crate::lifetime::local_handles::HewLocalPidId);
 
 impl crate::program_end::EdgeWaiter for GroupSignalRetry {
     fn wake(self: Arc<Self>) {
-        send_group_restart_signal(self.0, false);
+        signal_group_restart(self.0);
     }
 
     #[cfg(feature = "stall-dump")]

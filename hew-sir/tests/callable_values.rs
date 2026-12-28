@@ -563,6 +563,38 @@ impl<'m> ReceiverLoan<'m> {
         self.end_no_loan(loan.id);
     }
 
+    /// Drop the loan, end its block there, and pass `value` along a jump to
+    /// a new last block whose argument stands for the borrowed value and
+    /// which runs the rest of the block, the mutable call included.
+    fn pass_along_an_edge(self, prefix: Vec<hew_sir::SemOp>, value: hew_sir::ValueId) {
+        let loan = self.loan().results[0].clone();
+        let target = hew_sir::BlockId(u32::try_from(self.function.blocks.len()).unwrap());
+        let source = &mut self.function.blocks[self.block];
+        let rest = source.ops.split_off(self.op + 1);
+        source.ops.pop();
+        source.ops.extend(prefix);
+        let terminator = std::mem::replace(
+            &mut source.terminator,
+            SemTerminator::Goto(hew_sir::Edge {
+                target,
+                args: vec![hew_sir::Operand { value }],
+            }),
+        );
+        let terminator_provenance = source.terminator_provenance.clone();
+        self.function.blocks.push(hew_sir::SemBlock {
+            id: target,
+            args: vec![hew_sir::BlockArg {
+                value: loan.id,
+                ty: loan.ty,
+                own: hew_sir::OwnKind::None,
+            }],
+            ops: rest,
+            terminator,
+            terminator_provenance,
+        });
+        self.end_no_loan(loan.id);
+    }
+
     fn end_no_loan(self, value: hew_sir::ValueId) {
         for block in &mut self.function.blocks {
             block.ops.retain(
@@ -620,6 +652,16 @@ fn a_mutable_call_on_a_part_of_a_copy_read_from_a_place_is_refused() {
         provenance: copy.provenance.clone(),
     };
     loan.replace(vec![copy, part]);
+    only_diagnostic_is(&module, PREPARED_MUTATION);
+}
+
+#[test]
+fn a_mutable_call_on_a_copy_passed_along_an_edge_is_refused() {
+    let mut module = lower_source(COUNTING_SELECT);
+    let loan = ReceiverLoan::find(&mut module);
+    let copy = loan.copy(loan.place(), loan.loan().results[0].ty.clone());
+    let value = copy.results[0].id;
+    loan.pass_along_an_edge(vec![copy], value);
     only_diagnostic_is(&module, PREPARED_MUTATION);
 }
 

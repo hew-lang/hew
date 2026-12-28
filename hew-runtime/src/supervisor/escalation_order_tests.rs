@@ -394,10 +394,15 @@ fn escalation_meets_a_sibling_restart(parent: Parent, nested: Nested) {
         let first_last = actor_id(latest(LAST));
 
         // `after` crashes, which has `Rest` stop `last`. The restart goes as
-        // far as this row's point.
+        // far as this row's point. An escalation that finds it still stopping
+        // `last` joins it, so those rows hold that stop until `Rest` has the
+        // escalation.
         order::hold(Point::Take, who);
-        let stop_held = matches!(parent, Parent::StopBegun | Parent::GroupInRoster);
-        if stop_held {
+        let joined = matches!(
+            parent,
+            Parent::BeforeTake | Parent::StopBegun | Parent::GroupInRoster
+        );
+        if joined {
             order::hold(Point::ActorEnd, first_last);
         }
         fail(latest(AFTER));
@@ -419,7 +424,7 @@ fn escalation_meets_a_sibling_restart(parent: Parent, nested: Nested) {
             Parent::Built => order::release(Point::Built),
         }
         order::wait_held(Point::Take);
-        if stop_held {
+        if joined {
             // The first `last`'s stop ends while `Rest` holds the escalation.
             order::release(Point::ActorEnd);
         }
@@ -434,12 +439,7 @@ fn escalation_meets_a_sibling_restart(parent: Parent, nested: Nested) {
         });
         assert_eq!(built(BEFORE), 1, "rest_for_one keeps the earlier sibling");
         assert!(crate::lifetime::live_actors::pin_actor(before).is_some());
-        // An escalation that finds the first restart still stopping `last`
-        // joins it, and the later roles are replaced once for both.
-        let joined = matches!(
-            parent,
-            Parent::BeforeTake | Parent::StopBegun | Parent::GroupInRoster
-        );
+        // A joined restart replaces the later roles once for both failures.
         let later = if joined { 2 } else { 3 };
         assert_eq!((built(AFTER), built(LAST)), (later, later));
         for role in [LEAF, AFTER, LAST] {

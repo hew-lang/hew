@@ -162,3 +162,97 @@ test("operations that allocate in bulk count towards the budget", async (t) => {
     });
   }
 });
+
+// The run's allocation budget is a browser limit, not the program's heap: it
+// stops the run, while a length native refuses, or one a bounded actor cannot
+// hold first, faults with HeapExceeded as it does natively.
+const repeatLimits = {
+  "a length native refuses faults the caller": {
+    source: `fn main() {
+    println("before");
+    let text = "ab".repeat(4611686018427387904);
+    println(text.len());
+}`,
+    status: "trap",
+    stdout: "before\n",
+    failure: "actor heap limit exceeded",
+  },
+  "a length past the run's budget stops the run": {
+    source: `fn main() {
+    println("before");
+    let text = "ab".repeat(1000000000000);
+    println(text.len());
+}`,
+    status: "budget_exhausted",
+    stdout: "before\n",
+    failure: "allocation budget exhausted",
+  },
+  "a length past the engine's longest string stops the run": {
+    options: { allocationBudget: 2 ** 31 },
+    source: `fn main() {
+    println("before");
+    let text = "a".repeat(600000000);
+    println(text.len());
+}`,
+    status: "budget_exhausted",
+    stdout: "before\n",
+    failure: "allocation budget exhausted",
+  },
+  "a bounded actor with the smaller budget faults alone": {
+    source: `#[max_heap(65536)]
+actor Small {
+    receive fn grow(count: i64) -> i64 {
+        "ab".repeat(count).len()
+    }
+}
+
+fn main() {
+    let small = spawn Small;
+    match small.grow(1000000) {
+        .Err(.Trapped(info)) => println(f"trapped {info.kind:?}"),
+        _ => println("admitted"),
+    }
+    stopped(small);
+}`,
+    stdout: "trapped HeapExceeded\n",
+  },
+  "a bounded actor with the larger budget stops the run": {
+    options: { allocationBudget: 8 * 1024 * 1024 },
+    source: `#[max_heap(1099511627776)]
+actor Large {
+    receive fn grow(count: i64) -> i64 {
+        "ab".repeat(count).len()
+    }
+}
+
+fn main() {
+    println("before");
+    let large = spawn Large;
+    println(large.grow(100000000).expect("grow"));
+}`,
+    status: "budget_exhausted",
+    stdout: "before\n",
+    failure: "allocation budget exhausted",
+  },
+};
+
+test("repeat refuses by the smaller of the heap and run budgets", async (t) => {
+  const wasmModule = await loadTestWasm(t);
+  globalThis.__hewSandboxCompileToSandboxBytecode =
+    wasmModule.compileToSandboxBytecode ??
+    wasmModule.default?.compileToSandboxBytecode;
+  t.after(() => {
+    delete globalThis.__hewSandboxCompileToSandboxBytecode;
+  });
+  for (const [name, row] of Object.entries(repeatLimits)) {
+    await t.test(name, async () => {
+      const options = { ...bridgesFromWasmModule(wasmModule), ...row.options };
+      const result = await runProgram(row.source, "", undefined, options);
+      const report = JSON.stringify(result).slice(0, 2000);
+      assert.equal(result.stdout, row.stdout, report);
+      if (row.status) assert.equal(result.status, row.status, report);
+      if (row.failure)
+        assert.equal(result.runtime_failures[0].message, row.failure, report);
+    });
+  }
+});

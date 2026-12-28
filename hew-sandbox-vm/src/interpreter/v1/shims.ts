@@ -1,4 +1,8 @@
-import { chargeAllocation, SLOT_BYTES } from "../allocation.js";
+import {
+  chargeAllocation,
+  remainingAllocation,
+  SLOT_BYTES,
+} from "../allocation.js";
 import {
   DIRECTORY_OPERATIONS,
   requiresRoot,
@@ -77,12 +81,31 @@ export class ShimFault extends Error {
 /** The longest string a JavaScript engine is required to hold (V8's limit). */
 const MAX_STRING_LENGTH = 2 ** 29 - 24;
 
-/** Repeat text. A length no string can hold faults the actor, as native does. */
-function repeated(value: string, count: number): string {
-  const length = value.length * count;
-  if (length > MAX_STRING_LENGTH) throw new HeapExceeded();
+/** The longest text native can describe: `isize::MAX` bytes. */
+const NATIVE_MAX_BYTES = (1n << 63n) - 1n;
+
+/**
+ * Repeat text. A length native always refuses faults the actor with
+ * `HeapExceeded`, as does one a `#[max_heap]` actor cannot hold when its
+ * budget is the smaller limit. The run's allocation budget is a browser
+ * limit, not the program's heap: going past it, or past the longest string
+ * the engine holds, stops the run as `budget_exhausted`.
+ */
+function repeated(
+  host: ShimHost,
+  source: Extract<VmValue, { kind: "string" }>,
+  count: bigint,
+): string {
+  if (count <= 0n) return "";
+  const bytes = BigInt(source.byteLength) * count;
+  if (bytes > NATIVE_MAX_BYTES) throw new HeapExceeded();
+  const room = host.actorHeadroom?.();
+  const length = source.value.length * Number(count);
+  if (room !== undefined && bytes > room && room < remainingAllocation())
+    throw new HeapExceeded();
   chargeAllocation(length);
-  return value.repeat(count);
+  if (length > MAX_STRING_LENGTH) chargeAllocation(Number.POSITIVE_INFINITY);
+  return source.value.repeat(Number(count));
 }
 
 /** Split text, charging the array of parts before building it. */
@@ -130,6 +153,8 @@ export interface ShimHost extends WasmBridgeOptions {
   readonly driverSeed: bigint;
   readonly observe: import("./observe.js").RuntimeObservation;
   inActorTurn(): boolean;
+  /// The bytes the running `#[max_heap]` actor may still take, if bounded.
+  actorHeadroom?(): bigint | undefined;
   unixTimeMillis(): number;
   errors(): {
     jwtError?: number;
@@ -924,7 +949,7 @@ const UNIT_FAMILIES = {
   },
   StringReplace: replaceString,
   StringRepeat: (_host, args) =>
-    str(repeated(text(args, 0), Math.max(0, index(args, 1)))),
+    str(repeated(_host, indexed(args, 0), integer(args, 1))),
   StringGetRange: (host, args, shape) => {
     if (!shape)
       throw new TypeError("string range get requires its Option shape");

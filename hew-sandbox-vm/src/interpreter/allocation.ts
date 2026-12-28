@@ -9,7 +9,10 @@ export const SLOT_BYTES = 8;
 export const ELEMENT_BYTES = 32;
 export const STRING_BYTES = 128;
 
-type Meter = { chargeAllocation(bytes: number): void };
+type Meter = {
+  chargeAllocation(bytes: number): void;
+  readonly remainingAllocation: number;
+};
 let meter: Meter | undefined;
 
 /** Charge the run that is executing. Storage has no run of its own to ask. */
@@ -20,4 +23,9 @@ export function meterAllocations(next: Meter | undefined): void {
 /** Call before allocating, so an oversized request never reaches the host. */
 export function chargeAllocation(bytes: number): void {
   meter?.chargeAllocation(bytes);
+}
+
+/** What the executing run may still allocate. */
+export function remainingAllocation(): number {
+  return meter?.remainingAllocation ?? Number.POSITIVE_INFINITY;
 }

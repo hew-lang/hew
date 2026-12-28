@@ -1026,6 +1026,12 @@ class ExecutorV1 {
         this.actors.live,
       ),
       inActorTurn: () => this.current.context.actor !== null,
+      actorHeadroom: () => {
+        const budget = this.current.context.actor?.budget;
+        if (budget === undefined) return undefined;
+        const room = budget.cap - budget.liveBytes;
+        return room > 0n ? room : 0n;
+      },
       arenaInstanceId: () =>
         this.arenaIdentity === 0x7fffffffffffffffn ? 0n : ++this.arenaIdentity,
       unixTimeMillis: () =>
@@ -1474,6 +1480,10 @@ class ExecutorV1 {
     if (this.allocationRemaining < 0) throw new Halt("budget_exhausted");
     // Runs share a page and interleave at host waits.
     meterAllocations(this);
+  }
+
+  get remainingAllocation(): number {
+    return this.allocationRemaining;
   }
 
   chargeAllocation(bytes: number): void {

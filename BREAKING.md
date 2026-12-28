@@ -631,6 +631,12 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Actors, timers and deadlines
 
+- In a `#[max_heap]` actor, results built outside its turn count against its
+  budget: extern calls that return a string, bytes or a collection, `fs.read`
+  and other offloaded or native I/O results, codec results, interceptor
+  metadata, `split`, `lines`, regex captures and a failed `Node.peer`. A
+  program near its limit can now trap with `HeapExceeded` where it used to run
+  (or abort the process).
 - **Periodic and mailbox timers follow the destination's overflow policy.** A
   slow `#[every]` handler has at most one tick pending: ticks that fall due
   while one waits are dropped, the next tick keeps the phase set at spawn,
@@ -1038,6 +1044,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   type's contract name is its declaration name.
 - **`hew-codec`:** `contract::Member` equality compares `label`, and a
   contract whose table has an empty or repeated member label is invalid.
+- **Rust tools matching physical MIR** bind the new `failure` edge of
+  `PhysicalTerminator::ExternCall`. `RuntimeSemanticContract` has
+  `result_budget()` and `publishes_managed_result()` in place of
+  `publishes_managed_leaf()`.
 - **`hew-cabi`:** `HewManagedStorageVisitor` has new `leaf_edges` and
   `pending` fields; set them to `None` and null when you build a visitor. A
   visitor handed to `visit_value` still has everything below the slot

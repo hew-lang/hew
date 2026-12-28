@@ -27,6 +27,10 @@
   a handler used to rename the existing payload and break existing clients.
 - `string.repeat` and `pad_left`/`pad_right` with a length that cannot be
   allocated trap the actor with `HeapExceeded` instead of aborting the process.
+- A `#[max_heap]` actor counts extern string, bytes and collection results,
+  offloaded and native I/O results, codec results, interceptor metadata,
+  `split`, `lines` and regex captures against its budget, so a program near
+  its limit can trap where it used to run.
 - `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
   follows from `remaining()`, and refuses header lines that other HTTP servers
   can read as different headers.
@@ -133,6 +137,12 @@
   actor with `HeapExceeded` instead of aborting the process, and repeat writes
   its result once at its final length. On WASI a count past the address space
   used to give an empty string.
+- A `#[max_heap]` actor no longer aborts the whole process when it drops a
+  value from `split`, `lines`, regex captures, `os.env`, `path.join`,
+  `fs.read`, an extern call, a codec such as `json.decode`, a failed
+  `Node.peer`, or `call.meta` in an interceptor, or when it encodes, formats
+  or hashes a map or set it holds. Those values now count against its
+  budget, and a refusal traps only that actor.
 - `std.net.http.codec` no longer puts a pipelined request in the previous
   body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
   second `Host`.

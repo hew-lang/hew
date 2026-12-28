@@ -226,8 +226,10 @@ pub(super) fn edges(term: &PhysicalTerminator) -> Vec<&PhysicalEdge> {
         | PhysicalTerminator::ValueCall { normal, unwind, .. } => vec![normal, unwind],
         PhysicalTerminator::RuntimeCall {
             normal, failure, ..
+        }
+        | PhysicalTerminator::ExternCall {
+            normal, failure, ..
         } => std::iter::once(normal).chain(failure).collect(),
-        PhysicalTerminator::ExternCall { normal, .. } => vec![normal],
         PhysicalTerminator::Return { .. }
         | PhysicalTerminator::PropagateFault { .. }
         | PhysicalTerminator::Trap(_)

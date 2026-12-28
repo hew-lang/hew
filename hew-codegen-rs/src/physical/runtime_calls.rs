@@ -589,10 +589,23 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     )
                     .llvm_ctx("load node error value")?;
                 self.write_variant_value(destination, 1, &[error_value], result_glue)?;
+                if peer_storage.is_some() {
+                    // A peer result charges only its error text: the session
+                    // handle is opaque and holds no budgeted storage.
+                    self.publish_managed_result(
+                        required_result()?,
+                        failure.ok_or_else(|| {
+                            CodegenError::FailClosed("peer error lacks publication cleanup".into())
+                        })?,
+                    )?;
+                }
                 self.builder
                     .build_unconditional_branch(complete)
                     .llvm_ctx("finish node failure result")?;
                 self.builder.position_at_end(complete);
+                if peer_storage.is_some() {
+                    return self.emit_result_edge(result, normal);
+                }
             }
             RuntimeCallFamily::BytesDecodeUtf8 => {
                 let PhysicalRuntimeCarrier::Utf8Decode {
@@ -1425,7 +1438,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         if action
             .family
             .semantic_contract()
-            .is_some_and(|contract| contract.publishes_managed_leaf())
+            .is_some_and(|contract| contract.publishes_managed_result())
         {
             self.publish_managed_result(
                 required_result()?,

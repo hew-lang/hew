@@ -1616,6 +1616,10 @@ pub enum PhysicalTerminator {
         /// carrying C's default argument promotions.
         c_variadic: Option<usize>,
         normal: PhysicalEdge,
+        /// The `HeapExceeded` cleanup taken when a bounded actor cannot
+        /// charge the storage the result owns; `None` for a result that owns
+        /// none.
+        failure: Option<PhysicalEdge>,
     },
     /// A closed no-unwind runtime operation. Logical failures are explicit
     /// SIR-authored CFG edges and never become C unwinds.

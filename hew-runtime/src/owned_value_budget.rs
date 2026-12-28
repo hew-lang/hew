@@ -25,7 +25,8 @@ pub mod visit;
 mod walk;
 pub(crate) use collections::{
     charge_built_map, charge_built_vector, prepare_map_detach, prepare_shared_dyn_release,
-    prepare_shared_map_release, prepare_shared_vector_release, prepare_vector_detach, DetachPermit,
+    prepare_shared_map_release, prepare_shared_vector_release, prepare_vector_detach,
+    retain_map_share, DetachPermit,
 };
 
 mod account;

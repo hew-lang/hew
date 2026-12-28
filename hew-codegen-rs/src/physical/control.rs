@@ -296,6 +296,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 result_abi,
                 c_variadic,
                 normal,
+                failure,
                 ..
             } => {
                 if *failure_domain != hew_types::CallableFailureDomain::Abort {
@@ -303,7 +304,14 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         "foreign calls cannot propagate Hew faults or host unwinds".into(),
                     ));
                 }
-                self.emit_extern_call(symbol, args, *result, (result_abi, *c_variadic), normal)
+                self.emit_extern_call(
+                    symbol,
+                    args,
+                    *result,
+                    (result_abi, *c_variadic),
+                    normal,
+                    failure.as_ref(),
+                )
             }
             PhysicalTerminator::Panic {
                 message,

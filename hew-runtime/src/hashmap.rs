@@ -181,11 +181,14 @@ pub unsafe extern "C" fn hew_hashmap_iter_new_layout(
 ) -> *mut HewLayoutHashMapIter {
     // SAFETY: m is a live map per this fn's contract.
     unsafe { validate_op_map(m) };
-    Box::into_raw(Box::new(HewLayoutHashMapIter {
-        // SAFETY: the caller lends a live map through construction.
-        map: unsafe { hew_hashmap_clone_layout(m) },
-        next_slot: 0,
-    }))
+    // SAFETY: the caller lends a live map through construction.
+    let map = unsafe { hew_hashmap_clone_layout(m) };
+    if let Some(owner) = crate::owned_value_budget::current_owner() {
+        // SAFETY: the cursor's new interest pins the map; freeing the cursor
+        // releases this edge through the ordinary shared release.
+        unsafe { crate::owned_value_budget::retain_map_share(&owner, map) };
+    }
+    Box::into_raw(Box::new(HewLayoutHashMapIter { map, next_slot: 0 }))
 }
 
 /// Advance an iterator, returning borrowed pointers to its next key and value.

@@ -655,3 +655,25 @@ fn semaphore_wait_contract_preserves_nominal_facts_and_rejects_foreign_lookalike
         }
     }
 }
+
+/// Every row's contract states its own result-budget failure: a row cannot
+/// both charge storage itself and ask its caller to publish the result.
+#[test]
+fn every_runtime_row_has_one_result_budget_owner() {
+    let mut conflicting = Vec::new();
+    for family in all_runtime_call_families() {
+        let Ok(row) = std::panic::catch_unwind(|| family.row()) else {
+            conflicting.push(family);
+            continue;
+        };
+        if let Some(contract) = row.contract {
+            if contract.publishes_managed_result() {
+                println!("published by caller: {family:?}");
+            }
+        }
+    }
+    assert!(
+        conflicting.is_empty(),
+        "no single owner for the result budget of {conflicting:?}"
+    );
+}

@@ -409,6 +409,55 @@ impl<'a> InstanceService<'a> {
         })
     }
 
+    /// Whether a value a foreign call returns reaches string, bytes or
+    /// collection storage. C builds that storage without the ledger, so a
+    /// bounded actor charges it at the call through the value's descriptor;
+    /// opaque handles, actors and scalars own nothing the budget counts.
+    pub(super) fn foreign_result_charges_budget(
+        &mut self,
+        ty: &ResolvedTy,
+    ) -> Result<bool, SirLoweringError> {
+        self.require_type_facts(ty)?;
+        let mut pending = vec![ty.clone()];
+        let mut seen = BTreeSet::new();
+        while let Some(ty) = pending.pop() {
+            if !seen.insert(ty.clone()) {
+                continue;
+            }
+            match &ty {
+                ResolvedTy::String | ResolvedTy::Bytes => return Ok(true),
+                ResolvedTy::Array(element, length) if *length != 0 => {
+                    pending.push(element.as_ref().clone());
+                }
+                ResolvedTy::Tuple(fields) => pending.extend(fields.iter().cloned()),
+                ResolvedTy::Named {
+                    is_opaque: true, ..
+                } => {}
+                _ if hew_types::runtime_call::collection_type_arguments(&ty).is_some()
+                    || hew_types::runtime_call::shared_handle_payload(&ty).is_some() =>
+                {
+                    return Ok(true);
+                }
+                _ => {
+                    if let Some(id) = self.aggregate_shapes_by_type.get(&ty) {
+                        let shape = &self.aggregate_shapes[id.0 as usize];
+                        pending.extend(shape.fields.iter().map(|field| field.ty.clone()));
+                    } else if let Some(id) = self.variant_shapes_by_type.get(&ty) {
+                        let shape = &self.variant_shapes[id.0 as usize];
+                        pending.extend(
+                            shape
+                                .variants
+                                .iter()
+                                .flat_map(|variant| variant.fields.iter())
+                                .map(|field| field.ty.clone()),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Admit a complete nested shape graph once per exact checked type.
     /// Single-row interning remains separate from successful closure admission.
     pub(super) fn require_type_facts(&mut self, ty: &ResolvedTy) -> Result<(), SirLoweringError> {

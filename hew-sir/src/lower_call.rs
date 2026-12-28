@@ -4084,6 +4084,12 @@ impl Builder<'_, '_> {
             }
         }
         let live_at_call = self.owned_live.clone();
+        // A bounded actor charges storage C built at the call; a refused
+        // charge releases the result and faults with `HeapExceeded`.
+        let publishes = result_owned
+            && self
+                .service
+                .foreign_result_charges_budget(&signature.result)?;
         let (result, normal, continuation) = if signature.result == ResolvedTy::Unit {
             (
                 CallResult::Unit,
@@ -4118,6 +4124,7 @@ impl Builder<'_, '_> {
         let id = OpId(self.ops);
         self.ops += 1;
         let normal_target = normal.target;
+        let failure_block = publishes.then(|| self.new_block(Vec::new()));
         self.set_terminator_with_provenance(
             SemTerminator::ExternCall {
                 id,
@@ -4125,10 +4132,21 @@ impl Builder<'_, '_> {
                 args: lowered_args,
                 result,
                 normal,
-                unwind: CallUnwind::NotApplicable,
+                unwind: failure_block.map_or(CallUnwind::NotApplicable, |target| {
+                    CallUnwind::Cleanup(Edge {
+                        target,
+                        args: Vec::new(),
+                    })
+                }),
             },
             Provenance::Site(expr.site),
         )?;
+        if let Some(block) = failure_block {
+            self.current = block;
+            self.owned_live = live_at_call.clone();
+            self.end_call_loans(&loans)?;
+            self.finish_fault_exit()?;
+        }
         self.current = normal_target;
         self.owned_live = live_at_call;
         self.end_call_loans(&loans)?;

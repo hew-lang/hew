@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Taking a collection out of a record field or an enum payload, changing it and
+  building the value again no longer copies the collection when nothing else
+  holds it, so a loop over such an update is no longer quadratic.
+
 ## [0.15.0-rc1] - 2026-12-27
 
 ### Added
@@ -385,9 +391,6 @@
 - Reading `rows[i]`, or looping over a vector that something else keeps, no
   longer copies an element that the body only looks at. An HTTP route makes
   about a tenth of the collection copies it did.
-- Taking a collection out of a record field or an enum payload, changing it and
-  building the value again no longer copies the collection when nothing else
-  holds it, so a loop over such an update is no longer quadratic.
 - A `Clone` that panics while a record, enum, closure, array, vector, map or
   set is being copied runs the `defer`s and closes of the code that asked for
   the copy. They were skipped, and an actor whose handler failed this way

@@ -154,6 +154,22 @@ hosts and distributed peers.
   `E_RECURSIVE_TYPE`, as in `type N { p: P<i64>; }` where `P<i64>` holds
   `i64.Item` and that is `N`. No value of it could be built. Recursion through
   `Vec`, `HashMap` or `Rc` still compiles.
+- **A trait method's `where` clause binds every method that fills a trait
+  object's slot.** That includes a method that does not come from an impl of
+  the trait. With `impl Holder { fn shout(self) -> i64 { .. } }` or `impl Loud
+for Holder` supplying `shout`, and no `impl Shout for Holder`, `let d: dyn
+Shout = h;` is refused with `E_TRAIT_BOUND` when `Holder` holds an `Rc`.
+  Coerce only types that satisfy the clause.
+- **A method that two traits implemented for an alias both provide is
+  ambiguous on the alias** (`E_AMBIGUOUS_METHOD`), even when the alias's
+  target has a method of that name. With `type Point = (i64, i64);`, impls of
+  `Left` and `Right` for `Point` and of `PairName` for `(i64, i64)`,
+  `point.name()` called `PairName.name`. Name the trait: `Left.name(point)`.
+- **A trait that is its own supertrait is refused** at its declaration with
+  `E_SUPERTRAIT_CYCLE`: `trait A: A`, `trait Left: Right` with `trait Right:
+Left`, and longer or generic cycles such as `trait A<T>: B<T>` with `trait
+B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
+  what the traits share into a trait both extend.
 
 #### Closures and captures
 

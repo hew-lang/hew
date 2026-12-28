@@ -1037,6 +1037,147 @@ impl Checker {
         Some(ty)
     }
 
+    /// Refuse each cycle in the supertrait graph once. Every strongly
+    /// connected group of traits that holds a cycle is reported at its
+    /// earliest-declared member, naming one cycle through that member in
+    /// order (`A → B → A`). The graph is over trait declarations, so a cycle
+    /// through generic supertraits (`trait A<T>: B<T>`) counts as well.
+    pub(in crate::check) fn report_supertrait_cycles(&mut self) {
+        let mut traits: Vec<crate::DefId> = self.trait_super.keys().copied().collect();
+        traits.sort_unstable();
+        for component in self.supertrait_components(&traits) {
+            let declaration = *component.iter().min().expect("a component has a member");
+            let Some(cycle) = self.supertrait_cycle_through(declaration, &component) else {
+                continue;
+            };
+            let names = cycle
+                .iter()
+                .chain(std::iter::once(&declaration))
+                .map(|id| self.defs.name(*id).to_string())
+                .collect::<Vec<_>>();
+            // A long cycle names its first and last few traits and counts
+            // the rest, so the message stays one readable line.
+            let path = if names.len() > 10 {
+                format!(
+                    "{} → … {} more … → {}",
+                    names[..4].join(" → "),
+                    names.len() - 7,
+                    names[names.len() - 3..].join(" → ")
+                )
+            } else {
+                names.join(" → ")
+            };
+            let span = self
+                .defs
+                .site(declaration)
+                .map(crate::def_table::DeclarationOccurrence::span)
+                .unwrap_or_default();
+            let mut error = TypeError::new(
+                TypeErrorKind::SupertraitCycle,
+                span,
+                format!(
+                    "trait `{}` is its own supertrait ({path}); supertraits cannot \
+                     form a cycle",
+                    self.defs.name(declaration)
+                ),
+            );
+            error.source_module = self.declaration_diagnostic_source(declaration);
+            self.errors.push(error);
+        }
+    }
+
+    /// The strongly connected components of the supertrait graph over
+    /// `traits` (Tarjan's algorithm, without recursion).
+    fn supertrait_components(&self, traits: &[crate::DefId]) -> Vec<Vec<crate::DefId>> {
+        let mut index: HashMap<crate::DefId, (usize, usize)> = HashMap::new();
+        let mut on_stack: HashSet<crate::DefId> = HashSet::new();
+        let mut stack: Vec<crate::DefId> = Vec::new();
+        let mut components = Vec::new();
+        for &root in traits {
+            if index.contains_key(&root) {
+                continue;
+            }
+            let mut work: Vec<(crate::DefId, Vec<crate::DefId>)> = Vec::new();
+            let visit =
+                |node: crate::DefId,
+                 index: &mut HashMap<crate::DefId, (usize, usize)>,
+                 stack: &mut Vec<crate::DefId>,
+                 on_stack: &mut HashSet<crate::DefId>,
+                 work: &mut Vec<(crate::DefId, Vec<crate::DefId>)>| {
+                    let next = index.len();
+                    index.insert(node, (next, next));
+                    stack.push(node);
+                    on_stack.insert(node);
+                    let mut supers: Vec<_> = self.trait_supers(node).collect();
+                    supers.reverse();
+                    work.push((node, supers));
+                };
+            visit(root, &mut index, &mut stack, &mut on_stack, &mut work);
+            while let Some((node, pending)) = work.last_mut() {
+                let node = *node;
+                if let Some(next) = pending.pop() {
+                    match index.get(&next).copied() {
+                        None => visit(next, &mut index, &mut stack, &mut on_stack, &mut work),
+                        Some((next_index, _)) if on_stack.contains(&next) => {
+                            let entry = index.get_mut(&node).expect("visited");
+                            entry.1 = entry.1.min(next_index);
+                        }
+                        Some(_) => {}
+                    }
+                    continue;
+                }
+                work.pop();
+                let (own, low) = index[&node];
+                if let Some((parent, _)) = work.last() {
+                    let parent = *parent;
+                    let entry = index.get_mut(&parent).expect("visited");
+                    entry.1 = entry.1.min(low);
+                }
+                if own == low {
+                    let mut component = Vec::new();
+                    while let Some(member) = stack.pop() {
+                        on_stack.remove(&member);
+                        component.push(member);
+                        if member == node {
+                            break;
+                        }
+                    }
+                    components.push(component);
+                }
+            }
+        }
+        components
+    }
+
+    /// The shortest supertrait path from `start` back to itself within
+    /// `component`, starting at `start`; `None` for a lone trait that does
+    /// not name itself.
+    fn supertrait_cycle_through(
+        &self,
+        start: crate::DefId,
+        component: &[crate::DefId],
+    ) -> Option<Vec<crate::DefId>> {
+        let mut previous: HashMap<crate::DefId, crate::DefId> = HashMap::new();
+        let mut queue = std::collections::VecDeque::from([start]);
+        while let Some(node) = queue.pop_front() {
+            for next in self.trait_supers(node) {
+                if next == start {
+                    let mut path = vec![node];
+                    while let Some(&before) = previous.get(path.last().expect("non-empty")) {
+                        path.push(before);
+                    }
+                    path.reverse();
+                    return Some(path);
+                }
+                if component.contains(&next) && !previous.contains_key(&next) {
+                    previous.insert(next, node);
+                    queue.push_back(next);
+                }
+            }
+        }
+        None
+    }
+
     /// Record trait `trait_id`'s super-traits and the bounds on its type
     /// parameters and associated types, resolved where `td` declares them.
     pub(in crate::check) fn register_trait_supers(

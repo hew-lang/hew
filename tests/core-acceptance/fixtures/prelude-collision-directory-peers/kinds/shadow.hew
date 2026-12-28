@@ -1,0 +1,5 @@
+// A peer file. Its `Option` collides with the prelude's.
+
+pub type Option {
+    x: i64;
+}

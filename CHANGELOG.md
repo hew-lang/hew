@@ -4,6 +4,16 @@
 
 ### Changed (breaking)
 
+- The `where` clause of a trait method binds any method that fills a trait
+  object's slot without coming from an impl of the trait, such as an inherent
+  method or another trait's method of the same name. A type that does not
+  satisfy it can no longer become a trait object of the trait.
+- A method that two traits implemented for an alias both provide is ambiguous
+  on the alias, `E_AMBIGUOUS_METHOD`, even when the alias's target has a
+  method of that name. The target's method was called instead.
+- A trait that is its own supertrait, directly or through other traits, is
+  refused with `E_SUPERTRAIT_CYCLE`, once for each group of traits that reach
+  one another, at its earliest-declared trait, naming the cycle.
 - `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
   follows from `remaining()`, and refuses header lines that other HTTP servers
   can read as different headers.
@@ -19,14 +29,26 @@
   name of a constant in the same function used to change what the function
   computes. An `extern "C"` function keeps its name, because the linker looks
   it up, unless `#[extern_symbol(name)]` gives the symbol separately.
-  A method whose old or new name is also a trait's method can take up to a
-  minute to rename in a large project; the editor keeps answering meanwhile.
+  In a large package, renaming a method that shares its old or new name with a
+  trait's method can take up to a minute; it can be cancelled, and the editor
+  keeps answering meanwhile.
 - `hew query refs`, `hew query calls` and "Find references" include actor
   handler calls, argument and `spawn` labels, shorthand field patterns, uses
   under an import alias, uses inside f-strings, and names such as `state` that
   are keywords elsewhere. They leave out builtins that only share a name. A
   query lists the places that could be uses but that the compiler cannot
   confirm, in text and as `unresolved` in JSON, instead of leaving them out.
+- A recursive type alias, or a declaration that redeclares a protected prelude
+  name, in a peer file of a directory module is reported in that file instead
+  of the module's first file. The prelude refusal no longer adds an internal
+  identity error.
+- A method call on a value of a recursive type alias reports the alias instead
+  of hanging the compiler.
+- A method call on a trait of a supertrait cycle reports the method missing
+  instead of overflowing the compiler's stack.
+- A method with type parameters of its own no longer satisfies a trait method
+  that has none. A bound or trait object that relied on it is refused with
+  `E_TRAIT_BOUND` instead of failing inside the compiler.
 - `std.net.http.codec` no longer puts a pipelined request in the previous
   body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
   second `Host`.

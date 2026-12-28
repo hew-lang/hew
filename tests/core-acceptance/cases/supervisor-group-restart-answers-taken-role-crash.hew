@@ -1,0 +1,78 @@
+import std.restart;
+
+// A one-for-all restart takes `a` live and waits on `winding`'s stop hook.
+// The hook crashes `a` and waits past `a`'s restart delay. The group answers
+// that crash, so no delayed restart brings `a` back ahead of the group or
+// charges the budget again: at `intensity: 1` the supervisor keeps running,
+// every role starts twice and the program exits 0.
+actor Tally {
+    var starts: i64 = 0;
+    receive fn started() { starts += 1; }
+    receive fn total() -> i64 { starts }
+}
+
+actor Worker {
+    let tally: Tally;
+    #[on(start)]
+    fn start() { mailbox(tally).started().expect("tally"); }
+    receive fn fail() { panic("fault"); }
+    receive fn read() -> i64 { 7 }
+}
+
+actor Winding {
+    let tally: Tally;
+    let a: Worker;
+    var round: i64 = 0;
+    init(peer: Worker) {
+        self.a = peer;
+    }
+    #[on(start)]
+    fn start() { mailbox(tally).started().expect("tally"); }
+    #[on(stop)]
+    fn wind() {
+        round += 1;
+        if round == 1 {
+            // `a` crashes while the group still waits on this hook. Its
+            // crash reaches the supervisor before this hook returns, and
+            // its delay, if it armed one, would pass before the group goes on.
+            let _ = a.fail();
+            stopped(a);
+            sleep(300ms);
+        }
+    }
+    receive fn read() -> i64 { 7 }
+}
+
+supervisor Group(tally: Tally) {
+    strategy: one_for_all;
+    intensity: 1 within 60s;
+    child a: Worker { tally: tally } restart: transient backoff: restart.exponential(initial: 100ms, maximum: 100ms);
+    child x: Worker { tally: tally };
+    child winding: Winding { tally: tally } wired_to: { peer: a } stop: 10s;
+}
+
+fn answer(value: Result<i64, ActorError>) -> string {
+    match value {
+        .Ok(_) => "running",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let group = spawn Group { tally: tally };
+    let _ = group.x.fail();
+    restarted(group.x);
+    restarted(group.a);
+    restarted(group.winding);
+    println(f"a: {answer(group.a.read())}");
+    println(f"x: {answer(group.x.read())}");
+    println(f"winding: {answer(group.winding.read())}");
+    let starts = tally.total().expect("tally");
+    println(f"starts: {starts}");
+    stop(group);
+    stopped(group);
+    stop(tally);
+    stopped(tally);
+}

@@ -249,7 +249,8 @@ unsafe fn stop_group_roles(
     // The group answers the crash of every role it takes whose restart is
     // waiting out a delay, fired or not: that restart neither brings the
     // role back nor charges the budget, even while the group still stops
-    // the siblings before it (spec 5.4).
+    // the siblings before it (spec 5.4). A later crash of a role it took
+    // arms no delay: `arm_backoff_restart` leaves it to the group.
     // SAFETY: the caller keeps `sup` live.
     let timers = unsafe { &(*sup).restart_timers };
     for role in &roles {
@@ -1176,6 +1177,17 @@ unsafe fn arm_backoff_restart(
     record: FaultRecord,
     sup_actor_id: u64,
 ) -> FaultRuling {
+    // A role a pending group restart has taken, still live when it crashed,
+    // comes back with the group: the group answers the crash, so no delay
+    // restarts the role or charges the budget again (spec 5.3, 5.4).
+    if group_has_taken(sup, spec_identity) {
+        rule_spec(
+            sup,
+            spec_identity,
+            role_book::Event::Ruled(role_book::Outcome::Restart),
+        );
+        return FaultRuling::Handled;
+    }
     crate::tracing::record_supervisor_event(
         sup_actor_id,
         crate::tracing::SPAN_SUPERVISOR_BACKOFF,
@@ -1199,6 +1211,26 @@ unsafe fn arm_backoff_restart(
         mark_child_spec_spent(sup, spec_identity);
         FaultRuling::Unrecovered
     }
+}
+
+/// Whether the group restart waiting in `sup`'s roster, still stopping its
+/// roles, has taken the role with `identity`. A crash of a replacement the
+/// group has started is the group's construction to answer.
+fn group_has_taken(sup: *mut HewSupervisor, identity: u64) -> bool {
+    // SAFETY: the caller keeps `sup` live; the guard ends with this function.
+    unsafe { &(*sup).roster }
+        .lock_or_recover()
+        .pending_group_restart
+        .as_ref()
+        .is_some_and(|group| {
+            group.construction.is_none()
+                && group
+                    .shared
+                    .roles
+                    .lock_or_recover()
+                    .iter()
+                    .any(|role| role.identity() == identity)
+        })
 }
 
 /// Decide whether this supervisor recovers a child failure.

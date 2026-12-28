@@ -2772,6 +2772,92 @@ mod tests {
         WORKER.set(ptr::null());
     }
 
+    /// A role the group took live crashes while the group still waits on a
+    /// sibling's stop. The group answers that crash: it arms no delay of its
+    /// own, so nothing restarts the role ahead of the group or charges the
+    /// budget again. The role starts once, with the group (spec 5.3, 5.4).
+    #[test]
+    fn a_group_restart_answers_a_crash_of_a_role_it_took_live() {
+        const HOUR_NS: i64 = 3_600_000_000_000;
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        crate::exit_status::reset_process_exit_status();
+        quick_fixture(0, None);
+        let roles = [
+            delayed_actor_role(RESTART_TRANSIENT),
+            HewNativeChildSpec {
+                startup_rank: 1,
+                ..permanent_role(ROLE_KIND_ACTOR, start_leaf)
+            },
+            // A graceful stop: the group waits for this sibling's turn.
+            HewNativeChildSpec {
+                stop_ns: HOUR_NS,
+                startup_rank: 2,
+                ..permanent_role(ROLE_KIND_ACTOR, start_quick_member)
+            },
+        ];
+        let root = spawn_group(STRATEGY_ONE_FOR_ALL, 1, &roles).expect("the root starts");
+        let child = |index: usize| {
+            let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+            // SAFETY: the pin keeps the root live.
+            unsafe { (*pin.supervisor()).roster.lock_or_recover().children[index] }
+        };
+        let pending = || {
+            let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+            // SAFETY: the pin keeps the root live.
+            unsafe { &(*pin.supervisor()).roster }
+                .lock_or_recover()
+                .pending_group_restart
+                .is_some()
+        };
+        run_ready();
+        let sibling = child(2);
+        trap_role(root, 1);
+        // A request queued behind the crash: the sibling's graceful stop
+        // waits for it, and the group with it.
+        // SAFETY: no turn runs before the send reaches the live sibling.
+        unsafe { actor::hew_actor_send(sibling, 1, ptr::null_mut(), 0) };
+        while !pending() {
+            assert!(
+                sched.activate_one_global() || sched.poll_one_task(),
+                "the group waits on its sibling's stop"
+            );
+        }
+        let first = child(0);
+        assert!(
+            !first.is_null(),
+            "the group has not reached the delayed role"
+        );
+        trap_role(root, 0);
+        // Hold the sibling's turn back: the supervisor rules on the crash,
+        // and any delay that crash armed comes due, while the group waits.
+        let held = sched
+            .take_global_with_queue_ref()
+            .expect("the sibling's turn is queued");
+        assert_eq!(held, sibling, "the sibling's turn is first");
+        run_ready();
+        elapse_delays(root);
+        run_ready();
+        assert!(pending(), "the group still waits on its sibling");
+        crate::activation::activate_queued_actor(held);
+        run_ready();
+        let back = child(0);
+        assert!(
+            !back.is_null() && back != first,
+            "the group brought the role back"
+        );
+        assert_eq!(
+            (root_state(root), faults()),
+            (Some((1, false, 1, 0)), (true, 0)),
+            "((running, cancelled, restarts charged, armed), (settled, exit)) \
+             after the group restart"
+        );
+        stop_tree(root);
+        crate::exit_status::reset_process_exit_status();
+        WORKER.set(ptr::null());
+    }
+
     #[test]
     fn a_group_restart_absorbs_a_fired_restart_in_the_mailbox() {
         check_group_restart_absorbs_a_fired_restart(false);

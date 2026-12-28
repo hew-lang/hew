@@ -506,6 +506,8 @@ interface SupervisorInstance {
   /// While a group restart is still stopping its siblings, adds another
   /// crash's roles and faults to it, as natively.
   joinRestart: ((child: number, debts: number[]) => void) | null;
+  /// The roles a group restart still stopping its siblings has taken.
+  groupRoles: Set<number> | null;
   constructor: FrameContext | null;
   /// Crashes queued behind a busy restart, with the incarnation that crashed.
   pendingRestarts: Array<{
@@ -8307,6 +8309,7 @@ class ExecutorV1 {
           constructor: null,
           pendingRestarts: [],
           joinRestart: null,
+          groupRoles: null,
           spent: new Set(),
           crashedIncarnations: new Map(),
           completed: false,
@@ -11387,6 +11390,15 @@ class ExecutorV1 {
     const backoff = owner.book[child]!.declaration.backoff;
     const delayed =
       !!backoff && backoff.initial > 0n && debts.length > 0 && !delayElapsed;
+    if (delayed && owner.restarting && owner.groupRoles?.has(child)) {
+      // A role the group took live comes back with the group, which answers
+      // its crash: no delay restarts it or charges the budget again (spec
+      // 5.3, 5.4).
+      for (const debt of debts) this.recoverFault(debt);
+      owner.recovering.add(child);
+      this.rule(owner, child, { kind: "ruled", outcome: "restart" });
+      return;
+    }
     if (owner.restarting && !delayed) {
       // A crash while a group restart still stops its siblings joins it; a
       // later one waits for it. A crash under a restart delay waits out its
@@ -11471,6 +11483,7 @@ class ExecutorV1 {
       }
     };
     include(child);
+    owner.groupRoles = affected;
     owner.joinRestart = (joined, joinedDebts) => {
       include(joined);
       failures.push({ child: joined, debts: joinedDebts });
@@ -11496,6 +11509,7 @@ class ExecutorV1 {
         : undefined;
       if (index === undefined) {
         owner.joinRestart = null;
+        owner.groupRoles = null;
         starting = this.supervisorStartupOrder(owner).filter(
           (candidate) => affected.has(candidate) && !owner.spent.has(candidate),
         );

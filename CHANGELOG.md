@@ -73,7 +73,9 @@
   supervisor takes that restart, for example while the group waits on a
   sibling's stop hook, charges the restart budget once. The waiting restart
   charged it a second time, so a supervisor could give up with budget to
-  spare.
+  spare. This also holds when a role the group has taken, but not yet stopped,
+  crashes while the group waits: the group answers that crash instead of a
+  delayed restart of its own.
 - A set member that ends on its first turn, for example one whose `init`
   queues its own work, still reports its start. `spawn sup.set { ... }`
   returned `.Err(.Stopping(..))` for it, so a caller using `retry()` ran the

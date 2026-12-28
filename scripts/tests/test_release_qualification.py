@@ -199,7 +199,20 @@ class PublishedEvidence(unittest.TestCase):
         return report
 
     def test_secondary_job_is_reported_but_does_not_decide_primary_results(self):
-        self.check().assert_any_call("  Release Gate — macOS aarch64: queued")
+        report = self.check()
+        report.assert_any_call("  Release Gate — macOS aarch64: queued")
+        report.assert_called_with("qualified")
+
+    def test_every_missing_requirement_is_named_at_once(self):
+        self.jobs[2].update(conclusion=None, status="in_progress")
+        self.assets["conclusion"] = "failure"
+        with self.assertRaises(SystemExit) as refusal:
+            self.check()
+        self.assertEqual(
+            str(refusal.exception),
+            "not qualified: Release Gate — Linux aarch64 (pending), "
+            "release-assets (failure)",
+        )
 
     def test_linux_needs_every_job_of_a_complete_run(self):
         for state in (None, "skipped", "cancelled", "failure"):

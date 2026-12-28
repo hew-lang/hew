@@ -650,7 +650,9 @@ git merge-base --is-ancestor "$release_sha" origin/main
    Linux x86-64 it requires a complete CI run: a push of that commit with
    every job successful, none skipped, and no Linux row in
    `tests/expected-failures.tsv`. It prints the secondary platform results
-   for the assessment in step 1.
+   for the assessment in step 1. Its last line is `qualified`, or
+   `not qualified:` and what is missing, whatever the other platforms are
+   still running.
 
    ```bash
    python3 scripts/check-release-qualification.py "$release_sha" "$gate_run" "$dry_run" "$ci_run" &&

@@ -4,6 +4,7 @@
 import argparse
 import json
 import subprocess
+import sys
 
 LEDGER = "tests/expected-failures.tsv"
 
@@ -14,6 +15,7 @@ def api(path):
 
 
 def check_run(run_id, sha, workflow, required):
+    """Return the run's jobs and what it still lacks."""
     run = api(str(run_id))
     # A dispatch can test a different source from its workflow commit.
     # Only a branch push binds the event SHA to the tested source here.
@@ -32,16 +34,21 @@ def check_run(run_id, sha, workflow, required):
     for job in jobs:
         if job["name"] in required or job["name"].startswith("Release Gate — "):
             print(f"  {job['name']}: {job['conclusion'] or job['status']}")
+    missing = []
     for name in required:
         matches = [job for job in jobs if job["name"] == name]
-        if len(matches) != 1 or matches[0]["conclusion"] != "success":
-            raise SystemExit(f"Run {run_id} needs a successful {name} job")
-        if name == "Release Gate — Sanitizers" and not any(
+        if len(matches) != 1:
+            missing.append(
+                f"{name} (not started)" if not matches else f"{name} (twice)"
+            )
+        elif matches[0]["conclusion"] != "success":
+            missing.append(f"{name} ({matches[0]['conclusion'] or 'pending'})")
+        elif name == "Release Gate — Sanitizers" and not any(
             step["name"] == "Run ASan hard gate" and step["conclusion"] == "success"
             for step in matches[0]["steps"]
         ):
-            raise SystemExit(f"Run {run_id} lacks a successful ASan step")
-    return jobs
+            missing.append(f"{name} (ASan did not run)")
+    return jobs, missing
 
 
 def check_linux(run_id, sha):
@@ -50,27 +57,23 @@ def check_linux(run_id, sha):
     A push runs the complete suite. A pull request run skips the jobs its plan
     leaves out, so a skipped job means that this run was not a complete one.
     """
-    jobs = check_run(
-        run_id,
-        sha,
-        "ci",
-        (
-            "Clippy & format",
-            "Build tooling and checker tests",
-            "Test plan",
-            "Build & test (Linux)",
-        ),
+    required = (
+        "Clippy & format",
+        "Build tooling and checker tests",
+        "Test plan",
+        "Build & test (Linux)",
     )
+    jobs, missing = check_run(run_id, sha, "ci", required)
     for job in jobs:
-        if job["conclusion"] != "success":
-            state = job["conclusion"] or job["status"]
-            raise SystemExit(f"Run {run_id} is not complete: {job['name']} is {state}")
+        if job["name"] not in required and job["conclusion"] != "success":
+            missing.append(f"{job['name']} ({job['conclusion'] or 'pending'})")
     # The suites accept the failures listed for their platform.
     for line in ledger(sha).splitlines():
         row = line.split("\t")
         if line.strip() and not line.startswith("#"):
             if {"*", "linux"} & set(row[1].split(",")):
-                raise SystemExit(f"{LEDGER} expects {row[2]} to fail on Linux x86_64")
+                missing.append(f"{row[2]} (expected to fail in {LEDGER})")
+    return missing
 
 
 def ledger(sha):
@@ -84,7 +87,7 @@ def main():
     parser.add_argument("dry_run", type=int)
     parser.add_argument("ci", type=int)
     args = parser.parse_args()
-    check_run(
+    _, gate = check_run(
         args.gate,
         args.sha,
         "release-gate",
@@ -94,8 +97,13 @@ def main():
             "Release Gate — Linux aarch64",
         ),
     )
-    check_run(args.dry_run, args.sha, "release", ("release-assets",))
-    check_linux(args.ci, args.sha)
+    _, dry_run = check_run(args.dry_run, args.sha, "release", ("release-assets",))
+    missing = gate + dry_run + check_linux(args.ci, args.sha)
+    # The last line is the whole answer: other platforms can still be running.
+    if missing:
+        sys.stdout.flush()
+        raise SystemExit(f"not qualified: {', '.join(missing)}")
+    print("qualified")
 
 
 if __name__ == "__main__":

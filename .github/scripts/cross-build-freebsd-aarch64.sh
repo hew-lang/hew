@@ -41,7 +41,15 @@ case "\$TARGET" in
     *) exec $llvm/bin/llvm-config "\$@" ;;
 esac
 EOF
-chmod +x "$work"/bin/* "$work/llvm/bin/llvm-config"
+# hew-runtime compiles its C sources with this clang, for either target.
+cat >"$work/llvm/bin/clang" <<EOF
+#!/bin/sh
+case "\$TARGET" in
+    $target) exec $llvm/bin/clang --sysroot=$sysroot "\$@" ;;
+    *) exec $llvm/bin/clang "\$@" ;;
+esac
+EOF
+chmod +x "$work"/bin/* "$work"/llvm/bin/*
 
 channel="$(awk -F'"' '/^[[:space:]]*channel[[:space:]]*=/ { print $2; exit }' rust-toolchain.toml)"
 /usr/local/bin/rustup-init -y --no-modify-path --profile minimal \

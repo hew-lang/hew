@@ -13,7 +13,9 @@ use hew_types::check::scope::Resolution;
 use hew_types::check::SpanKey;
 use hew_types::{DeclarationKind, TypeCheckOutput};
 
-use super::super::unexplained::{identifiers, reference_leaf, tokens, Place, TokenRole};
+use super::super::unexplained::{
+    identifiers, reference_leaf, runtime_callees, tokens, Place, TokenRole,
+};
 use super::super::{
     collect_import_items, find_cross_file_definition, find_definition_in_ast,
     find_stdlib_definition, non_empty, offset_range_to_lsp, position_to_offset, word_at_offset,
@@ -152,6 +154,40 @@ pub(crate) fn goto_definition(
                 return Some(GotoDefinitionResponse::Scalar(Location { uri, range }));
             }
         }
+    }
+
+    // `total` in `import app.sums.{total as sum}` is a name of the other file.
+    if let Some(import) = import_of_aliased(&doc, offset, &word) {
+        drop(doc);
+        let (uri, range) = find_cross_file_definition(
+            uri,
+            &[import],
+            &word,
+            &server.documents,
+            &server.extra_pkg_paths,
+        )?;
+        return Some(GotoDefinitionResponse::Scalar(Location { uri, range }));
+    }
+
+    // No declaration in this file is the callee of a call that the checker gave
+    // to the runtime, even when it has the same name.
+    let calls_runtime = !word.contains('.')
+        && hew_analysis::util::simple_word_at_offset(&doc.source, offset)
+            .is_some_and(|(_, name)| runtime_callees(&doc).contains(&name.start));
+    if calls_runtime {
+        let imports: Vec<_> = collect_import_items(&doc.parse_result)
+            .into_iter()
+            .map(|(import, _)| import)
+            .collect();
+        drop(doc);
+        let (uri, range) = find_stdlib_definition(
+            uri,
+            &imports,
+            &word,
+            &server.documents,
+            &server.workspace_index,
+        )?;
+        return Some(GotoDefinitionResponse::Scalar(Location { uri, range }));
     }
 
     if let Some(location) = source_definition_location(uri, &doc, &word, offset) {
@@ -350,6 +386,42 @@ pub(crate) fn spellings(
     names
 }
 
+/// The import that gives `name` at `offset` another name, as it would be
+/// without the alias.
+fn import_of_aliased(
+    doc: &DocumentState,
+    offset: usize,
+    name: &str,
+) -> Option<hew_parser::ast::ImportDecl> {
+    let (mut import, _) = collect_import_items(&doc.parse_result)
+        .into_iter()
+        .find(|(_, span)| span.contains(&offset))?;
+    let mut item = import
+        .spec
+        .as_ref()?
+        .items()
+        .find(|item| item.alias.is_some() && item.name.name.as_str() == name)?
+        .clone();
+    item.alias = None;
+    import.spec = Some(hew_parser::ast::ImportSpec::Names(vec![item]));
+    Some(import)
+}
+
+/// The other names that a file's imports give to `names`.
+fn aliases(doc: &DocumentState, names: &[String]) -> Vec<String> {
+    let mut aliases: Vec<String> = collect_import_items(&doc.parse_result)
+        .iter()
+        .filter_map(|(import, _)| import.spec.as_ref())
+        .flat_map(hew_parser::ast::ImportSpec::items)
+        .filter(|item| names.iter().any(|name| name == item.name.name.as_str()))
+        .filter_map(|item| Some(item.alias?.name.to_string()))
+        .filter(|alias| !names.contains(alias))
+        .collect();
+    aliases.sort();
+    aliases.dedup();
+    aliases
+}
+
 /// The item that declares a local, and whether calls can label the local.
 struct LocalScope {
     uri: Uri,
@@ -432,6 +504,8 @@ fn find_by_name(
         let Some(doc) = server.documents.get(&uri) else {
             continue;
         };
+        let mut names = names.clone();
+        names.extend(aliases(&doc, &names));
         candidates.extend(
             candidates_in(server, &uri, &doc, &names, methods.as_ref())
                 .into_iter()
@@ -445,12 +519,17 @@ fn find_by_name(
         );
     }
     // What a search by name says about a place that the checker explained
-    // does not count. A use by an import alias is spelled differently, so no
-    // candidate stands for it.
+    // does not count.
+    let of_runtime = server.documents.get(uri).is_some_and(|doc| {
+        let offset = position_to_offset(&doc.source, &doc.line_offsets, position);
+        hew_analysis::util::simple_word_at_offset(&doc.source, offset)
+            .is_some_and(|(_, name)| runtime_callees(&doc).contains(&name.start))
+    });
     let explained: HashSet<_> = candidates
         .iter()
         .filter(|candidate| {
             declaration.is_some()
+                || (of_runtime && !candidate.declarations.is_empty())
                 || (!candidate.declarations.is_empty() && candidate.location.uri != *uri)
         })
         .map(|candidate| key(&candidate.location))
@@ -572,6 +651,8 @@ fn candidates_in(
         .filter(|(item, _)| matches!(item, Item::Import(_)))
         .map(|(_, span)| span.clone())
         .collect();
+    let runtime = runtime_callees(doc);
+    let mut builtins: HashMap<&str, Option<Location>> = HashMap::new();
     // Many uses share a resolution, and finding a declaration reads its file.
     let mut known: HashMap<Resolution, Option<Location>> = HashMap::new();
     let mut declaration_of = |span: OffsetSpan| {
@@ -600,21 +681,29 @@ fn candidates_in(
                 declarations.extend(declaration_of(span));
                 // `Point { x }` names a field as well as the binding.
                 declarations.extend(shorthand_field(server, &location));
+                // So does a key that is a shorthand, `spawn Feed { start }`.
+                declarations.extend(super::super::navigation::labelled_parameter_location(
+                    uri,
+                    doc,
+                    span.start,
+                    &server.documents,
+                ));
                 // The checker gives an import and a call of a builtin function
-                // no identity. Neither is a member, whose name says little.
-                let member = doc.source[..span.start].trim_end().ends_with('.');
-                let imported = imports.iter().any(|import| import.contains(&span.start));
-                if declarations.is_empty() && (imported || !member) {
-                    declarations.extend(sole_definition(server, uri, location.range.start));
+                // no identity. The name of a builtin method says little.
+                let by_name = || sole_definition(server, uri, location.range.start);
+                let unnamed = declarations.is_empty();
+                if unnamed && imports.iter().any(|import| import.contains(&span.start)) {
+                    declarations.extend(by_name());
+                } else if unnamed
+                    && runtime.contains(&span.start)
+                    && !doc.source[..span.start].trim_end().ends_with('.')
+                {
+                    let name = &doc.source[span.start..span.end];
+                    declarations.extend(builtins.entry(name).or_insert_with(by_name).clone());
                 }
             }
             let through_trait = methods.zip(output).is_some_and(|(methods, output)| {
-                matches!(
-                    resolved.get(&span.start),
-                    Some(Resolution::Def(slot) | Resolution::Member(slot))
-                        if output.defs.kind(*slot) == DeclarationKind::TraitMethod
-                            && hew_analysis::identity::can_fill_slot(output, methods, *slot)
-                )
+                fills_a_slot(output, methods, resolved.get(&span.start))
             });
             let candidate = Candidate {
                 location,
@@ -625,6 +714,20 @@ fn candidates_in(
             (candidate, span, place)
         })
         .collect()
+}
+
+/// Whether a use names a trait method that a type with `methods` can implement.
+fn fills_a_slot(
+    output: &TypeCheckOutput,
+    methods: &BTreeSet<String>,
+    resolution: Option<&Resolution>,
+) -> bool {
+    matches!(
+        resolution,
+        Some(Resolution::Def(slot) | Resolution::Member(slot))
+            if output.defs.kind(*slot) == DeclarationKind::TraitMethod
+                && hew_analysis::identity::can_fill_slot(output, methods, *slot)
+    )
 }
 
 /// The methods of the type whose method `declaration` names.

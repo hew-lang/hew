@@ -5,16 +5,18 @@
 ### Fixed
 
 - An editor rename changes every use of a name and nothing else, or refuses
-  and names the line it cannot change. Renaming an actor handler, a parameter
-  that calls label, a field that a pattern names, or a method or constant used
+  and says what is in the way. Renaming an actor handler, a parameter that
+  calls label, a field that a pattern names, or a method or constant used
   inside an f-string used to leave uses behind. Renaming a parameter to the
   name of a constant in the same function used to change what the function
-  computes.
+  computes. An `extern "C"` function keeps its name, because the linker looks
+  it up, unless `#[extern_symbol(name)]` gives the symbol separately.
 - `hew query refs`, `hew query calls` and "Find references" include actor
-  handler calls, argument labels, shorthand field patterns and uses inside
-  f-strings. A query lists the places that could be uses but that the compiler
-  cannot confirm, in text and as `unresolved` in JSON, instead of leaving them
-  out.
+  handler calls, argument and `spawn` labels, shorthand field patterns, uses
+  under an import alias, uses inside f-strings, and names such as `state` that
+  are keywords elsewhere. They leave out builtins that only share a name. A
+  query lists the places that could be uses but that the compiler cannot
+  confirm, in text and as `unresolved` in JSON, instead of leaving them out.
 
 ## [0.15.0-rc1] - 2026-12-27
 

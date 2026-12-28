@@ -5814,6 +5814,12 @@ compiler cannot confirm, such as a method call on a value with a type error or
 a call through a trait. In JSON they are in `unresolved`; an empty list there
 means that the compiler could explain every place with that name.
 
+An editor rename changes the name in every place that uses it, or refuses and
+says why. It does not look at names that a running program shows: after a
+field is renamed, `{value:?}` prints the new name, and a type written as JSON
+uses it as the key. To keep reading JSON that is already stored, give the field
+its old key with `#[serial(key = "old_name")]`.
+
 ### Applying diagnostic fixes
 
 Preview safe edits with `hew fix --dry-run main.hew`, then apply them

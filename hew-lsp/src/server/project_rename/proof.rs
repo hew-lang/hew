@@ -109,9 +109,9 @@ impl Names {
                 .is_some_and(|label| source.contains(label)))
             && hew_lexer::lex_with_interpolations(source)
                 .iter()
-                .any(|(token, _)| {
-                    matches!(token, hew_lexer::Token::Identifier(name)
-                        if self.spelling(name).is_some())
+                .any(|(token, span)| {
+                    hew_parser::parser::Parser::is_ident_token(token)
+                        && self.spelling(&source[span.start..span.end]).is_some()
                 })
     }
 }
@@ -595,6 +595,8 @@ pub(super) struct Proof {
     names: Names,
     target: Option<Target>,
     edits: Edits,
+    /// The file the rename was asked in, as planning checked it.
+    queried: (PathBuf, Checked),
     /// The files to check: those with one of the names, and for a method
     /// every file.
     files: BTreeMap<PathBuf, Source>,
@@ -678,7 +680,7 @@ fn is_import_alias(checked: &Checked, name: &str, token: OffsetSpan) -> bool {
 pub(super) fn prepare(
     planned: PlannedRename,
     query: &Source,
-    checked: &Checked,
+    checked: Checked,
     offset: usize,
     new_name: &str,
     snapshot: &HashMap<Uri, OpenDocument>,
@@ -696,10 +698,10 @@ pub(super) fn prepare(
         old,
         new: new_name.to_string(),
     };
-    let target = if is_import_alias(checked, &names.old, token) {
+    let target = if is_import_alias(&checked, &names.old, token) {
         None
     } else {
-        target(query, checked, &overlay, token)
+        target(query, &checked, &overlay, token)
     };
     let mut files = BTreeMap::from([(query.path.clone(), query.clone())]);
     let mut edits = Edits::default();
@@ -726,6 +728,17 @@ pub(super) fn prepare(
         files
             .entry(path.clone())
             .or_insert_with(|| Source { uri, path, text });
+    }
+    if (names.old == "fmt" || names.new == "fmt")
+        && target
+            .as_ref()
+            .is_some_and(|target| target.is_method && !target.in_trait)
+    {
+        return Err(refused(
+            &query.path,
+            "a type with a method `fmt` can implement `Display`, so this rename could change \
+             what the program prints",
+        ));
     }
     let shared = target
         .as_ref()
@@ -769,6 +782,7 @@ pub(super) fn prepare(
         names,
         target,
         edits,
+        queried: (query.path.clone(), checked),
         files,
         overlay,
         project,
@@ -776,13 +790,28 @@ pub(super) fn prepare(
 }
 
 fn labels_an_argument(source: &str, names: &Names) -> bool {
-    hew_analysis::calls::collect_calls_in_parse_result(&hew_parser::parse(source))
+    let parsed = hew_parser::parse(source);
+    let matches = |label: &hew_parser::ast::Span| {
+        names
+            .spelling(source.get(label.clone()).unwrap_or_default())
+            .is_some()
+    };
+    let wired = |key: &str| names.spelling(key).is_some();
+    hew_analysis::calls::collect_calls_in_parse_result(&parsed)
         .iter()
         .flat_map(|call| &call.labels)
-        .any(|label| {
-            names
-                .spelling(source.get(label.clone()).unwrap_or_default())
-                .is_some()
+        .any(matches)
+        || hew_analysis::calls::spawn_labels(&parsed)
+            .iter()
+            .any(matches)
+        || parsed.program.items.iter().any(|(item, _)| {
+            matches!(item, Item::Supervisor(supervisor)
+                if supervisor
+                    .children
+                    .iter()
+                    .filter_map(|child| child.wired_to.as_ref())
+                    .flatten()
+                    .any(|(key, _)| wired(key)))
         })
 }
 
@@ -815,7 +844,13 @@ impl Proof {
             if !current() {
                 return Err(superseded(path));
             }
-            let checked = check_batched(source, &mut batch);
+            let fresh;
+            let checked = if *path == self.queried.0 {
+                &self.queried.1
+            } else {
+                fresh = check_batched(source, &mut batch);
+                &fresh
+            };
             let edited = !self.edits.of(path).is_empty();
             let sees_target = self.target.as_ref().is_none_or(|target| {
                 *path == target.source
@@ -825,9 +860,9 @@ impl Proof {
             if !edited && !sees_target {
                 continue;
             }
-            let found = sightings(path, &checked, &self.overlay, &self.names)?;
+            let found = sightings(path, checked, &self.overlay, &self.names)?;
             if let Some(target) = &self.target {
-                found.refuse_uses_left(path, &checked, &self.names, target, &self.edits)?;
+                found.refuse_uses_left(path, checked, &self.names, target, &self.edits)?;
             }
             // Another file that does not resolve cannot be shown to use the
             // new name either, but it is not this rename that breaks it.

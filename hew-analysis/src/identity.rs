@@ -189,8 +189,10 @@ pub fn is_identifier_span(source: &str, span: OffsetSpan) -> bool {
     let Some(text) = source.get(span.start..span.end) else {
         return false;
     };
-    matches!(hew_lexer::lex_fragment(text).as_slice(), [(hew_lexer::Token::Identifier(_), token)]
-        if token.start == 0 && token.end == text.len())
+    matches!(hew_lexer::lex_fragment(text).as_slice(), [(word, token)]
+        if hew_parser::parser::Parser::is_ident_token(word)
+            && token.start == 0
+            && token.end == text.len())
 }
 
 /// Whether two resolutions name one declaration. A bare call of an actor's
@@ -341,6 +343,8 @@ pub fn parameter_name_span(
         (DeclarationKind::ActorMethod, Item::Actor(decl)) => {
             &decl.methods.get(method(&decl.methods))?.params
         }
+        (DeclarationKind::ActorInit, Item::Actor(decl)) => &decl.init.as_ref()?.params,
+        (DeclarationKind::SupervisorBootstrap, Item::Supervisor(decl)) => &decl.params,
         (DeclarationKind::ActorReceive, Item::Actor(decl)) => {
             &decl.receive_fns.get(ordinal)?.params
         }
@@ -381,13 +385,21 @@ pub fn is_callable_parameter(parsed: &ParseResult, span: OffsetSpan) -> bool {
         Item::Actor(decl) => {
             decl.methods.iter().any(|method| declares(&method.params))
                 || decl.receive_fns.iter().any(|decl| declares(&decl.params))
+                || decl.init.iter().any(|init| declares(&init.params))
         }
+        Item::Supervisor(decl) => declares(&decl.params),
         Item::Trait(decl) => decl
             .items
             .iter()
             .any(|part| matches!(part, TraitItem::Method(method) if declares(&method.params))),
         _ => false,
     })
+}
+
+/// Whether an argument label is a shorthand (`spawn Feed { start }`), which
+/// also uses a binding of the same name.
+fn labels_a_binding(output: &TypeCheckOutput, label: &SpanKey) -> bool {
+    matches!(output.resolutions.get(label), Some(Resolution::Local(_)))
 }
 
 /// The argument labels in this file that name a parameter declared at one of
@@ -401,7 +413,7 @@ pub fn argument_label_spans(
     output
         .argument_labels
         .iter()
-        .filter(|(key, _)| key.module_idx == 0)
+        .filter(|(key, _)| key.module_idx == 0 && !labels_a_binding(output, key))
         .filter(|(_, (callee, name))| {
             declaration_target(output, Resolution::Member(*callee))
                 .filter(|target| target.occurrence.module() == output.viewed_source())

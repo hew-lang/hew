@@ -377,6 +377,75 @@ fn answers_leave_out_what_only_shares_the_name() {
 }
 
 #[test]
+fn uses_under_an_import_alias_are_found() {
+    let project = Project::new();
+    project.write(
+        "sums.hew",
+        "pub fn total(a: i64) -> i64 { a }\npub type Pair { x: i64; }\n",
+    );
+    project.write(
+        "aliased.hew",
+        "import app.sums.{total as sum, Pair as Two};\n\
+         fn add() -> i64 { let two = Two { x: 1 }; sum(two.x) }\n",
+    );
+    let uses = [
+        project.at("aliased.hew", "total", 0),
+        project.at("aliased.hew", "sum,", 0),
+        project.at("aliased.hew", "sum(", 0),
+        project.at("sums.hew", "total", 0),
+    ];
+    for cursor in &uses {
+        let refs = project.json(&["query", "refs", cursor]);
+        assert_eq!(places(&refs["references"]), uses, "{refs}");
+        let calls = project.json(&["query", "calls", cursor]);
+        assert_eq!(caller_names(&calls), ["add"], "{calls}");
+    }
+    let refs = project.json(&["query", "refs", &project.at("sums.hew", "Pair", 0)]);
+    assert_eq!(places(&refs["references"]).len(), 4, "{refs}");
+}
+
+#[test]
+fn a_builtin_call_is_not_a_use_of_its_namesake() {
+    let project = Project::new();
+    project.write(
+        "nap.hew",
+        "actor Cat { receive fn sleep() -> i64 { 1 } }\n\
+         fn rest() { sleep(1ms); }\n\
+         fn wake() { let c = spawn Cat; let _ = c.sleep(); }\n",
+    );
+    let handler = project.at("nap.hew", "sleep", 0);
+    let calls = project.json(&["query", "calls", &handler]);
+    assert_eq!(caller_names(&calls), ["wake"], "{calls}");
+    let builtin = project.at("nap.hew", "sleep", 1);
+    let refs = project.json(&["query", "refs", &builtin]);
+    assert_eq!(places(&refs["references"]), [builtin.as_str()], "{refs}");
+
+    project.write(
+        "round.hew",
+        "pub enum Shape { Circle { radius: i64; } Dot; }\n\
+         fn radius() -> i64 { 3 }\n\
+         fn size(s: Shape) -> i64 { match s { .Circle { radius: r } => r, .Dot => radius() } }\n",
+    );
+    let refs = project.json(&["query", "refs", &project.at("round.hew", "radius", 1)]);
+    let expected = [1, 3].map(|n| project.at("round.hew", "radius", n));
+    assert_eq!(places(&refs["references"]), expected, "{refs}");
+}
+
+#[test]
+fn names_that_are_keywords_elsewhere_are_found() {
+    let project = Project::new();
+    project.write(
+        "gate.hew",
+        "actor Gate { receive fn entry(state: i64) -> i64 { state } }\n\
+         fn pass() { let g = spawn Gate; let _ = g.entry(state: 1); }\n",
+    );
+    let calls = project.json(&["query", "calls", &project.at("gate.hew", "entry", 0)]);
+    assert_eq!(caller_names(&calls), ["pass"], "{calls}");
+    let refs = project.json(&["query", "refs", &project.at("gate.hew", "state", 0)]);
+    assert_eq!(places(&refs["references"]).len(), 3, "{refs}");
+}
+
+#[test]
 fn definition_hover_and_calls_follow_a_qualified_call() {
     let project = Project::new();
     let cursor = project.at("main.hew", "area", 0);

@@ -1054,6 +1054,15 @@ fn prepare_rename(
             "a program starts at its `main`, so `main` cannot have another name",
         ));
     }
+    if let Some(name) = linked_symbol(&checked, offset) {
+        return Err(refused(
+            &path,
+            format!(
+                "the linker looks up `{name}`, so it keeps its name; to call it by another, declare \
+                 it with `#[extern_symbol({name})]`"
+            ),
+        ));
+    }
     let prepared = if let Some(target) = selected(&checked, uri, offset) {
         PreparedRename::Project(ProjectRenameInputs {
             query,
@@ -1076,18 +1085,66 @@ fn prepare_rename(
             &legacy_documents(snapshot),
             workspace_index,
         )?;
+        if edit.is_none() {
+            if let Some(name) = name_at(&checked, offset).filter(|name| name != new_name) {
+                return Err(refused(
+                    &path,
+                    format!("`{name}` cannot be renamed from here; rename it by hand"),
+                ));
+            }
+        }
         let planned = PlannedRename {
             edit,
             roots: None,
             path,
             physical_snapshot: None,
         };
-        match proof::prepare(planned, &query, &checked, offset, new_name, snapshot, roots)? {
+        match proof::prepare(planned, &query, checked, offset, new_name, snapshot, roots)? {
             Ok(proof) => PreparedRename::Legacy(Box::new(proof)),
             Err(planned) => PreparedRename::Unchanged(planned),
         }
     };
     Ok(Some(prepared))
+}
+
+/// The identifier at `offset`.
+fn name_at(checked: &Checked, offset: usize) -> Option<String> {
+    let source = &checked.doc.source;
+    let (name, token) = hew_analysis::util::simple_word_at_offset(source, offset)?;
+    checked
+        .tokens
+        .iter()
+        .any(|(role, span)| *role == TokenRole::Identifier && *span == token)
+        .then_some(name)
+}
+
+/// The `extern` function that `offset` names, unless an attribute gives its
+/// symbol separately.
+fn linked_symbol(checked: &Checked, offset: usize) -> Option<String> {
+    let output = checked.doc.type_output.as_ref()?;
+    let doc = &checked.doc;
+    let (_, resolution) =
+        hew_analysis::identity::resolution_at(output, 0, offset).or_else(|| {
+            hew_analysis::identity::declaration_at(output, &doc.source, &doc.parse_result, offset)
+        })?;
+    let Resolution::Def(id) = resolution else {
+        return None;
+    };
+    if output.defs.kind(id) != hew_types::DeclarationKind::ExternFunction {
+        return None;
+    }
+    let (name, _) = hew_analysis::util::simple_word_at_offset(&doc.source, offset)?;
+    let renamed_symbol = doc.parse_result.program.items.iter().any(|(item, _)| {
+        matches!(item, Item::ExternBlock(block)
+        if block.functions.iter().any(|function| {
+            function.name.name.as_str() == name
+                && function
+                    .attributes
+                    .iter()
+                    .any(|attribute| attribute.name == "extern_symbol")
+        }))
+    });
+    (!renamed_symbol).then_some(name)
 }
 
 /// Whether the name at `offset` stands for a function `main`.

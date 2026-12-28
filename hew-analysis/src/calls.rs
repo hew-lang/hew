@@ -115,6 +115,36 @@ pub fn collect_calls_in_parse_result(parse_result: &ParseResult) -> Vec<CallSite
     visitor.calls
 }
 
+/// The keys that construct an actor or a supervisor, in `spawn` expressions
+/// and in the children of supervisors.
+#[must_use]
+pub fn spawn_labels(parse_result: &ParseResult) -> Vec<Span> {
+    let mut visitor = SpawnLabels::default();
+    ast_visit::walk_parse_result(None, parse_result, &mut visitor);
+    visitor.0
+}
+
+#[derive(Default)]
+struct SpawnLabels(Vec<Span>);
+
+impl<'ast> AstVisitor<'ast> for SpawnLabels {
+    fn visit_item(&mut self, item: &'ast Item, _: &'ast Span, _: ast_visit::VisitContext<'ast>) {
+        if let Item::Supervisor(supervisor) = item {
+            for child in &supervisor.children {
+                self.0
+                    .extend(child.arg_labels.iter().map(|label| label.span.clone()));
+            }
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr, _: &'ast Span, _: ast_visit::VisitContext<'ast>) {
+        if let Expr::Spawn { arg_labels, .. } = expr {
+            self.0
+                .extend(arg_labels.iter().map(|label| label.span.clone()));
+        }
+    }
+}
+
 /// Collect all call sites reachable from a single top-level item.
 pub fn collect_calls_in_item(item: &Item, calls: &mut Vec<CallSite>) {
     let mut visitor = CallCollector::default();

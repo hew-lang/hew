@@ -338,6 +338,122 @@ async fn a_parameter_does_not_take_over_a_label_in_another_file() {
     assert!(message.contains("main.hew"), "{message}");
 }
 
+/// Words such as `state` are keywords in some places and names in others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_is_a_keyword_elsewhere_is_renamed_like_any_other() {
+    let source = "\
+machine Door {
+    events { Open; Close; }
+    state Shut;
+    state Ajar;
+    on Open: Shut => Ajar;
+    on Close: Ajar => Shut;
+    on Open: Ajar => Ajar;
+    on Close: Shut => Shut;
+}
+type Tally { state: i64; }
+fn event(on: i64) -> i64 { on }
+actor Worker { receive fn entry(after: i64) -> i64 { after } }
+fn main() {
+    let t = Tally { state: 1 };
+    let w = spawn Worker;
+    println(f\"{t.state} {event(on: 2)} {w.entry(after: 1).is_ok()}\");
+}
+";
+    for (at, to, count) in [
+        ("state: i64", "total", 3),
+        ("event(on: i64", "twice", 2),
+        ("on: i64", "amount", 3),
+        ("entry(after", "first", 2),
+        ("after: i64", "later", 3),
+    ] {
+        let text = renamed(source, at, to).await;
+        assert_eq!(text.matches(to).count(), count, "{at}: {text}");
+        assert!(text.contains("    state Shut;"), "{at}: {text}");
+    }
+
+    for (library, main, at) in [
+        (
+            "pub type P { state: i64; }\n",
+            "fn main() { let p = lib.P { state: 3 }; println(p.state); }\n",
+            "state",
+        ),
+        (
+            "pub const entry: i64 = 2;\n",
+            "fn main() { println(lib.entry); }\n",
+            "entry",
+        ),
+        (
+            "pub fn f(state: i64) -> i64 { state }\n",
+            "fn main() { println(lib.f(state: 3)); }\n",
+            "state",
+        ),
+    ] {
+        let main = format!("import app.lib;\n{main}");
+        let workspace = Workspace::new(&[("lib.hew", library), ("main.hew", &main)]);
+        let error = workspace.rename("lib.hew", at, "other").await.unwrap_err();
+        assert!(error.contains("line 2 also uses"), "{error}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_constructor_parameter_is_renamed_where_it_is_filled() {
+    let source = "\
+actor Worker {
+    var n: i64 = 0;
+    init(first: i64) { n = first; }
+    receive fn get() -> i64 { n }
+}
+supervisor Pool(size: i64) {
+    strategy: one_for_one;
+    intensity: 3 within 10s;
+    child w: Worker { first: size } restart: permanent;
+}
+fn main() {
+    let w = spawn Worker { first: 2 };
+    let p = spawn Pool { size: 3 };
+    println(w.get().is_ok());
+}
+";
+    let text = renamed(source, "first: i64", "start").await;
+    assert!(!text.contains("first"), "{text}");
+    let text = renamed(source, "size: i64", "count").await;
+    assert!(!text.contains("size"), "{text}");
+}
+
+/// A program can depend on a name that none of its code writes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_something_else_looks_up_is_kept() {
+    let source = "\
+extern \"C\" {
+    fn labs(v: i64) -> i64;
+    #[extern_symbol(llabs)]
+    fn absolute(v: i64) -> i64;
+}
+type P { x: i64; }
+impl P { fn show(self) -> string { \"hi\" } }
+fn main() {
+    println(unsafe { labs(-3) + absolute(-4) });
+    println(f\"{P { x: 1 }:?} {P { x: 1 }.show()}\");
+}
+";
+    let workspace = Workspace::new(&[("main.hew", source)]);
+    let error = workspace.rename("main.hew", "labs", "size").await;
+    assert!(error.unwrap_err().contains("the linker looks up `labs`"));
+    let error = workspace.rename("main.hew", "show", "fmt").await;
+    assert!(error.unwrap_err().contains("`Display`"));
+    let text = renamed(source, "absolute", "magnitude").await;
+    assert_eq!(text.matches("magnitude").count(), 2, "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_cannot_be_renamed_says_so() {
+    let source = "trait Sized { fn size(self, scale: i64) -> i64; }\nfn main() {}\n";
+    let workspace = Workspace::new(&[("main.hew", source)]);
+    let error = workspace.rename("main.hew", "scale", "by").await;
+    assert!(error.unwrap_err().contains("`scale` cannot be renamed"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_entry_function_keeps_its_name() {
     let workspace = Workspace::new(&[("main.hew", "fn main() { println(1); }\n")]);

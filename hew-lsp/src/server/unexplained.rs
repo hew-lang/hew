@@ -9,17 +9,27 @@ use std::collections::HashSet;
 use hew_analysis::OffsetSpan;
 use hew_lexer::Token;
 use hew_parser::ast::Item;
+use hew_parser::parser::Parser;
 
 use super::DocumentState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TokenRole {
     Identifier,
+    /// A word such as `state` or `event`, which is a keyword in some places
+    /// and a name everywhere else.
+    ContextualKeyword,
     Dot,
     Colon,
     /// `fn`, before the name a function declares.
     Fn,
     Other,
+}
+
+impl TokenRole {
+    pub(super) fn can_name(self) -> bool {
+        matches!(self, Self::Identifier | Self::ContextualKeyword)
+    }
 }
 
 /// Every token of a source file, those inside f-string interpolations
@@ -34,6 +44,7 @@ pub(super) fn tokens(source: &str) -> Vec<(TokenRole, OffsetSpan)> {
                 Token::Dot => TokenRole::Dot,
                 Token::Colon => TokenRole::Colon,
                 Token::Fn => TokenRole::Fn,
+                word if Parser::is_ident_token(&word) => TokenRole::ContextualKeyword,
                 _ => TokenRole::Other,
             };
             Some((
@@ -57,17 +68,21 @@ pub(super) fn reference_leaf(
     let mut tokens = tokens[start..]
         .iter()
         .take_while(|(_, token)| token.start < span.end);
-    let (role, first) = tokens.next()?;
-    if *role != TokenRole::Identifier || first.start < span.start || first.end > span.end {
+    let (first_role, first) = tokens.next()?;
+    if !first_role.can_name() || first.start < span.start || first.end > span.end {
         return None;
     }
     let mut leaf = *first;
     while let Some((role, _)) = tokens.next() {
+        // `state Idle` declares `Idle`.
+        if leaf == *first && *first_role == TokenRole::ContextualKeyword && role.can_name() {
+            return None;
+        }
         if *role != TokenRole::Dot {
             break;
         }
         let (role, token) = tokens.next()?;
-        if *role != TokenRole::Identifier || token.end > span.end {
+        if !role.can_name() || token.end > span.end {
             return None;
         }
         leaf = *token;
@@ -100,6 +115,35 @@ impl Place {
     }
 }
 
+/// Where the calls that the checker gave to the runtime or the compiler name
+/// their callee. No declaration in a program is that callee, whatever its name.
+pub(super) fn runtime_callees(doc: &DocumentState) -> HashSet<usize> {
+    let Some(output) = &doc.type_output else {
+        return HashSet::new();
+    };
+    hew_analysis::calls::collect_calls_in_parse_result(&doc.parse_result)
+        .iter()
+        .filter(|call| hew_analysis::calls::is_runtime_call(call, output))
+        .map(|call| call.callee_span.start)
+        .collect()
+}
+
+/// Whether an identifier is a key of a supervisor child's `wired_to`, which
+/// names a parameter of the child's `init`.
+fn wires_a_child(doc: &DocumentState, span: OffsetSpan) -> bool {
+    let name = &doc.source[span.start..span.end];
+    doc.parse_result.program.items.iter().any(|(item, whole)| {
+        matches!(item, Item::Supervisor(supervisor)
+            if whole.contains(&span.start)
+                && supervisor
+                    .children
+                    .iter()
+                    .filter_map(|child| child.wired_to.as_ref())
+                    .flatten()
+                    .any(|(key, _)| key == name))
+    })
+}
+
 /// Every identifier in `doc` whose spelling is `wanted`, inside f-strings too,
 /// and its place when nothing explains it. `resolved` says whether the checker
 /// published what an identifier stands for.
@@ -109,8 +153,11 @@ pub(super) fn identifiers(
     wanted: impl Fn(&str) -> bool,
     mut resolved: impl FnMut(OffsetSpan) -> bool,
 ) -> Vec<(OffsetSpan, Option<Place>)> {
-    let mut explained = HashSet::new();
-    let mut labels = HashSet::new();
+    let mut explained = runtime_callees(doc);
+    let mut labels: HashSet<usize> = hew_analysis::calls::spawn_labels(&doc.parse_result)
+        .iter()
+        .map(|label| label.start)
+        .collect();
     for call in hew_analysis::calls::collect_calls_in_parse_result(&doc.parse_result) {
         let starts = call.labels.iter().map(|label| label.start);
         if doc
@@ -119,7 +166,6 @@ pub(super) fn identifiers(
             .is_some_and(|output| hew_analysis::calls::is_runtime_call(&call, output))
         {
             explained.extend(starts);
-            explained.insert(call.callee_span.start);
         } else {
             labels.extend(starts);
         }
@@ -132,13 +178,28 @@ pub(super) fn identifiers(
             .type_output
             .as_ref()
             .is_some_and(|output| output.errors.is_empty() && !output.resolutions.is_empty());
+    let in_macro = |span: OffsetSpan| {
+        doc.parse_result.program.items.iter().any(|(item, whole)| {
+            matches!(item, Item::Macro(_) | Item::MacroCall(_)) && whole.contains(&span.start)
+        })
+    };
+    let is_keyword: HashSet<usize> = doc
+        .parse_result
+        .contextual_keyword_starts
+        .iter()
+        .copied()
+        .collect();
     let mut found = Vec::new();
     for (index, (role, span)) in tokens.iter().enumerate() {
         let span = *span;
-        if *role != TokenRole::Identifier || !wanted(&doc.source[span.start..span.end]) {
+        if !role.can_name()
+            || is_keyword.contains(&span.start)
+            || !wanted(&doc.source[span.start..span.end])
+        {
             continue;
         }
         let before = index.checked_sub(1).map(|index| tokens[index].0);
+        let after = tokens.get(index + 1).map(|(role, _)| *role);
         let declares_function = before == Some(TokenRole::Fn);
         let imported = || {
             doc.parse_result.program.items.iter().any(|(item, whole)| {
@@ -155,8 +216,19 @@ pub(super) fn identifiers(
                 Some(Place::Member)
             } else if labels.contains(&span.start) {
                 Some(Place::ArgumentLabel)
-            } else if matches!(tokens.get(index + 1), Some((TokenRole::Colon, _))) {
-                (!clean).then_some(Place::Label)
+            } else if after == Some(TokenRole::Colon) {
+                if wires_a_child(doc, span) {
+                    Some(Place::ArgumentLabel)
+                } else {
+                    (!clean).then_some(Place::Label)
+                }
+            } else if *role == TokenRole::ContextualKeyword
+                && !in_macro(span)
+                && (clean || after.is_some_and(TokenRole::can_name))
+            {
+                // The checker explains the names in a file without errors, and
+                // no name has another right after it.
+                continue;
             } else {
                 Some(Place::Other)
             };

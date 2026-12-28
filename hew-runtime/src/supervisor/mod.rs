@@ -1480,6 +1480,14 @@ impl SupervisorRoster {
         index
     }
 
+    /// Whether nested role `index` is declared `temporary`.
+    fn nested_is_temporary(&self, index: usize) -> bool {
+        self.child_supervisor_specs
+            .get(index)
+            .and_then(Option::as_ref)
+            .is_some_and(|spec| spec.restart_policy == RESTART_TEMPORARY)
+    }
+
     /// Publish `child` as the current incarnation of nested role `index`.
     ///
     /// # Safety
@@ -1569,9 +1577,10 @@ pub struct HewSupervisor {
     parent: *mut HewSupervisor,
     /// Index of this supervisor in parent's `child_supervisors` vec.
     index_in_parent: usize,
-    /// Whether the role this supervisor held in the parent it was detached
-    /// from is `temporary`, kept for an escalation that finds no parent.
-    left_temporary_role: AtomicBool,
+    /// Whether the role this supervisor holds in its parent is `temporary`,
+    /// recorded when the parent adopts it so that a ruling made while the
+    /// parent detaches or tears down the subtree never reads the parent.
+    holds_temporary_role: AtomicBool,
 
     /// Completed restart cycles for Rust test observers and
     /// `hew_supervisor_get_child_wait`. Native role observers use retained
@@ -3127,22 +3136,34 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
     }
 }
 
-/// Whether `sup` holds a `temporary` role in its parent, or held one in the
-/// parent that detached it, which the program declared never comes back.
+/// Whether `sup` holds a `temporary` role, which the program declared never
+/// comes back. Recorded at adoption, so it holds after a detach too.
 pub(super) fn escalation_is_declared(sup: *mut HewSupervisor) -> bool {
-    // SAFETY: callers keep the child and its parent edge live; scalar copies.
-    let (parent, index) = unsafe { ((*sup).parent, (*sup).index_in_parent) };
-    if parent.is_null() {
-        // SAFETY: as above.
-        return unsafe { (*sup).left_temporary_role.load(Ordering::Acquire) };
+    // SAFETY: callers keep `sup` live; the flag is its own atomic field.
+    unsafe { (*sup).holds_temporary_role.load(Ordering::Acquire) }
+}
+
+/// Make `parent` the owner of `child`'s role `index`, and record whether that
+/// role is `temporary`.
+///
+/// # Safety
+///
+/// Both are live, and the caller holds `parent`'s roster, from which it read
+/// `temporary`, so no other adoption of `child` races this one.
+pub(super) unsafe fn adopt_nested_edge(
+    child: *mut HewSupervisor,
+    parent: *mut HewSupervisor,
+    index: usize,
+    temporary: bool,
+) {
+    // SAFETY: forwarded from this function's contract.
+    unsafe {
+        (*child)
+            .holds_temporary_role
+            .store(temporary, Ordering::Release);
+        (*child).parent = parent;
+        (*child).index_in_parent = index;
     }
-    // SAFETY: a live child's parent outlives it; the roster guards the spec.
-    unsafe { &(*parent).roster }
-        .lock_or_recover()
-        .child_supervisor_specs
-        .get(index)
-        .and_then(Option::as_ref)
-        .is_some_and(|spec| spec.restart_policy == RESTART_TEMPORARY)
 }
 
 /// Retain a nested supervisor's completion among `sup`'s retiring children,
@@ -3189,6 +3210,8 @@ pub(crate) mod order_hooks;
 mod restart;
 mod role;
 mod role_book;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod temporary_role_order_tests;
 pub(crate) use role_book::{Event, Occupant, RoleBook, RoleView, Slot, TreeEnd};
 pub(crate) mod roots;
 mod teardown;

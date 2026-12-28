@@ -281,7 +281,10 @@ unsafe fn stop_group_roles(
             return false;
         }
         // SAFETY: the caller keeps `sup` live through each stop.
-        unsafe { stop_group_role(sup, role, &mut group) }
+        let taken = unsafe { stop_group_role(sup, role, &mut group) };
+        #[cfg(test)]
+        order_hooks::hit(order_hooks::Point::RoleTaken, sup as usize);
+        taken
     });
     if visited_all && group.advance_stops() {
         // A role the stops spent stays down: the group starts the rest.

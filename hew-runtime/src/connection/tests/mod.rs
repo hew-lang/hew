@@ -33,6 +33,7 @@ mod claims;
 mod control;
 mod gating;
 mod handshake;
+mod outbox;
 mod publication;
 mod reconnect;
 mod refusal_race;
@@ -269,7 +270,7 @@ unsafe extern "C" fn record_registry_gossip_send(
 ) -> c_int {
     // SAFETY: test installs a Mutex<Vec<_>> as the transport impl payload.
     let sends = unsafe { &*(impl_ptr.cast::<Mutex<Vec<(c_int, Vec<u8>)>>>()) };
-    // SAFETY: send_preencoded_on_manager passes an encoded frame valid for len bytes.
+    // SAFETY: the transport contract passes an encoded frame valid for len bytes.
     let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) }.to_vec();
     sends
         .lock()

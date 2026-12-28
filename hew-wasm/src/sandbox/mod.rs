@@ -423,24 +423,28 @@ pub fn compile_tests_to_sandbox_bytecode_js(source: &str, file: &str) -> String 
 /// `hew-sandbox-vm/src/interpreter/run-program.ts` calls this function and
 /// JSON-parses the result as a `CompileOutput` object.
 ///
-/// `profile` should be `"sandbox-vm-export"` for the educational sandbox VM.
+/// `profile` is `"sandbox-vm-export"`, or omitted for the same result.
 /// An unrecognized profile is reported as a diagnostic with `bytecode: null`.
 ///
 /// # Panics
 ///
 /// Panics if the compiled output cannot be serialized as JSON.
 #[must_use]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen owns optional JS strings"
+)]
 #[wasm_bindgen::prelude::wasm_bindgen(js_name = compileToSandboxBytecode)]
 pub fn compile_to_sandbox_bytecode_js(
     source: &str,
-    profile: &str,
+    profile: Option<String>,
     files: Option<js_sys::Map>,
 ) -> String {
     let inputs = match crate::inputs::from_js(files) {
         Ok(inputs) => inputs,
         Err(error) => return serde_json::json!({ "error": error }).to_string(),
     };
-    match compile_to_sandbox_bytecode_with_inputs(source, Some(profile), inputs) {
+    match compile_to_sandbox_bytecode_with_inputs(source, profile.as_deref(), inputs) {
         Ok(output) => serde_json::to_string(&output).expect("sandbox output is serializable"),
         Err(error) => serde_json::json!({ "error": error.message }).to_string(),
     }

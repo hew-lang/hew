@@ -396,12 +396,8 @@ fn authenticated_source_replacement_retains_state_and_recovers_connection() {
         .arg(root.join("authority.key")));
     let server_id = peer(&compiler, root, "server");
     let client_id = peer(&compiler, root, "client");
-    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let address = socket.local_addr().unwrap().to_string();
-    drop(socket);
-    let observe_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let observe = observe_listener.local_addr().unwrap().to_string();
-    drop(observe_listener);
+    let address = format!("127.0.0.1:{}", hew_testutil::port::reserve_loopback_port());
+    let observe = format!("127.0.0.1:{}", hew_testutil::port::reserve_loopback_port());
     let service = observed_server(root, &module, &client_id, &address, Some(&observe));
     let mut client = editor(root, &module, &server_id, &address);
     assert_eq!(client.request(json!({"op":"status"}), true)["epoch"], 0);
@@ -539,11 +535,8 @@ fn one_portable_source_uses_two_nodes_destination_grants() {
     let west_id = peer(&compiler, root, "west");
     let east_id = peer(&compiler, root, "east");
     let client_id = peer(&compiler, root, "client");
-    let west_socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let east_socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let west_address = west_socket.local_addr().unwrap().to_string();
-    let east_address = east_socket.local_addr().unwrap().to_string();
-    drop((west_socket, east_socket));
+    let west_address = format!("127.0.0.1:{}", hew_testutil::port::reserve_loopback_port());
+    let east_address = format!("127.0.0.1:{}", hew_testutil::port::reserve_loopback_port());
     let component = root.join("router.wasm");
     run(companion()
         .arg("build")
@@ -618,11 +611,7 @@ fn exercise_batch(source: &str, conflict: &str, local: &str, first: [&str; 2], s
         .arg(root.join("authority.key")));
     let server_id = peer(&compiler, root, "server");
     let client_id = peer(&compiler, root, "client");
-    let address = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string();
+    let address = format!("127.0.0.1:{}", hew_testutil::port::reserve_loopback_port());
     let (server, deliveries) = spawn_server(
         node(root, &module, "server", &address)
             .args(["serve", "--allow-peer", &client_id, "--cache"])

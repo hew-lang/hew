@@ -26,12 +26,9 @@ fn main() {
     println(f"within deadline: {elapsed >= 250ms && elapsed < 2s}");
     listener.close();
 
-    let closed = net.listen("127.0.0.1:0").expect("listen");
-    let closed_port = closed.local_port();
-    closed.close();
+    // Nothing listens on port 1.
     options.handshake_timeout = 10s;
-    println(describe(tls.connect("127.0.0.1", closed_port, options)));
-
+    println(describe(tls.connect("127.0.0.1", 1, options)));
     var bad_pem = tls.options();
     bad_pem.trust = tls.Trust.Pem("not a certificate".to_bytes());
     println(describe(tls.connect("127.0.0.1", port, bad_pem)));

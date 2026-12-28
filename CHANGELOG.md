@@ -19,6 +19,8 @@
   name of a constant in the same function used to change what the function
   computes. An `extern "C"` function keeps its name, because the linker looks
   it up, unless `#[extern_symbol(name)]` gives the symbol separately.
+  A method whose old or new name is also a trait's method can take up to a
+  minute to rename in a large project; the editor keeps answering meanwhile.
 - `hew query refs`, `hew query calls` and "Find references" include actor
   handler calls, argument and `spawn` labels, shorthand field patterns, uses
   under an import alias, uses inside f-strings, and names such as `state` that

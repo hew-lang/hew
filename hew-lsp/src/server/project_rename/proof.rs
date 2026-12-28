@@ -755,20 +755,10 @@ pub(super) fn prepare(
             ));
         }
         let sources = project_sources(&root_paths, &open, &mut overlay)?;
-        let labels_only = target
-            .as_ref()
-            .is_some_and(|target| target.within.is_some());
         for (path, source) in &sources {
-            if files.contains_key(path)
-                || !(names.occur_in(&source.text) || target.as_ref().is_some_and(|it| it.is_method))
-            {
-                continue;
+            if !files.contains_key(path) && may_use(source, target.as_ref(), &names) {
+                files.insert(path.clone(), source.clone());
             }
-            // Only an argument label names a parameter from another file.
-            if labels_only && !labels_an_argument(&source.text, &names) {
-                continue;
-            }
-            files.insert(path.clone(), source.clone());
         }
         Some(Project {
             open,
@@ -788,6 +778,16 @@ pub(super) fn prepare(
         overlay,
         project,
     }))
+}
+
+/// Whether another file of the project can use the name.
+fn may_use(source: &Source, target: Option<&Target>, names: &Names) -> bool {
+    let Some(target) = target else {
+        return names.occur_in(&source.text);
+    };
+    (target.is_method || names.occur_in(&source.text))
+        // Only an argument label names a parameter from another file.
+        && (target.within.is_none() || labels_an_argument(&source.text, names))
 }
 
 fn labels_an_argument(source: &str, names: &Names) -> bool {
@@ -841,7 +841,23 @@ impl Proof {
         let mut before = BTreeMap::new();
         let mut batch =
             hew_compile::SourceAnalysisBatch::new(frontend_options(&self.overlay, pkg_paths));
-        for (path, source) in &self.files {
+        // Any other file can only depend on a method through its name, or
+        // through a trait that declares it.
+        let by_name_only = self.project.as_ref().is_some_and(|project| {
+            !super::traits::declare_method(&self.names, &project.sources, &self.overlay, pkg_paths)
+        });
+        // The file that was asked about is checked already, and holds what most
+        // often refuses a rename.
+        let (queried, others): (Vec<_>, Vec<_>) = self
+            .files
+            .iter()
+            .filter(|(path, source)| {
+                !by_name_only
+                    || !self.edits.of(path).is_empty()
+                    || self.names.occur_in(&source.text)
+            })
+            .partition(|(path, _)| **path == self.queried.0);
+        for (path, source) in queried.into_iter().chain(others) {
             if !current() {
                 return Err(superseded(path));
             }

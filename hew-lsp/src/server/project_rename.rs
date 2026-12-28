@@ -9,6 +9,7 @@
 //! change what some name means.
 
 mod proof;
+mod traits;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

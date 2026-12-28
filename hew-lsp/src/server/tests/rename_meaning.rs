@@ -323,6 +323,60 @@ async fn a_file_that_depends_on_a_name_without_writing_it_refuses_the_rename() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_use_through_another_files_import_refuses_the_rename() {
+    let lib = "\
+pub type P { size: i64; }
+impl P { pub fn grown(self) -> i64 { self.size } }
+pub fn mk() -> P { P { size: 3 } }
+";
+    let workspace = Workspace::new(&[
+        ("x/lib.hew", lib),
+        (
+            "g/g.hew",
+            "import app.x.lib;\npub fn get() -> lib.P { lib.mk() }\n",
+        ),
+        (
+            "g/peer.hew",
+            "pub fn total() -> i64 { get().grown() + get().size }\n",
+        ),
+        (
+            "main.hew",
+            "import app.g;\nfn main() { println(g.total()); }\n",
+        ),
+    ]);
+    for (at, new) in [("grown(self)", "larger"), ("size: i64", "extent")] {
+        let message = workspace.refusal("x/lib.hew", at, new).await;
+        assert!(message.contains("peer.hew"), "{message}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_use_through_a_library_trait_refuses_the_rename() {
+    let item = "\
+pub type Steps { left: i64; }
+impl Steps {
+    pub fn to_str(self) -> string { self.text() }
+    fn text(self) -> string { f\"{self.left}\" }
+}
+";
+    let main = "\
+import app.item;
+import std.string;
+fn show<T: string.ToString>(value: T) -> i64 { 1 }
+fn main() { println(show(item.Steps { left: 2 })); }
+";
+    let workspace = Workspace::new(&[("item.hew", item), ("main.hew", main)]);
+    let message = workspace.refusal("item.hew", "to_str(self)", "words").await;
+    assert!(message.contains("main.hew"), "{message}");
+    let text = workspace
+        .rename("item.hew", "text(self)", "written")
+        .await
+        .unwrap();
+    assert_eq!(text.len(), 1);
+    assert_eq!(text[0].1.matches("written").count(), 2, "{text:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_parameter_does_not_take_over_a_label_in_another_file() {
     let workspace = Workspace::new(&[
         (

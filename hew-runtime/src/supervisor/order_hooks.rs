@@ -32,6 +32,9 @@ pub(crate) enum Point {
     TeardownDone,
     /// This actor's cleanup is over and its end is about to be published.
     ActorEnd,
+    /// A set member's `init` returned; its start is about to ask for
+    /// publication.
+    MemberBuilt,
 }
 
 #[derive(Default)]

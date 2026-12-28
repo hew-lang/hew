@@ -4,6 +4,8 @@
 
 ### Changed (breaking)
 
+- Set members started together join their set, and so take their stop order,
+  in the order their `init` finishes rather than the order their starts began.
 - `frames(stream.Lines {})` refuses a line longer than 1 MiB as
   `CodecError.FrameTooLarge`.
 - The `where` clause of a trait method binds any method that fills a trait
@@ -65,6 +67,16 @@
 
 ### Fixed
 
+- A set member's `init` no longer holds up the rest of its supervisor. While
+  one member's `init` waited, every other start in the supervisor waited too,
+  and a crashed sibling was not restarted: calls to it answered `Restarting`
+  until that `init` returned. A member whose `init` started another member of
+  the same supervisor, or waited for a sibling's restart, never finished.
+  Members now join their set as their own `init` returns, in that order,
+  natively and in the playground.
+- A restart whose replacement's `init` waits, through a call to another
+  actor, on work that cannot arrive is reported as a stall at the program's
+  end. The program kept running with no report.
 - A set member that ends on its first turn, for example one whose `init`
   queues its own work, still reports its start. `spawn sup.set { ... }`
   returned `.Err(.Stopping(..))` for it, so a caller using `retry()` ran the

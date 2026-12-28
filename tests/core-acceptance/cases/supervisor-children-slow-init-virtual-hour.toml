@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-children-slow-init-virtual-hour"
+intent = "On the driver's virtual clock, a set member whose init sleeps an hour holds neither another set's start nor a crashed declared sibling's restart: both take no virtual time."
+source = "cases/supervisor-children-slow-init-virtual-hour.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "other set waited 0 ms: 1\nsibling restarted after 0 ms: 1\nslow member started\n"
+exit = 0

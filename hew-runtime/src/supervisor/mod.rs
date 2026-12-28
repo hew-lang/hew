@@ -1319,6 +1319,10 @@ unsafe fn flush_construction_events(sup: *mut HewSupervisor, target: *mut HewAct
             if roster.construction_events.is_empty() {
                 // SAFETY: release publishes self_actor to later direct senders.
                 unsafe { (*sup).constructing.store(false, Ordering::Release) };
+                // A member start waits for the serialized section to publish.
+                let starts = Arc::clone(&roster.starts);
+                drop(roster);
+                starts.notify();
                 return;
             }
             std::mem::take(&mut roster.construction_events)
@@ -3085,6 +3089,8 @@ mod declaration;
 mod escalation_order_tests;
 mod lifecycle;
 mod member;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod member_order_tests;
 mod native;
 #[cfg(test)]
 pub(crate) mod order_hooks;

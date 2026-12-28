@@ -1,0 +1,66 @@
+// One member's init waits on a gate that main holds closed. Meanwhile
+// another set's start, a start in the same set and a crashed sibling's
+// restart all complete; the slow member is published after main opens it.
+import std.stream;
+
+actor Gate {
+    let signal: Sink<i64>;
+    let wait: Stream<i64>;
+    receive fn block() {
+        signal.send(1).expect("announce");
+        let _ = wait.recv();
+    }
+}
+
+actor W {
+    init(gate: Option<Gate>) {
+        if let .Some(g) = gate {
+            let _ = g.block();
+        }
+    }
+    receive fn hi() -> i64 { 1 }
+    receive fn boom() { panic("w"); }
+}
+
+supervisor S {
+    strategy: one_for_one;
+    intensity: 9 within 60s;
+    child named: W { gate: Option.None };
+    children m: W max: 3;
+    children other: W;
+}
+
+actor Starter {
+    receive fn start(s: S, gate: Gate) -> string {
+        match spawn s.m { gate: Option.Some(gate) } {
+            .Ok(_) => "slow member started",
+            .Err(_) => "slow member refused",
+        }
+    }
+}
+
+fn main() {
+    let (signal, ready): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("ready");
+    let (release, wait): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    let gate = spawn Gate { signal, wait };
+    let s = spawn S;
+    let starter = spawn Starter;
+    let slow = fork starter.start(s, gate);
+    ready.recv().expect("member entered init");
+    let o = spawn s.other { gate: Option.None }.expect("other set");
+    println(f"other set: {o.hi().expect("other hi")}");
+    let _ = spawn s.m { gate: Option.None }.expect("same set");
+    println(f"same set: m={s.m.len()}");
+    let _ = s.named.boom();
+    restarted(s.named);
+    println(f"crashed sibling restarted: {s.named.hi().expect("named hi")}");
+    release.send(1).expect("release");
+    println((await slow).expect("starter"));
+    println(f"m={s.m.len()}");
+    stop(s);
+    stopped(s);
+    stop(starter);
+    stopped(starter);
+    stop(gate);
+    stopped(gate);
+}

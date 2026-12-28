@@ -8295,6 +8295,26 @@ handle is a stable role, like a `child`'s, and a member that is `Gone`
 (§5.10.1) leaves the set. `stop(member)` and `terminate(member)` retire a
 `temporary` or `transient` member for good.
 
+**Member starts and construction (normative).** A member's `init` runs
+beside the rest of its supervisor. Its start holds only a place in the set,
+so another start, in any set, and the supervisor's restarts and lifecycle
+rulings go on while it runs. A member's `init` may itself start members of
+its own supervisor, in its own set or another, and may wait on that
+supervisor, as with `restarted(sup.child)`. The member joins the set only
+between the supervisor's turns, never during the supervisor's initial
+construction or a restart's construction of replacements: a member whose
+`init` returns meanwhile joins once that construction ends, into the group
+it built. A stop that arrives between the end of `init` and joining stops
+the initialized member, which runs its own stop. Members whose `init` returns
+together join one at a time, in the order their starts resume; that order
+is their start order in the set, which their stop reverses (§5.9.4).
+
+Initial construction and a restart's construction stay serialized, so a
+member start that the `init` of a declared child or initial member waits
+on, directly or through another actor, cannot join until that `init`
+returns, and neither can finish. The program's end reports such a wait as
+a stall (§5.9.5).
+
 ```hew,ignore
 actor Job {
     let id: i64;

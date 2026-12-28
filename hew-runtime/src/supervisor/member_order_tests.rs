@@ -1,0 +1,649 @@
+//! Set-member starts beside the rest of their supervisor. A member's `init`
+//! holds only its set's reservation: other starts, the supervisor's turns
+//! and its restarts go on meanwhile. Only the member's publication joins the
+//! serialized section that initial construction and group restarts hold.
+//!
+//! The tree is a supervisor over `named`, a declared counter, and `m`, a
+//! temporary set. A gated member's `init` returns only once its test opens
+//! the gate; a quick member's returns at once.
+
+use std::sync::atomic::AtomicUsize;
+
+use super::order_hooks::{self as order, Point};
+use super::*;
+use crate::coro_state::{self, HewCoroState};
+use crate::fault::HewFault;
+use crate::lifetime::local_handles::{self, HewLocalPidId};
+use crate::wake::blocking::Readiness;
+
+const NAMED: usize = 0;
+const MEMBER: usize = 1;
+/// The set's declaration index.
+const SET: u32 = 1;
+
+/// The message that crashes a counter.
+const FAIL: i32 = 1;
+
+/// Every incarnation built for each role, the latest last.
+static BUILT: Mutex<[Vec<HewLocalPidId>; 2]> = Mutex::new([const { Vec::new() }; 2]);
+static BUILT_MOVED: Condvar = Condvar::new();
+/// How many counter states were released.
+static RELEASED: AtomicUsize = AtomicUsize::new(0);
+/// Whether a gated member's `init` may return.
+static OPEN: AtomicBool = AtomicBool::new(false);
+
+fn built(role: usize) -> usize {
+    BUILT.lock_or_recover()[role].len()
+}
+
+/// Wait until `role` has been built `count` times.
+fn wait_built(role: usize, count: usize) {
+    let short = |built: &mut [Vec<HewLocalPidId>; 2]| built[role].len() < count;
+    drop(
+        BUILT_MOVED
+            .wait_while(BUILT.lock_or_recover(), short)
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+}
+
+fn latest(role: usize) -> HewLocalPidId {
+    *BUILT.lock_or_recover()[role]
+        .last()
+        .expect("the role was built")
+}
+
+fn record(role: usize, token: HewLocalPidId) {
+    BUILT.lock_or_recover()[role].push(token);
+    BUILT_MOVED.notify_all();
+}
+
+unsafe extern "C-unwind" fn counter_dispatch(
+    _ctx: *mut crate::execution_context::HewExecutionContext,
+    _state: *mut c_void,
+    msg_type: i32,
+    _data: *mut c_void,
+    _size: usize,
+    _borrow_mode: i32,
+) -> *mut c_void {
+    if msg_type == FAIL {
+        crate::actor::hew_panic();
+    }
+    ptr::null_mut()
+}
+
+unsafe extern "C" fn release_state(_state: *mut c_void) {
+    RELEASED.fetch_add(1, Ordering::AcqRel);
+}
+
+unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
+    crate::mem::buf_alloc(1)
+}
+
+/// Build one published native counter, as a compiled constructor does,
+/// within the construction `state` that runs it.
+///
+/// # Safety
+/// `state` is the invocation's live state.
+unsafe fn build_counter(state: *mut HewCoroState) -> HewLocalPidId {
+    let mut fault = ptr::null_mut();
+    // SAFETY: the callbacks and the fresh one-byte state obey the native
+    // construction ABI, and the invocation keeps `state` live.
+    unsafe {
+        let mut construction = std::mem::MaybeUninit::uninit();
+        coro_state::hew_coro_state_init_construction(construction.as_mut_ptr(), state);
+        let construction = construction.as_mut_ptr();
+        let token = crate::actor::hew_actor_construct_native(
+            crate::mem::buf_alloc(1),
+            1,
+            counter_dispatch,
+            release_state,
+            clone_state,
+            None,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            &raw mut fault,
+            None,
+            0,
+            None,
+            ptr::null_mut(),
+            construction,
+            0,
+            ptr::null(),
+        );
+        assert_eq!(
+            crate::actor::hew_actor_publish_native(
+                token,
+                ptr::null(),
+                0,
+                construction,
+                &raw mut fault
+            ),
+            0
+        );
+        coro_state::hew_coro_state_free(construction);
+        assert!(fault.is_null());
+        token
+    }
+}
+
+/// `named`'s constructor: it builds its counter at once.
+unsafe extern "C-unwind" fn spawn_named(
+    owner: HewLocalPidId,
+    _config: *const c_void,
+    result: *mut HewLocalPidId,
+    _fault: *mut *mut HewFault,
+    state: *mut HewCoroState,
+) -> *mut c_void {
+    // SAFETY: the invocation lends its output slot and state, and transfers
+    // one owner handle.
+    unsafe {
+        let token = build_counter(state);
+        record(NAMED, token);
+        *result = token;
+        local_handles::hew_actor_handle_release(owner);
+        coro_state::hew_coro_state_finish(state, 0);
+    }
+    ptr::null_mut()
+}
+
+/// A quick member's constructor: it builds its counter at once.
+unsafe extern "C-unwind" fn spawn_quick(
+    owner: HewLocalPidId,
+    _config: *const c_void,
+    result: *mut HewLocalPidId,
+    _fault: *mut *mut HewFault,
+    state: *mut HewCoroState,
+) -> *mut c_void {
+    // SAFETY: as for `spawn_named`.
+    unsafe {
+        let token = build_counter(state);
+        record(MEMBER, token);
+        *result = token;
+        local_handles::hew_actor_handle_release(owner);
+        coro_state::hew_coro_state_finish(state, 0);
+    }
+    ptr::null_mut()
+}
+
+/// A gated member's suspended `init`.
+#[repr(C)]
+struct Gated {
+    prefix: crate::cont::CoroFramePrefix,
+    owner: HewLocalPidId,
+    result: *mut HewLocalPidId,
+    state: *mut HewCoroState,
+}
+
+unsafe extern "C-unwind" fn resume_gated(frame: *mut c_void) {
+    // SAFETY: the invocation exclusively resumes this frame and keeps its
+    // state and output slot live.
+    unsafe {
+        let frame = &mut *frame.cast::<Gated>();
+        if coro_state::hew_coro_state_is_cancelled(frame.state) != 0 {
+            frame.prefix.resume = None;
+            let code = coro_state::hew_coro_state_cancel_code(frame.state);
+            coro_state::hew_coro_state_finish(frame.state, code);
+            return;
+        }
+        if !OPEN.load(Ordering::Acquire) {
+            return;
+        }
+        let token = build_counter(frame.state);
+        record(MEMBER, token);
+        *frame.result = token;
+        frame.prefix.resume = None;
+        coro_state::hew_coro_state_finish(frame.state, 0);
+    }
+}
+
+unsafe extern "C-unwind" fn destroy_gated(frame: *mut c_void) {
+    // SAFETY: final suspension transferred the unique frame here.
+    let frame = unsafe { Box::from_raw(frame.cast::<Gated>()) };
+    local_handles::hew_actor_handle_release(frame.owner);
+}
+
+unsafe extern "C-unwind" fn spawn_gated(
+    owner: HewLocalPidId,
+    _config: *const c_void,
+    result: *mut HewLocalPidId,
+    _fault: *mut *mut HewFault,
+    state: *mut HewCoroState,
+) -> *mut c_void {
+    let frame = Box::into_raw(Box::new(Gated {
+        prefix: crate::cont::CoroFramePrefix {
+            resume: Some(resume_gated),
+            destroy: Some(destroy_gated),
+        },
+        owner,
+        result,
+        state,
+    }))
+    .cast();
+    // SAFETY: the frame is fresh and the invocation keeps its slots live.
+    unsafe { resume_gated(frame) };
+    frame
+}
+
+/// A member whose `init` starts a quick member of its own set, then builds
+/// its counter.
+unsafe extern "C-unwind" fn spawn_nesting(
+    owner: HewLocalPidId,
+    _config: *const c_void,
+    result: *mut HewLocalPidId,
+    _fault: *mut *mut HewFault,
+    state: *mut HewCoroState,
+) -> *mut c_void {
+    let inner = Start::new(local_handles::hew_actor_handle_retain(owner), spawn_quick);
+    assert!(inner.poll(), "a start from a member's init completes");
+    let (outcome, token) = inner.take();
+    assert_eq!(outcome, 0, "the inner start reports Started");
+    local_handles::hew_actor_handle_release(token);
+    // SAFETY: as for `spawn_named`.
+    unsafe { spawn_quick(owner, ptr::null(), result, ptr::null_mut(), state) }
+}
+
+/// One member start, polled by its test.
+struct Start {
+    op: *mut HewMemberStart,
+    ready: Arc<Readiness>,
+}
+
+// SAFETY: one thread polls the operation at a time.
+unsafe impl Send for Start {}
+
+impl Start {
+    /// Start a member of the set, transferring `owner`.
+    fn new(owner: HewLocalPidId, spawn: HewNativeChildSpawnFn) -> Self {
+        let (ready, waker) = Readiness::new();
+        // SAFETY: a temporary member has no keys; the operation retains the
+        // descriptor.
+        let op = unsafe {
+            member::hew_supervisor_member_new(
+                owner,
+                SET,
+                spawn,
+                ptr::null_mut(),
+                None,
+                waker.descriptor(),
+                ptr::null(),
+            )
+        };
+        assert!(!op.is_null());
+        Self { op, ready }
+    }
+
+    /// Advance the start; whether it is final.
+    fn poll(&self) -> bool {
+        // SAFETY: this test is the operation's only poller.
+        unsafe { member::hew_supervisor_member_poll(self.op, 0) == 1 }
+    }
+
+    /// Poll until final, waiting for a wake between polls.
+    fn finish(&self) {
+        while !self.poll() {
+            self.ready.wait();
+        }
+    }
+
+    /// The outcome and handle of a final start.
+    fn take(self) -> (c_int, HewLocalPidId) {
+        let mut token = HewLocalPidId::INVALID;
+        let mut info = ptr::null();
+        // SAFETY: the operation is final and the slots are writable.
+        unsafe {
+            let outcome =
+                member::hew_supervisor_member_take(self.op, &raw mut token, &raw mut info);
+            member::hew_supervisor_member_free(self.op);
+            (outcome, token)
+        }
+    }
+}
+
+fn role_of(
+    role_kind: c_int,
+    rank: u32,
+    spawn: Option<HewNativeChildSpawnFn>,
+) -> HewNativeChildSpec {
+    HewNativeChildSpec {
+        restart_policy: if role_kind == ROLE_KIND_SET {
+            RESTART_TEMPORARY
+        } else {
+            RESTART_PERMANENT
+        },
+        role_kind,
+        spawn,
+        initial_count: if role_kind == ROLE_KIND_SET { -1 } else { 0 },
+        unbounded: 0,
+        member_max: if role_kind == ROLE_KIND_SET { 4 } else { 0 },
+        name: ptr::null(),
+        stop_ns: 0,
+        startup_rank: rank,
+        dispatch: None,
+        backoff_initial_ns: 0,
+        backoff_maximum_ns: 0,
+    }
+}
+
+/// The tree each test starts from.
+struct Tree {
+    owner: HewLocalPidId,
+    sup: *mut HewSupervisor,
+}
+
+impl Tree {
+    fn spawn(strategy: c_int) -> Self {
+        *BUILT.lock_or_recover() = [const { Vec::new() }; 2];
+        RELEASED.store(0, Ordering::Release);
+        OPEN.store(false, Ordering::Release);
+        let roles = [
+            role_of(ROLE_KIND_ACTOR, 0, Some(spawn_named)),
+            role_of(ROLE_KIND_SET, 1, None),
+        ];
+        let mut fault = ptr::null_mut();
+        // SAFETY: the descriptors are readable for the call and no config is
+        // transferred.
+        let owner = unsafe {
+            native::native_spawn_for_test(
+                strategy,
+                5,
+                60_000_000_000,
+                ptr::null_mut(),
+                None,
+                roles.as_ptr(),
+                roles.len(),
+                &raw mut fault,
+            )
+        };
+        assert!(fault.is_null());
+        let sup = local_handles::pin_current_supervisor(owner)
+            .expect("the tree is live")
+            .supervisor();
+        Self { owner, sup }
+    }
+
+    fn start(&self, spawn: HewNativeChildSpawnFn) -> Start {
+        Start::new(local_handles::hew_actor_handle_retain(self.owner), spawn)
+    }
+
+    fn members(&self) -> i64 {
+        member::hew_supervisor_children_len(self.owner, SET)
+    }
+
+    /// The actor ids of the set's members, in the set's order.
+    fn member_ids(&self) -> Vec<u64> {
+        // SAFETY: the tree is live until `stop`.
+        let roster = unsafe { &(*self.sup).roster }.lock_or_recover();
+        roster.declarations[SET as usize]
+            .slots
+            .iter()
+            .filter_map(|&slot| roster.children.get(slot).copied())
+            .filter(|actor| !actor.is_null())
+            // SAFETY: the roster holds its occupants.
+            .map(|actor| unsafe { (*actor).id })
+            .collect()
+    }
+
+    fn stop(self) {
+        // SAFETY: the tree is live and this test owns its stop.
+        unsafe { hew_supervisor_stop(self.sup) };
+        crate::supervisor::lifecycle::tests::wait_for_published_stops();
+        local_handles::hew_actor_handle_release(self.owner);
+    }
+}
+
+fn fail(actor: HewLocalPidId) {
+    let pin = crate::lifetime::live_actors::pin_actor(actor).expect("the actor is live");
+    // SAFETY: the pin keeps the actor live for the send.
+    unsafe { crate::actor::hew_actor_send(pin.as_ptr(), FAIL, ptr::null_mut(), 0) };
+}
+
+fn actor_id(actor: HewLocalPidId) -> u64 {
+    crate::lifetime::live_actors::pin_actor(actor)
+        .expect("the actor is live")
+        .actor()
+        .id
+}
+
+fn is_live(actor: HewLocalPidId) -> bool {
+    crate::lifetime::live_actors::pin_actor(actor).is_some()
+}
+
+/// Wait until every counter built so far has been released.
+fn wait_all_released() {
+    let all = built(NAMED) + built(MEMBER);
+    while RELEASED.load(Ordering::Acquire) < all {
+        std::thread::yield_now();
+    }
+    assert_eq!(RELEASED.load(Ordering::Acquire), all);
+}
+
+/// (e) While one member's `init` waits, another member starts and a crashed
+/// declared sibling is restarted.
+#[test]
+fn a_waiting_member_init_holds_neither_starts_nor_restarts() {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let tree = Tree::spawn(STRATEGY_ONE_FOR_ONE);
+    let slow = tree.start(spawn_gated);
+    assert!(!slow.poll(), "the gated init waits");
+
+    let quick = tree.start(spawn_quick);
+    assert!(
+        quick.poll(),
+        "a second start does not wait for the first init"
+    );
+    let (outcome, quick_token) = quick.take();
+    assert_eq!(outcome, 0);
+    assert_eq!(tree.members(), 1);
+
+    fail(latest(NAMED));
+    wait_built(NAMED, 2);
+    assert!(!slow.poll(), "the restart did not wait for the gated init");
+
+    OPEN.store(true, Ordering::Release);
+    slow.finish();
+    let (outcome, slow_token) = slow.take();
+    assert_eq!(outcome, 0);
+    assert_eq!(tree.members(), 2);
+    local_handles::hew_actor_handle_release(quick_token);
+    local_handles::hew_actor_handle_release(slow_token);
+    tree.stop();
+    wait_all_released();
+    crate::exit_status::reset_process_exit_status();
+}
+
+/// (a) A stop that arrives after a member's `init` returned and before its
+/// publication stops the initialized actor, which releases its state once.
+#[test]
+fn a_stop_between_init_and_publication_stops_the_built_member() {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order::Reset::install();
+    let tree = Tree::spawn(STRATEGY_ONE_FOR_ONE);
+    let who = tree.sup as usize;
+    OPEN.store(true, Ordering::Release);
+    order::hold(Point::MemberBuilt, who);
+    let start = tree.start(spawn_quick);
+    std::thread::scope(|scope| {
+        let poller = scope.spawn(|| {
+            start.finish();
+            start
+        });
+        order::wait_held(Point::MemberBuilt);
+        let member = latest(MEMBER);
+        assert!(is_live(member), "init returned an actor");
+        // SAFETY: the reservation keeps the supervisor live.
+        teardown::request_supervisor_shutdown(tree.sup);
+        order::release(Point::MemberBuilt);
+        let (outcome, token) = poller.join().expect("poller").take();
+        assert_eq!(
+            outcome, 5,
+            "a temporary member that took its keys reports Stopping(None)"
+        );
+        assert_eq!(token, HewLocalPidId::INVALID);
+    });
+    assert_eq!(tree.members(), 0, "the member was never published");
+    tree.stop();
+    wait_all_released();
+    assert_eq!(
+        RELEASED.load(Ordering::Acquire),
+        2,
+        "named and the member, once each"
+    );
+    crate::exit_status::reset_process_exit_status();
+}
+
+/// Where a group restart meets a member's `init`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum GroupMeets {
+    /// The member is published before the group restart begins.
+    PublishedBefore,
+    /// The member's `init` returns while the group builds its replacements.
+    InitReturnsDuring,
+    /// The member's `init` returns after the group restart finished.
+    InitReturnsAfter,
+}
+
+/// (b) A group restart and a member start: the member ends in the old group
+/// and stopped, or in the new group and live, never both or neither.
+fn group_restart_meets_a_member(meets: GroupMeets) {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order::Reset::install();
+    let tree = Tree::spawn(STRATEGY_ONE_FOR_ALL);
+    let who = tree.sup as usize;
+    let start = tree.start(spawn_gated);
+    assert!(!start.poll());
+    if meets == GroupMeets::PublishedBefore {
+        OPEN.store(true, Ordering::Release);
+        start.finish();
+    }
+    if meets == GroupMeets::InitReturnsDuring {
+        order::hold(Point::Constructing, who);
+    }
+    fail(latest(NAMED));
+    match meets {
+        GroupMeets::PublishedBefore | GroupMeets::InitReturnsAfter => wait_built(NAMED, 2),
+        GroupMeets::InitReturnsDuring => {
+            order::wait_held(Point::Constructing);
+            OPEN.store(true, Ordering::Release);
+            assert!(!start.poll(), "publication waits for the group");
+            assert_eq!(tree.members(), 0);
+            order::release(Point::Constructing);
+        }
+    }
+    if meets != GroupMeets::PublishedBefore {
+        OPEN.store(true, Ordering::Release);
+        start.finish();
+    }
+    let (outcome, token) = start.take();
+    assert_eq!(outcome, 0, "{meets:?}");
+    let member = latest(MEMBER);
+    if meets == GroupMeets::PublishedBefore {
+        // The group stopped the temporary member and did not bring it back.
+        wait_built(NAMED, 2);
+        while is_live(member) {
+            std::thread::yield_now();
+        }
+        while tree.members() != 0 {
+            std::thread::yield_now();
+        }
+    } else {
+        assert!(
+            is_live(member),
+            "{meets:?}: the member joined the new group"
+        );
+        assert_eq!(tree.members(), 1, "{meets:?}");
+        assert_eq!(tree.member_ids(), vec![actor_id(member)]);
+    }
+    assert_eq!(built(NAMED), 2, "{meets:?}: one group restart");
+    assert_eq!(built(MEMBER), 1, "{meets:?}: one member, built once");
+    local_handles::hew_actor_handle_release(token);
+    tree.stop();
+    wait_all_released();
+    crate::exit_status::reset_process_exit_status();
+}
+
+#[test]
+fn a_member_published_before_a_group_restart_is_stopped_with_the_old_group() {
+    group_restart_meets_a_member(GroupMeets::PublishedBefore);
+}
+
+#[test]
+fn a_member_whose_init_returns_during_a_group_restart_joins_the_new_group() {
+    group_restart_meets_a_member(GroupMeets::InitReturnsDuring);
+}
+
+#[test]
+fn a_member_whose_init_returns_after_a_group_restart_joins_the_new_group() {
+    group_restart_meets_a_member(GroupMeets::InitReturnsAfter);
+}
+
+/// (c) Two members whose `init` returned while a group restart held
+/// publication are published one at a time, in the order their starts
+/// resume, which is their order in the set and the reverse of their stop.
+#[test]
+fn members_built_together_publish_in_the_order_their_starts_resume() {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order::Reset::install();
+    let tree = Tree::spawn(STRATEGY_ONE_FOR_ALL);
+    let who = tree.sup as usize;
+    let first = tree.start(spawn_gated);
+    let second = tree.start(spawn_gated);
+    assert!(!first.poll());
+    assert!(!second.poll());
+    order::hold(Point::Constructing, who);
+    fail(latest(NAMED));
+    order::wait_held(Point::Constructing);
+    OPEN.store(true, Ordering::Release);
+    assert!(!first.poll());
+    assert!(!second.poll());
+    let [first_built, second_built] = {
+        let built = BUILT.lock_or_recover();
+        [built[MEMBER][0], built[MEMBER][1]]
+    };
+    order::release(Point::Constructing);
+    second.finish();
+    first.finish();
+    let (first_outcome, first_token) = first.take();
+    let (second_outcome, second_token) = second.take();
+    assert_eq!((first_outcome, second_outcome), (0, 0));
+    assert_eq!(
+        tree.member_ids(),
+        vec![actor_id(second_built), actor_id(first_built)],
+        "the start that resumed first is published first"
+    );
+    local_handles::hew_actor_handle_release(first_token);
+    local_handles::hew_actor_handle_release(second_token);
+    tree.stop();
+    wait_all_released();
+    crate::exit_status::reset_process_exit_status();
+}
+
+/// (d) A member's `init` that starts another member of its own set
+/// completes, and so does the start it made.
+#[test]
+fn a_member_init_starts_a_member_of_its_own_set() {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let tree = Tree::spawn(STRATEGY_ONE_FOR_ONE);
+    let outer = tree.start(spawn_nesting);
+    outer.finish();
+    let (outcome, token) = outer.take();
+    assert_eq!(outcome, 0);
+    assert_eq!(tree.members(), 2);
+    let [inner, outer] = {
+        let built = BUILT.lock_or_recover();
+        [built[MEMBER][0], built[MEMBER][1]]
+    };
+    assert_eq!(tree.member_ids(), vec![actor_id(inner), actor_id(outer)]);
+    local_handles::hew_actor_handle_release(token);
+    tree.stop();
+    wait_all_released();
+    crate::exit_status::reset_process_exit_status();
+}

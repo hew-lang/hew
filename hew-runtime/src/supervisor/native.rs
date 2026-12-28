@@ -31,8 +31,19 @@ pub(super) struct NativeInvocation {
     frame: *mut c_void,
     started: bool,
     control: Arc<local_handles::SupervisorControl>,
+    /// Where cancellation finds this invocation.
+    registration: Registration,
     /// The child's first turn, held until its supervisor adopts it.
     hold: Arc<actor::AdoptionHold>,
+}
+
+/// Initial construction and restarts run one invocation at a time, in the
+/// control's single slot. A set member's start runs its `init` beside them,
+/// registered by number.
+#[derive(Debug, Clone, Copy)]
+enum Registration {
+    Serialized,
+    Member(u64),
 }
 
 impl NativeInvocation {
@@ -49,6 +60,7 @@ impl NativeInvocation {
         config: *const c_void,
         waker: &OwnedWaker,
         caller: *mut crate::cancel_token::HewCancellationToken,
+        member: bool,
     ) -> Box<Self> {
         // SAFETY: The caller retains the supervisor/config; this owner creates its independent state and stable output storage.
         unsafe {
@@ -60,25 +72,29 @@ impl NativeInvocation {
             // on its own. SAFETY: the descriptor remains retained by the
             // state, and the caller retains its optional token.
             let state = coro_state::hew_coro_state_new(waker.descriptor(), caller);
-            {
-                let mut registration = control.construction();
+            // SAFETY: this invocation owns the live state until final cleanup.
+            let cancellation = coro_state::RetainedCancellation::new(&*state);
+            let registration = if member {
+                Registration::Member(control.register_member_start(cancellation))
+            } else {
+                let mut slot = control.construction();
                 assert!(
-                    registration.is_none(),
-                    "one child invocation per supervisor"
+                    slot.is_none(),
+                    "one serialized child invocation per supervisor"
                 );
-                // SAFETY: this invocation owns the live state until final cleanup.
-                let cancellation = coro_state::RetainedCancellation::new(&*state);
-                // Cancellation publishes its bit before consulting this registration.
-                // SAFETY: the owner keeps the supervisor live through registration.
-                if (*sup).cancelled.load(Ordering::Acquire) {
-                    cancellation.cancel(crate::fault::HEW_FAULT_CANCELLED);
-                }
-                *registration = Some(cancellation);
+                *slot = Some(cancellation);
+                Registration::Serialized
+            };
+            // Cancellation publishes its bit before consulting the registrations.
+            // SAFETY: the owner keeps the supervisor live through registration.
+            if (*sup).cancelled.load(Ordering::Acquire) {
+                Self::cancel_registered(&control, registration, crate::fault::HEW_FAULT_CANCELLED);
             }
             let hold = Arc::<actor::AdoptionHold>::default();
             (*state).execution_mut().await_adoption(Arc::clone(&hold));
             Box::new(Self {
                 hold,
+                registration,
                 callback,
                 owner,
                 config,
@@ -92,8 +108,20 @@ impl NativeInvocation {
         }
     }
 
+    fn cancel_registered(
+        control: &local_handles::SupervisorControl,
+        registration: Registration,
+        reason: i32,
+    ) {
+        match registration {
+            Registration::Serialized => control.cancel_serialized(reason),
+            Registration::Member(id) => control.cancel_member_start(id, reason),
+        }
+    }
+
+    /// Cancel this invocation alone.
     pub(super) fn cancel(&self, reason: i32) {
-        self.control.cancel_construction(reason);
+        Self::cancel_registered(&self.control, self.registration, reason);
     }
 
     /// Enable the constructed child's first turn: its supervisor has
@@ -168,7 +196,10 @@ impl NativeInvocation {
                     self.frame = ptr::null_mut();
                 }
                 let private = coro_state::hew_coro_state_private_status(self.state);
-                self.control.construction().take();
+                match self.registration {
+                    Registration::Serialized => drop(self.control.construction().take()),
+                    Registration::Member(id) => self.control.finish_member_start(id),
+                }
                 coro_state::hew_coro_state_free(self.state);
                 self.state = ptr::null_mut();
                 if private == 0 && self.result != HewLocalPidId::INVALID {
@@ -270,6 +301,7 @@ impl HewSupervisorConstruction {
                 config.cast_const(),
                 &self.waker,
                 caller_token(),
+                false,
             ));
         }
     }
@@ -934,7 +966,7 @@ impl NativeReconstruction {
                     };
                     self.invocation = Some((
                         publication,
-                        NativeInvocation::new(sup, callback, config, waker, ptr::null_mut()),
+                        NativeInvocation::new(sup, callback, config, waker, ptr::null_mut(), false),
                     ));
                     // An end whose cut found no invocation registered arrived
                     // before this registration, so this look sees it.
@@ -1608,30 +1640,36 @@ mod tests {
     }
 
     #[test]
-    fn queued_start_wakes_when_a_cancelled_invocation_releases_the_turn() {
+    fn cancelling_one_member_start_leaves_the_other_init_running() {
         let _runtime = crate::runtime_test_guard();
         let _scheduler = crate::scheduler::RealSchedulerForTest::install();
         let owner = empty_set(2);
         let (_, waker) = crate::wake::blocking::Readiness::new();
-        let (ready, queued) = crate::wake::blocking::Readiness::new();
+        let (_, other) = crate::wake::blocking::Readiness::new();
         let (first, first_drop) = suspended_start(owner, &waker);
-        let (second, second_drop) = suspended_start(owner, &queued);
+        let (second, second_drop) = suspended_start(owner, &other);
         // SAFETY: each operation and its generated frame have one poller.
         unsafe {
+            // Both inits run: neither start waits for the other's.
             assert_eq!(hew_supervisor_member_poll(first, 0), 0);
             assert_eq!(hew_supervisor_member_poll(second, 0), 0);
-            assert!(!ready.take_ready());
             assert_eq!(
                 hew_supervisor_member_poll(first, crate::fault::HEW_FAULT_CANCELLED),
                 1
             );
             hew_supervisor_member_free(first);
             assert_eq!(first_drop.load(Ordering::Acquire), 1);
-            assert!(ready.take_ready());
-            assert_eq!(hew_supervisor_member_poll(second, 0), 0);
+            // The cancellation reached only its own start.
             assert_eq!(hew_supervisor_member_poll(second, 0), 1);
+            let mut token = HewLocalPidId::INVALID;
+            let mut info = ptr::null();
+            assert_eq!(
+                hew_supervisor_member_take(second, &raw mut token, &raw mut info),
+                0
+            );
             hew_supervisor_member_free(second);
             assert_eq!(second_drop.load(Ordering::Acquire), 1);
+            local_handles::hew_actor_handle_release(token);
             let parent = local_handles::pin_current_supervisor(owner)
                 .unwrap()
                 .supervisor();

@@ -687,6 +687,13 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   fault. Closed wire enums still refuse unknown tags.
 - **Children sets** return a refused member start's keys with `.retry()`,
   and an initialization fault returns `Faulted(info)`.
+- **A set member's `init` runs beside its supervisor.** Starts no longer
+  wait for one another's `init`, and a member joins its set when its own
+  `init` returns, so members started together join in the order their
+  starts finish, not the order they began. That order is the set's start
+  order, which stopping reverses. A member whose `init` returns during a
+  group restart joins the rebuilt group. Code that relied on one start
+  finishing before the next began should wait for the first start's result.
 - **Under the deterministic driver**, `timestamp.now()` starts at the Unix
   epoch and advances with `instant.now()`. Tests that need the host's date
   use `#[real_time]`.

@@ -292,4 +292,9 @@ if [ "${check_only}" = 1 ]; then
     echo "Run scripts/dev-setup.sh to install what is missing." >&2
     exit 1
 fi
+# The hooks catch before a push what CI would refuse. The image build copies
+# this script without a repository.
+if git -C "${repo}" rev-parse --git-dir >/dev/null 2>&1; then
+    make -C "${repo}" --no-print-directory install-hooks
+fi
 echo "Done. Open a new shell, or run: . ${env_file}"

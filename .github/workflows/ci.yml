@@ -1,8 +1,10 @@
 name: CI
 
 on:
+  # A push to a release branch tests the exact commit that will be tagged; the
+  # release qualification requires that run.
   push:
-    branches: [main]
+    branches: [main, "release/**", "release-*"]
   # Every pull request, whatever its base. Restricting this to `main` meant a
   # stacked PR (based on another branch) received no checks at all, so its
   # merge gate could report READY with nothing having run. A stacked branch
@@ -39,8 +41,8 @@ env:
 jobs:
   # ─────────────────────────────────────────────────────────────────────────
   # Test plan. A pull request runs the jobs and tests its changes can affect,
-  # chosen by hew-testutil/src/test_plan.rs. Pushes to main, merge-queue
-  # entries, release branches, manual runs and pull requests with the
+  # chosen by hew-testutil/src/test_plan.rs. Pushes to main and release
+  # branches, merge-queue entries, manual runs and pull requests with the
   # `full-ci` label run everything.
   # ─────────────────────────────────────────────────────────────────────────
   plan:
@@ -73,8 +75,6 @@ jobs:
         env:
           FULL: >-
             ${{ github.event_name != 'pull_request'
-            || startsWith(github.head_ref, 'release/')
-            || startsWith(github.head_ref, 'release-')
             || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: |
           set -euo pipefail

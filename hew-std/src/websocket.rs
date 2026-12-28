@@ -2608,10 +2608,7 @@ mod tests {
 
     #[test]
     fn connect_returns_null_for_invalid_url() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("claim loopback port");
-        let port = listener.local_addr().expect("read loopback port").port();
-        drop(listener);
-        let url = ManagedString::new(format!("ws://127.0.0.1:{port}/"));
+        let url = ManagedString::new("ws://127.0.0.1:1/");
         // SAFETY: url is a live managed string.
         let conn =
             unsafe { hew_ws_connect(url.as_ptr(), std::ptr::null(), 0, std::ptr::null(), 0, 0) };

@@ -1230,6 +1230,10 @@ mod tests {
         dropped: Arc<AtomicUsize>,
         ignore_cancellation: bool,
         cancel_on_resume: bool,
+        /// Any wake of the supervisor resumes a constructor. While this is
+        /// set, only a cancellation finishes one, so a test can rely on
+        /// finding it pending.
+        hold_until_cancelled: Arc<AtomicBool>,
         expected_cancellation: i32,
     }
 
@@ -1270,6 +1274,9 @@ mod tests {
             }
             // SAFETY: the invocation exclusively resumes its live state.
             let cancelled = coro_state::hew_coro_state_is_cancelled(frame.state) != 0;
+            if !cancelled && config.hold_until_cancelled.load(Ordering::Acquire) {
+                return;
+            }
             let code = if cancelled {
                 coro_state::hew_coro_state_cancel_code(frame.state)
             } else {
@@ -1559,6 +1566,7 @@ mod tests {
                 dropped: Arc::clone(&dropped),
                 ignore_cancellation: false,
                 cancel_on_resume: false,
+                hold_until_cancelled: Arc::default(),
                 expected_cancellation: crate::fault::HEW_FAULT_CANCELLED,
             });
             let op = hew_supervisor_member_new(
@@ -1711,6 +1719,7 @@ mod tests {
                     dropped: Arc::clone(&dropped),
                     ignore_cancellation,
                     cancel_on_resume,
+                    hold_until_cancelled: Arc::default(),
                     expected_cancellation,
                 });
                 let op = hew_supervisor_native_spawn_new(
@@ -1753,6 +1762,31 @@ mod tests {
         }
     }
 
+    /// Restart the child from this thread. The supervisor's own dispatch
+    /// restarts one serialized with the signal that its stop finished. Here
+    /// that signal can arrive while this thread holds the group and find
+    /// nothing to resume, so it is sent again once the group is back.
+    ///
+    /// # Safety
+    /// `parent` is live and pinned by the caller.
+    unsafe fn begin_restart(
+        parent: *mut HewSupervisor,
+        identity: u64,
+        record: crate::exit_status::FaultRecord,
+    ) -> FaultRuling {
+        // SAFETY: forwarded from this function's contract.
+        unsafe {
+            let ruling = restart::restart_children_for_strategy(
+                parent,
+                STRATEGY_ONE_FOR_ONE,
+                RestartChildRole::Actor(identity),
+                record,
+            );
+            super::super::signal_group_restart((*parent).local_pid_id);
+            ruling
+        }
+    }
+
     /// Wait until `parent`'s group restart has begun constructing.
     ///
     /// # Safety
@@ -1780,6 +1814,7 @@ mod tests {
         for ignore_cancellation in [false, true] {
             let destroyed = Arc::new(AtomicUsize::new(0));
             let dropped = Arc::new(AtomicUsize::new(0));
+            let hold_until_cancelled = Arc::new(AtomicBool::new(false));
             let (_, waker) = crate::wake::blocking::Readiness::new();
             let child = HewNativeChildSpec {
                 restart_policy: RESTART_PERMANENT,
@@ -1805,6 +1840,7 @@ mod tests {
                     dropped: Arc::clone(&dropped),
                     ignore_cancellation,
                     cancel_on_resume: false,
+                    hold_until_cancelled: Arc::clone(&hold_until_cancelled),
                     expected_cancellation: crate::fault::HEW_FAULT_CANCELLED,
                 });
                 let op = hew_supervisor_native_spawn_new(
@@ -1829,13 +1865,9 @@ mod tests {
                 let parent = pin.supervisor();
                 let identity = (*parent).roster.lock_or_recover().child_specs[0].identity;
                 destroyed.store(0, Ordering::Release);
+                hold_until_cancelled.store(true, Ordering::Release);
                 assert_eq!(
-                    restart::restart_children_for_strategy(
-                        parent,
-                        STRATEGY_ONE_FOR_ONE,
-                        RestartChildRole::Actor(identity),
-                        FaultRecord::from_raw(0)
-                    ),
+                    begin_restart(parent, identity, FaultRecord::from_raw(0)),
                     FaultRuling::ArmedForRestart
                 );
                 // The restart constructs once the failed child's stop has
@@ -1861,6 +1893,7 @@ mod tests {
         let _scheduler = crate::scheduler::RealSchedulerForTest::install();
         let destroyed = Arc::new(AtomicUsize::new(0));
         let dropped = Arc::new(AtomicUsize::new(0));
+        let hold_until_cancelled = Arc::new(AtomicBool::new(false));
         let (_, waker) = crate::wake::blocking::Readiness::new();
         let child = HewNativeChildSpec {
             restart_policy: RESTART_PERMANENT,
@@ -1885,6 +1918,7 @@ mod tests {
                 dropped: Arc::clone(&dropped),
                 ignore_cancellation: false,
                 cancel_on_resume: false,
+                hold_until_cancelled: Arc::clone(&hold_until_cancelled),
                 expected_cancellation: crate::fault::HEW_FAULT_CANCELLED,
             });
             let op = hew_supervisor_native_spawn_new(
@@ -1909,14 +1943,10 @@ mod tests {
             let parent = pin.supervisor();
             let identity = (*parent).roster.lock_or_recover().child_specs[0].identity;
             destroyed.store(0, Ordering::Release);
+            hold_until_cancelled.store(true, Ordering::Release);
             let record = crate::exit_status::open_supervised_fault();
             assert_eq!(
-                restart::restart_children_for_strategy(
-                    parent,
-                    STRATEGY_ONE_FOR_ONE,
-                    RestartChildRole::Actor(identity),
-                    record
-                ),
+                begin_restart(parent, identity, record),
                 FaultRuling::ArmedForRestart
             );
             wait_for_pending_construction(parent);

@@ -30,8 +30,8 @@
   computes. An `extern "C"` function keeps its name, because the linker looks
   it up, unless `#[extern_symbol(name)]` gives the symbol separately.
   In a large package, renaming a method that shares its old or new name with a
-  trait's method can take up to a minute; it can be cancelled, and the editor
-  keeps answering meanwhile.
+  trait's method can take up to a minute. The editor keeps answering
+  meanwhile, and shows a message from which the rename can be cancelled.
 - `hew query refs`, `hew query calls` and "Find references" include actor
   handler calls, argument and `spawn` labels, shorthand field patterns, uses
   under an import alias, uses inside f-strings, and names such as `state` that

@@ -814,15 +814,15 @@ pub(crate) async fn rename(
 ) -> Result<Option<WorkspaceEdit>> {
     let uri = &params.text_document_position.text_document.uri;
 
-    match super::super::project_rename::rename(
+    let rename = super::super::project_rename::rename(
         server,
         uri,
         params.text_document_position.position,
         &params.new_name,
-    )
-    .await
-    {
-        Ok(edit) => Ok(edit),
-        Err(err) => Err(rename_error_to_jsonrpc(&err)),
-    }
+    );
+    server
+        .with_progress(format!("Renaming to `{}`", params.new_name), rename)
+        .await
+        .ok_or_else(Error::request_cancelled)?
+        .map_err(|error| rename_error_to_jsonrpc(&error))
 }

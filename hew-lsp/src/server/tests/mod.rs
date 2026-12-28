@@ -7,6 +7,7 @@ mod hierarchy;
 mod language_features;
 mod navigation;
 mod positions;
+mod progress;
 mod rename;
 mod rename_disk;
 mod rename_meaning;

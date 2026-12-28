@@ -876,6 +876,9 @@ pub(crate) enum DeferredConflictKind {
 struct DeferFrame {
     actions: Vec<Arc<DeferredAction>>,
     hidden: Vec<(Ident, Binding)>,
+    /// Every binding a later one of the same name replaced in this scope.
+    /// Its value stays where it is until the scope ends.
+    shadowed: Vec<(Ident, Binding)>,
     /// Arms whose names this scope holds.
     arms: Vec<LentArmId>,
 }
@@ -1678,12 +1681,11 @@ impl TypeEnv {
             return;
         };
         if let Some(previous) = scope.shift_remove(&name) {
-            if let Some(frame) = self
-                .deferred_scopes
-                .last_mut()
-                .filter(|frame| !frame.actions.is_empty())
-            {
-                frame.hidden.push((name, previous));
+            if let Some(frame) = self.deferred_scopes.last_mut() {
+                frame.shadowed.push((name, previous.clone()));
+                if !frame.actions.is_empty() {
+                    frame.hidden.push((name, previous));
+                }
             }
         }
         scope.insert(name, binding);
@@ -2762,18 +2764,24 @@ impl TypeEnv {
     }
 
     /// The bindings of scopes at `floor` and deeper, with their scope depth
-    /// and name, whether or not they still hold their value on this path.
+    /// and name, whether or not they still hold their value on this path. A
+    /// binding that a later one of the same name replaced is among them: its
+    /// value stays until the scope ends.
     pub(crate) fn bindings_from(
         &self,
         floor: usize,
     ) -> impl Iterator<Item = (usize, &Ident, &Binding)> {
         self.scopes
             .iter()
+            .zip(&self.deferred_scopes)
             .enumerate()
             .skip(floor)
-            .flat_map(|(depth, scope)| {
-                scope
+            .flat_map(|(depth, (scope, frame))| {
+                frame
+                    .shadowed
                     .iter()
+                    .map(|(name, binding)| (name, binding))
+                    .chain(scope.iter())
                     .map(move |(name, binding)| (depth, name, binding))
             })
     }

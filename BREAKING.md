@@ -180,6 +180,9 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   the value in an inner block or a helper function, so that it is out of
   scope before the `yield`. A binding that a `yield r;` reads counts too:
   yield the result of a call instead, as in `yield Rc.new(1);`.
+  A binding that a later `let` of the same name replaces keeps its value
+  until the scope ends, so it counts as well: after `let _r = Rc.new(1);`,
+  `let _r = 5;` does not make the generator `Send`.
 
   ```hew
   // Before: `r` is moved into `keep`, and is still in scope at the `yield`.
@@ -201,13 +204,14 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 - **Generic recursion is checked in every instance it builds.** A generic
   function that calls itself, directly or through another function, is
-  checked for `Send` and for waiting in each instance. `fn f<T>(consume x: T,
-n: i64)` that sends a generator holding `x` and then calls
-  `f(Rc.new(1), n - 1)` is refused with `E_NOT_SEND`, and a callback that
-  waits in one such instance is refused where a `fn[nowait]` is expected.
-  The same holds for a generic impl method that a coercion to `dyn Trait`
-  puts in the object's table: `let w: dyn Walk = Holder { x: Rc.new(1) };` is
-  refused when `Holder<T>`'s `walk` sends a generator holding `x`.
+  checked for `Send` and for waiting in each instance. A function declared as
+  `fn f<T>(consume x: T, n: i64)` that sends a generator holding `x` and then
+  calls `f(Rc.new(1), n - 1)` is refused with `E_NOT_SEND`, and a callback
+  that waits in one such instance is refused where a `fn[nowait]` is
+  expected. The same holds for a generic impl method that a coercion to
+  `dyn Trait` puts in the object's table. When `Holder<T>`'s `walk` sends a
+  generator holding `x`, this coercion is refused:
+  `let w: dyn Walk = Holder { x: Rc.new(1) };`.
   When the instances cannot all be listed, the call is refused. Give the
   recursive call a type that is `Send`, or move the part that sends or must
   not wait into a function the recursion does not reach.

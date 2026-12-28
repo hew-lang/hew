@@ -40,7 +40,8 @@
   Windows, a path dependency copied instead of linked may no longer hold a
   symbolic link or junction.
 - A generator is `Send` only if every value alive at a `yield` is, a binding
-  moved away earlier in its scope included, and generic recursion is checked
+  moved away earlier in its scope or replaced by a later `let` of the same
+  name included, and generic recursion is checked
   for `Send` and waiting in every instance it builds; when the instances
   cannot all be listed, the call is refused.
 
@@ -52,9 +53,21 @@
   function, two, a closure or a trait method, and so is a callback passed
   where a `fn[nowait]` is expected.
 - A generic impl method that a trait object's table holds is checked for
-  `Send` and waiting in the instance each coercion builds. `let w: dyn Walk =
-Holder { x: Rc.new(1) };` is refused when `Holder<T>`'s `walk` sends a
-  generator holding the `Rc`, whether or not a call names that method.
+  `Send` and waiting in the instance each coercion builds. When `Holder<T>`'s
+  `walk` sends a generator holding `x`, this coercion is refused, whether or
+  not a call names that method:
+  `let w: dyn Walk = Holder { x: Rc.new(1) };`.
+- A generic call or a coercion to `dyn Trait` inside a generator block or a
+  `gen fn` is checked in the instance that made the generator, and one inside
+  a trait's default method in each impl that inherits it. A generic call in
+  a generator block over `Send` types was refused with "captured `T` is not
+  proven Send". A default
+  method that erases its receiver, as in `let d: dyn Walk = Holder { x: self };`,
+  compiles; the compiler used to stop with an internal error.
+- A `Send` error for a generator that a `fork` body or an actor callback
+  captures names the value alive at the `yield` and how to release it. The
+  note for a generic instance points at the call or coercion that brings in
+  the type that is not `Send`, in the file that holds it.
 - A generator that keeps a value alive at a `yield` on some path only, or in
   a temporary of the statement around the `yield`, is no longer `Send` when
   that value is not. The error names the binding, its type and the `yield`.

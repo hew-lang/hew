@@ -1,0 +1,52 @@
+// A record update whose base moves out of a variable keeps the value the
+// variable had when a field changes it, as a consumed argument does.
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+type Q {
+    t: Ticket;
+    a: i64;
+}
+
+fn eat(consume t: Ticket, k: i64) -> i64 {
+    let id = t.id;
+    t.close();
+    id * 10 + k
+}
+
+fn eatq(consume q: Q, k: i64) -> i64 {
+    let id = q.t.id;
+    q.t.close();
+    id * 10 + k
+}
+
+fn main() {
+    var t = Ticket { id: 1 };
+    println(f"call {eat(t, {
+        t = Ticket { id: 2 };
+        3
+    })}");
+    var q = Q { t: Ticket { id: 4 }, a: 0 };
+    println(f"callq {eatq(q, {
+        q = Q { t: Ticket { id: 5 }, a: 0 };
+        6
+    })}");
+    var r = Q { t: Ticket { id: 7 }, a: 0 };
+    let lit = Q { ..r, a: {
+        r = Q { t: Ticket { id: 8 }, a: 9 };
+        1
+    } };
+    println(f"lit {lit.t.id} {lit.a}");
+    let s = Q { t: Ticket { id: 10 }, a: 0 };
+    let read = Q { ..s, a: s.a + 2 };
+    println(f"read {read.t.id} {read.a}");
+}

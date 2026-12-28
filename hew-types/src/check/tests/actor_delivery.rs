@@ -1591,8 +1591,14 @@ fn metadata_wire_schema_tracks_tags_and_payloads() {
         assert!(output.errors.is_empty(), "{:#?}", output.errors);
         output.metadata_keys.values().next().unwrap().schema
     };
+    // Same-typed fields that exchange numbers would swap their values.
+    assert_ne!(
+        schema("low: i64 @1; high: i64 @2"),
+        schema("low: i64 @2; high: i64 @1")
+    );
     let initial = schema("number: i64 @1");
-    assert_eq!(initial, schema("id: i64 @1"));
+    assert_eq!(initial, schema("number: i64 @1"));
+    assert_ne!(initial, schema("id: i64 @1"));
     assert_ne!(initial, schema("number: i64 @2"));
     assert_ne!(initial, schema("number: string @1"));
 }

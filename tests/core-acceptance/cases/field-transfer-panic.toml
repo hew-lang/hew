@@ -1,0 +1,13 @@
+[[case]]
+id = "field-transfer-panic"
+intent = "A field moved out of its record before a panic is released once, and the rest of the record once, as the panic unwinds."
+source = "cases/field-transfer-panic.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+unwound
+"""
+exit = 1

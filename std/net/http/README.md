@@ -87,6 +87,8 @@ The pure Hew `std.net.http.codec` module operates on `std.net` connections:
   by `response_text`, `response_json` or `build_response`.
 - A body is exactly `Content-Length` bytes. `remaining()` on a request or
   response returns what was buffered after it, such as a pipelined request.
+- Both parsers accept at most 256 header lines and 64 KiB of head. A larger
+  head is `TooLarge`.
 - Both parsers and both builders refuse control characters, and spaces where
   they would split a line or a header name.
 

@@ -1044,9 +1044,9 @@ fn wire_check_refuses_unreserved_deletion_and_required_additions_even_with_since
 }
 
 #[test]
-fn service_payloads_with_the_same_leaf_keep_their_declaration_paths() {
+fn service_payloads_are_named_by_their_declaration_alone() {
     let roots = [support::tempdir(), support::tempdir()];
-    let service = |root: &Path, field: &str| {
+    let service = |root: &Path, name: &str, field: &str| {
         std::fs::write(
             root.join("left.hew"),
             "#[wire] pub type Value { n: i64 @1; }",
@@ -1054,26 +1054,113 @@ fn service_payloads_with_the_same_leaf_keep_their_declaration_paths() {
         .unwrap();
         std::fs::write(
             root.join("right.hew"),
-            format!("#[wire] pub type Value {{ s: {field} @1; }}"),
+            format!("#[wire] pub type {name} {{ s: {field} @1; }}"),
         )
         .unwrap();
         let file = root.join("main.hew");
-        std::fs::write(&file, "import left; import right as r; interface Api { receive fn put(a: left.Value, b: r.Value) -> i64; }").unwrap();
+        std::fs::write(&file, format!("import left; import right as r; interface Api {{ receive fn put(a: left.Value, b: r.{name}) -> i64; }}")).unwrap();
         file
     };
-    let baseline = service(roots[0].path(), "string");
-    let current = service(roots[1].path(), "string");
-    support::assert_success(
-        &check_paths(&current, &baseline),
-        "independent Value declarations",
+    // Two payloads with one name cannot share a contract.
+    let baseline = service(roots[0].path(), "Value", "string");
+    let current = service(roots[1].path(), "Value", "string");
+    let ambiguous = check_paths(&current, &baseline);
+    let error = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(
+        !ambiguous.status.success() && error.contains("ambiguous wire name `Value`"),
+        "{error}"
     );
-    service(roots[1].path(), "bytes");
+    let baseline = service(roots[0].path(), "Text", "string");
+    let current = service(roots[1].path(), "Text", "string");
+    support::assert_success(&check_paths(&current, &baseline), "distinct payload names");
+    service(roots[1].path(), "Text", "bytes");
     let changed = check_paths(&current, &baseline);
     let error = String::from_utf8_lossy(&changed.stderr);
     assert!(
-        !changed.status.success() && error.contains("right.Value.s"),
+        !changed.status.success() && error.contains("Text.s"),
         "{error}"
     );
+}
+
+fn emit_to(server: &Path, client: &Path) {
+    let output = Command::new(hew_binary())
+        .args(["wire", "emit"])
+        .arg(server)
+        .args(["--actor", "Store"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    std::fs::write(client, output.stdout).unwrap();
+}
+
+fn assert_compatible(current: &Path, baseline: &Path) {
+    let output = check_paths(current, baseline);
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+}
+
+#[test]
+fn wire_emit_leaves_out_skipped_fields_and_keeps_the_other_numbers() {
+    let root = support::tempdir();
+    for module in ["orders", "audit"] {
+        std::fs::write(
+            root.path().join(format!("{module}.hew")),
+            "#[wire] pub type Event { value: i64 @1; }",
+        )
+        .unwrap();
+    }
+    // A skipped field first and another in the middle. The first names a
+    // type whose name the contract already uses.
+    let server = root.path().join("server.hew");
+    std::fs::write(
+        &server,
+        r"import orders; import audit;
+#[wire] type Carrier {
+    #[serial(skip)] cache: Option<audit.Event> @1;
+    order: orders.Event @2;
+    #[serial(skip)] note: Option<string> @3;
+    n: i64 @4;
+}
+actor Store { #[wire] receive fn put(value: Carrier) -> i64 { value.n } }
+",
+    )
+    .unwrap();
+    let client = root.path().join("client.hew");
+    emit_to(&server, &client);
+    assert_compatible(&client, &server);
+    assert_compatible(&server, &client);
+}
+
+#[test]
+fn a_client_emitted_from_a_skipped_field_admits_the_field_made_optional() {
+    let root = support::tempdir();
+    let server = root.path().join("server.hew");
+    let provider = |cache: &str| {
+        std::fs::write(
+            &server,
+            format!(
+                "#[wire] type Carrier {{ {cache} n: i64 @2; }}
+actor Store {{ #[wire] receive fn put(value: Carrier) -> i64 {{ value.n }} }}
+"
+            ),
+        )
+        .unwrap();
+    };
+    provider("#[serial(skip)] cache: Option<string> @1;");
+    let client = root.path().join("client.hew");
+    emit_to(&server, &client);
+    // The provider starts sending the field. A client built from the first
+    // emit has no claim on @1, so it is still compatible.
+    provider("cache: Option<string> @1 optional;");
+    assert_compatible(&server, &client);
 }
 
 #[test]

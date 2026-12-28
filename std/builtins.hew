@@ -1199,13 +1199,11 @@ pub type HashMapIter<K: Hash + Eq, V> {
 impl<K: Hash + Eq + Clone, V: Clone> Iterator for HashMapIter<K, V> {
     type Item = (K, V);
     fn next(var self) -> Option<(K, V)> {
-        match self.entries.cursor_next(self.idx) {
-            .Some((slot, key, value)) => {
-                self.idx = slot;
-                .Some((key, value))
-            }
-            .None => .None,
-        }
+        let .Some((slot, key, value)) = self.entries.cursor_next(self.idx) else {
+            return .None;
+        };
+        self.idx = slot;
+        .Some((key, value))
     }
 }
 

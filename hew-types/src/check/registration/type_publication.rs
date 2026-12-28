@@ -466,21 +466,33 @@ impl Checker {
         }
     }
 
-    /// Report any recursive type aliases once alias targets are registered.
+    /// Report any recursive type aliases once alias targets are registered,
+    /// then make each one expand to `Ty::Error`. Every walk that follows an
+    /// alias to its target (method lookup, impl matching) then stops at the
+    /// reported declaration instead of looping.
     pub(in crate::check) fn report_recursive_alias_declarations(&mut self) {
-        for (declaration, alias) in self.type_aliases.clone() {
-            if self.alias_expansion_is_recursive(declaration) {
-                let name = self.defs.path(declaration).to_string();
-                let span = self
-                    .defs
-                    .site(declaration)
-                    .map(crate::def_table::DeclarationOccurrence::span)
-                    .unwrap_or_default();
-                let mut error = TypeError::new(TypeErrorKind::InvalidOperation, span,
-                    format!("type alias `{name}` is recursive: aliases cannot refer to themselves, directly or through a chain"));
-                error.source_module = alias.source_module;
-                self.errors.push(error);
-            }
+        let recursive: Vec<_> = self
+            .type_aliases
+            .keys()
+            .copied()
+            .filter(|declaration| self.alias_expansion_is_recursive(*declaration))
+            .collect();
+        for declaration in recursive {
+            let Some(alias) = self.type_aliases.get_mut(&declaration) else {
+                continue;
+            };
+            alias.target = Ty::Error;
+            let source_module = self.declaration_diagnostic_source(declaration);
+            let name = self.defs.path(declaration).to_string();
+            let span = self
+                .defs
+                .site(declaration)
+                .map(crate::def_table::DeclarationOccurrence::span)
+                .unwrap_or_default();
+            let mut error = TypeError::new(TypeErrorKind::InvalidOperation, span,
+                format!("type alias `{name}` is recursive: aliases cannot refer to themselves, directly or through a chain"));
+            error.source_module = source_module;
+            self.errors.push(error);
         }
     }
 

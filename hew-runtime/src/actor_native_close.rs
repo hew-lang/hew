@@ -326,6 +326,16 @@ impl NativeActorCompletion {
         self.is_finished() || self.is_left()
     }
 
+    /// This end's phase, and whether a stall left it behind.
+    #[cfg(feature = "stall-dump")]
+    pub(crate) fn describe(&self) -> String {
+        format!(
+            "phase={} left={}",
+            self.phase.load(Ordering::Acquire),
+            self.left.load(Ordering::Acquire)
+        )
+    }
+
     /// A stall leaves the incarnation behind: release every waiter for its
     /// end. Its cleanup is not taken from it, so it is never freed.
     pub(crate) fn leave(&self) {

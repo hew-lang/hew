@@ -1,0 +1,21 @@
+// An inherent method that fills a trait object's slot structurally answers
+// to the trait method's `where Self: Send`: a non-`Send` type is refused at
+// the coercion, as it is with an explicit impl.
+trait Shout {
+    fn shout(self) -> i64 where Self: Send;
+}
+
+type Holder {
+    r: Rc<i64>;
+}
+
+impl Holder {
+    fn shout(self) -> i64 {
+        self.r.get()
+    }
+}
+
+fn main() {
+    let d: dyn Shout = Holder { r: Rc.new(41) };
+    println(d.shout());
+}

@@ -1,0 +1,53 @@
+// A generic body that renders a type parameter with `:?`, or reports it from
+// a failed `assert`, needs a structural rendering of each type a call chooses
+// for it. The call that chooses one without it is refused, naming the part,
+// including through another generic function.
+type H {
+    n: i64;
+    f: fn(i64) -> i64;
+}
+
+impl Eq for H {
+    fn eq(self, other: H) -> bool {
+        self.n == other.n
+    }
+}
+
+type W<T> {
+    v: T;
+}
+
+fn show<T>(x: [T; 2]) -> string {
+    f"{x:?}"
+}
+
+fn show_all<T>(x: Vec<T>) -> string {
+    f"{x:?}"
+}
+
+fn show_wrapped<T>(w: W<T>) -> string {
+    f"{w:?}"
+}
+
+fn show_via<T>(x: T) -> string {
+    show_wrapped(W { v: x })
+}
+
+fn same<T: Eq>(a: T, b: T) {
+    assert(a == b);
+}
+
+fn main() {
+    let f = |x: i64| x + 1;
+    println(show([1, 2]));
+    println(show_all([W { v: 3 }]));
+    println(show_wrapped(W { v: "four" }));
+    println(show_via(5));
+    same(6, 6);
+    println(show([f, f]));
+    println(show_all([f]));
+    println(show([H { n: 1, f: f }, H { n: 2, f: f }]));
+    println(show_wrapped(W { v: f }));
+    println(show_via(f));
+    same(H { n: 3, f: f }, H { n: 3, f: f });
+}

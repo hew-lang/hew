@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1395u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1398u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1395] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1398] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -2085,6 +2085,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1395] = {
      "{\"native\": \"fn hew_de_error_reader( *mut c_void) -> *mut c_void\", "
      "\"wasm32-wasip1\": \"fn hew_de_error_reader( *mut c_void) -> *mut "
      "c_void\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_de_f32",
+     "{\"native\": \"fn hew_de_f32( *mut c_void) -> f64\", \"wasm32-wasip1\": "
+     "\"fn hew_de_f32( *mut c_void) -> f64\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_de_f64",
@@ -6270,6 +6275,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1395] = {
      "\"wasm32-wasip1\": \"fn hew_stackful_wait_end( *mut HewCoroState)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_stdin_unread",
+     "{\"native\": \"fn hew_stdin_unread( *const BytesTriple)\", "
+     "\"wasm32-wasip1\": \"fn hew_stdin_unread( *const BytesTriple)\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_stream_cancel_native",
      "{\"native\": \"fn hew_stream_cancel_native( *mut HewNativeStream)\", "
      "\"wasm32-wasip1\": \"fn hew_stream_cancel_native( *mut "
@@ -6749,6 +6759,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1395] = {
      "u8, u32, *mut *mut HewString, )\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "length-or-count", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_string_parse_float",
+     "{\"native\": \"fn hew_string_parse_float( *const HewString) -> f64\", "
+     "\"wasm32-wasip1\": \"fn hew_string_parse_float( *const HewString) -> "
+     "f64\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_string_push",
      "{\"native\": \"fn hew_string_push( *mut HewString, u32) -> *mut "
      "HewString\", \"wasm32-wasip1\": \"fn hew_string_push( *mut HewString, "

@@ -136,16 +136,17 @@ impl Builder<'_, '_> {
     }
 
     /// End the argument and receiver loans opened since `depth` on an exit
-    /// that still owes its defers. A loan a pending defer can name moves to
-    /// the scope of the outermost such defer, whose drain ends it after the
-    /// defer has run.
+    /// that still owes its defers. A loan a pending defer can name, or that
+    /// a scope's own loan reads through, moves to that scope, whose drain
+    /// ends it after the defer has run and after the dependent loan.
     pub(super) fn end_loans_before_drain(&mut self, depth: usize) -> Result<(), SirLoweringError> {
-        self.hold_loans_for_defers(depth);
+        self.hold_outliving_loans(depth);
         self.end_loans_since(depth)
     }
 
-    pub(super) fn hold_loans_for_defers(&mut self, depth: usize) {
-        // The outermost scope with a defer that can name each value.
+    pub(super) fn hold_outliving_loans(&mut self, depth: usize) {
+        // The outermost scope with a defer that can name each value, or
+        // whose own loans read through it.
         let mut named = BTreeMap::<ValueId, usize>::new();
         for action in &self.defers {
             for binding in action.visible.iter() {
@@ -162,6 +163,23 @@ impl Builder<'_, '_> {
                     };
                     value = *parent;
                 }
+            }
+        }
+        // A scope's loan of an element can read through a match's payload
+        // loan; the payload loan then lasts as long as that scope's loans.
+        for (position, &loan) in self.scope_loans.iter().enumerate() {
+            let Some(scope) = self
+                .scope_loan_floors
+                .partition_point(|&floor| floor <= position)
+                .checked_sub(1)
+            else {
+                continue;
+            };
+            let mut value = loan;
+            while let Some(crate::PlaceBase::Value(parent)) = self.borrow_parents.get(&value) {
+                value = *parent;
+                let held = named.entry(value).or_insert(scope);
+                *held = (*held).min(scope);
             }
         }
         // A loan may read through any opened before it, so those last as long.

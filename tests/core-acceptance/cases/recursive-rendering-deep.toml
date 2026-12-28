@@ -13,6 +13,7 @@ Node { value: 1, rest: [Node { value: 0, rest: [], label: end }], label: link }
 List([Null, Obj({a: List([Null, Num(7), Num(1)])}), Num(1)])
 Cons(1, Cons(1, Nil))
 [Some(Node { value: 0, rest: [], label: end }), None]
+Pair { both: [[Pair { both: [[], []] }], []] }
 mark 1
 mark 2
 mark 3

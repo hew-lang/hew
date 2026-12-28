@@ -24,6 +24,10 @@ indirect enum Tree {
     Fork { left: Tree; mark: Mark; rest: Vec<Tree>; }
 }
 
+type Pair {
+    both: [Vec<Pair>; 2];
+}
+
 type Mark {
     id: i64;
 }
@@ -80,6 +84,7 @@ fn main() {
     println(f"{json(3):?}");
     println(f"{list(2):?}");
     println(f"{[Option.Some(chain(1)), Option.None]:?}");
+    println(f"{Pair { both: [[Pair { both: [[], []] }], []] }:?}");
     let left = Tree.Fork { left: leaf(1), mark: Mark { id: 2 }, rest: [leaf(3), leaf(4)] };
     println(f"{Tree.Fork { left: left, mark: Mark { id: 5 }, rest: [leaf(6)] }:?}");
     let depth = 150000;

@@ -6,23 +6,59 @@ use crate::{DefTable, PointerWidth, ResolvedTy, TypeFactService};
 use hew_codec::contract::{Contract, Key, Member, Payload, Shape, Signature, Table};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Flat projections keep their public names. When two declarations share
-/// one spelling, their checked module paths distinguish every graph edge.
+/// The start of the refusal for two payload declarations with one name.
+pub const AMBIGUOUS_NAME: &str = "ambiguous wire name";
+/// How to resolve that refusal, for service contracts and metadata keys.
+pub const AMBIGUOUS_NAME_HELP: &str = "give the payload types distinct declaration names; for a dependency's type, declare a `#[wire]` type of your own with its fields and convert where it is used";
+
+/// A contract names each payload by its declared name alone, so adding an
+/// operation never renames the payloads of another. Two declarations with
+/// one name cannot share a contract.
 #[derive(Debug, Default)]
 pub struct Payloads(BTreeMap<hew_parser::ast::Symbol, BTreeSet<crate::NominalId>>);
 
 impl Payloads {
-    /// Follow each declaration once, including recursive schemas.
+    /// Record every declaration named by one emitted type, without following
+    /// its members: each member that reaches the contract has its own schema.
+    fn record(&mut self, defs: &DefTable, ty: &ResolvedTy) {
+        let children = match ty {
+            ResolvedTy::Named { head, args, .. } => {
+                if let crate::TypeHead::Nominal(nominal) = head {
+                    self.0
+                        .entry(defs.name(nominal.id.declaration()))
+                        .or_default()
+                        .insert(nominal.id);
+                }
+                args
+            }
+            ResolvedTy::Tuple(items) => items,
+            ResolvedTy::Array(element, _) => return self.record(defs, element),
+            _ => return,
+        };
+        for child in children {
+            self.record(defs, child);
+        }
+    }
+
+    /// Join the declarations another operation reaches.
+    pub fn extend(&mut self, other: &Self) {
+        for (name, ids) in &other.0 {
+            self.0.entry(*name).or_default().extend(ids);
+        }
+    }
+
+    /// Follow each declaration's encoded members once, for a generic family
+    /// that has no concrete contract yet. A `#[serial(skip)]` member never
+    /// reaches the wire, so it names nothing. Concrete services and metadata
+    /// keys record what their contract emits instead.
     pub fn collect(&mut self, ty: &ResolvedTy, facts: &TypeFactService) {
         let children = match ty {
             ResolvedTy::Named { head, args, .. } => {
                 if let crate::TypeHead::Nominal(nominal) = head {
                     let name = facts.defs().name(nominal.id.declaration());
                     if self.0.entry(name).or_default().insert(nominal.id) {
-                        if let Some(declaration) = facts.context().declarations().get(&nominal.id) {
-                            for member in &declaration.members {
-                                self.collect(member, facts);
-                            }
+                        for member in encoded_members(ty, nominal.id, facts) {
+                            self.collect(&member, facts);
                         }
                     }
                 }
@@ -53,24 +89,14 @@ impl Payloads {
         self.0.contains_key(&name)
     }
 
-    #[must_use]
-    pub fn name(&self, defs: &DefTable, id: crate::NominalId) -> String {
-        let name = defs.name(id.declaration());
-        if self.0.get(&name).is_some_and(|ids| ids.len() > 1) {
-            defs.dotted_declaration_path(id.declaration())
-        } else {
-            name.to_string()
-        }
-    }
-
     /// # Errors
-    /// A standalone module cannot declare two types with one name.
+    /// One contract or standalone module cannot name two types alike.
     pub fn require_flat(&self, defs: &DefTable) -> Result<(), String> {
         for (name, ids) in &self.0 {
             let mut ids = ids.iter();
             if let (Some(a), Some(b)) = (ids.next(), ids.next()) {
                 return Err(format!(
-                    "ambiguous wire name `{name}`: `{}` and `{}`",
+                    "{AMBIGUOUS_NAME} `{name}`: `{}` and `{}`",
                     defs.path(a.declaration()),
                     defs.path(b.declaration())
                 ));
@@ -116,22 +142,100 @@ fn members<T, U>(
     Ok(result)
 }
 
-fn clear_labels<T>(members: &mut [Member<T>]) {
-    for member in members {
-        member.label.clear();
-    }
-}
-
-fn portable(defs: &DefTable, payloads: &Payloads, ty: &crate::Ty) -> crate::Ty {
-    let mut ty = ty.map_children_pub(&|child| portable(defs, payloads, child));
+fn portable(defs: &DefTable, ty: &crate::Ty) -> crate::Ty {
+    let mut ty = ty.map_children_pub(&|child| portable(defs, child));
     if let crate::Ty::Named {
         head: crate::TypeHead::Nominal(nominal) | crate::TypeHead::Actor(nominal),
         ..
     } = &mut ty
     {
-        *nominal = crate::NominalHead::new(nominal.id, &payloads.name(defs, nominal.id));
+        *nominal =
+            crate::NominalHead::new(nominal.id, defs.name(nominal.id.declaration()).as_str());
     }
     ty
+}
+
+/// The plans a root's encoding reaches. A `#[serial(skip)]` member is
+/// planned for its codec but never crosses the wire, so the types only it
+/// names stay out of the contract and cannot clash with a payload's name.
+fn encoded_plans(
+    plans: crate::data_plan::DataPlans,
+) -> Vec<(ResolvedTy, crate::data_plan::DataPlan<(), ()>)> {
+    let crate::data_plan::DataPlans { root, mut plans } = plans;
+    let encoded = |table: &DataTable, values: &[ResolvedTy]| {
+        table
+            .encode_members(crate::CodecFormat::Cbor)
+            .into_iter()
+            .filter_map(|index| values.get(index).cloned())
+            .collect::<Vec<_>>()
+    };
+    let mut reached = Vec::new();
+    let mut work = vec![root];
+    let mut seen = BTreeSet::new();
+    while let Some(ty) = work.pop() {
+        if !seen.insert(ty.clone()) {
+            continue;
+        }
+        let Some(plan) = plans.remove(&ty) else {
+            continue;
+        };
+        let children = match &plan.kind {
+            DataKind::Record {
+                table: Some(table),
+                fields,
+                ..
+            } => encoded(table, fields),
+            DataKind::Enum {
+                table, variants, ..
+            } => table
+                .encode_members(crate::CodecFormat::Cbor)
+                .into_iter()
+                .filter_map(|index| variants.get(index))
+                .flat_map(|payload| match payload {
+                    DataPayload::Record { table, fields } => encoded(table, fields),
+                    other => other.types().to_vec(),
+                })
+                .collect(),
+            _ => plan.children().into_iter().cloned().collect(),
+        };
+        work.extend(children);
+        reached.push((ty, plan));
+    }
+    reached
+}
+
+/// The member types a value of a nominal type carries on the wire.
+fn encoded_members(
+    ty: &ResolvedTy,
+    id: crate::NominalId,
+    facts: &TypeFactService,
+) -> Vec<ResolvedTy> {
+    let layout = facts.context().serial_layout(id);
+    let skipped = |index: usize| {
+        layout
+            .and_then(|layout| layout.members.get(index))
+            .is_some_and(|member| member.flags & hew_codec::Member::SKIP != 0)
+    };
+    if let Ok((_, fields)) = facts.record_fields(ty) {
+        return fields
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| !skipped(*index))
+            .map(|(_, (_, ty))| ty)
+            .collect();
+    }
+    if let Ok(variants) = facts.data_variants(ty) {
+        return variants
+            .into_iter()
+            .flat_map(|variant| variant.fields.into_iter().map(|(_, ty)| ty))
+            .collect();
+    }
+    facts
+        .context()
+        .declarations()
+        .get(&id)
+        .map(|declaration| declaration.members.clone())
+        .unwrap_or_default()
 }
 
 impl TypeFactService {
@@ -153,7 +257,7 @@ impl TypeFactService {
             .transpose()?;
         let public = public.as_deref().unwrap_or(arguments);
         let mut payloads = Payloads::default();
-        let mut handlers = Vec::new();
+        let mut contract: Option<Contract> = None;
         for handler in protocol.handlers.iter().filter(|h| h.wire) {
             let request = handler
                 .param_tys
@@ -161,18 +265,10 @@ impl TypeFactService {
                 .map(substitute)
                 .collect::<Result<Vec<_>, _>>()?;
             let reply = substitute(&handler.return_ty)?;
-            for ty in request.iter().chain([&reply]) {
-                payloads.collect(ty, self);
-            }
-            handlers.push((handler, request, reply));
-        }
-        for ty in public {
-            payloads.collect(ty, self);
-        }
-        let mut contract: Option<Contract> = None;
-        for (handler, request, reply) in handlers {
             let operation =
-                self.service_operation(handler, public, &request, &reply, width, &payloads)?;
+                self.service_operation(handler, public, &request, &reply, width, &mut payloads)?;
+            // Name both declarations before the merge finds their schemas differ.
+            payloads.require_flat(self.defs())?;
             if let Some(graph) = &mut contract {
                 graph.extend(operation)?;
             } else {
@@ -185,7 +281,9 @@ impl TypeFactService {
     /// Describe a checked, fully substituted handler using the codec's own plans.
     ///
     /// # Errors
-    /// Returns an error if a payload cannot be planned or has ambiguous names.
+    /// Returns an error if a payload cannot be planned. Each declaration the
+    /// operation's contract names is added to `payloads`; the caller refuses
+    /// two with one name across the whole service.
     pub fn service_operation(
         &self,
         handler: &crate::ActorHandlerDescriptor,
@@ -193,7 +291,7 @@ impl TypeFactService {
         request: &[ResolvedTy],
         reply: &ResolvedTy,
         width: PointerWidth,
-        payloads: &Payloads,
+        payloads: &mut Payloads,
     ) -> Result<Contract, String> {
         self.wire_operation(
             (&handler.wire_declaration, handler.declared_failure),
@@ -213,26 +311,17 @@ impl TypeFactService {
         width: PointerWidth,
     ) -> Result<Vec<u8>, String> {
         let mut payloads = Payloads::default();
-        payloads.collect(value, self);
-        let mut contract =
-            self.wire_operation(("hew.meta.v1", false), &[], &[], value, width, &payloads)?;
-        // Service offers retain diagnostic labels. Metadata fingerprints
-        // follow Member equality: only the encoded key, flags and value
-        // identify a member, including fields inside enum variants.
-        for shape in contract.schemas.values_mut() {
-            match shape {
-                Shape::Record(table) => clear_labels(&mut table.members),
-                Shape::Enum(table) => {
-                    clear_labels(&mut table.members);
-                    for case in &mut table.members {
-                        if let Payload::Record(fields) = &mut case.value {
-                            clear_labels(fields);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        // The fingerprint covers each member's name with its number, so two
+        // same-typed fields that exchange numbers name different schemas.
+        let contract = self.wire_operation(
+            ("hew.meta.v1", false),
+            &[],
+            &[],
+            value,
+            width,
+            &mut payloads,
+        )?;
+        payloads.require_flat(self.defs())?;
         contract.encode()
     }
 
@@ -243,10 +332,10 @@ impl TypeFactService {
         request: &[ResolvedTy],
         reply: &ResolvedTy,
         width: PointerWidth,
-        payloads: &Payloads,
+        payloads: &mut Payloads,
     ) -> Result<Contract, String> {
         let name = |ty: &ResolvedTy| {
-            ResolvedTy::from_ty(&portable(self.defs(), payloads, &ty.to_ty()))
+            ResolvedTy::from_ty(&portable(self.defs(), &ty.to_ty()))
                 .map(|ty| ty.canonical_string())
                 .map_err(|error| error.to_string())
         };
@@ -259,7 +348,7 @@ impl TypeFactService {
             .filter(|ty| self.data_error(ty, false, &|_, _| false).is_none());
         for root in request.iter().chain([reply]).chain(data_arguments) {
             let plans = self.data_plans(root, false)?;
-            for (ty, plan) in plans.plans {
+            for (ty, plan) in encoded_plans(plans) {
                 let shape = match &plan.kind {
                     DataKind::Scalar => Shape::Scalar(
                         matches!(ty, ResolvedTy::Usize | ResolvedTy::Isize).then(|| width.bits()),
@@ -301,8 +390,11 @@ impl TypeFactService {
                     }
                 };
                 let key = name(&ty)?;
+                payloads.record(self.defs(), &ty);
                 if let Some(previous) = schemas.get(&key) {
                     if previous != &shape {
+                        // Two declarations with one name: name them both.
+                        payloads.require_flat(self.defs())?;
                         return Err(format!("ambiguous service payload `{key}`"));
                     }
                 } else {

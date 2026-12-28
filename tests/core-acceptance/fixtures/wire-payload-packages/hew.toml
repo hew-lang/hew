@@ -1,0 +1,5 @@
+[package]
+name = "wire-payload-app"
+version = "0.1.0"
+edition = "2026"
+main = "mirrored.hew"

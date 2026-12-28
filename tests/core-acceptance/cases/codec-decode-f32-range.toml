@@ -1,0 +1,11 @@
+[[case]]
+id = "codec-decode-f32-range"
+intent = "Decoding a finite number past the f32 range into `f32` is a `Range` error in every format, while in-range numbers, underflow to zero and an explicit infinity decode."
+source = "cases/codec-decode-f32-range.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "json 1e39 Range: 1e39 does not fit f32\njson -1e300 Range: -1e300 does not fit f32\njson f32 max ok 3.40282e+38\njson 1.5 ok 1.5\njson tiny ok 0\njson Infinity ok inf\ncbor 1e300 Range: 1e300 does not fit f32\nmsgpack -1e300 Range: -1e300 does not fit f32\nmsgpack 2.5 ok 2.5\nfield Range: .level: 1e40 does not fit f32\n"
+exit = 0

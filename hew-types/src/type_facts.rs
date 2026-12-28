@@ -1360,6 +1360,7 @@ impl TypeFactService {
             }
             match source {
                 ResolvedTy::Tuple(members) => pending.extend(members),
+                ResolvedTy::Array(element, _) => pending.push(*element),
                 ResolvedTy::Named {
                     is_opaque: true, ..
                 } => {}

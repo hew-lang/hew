@@ -701,18 +701,18 @@ unsafe fn stop_group_role(
                         let stop_ns = roster.child_supervisor_specs[index]
                             .as_ref()
                             .map_or(-1, |spec| spec.stop_ns);
-                        Some((child, token, stop_ns, stays_down))
+                        Some((child, token, stop_ns))
                     }
                     _ => None,
                 }
             };
-            let Some((child, token, stop_ns, stays_down)) = entry else {
+            let Some((child, token, stop_ns)) = entry else {
                 return true;
             };
             // A crash below that the stopping subtree can no longer rule on
-            // joins the record this group answers first, when the group
-            // brings the subtree back.
-            if let Some(&(_, record)) = group.failures.first().filter(|_| !stays_down) {
+            // joins the record this group answers first, whether the group
+            // brings the subtree back or leaves it down.
+            if let Some(&(_, record)) = group.failures.first() {
                 crate::exit_status::hand_over_subtree(token, record);
             }
             let control =

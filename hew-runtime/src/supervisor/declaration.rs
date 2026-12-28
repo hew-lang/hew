@@ -596,6 +596,7 @@ mod tests {
                 exit_state: HewActorState::Crashed as i32,
                 crash_code: 0,
                 fault_record: nested_record.as_raw(),
+                declared: false,
             };
             supervisor_sys_dispatch_impl(
                 ptr::null_mut(),
@@ -647,6 +648,7 @@ mod tests {
                     exit_state: HewActorState::Crashed as i32,
                     crash_code: 0,
                     fault_record: nested_record.as_raw(),
+                    declared: false,
                 })
             ));
             let stopped = ConstructionEvent::Stopped(ChildSupervisorStopped {

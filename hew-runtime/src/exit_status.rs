@@ -488,6 +488,13 @@ fn join_handed_over(record: FaultRecord) -> HandOver {
 /// Forget each settled hand-over that no crash of its subtree can still ask
 /// about. Run as a record settles and as a supervisor ends.
 pub(crate) fn forget_answered_subtrees() {
+    if !HANDED_OVER
+        .lock_or_recover()
+        .iter()
+        .any(|subtree| subtree.answer.is_some())
+    {
+        return;
+    }
     let pending: Vec<_> = FAULT_MARKS
         .lock_or_recover()
         .iter()
@@ -911,12 +918,14 @@ mod tests {
             super::settle_supervised_fault(self.second, FaultRuling::Unrecovered);
         }
 
-        /// The exit code of the run, and how many hand-overs are still kept.
-        fn end(self) -> (i64, usize) {
-            let outcome = (
-                super::final_exit_code(0),
-                crate::util::MutexExt::lock_or_recover(&super::HANDED_OVER).len(),
-            );
+        /// The exit code of the run, then the exit code once a later crash
+        /// under the subtree is ruled unrecovered: a ruling still kept for
+        /// the subtree would answer it instead.
+        fn end(self) -> (i64, i64) {
+            let run = super::final_exit_code(0);
+            let later = crash_under(self.subtree);
+            super::settle_supervised_fault(later, FaultRuling::Unrecovered);
+            let outcome = (run, super::final_exit_code(0));
             super::reset_process_exit_status();
             drop(self);
             outcome
@@ -940,7 +949,8 @@ mod tests {
 
     /// A crash in a subtree that a restart took over is answered by that
     /// restart, whether the stopped supervisor hears of the crash before the
-    /// restart settles or after. Nothing is kept once both have settled.
+    /// restart settles or after. Once both have settled, the ruling answers
+    /// no later crash.
     #[test]
     fn a_crash_in_a_restarted_subtree_is_answered_by_the_restart_at_any_time() {
         let before = HandOverRun::begin();
@@ -955,20 +965,19 @@ mod tests {
 
         assert_eq!(
             (before, after),
-            ((0, 0), (0, 0)),
-            "(exit code, hand-overs kept) heard before the restart settled, and after"
+            ((0, 1), (0, 1)),
+            "(exit code, then after a later crash) heard before the restart settled, and after"
         );
     }
 
     /// A ruling can settle before the subtree it answers has stopped, as one
     /// for a `temporary` role does at once, and a sibling can still crash
     /// while the subtree stops. That crash takes the ruling, which is kept
-    /// until the subtree's supervisor has ended and not after.
+    /// until the subtree's supervisor has ended, and answers no crash after.
     #[test]
     fn a_crash_while_its_subtree_stops_takes_a_ruling_that_settled_first() {
         let _runtime = crate::runtime_test_guard();
         super::reset_process_exit_status();
-        let kept = || crate::util::MutexExt::lock_or_recover(&super::HANDED_OVER).len();
         // SAFETY: the test owns the supervisor until it stops it.
         let sup = unsafe {
             crate::supervisor::hew_supervisor_new(crate::supervisor::STRATEGY_ONE_FOR_ONE, 3, 5)
@@ -981,15 +990,17 @@ mod tests {
         super::settle_supervised_fault(first, FaultRuling::Accepted);
         let late = crash_under(subtree);
         super::settle_supervised_fault(late, FaultRuling::Unrecovered);
-        let stopping = (super::final_exit_code(0), kept());
+        let stopping = super::final_exit_code(0);
         // SAFETY: as above.
         unsafe { crate::supervisor::hew_supervisor_stop(sup) };
-        let ended = kept();
+        let after_end = crash_under(subtree);
+        super::settle_supervised_fault(after_end, FaultRuling::Unrecovered);
+        let ended = super::final_exit_code(0);
         super::reset_process_exit_status();
         assert_eq!(
             (stopping, ended),
-            ((0, 1), 0),
-            "((exit code, hand-overs kept) while the subtree stops, kept once it ended)"
+            (0, 1),
+            "(exit code while the subtree stops, after a crash once it ended)"
         );
     }
 
@@ -1014,7 +1025,7 @@ mod tests {
 
         assert_eq!(
             (failed, open_above, escalated),
-            ((1, 0), 1, (0, 0)),
+            ((1, 1), 1, (0, 1)),
             "(failed restart, while open further up, restarted further up)"
         );
     }
@@ -1030,7 +1041,7 @@ mod tests {
         let replacement = crash_under(token(0x52));
         super::settle_supervised_fault(replacement, FaultRuling::Unrecovered);
         run.second_crash_is_heard();
-        assert_eq!(run.end(), (1, 0));
+        assert_eq!(run.end(), (1, 1));
     }
 
     /// A subtree handed over again before a late crash is heard is ruled by
@@ -1045,7 +1056,7 @@ mod tests {
         run.second_crash_is_heard();
         let joined = super::final_exit_code(0);
         super::settle_supervised_fault(third, FaultRuling::Unrecovered);
-        assert_eq!((joined, run.end()), (1, (1, 0)));
+        assert_eq!((joined, run.end()), (1, (1, 1)));
     }
 
     /// Arming a restart timer is likewise a transfer: the timer's fire rules.

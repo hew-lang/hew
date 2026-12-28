@@ -407,6 +407,104 @@ fn bounded_tcp_reader_traps_alone_with_its_location() {
     );
 }
 
+/// A bounded QUIC reader drains a stream larger than its budget, and one that
+/// keeps every chunk reports its own trap, with the actor, handler and source
+/// location, and `main` goes on. WASI refuses the program (`quic` in
+/// `wasm-capability-manifest.toml`).
+#[test]
+fn bounded_quic_reader_traps_alone_with_its_location() {
+    require_codegen();
+    let dir = tempdir();
+    let source = repo_root().join("tests/core-acceptance/cases/actor-owned-budget-quic-reader.hew");
+    for level in ["0", "2"] {
+        let output = run(dir.path(), &source, &["--opt-level", level]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.stdout == b"4194304\nhoarder trapped: HeapExceeded\nmain continues\n"
+                && stderr.contains("hew: failure: HeapExceeded (200)")
+                && stderr.contains("handler Reader.hoard")
+                && stderr.contains("at Reader.hoard (")
+                && !stderr.contains("Reader.drain"),
+            "O{level}: only the hoarding reader traps, at its own site:\n{}",
+            describe_output(&output)
+        );
+    }
+    let refused = run(dir.path(), &source, &["--target", "wasm32-wasi"]);
+    assert!(
+        !refused.status.success()
+            && String::from_utf8_lossy(&refused.stderr).contains("E_TARGET_UNSUPPORTED"),
+        "WASI must refuse QUIC:\n{}",
+        describe_output(&refused)
+    );
+}
+
+/// A bounded TLS reader drains a stream of records larger than its budget,
+/// and one that keeps every chunk reports its own trap, with the actor,
+/// handler and source location, and `main` goes on. WASI refuses the program
+/// (`tls` in `wasm-capability-manifest.toml`).
+#[test]
+fn bounded_tls_reader_traps_alone_with_its_location() {
+    require_codegen();
+    let dir = tempdir();
+    let cases = repo_root().join("tests/core-acceptance");
+    let source = cases.join("cases/actor-owned-budget-tls-reader.hew");
+    std::fs::copy(
+        cases.join("fixtures/actor-owned-budget-tls-reader/server.py"),
+        dir.path().join("server.py"),
+    )
+    .expect("copy TLS peer");
+    for level in ["0", "2"] {
+        let output = run(dir.path(), &source, &["--opt-level", level]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.stdout == b"4194304\nhoarder trapped: HeapExceeded\nmain continues\n"
+                && stderr.contains("hew: failure: HeapExceeded (200)")
+                && stderr.contains("handler Reader.hoard")
+                && stderr.contains("at Reader.hoard (")
+                && !stderr.contains("Reader.drain"),
+            "O{level}: only the hoarding reader traps, at its own site:\n{}",
+            describe_output(&output)
+        );
+    }
+    let refused = run(dir.path(), &source, &["--target", "wasm32-wasi"]);
+    assert!(
+        !refused.status.success()
+            && String::from_utf8_lossy(&refused.stderr).contains("E_TARGET_UNSUPPORTED"),
+        "WASI must refuse TLS:\n{}",
+        describe_output(&refused)
+    );
+}
+
+/// A bounded actor that keeps most of its budget live drains a file stream in
+/// chunks sized to the room it has left, and one that keeps every chunk
+/// reports its own trap, with the actor and handler, and `main` goes on. The
+/// case's `wasi` engine row runs the same program under `wasmtime`.
+#[test]
+fn bounded_file_reader_traps_alone_with_its_location() {
+    require_codegen();
+    let dir = tempdir();
+    let cases = repo_root().join("tests/core-acceptance");
+    let source = cases.join("cases/actor-owned-budget-file-reader.hew");
+    std::fs::copy(
+        cases.join("fixtures/actor-owned-budget-file-reader/block.txt"),
+        dir.path().join("block.txt"),
+    )
+    .expect("copy block");
+    for level in ["0", "2"] {
+        let output = run(dir.path(), &source, &["--opt-level", level]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.stdout == b"1048576\nhoarder trapped: HeapExceeded\nmain continues\n"
+                && stderr.contains("hew: failure: HeapExceeded (200)")
+                && stderr.contains("in actor Reader#1 handler Reader.hoard")
+                && stderr.contains("at Reader.hoard (")
+                && !stderr.contains("Reader.drain"),
+            "O{level}: only the hoarding reader traps, at its own site:\n{}",
+            describe_output(&output)
+        );
+    }
+}
+
 /// A bounded actor holding a regex pattern, a URL and a child process spawns
 /// on a small budget: opaque handles are foreign bookkeeping. What they hand
 /// back is charged, so a handler that keeps every match traps alone, at its

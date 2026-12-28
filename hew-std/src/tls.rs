@@ -958,7 +958,7 @@ pub unsafe extern "C" fn hew_tls_read(
     }
     // SAFETY: `stream` is a valid HewTlsStream pointer per caller contract.
     let s = unsafe { &*stream };
-    let result = read_tls_shared(&s.inner, size, None);
+    let result = read_tls_shared(&s.inner, caller_read_size(size), None);
     let _ = write_out_status(out_status, result.status);
     result.data
 }
@@ -1549,6 +1549,19 @@ fn drain_inbound_on_close(inner: &TlsShared) -> bool {
     true
 }
 
+/// The most of a `size`-byte read the calling reader takes; its account is
+/// charged for the bytes it receives.
+fn caller_read_size(size: c_int) -> c_int {
+    let Ok(requested) = usize::try_from(size) else {
+        return size;
+    };
+    let limit = hew_runtime::owned_value_budget::read_limit(
+        hew_runtime::owned_value_budget::current_owner().as_ref(),
+        requested.min(READ_BUFFER_SIZE),
+    );
+    c_int::try_from(limit).unwrap_or(size)
+}
+
 fn read_tls_shared(
     inner: &TlsShared,
     size: c_int,
@@ -1786,7 +1799,8 @@ fn run_tls_attach_reader(inner: &TlsInner, delivery: &NativeAttachment) {
             break;
         }
 
-        let read_result = read_from_tls(inner, &mut buf, None);
+        let limit = delivery.read_limit(buf.len());
+        let read_result = read_from_tls(inner, &mut buf[..limit], None);
 
         match read_result {
             Ok(0) => {

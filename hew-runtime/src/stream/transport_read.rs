@@ -127,5 +127,5 @@ unsafe fn read_now(stream: &mut HewStream) -> Poll<Result<Option<Vec<u8>>, IoFai
     }
     let deadline = crate::request_deadline::RequestDeadline::io_cap();
     // SAFETY: the caller lends this file stream exclusively.
-    Poll::Ready(unsafe { super::native::read_content(stream, deadline) })
+    Poll::Ready(unsafe { super::native::read_content(stream, deadline, current_owner().as_ref()) })
 }

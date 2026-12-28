@@ -78,6 +78,20 @@ pub fn current_owner() -> Option<ValueOwner> {
         .and_then(|native| native.cleanup.value_owner.clone())
 }
 
+/// The most one read of at most `buffer` bytes takes for a reader whose
+/// result is charged to `owner`. The bytes read and the value the reader
+/// receives are both live while the value is made, so a bounded reader takes
+/// at most half its headroom: one that keeps its live data under budget
+/// always receives a chunk it can hold. One with no room left takes a single
+/// byte, which its budget then refuses. Every producer that sizes a chunk for
+/// a reader (sockets, QUIC, TLS, files and pipes) asks here.
+#[must_use]
+pub fn read_limit(owner: Option<&ValueOwner>, buffer: usize) -> usize {
+    owner.and_then(ValueOwner::headroom).map_or(buffer, |room| {
+        usize::try_from(room / 2).map_or(buffer, |half| half.max(1).min(buffer))
+    })
+}
+
 /// Install a borrowed account on the canonical execution carrier for one
 /// synchronous poll. The driver retains it across suspension and reinstalls it
 /// on each worker; no thread-local account or value graph survives this call.

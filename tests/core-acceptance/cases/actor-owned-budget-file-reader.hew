@@ -1,0 +1,62 @@
+// A bounded actor that keeps most of its budget live drains a file stream.
+// Each read is sized to what the reader can still hold, so the file's 4 KiB
+// chunks shrink to fit the room left. A reader that keeps every chunk
+// exceeds its budget and traps alone, and the program goes on.
+import std.fs;
+import std.stream;
+import std.string;
+
+#[max_heap(16384)]
+actor Reader {
+    // Most of the budget, held for the whole drain.
+    let ballast: bytes;
+
+    receive fn drain(path: string) -> i64 {
+        let input = stream.open(path).expect("open");
+        var total = 0;
+        loop {
+            match input.recv() {
+                .Some(chunk) => {
+                    total = total + chunk.expect("read").len();
+                }
+                .None => break,
+            }
+        }
+        total
+    }
+
+    receive fn hoard(path: string) -> i64 {
+        let input = stream.open(path).expect("open");
+        var kept: Vec<bytes> = [];
+        loop {
+            match input.recv() {
+                .Some(chunk) => kept.push(chunk.expect("read")),
+                .None => break,
+            }
+        }
+        kept.len()
+    }
+}
+
+fn main() {
+    let path = "payload.bin";
+    // One KiB, repeated into a 1 MiB file.
+    let block = fs.read_bytes("block.txt").expect("read block");
+    var payload = bytes.new();
+    for _ in 0..1024 {
+        payload.append(block);
+    }
+    fs.write_bytes(path, payload).expect("write payload");
+
+    let ballast = "a".repeat(13 * 1024).to_bytes();
+    let reader = spawn Reader { ballast: ballast };
+    println(reader.drain(path).expect("a bounded reader drains the file"));
+    match reader.hoard(path) {
+        .Err(.Trapped(info)) => println(f"hoarder trapped: {info.kind:?}"),
+        .Ok(n) => println(f"hoarder kept {n} chunks"),
+        .Err(_) => println("hoarder failed otherwise"),
+    }
+    stopped(reader);
+    fs.delete(path).expect("remove payload");
+    println("main continues");
+}

@@ -135,19 +135,6 @@ fn failed(tcp: bool, operation: &str, error: &io::Error) -> Attempt {
     Attempt::Done(Err(IoFailure::from_io(operation, error)))
 }
 
-/// The most one read for `owner` takes. The bytes read and the value the
-/// reader receives are both live while the value is made, so a bounded
-/// reader takes at most half its headroom: one that keeps its live data
-/// under budget always receives a chunk it can hold. One with no room left
-/// takes a single byte, which its budget then refuses.
-fn read_limit(owner: Option<&crate::owned_value_budget::ValueOwner>) -> usize {
-    owner
-        .and_then(crate::owned_value_budget::ValueOwner::headroom)
-        .map_or(READ_CHUNK, |room| {
-            usize::try_from(room / 2).map_or(READ_CHUNK, |half| half.clamp(1, READ_CHUNK))
-        })
-}
-
 fn attempt_read(slot: &Slot, limit: usize) -> Attempt {
     if slot.take_read_timed_out() {
         return Attempt::Done(Err(super::deadline::timed_out("TCP read")));
@@ -188,7 +175,10 @@ fn attempt(
         )));
     }
     match action {
-        Action::Read => attempt_read(slot, read_limit(operation.read_owner().as_ref())),
+        Action::Read => attempt_read(
+            slot,
+            crate::owned_value_budget::read_limit(operation.read_owner().as_ref(), READ_CHUNK),
+        ),
         Action::Readiness => {
             // Data, end of stream, an error or a pending connection: the next
             // read or accept will not wait.
@@ -302,7 +292,10 @@ pub(crate) fn read_now(handle: i32) -> std::task::Poll<Result<Option<Vec<u8>>, I
     let slot = crate::reactor::lookup(handle).ok_or_else(|| IoFailure::invalid("closed stream"))?;
     admit(&slot, &Action::Read, Direction::Read)?;
     let owner = crate::owned_value_budget::current_owner();
-    match attempt_read(&slot, read_limit(owner.as_ref())) {
+    match attempt_read(
+        &slot,
+        crate::owned_value_budget::read_limit(owner.as_ref(), READ_CHUNK),
+    ) {
         Attempt::Progressed => unreachable!("only writes report partial progress"),
         Attempt::Blocked { .. } => Poll::Pending,
         Attempt::Done(Ok(IoValue::Bytes(data))) => {

@@ -64,6 +64,9 @@
   a write stops partway, where it used to return success.
 - A QUIC stream whose send timed out or was cancelled is reset, and later
   sends on it fail.
+- `brew install hew-lang/hew/hew` gives finished releases, and
+  `hew-lang/hew/hew-next` release candidates too. `hew` used to follow
+  candidates.
 
 ### Fixed
 

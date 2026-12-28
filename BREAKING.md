@@ -771,6 +771,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Command line and packages
 
+- **Homebrew's `hew` installs finished releases only.** It used to follow
+  release candidates. To keep receiving them, run `brew uninstall hew` and
+  `brew install hew-lang/hew/hew-next`. `hew-stable` still works, with the same
+  releases as `hew`.
 - **`--locked` checks every local package and installed copy.** `hew build`,
   `hew run` and `hew check` with `--locked` refuse a `hew.lock` whose local
   packages no longer match their manifests, including a path dependency of a

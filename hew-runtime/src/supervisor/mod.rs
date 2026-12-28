@@ -1578,6 +1578,10 @@ impl HewSupervisor {
     pub(crate) fn self_actor(&self) -> *mut HewActor {
         self.self_actor
     }
+
+    pub(crate) fn token(&self) -> crate::lifetime::local_handles::HewLocalPidId {
+        self.local_pid_id
+    }
 }
 
 #[derive(Default)]

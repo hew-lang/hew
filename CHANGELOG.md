@@ -100,7 +100,9 @@
   of the second crash. If that came after the parent had restarted the
   subtree, the second crash counted as unrecovered and the program exited 1
   with the subtree running again. The parent's ruling now answers every crash
-  of the subtree it took over, on native targets and in the playground.
+  of the subtree it took over, on native targets and in the playground,
+  including a sibling that crashes only while the subtree is stopping after
+  the parent left a `temporary` role down.
 - In the playground, a `transient` nested supervisor that gives up is
   restarted by its parent, as it is in a compiled program. The playground
   treated the give-up as a requested stop: the subtree stayed down, calls to

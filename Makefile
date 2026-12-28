@@ -244,7 +244,7 @@ MAKEFILE_ROOT := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
 # input. Keep shared targets tied to the checkout selected by this invocation.
 # Only release/packaging goals track working-tree dirty state via git status so
 # ordinary dev builds avoid dirty/clean rebuild churn between cargo and make.
-HEW_BUILD_TRACK_DIRTY ?= $(if $(filter release release-host release-smoke-artifacts assemble-release dev-dist pre-release test-release-lib-link live-release-artifacts live-sdk-release stage-release-package install,$(MAKECMDGOALS)),1,0)
+HEW_BUILD_TRACK_DIRTY ?= $(if $(filter release release-host assemble-release dev-dist pre-release test-release-lib-link live-release-artifacts live-sdk-release stage-release-package install,$(MAKECMDGOALS)),1,0)
 include $(dir $(firstword $(MAKEFILE_LIST)))scripts/build-source-identity.mk
 
 # Cargo profile directory names.
@@ -1314,7 +1314,7 @@ assemble: require-host-cargo-target | hew assemble-host-debug libhew-cross-relea
 
 # Host release product. Other release gates and scripts consume this target
 # instead of repeating its Cargo package/profile selection.
-.PHONY: release-compiler release-host release-smoke-artifacts
+.PHONY: release-compiler release-host
 # Full LTO exhausted the 14 GiB FreeBSD builder. Bound concurrent ThinLTO
 # work for the compiler only. The shipped archive has its own profile.
 RELEASE_COMPILER_FLAGS = $(if $(filter x86_64-unknown-freebsd,$(HOST_TRIPLE)),--config 'profile.release.lto="thin"' --jobs 2)
@@ -1323,11 +1323,6 @@ release-compiler: require-host-cargo-target
 
 release-host: release-compiler
 	$(RELEASE_LIB_BUILD) "$(RELEASE_LIBHEW)" -- cargo build -p hew-lib --profile release-lib $(CARGO_TARGET_FLAG)
-
-# Build the native smoke compiler and archive together in a single profile.
-RELEASE_SMOKE_PROFILE ?= release
-release-smoke-artifacts: require-host-cargo-target ## Release: build the compiler and runtime for native smoke
-	cargo build -p hew-cli -p hew-lib --profile "$(RELEASE_SMOKE_PROFILE)" $(CARGO_TARGET_FLAG)
 
 # Build everything in release mode and repoint the build/ symlinks. Cargo's
 # workspace config owns platform defaults while allowing caller overrides.

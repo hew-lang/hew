@@ -809,11 +809,6 @@ impl ReplyRoutingTable {
         self.fail_connection_with_reason(connection, AskError::ConnectionDropped);
     }
 
-    /// Fail every pending reply and wake all blocked waiters.
-    fn fail_all(&self) {
-        Self::fail_taken(self.take_all());
-    }
-
     /// Remove every pending reply, so no later answer can complete one.
     fn take_all(&self) -> Vec<Arc<PendingReply>> {
         let mut map = self

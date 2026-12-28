@@ -72,7 +72,7 @@ test('completion insertions compile and execute with the intended call context',
   select('math.missing', 'abs');
   select('println(missing(-4)', 'polarity');
   select('println(missing(-5)', 'magnitude');
-  const output = JSON.parse(compiler.compileToSandboxBytecode(code, 'sandbox-vm-export'));
+  const output = JSON.parse(compiler.compileToSandboxBytecode(code));
   const {trace, stdout} = await execute(output);
   assert.equal(trace.final_state.exit_code, 0);
   assert.equal(stdout, '41\n1\n3\n-1\n5\n');

@@ -20,8 +20,11 @@ pub(super) fn foreign_method_advice(receiver: &Ty, method: &str) -> Option<&'sta
     ) {
         return Some("put the value into text with `f\"{value}\"`");
     }
-    if receiver.as_option().is_some() || receiver.as_result().is_some() {
+    if receiver.as_option().is_some() {
         return option_advice(method);
+    }
+    if receiver.as_result().is_some() {
+        return result_advice(method);
     }
     match receiver {
         Ty::String => string_advice(method),
@@ -43,6 +46,20 @@ fn option_advice(method: &str) -> Option<&'static str> {
             "`??` supplies a default, as in `value ?? 0`"
         }
         "unwrap_or_else" => "`??` supplies a default and runs its right side only when needed",
+        _ => return None,
+    })
+}
+
+/// How to replace a failed `Result` with a value; `??` takes only an `Option`.
+pub(super) const RESULT_DEFAULT: &str =
+    "`handle` supplies a default for a failed `Result`, as in `value handle _ { 0 }`";
+
+fn result_advice(method: &str) -> Option<&'static str> {
+    Some(match method {
+        "unwrap_or" | "getOrElse" | "or_default" | "unwrap_or_default" => RESULT_DEFAULT,
+        "unwrap_or_else" => {
+            "`handle` runs its block only on failure, with the error, as in `value handle error { ... }`"
+        }
         _ => return None,
     })
 }

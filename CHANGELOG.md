@@ -257,6 +257,14 @@
 - Reading a field of an element that holds an `Rc`, or calling a borrowing
   method on one, no longer copies the element: `v[0].r.strong_count()` counts
   the holders the program made, not one more.
+- The help for `unwrap`, `unwrap_or` and `??` on a `Result` shows
+  `value handle _ { 0 }`. It used to suggest `??`, which takes only an
+  `Option`.
+- `compileToSandboxBytecode(source)` from `@hew-lang/wasm` works without its
+  second argument, as the README shows. It used to throw a `TypeError`.
+- `hew-wasm-run --stdin -` gives a program the command's own standard input, and
+  a wrong option prints the usage instead of a stack trace.
+- `hew new` no longer warns when git is not installed.
 
 ## [0.15.0-rc1] - 2026-12-27
 

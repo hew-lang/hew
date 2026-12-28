@@ -283,12 +283,7 @@ pub(crate) unsafe fn claim_nested_supervisor_for_detach(
     // claim makes this path the only authority allowed to detach/publish it.
     // On the cleanup fallback, the exact control proves access is closed and
     // fully drained while the parent roster retains allocation ownership.
-    unsafe {
-        if escalation_is_declared(sup) {
-            (*sup).left_temporary_role.store(true, Ordering::Release);
-        }
-        (*sup).parent = ptr::null_mut();
-    }
+    unsafe { (*sup).parent = ptr::null_mut() };
     // SAFETY: the claimed detached allocation remains live through stop or a
     // fail-closed handoff back to canonical cleanup.
     unsafe { roots::hew_shutdown_register_supervisor(sup) };
@@ -344,11 +339,7 @@ fn take_nested_supervisor_slot(
         &mut roster.child_supervisor_tokens[index],
         crate::lifetime::local_handles::HewLocalPidId::INVALID,
     );
-    let temporary = roster.child_supervisor_specs[index]
-        .take()
-        .is_some_and(|spec| spec.restart_policy == RESTART_TEMPORARY);
-    // SAFETY: the parent's roster still owns the allocation it held.
-    unsafe { &(*supervisor_ptr).left_temporary_role }.store(temporary, Ordering::Release);
+    roster.child_supervisor_specs[index].take();
     Some((supervisor_ptr, token))
 }
 
@@ -781,6 +772,8 @@ impl SupervisorTeardown {
         let Some((pointer, token)) = take_nested_supervisor_slot(self.sup, index) else {
             return Move::To(Stage::Children);
         };
+        #[cfg(test)]
+        order_hooks::hit(order_hooks::Point::NestedSlotTaken, self.sup as usize);
         let completion = retain_nested_completion(self.sup, token);
         // SAFETY: the supervisor retains its runtime and stable control until
         // this unique teardown owner publishes completion.
@@ -1630,7 +1623,7 @@ pub(crate) unsafe fn restart_child_supervisor_from_spec(
     sup: *mut HewSupervisor,
     index: usize,
 ) -> *mut HewSupervisor {
-    let (spawn, old_child, old_token) = {
+    let (spawn, old_child, old_token, temporary) = {
         // SAFETY: caller keeps `sup` live and the guard protects all three
         // parallel nested-supervisor vectors.
         let guard = unsafe { &(*sup).roster }.lock_or_recover();
@@ -1648,6 +1641,7 @@ pub(crate) unsafe fn restart_child_supervisor_from_spec(
             spec.spawn,
             s.child_supervisors[index],
             s.child_supervisor_tokens[index],
+            spec.restart_policy == RESTART_TEMPORARY,
         )
     };
 
@@ -1663,8 +1657,7 @@ pub(crate) unsafe fn restart_child_supervisor_from_spec(
 
     // SAFETY: `new_child` and `sup` are valid pointers.
     unsafe {
-        (*new_child).parent = sup;
-        (*new_child).index_in_parent = index;
+        adopt_nested_edge(new_child, sup, index, temporary);
         roots::hew_shutdown_unregister_supervisor(new_child);
     }
     // SAFETY: `new_child` is the live allocation returned by `init_fn`.

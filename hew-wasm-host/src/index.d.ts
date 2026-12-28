@@ -44,7 +44,7 @@ export interface RunOptions extends WasiOptions {
   runtime: ModuleSource;
   /** A module from `hew build --target wasm32-wasi --link=dynamic`. */
   program: ModuleSource;
-  /** Stop the program this long after it starts. */
+  /** Stop the program this long after it starts, not counting time queued behind other runs. */
   timeLimitMs?: number;
 }
 

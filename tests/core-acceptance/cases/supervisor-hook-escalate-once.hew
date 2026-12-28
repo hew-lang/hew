@@ -5,7 +5,23 @@
 // 5.8).
 import std.failure;
 
+// Counts the crashes, so each hook can wait for both.
+actor Crashes {
+    var seen: i64 = 0;
+    receive fn crashed() {
+        seen += 1;
+    }
+    receive fn count() -> i64 {
+        seen
+    }
+}
+
 actor Leaf {
+    let crashes: Crashes;
+    init(c: Crashes) {
+        crashes = c;
+    }
+
     receive fn fail() {
         panic("leaf failed");
     }
@@ -16,24 +32,26 @@ actor Leaf {
 
     #[on(crash)]
     fn crashed(info: failure.CrashInfo) -> failure.CrashAction {
-        sleep(100ms);
+        mailbox(crashes).crashed().expect("count the crash");
+        while crashes.count().expect("crashes") < 2 {}
         failure.CrashAction.Escalate
     }
 }
 
-supervisor Inner {
+supervisor Inner(c: Crashes) {
     intensity: 10 within 60s;
-    child a: Leaf;
-    child b: Leaf;
+    child a: Leaf { c: c };
+    child b: Leaf { c: c };
 }
 
-supervisor Root {
+supervisor Root(c: Crashes) {
     intensity: 10 within 60s;
-    child inner: Inner;
+    child inner: Inner { c: c };
 }
 
 fn main() {
-    let root = spawn Root;
+    let crashes = spawn Crashes;
+    let root = spawn Root { c: crashes };
     let a = root.inner.a;
     let b = root.inner.b;
     let _ = a.fail();
@@ -43,4 +61,6 @@ fn main() {
     println(f"a {a.ping().is_ok()} b {b.ping().is_ok()}");
     stop(root);
     stopped(root);
+    stop(crashes);
+    stopped(crashes);
 }

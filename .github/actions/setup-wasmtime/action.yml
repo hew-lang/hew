@@ -28,7 +28,8 @@ runs:
         actual="$("${digest[@]}" <"${root}/${dir}.${archive}" | awk '{ print $1 }')"
         [[ "$actual" == "$sha256" ]] || { echo "::error::wasmtime digest is ${actual}, expected ${sha256}"; exit 1; }
         if [[ "$archive" == zip ]]; then
-          unzip -q "${root}/${dir}.zip" -d "${root}"
+          # Windows' own tar reads zip archives; Git's does not.
+          "${SYSTEMROOT}/System32/tar.exe" -xf "${root}/${dir}.zip" -C "${root}"
         else
           tar -xJf "${root}/${dir}.tar.xz" -C "${root}"
         fi

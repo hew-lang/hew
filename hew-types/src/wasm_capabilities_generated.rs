@@ -396,6 +396,7 @@ pub const DETERMINISTIC_ENDPOINT_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "hew_remote_call_poll", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_remote_call_take", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_stdin_read_line", capability: WasmCapabilityId("stdin-input") },
+    HostOperation { identity: "hew_stdin_unread", capability: WasmCapabilityId("stdin-input") },
 ];
 
 /// Manifest-owned GENERATE FUNCTION refusals.
@@ -562,6 +563,7 @@ pub const GENERATE_ENDPOINT_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "hew_remote_call_poll", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_remote_call_take", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_stdin_read_line", capability: WasmCapabilityId("stdin-input") },
+    HostOperation { identity: "hew_stdin_unread", capability: WasmCapabilityId("stdin-input") },
     HostOperation { identity: "hew_random_bytes_hew", capability: WasmCapabilityId("crypto-random") },
     HostOperation { identity: "hew_random_bytes", capability: WasmCapabilityId("crypto-random") },
     HostOperation { identity: "hew_encrypt_try_seal_base64_hew", capability: WasmCapabilityId("crypto-encrypt") },

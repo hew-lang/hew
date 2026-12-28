@@ -2,60 +2,7 @@
 
 use super::*;
 
-/// Remove racing a JUST-PUBLISHED claim whose publication our removal
-/// suppressed: the stashed predecessor claim must be restored after our
-/// claim's retirement — the prior same-credential connection regains
-/// authority instead of being orphaned claimless. (The publish path clears
-/// the stash when publication completes, so this restore can never
-/// resurrect a closed connection's claim.)
-#[test]
-fn remove_after_suppressed_publication_restores_superseded_claim() {
-    with_reserved_claim(15, 95, 700, true, |mgr| {
-        // SAFETY: mgr is live for the whole closure.
-        unsafe {
-            assert!(publish_claim(&*mgr, 15, 95, 700), "original must publish");
-
-            // Same-credential reconnect: conn 96 reserves (superseding),
-            // installs, and its claim reaches Published — but the cluster
-            // publication is then SUPPRESSED by removal, so the stash is
-            // never cleared.
-            let superseded = match reserve_claim(&*mgr, 15, None, 96, 800) {
-                ClaimReservation::Reserved { superseded, .. } => {
-                    superseded.expect("reconnect must supersede the published claim")
-                }
-                ClaimReservation::Yielded(_) => panic!("no crossing dial in this test"),
-                ClaimReservation::Rejected(detail) => {
-                    panic!("same-credential reconnect must reserve: {detail}")
-                }
-            };
-            install_strict_conn(&*mgr, 15, 96, 800);
-            (*mgr).connections.access(|conns| {
-                let conn = conns
-                    .iter_mut()
-                    .find(|c| c.conn_id == 96)
-                    .expect("reconnect actor installed");
-                *conn.superseded_claim.lock_or_recover() = Some(superseded);
-            });
-            assert!(
-                publish_claim(&*mgr, 15, 96, 800),
-                "reconnect claim publishes"
-            );
-
-            assert_eq!(hew_connmgr_remove(mgr, 96), 0, "remove must succeed");
-
-            let (lock, _condvar) = &(*mgr).claims;
-            let guard = lock.lock_or_recover();
-            let restored = guard
-                .get(&test_node_identity(15))
-                .expect("predecessor claim must be restored");
-            assert_eq!(restored.conn_id, 95);
-            assert_eq!(restored.publication_token, 700);
-            assert_eq!(restored.state, ClaimState::Published);
-        }
-    });
-}
-
-/// The counter-half: when the publication COMPLETES, the publish path
+/// When the publication COMPLETES, the publish path
 /// clears the stash (and closes the superseded connection), so a later
 /// remove retains only the successor's retired replay fence — no resurrected
 /// authority for a closed predecessor.
@@ -133,6 +80,7 @@ fn stale_publisher_cannot_clear_reused_conn_successor_stash() {
             published_at: 0,
             commit_order: 0,
             superseding: None,
+            predecessor: None,
         };
         mgr.connections.access(|connections| {
             let successor = connections

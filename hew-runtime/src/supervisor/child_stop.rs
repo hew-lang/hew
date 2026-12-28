@@ -229,6 +229,14 @@ impl ChildStop {
         self.child
     }
 
+    /// The state of the completion that reports this stop's end, if any.
+    #[cfg(feature = "stall-dump")]
+    pub(super) fn describe_completion(&self) -> String {
+        self.completion
+            .as_ref()
+            .map_or_else(|| String::from("none"), |completion| completion.describe())
+    }
+
     /// Whether a completion wakes the holder when the stop ends. An actor
     /// built through the raw spawn API has none: its end shows only as the
     /// program's next idle edge.

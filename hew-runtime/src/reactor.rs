@@ -897,8 +897,8 @@ pub(crate) fn stdin_slot() -> Arc<Slot> {
 }
 
 /// Hand new standard input to its waiter. The Windows reader thread is the
-/// readiness source for its slot.
-#[cfg(windows)]
+/// readiness source for its slot; on every platform, `hew_stdin_unread` is
+/// too, waking a reader that found the buffer empty before the input returned.
 pub(crate) fn report_stdin_ready() {
     if let Some(slot) = STDIN_SLOT.get() {
         slot.fire(HEW_IO_READ);

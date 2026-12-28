@@ -98,6 +98,12 @@ impl Checker {
                 .filter(|bound| bound.trait_id == declaring_id)
                 .cloned()
                 .collect();
+            // A consumed receiver moves once the arguments are evaluated, so
+            // they may still read it (§12.11).
+            let prepared_depth = self.prepared_inputs.len();
+            if trait_sig.consumes_receiver && !args.is_empty() {
+                self.prepare_moved_argument(&receiver.0, &receiver.1);
+            }
             let Some((applied_sig, selected)) = self.apply_call_over_bounds(
                 &self_ty,
                 (name, "bounds"),
@@ -106,8 +112,10 @@ impl Checker {
                 args,
                 span,
             ) else {
+                self.prepared_inputs.truncate(prepared_depth);
                 return Some(Ty::Error);
             };
+            self.settle_prepared_inputs(prepared_depth);
             let trait_args = selected_bounds[selected]
                 .args
                 .iter()

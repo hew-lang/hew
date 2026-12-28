@@ -361,7 +361,10 @@ impl QUICConnection {
 pub trait QUICStreamMethods {
     /// Send raw bytes on this stream.
     ///
-    /// Returns `Ok(())` on success or `Err(net.NetError)` on failure.
+    /// Returns `Ok(())` on success or `Err(net.NetError)` on failure. A send
+    /// that a deadline or cancellation stops partway may have delivered part
+    /// of `data`, so it resets the stream's send side: later sends fail and
+    /// the peer sees the reset rather than a truncated item.
     fn send(self, data: bytes) -> Result<(), net.NetError>;
 
     /// Block until data arrives and return the received bytes.
@@ -378,7 +381,7 @@ pub trait QUICStreamMethods {
     /// Send bytes with a per-call deadline.
     ///
     /// `timeout <= 0ns` disables the deadline. On deadline expiry returns
-    /// `Err(net.NetError.TimedOut(0))`.
+    /// `Err(net.NetError.TimedOut(0))` and resets the send side, as for `send`.
     fn send_timeout(self, data: bytes, timeout: duration) fails net.NetError;
 
     /// Signal that no more data will be sent on this stream.

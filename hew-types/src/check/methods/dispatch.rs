@@ -2861,11 +2861,14 @@ impl Checker {
                         },
                     );
                     let prepared_depth = self.prepared_inputs.len();
-                    if application.consumes_receiver {
-                        *receiver_transfer_recorded = true;
-                        self.record_value_transfer(&receiver.0, &receiver.1);
-                    } else if !args.is_empty() {
-                        self.prepare_argument_loan(&receiver.0, &receiver.1);
+                    // A consumed receiver moves once the arguments are
+                    // evaluated, so they may still read it (§12.11).
+                    if !args.is_empty() {
+                        if application.consumes_receiver {
+                            self.prepare_moved_argument(&receiver.0, &receiver.1);
+                        } else {
+                            self.prepare_argument_loan(&receiver.0, &receiver.1);
+                        }
                     }
                     let applied_sig = self.apply_instantiated_call_signature_with_assoc(
                         &application,
@@ -2882,6 +2885,10 @@ impl Checker {
                         None,
                     );
                     self.settle_prepared_inputs(prepared_depth);
+                    if application.consumes_receiver {
+                        *receiver_transfer_recorded = true;
+                        self.record_value_transfer(&receiver.0, &receiver.1);
+                    }
                     applied_sig.return_type
                 } else {
                     for arg in args {

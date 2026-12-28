@@ -569,6 +569,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
     makes a loop quadratic (about 1.5 million instructions growing to
     140 million at 5,000 calls). Declare the parameter `consume`, as in
     `fn add(consume v: Bag, x: i64)`, to take the caller's value.
+  - A repeat `[x; n]` runs an authored `Clone` once for each element, or one
+    time fewer where `x` moves into an element at its last use. Whether an
+    element is copied from `x` or from another element is not specified, so
+    a `clone` that changes the value may leave the elements different.
   - `Vec`, `HashMap` and `HashSet` are copy-on-write: copies share one
     backing until a write detaches the changed level, so a plain-data
     element's `Clone` runs when a shared copy is first written, not at the
@@ -576,6 +580,29 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
     heap budget counts a retained backing once, and a write to a shared
     collection, including removing an end of a `Vec`, needs room for the
     replacement.
+- `into_iter()` on a vector that is still used afterwards runs the element's
+  authored `Clone` once for each item it yields. 0.14.0 yielded those items
+  without running it.
+- A value that holds an `Rc` or `Weak` and has no authored `Clone`, such as a
+  record with an `Rc` field, is no longer moved out of a variable when the
+  body binds a copy of it at its last read, as in `let b = a;`. `a` stays a
+  holder until its scope ends, so the count is one higher there and a
+  resource it shares closes later. Handing the value to a `consume`
+  parameter, a collection, a `match` on its enum variant or back to its own
+  variable still moves it. A tuple, record, nested-payload or `let` pattern
+  copies the parts it binds, and the variable keeps its value until its
+  scope ends.
+- A record literal's `..base` is evaluated before its fields, wherever it is
+  written. It used to be evaluated after them, so a field that printed or
+  changed the base's variable ran first. A base moved out of a variable,
+  because a field it supplies has no copy, still moves last.
+- An authored `Clone` runs less often in calls: not for an argument that a
+  later argument leaves alone, and not for a variable passed to a `consume`
+  parameter that a later argument reads. Its side effects no longer appear
+  there.
+- A destructuring `for` loop runs an authored `Clone` at most once per item,
+  and not at all over a collection it consumes, where it used to run two or
+  three times.
 - **A resource passed to a `consume self` trait default closes when the
   default returns**, not when the caller's binding leaves scope. Move work
   that needs it open before the call or into the default.
@@ -694,6 +721,41 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 - **Bounded `#[max_heap]` budgets** may need room: the largest `CodecError`
   payload grew by eight bytes, so a generator's
   `Result<i64, CodecError>` output slot costs 24 bytes.
+
+- **`lines()` on a transport reports invalid UTF-8.** `lines()` on a file,
+  socket or child stream yields `.Err(IoError.InvalidUtf8(error))` for a line
+  that is not UTF-8 and then ends. It used to fault the reading task. A loop
+  that relied on the fault to stop must handle the `.Err`.
+- **`f32` decoding refuses out-of-range numbers.** `json.decode<f32>`,
+  `cbor.decode<f32>`, `msgpack.decode<f32>` and the other decoders refuse a
+  finite number past the `f32` range with `.Err(DecodeError.Range)`. They used
+  to return `.Ok` with an infinity. Decode into `f64` to accept such numbers.
+- **Decompression reads every gzip member and refuses trailing bytes.**
+  `compress.gzip_decompress` returns the data of every member of a
+  multi-member file, and the output limit covers their sum. It used to return
+  the first member. `gzip_decompress`, `zlib_decompress` and
+  `deflate_decompress` refuse bytes after the compressed data as corrupt
+  input; they used to ignore them. Zero bytes after the last gzip member,
+  the padding of a block-padded `.tar.gz`, are still accepted, as GNU gzip
+  accepts them.
+- **`string.to_float()` rounds correctly.** Some results differ from 0.14 in
+  the last bit, `"0e400"` is `0.0` rather than NaN, `"5e-324"` is the least
+  subnormal rather than `0.0`, and an exponent of 13 or more digits gives an
+  infinity or zero instead of hanging or trapping.
+- **`stream.forward_io` reports a stopped write.** It returns
+  `IoError.TimedOut` when a write to the destination passes its deadline
+  partway through an item, and `IoError.Cancelled` when the write is
+  cancelled. It used to return success. A destination that closes still ends
+  forwarding without an error.
+- **A QUIC send stopped by a deadline resets the stream.** A `send` or
+  `send_timeout` that a deadline or cancellation stops resets the stream's
+  send side. Later sends on that stream fail and the peer sees a reset. Open a
+  new stream to send again.
+- **`frames(stream.Lines {})` limits a line to 1 MiB.** A line longer than
+  1,048,576 bytes before its newline is `CodecError.FrameTooLarge`, whether
+  or not its newline has arrived. A longer line used to be accepted, and one
+  that never ended was buffered without limit. Use `LengthPrefixed` or your
+  own codec for longer records.
 
 #### Command line and packages
 

@@ -286,16 +286,25 @@ pub(crate) unsafe fn supervisor_sys_dispatch_impl(
     if unsafe { (*sup).running.load(Ordering::Acquire) } == 0
         || (kind != HewSysMsg::GroupRestart && !crate::program_end::permits_restart())
     {
+        stall_note!(
+            "{} drops {kind:?}: stopped or past the cut",
+            supervisor_label(sup)
+        );
         // SAFETY: this dispatch owns the validated system envelope.
         unsafe { settle_stopped_child_event(kind, data, data_size) };
         return;
     }
+    stall_note!("{} takes {kind:?}", supervisor_label(sup));
 
     // SAFETY: the self actor retains its parent for this dispatch.
     let dispatch = SupervisorDispatch(unsafe { &*sup });
     dispatch.0.roster.lock_or_recover().dispatching = true;
     // SAFETY: this dispatch retains both parent and validated typed envelope.
     if unsafe { defer_construction_event(sup, kind, data, data_size) } {
+        stall_note!(
+            "{} defers {kind:?} to its construction",
+            supervisor_label(sup)
+        );
         return;
     }
 
@@ -2680,6 +2689,45 @@ pub(crate) mod tests {
             hew_supervisor_stop(sup);
         }
         wait_for_published_stops();
+    }
+
+    // The report is written once for a program, so the stall is forced in a
+    // process of its own.
+    #[cfg(all(feature = "stall-dump", not(miri)))]
+    #[test]
+    fn a_stall_report_is_followed_by_the_stall_dump() {
+        const CHILD: &str = "HEW_TEST_STALL_DUMP";
+        let _rt = crate::runtime_test_guard();
+        if std::env::var_os(CHILD).is_some() {
+            // SAFETY: this process owns the supervisor tree and exits with it.
+            unsafe {
+                let (sup, _child, _self_actor) = make_supervisor_with_child();
+                let group = group_with_a_stopped_sibling(sup);
+                (*sup).roster.lock_or_recover().pending_group_restart = Some(group);
+            }
+            let _ = crate::program_end::recover_stall(|| true);
+            crate::output::flush();
+            std::process::exit(0);
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "supervisor::lifecycle::tests::a_stall_report_is_followed_by_the_stall_dump",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "child exited with {}", child.status);
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        let report = stderr
+            .find("hew: program cannot finish")
+            .unwrap_or_else(|| panic!("no stall report in {stderr}"));
+        let dump = &stderr[report..];
+        assert!(
+            dump.contains("stall-dump: ") && dump.contains(": group failures=0 stopping=1 "),
+            "the dump shows the group the supervisor holds: {stderr}"
+        );
     }
 
     #[test]
@@ -5737,7 +5785,7 @@ pub(crate) enum GiveupChild {
 }
 
 /// A supervisor's display label: its type name and id.
-fn supervisor_label(sup: *mut HewSupervisor) -> String {
+pub(super) fn supervisor_label(sup: *mut HewSupervisor) -> String {
     // SAFETY: callers keep the supervisor live for this read.
     let type_name = unsafe { (*sup).type_name.as_deref() }.unwrap_or("supervisor");
     // SAFETY: callers keep the supervisor live for this read.

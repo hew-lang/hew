@@ -1,0 +1,4 @@
+// The module's first file declares nothing that collides.
+pub fn first() -> i64 {
+    1
+}

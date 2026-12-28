@@ -1226,7 +1226,15 @@ impl Checker {
                     "declaration `{name}` collides with the protected prelude binding `{name}`"
                 ),
             );
-            error.source_module = declaration_owner.map(str::to_string);
+            // A peer file of a directory module reports in that file.
+            let peer_file = self.current_item_source.as_ref().filter(|file| {
+                declaration_owner
+                    .and_then(|owner| self.module_source_paths.get(owner))
+                    .is_some_and(|files| files.contains(file))
+            });
+            error.source_module = self
+                .item_file_routing_token(declaration_owner, peer_file)
+                .or_else(|| declaration_owner.map(str::to_string));
             self.errors.push(error);
         }
         true
@@ -1249,7 +1257,8 @@ impl Checker {
                 continue;
             };
             let owner = module_id.dotted();
-            for (item, span) in &module.items {
+            let item_sources = module_graph.item_sources.get(&owner);
+            for (index, (item, span)) in module.items.iter().enumerate() {
                 let name = match item {
                     Item::Const(item) => Some(item.name.name.as_str()),
                     Item::TypeDecl(item) => Some(item.name.name.as_str()),
@@ -1267,7 +1276,12 @@ impl Checker {
                     | Item::ExternBlock(_) => None,
                 };
                 if let Some(name) = name {
+                    let previous = std::mem::replace(
+                        &mut self.current_item_source,
+                        item_sources.and_then(|files| files.get(index)).cloned(),
+                    );
                     self.reject_protected_prelude_declaration_for_owner(Some(&owner), name, span);
+                    self.current_item_source = previous;
                 }
             }
         }

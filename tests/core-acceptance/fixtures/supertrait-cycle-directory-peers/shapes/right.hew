@@ -1,0 +1,4 @@
+// A peer file holding the other half of the cycle and a recursive alias.
+pub trait Right: Left {}
+
+pub type Loop = Loop;

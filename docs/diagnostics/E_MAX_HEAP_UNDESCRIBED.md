@@ -7,7 +7,10 @@ Most opaque handles, such as sockets, files, patterns and a package's own FFI
 types, hold only foreign bookkeeping, which is outside the budget. A
 `stream.StreamPair` holds the two halves of a stream before they are taken
 apart, and values queued in them would go uncounted, so a bounded actor
-cannot keep one.
+cannot keep one. Nor can it keep a generic opaque type such as `Cell<T>` whose
+argument is not an actor type, since the handle may keep values of that type.
+An actor argument, as in `Publication<A>`, names only what the handle refers
+to.
 
 ## Example
 

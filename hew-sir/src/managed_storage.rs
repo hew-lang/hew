@@ -335,8 +335,12 @@ const RETAINING_OPAQUE: [hew_types::KnownDecl; 2] = [
 ];
 
 /// Whether `ty` is an opaque handle whose runtime state is foreign
-/// bookkeeping, outside every heap budget (spec 2.2). A non-generic opaque
-/// type is foreign unless the standard library names it as retaining values.
+/// bookkeeping, outside every heap budget (spec 2.2). An opaque type is
+/// foreign unless the standard library names it as retaining values, or it
+/// has a type argument that is not an actor: such an argument could name
+/// values the handle keeps. An actor argument names only the handle kind, as
+/// for `Publication<A>` and `Export<A>`, which keep an actor reference and
+/// node bookkeeping.
 fn foreign_opaque(ty: &ResolvedTy) -> bool {
     match ty {
         ResolvedTy::Named {
@@ -344,10 +348,17 @@ fn foreign_opaque(ty: &ResolvedTy) -> bool {
             args,
             is_opaque: true,
         } => {
-            args.is_empty()
-                && !RETAINING_OPAQUE
-                    .iter()
-                    .any(|known| head.id == known.nominal())
+            args.iter().all(|arg| {
+                matches!(
+                    arg,
+                    ResolvedTy::Named {
+                        head: TypeHead::Actor(_),
+                        ..
+                    }
+                )
+            }) && !RETAINING_OPAQUE
+                .iter()
+                .any(|known| head.id == known.nominal())
         }
         _ => false,
     }
@@ -746,5 +757,21 @@ mod tests {
         );
         let held = ResolvedTy::Tuple(vec![ResolvedTy::String, pair.clone()]);
         assert_eq!(undescribed_opaque(&module, &held), Some(pair));
+        let generic = |arg: ResolvedTy| ResolvedTy::Named {
+            head: hew_types::KnownDecl::Publication.head(),
+            args: vec![arg],
+            is_opaque: true,
+        };
+        let actor = ResolvedTy::Named {
+            head: TypeHead::Actor(hew_types::NominalHead::new(
+                hew_types::KnownDecl::Timer.nominal(),
+                "user.Worker",
+            )),
+            args: Vec::new(),
+            is_opaque: false,
+        };
+        assert_eq!(undescribed_opaque(&module, &generic(actor)), None);
+        let payload = generic(ResolvedTy::String);
+        assert_eq!(undescribed_opaque(&module, &payload), Some(payload.clone()));
     }
 }

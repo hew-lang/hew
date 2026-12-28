@@ -171,10 +171,12 @@
   or hashes a map or set it holds. Those values now count against its
   budget, and a refusal traps only that actor.
 - A `#[max_heap]` actor can hold any `#[opaque]` handle: a socket, file,
-  regex pattern, URL, child process, signing key or a package's own FFI type.
-  Spawning one used to fail with a bare `HeapExceeded` in the spawning code. A
-  field that can hold a `stream.StreamPair`, which keeps Hew values the budget
-  cannot see, is refused at compile time with `E_MAX_HEAP_UNDESCRIBED`. A TCP read
+  regex pattern, URL, child process, signing key, `Publication<A>` lease or a
+  package's own FFI type. Spawning one used to fail with a bare `HeapExceeded`
+  in the spawning code. A field that can hold a `stream.StreamPair`, which
+  keeps Hew values the budget cannot see, or a generic opaque type whose
+  argument is not an actor, is refused at compile time with
+  `E_MAX_HEAP_UNDESCRIBED`. A TCP read
   in such an actor takes at most what the actor can hold, so a reader that
   keeps one chunk live at a time drains any stream on a small budget.
 - `{:?}` renders a fixed array as `[1, 2, 3]`, on its own and inside records,

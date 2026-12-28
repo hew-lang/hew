@@ -440,6 +440,32 @@ fn bounded_actor_holds_foreign_handles_and_charges_their_results() {
     );
 }
 
+/// A bounded actor holds publication leases and publishes from its own
+/// handlers: a lease keeps an actor reference and node bookkeeping, not
+/// values of the actor type. WASI refuses the program (`node` in
+/// `wasm-capability-manifest.toml`).
+#[test]
+fn bounded_actor_holds_and_makes_publications() {
+    require_codegen();
+    let dir = tempdir();
+    let source = repo_root().join("tests/core-acceptance/cases/actor-owned-budget-publication.hew");
+    for level in ["0", "2"] {
+        let output = run(dir.path(), &source, &["--opt-level", level]);
+        assert!(
+            output.status.success() && output.stdout == b"20\n1\ntrue\n",
+            "O{level}: a bounded actor publishes like any other:\n{}",
+            describe_output(&output)
+        );
+    }
+    let refused = run(dir.path(), &source, &["--target", "wasm32-wasi"]);
+    assert!(
+        !refused.status.success()
+            && String::from_utf8_lossy(&refused.stderr).contains("E_TARGET_UNSUPPORTED"),
+        "WASI must refuse node operations:\n{}",
+        describe_output(&refused)
+    );
+}
+
 /// An opaque handle whose runtime state keeps Hew values the account cannot
 /// see is refused when a bounded actor declares a field of it, naming the
 /// actor, the field and the type, before anything runs. The same actor
@@ -485,6 +511,43 @@ fn main() {{
                 "`#[max_heap]` actor `Holder` cannot hold field `pair`: `std.stream.StreamPair`"
             ),
         "a bounded actor must refuse the field by name:\n{}",
+        describe_output(&refused)
+    );
+    // A generic opaque type whose argument is not an actor could keep values
+    // of that type, so it is refused the same way.
+    let generic = dir.path().join("generic.hew");
+    std::fs::write(
+        &generic,
+        r#"#[opaque]
+type Cell<T> {}
+
+extern "C" {
+    fn hew_deque_new() -> Cell<string>;
+}
+
+#[max_heap(4096)]
+actor Holder {
+    let cell: Cell<string>;
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+fn main() {
+    let holder = spawn Holder { cell: unsafe { hew_deque_new() } };
+    println(holder.ping().expect("ping"));
+}
+"#,
+    )
+    .expect("write generic holder");
+    let refused = run(dir.path(), &generic, &["--opt-level", "0"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success()
+            && stderr.contains("generic.hew:10:9: error[E_MAX_HEAP_UNDESCRIBED]")
+            && stderr.contains("cannot hold field `cell`: `Cell<string>`"),
+        "a bounded actor must refuse a generic opaque field by name:\n{}",
         describe_output(&refused)
     );
     let unbounded = dir.path().join("unbounded.hew");

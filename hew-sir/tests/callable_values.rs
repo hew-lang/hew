@@ -398,155 +398,229 @@ fn main() -> i64 {
     assert_eq!(receivers[0], receivers[1]);
 }
 
-/// A counting closure whose captures are all bit-copy may itself be a
-/// bit-copy value, and so may a record that holds only it. Calling a copy
-/// read from its place would advance the copy and leave the stored counter
-/// where it was.
-const COUNTING_HOLDER: &str = r"type Holder {
-    next: fn[var, clone]() -> i64;
+/// A value and an operation identity unused anywhere in `function`.
+fn fresh_ids(function: &hew_sir::SemFunction) -> (hew_sir::ValueId, hew_sir::OpId) {
+    let value = function
+        .params
+        .iter()
+        .map(|param| param.value.0)
+        .chain(function.blocks.iter().flat_map(|block| {
+            block.args.iter().map(|arg| arg.value.0).chain(
+                block
+                    .operations()
+                    .flat_map(|op| op.results.iter().map(|result| result.id.0)),
+            )
+        }))
+        .max()
+        .unwrap();
+    let op = function
+        .blocks
+        .iter()
+        .flat_map(|block| block.operations().map(|op| op.id.0))
+        .max()
+        .unwrap();
+    (hew_sir::ValueId(value + 1_000), hew_sir::OpId(op + 1_000))
+}
+
+/// The verifier's diagnostics for `module` must be exactly one, for `reason`.
+fn only_diagnostic_is(module: &SemModule, reason: &str) {
+    let found: Vec<String> = verify_module(module)
+        .iter()
+        .map(|diagnostic| format!("{diagnostic:?}"))
+        .collect();
+    assert!(
+        found.len() == 1 && found[0].contains(reason),
+        "expected only `{reason}`, found {found:#?}\n{}",
+        hew_sir::dump_sir(module)
+    );
+}
+
+const PREPARED_MUTATION: &str = "prepared mutable call differs from its checked receiver contract";
+
+/// A bit-copy record whose `var self` method is raced in a `select`. The
+/// prepared mutable call borrows `h.count` in place; a copy of it would take
+/// the step and leave the stored count unchanged.
+const COUNTING_SELECT: &str = r"type Count {
+    n: i64;
+}
+
+impl Count {
+    fn step_later(var self) -> i64 {
+        let amount = fork {
+            1
+        };
+        self.n = self.n + await amount;
+        self.n
+    }
+}
+
+type Holder {
+    count: Count;
 }
 
 fn main() -> i64 {
-    let count = 0;
-    var holder = Holder { next: || {
-        count = count + 1;
-        count
-    } };
-    holder.next()
+    var h = Holder { count: Count { n: 0 } };
+    let picked = select {
+        n from h.count.step_later() => n,
+    };
+    picked + h.count.n
 }
 ";
 
-/// The body with the indirect call, the value it calls, and where the
-/// operation that defines that value sits.
-fn counting_call(
-    module: &mut SemModule,
-) -> (&mut hew_sir::SemFunction, hew_sir::ValueId, usize, usize) {
-    let main = module
-        .functions
-        .iter_mut()
-        .find(|function| {
-            function
-                .blocks
-                .iter()
-                .any(|block| matches!(block.terminator, SemTerminator::IndirectCall { .. }))
-        })
-        .unwrap();
-    let callee = main
-        .blocks
-        .iter()
-        .find_map(|block| match &block.terminator {
-            SemTerminator::IndirectCall { callee, .. } => Some(callee.operand.value),
-            _ => None,
-        })
-        .unwrap();
-    let (block, op) = main
-        .blocks
-        .iter()
-        .enumerate()
-        .find_map(|(block, body)| {
-            body.ops
-                .iter()
-                .position(|op| op.results.iter().any(|result| result.id == callee))
-                .map(|op| (block, op))
-        })
-        .unwrap();
-    (main, callee, block, op)
+/// The place loan the prepared mutable call in `main` borrows its receiver
+/// from, located so a test can replace how that receiver is produced.
+struct ReceiverLoan<'m> {
+    function: &'m mut hew_sir::SemFunction,
+    block: usize,
+    op: usize,
 }
 
-fn refuses_mutable_invocation(module: &SemModule) -> bool {
-    verify_module(module).iter().any(|diagnostic| {
-        format!("{diagnostic:?}").contains("mutable invocation requires an owned receiver")
-    })
+impl<'m> ReceiverLoan<'m> {
+    fn find(module: &'m mut SemModule) -> Self {
+        let function = module
+            .functions
+            .iter_mut()
+            .find(|function| function.name == "__hew_fn_main")
+            .unwrap();
+        let mut receiver = function
+            .blocks
+            .iter()
+            .flat_map(hew_sir::SemBlock::operations)
+            .find_map(|op| match &op.kind {
+                SemOpKind::TaskInvoke {
+                    callee: hew_sir::InvocationCallee::Mutable { receiver, .. },
+                    ..
+                } => Some(receiver.operand.value),
+                _ => None,
+            })
+            .expect("the select arm prepares a mutable call");
+        // Follow value borrows back to the load of the stored field.
+        loop {
+            let (block, op) = function
+                .blocks
+                .iter()
+                .enumerate()
+                .find_map(|(index, block)| {
+                    block
+                        .ops
+                        .iter()
+                        .position(|op| op.results.iter().any(|result| result.id == receiver))
+                        .map(|op| (index, op))
+                })
+                .unwrap();
+            match &function.blocks[block].ops[op].kind {
+                SemOpKind::BeginBorrow { owner } => receiver = owner.value,
+                SemOpKind::LoadBorrow { .. } => {
+                    return Self {
+                        function,
+                        block,
+                        op,
+                    }
+                }
+                other => panic!("the receiver borrows a stored place, not {other:?}"),
+            }
+        }
+    }
+
+    fn loan(&self) -> &hew_sir::SemOp {
+        &self.function.blocks[self.block].ops[self.op]
+    }
+
+    fn place(&self) -> hew_sir::PlaceId {
+        let SemOpKind::LoadBorrow { place } = self.loan().kind else {
+            unreachable!()
+        };
+        place
+    }
+
+    /// An operation reading `place` by copy, with the loan's provenance.
+    fn copy(&self, place: hew_sir::PlaceId, ty: hew_types::ResolvedTy) -> hew_sir::SemOp {
+        let (value, op) = fresh_ids(self.function);
+        hew_sir::SemOp {
+            id: op,
+            results: vec![hew_sir::ValueDef {
+                id: value,
+                ty,
+                own: hew_sir::OwnKind::None,
+            }],
+            kind: SemOpKind::LoadCopy { place },
+            provenance: self.loan().provenance.clone(),
+        }
+    }
+
+    /// Replace the loan with `ops`, the last of which defines the borrowed
+    /// value as a bit-copy value rather than a loan.
+    fn replace(self, mut ops: Vec<hew_sir::SemOp>) {
+        let loan = self.loan().results[0].clone();
+        let last = ops.last_mut().unwrap();
+        last.results = vec![hew_sir::ValueDef {
+            own: hew_sir::OwnKind::None,
+            ..loan.clone()
+        }];
+        self.function.blocks[self.block]
+            .ops
+            .splice(self.op..=self.op, ops);
+        self.end_no_loan(loan.id);
+    }
+
+    fn end_no_loan(self, value: hew_sir::ValueId) {
+        for block in &mut self.function.blocks {
+            block.ops.retain(
+                |op| !matches!(&op.kind, SemOpKind::EndBorrow { borrow } if borrow.value == value),
+            );
+        }
+    }
 }
 
 #[test]
 fn a_mutable_call_on_a_copy_read_from_a_place_is_refused() {
-    let mut module = lower_source(COUNTING_HOLDER);
-    assert!(!refuses_mutable_invocation(&module));
-    let (main, _, block, op) = counting_call(&mut module);
-    let load = &mut main.blocks[block].ops[op];
-    let SemOpKind::LoadBorrow { place } = load.kind else {
-        panic!("a mutable field call borrows its stored owner");
-    };
-    load.kind = SemOpKind::LoadCopy { place };
-    for result in &mut load.results {
-        result.own = hew_sir::OwnKind::None;
-    }
-    assert!(refuses_mutable_invocation(&module));
+    let mut module = lower_source(COUNTING_SELECT);
+    let loan = ReceiverLoan::find(&mut module);
+    let copy = loan.copy(loan.place(), loan.loan().results[0].ty.clone());
+    loan.replace(vec![copy]);
+    only_diagnostic_is(&module, PREPARED_MUTATION);
 }
 
 #[test]
 fn a_mutable_call_on_a_part_of_a_copy_read_from_a_place_is_refused() {
     // Taking a bit-copy holder apart does not make its part an owner: the
     // part still belongs to the copy read from the place.
-    let mut module = lower_source(COUNTING_HOLDER);
-    let (main, callee, block, op) = counting_call(&mut module);
-    let (shape, holder_ty) = main
-        .blocks
+    let mut module = lower_source(COUNTING_SELECT);
+    let loan = ReceiverLoan::find(&mut module);
+    let places = &loan.function.places;
+    let hew_sir::PlaceOrigin::Aggregate {
+        base: hew_sir::PlaceBase::Place(holder),
+        shape,
+        ..
+    } = places
         .iter()
-        .flat_map(|block| &block.ops)
-        .find_map(|op| match (&op.kind, op.results.as_slice()) {
-            (SemOpKind::AggregateMake { shape, .. }, [result]) => Some((*shape, result.ty.clone())),
-            _ => None,
-        })
-        .expect("the holder is built from its closure");
-    let holder = main
-        .places
+        .find(|decl| decl.id == loan.place())
+        .unwrap()
+        .origin
+    else {
+        panic!("the field is a part of the holder's place");
+    };
+    let holder_ty = places
         .iter()
-        .find(|place| place.ty == holder_ty)
-        .expect("the holder has a place")
-        .id;
-    let copy = hew_sir::ValueId(
-        main.blocks
-            .iter()
-            .flat_map(|block| block.ops.iter().flat_map(|op| &op.results))
-            .map(|result| result.id.0)
-            .chain(
-                main.blocks
-                    .iter()
-                    .flat_map(|block| &block.args)
-                    .map(|arg| arg.value.0),
-            )
-            .max()
-            .unwrap()
-            + 1_000,
-    );
-    let part_op = hew_sir::OpId(
-        main.blocks
-            .iter()
-            .flat_map(|block| &block.ops)
-            .map(|op| op.id.0)
-            .max()
-            .unwrap()
-            + 1_000,
-    );
-    let load = &mut main.blocks[block].ops[op];
-    assert!(matches!(load.kind, SemOpKind::LoadBorrow { .. }));
-    let callee_ty = load.results[0].ty.clone();
-    let provenance = load.provenance.clone();
-    load.kind = SemOpKind::LoadCopy { place: holder };
-    load.results = vec![hew_sir::ValueDef {
-        id: copy,
-        ty: holder_ty,
-        own: hew_sir::OwnKind::None,
-    }];
-    main.blocks[block].ops.insert(
-        op + 1,
-        hew_sir::SemOp {
-            id: part_op,
-            results: vec![hew_sir::ValueDef {
-                id: callee,
-                ty: callee_ty,
-                own: hew_sir::OwnKind::None,
-            }],
-            kind: SemOpKind::Destructure {
-                shape,
-                aggregate: hew_sir::Operand { value: copy },
+        .find(|decl| decl.id == holder)
+        .unwrap()
+        .ty
+        .clone();
+    let copy = loan.copy(holder, holder_ty);
+    let (_, part) = fresh_ids(loan.function);
+    let part = hew_sir::SemOp {
+        id: hew_sir::OpId(part.0 + 1),
+        results: Vec::new(),
+        kind: SemOpKind::Destructure {
+            shape,
+            aggregate: hew_sir::Operand {
+                value: copy.results[0].id,
             },
-            provenance,
         },
-    );
-    assert!(refuses_mutable_invocation(&module));
+        provenance: copy.provenance.clone(),
+    };
+    loan.replace(vec![copy, part]);
+    only_diagnostic_is(&module, PREPARED_MUTATION);
 }
 
 #[test]

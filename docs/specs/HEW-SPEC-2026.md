@@ -6091,9 +6091,9 @@ Important current details:
   their partial ordering and use `sort_by(values, |a, b| math.total_cmp(a, b) < 0)`
   for IEEE 754 total order, preserving signed zeros and NaN payloads. The
   sign and payload of a NaN that a computation produces are not specified, and
-  can differ between builds and platforms, so `to_bits()` and the place
-  `total_cmp` gives such a NaN can too. `is_nan()` and the comparison
-  operators do not depend on them.
+  can differ between builds and platforms, so `to_bits()`,
+  `is_sign_negative()`, `math.copysign` and the place `total_cmp` gives such
+  a NaN can too. `is_nan()` and the comparison operators do not depend on them.
 - Assertions are one prelude builtin, `assert(condition)` or
   `assert(condition, message)`, desugared once in HIR. A failure reports the
   condition's source text; a comparison condition (`==`, `!=`, `<`, `<=`, `>`,

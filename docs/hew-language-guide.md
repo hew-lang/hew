@@ -5504,6 +5504,11 @@ Floats retain their ordinary partial ordering and do not satisfy `Ord`.
 precedes positive zero, and NaN signs and payloads participate in the ordering.
 Use the explicit comparator above when sorting floats in this order.
 
+The sign and payload of a NaN that a computation produces are not specified and
+can differ between builds and platforms. Where such a NaN sorts under
+`total_cmp`, and what `to_bits()`, `is_sign_negative()` and `math.copysign`
+report for it, can differ too; `is_nan()` and the comparison operators do not.
+
 ### std.random — pseudo-random number generation
 
 ```hew

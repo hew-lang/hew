@@ -8759,6 +8759,12 @@ waits for the peer's acknowledgement, and a value of a local actor type can
 name a remote pid, so `link` and `monitor` may suspend and a deferred action
 cannot call them. `unlink` and `MonitorRef.close()` return at once.
 
+Once `unlink(pid)` returns, no link the caller had to `pid` can crash it or run
+its `#[on(link)]` hook, even if the target crashed first and the notice is still
+queued. For a supervised role this covers every occupant the caller linked to
+through the role. Links to other actors, monitors and supervision are not
+affected, and linking again starts a new link.
+
 A `DOWN` reports every end. A link reports only a crash, and a remote link
 also a partition: a target that stops or is terminated, before or after the
 `link`, sends its linked actors nothing, whether it is local or remote. A supervised role with no current child answers
@@ -11527,7 +11533,8 @@ The node reads these deployment settings once at startup.
 - `HEW_NODE_GRANT_LIMIT` sets the maximum simultaneous grants per recipient
   node identity (default 64, capped at 255). Lookup grants and explicit
   session exports share the node's 256 slots. Opening another connection
-  does not increase a recipient's quota.
+  does not increase a recipient's quota. The end of a recipient's session
+  frees its grants.
 
 Both settings accept positive 32-bit unsigned integers. Missing, malformed
 or zero values select the defaults. Only after visibility and type admission

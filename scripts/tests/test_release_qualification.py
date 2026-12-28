@@ -46,7 +46,7 @@ def run_bash(
 
 class QualificationInputs(unittest.TestCase):
     def test_linux_qualification_requires_the_complete_matrix(self) -> None:
-        guard = step_script("Require both Linux suites")
+        guard = step_script("Require every Linux x86_64 partition")
         with tempfile.TemporaryDirectory() as tmp:
             for result in ("success", "failure", "skipped", "cancelled", ""):
                 with self.subTest(result=result):

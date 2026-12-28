@@ -343,6 +343,8 @@ type SystemMessage =
       target: NotificationTargetPayload;
       fault: Fault;
       crashKind: CrashKindRole;
+      /** The role the receiver linked through, so `unlink` can match it. */
+      linkedRole: bigint | undefined;
     }
   | {
       kind: "down";
@@ -386,7 +388,8 @@ interface ActorInstance {
   state: VmValue;
   mailbox: ActorMessage[];
   sysMailbox: SystemMessage[];
-  links: Set<string>;
+  /** Linked actor ids, with the role each link was made through, if any. */
+  links: Map<string, bigint | undefined>;
   monitors: Array<{ refId: bigint; watcherId: string }>;
   endOutcome?: {
     reason: "Stopped" | "Terminated" | "Crashed";
@@ -7466,7 +7469,7 @@ class ExecutorV1 {
           },
           mailbox: [],
           sysMailbox: [],
-          links: new Set(),
+          links: new Map(),
           monitors: [],
           timers: new Set(),
           disposals: [],
@@ -10894,12 +10897,13 @@ class ExecutorV1 {
   }
 
   private propagateExitToLinks(actor: ActorInstance): void {
-    const linked = [...actor.links];
+    const linked = [...actor.links.keys()];
     actor.links.clear();
     const end = actor.endOutcome;
     for (const otherId of linked) {
       const other = this.actors.live.get(otherId);
       if (!other) continue;
+      const linkedRole = other.links.get(actor.id);
       other.links.delete(actor.id);
       if (end?.reason === "Crashed") {
         this.deliverSystemMessage(other, {
@@ -10907,6 +10911,7 @@ class ExecutorV1 {
           target: { kind: "local", serial: actor.identity },
           fault: this.linkedExitFault(end.fault),
           crashKind: end.crashKind,
+          linkedRole,
         });
       }
     }
@@ -11116,6 +11121,41 @@ class ExecutorV1 {
     };
   }
 
+  /**
+   * Remove the links `current` has to a target and the exits they have already
+   * queued. A role stands for every occupant the caller linked through it.
+   */
+  private unlinkTarget(current: ActorInstance, target: VmValue): void {
+    const observed = this.observeTarget(target);
+    const role = this.observedRole(target);
+    const removed = new Set<string>();
+    if (observed.kind === "actor") removed.add(observed.actor.id);
+    if (role !== undefined) {
+      for (const [id, linkedRole] of current.links)
+        if (linkedRole === role) removed.add(id);
+    }
+    for (const id of removed) {
+      current.links.delete(id);
+      this.actors.live.get(id)?.links.delete(current.id);
+    }
+    const serial =
+      observed.kind === "actor" ? observed.actor.identity : undefined;
+    current.sysMailbox = current.sysMailbox.filter(
+      (msg) =>
+        msg.kind !== "exit" ||
+        !(
+          (role !== undefined && msg.linkedRole === role) ||
+          (msg.target.kind === "local" && msg.target.serial === serial)
+        ),
+    );
+  }
+
+  private observedRole(target: VmValue): bigint | undefined {
+    return "id" in target && this.roles.has(target.id)
+      ? this.roleObservationId(target.id)
+      : undefined;
+  }
+
   private handleLocalObservation(
     act: Activation,
     term: Extract<TermV1, { op: "actor.call" }>,
@@ -11132,11 +11172,7 @@ class ExecutorV1 {
     const current = act.context.actor;
     if (kind === "unlink") {
       if (!current) return UNIT;
-      const observed = this.observeTarget(args[0]!);
-      if (observed.kind === "actor") {
-        current.links.delete(observed.actor.id);
-        observed.actor.links.delete(current.id);
-      }
+      this.unlinkTarget(current, args[0]!);
       return UNIT;
     }
     if (kind === "link") {
@@ -11146,6 +11182,7 @@ class ExecutorV1 {
         ]);
       }
       const observed = this.observeTarget(args[0]!);
+      const linkedRole = this.observedRole(args[0]!);
       if (observed.kind === "vacant") {
         if (observed.end.reason === "Crashed") {
           this.deliverSystemMessage(current, {
@@ -11153,6 +11190,7 @@ class ExecutorV1 {
             target: { kind: "role", roleId: observed.roleId },
             fault: this.linkedExitFault(observed.end.fault),
             crashKind: observed.end.crashKind,
+            linkedRole,
           });
         }
       } else if (observed.actor.id !== current.id) {
@@ -11163,6 +11201,7 @@ class ExecutorV1 {
             target: { kind: "local", serial: targetActor.identity },
             fault: this.linkedExitFault(targetActor.crashing),
             crashKind: faultCrashKindRole(targetActor.crashing),
+            linkedRole,
           });
         } else if (targetActor.endOutcome) {
           if (targetActor.endOutcome.reason === "Crashed") {
@@ -11171,11 +11210,14 @@ class ExecutorV1 {
               target: { kind: "local", serial: targetActor.identity },
               fault: this.linkedExitFault(targetActor.endOutcome.fault),
               crashKind: targetActor.endOutcome.crashKind,
+              linkedRole,
             });
           }
         } else {
-          current.links.add(targetActor.id);
-          targetActor.links.add(current.id);
+          const existing = current.links.get(targetActor.id);
+          current.links.set(targetActor.id, existing ?? linkedRole);
+          if (!targetActor.links.has(current.id))
+            targetActor.links.set(current.id, undefined);
         }
       }
       return this.variant(term.result_shape, "ResultOk", [UNIT]);

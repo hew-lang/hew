@@ -89,6 +89,9 @@
 - Closing a monitor just as its node reconnects no longer leaves the peer
   counting a watcher that is gone. The close could be sent before the
   monitor's repeated registration, which nothing then took back.
+- **Registry packages with Rust code compile once.** Every `hew run` compiled
+  their crate and all its dependencies again. When the installed Rust version is
+  wrong, the error now names a fix you can apply.
 
 ## [0.15.0-rc1] - 2026-12-27
 

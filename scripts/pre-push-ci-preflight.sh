@@ -7,6 +7,7 @@
 
 set -Eeuo pipefail
 
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
@@ -16,18 +17,32 @@ say() { echo "pre-push: $*" >&2; }
 # a deleted ref has an all-zero local sha.
 head=""
 refs=0
+pushed=""
 if [ ! -t 0 ]; then
-    while read -r _ local_sha _ _; do
+    pushed="$(cat)"
+    while read -r _ local_sha _; do
+        [ -n "$local_sha" ] || continue
         refs=$((refs + 1))
         case "$local_sha" in
-            *[!0]*) head="$local_sha" ;;
+        *[!0]*) head="$local_sha" ;;
         esac
-    done
+    done <<<"$pushed"
 fi
 if [ "$refs" -gt 0 ] && [ -z "$head" ]; then
     exit 0
 fi
 head="${head:-HEAD}"
+
+# The installed hook is the main checkout's copy, whichever worktree or branch
+# is pushed. Hand over to the branch's own copy, which matches its tools.
+if [ ! -f hew-testutil/src/push_plan.rs ]; then
+    say "this branch is older than the pre-push checks; run \`git merge origin/main\` and re-push."
+    exit 1
+fi
+own="$REPO_ROOT/scripts/pre-push-ci-preflight.sh"
+if ! [ "$own" -ef "$self" ]; then
+    exec bash "$own" "$@" <<<"$pushed"
+fi
 
 if ! base="$(git merge-base origin/main "$head" 2>/dev/null)"; then
     say "no origin/main to compare with; run \`git fetch origin main\` and re-push."
@@ -37,36 +52,49 @@ fi
 say "commit messages"
 python3 scripts/check-commit-msg.py --range "$base..$head"
 
-say "cargo fmt --all -- --check"
-if ! cargo fmt --all -- --check; then
-    say "cargo fmt failed; run \`cargo fmt --all\` and re-push."
-    exit 1
-fi
-
-say "shell script syntax and style"
-make --no-print-directory shell-script-lint
-
-say "GitHub Actions syntax and expressions"
-make --no-print-directory actionlint
-
 plan="$(git diff --no-renames --name-only "$base" "$head" |
     cargo run --quiet -p hew-testutil --bin test-plan -- push)"
 planned() { printf '%s\n' "$plan" | sed -n "s/^$1=//p"; }
 
+logs="$(mktemp -d)"
+pids=()
+names=()
+trap 'rm -rf "$logs"' EXIT
+trap 'kill ${pids[@]+"${pids[@]}"} 2>/dev/null; exit 130' INT TERM
+
+# start NAME COMMAND...: run a check beside the others and keep its output.
+start() {
+    names+=("$1")
+    shift
+    say "$*"
+    "$@" >"$logs/${#pids[@]}" 2>&1 &
+    pids+=("$!")
+}
+
+start "formatting (fix with \`cargo fmt --all\`)" cargo fmt --all -- --check
+start "shell scripts" make --no-print-directory shell-script-lint
+start "GitHub Actions workflows" make --no-print-directory actionlint
 clippy="$(planned clippy)"
 if [ -n "$clippy" ]; then
-    say "cargo clippy $clippy --tests"
     # shellcheck disable=SC2086 # the plan prints separate Cargo arguments
-    cargo clippy --quiet $clippy --no-deps --tests -- -D warnings
+    start "Clippy" cargo clippy --quiet $clippy --no-deps --tests -- -D warnings
+fi
+# The fuzz crate has its own target directory, so this and Clippy do not wait
+# for each other's Cargo lock.
+if [ "$(planned fuzz_seeds)" = true ]; then
+    start "fuzz seeds (after a wire change, run \`HEW_FUZZ_WRITE_SEEDS=1 make fuzz-seeds-check\` and commit them)" \
+        make --no-print-directory fuzz-seeds-check
 fi
 
-if [ "$(planned fuzz_seeds)" = true ]; then
-    say "runtime fuzz seeds"
-    if ! make fuzz-seeds-check; then
-        say "after a wire change, run \`HEW_FUZZ_WRITE_SEEDS=1 make fuzz-seeds-check\` and commit the seeds."
-        exit 1
+failed=0
+for index in "${!pids[@]}"; do
+    if ! wait "${pids[$index]}"; then
+        failed=1
+        cat "$logs/$index" >&2
+        say "FAILED: ${names[$index]}"
     fi
-fi
+done
+[ "$failed" -eq 0 ] || exit 1
 
 # CI also checks the pull request's title, which becomes the commit on main.
 title=""

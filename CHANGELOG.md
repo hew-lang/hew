@@ -73,6 +73,9 @@
 - **The Windows installer keeps your PATH entries as they are.** It wrote out
   entries such as `%USERPROFILE%\bin` as fixed folders. Running it again when
   Hew is installed now adds Hew to your PATH if it is missing.
+- Closing a monitor just as its node reconnects no longer leaves the peer
+  counting a watcher that is gone. The close could be sent before the
+  monitor's repeated registration, which nothing then took back.
 
 ## [0.15.0-rc1] - 2026-12-27
 

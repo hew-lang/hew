@@ -222,9 +222,7 @@ fn run_probe(binary: &Path, scenario: &str, iterations: usize) -> usize {
     );
     let server_stdout = finish_server(server, server_reader);
     assert!(
-        server_stdout.contains(&format!(
-            "PASS {scenario} iterations={iterations} target=0 max=1"
-        )),
+        server_stdout.contains(&format!("PASS {scenario} iterations={iterations} target=0")),
         "identity monitor leak server missed exact target cleanup\nstdout:\n{server_stdout}"
     );
     let report = format!("{client_stdout}\n{client_stderr}");

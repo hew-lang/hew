@@ -680,7 +680,7 @@ fn reader_for(format: Format, bytes: &[u8]) -> *mut c_void {
 pub unsafe extern "C" fn hew_json_de_new(input: *const c_void) -> *mut c_void {
     // SAFETY: the generated JSON decode walk supplies a borrowed string slot.
     let text = unsafe { string_as_str(*input.cast::<*const HewString>()) };
-    reader_result(Source::json(text.as_bytes()))
+    reader_result(Source::json_str(text))
 }
 
 fn reader_result(source: Result<Source<'static>, DecodeError>) -> *mut c_void {
@@ -917,9 +917,9 @@ pub unsafe extern "C" fn hew_de_char(r: *mut c_void) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn hew_de_str(r: *mut c_void) -> *mut HewString {
     // SAFETY: per contract.
-    unsafe { reader(r) }
-        .pull(None, |source| source.read_str().map(Some))
-        .map_or(core::ptr::null_mut(), |text| string_from_str(&text))
+    unsafe { reader(r) }.pull(core::ptr::null_mut(), |source| {
+        source.with_str(string_from_str)
+    })
 }
 
 /// Write owned bytes to `out`; empty after a failure.

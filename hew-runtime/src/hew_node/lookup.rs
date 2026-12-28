@@ -393,11 +393,33 @@ impl RemoteLookup {
         self.attempts[0].pending.request_id
     }
 
+    #[cfg(test)]
+    pub(super) fn requests_for_test(&self) -> Vec<u64> {
+        self.attempts
+            .iter()
+            .map(|attempt| attempt.pending.request_id)
+            .collect()
+    }
+
+    /// Ready once a peer grants a valid offer or every peer has answered. A
+    /// grant that does not decode or verify counts as that peer declining, so
+    /// one faulty peer cannot end a lookup another peer can still answer.
     pub(super) fn ready(&self) -> bool {
         let mut complete = true;
         for attempt in &self.attempts {
             match attempt.pending.outcome.lock_or_recover().as_ref() {
-                Some(reply) if reply.status == ReplyStatus::Success => return true,
+                Some(reply) if reply.status == ReplyStatus::Success => {
+                    if granted_offer(
+                        reply,
+                        attempt.lease.as_ref(),
+                        self.recipient,
+                        self.required.as_ref(),
+                    )
+                    .is_ok()
+                    {
+                        return true;
+                    }
+                }
                 None => complete = false,
                 Some(_) => {}
             }
@@ -420,11 +442,29 @@ impl RemoteLookup {
                 error = select_lookup_error(error, reply.ask_error);
                 continue;
             }
-            let offer = envelope::decode_service_offer_payload(&reply.data)
-                .map_err(|_| AskError::DecodeFailure)?;
+            let offer = match granted_offer(
+                &reply,
+                attempt.lease.as_ref(),
+                self.recipient,
+                self.required.as_ref(),
+            ) {
+                Ok(offer) => offer,
+                Err(declined) => {
+                    // A grant that does not decode, or is not addressed to
+                    // this lookup, ranks below the errors a lookup reports,
+                    // so record which peer sent it.
+                    let issuer = attempt.lease.as_ref().map_or_else(
+                        || "an unknown peer".to_owned(),
+                        |lease| format!("peer {}", lease.issuer.node_id),
+                    );
+                    crate::set_last_error(format!(
+                        "remote lookup: declined the grant from {issuer}: {declined:?}"
+                    ));
+                    error = select_lookup_error(error, declined);
+                    continue;
+                }
+            };
             let mut lease = attempt.lease.take().ok_or(AskError::StaleRef)?;
-            let required = self.required.as_ref().ok_or(AskError::Refused)?;
-            verify(&offer, &lease, self.recipient, required)?;
             lease.acquired = true;
             let owner = lease.owner.clone().ok_or(AskError::StaleRef)?;
             let descriptor = ImportedService::import(owner, offer, Some(lease));
@@ -433,6 +473,21 @@ impl RemoteLookup {
         }
         Err(error)
     }
+}
+
+/// The offer a granted reply carries, verified against the lookup's lease,
+/// recipient and required contract.
+fn granted_offer(
+    reply: &ReplyOutcome,
+    lease: Option<&LookupLease>,
+    recipient: NodeSessionIdentity,
+    required: Option<&Contract>,
+) -> Result<ServiceOfferPayload, AskError> {
+    let offer =
+        envelope::decode_service_offer_payload(&reply.data).map_err(|_| AskError::DecodeFailure)?;
+    let lease = lease.ok_or(AskError::StaleRef)?;
+    verify(&offer, lease, recipient, required.ok_or(AskError::Refused)?)?;
+    Ok(offer)
 }
 
 fn lookup_error_priority(error: AskError) -> u8 {

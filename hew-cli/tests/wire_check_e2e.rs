@@ -1083,6 +1083,44 @@ fn service_payloads_are_named_by_their_declaration_alone() {
 }
 
 #[test]
+fn wire_emit_leaves_out_skipped_fields_and_the_types_only_they_name() {
+    let root = support::tempdir();
+    for module in ["orders", "audit"] {
+        std::fs::write(
+            root.path().join(format!("{module}.hew")),
+            "#[wire] pub type Event { value: i64 @1; }",
+        )
+        .unwrap();
+    }
+    let path = root.path().join("server.hew");
+    std::fs::write(
+        &path,
+        r"import orders; import audit;
+#[wire] type Carrier { order: orders.Event @1; #[serial(skip)] cache: Option<audit.Event> @2; }
+actor Store { #[wire] receive fn put(value: Carrier) -> i64 { value.order.value } }
+",
+    )
+    .unwrap();
+    let output = Command::new(hew_binary())
+        .args(["wire", "emit"])
+        .arg(&path)
+        .args(["--actor", "Store"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    let source = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        source.contains("order: Event @1") && !source.contains("cache"),
+        "{source}"
+    );
+}
+
+#[test]
 fn large_actor_needs_an_encodable_contract_only_for_peer_operations() {
     use std::fmt::Write as _;
     let root = support::tempdir();

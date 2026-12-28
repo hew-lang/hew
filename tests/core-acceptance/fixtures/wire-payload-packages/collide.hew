@@ -1,5 +1,5 @@
-import "orders/event.hew" as orders;
-import "audit/event.hew" as audit;
+import "orders/records.hew" as orders;
+import "audit/records.hew" as audit;
 
 // Neither package's `Event` can be renamed here.
 actor Store {

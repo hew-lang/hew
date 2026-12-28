@@ -1,6 +1,6 @@
 import std.encoding.cbor;
-import "orders/event.hew" as orders;
-import "audit/event.hew" as audit;
+import "orders/records.hew" as orders;
+import "audit/records.hew" as audit;
 
 // A copy of the dependency's type under a name of our own. Converting at
 // the handler keeps `audit.Event` out of the service contract.

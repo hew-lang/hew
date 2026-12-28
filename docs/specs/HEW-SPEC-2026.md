@@ -10579,7 +10579,8 @@ is compatible at admission;
 declaration name, without its module and whatever other operations the
 service has, and one contract cannot reach two types with the same name:
 a contract that reaches both `orders.Event` and `audit.Event` is refused at
-compile time (`E_WIRE_SERVICE_CONTRACT`).
+compile time (`E_WIRE_SERVICE_CONTRACT`). A `#[serial(skip)]` field never
+reaches the contract, so the types only it names are not counted.
 A breaking difference is refused with a typed error before any handler or
 interceptor runs: `LookupError.TypeMismatch` at lookup, and the
 incompatible-offer error at a session offer (HEW-DIST-SPEC §7.1). A handle

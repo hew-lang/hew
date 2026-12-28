@@ -272,7 +272,8 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   types by module path, so adding the second type renamed the first for every
   existing client and broke its lookup. Give the types distinct names, such as
   `AuditEvent`. For a dependency's type, declare a `#[wire]` copy of it under
-  another name and convert where it is used.
+  another name and convert where it is used. A `#[serial(skip)]` field's type
+  does not count.
 - **Mailboxes are bounded by default.** An actor without a `mailbox`
   declaration queues at most 1,024 messages and parks at most 1,024 callers;
   both were unbounded. Keep `mailbox 256;` for equal limits or

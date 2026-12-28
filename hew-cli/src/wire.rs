@@ -353,42 +353,45 @@ fn service_signatures(
         if !local && (protocol.is_interface || protocol.wire_owner.is_none()) {
             continue;
         }
+        let decl = facts
+            .context()
+            .declarations()
+            .get(&nominal)
+            .ok_or("missing service declaration")?;
+        let args = protocol
+            .service_interface
+            .as_ref()
+            .map_or(&[][..], |(_, args)| args.as_slice());
+        // A concrete service is named by what its contract emits; a generic
+        // family by the members it encodes.
         let mut payloads = Payloads::default();
         for handler in protocol.handlers.iter().filter(|h| h.wire) {
-            for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
-                payloads.collect(ty, &facts);
-            }
-        }
-        for handler in protocol.handlers.iter().filter(|h| h.wire) {
-            if published
-                .is_some_and(|operations| !operations.contains_key(&handler.wire_declaration))
-            {
-                continue;
-            }
-            for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
-                module.payloads.collect(ty, &facts);
-            }
-            let decl = facts
-                .context()
-                .declarations()
-                .get(&nominal)
-                .ok_or("missing service declaration")?;
-            let signature = if decl.type_params.is_empty() {
-                let args = protocol
-                    .service_interface
-                    .as_ref()
-                    .map_or(&[][..], |(_, args)| args.as_slice());
-                let operation = facts.service_operation(
+            let mut reached = Payloads::default();
+            let operation = if decl.type_params.is_empty() {
+                Some(facts.service_operation(
                     handler,
                     args,
                     &handler.param_tys,
                     &handler.return_ty,
                     hew_types::PointerWidth::Bits64,
-                    &payloads,
-                )?;
-                ServiceSignature::new(handler, Some(operation), &[], module)?
+                    &mut reached,
+                )?)
             } else {
-                ServiceSignature::new(handler, None, &decl.type_params, module)?
+                for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
+                    reached.collect(ty, &facts);
+                }
+                None
+            };
+            payloads.extend(&reached);
+            if published
+                .is_some_and(|operations| !operations.contains_key(&handler.wire_declaration))
+            {
+                continue;
+            }
+            module.payloads.extend(&reached);
+            let signature = match operation {
+                Some(operation) => ServiceSignature::new(handler, Some(operation), &[], module)?,
+                None => ServiceSignature::new(handler, None, &decl.type_params, module)?,
             };
             let key = handler.wire_declaration.clone();
             if operations
@@ -398,6 +401,9 @@ fn service_signatures(
                 return Err(format!("ambiguous service operation `{key}`"));
             }
             operations.insert(key, signature);
+        }
+        if decl.type_params.is_empty() {
+            payloads.require_flat(defs)?;
         }
     }
     Ok(operations)
@@ -618,6 +624,7 @@ fn wire_data_program(
             projected_type(ty, defs, data.type_params.as_deref().unwrap_or_default())
         };
         let ty = declaration_type(id, facts)?;
+        let skipped = |index, field| skipped_member(facts, id, index, field);
         match data.kind {
             TypeDeclKind::Struct => {
                 let (_, fields) = facts.record_fields(&ty)?;
@@ -640,14 +647,19 @@ fn wire_data_program(
                     *doc_comment = None;
                     *ty = project(&resolved)?;
                 }
+                let mut index = 0;
+                data.body.retain(|_| {
+                    index += 1;
+                    !skipped(index - 1, None)
+                });
             }
             TypeDeclKind::Enum => {
                 let variants = facts.data_variants(&ty)?;
                 if variants.len() != data.body.len() {
                     return Err(format!("missing checked variants of `{name}`"));
                 }
-                for (member, resolved) in data.body.iter_mut().zip(variants) {
-                    let TypeBodyItem::Variant(variant) = member else {
+                for (index, (item, resolved)) in data.body.iter_mut().zip(variants).enumerate() {
+                    let TypeBodyItem::Variant(variant) = item else {
                         return Err(format!("expected variant in `{name}`"));
                     };
                     if variant.name.name.as_str() != resolved.name {
@@ -659,7 +671,9 @@ fn wire_data_program(
                         VariantKind::Struct(
                             fields
                                 .into_iter()
-                                .map(|(name, ty)| {
+                                .enumerate()
+                                .filter(|(field, _)| !skipped(index, Some(*field)))
+                                .map(|(_, (name, ty))| {
                                     Ok((hew_parser::ast::Ident::new(&name), project(&ty)?))
                                 })
                                 .collect::<Result<_, String>>()?,
@@ -680,6 +694,23 @@ fn wire_data_program(
         output.items.push((Item::TypeDecl(data), 0..0));
     }
     Ok(output)
+}
+
+/// A `#[serial(skip)]` member never crosses the wire, so the public copy
+/// leaves it out with whatever types it names.
+fn skipped_member(
+    facts: &TypeFactService,
+    id: hew_types::NominalId,
+    index: usize,
+    field: Option<usize>,
+) -> bool {
+    let layout = facts.context().serial_layout(id);
+    let member = layout.and_then(|layout| layout.members.get(index));
+    let member = match field {
+        Some(field) => member.and_then(|member| member.fields.get(field)),
+        None => member,
+    };
+    member.is_some_and(|member| member.flags & hew_codec::Member::SKIP != 0)
 }
 
 // Preserve generic binders and construct local references from the checked
@@ -790,8 +821,23 @@ fn public_interface(
                 handler.wire_declaration
             ));
         }
-        for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
-            needed.collect(ty, facts);
+        if actor.type_params.is_empty() {
+            let args = protocol
+                .service_interface
+                .as_ref()
+                .map_or(&[][..], |(_, args)| args.as_slice());
+            facts.service_operation(
+                handler,
+                args,
+                &handler.param_tys,
+                &handler.return_ty,
+                hew_types::PointerWidth::Bits64,
+                needed,
+            )?;
+        } else {
+            for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
+                needed.collect(ty, facts);
+            }
         }
         let project = |ty: &ResolvedTy| projected_type(ty, facts.defs(), &actor.type_params);
         let mut signature = method.clone();

@@ -492,7 +492,7 @@ impl Checker {
                     .or_default();
                 let previous_effect_body =
                     self.effect_graph.current_body.replace(effect_body.clone());
-                let capture_scope = self.begin_generator_captures();
+                let capture_scope = self.begin_generator_captures(false);
                 self.env.enter_initialization_boundary();
                 let body_ty = self.check_block(body, None);
                 self.env.exit_initialization_boundary();

@@ -1,0 +1,17 @@
+[[case]]
+id = "generator-send-unbounded-instances-reject"
+intent = "Generic recursion whose type argument grows without bound cannot prove its generator Send."
+source = "cases/generator-send-unbounded-instances-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 13
+column = 9
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 18
+column = 5

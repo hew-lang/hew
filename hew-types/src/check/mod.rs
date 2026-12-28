@@ -248,11 +248,13 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
         &self,
         body: &crate::ty::EffectBody,
     ) -> Option<std::borrow::Cow<'_, [ResolvedTy]>> {
-        self.checker
-            .registry
-            .generator_frame_types
-            .get(body)
-            .map(|frame| std::borrow::Cow::Owned(self.checker.resolved_generator_frame(frame)))
+        let registry = &self.checker.registry;
+        registry.generator_frame_types.get(body).map(|_| {
+            std::borrow::Cow::Owned(
+                self.checker
+                    .resolved_generator_frame(registry.resident_generator_frame(body)),
+            )
+        })
     }
 
     fn declared_type(
@@ -854,8 +856,11 @@ impl Checker {
             .with_generator_frames(
                 self.registry
                     .generator_frame_types
-                    .iter()
-                    .map(|(body, frame)| (body.clone(), self.resolved_generator_frame(frame)))
+                    .keys()
+                    .map(|body| {
+                        let frame = self.registry.resident_generator_frame(body);
+                        (body.clone(), self.resolved_generator_frame(frame))
+                    })
                     .collect(),
             )
             .with_impl_method_binders(self.impl_method_binders.clone())
@@ -3414,6 +3419,7 @@ impl Checker {
             closure_capture_facts: self.closure_capture_facts.clone(),
             generator_capture_facts: self.generator_capture_facts.clone(),
             generator_frame_sources: self.generator_frame_sources.clone(),
+            generator_alive_values: self.generator_alive_values.clone(),
             generator_frame: self.generator_frame.clone(),
             select_sources: self.select_sources.clone(),
             task_lifetimes: self.task_lifetimes.clone(),

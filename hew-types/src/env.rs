@@ -2761,14 +2761,21 @@ impl TypeEnv {
         self.scopes.len()
     }
 
-    /// The bindings of scopes at `floor` and deeper that still hold their
-    /// value on this path.
-    pub(crate) fn unmoved_bindings_from(&self, floor: usize) -> impl Iterator<Item = &Binding> {
+    /// The bindings of scopes at `floor` and deeper, with their scope depth
+    /// and name, whether or not they still hold their value on this path.
+    pub(crate) fn bindings_from(
+        &self,
+        floor: usize,
+    ) -> impl Iterator<Item = (usize, &Ident, &Binding)> {
         self.scopes
             .iter()
+            .enumerate()
             .skip(floor)
-            .flat_map(IndexMap::values)
-            .filter(|binding| !binding.is_moved)
+            .flat_map(|(depth, scope)| {
+                scope
+                    .iter()
+                    .map(move |(name, binding)| (depth, name, binding))
+            })
     }
 
     /// Check if `name` already exists in the current (innermost) scope.

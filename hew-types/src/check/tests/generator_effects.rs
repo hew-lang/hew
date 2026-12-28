@@ -305,21 +305,28 @@ fn generator_send_tracks_match_and_if_let_wildcard_scrutinees() {
         ),
         // While-let wildcard keeps unbound payload alive across yield.
         ("while let .Some(_) = mk_opt() { yield 1; break; }", true),
-        // Bound payload consumed before yield is accepted across match, if-let, while-let and place scrutinees.
+        // A bound payload is in scope for its whole arm, so it counts at a
+        // yield there even after the arm has consumed it.
         (
             "match mk_opt_res(3) { .Some(r) => { let n = eat(r); yield n; } .None => {} }",
-            false,
+            true,
         ),
         (
             "if let .Some(r) = mk_opt_res(3) { let n = eat(r); yield n; }",
-            false,
+            true,
         ),
         (
             "var i = 2; while let .Some(r) = mk_opt_res(i) { let n = eat(r); yield n; i -= 1; }",
-            false,
+            true,
         ),
         (
             "let o = mk_opt_res(3); match o { .Some(r) => { let n = eat(r); yield n; } .None => {} } yield 1;",
+            true,
+        ),
+        // Consuming the payload in a block of its own arm leaves nothing
+        // in scope at a later yield.
+        (
+            "let n = match mk_opt_res(3) { .Some(r) => eat(r), .None => 0 }; yield n;",
             false,
         ),
         // Payload-free .None arm holds nothing across yield.

@@ -21,6 +21,7 @@ pub(super) mod effect_solver;
 #[path = "effect_instances.rs"]
 mod instances;
 use effect_solver::{EffectProgress, EffectSolver};
+pub(in crate::check) use instances::{ConstructionContexts, Unproven};
 
 /// A checkpoint's solved dependency effects. A root resumes the solver from
 /// this progress and answers only its own bodies and calls.

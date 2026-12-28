@@ -157,9 +157,13 @@ pub struct TraitRegistry {
     ///
     /// The declaration-owned binders used by each structural member set.
     type_params: HashMap<crate::TypeHead, Vec<crate::ParamHead>>,
-    /// Unstarted captures and values resident at a yield, indexed by the
-    /// inferred generator's producer. Class and Send share this frame.
+    /// Unstarted captures and values resident or alive at a yield, indexed
+    /// by the inferred generator's producer.
     pub(crate) generator_frame_types: HashMap<crate::ty::EffectBody, Vec<Ty>>,
+    /// How many leading members of each frame are resident at a yield. The
+    /// rest are only alive there, in scope or in an unfinished statement,
+    /// and count for Send alone.
+    pub(crate) generator_frame_residents: HashMap<crate::ty::EffectBody, usize>,
 }
 
 /// One interned `(type, marker)` question. Derivation state is indexed by
@@ -919,6 +923,19 @@ impl TraitRegistry {
                 _ => false,
             },
         }
+    }
+
+    /// The frame members resident at a yield, which decide the value class.
+    pub(crate) fn resident_generator_frame(&self, body: &crate::ty::EffectBody) -> &[Ty] {
+        let frame = self
+            .generator_frame_types
+            .get(body)
+            .map_or(&[][..], Vec::as_slice);
+        let residents = self
+            .generator_frame_residents
+            .get(body)
+            .map_or(frame.len(), |residents| (*residents).min(frame.len()));
+        &frame[..residents]
     }
 
     /// Pair each recorded frame member with its type at this construction.

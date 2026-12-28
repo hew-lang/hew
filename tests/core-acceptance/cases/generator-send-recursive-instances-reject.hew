@@ -1,0 +1,50 @@
+// Each generic function builds a generator over its type parameter and then
+// reaches itself again with a type that is not Send. Every instance the
+// recursion builds is checked, whichever way it comes back round.
+fn need<T: Send>(consume _x: T) {}
+
+type Holder<T> {
+    x: T;
+}
+
+fn direct<T>(consume x: T, n: i64) {
+    need(gen { let _k = x; yield 1; });
+    if n > 0 { direct(Rc.new(1), n - 1); }
+}
+
+fn first<T>(consume x: T, n: i64) {
+    need(gen { let _k = x; yield 1; });
+    if n > 0 { second(1.5, n - 1); }
+}
+
+fn second<U>(consume _u: U, n: i64) {
+    first(Rc.new(1), n);
+}
+
+fn through_closure<T>(consume x: T, n: i64) {
+    need(gen { let _k = x; yield 1; });
+    let again = move || through_closure(Rc.new(1), n - 1);
+    if n > 0 { again(); }
+}
+
+trait Walk {
+    fn walk(consume self, n: i64);
+}
+
+impl<T> Walk for Holder<T> {
+    fn walk(consume self, n: i64) {
+        need(gen { let _k = self.x; yield 1; });
+        if n > 0 { Holder { x: Rc.new(1) }.walk(n - 1); }
+    }
+}
+
+fn through_trait<W: Walk>(consume w: W, n: i64) {
+    w.walk(n);
+}
+
+fn main() {
+    direct(1, 1);
+    first(1, 1);
+    through_closure(1, 1);
+    through_trait(Holder { x: 1 }, 1);
+}

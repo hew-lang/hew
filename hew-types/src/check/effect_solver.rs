@@ -534,6 +534,8 @@ pub(super) struct EffectSolver<'a> {
     /// Whether the calls of an instance on a refused chain reach the
     /// specialization bound, by its body and arguments.
     reaching: RefCell<HashMap<(crate::DefId, Arguments), bool>>,
+    /// The instances that construct each obligation's owner, once asked for.
+    constructed: Option<super::ConstructionContexts>,
 }
 
 impl<'a> EffectSolver<'a> {
@@ -653,6 +655,7 @@ impl<'a> EffectSolver<'a> {
             changed: VecDeque::new(),
             values: RefCell::new(values),
             reaching: RefCell::default(),
+            constructed: None,
         };
         // Seed roots before answering any query, so hash-map iteration cannot
         // change which suspending dependency supplies a diagnostic witness.
@@ -851,6 +854,14 @@ impl<'a> EffectSolver<'a> {
                     .borrow()
                     .expands(instance.values, previous.values)
             {
+                if previous.arguments == instance.arguments {
+                    if let Some(id) = self.widen_values(&mut instance) {
+                        return id;
+                    }
+                    // The widened instance is new: it is solved like any
+                    // other, and no ancestor's environment nests in its own.
+                    break;
+                }
                 expanding = true;
                 break;
             }
@@ -896,6 +907,31 @@ impl<'a> EffectSolver<'a> {
         id
     }
 
+    /// Replace the value environment of a recursive instance, which nests
+    /// its caller's, with the context-free one, and answer the instance
+    /// already interned there.
+    ///
+    /// Recursion that wraps a callback at each call, as in
+    /// `go(n - 1, move || f() + 1)`, binds its formal to a closure whose own
+    /// environment is the caller's, so each level has a new environment and
+    /// the instances never repeat. The context-free environment binds no
+    /// formal. A formal read in it resolves to every argument any call site
+    /// passes for that formal, each read again in the same environment
+    /// (`formal_sources` in `task_value_origins`). Every environment a call
+    /// chain can build binds a formal to one of those arguments, so the
+    /// callables this instance can reach include the ones any level of the
+    /// recursion reaches. Suspension only grows with the callables reached,
+    /// so the answer here is no less than at any level, and a formal with no
+    /// recorded argument still counts as waiting. The environment is finite,
+    /// so the recursion closes on this instance and the least fixed point
+    /// decides it. The type arguments stay as they are.
+    fn widen_values(&mut self, instance: &mut Instance) -> Option<usize> {
+        let mut values = self.values.borrow_mut();
+        let types = values.types(instance.values).clone();
+        instance.values = Checker::origin_type_environment(&types, 0, &mut values);
+        self.identities.get(instance).copied()
+    }
+
     fn mark(&mut self, id: usize, witness: String) {
         if self.nodes[id].witness.is_none() {
             self.nodes[id].witness = Some(witness);
@@ -915,7 +951,7 @@ impl<'a> EffectSolver<'a> {
                 // that edge; irrelevant arguments have already been erased.
                 self.mark(
                     id,
-                    "cleanup of recursively expanding type arguments".to_string(),
+                    "generic recursion with growing type arguments".to_string(),
                 );
                 continue;
             }
@@ -1109,6 +1145,35 @@ impl<'a> EffectSolver<'a> {
         }
     }
 
+    /// The instances that construct `owner`, and why they may not be all
+    /// of them. The table is built on the first question.
+    #[expect(
+        clippy::type_complexity,
+        reason = "one substitution and entry site for each constructing instance"
+    )]
+    fn owner_contexts(
+        &mut self,
+        owner: Option<&EffectBody>,
+    ) -> (
+        Vec<(Actuals, Option<(SpanKey, Option<String>)>)>,
+        Option<(super::Unproven, Option<(SpanKey, Option<String>)>)>,
+    ) {
+        let Some(owner) = owner else {
+            return (vec![(Actuals::new(), None)], None);
+        };
+        let constructed = self.constructed.get_or_insert_with(|| {
+            self.checker.construction_contexts(
+                self.graph,
+                self.graph
+                    .obligations
+                    .iter()
+                    .filter_map(|obligation| obligation.owner.clone()),
+            )
+        });
+        let (contexts, unproven) = constructed.of(owner);
+        (contexts.to_vec(), unproven.cloned())
+    }
+
     pub(super) fn obligation(
         &mut self,
         obligation: &super::SuspensionObligation,
@@ -1130,13 +1195,7 @@ impl<'a> EffectSolver<'a> {
                 )];
             }
         }
-        let contexts = obligation.owner.as_ref().map_or_else(
-            || vec![(Actuals::new(), None)],
-            |owner| {
-                self.checker
-                    .effect_construction_contexts(owner, self.graph, &mut HashSet::new())
-            },
-        );
+        let (contexts, unproven) = self.owner_contexts(obligation.owner.as_ref());
         let mut instances = Vec::new();
         let mut sites = BTreeMap::new();
         let scope = EffectScope::for_slot(&obligation.slot);
@@ -1197,6 +1256,12 @@ impl<'a> EffectSolver<'a> {
                 Some((key, source, witness))
             })
             .collect();
+        // An instance this could not list may wait.
+        if let Some((unproven, entered)) = unproven {
+            let (key, source) = entered
+                .unwrap_or_else(|| (obligation.key.clone(), obligation.source_module.clone()));
+            failures.push((key, source, unproven.reason().to_string()));
+        }
         failures.extend(
             self.interceptor_waits(sites)
                 .into_iter()

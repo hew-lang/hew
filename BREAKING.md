@@ -171,6 +171,26 @@ Left`, and longer or generic cycles such as `trait A<T>: B<T>` with `trait
 B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   what the traits share into a trait both extend.
 
+- **A generator is `Send` only if everything alive at a `yield` is.** That
+  covers each parameter, each binding whose scope contains the `yield`, and
+  each temporary of a statement that has not finished there. A binding counts
+  even when its value was moved away earlier in the same scope, so a generator
+  that hands its only `Rc` to a callee before the `yield`, or on one branch,
+  can no longer cross to a task or an actor (`E_NOT_SEND`). End the scope in a
+  block before the `yield`, as in
+  `let n = { let r = Rc.new(1); r.get() }; yield n;`. A binding that a
+  `yield r;` reads counts too: yield the result of a call instead, as in
+  `yield Rc.new(1);`.
+- **Generic recursion is checked in every instance it builds.** A generic
+  function that calls itself, directly or through another function, is
+  checked for `Send` and for waiting in each instance. `fn f<T>(consume x: T,
+  n: i64)` that sends a generator holding `x` and then calls
+  `f(Rc.new(1), n - 1)` is refused with `E_NOT_SEND`, and a callback that
+  waits in one such instance is refused where a `fn[nowait]` is expected.
+  When the instances cannot all be listed, the call is refused. Give the
+  recursive call a type that is `Send`, or move the part that sends or must
+  not wait into a function the recursion does not reach.
+
 #### Closures and captures
 
 - **A closure that takes a value with no copy out of its capture can run

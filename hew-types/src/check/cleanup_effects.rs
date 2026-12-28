@@ -270,6 +270,10 @@ impl Checker {
             &mut PatternDiscardSink::GeneratorCursors(&mut discards),
         );
         self.push_generator_cursors(discards);
+        self.note_generator_scrutinee_matched(&super::SpanKey::in_module(
+            &source.1,
+            self.current_module_idx,
+        ));
     }
 
     /// Record implicit releases for parts of an owned temporary that a pattern

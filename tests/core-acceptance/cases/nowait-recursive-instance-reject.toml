@@ -1,0 +1,12 @@
+[[case]]
+id = "nowait-recursive-instance-reject"
+intent = "A closure that waits in a recursive instance of a generic function is refused where a plain fn() is expected."
+source = "cases/nowait-recursive-instance-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 42
+column = 5

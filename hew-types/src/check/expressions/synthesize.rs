@@ -1399,7 +1399,12 @@ impl Checker {
         }
         let seen = self.generator_values_seen();
         self.synthesize_yield_operand(value, span);
-        self.note_generator_suspension(seen);
+        let operand = value.map(|(_, span)| SpanKey::in_module(span, self.current_module_idx));
+        self.note_generator_suspension(
+            seen,
+            operand.as_ref(),
+            &SpanKey::in_module(span, self.current_module_idx),
+        );
         Ty::Unit
     }
 

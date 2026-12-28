@@ -39,9 +39,28 @@
   manifests and checksums each installed registry package on every build. On
   Windows, a path dependency copied instead of linked may no longer hold a
   symbolic link or junction.
+- A generator is `Send` only if every value alive at a `yield` is, a binding
+  moved away earlier in its scope included, and generic recursion is checked
+  for `Send` and waiting in every instance it builds; when the instances
+  cannot all be listed, the call is refused.
 
 ### Fixed
 
+- A generic function that calls itself with a type that is not `Send` can no
+  longer send a generator, or start a task over one, that holds a value of
+  that type. Every instance the recursion builds is checked, through one
+  function, two, a closure or a trait method, and so is a callback passed
+  where a `fn[nowait]` is expected.
+- A generator that keeps a value alive at a `yield` on some path only, or in
+  a temporary of the statement around the `yield`, is no longer `Send` when
+  that value is not. The error names the binding, its type and the `yield`.
+- A recursive function that wraps its callback at each call, such as
+  `fold(n - 1, move |acc| k(acc + n))`, can be called from a `Display` impl,
+  a `close` method and a `#[nowait]` function when no callback waits. It was
+  refused as waiting.
+- A generator inside a closure or a `fork` body that takes a captured value,
+  or loops over a captured stream, compiles. The compiler used to stop with
+  an internal error.
 - `std.net.http.codec` reads the headers once per call. Parsing a small
   request takes about 85% fewer instructions, and a client that sends 64 KB of
   headers and then single bytes costs a server less than half the CPU it did.

@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-stop-overtakes-fired-restart"
+intent = "A stop of a transient role whose restart delay has passed, while its restart waits behind a sibling's restart, settles the role: the supervisor does not take the overtaken restart and its other children keep running."
+source = "cases/supervisor-stop-overtakes-fired-restart.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+
+[case.expected]
+stdout = "rebuild: 2\nsteady: running\nflaky: Dead\n"
+exit = 1

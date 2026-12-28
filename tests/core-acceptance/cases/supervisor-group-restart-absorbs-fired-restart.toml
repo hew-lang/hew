@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-group-restart-absorbs-fired-restart"
+intent = "A role's restart delay that passes while a group restart still waits on a sibling's stop hook is answered by the group: the budget is charged once and the supervisor keeps running."
+source = "cases/supervisor-group-restart-absorbs-fired-restart.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+
+[case.expected]
+stdout = "slow: running\nquick: running\nwinding: running\nstarts: 6\n"
+exit = 0

@@ -1,0 +1,66 @@
+import std.restart;
+
+// `stop(role)` reaches a transient role after its restart delay has passed,
+// while its restart waits for the supervisor behind a sibling's restart. The
+// stop settles the role: the supervisor does not take the restart it
+// overtook, its other children keep running, and the crash stays
+// unrecovered, so the program exits 1.
+actor Worker {
+    receive fn boom() { panic("fault"); }
+    receive fn get() -> i64 { 1 }
+}
+
+actor Gate {
+    var inits: i64 = 0;
+    receive fn init_count() -> i64 {
+        inits += 1;
+        inits
+    }
+}
+
+actor Rebuild {
+    init(gate: Gate, flaky: Worker) {
+        if gate.init_count().expect("gate") == 2 {
+            // The replacement waits past `flaky`'s delay on the same clock,
+            // so `flaky`'s restart is due while this restart is under way.
+            sleep(1s);
+            stop(flaky);
+        }
+    }
+    receive fn boom() { panic("fault"); }
+    receive fn get() -> i64 { 2 }
+}
+
+supervisor Farm(gate: Gate) {
+    intensity: 5 within 60s;
+    child flaky: Worker restart: transient backoff: restart.exponential(initial: 500ms, maximum: 500ms);
+    child steady: Worker;
+    child rebuild: Rebuild { gate: gate } wired_to: { flaky: flaky };
+}
+
+fn answer(worker: Worker) -> string {
+    match worker.get() {
+        .Ok(_) => "running",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let farm = spawn Farm { gate: gate };
+    let _ = farm.flaky.boom();
+    // The crash reaches the supervisor before its incarnation ends, so the
+    // supervisor rules on it before the later crash.
+    stopped(farm.flaky);
+    let _ = farm.rebuild.boom();
+    restarted(farm.rebuild);
+    let rebuilt = farm.rebuild.get().expect("rebuild");
+    println(f"rebuild: {rebuilt}");
+    println(f"steady: {answer(farm.steady)}");
+    println(f"flaky: {answer(farm.flaky)}");
+    stop(farm);
+    stopped(farm);
+    stop(gate);
+    stopped(gate);
+}

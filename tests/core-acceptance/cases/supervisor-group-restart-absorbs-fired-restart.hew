@@ -1,0 +1,71 @@
+import std.restart;
+
+// A group restart takes a role whose restart is waiting out its delay. The
+// delay passes while the group still waits on a sibling's stop hook, before
+// the group reaches that role. The group answers the role's crash: the
+// waiting restart neither brings the role back nor charges the budget, so
+// `intensity: 1` holds this one group restart and the supervisor keeps
+// running.
+actor Tally {
+    var starts: i64 = 0;
+    receive fn started() { starts += 1; }
+    receive fn total() -> i64 { starts }
+}
+
+actor Worker {
+    let tally: Tally;
+    #[on(start)]
+    fn start() { mailbox(tally).started().expect("tally"); }
+    receive fn fail() { panic("fault"); }
+    receive fn read() -> i64 { 7 }
+}
+
+actor Slow {
+    let tally: Tally;
+    #[on(start)]
+    fn start() { mailbox(tally).started().expect("tally"); }
+    #[on(stop)]
+    fn wind() {
+        // Past `slow`'s delay on the same clock: its restart is due while
+        // the group restart waits on this hook.
+        sleep(1s);
+    }
+    receive fn read() -> i64 { 7 }
+}
+
+supervisor Group(tally: Tally) {
+    strategy: one_for_all;
+    intensity: 1 within 60s;
+    child slow: Worker { tally: tally } restart: transient backoff: restart.exponential(initial: 500ms, maximum: 500ms);
+    child quick: Worker { tally: tally };
+    child winding: Slow { tally: tally } stop: 10s;
+}
+
+fn answer(value: Result<i64, ActorError>) -> string {
+    match value {
+        .Ok(_) => "running",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let group = spawn Group { tally: tally };
+    let _ = group.slow.fail();
+    // The crash reaches the supervisor before its incarnation ends, so the
+    // supervisor rules on it before the later crash.
+    stopped(group.slow);
+    let _ = group.quick.fail();
+    restarted(group.quick);
+    restarted(group.slow);
+    println(f"slow: {answer(group.slow.read())}");
+    println(f"quick: {answer(group.quick.read())}");
+    println(f"winding: {answer(group.winding.read())}");
+    let starts = tally.total().expect("tally");
+    println(f"starts: {starts}");
+    stop(group);
+    stopped(group);
+    stop(tally);
+    stopped(tally);
+}

@@ -72,11 +72,17 @@ The checker renders the handler declaration
 from declaration ownership; import aliases, local dispatch indices and
 absolute source paths are not wire identities. Compilation roots have no
 portable module prefix; shared protocol modules provide their declared path.
-Generic actors append their concrete type arguments in canonical form, using
-portable declaration ownership for named types (`Actor.handler<string>`).
-Distinct actor substitutions remain distinct even when their payload layouts
-are identical. The receiver resolves the
-identity within the target actor's registered codecs. Handler reordering and
+A generic actor's handler declaration carries no type arguments: every
+instantiation sends `Actor.handler`. The concrete arguments belong to the
+service contract, whose signature for each operation lists the actor's type
+`arguments` in canonical form beside its `request` types, `reply` type and
+declared failure (`fails`). Portable declaration ownership names a named type
+there. For `actor Store<K> { receive fn get(key: K) -> i64 { ... } }`, a request
+to a `Store<string>` carries `Store.get` in key 1, and the contract records
+`arguments: ["string"]`, `request: ["string"]`, `reply: "i64"` and
+`fails: false`. Admission requires equal signatures, so distinct substitutions
+remain distinct even when their payload layouts are identical. The receiver
+resolves the declaration within the target actor's registered codecs. Handler reordering and
 local dispatch numbering therefore do not change the protocol. Admission
 compares the two sides' service contracts structurally, not by an exact
 digest of the schema: compatible evolution such as an added optional field,

@@ -940,10 +940,16 @@ class ExecutorV1 {
   private readonly monitorByRef = new Map<bigint, string>();
   private readonly roleObservationIds = new Map<string, bigint>();
   private nextRoleObservationId = 0n;
-  /// The unrecovered faults, each with the supervised role that raised it.
+  /// The unrecovered faults, each with the supervised role that raised it,
+  /// and whether a ruling has settled it.
   private readonly faultDebts = new Map<
     number,
-    { path: string | null; fault: Fault; chain: SupervisorInstance[] }
+    {
+      path: string | null;
+      fault: Fault;
+      chain: SupervisorInstance[];
+      settled?: boolean;
+    }
   >();
   /// Faults waiting on the fault that answers their subtree: joined -> into.
   private readonly joinedFaults = new Map<number, number>();
@@ -10667,22 +10673,24 @@ class ExecutorV1 {
     // A crash under a subtree an ancestor's restart took over, which its own
     // supervisor can no longer rule on, joins the fault that restart answers
     // and settles with it, or takes its answer when that fault has already
-    // been recovered (matching native).
-    const into = this.faultDebts
-      .get(debt)
-      ?.chain.map((owner) => owner.handedTo)
+    // been settled (matching native).
+    const owed = this.faultDebts.get(debt);
+    const into = owed?.chain
+      .map((owner) => owner.handedTo)
       .find((handed) => handed !== undefined && handed !== debt);
     if (into !== undefined && !this.faultDebts.has(into)) {
       this.recoverFault(debt);
       return;
     }
-    if (into !== undefined) {
+    if (into !== undefined && !this.faultDebts.get(into)!.settled) {
       for (const [joined, target] of this.joinedFaults)
         if (target === debt) this.joinedFaults.set(joined, into);
       this.joinedFaults.set(debt, into);
       return;
     }
-    const recovered = !this.faultDebts.has(debt);
+    // Unrecovered, as the answer it took was, when it took one.
+    if (owed) owed.settled = true;
+    const recovered = !owed;
     for (const [joined, target] of [...this.joinedFaults]) {
       if (target !== debt) continue;
       this.joinedFaults.delete(joined);
@@ -11354,6 +11362,7 @@ class ExecutorV1 {
     child: number,
     debts: number[],
     delayElapsed = false,
+    charged = false,
   ): void {
     const state = owner.book[child];
     const declared = state?.declaration.spec.restart === "temporary";
@@ -11385,7 +11394,8 @@ class ExecutorV1 {
       if (owner.joinRestart) {
         // A crash the group's budget cannot take gives up: the supervisor's
         // stop takes over the sibling stop under way.
-        if (this.chargeRestart(owner)) owner.joinRestart(child, debts);
+        if (charged || this.chargeRestart(owner))
+          owner.joinRestart(child, debts);
         else {
           this.reportGiveup(owner, child);
           this.escalateSupervisor(owner, debts);
@@ -11422,7 +11432,7 @@ class ExecutorV1 {
       this.rule(owner, child, { kind: "ruled", outcome: "BackoffDelay" });
       return;
     }
-    if (!this.chargeRestart(owner)) {
+    if (!charged && !this.chargeRestart(owner)) {
       this.reportGiveup(owner, child);
       this.escalateSupervisor(owner, debts);
       return;
@@ -11498,10 +11508,10 @@ class ExecutorV1 {
         const nested = this.supervisorFor(child);
         nested.groupStop ??= group;
         nested.detached = true;
-        // A subtree the group brings back is the group's to answer.
+        // A subtree the group stops is the group's to answer, whether it
+        // brings the subtree back or leaves it down (matching native).
         const first = failures[0]?.debts[0];
-        if (!owner.spent.has(index) && first !== undefined)
-          nested.handedTo ??= first;
+        if (first !== undefined) nested.handedTo ??= first;
       }
       this.stopChild(child, () => {
         if (child) this.rule(owner, index, { kind: "vacated", target: child });
@@ -11642,14 +11652,33 @@ class ExecutorV1 {
       return;
     }
     const parent = owner.supervisor;
+    let charged = false;
+    let gaveUp = false;
     // From here the subtree is the parent's to rule on.
     if (parent && debts.length > 0) {
       owner.handedTo ??= debts[0];
       const state = parent.owner.book[parent.child]!;
-      const returns =
+      const restarts =
         !parent.owner.spent.has(parent.child) &&
-        restartPolicyRestarts(state.declaration.spec.restart, "Crashed") &&
-        this.budgetAllows(parent.owner, parent.child);
+        restartPolicyRestarts(state.declaration.spec.restart, "Crashed");
+      const backoff = state.declaration.backoff;
+      // The parent charges its budget as it rules on the escalation, and
+      // gives up there when the budget is spent (matching native). A restart
+      // behind a delay, or one joining a group under way, charges later.
+      if (
+        restarts &&
+        !(backoff && backoff.initial > 0n) &&
+        parent.owner.alive &&
+        !parent.owner.restarting &&
+        !this.ended &&
+        !declinedByRequest(state)
+      ) {
+        charged = this.chargeRestart(parent.owner);
+        gaveUp = !charged;
+      }
+      const returns =
+        restarts &&
+        (charged || (!gaveUp && this.budgetAllows(parent.owner, parent.child)));
       // A parent that restarts the subtree, or leaves a temporary one down,
       // takes it out of its slot before stopping it (matching native).
       if (
@@ -11668,14 +11697,19 @@ class ExecutorV1 {
     }
     if (parent) parent.owner.recovering.add(parent.child);
     owner.closed.push(() => {
-      if (parent) this.restartChild(parent.owner, parent.child, debts);
-      else for (const debt of debts) this.settleFault(debt);
+      if (!parent) for (const debt of debts) this.settleFault(debt);
+      else if (!gaveUp)
+        this.restartChild(parent.owner, parent.child, debts, false, charged);
     });
     // A tree whose owner already asked it to stop failed its recovery because
     // of that stop, so it does not fail the program.
     const stopRequested = !owner.alive;
     if (!owner.completed) owner.endReason = "Crashed";
     this.stopSupervisor(owner);
+    if (parent && gaveUp) {
+      this.reportGiveup(parent.owner, parent.child);
+      this.escalateSupervisor(parent.owner, debts);
+    }
     // A failed top-level tree requests the program's shutdown (§5.9.2).
     if (!parent && !stopRequested) this.requestShutdown(null, 0n);
   }

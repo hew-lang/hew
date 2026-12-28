@@ -320,8 +320,7 @@ pub(super) unsafe fn adopt_native_child(
         }
         // SAFETY: the result transfers this fresh subtree, protected by its pin.
         unsafe {
-            (*nested).parent = sup;
-            (*nested).index_in_parent = index;
+            adopt_nested_edge(nested, sup, index, roster.nested_is_temporary(index));
             roots::hew_shutdown_unregister_supervisor(nested);
         }
         // SAFETY: the pin retains this fresh subtree.

@@ -22,7 +22,7 @@ use crate::util::MutexExt;
 
 use super::handshake::{supports_gossip, supports_terminal_fault};
 use super::peer::wait_admitted_peer_node_id_for_conn;
-use super::send::{hew_connmgr_send_preencoded_claimed, send_on_held_connection};
+use super::send::{queue_on_publication, send_on_held_connection};
 use super::swim::handle_swim_control_frame;
 use super::{HewConnMgr, CONN_STATE_ACTIVE};
 
@@ -401,11 +401,8 @@ fn send_setup_result_frame(
     let Some(bytes) = encode_setup_result_frame(ctrl_kind, result) else {
         return;
     };
-    // SAFETY: the reader owns this exact manager/connection publication claim;
-    // the send copies the encoded frame before returning.
-    let _ = unsafe {
-        hew_connmgr_send_preencoded_claimed(mgr, conn_id, claim_token, bytes.as_ptr(), bytes.len())
-    };
+    // SAFETY: the calling reader pins this manager.
+    queue_on_publication(unsafe { &*mgr }, conn_id, claim_token, bytes);
 }
 
 /// Handle an inbound `CTRL_MONITOR_REQ`: a remote node is monitoring
@@ -1069,6 +1066,6 @@ pub(super) fn refuse_unadmitted_request(
         WireFrame::Envelope(_) => None,
     };
     if let Some(bytes) = bytes {
-        let _ = send_on_held_connection(mgr, conn_id, claim_token, &bytes);
+        let _ = send_on_held_connection(mgr, conn_id, claim_token, bytes);
     }
 }

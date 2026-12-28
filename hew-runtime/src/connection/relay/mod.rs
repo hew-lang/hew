@@ -18,7 +18,7 @@ use crate::util::MutexExt;
 
 use super::identity_claim::{local_dials_first, AdmissionStart};
 use super::reconnect::{next_publication_token, track_worker};
-use super::send::claim_send;
+use super::send::{claim_send, SendClaim};
 use super::{HewConnMgr, ReconnectOwner, SendConnMgr};
 
 pub(super) mod transport;
@@ -38,6 +38,9 @@ const MAX_CARRIED: usize = 128;
 /// briefly more while they replace it, so that neither can use up the other's
 /// share.
 const MAX_PAIRED: usize = 8;
+/// How long a forwarded chunk waits for room on a carrier whose queue is full,
+/// before its circuit is closed.
+const FORWARD_WAIT: Duration = Duration::from_secs(1);
 /// Opens a node may have under way at once; see [`OpenWindow`].
 const OPENS: std::ops::RangeInclusive<usize> = 1..=16;
 /// An open that takes longer than this, and than twice the fastest so far,
@@ -198,7 +201,7 @@ impl State {
 #[derive(Debug, Default)]
 pub(super) struct RelayHub {
     state: Mutex<State>,
-    /// Allocating and sending opens together preserves the per-carrier high-water fence.
+    /// Allocating and queueing opens together preserves the per-carrier high-water fence.
     opens: Mutex<()>,
     pub(super) hint_cursor: AtomicUsize,
     full: crate::transport::FullTable,
@@ -292,35 +295,28 @@ fn local_session(manager: &HewConnMgr) -> Option<NodeSessionIdentity> {
     })
 }
 
-fn send_control(manager: &HewConnMgr, key: CircuitKey, kind: u64, payload: Vec<u8>) -> bool {
-    let Some(claim) = claim_send(manager, key.carrier.conn, Some(key.carrier.publication)) else {
-        return false;
-    };
-    let Ok(frame) = envelope::encode_control_frame(&ControlFrame {
+/// The claim on a circuit's carrier, and `payload` framed for it.
+fn carrier_frame(
+    manager: &HewConnMgr,
+    key: CircuitKey,
+    kind: u64,
+    payload: Vec<u8>,
+) -> Option<(SendClaim, Vec<u8>)> {
+    let claim = claim_send(manager, key.carrier.conn, Some(key.carrier.publication))?;
+    let frame = envelope::encode_control_frame(&ControlFrame {
         version: envelope::WIRE_VERSION,
         ctrl_kind: kind,
         payload,
-    }) else {
-        return false;
-    };
-    claim.send(&frame) == 0
+    })
+    .ok()?;
+    Some((claim, frame))
 }
 
 fn send_close(manager: &HewConnMgr, key: CircuitKey) {
-    let Some(claim) = claim_send(manager, key.carrier.conn, Some(key.carrier.publication)) else {
-        return;
-    };
     let payload = wire::RelayClose { circuit: key.id }.encode(hew_codec::Format::Cbor);
-    let Ok(frame) = envelope::encode_control_frame(&ControlFrame {
-        version: envelope::WIRE_VERSION,
-        ctrl_kind: envelope::CTRL_RELAY_CLOSE,
-        payload,
-    }) else {
-        return;
-    };
-    // Closing never waits on a subscriber or a slow carrier. The existing send
-    // lease keeps this exact transport alive until the pool callback returns.
-    let _ = claim.submit(move || Some(frame), |_| {});
+    if let Some((claim, frame)) = carrier_frame(manager, key, envelope::CTRL_RELAY_CLOSE, payload) {
+        claim.queue(frame);
+    }
 }
 
 fn close_circuit(manager: &HewConnMgr, circuit: &Arc<Circuit>, source: Option<Carrier>) {
@@ -552,7 +548,8 @@ pub(crate) struct OpenProbe {
     pub(crate) release: std::sync::mpsc::Receiver<()>,
     /// Receives how the open ended.
     pub(crate) ended: std::sync::mpsc::Sender<OpenEnd>,
-    sent: std::cell::Cell<bool>,
+    /// The result of writing the open, once it is queued.
+    written: std::cell::Cell<Option<std::sync::mpsc::Receiver<bool>>>,
 }
 
 #[cfg(test)]
@@ -568,7 +565,7 @@ impl OpenProbe {
             entered,
             release,
             ended,
-            sent: std::cell::Cell::new(false),
+            written: std::cell::Cell::new(None),
         }
     }
 }
@@ -598,6 +595,20 @@ fn park_open(at: OpenPoint, manager: &HewConnMgr) {
             let _ = probe.release.recv();
         }
     });
+}
+
+/// Tell the probe on this thread, if any, how writing its open ends.
+#[cfg(test)]
+fn report_open() -> impl FnOnce(Result<(), super::channel::ChannelError>) + Send {
+    let (written, result) = std::sync::mpsc::channel();
+    THIS_OPEN.with_borrow(|probe| {
+        if let Some(probe) = probe {
+            probe.written.set(Some(result));
+        }
+    });
+    move |result| {
+        let _ = written.send(result.is_ok());
+    }
 }
 
 fn hint_worker(
@@ -632,7 +643,10 @@ fn hint_worker(
     if let Some(probe) = THIS_OPEN.take() {
         let _ = probe.ended.send(OpenEnd {
             refused: attempt == Attempt::Refused,
-            sent: probe.sent.get(),
+            sent: probe
+                .written
+                .take()
+                .is_some_and(|written| written.recv().unwrap_or(false)),
         });
     }
     let next = {
@@ -696,16 +710,20 @@ fn open_origin(
         target: envelope::wire_session(expected),
     }
     .encode(hew_codec::Format::Cbor);
-    if !send_control(manager_ref, key, envelope::CTRL_RELAY_OPEN, payload) {
+    if !carrier_frame(manager_ref, key, envelope::CTRL_RELAY_OPEN, payload).is_some_and(
+        |(claim, frame)| {
+            #[cfg(test)]
+            let complete = report_open();
+            #[cfg(not(test))]
+            let complete = |_| {};
+            claim
+                .submit(frame.len(), move || Some(frame), complete)
+                .is_ok()
+        },
+    ) {
         close_circuit(manager_ref, &circuit, None);
         return None;
     }
-    #[cfg(test)]
-    THIS_OPEN.with_borrow(|probe| {
-        if let Some(probe) = probe {
-            probe.sent.set(true);
-        }
-    });
     Some(circuit)
 }
 
@@ -847,9 +865,9 @@ fn handle_open(
             target: open.target,
         }
         .encode(hew_codec::Format::Cbor);
-        if !with_connection_attempt_deadline(|| {
-            send_control(manager_ref, right, envelope::CTRL_RELAY_OPEN, payload)
-        }) {
+        if !carrier_frame(manager_ref, right, envelope::CTRL_RELAY_OPEN, payload)
+            .is_some_and(|(claim, frame)| claim.queue(frame))
+        {
             close_circuit(manager_ref, &circuit, None);
         }
     }
@@ -894,13 +912,17 @@ fn handle_chunk(manager: *mut HewConnMgr, carrier: Carrier, payload: &[u8]) {
                 ..chunk
             }
             .encode(hew_codec::Format::Cbor);
-            if !with_connection_attempt_deadline(|| {
-                send_control(
-                    manager_ref,
-                    destination,
-                    envelope::CTRL_RELAY_CHUNK,
-                    payload,
-                )
+            let frame = carrier_frame(
+                manager_ref,
+                destination,
+                envelope::CTRL_RELAY_CHUNK,
+                payload,
+            );
+            if !frame.is_some_and(|(claim, frame)| {
+                claim.wait_for_room(FORWARD_WAIT)
+                    && claim
+                        .submit_admitted(frame.len(), move || Some(frame), |_, _| {})
+                        .is_ok()
             }) {
                 close_circuit(manager_ref, &circuit, None);
             }

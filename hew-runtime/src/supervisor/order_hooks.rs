@@ -24,6 +24,9 @@ pub(crate) enum Point {
     Built,
     /// A nested supervisor's escalation was handed to this parent.
     EscalationSent,
+    /// A pass of the group took one role and has not yet looked whether
+    /// the stop it began there ended.
+    RoleTaken,
     /// This parent's group began a nested supervisor's stop.
     NestedStopBegun,
     /// This supervisor's teardown is about to look at what it waits on.
@@ -35,6 +38,19 @@ pub(crate) enum Point {
     /// A set member's `init` returned; its start is about to ask for
     /// publication.
     MemberBuilt,
+    /// This supervisor's teardown took a nested role's slot and has not yet
+    /// claimed the nested supervisor's teardown.
+    NestedSlotTaken,
+    /// A sweep of settled hand-overs read one of its two tables and is about
+    /// to read the other. `who` is [`thread_mark`].
+    HandOverSweep,
+}
+
+/// A value that names the calling thread, for points that no supervisor or
+/// actor names.
+pub(crate) fn thread_mark() -> usize {
+    thread_local!(static MARK: u8 = const { 0 });
+    MARK.with(|mark| std::ptr::from_ref(mark) as usize)
 }
 
 #[derive(Default)]

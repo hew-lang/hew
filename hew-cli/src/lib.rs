@@ -3500,6 +3500,8 @@ fn cmd_new(a: &args::NewArgs) {
             "hew new: warning: git init exited {} (skipping)",
             status.code().unwrap_or(-1)
         ),
+        // Hew needs no git, and the container image has none.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => eprintln!("hew new: warning: could not run git init: {e}"),
     }
 }

@@ -232,8 +232,40 @@ impl NodeSlot {
     }
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    static NODE_GUARDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Marks this thread as holding the active-node slot, which it must release
+/// before it writes to a peer.
+#[cfg(debug_assertions)]
+struct HeldNodeGuard;
+
+#[cfg(debug_assertions)]
+impl HeldNodeGuard {
+    fn enter() -> Self {
+        NODE_GUARDS.set(NODE_GUARDS.get() + 1);
+        Self
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for HeldNodeGuard {
+    fn drop(&mut self) {
+        NODE_GUARDS.set(NODE_GUARDS.get() - 1);
+    }
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn holds_node_guard() -> bool {
+    NODE_GUARDS.get() != 0
+}
+
 /// Run `f` with read access to the current runtime's active-node slot.
 fn with_current_node_read<R>(f: impl FnOnce(&usize) -> R) -> R {
+    #[cfg(debug_assertions)]
+    let _held = HeldNodeGuard::enter();
     match crate::runtime::rt_current_opt() {
         Some(rt) => rt.node.current.read_access(f),
         None => f(&0),
@@ -315,6 +347,8 @@ pub(crate) fn observe_metric(name: &str) -> Option<u64> {
 
 /// Run `f` with write access to the current runtime's active-node slot.
 fn with_current_node<R>(f: impl FnOnce(&mut usize) -> R) -> R {
+    #[cfg(debug_assertions)]
+    let _held = HeldNodeGuard::enter();
     crate::runtime::rt_current().node.current.access(f)
 }
 
@@ -553,6 +587,9 @@ pub(crate) struct PendingReply {
     connection: ConnectionKey,
     request_id: u64,
     kind: PendingReplyKind,
+    /// Whether the request's write has begun. Set under the table's lock, and
+    /// only while the entry is registered.
+    sent: AtomicBool,
     outcome: Mutex<Option<ReplyOutcome>>,
     cond: Condvar,
     /// The readiness target of a native coroutine call. Completion wakes it
@@ -592,6 +629,7 @@ impl ReplyRoutingTable {
             connection,
             request_id: id,
             kind,
+            sent: AtomicBool::new(!matches!(kind, PendingReplyKind::Ask(_))),
             outcome: Mutex::new(None),
             cond: Condvar::new(),
             waker,
@@ -607,7 +645,9 @@ impl ReplyRoutingTable {
     /// Allocate a new request ID and register a blocking pending ask reply.
     #[cfg(test)]
     fn register(&self, connection: ConnectionKey) -> (u64, Arc<PendingReply>) {
-        self.register_with_waker(connection, None, PendingReplyKind::Ask(0))
+        let registered = self.register_with_waker(connection, None, PendingReplyKind::Ask(0));
+        registered.1.sent.store(true, Ordering::Relaxed);
+        registered
     }
 
     #[cfg(test)]
@@ -679,11 +719,17 @@ impl ReplyRoutingTable {
         }
     }
 
+    /// Resolve `pending` as failed, or as refused when none of its request
+    /// reached the peer.
     fn fail_pending_with_reason(pending: &PendingReply, ask_error: AskError) {
         Self::complete_pending(
             pending,
             ReplyOutcome {
-                status: ReplyStatus::Failed,
+                status: if pending.sent.load(Ordering::Acquire) {
+                    ReplyStatus::Failed
+                } else {
+                    ReplyStatus::Refused
+                },
                 data: Vec::new(),
                 ask_error,
             },
@@ -763,11 +809,6 @@ impl ReplyRoutingTable {
         self.fail_connection_with_reason(connection, AskError::ConnectionDropped);
     }
 
-    /// Fail every pending reply and wake all blocked waiters.
-    fn fail_all(&self) {
-        Self::fail_taken(self.take_all());
-    }
-
     /// Remove every pending reply, so no later answer can complete one.
     fn take_all(&self) -> Vec<Arc<PendingReply>> {
         let mut map = self
@@ -789,6 +830,18 @@ impl ReplyRoutingTable {
     /// arrive through the connection-validated paths.
     fn fail(&self, request_id: u64, ask_error: AskError) -> bool {
         self.resolve_failure(request_id, ask_error, ReplyStatus::Failed)
+    }
+
+    /// Mark a registered request as leaving this node. A request that is no
+    /// longer registered must not be sent.
+    fn begin_send(&self, request_id: u64) -> bool {
+        self.pending
+            .lock_or_recover()
+            .get(&request_id)
+            .is_some_and(|pending| {
+                pending.sent.store(true, Ordering::Release);
+                true
+            })
     }
 
     /// Refuse a job whose request bytes have not been published to the peer.

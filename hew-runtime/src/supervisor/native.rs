@@ -815,8 +815,7 @@ impl NativePublication {
                         return false;
                     }
 
-                    (*child).parent = sup;
-                    (*child).index_in_parent = *index;
+                    adopt_nested_edge(child, sup, *index, roster.nested_is_temporary(*index));
                     roots::hew_shutdown_unregister_supervisor(child);
 
                     let effects = roster.publish_nested(&(*sup).book, *index, child, token);

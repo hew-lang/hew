@@ -224,7 +224,7 @@ pub(super) fn dist_partition_drain_pending_remote_asks() -> i64 {
     let table = &tables.reply_table;
     // Drain every pending reply slot under the table lock — every entry here is a
     // cross-node remote ask — then fail each closed with Partition OUTSIDE the
-    // lock, mirroring `fail_all`/`fail_connection_with_reason`, which never hold
+    // lock, mirroring `fail_taken`/`fail_connection_with_reason`, which never hold
     // the map lock across a waiter wake.
     let drained: Vec<Arc<PendingReply>> = {
         let mut map = table

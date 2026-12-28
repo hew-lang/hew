@@ -491,7 +491,7 @@ pub(super) fn new_supervisor(
         window_ns,
         parent: ptr::null_mut(),
         index_in_parent: 0,
-        left_temporary_role: AtomicBool::new(false),
+        holds_temporary_role: AtomicBool::new(false),
         running: AtomicI32::new(0),
         token_owned: false,
         constructing: AtomicBool::new(false),
@@ -865,7 +865,7 @@ pub(crate) unsafe fn notify_child_actor_end_event(
 unsafe fn crash_is_declared(sup: *mut HewSupervisor, index: u32, child_id: u64) -> bool {
     // SAFETY: forwarded from this function's contract.
     match unsafe { declared_crash_answer(sup, index, child_id) } {
-        // The parent's roster is read with this one's released.
+        // The role's policy is the escalating supervisor's own field.
         Some(true) => escalation_is_declared(sup),
         Some(false) => true,
         None => false,
@@ -934,23 +934,15 @@ pub unsafe extern "C" fn hew_supervisor_notify_child_supervisor_escalation(
     fault_record: u64,
 ) {
     cabi_guard!(sup.is_null());
-    let (child_token, declared) = {
-        // SAFETY: the caller retains the supervisor while its current slot is copied.
-        let roster = unsafe { &(*sup).roster }.lock_or_recover();
-        let index = supervisor_index as usize;
-        (
-            roster
-                .child_supervisor_tokens
-                .get(index)
-                .copied()
-                .unwrap_or(crate::lifetime::local_handles::HewLocalPidId::INVALID),
-            roster
-                .child_supervisor_specs
-                .get(index)
-                .and_then(Option::as_ref)
-                .is_some_and(|spec| spec.restart_policy == RESTART_TEMPORARY),
-        )
-    };
+    // SAFETY: the caller retains the supervisor while its current slot is copied.
+    let child_token = unsafe { &(*sup).roster }
+        .lock_or_recover()
+        .child_supervisor_tokens
+        .get(supervisor_index as usize)
+        .copied()
+        .unwrap_or(crate::lifetime::local_handles::HewLocalPidId::INVALID);
+    let declared = crate::lifetime::local_handles::pin_current_supervisor(child_token)
+        .is_some_and(|pin| escalation_is_declared(pin.supervisor()));
     let event = ChildSupervisorEscalation {
         supervisor_index,
         child_token,

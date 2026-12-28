@@ -10,7 +10,7 @@ use crate::transport::{
 };
 use crate::util::MutexExt;
 
-use super::{close_circuit, send_control, Circuit, SendConnMgr, CHUNK_BYTES};
+use super::{carrier_frame, close_circuit, Circuit, SendConnMgr, CHUNK_BYTES};
 use crate::connection::ConnectionTransport;
 
 use crate::connection::channel::stream_tls::{ByteStream, Evidence, Tls};
@@ -198,12 +198,14 @@ fn send_raw(driver: &Driver, data: &[u8]) -> c_int {
             body: chunk.to_vec(),
         }
         .encode(hew_codec::Format::Cbor);
-        if !send_control(
+        if !carrier_frame(
             manager,
             driver.circuit.left,
             crate::envelope::CTRL_RELAY_CHUNK,
             payload,
-        ) {
+        )
+        .is_some_and(|(claim, frame)| claim.send_and_wait(frame))
+        {
             close_circuit(manager, &driver.circuit, None);
             return -1;
         }

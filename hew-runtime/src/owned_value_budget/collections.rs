@@ -198,15 +198,25 @@ pub(crate) unsafe fn charge_built_map(owner: &ValueOwner, map: *const HewLayoutH
 /// Count a physical interest the runtime takes in a live map for itself, such
 /// as an iteration cursor, so that the cursor's ordinary shared release
 /// refunds exactly this edge and not the holder's.
-pub(crate) unsafe fn retain_map_share(owner: &ValueOwner, map: *const HewLayoutHashMap) {
+///
+/// # Errors
+/// Returns the walk's status, with nothing counted, for a map the account
+/// cannot describe.
+pub(crate) unsafe fn retain_map_share(
+    owner: &ValueOwner,
+    map: *const HewLayoutHashMap,
+) -> Result<(), i32> {
     let mut ledger = owner.ledger();
     let mut walk = Walk::new(owner, &mut ledger, HewManagedWalkKind::Retain);
     // The holder already pays for every identity; a share adds edges only.
     walk.over_limit = true;
     // SAFETY: the caller pins the complete map for this visit.
-    if unsafe { Collection::Map(map).visit(&mut walk, true) } != 0 {
-        std::process::abort();
+    let status = unsafe { Collection::Map(map).visit(&mut walk, true) };
+    if status != 0 {
+        walk.rollback();
+        return Err(status);
     }
+    Ok(())
 }
 
 impl DetachPermit {

@@ -469,7 +469,7 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 - **Offloaded calls need `Send` values.** An `#[offload]` or `#[blocking_on]`
   extern function whose parameter or result is not `Send` is refused with
-  `E_OFFLOAD_SIGNATURE`. This covers `Rc<T>`, `Weak<T>` and any record, enum,
+  `E_OFFLOAD_SIGNATURE` or `E_BLOCKING_ON_SIGNATURE` respectively. This covers `Rc<T>`, `Weak<T>` and any record, enum,
   tuple or collection holding one. These compiled, and the blocking-pool thread
   could change the reference count while the caller used it. Pass the values
   the C function reads, such as the record inside the `Rc`, instead.

@@ -99,8 +99,18 @@ impl Checker {
     /// from its own parts.
     pub(in crate::check) fn renders_structurally(&mut self, ty: &Ty) -> bool {
         let resolved = self.subst.resolve(ty).materialize_literal_defaults();
-        self.unrendered_part(&resolved, None, &mut Vec::new())
-            .is_none()
+        self.first_unrendered(&resolved).is_none()
+    }
+
+    /// The first part of `ty` that `:?` cannot spell, with the type this
+    /// package would give `Display`.
+    fn first_unrendered(&mut self, ty: &Ty) -> Option<Unrendered> {
+        let mut walk = RenderWalk::default();
+        let found = self.unrendered_part(ty, None, &mut walk);
+        if found.is_none() {
+            self.structurally_rendered.extend(walk.done);
+        }
+        found
     }
 
     /// The first part of `ty` that `:?` cannot spell, at any depth, with the
@@ -111,20 +121,23 @@ impl Checker {
     /// arguments are left to the walk. A user declaration renders through its
     /// fields and variant payloads at this instance, so a field that cannot
     /// render is reported here rather than when the rendering is lowered. A
-    /// pending inference variable defers; the surrounding inference reports
-    /// its own error.
+    /// type parameter is checked at each instantiation instead (see
+    /// [`Self::require_structural_render`]). A pending inference variable
+    /// defers; the surrounding inference reports its own error.
     ///
-    /// `visiting` holds the declaration instances being walked. An instance
-    /// met again adds nothing. A declaration that reaches itself at new
-    /// arguments, such as `P<T>` holding a `P<(T, T)>`, is walked at most
-    /// twice; past that only its arguments are checked, so the walk ends.
+    /// Each declaration instance is walked once per check. One met again on
+    /// the current path adds nothing; one finished earlier in this walk adds
+    /// nothing either, as any part that cannot render ends the whole walk; and
+    /// a walk that finds every part renders remembers its instances. A declaration that reaches itself at ever larger arguments,
+    /// such as `P<T>` holding a `P<(T, T)>`, has only its arguments checked
+    /// once it has grown [`GROWTH_LIMIT`] times on the path, so the walk ends;
+    /// such a type is refused for its growing instantiation anyway.
     fn unrendered_part(
         &mut self,
         ty: &Ty,
         holder: Option<&Ty>,
-        visiting: &mut Vec<Ty>,
+        walk: &mut RenderWalk,
     ) -> Option<Unrendered> {
-        const INSTANCE_DEPTH: usize = 2;
         if matches!(ty, Ty::Var(_) | Ty::Error) || self.implements_display(ty) {
             return None;
         }
@@ -139,6 +152,10 @@ impl Checker {
         let members: Vec<Ty> = match ty {
             Ty::Tuple(members) => members.clone(),
             Ty::Array(element, _) => vec![(**element).clone()],
+            Ty::Named {
+                head: crate::TypeHead::Param(_),
+                ..
+            } => Vec::new(),
             Ty::Named { head, .. } if head.is_actor() => return unrendered(holder),
             Ty::Named {
                 head: crate::TypeHead::Builtin(builtin),
@@ -153,21 +170,28 @@ impl Checker {
                 head: crate::TypeHead::Nominal(nominal),
                 args,
             } => {
-                if visiting.contains(ty) || self.opaque_type_ids.contains(&nominal.id) {
+                if self.structurally_rendered.contains(ty)
+                    || walk.done.contains(ty)
+                    || walk.visiting.contains(ty)
+                    || self.opaque_type_ids.contains(&nominal.id)
+                {
                     return None;
                 }
                 let def = self.type_defs.get(&nominal.id)?;
                 if matches!(def.kind, TypeDefKind::Actor | TypeDefKind::Supervisor) {
                     return unrendered(holder);
                 }
-                let repeated = visiting
+                let size = type_size(ty);
+                let growth = walk
+                    .visiting
                     .iter()
                     .filter(|seen| {
                         matches!(seen, Ty::Named { head: crate::TypeHead::Nominal(other), .. }
                             if other.id == nominal.id)
+                            && type_size(seen) < size
                     })
                     .count();
-                if repeated >= INSTANCE_DEPTH {
+                if growth >= GROWTH_LIMIT {
                     args.clone()
                 } else {
                     let params = def.type_params.clone();
@@ -181,14 +205,18 @@ impl Checker {
                         }))
                         .cloned()
                         .collect();
-                    visiting.push(ty.clone());
+                    self.structural_render_visits += 1;
+                    walk.visiting.push(ty.clone());
                     let found = declared.iter().find_map(|member| {
                         let member = self
                             .instantiate_type_def_member(member, &params, args)
                             .materialize_literal_defaults();
-                        self.unrendered_part(&member, holder, visiting)
+                        self.unrendered_part(&member, holder, walk)
                     });
-                    visiting.pop();
+                    walk.visiting.pop();
+                    if found.is_none() {
+                        walk.done.insert(ty.clone());
+                    }
                     return found;
                 }
             }
@@ -198,7 +226,7 @@ impl Checker {
         };
         members
             .iter()
-            .find_map(|member| self.unrendered_part(member, holder, visiting))
+            .find_map(|member| self.unrendered_part(member, holder, walk))
     }
 
     /// Whether this package declares `ty`, so it may write `impl Display` for
@@ -226,13 +254,33 @@ impl Checker {
     /// to, so this is the structural half of the same admission.
     pub(in crate::check) fn require_structural_render(&mut self, ty: &Ty, span: &Span) {
         let resolved = self.subst.resolve(ty).materialize_literal_defaults();
-        let Some(Unrendered { part, owner }) =
-            self.unrendered_part(&resolved, None, &mut Vec::new())
-        else {
-            return;
-        };
+        self.require_instance_render(&resolved, span);
+        if let Some(error) = self.structural_render_error(&resolved, span) {
+            self.errors.push(error);
+        }
+    }
+
+    /// Owe a structural rendering of `ty` at each instantiation, when a type
+    /// parameter or a pending inference variable decides its parts.
+    pub(in crate::check) fn require_instance_render(&mut self, ty: &Ty, span: &Span) {
+        if ty.has_type_parameters() || ty.has_inference_var() {
+            self.record_generic_requirement(
+                super::super::types::GenericRequirementKind::StructuralRender,
+                ty,
+                span,
+            );
+        }
+    }
+
+    /// The refusal of `:?` on `ty` at `span`, when a part of it cannot render.
+    pub(in crate::check) fn structural_render_error(
+        &mut self,
+        resolved: &Ty,
+        span: &Span,
+    ) -> Option<TypeError> {
+        let Unrendered { part, owner } = self.first_unrendered(resolved)?;
         let rendered = resolved.user_facing().to_string();
-        let inner = if part == resolved {
+        let inner = if part == *resolved {
             String::new()
         } else {
             format!(" because it holds `{}`", part.user_facing())
@@ -249,14 +297,14 @@ impl Checker {
                 )
             },
         );
-        self.report_error(
+        Some(TypeError::new(
             TypeErrorKind::BoundsNotSatisfied,
-            span,
+            span.clone(),
             format!(
                 "type `{rendered}` has no structural rendering{inner} (`:?` renders \
 scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {remedy})"
             ),
-        );
+        ))
     }
 
     /// Verify that `ty` has a `Display` impl reachable by f-string
@@ -1159,6 +1207,29 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
     pub(super) fn ty_is_substrate_handle(ty: &Ty) -> bool {
         matches!(ty, Ty::Named { head: crate::TypeHead::Builtin(builtin), .. } if builtin.is_substrate_handle())
     }
+}
+
+/// How many times one declaration may grow on a render walk's path before
+/// only its arguments are checked.
+const GROWTH_LIMIT: usize = 4;
+
+/// A structural render walk: the declaration instances on its current path,
+/// and those it has finished.
+#[derive(Default)]
+struct RenderWalk {
+    visiting: Vec<Ty>,
+    done: HashSet<Ty>,
+}
+
+/// The number of type constructors in `ty`, which a growing instantiation
+/// raises at each step.
+fn type_size(ty: &Ty) -> usize {
+    let size = std::cell::Cell::new(1);
+    ty.any_child(&|child| {
+        size.set(size.get() + type_size(child));
+        false
+    });
+    size.get()
 }
 
 /// A part `:?` cannot spell, and the innermost type holding it that the

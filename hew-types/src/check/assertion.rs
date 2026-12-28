@@ -43,6 +43,7 @@ impl Checker {
             let ty = self.expr_types.get(&key).map(|ty| self.subst.resolve(ty));
             if let Some(ty) = ty {
                 if self.renders_structurally(&ty) {
+                    self.require_instance_render(&ty, operand);
                     self.record_rendering_effect(operand, &ty);
                 } else {
                     self.unrendered_assertion_operands.insert(key);

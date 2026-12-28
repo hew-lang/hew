@@ -3217,6 +3217,8 @@ impl Checker {
             annotation_types: self.annotation_types.clone(),
             interpolation_display_types: self.interpolation_display_types.clone(),
             unrendered_assertion_operands: self.unrendered_assertion_operands.clone(),
+            structurally_rendered: self.structurally_rendered.clone(),
+            structural_render_visits: self.structural_render_visits,
             unbounded_stops: self.unbounded_stops.clone(),
             user_comparison_dispatch: self.user_comparison_dispatch.clone(),
             arithmetic_dispatch: self.arithmetic_dispatch.clone(),

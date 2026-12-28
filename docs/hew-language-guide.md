@@ -302,7 +302,9 @@ handle, a task -- has no parts to spell, and `:?` on one is an error that
 names the type.
 
 The same holds at any depth: `:?` on a record that holds a callable or a task
-is an error that names the record and the part. Supply a `Display`
+is an error that names the record and the part. A generic function that
+renders a type parameter this way is checked at each call: the call that
+chooses such a type is the error. Supply a `Display`
 implementation for the enclosing type when its public spelling should omit
 such a field.
 

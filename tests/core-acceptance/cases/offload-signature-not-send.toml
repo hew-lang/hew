@@ -1,6 +1,6 @@
 [[case]]
 id = "offload-signature-not-send"
-intent = "`#[offload]` refuses a parameter or result that is not `Send`, such as `Rc` bare, in a collection, in a record or as a result, and accepts a record of plain values."
+intent = "`#[offload]` and `#[blocking_on]` refuse a parameter or result that is not `Send`, such as `Rc` bare, in a collection, in a record or as a result, or a `Weak` result, and accept a record of plain values."
 source = "cases/offload-signature-not-send.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -28,4 +28,16 @@ column = 5
 severity = "error"
 code = "E_OFFLOAD_SIGNATURE"
 line = 25
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_BLOCKING_ON_SIGNATURE"
+line = 43
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_BLOCKING_ON_SIGNATURE"
+line = 45
 column = 5

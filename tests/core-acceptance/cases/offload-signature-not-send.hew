@@ -28,4 +28,22 @@ extern "C" {
     fn slow_plain(p: Plain) -> Plain;
 }
 
+// A blocking call on a borrowed handle follows the same copy rules for its
+// other parameters and its result.
+#[opaque]
+#[resource]
+type Conn {
+}
+
+impl Conn {
+    fn close(consume self) {}
+}
+
+extern "C" {
+    #[blocking_on(c)]
+    fn conn_send_rc(c: Conn, v: Rc<i64>) -> i64;
+    #[blocking_on(c)]
+    fn conn_take_weak(c: Conn) -> Weak<Holder>;
+}
+
 fn main() {}

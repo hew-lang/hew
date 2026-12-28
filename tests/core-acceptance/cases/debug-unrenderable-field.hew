@@ -23,4 +23,39 @@ fn main() {
     println(f"{w:?}");
     let bare: [fn(i64) -> i64; 1] = [|x| x];
     println(f"{bare:?}");
+    println(show_late());
+}
+
+// A part reached only at the third nesting level: `G<Wrap<i64>>` and
+// `G<Wrap<Wrap<i64>>>` have `Display`, but `Late<i64>.g`, a `G<i64>`, holds a
+// callable and has none.
+type G<T> {
+    f: fn(i64) -> i64;
+    t: T;
+}
+
+impl Display for G<Late<i64>> {
+    fn fmt(self) -> string {
+        "g1"
+    }
+}
+
+impl Display for G<Late<Late<i64>>> {
+    fn fmt(self) -> string {
+        "g2"
+    }
+}
+
+type Late<T> {
+    v: T;
+    g: G<T>;
+}
+
+fn late() -> Late<Late<Late<i64>>> {
+    panic("unreached")
+}
+
+fn show_late() -> string {
+    let l = late();
+    f"{l:?}"
 }

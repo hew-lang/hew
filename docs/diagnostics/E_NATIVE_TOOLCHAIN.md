@@ -8,4 +8,9 @@ needed.
 
 ## How to fix
 
-Install it with `rustup toolchain install <version>` and build again.
+Install it with `rustup toolchain install <version>`. Then select it:
+
+- For a package from a registry, set the environment variable
+  `RUSTUP_TOOLCHAIN=<version>` when you run `hew`.
+- For a crate of your own, name the version in a `rust-toolchain.toml` beside
+  its `Cargo.toml`.

@@ -58,7 +58,8 @@ pub struct NativeBuild {
     pub dependencies: Vec<PathBuf>,
     /// Retains immutable native archive generations through the final link.
     prebuilts: Vec<std::sync::Arc<crate::native_prebuilt::PrebuiltArtifact>>,
-    source: Option<std::sync::Arc<crate::atomic_fs::PinnedDir>>,
+    /// Retains the library built from a registry package through the final link.
+    built: Option<std::sync::Arc<crate::atomic_fs::PinnedDir>>,
 }
 
 /// Build the `[native]` section of the package rooted at `root`.
@@ -98,8 +99,8 @@ pub fn build(
             out.prebuilts.push(std::sync::Arc::new(prebuilt));
             (artifact, label)
         } else {
-            out.source = stage_registry_source(root, manifest)?;
-            let source = out.source.as_ref().map_or(root, |source| source.path());
+            let registry = RegistryCrate::prepare(root, manifest)?;
+            let source = registry.as_ref().map_or(root, |registry| &registry.source);
             let mut paths = hew_compile::source_path_policy();
             if paths.prefixes().next().is_some() {
                 let display = paths.display(root);
@@ -118,27 +119,28 @@ pub fn build(
                 &embedded_rustc_identity(),
                 &toolchain.target,
                 &paths,
+                registry.as_ref(),
             )?;
+            let read = cargo_dep_info(&artifact.with_extension("d"));
+            out.dependencies.extend(match &registry {
+                Some(registry) => registry.originals(root, read),
+                None => read,
+            });
+            let artifact = match registry {
+                // A program loads a shared library from where it was linked, so
+                // only an archive may move to a folder that a later build drops.
+                Some(registry) if is_library_file(&artifact, "staticlib") => {
+                    let built = registry.publish(root, &artifact)?;
+                    let artifact = built.path().join(artifact.file_name().unwrap_or_default());
+                    out.built = Some(std::sync::Arc::new(built));
+                    artifact
+                }
+                _ => artifact,
+            };
             (artifact, format!("Rust crate `{lib}`"))
         };
         refuse_reserved_symbols(&artifact, &label, package)?;
         out.dependencies.push(artifact.clone());
-        out.dependencies.extend(
-            cargo_dep_info(&artifact.with_extension("d"))
-                .into_iter()
-                .filter_map(|path| {
-                    let Some(source) = &out.source else {
-                        return Some(path);
-                    };
-                    match path.strip_prefix(source.path()) {
-                        Ok(relative) => {
-                            let original = root.join(relative);
-                            original.is_file().then_some(original)
-                        }
-                        Err(_) => Some(path),
-                    }
-                }),
-        );
         out.inputs.push(artifact);
     }
     let inputs = native.inputs_for(toolchain.os);
@@ -766,21 +768,110 @@ pub fn embedded_rustc_identity() -> RustcIdentity {
     })
 }
 
-fn stage_registry_source(
-    root: &Path,
-    manifest: &HewManifest,
-) -> Result<Option<std::sync::Arc<crate::atomic_fs::PinnedDir>>, String> {
-    let Some(provenance) = crate::registry::source_provenance(root, manifest)? else {
-        return Ok(None);
-    };
-    let slot = root.join("target/native-source");
-    let staged = crate::atomic_fs::StagedDir::new(&slot).map_err(|error| error.to_string())?;
-    crate::tarball::unpack(&provenance.archive, staged.path())
-        .map_err(|error| error.to_string())?;
-    let pinned = staged
-        .publish_pinned(&slot)
-        .map_err(|error| error.to_string())?;
-    Ok(Some(std::sync::Arc::new(pinned)))
+/// The Rust crate of a package installed from a registry. Every build unpacks
+/// the verified archive again, but into the folder that earlier builds of the
+/// same archive used, so Cargo reuses what it compiled there.
+pub(crate) struct RegistryCrate {
+    /// `name@version`, for diagnostics: `source` is not the user's to edit.
+    package: String,
+    source: PathBuf,
+    target_dir: PathBuf,
+    /// Keeps other builds out of both folders until the library is copied out.
+    _lock: crate::atomic_fs::FileLock,
+}
+
+impl RegistryCrate {
+    /// Unpack the retained archive of the package installed at `root`, or
+    /// return `None` for a package that did not come from a registry.
+    fn prepare(root: &Path, manifest: &HewManifest) -> Result<Option<Self>, String> {
+        let Some(provenance) = crate::registry::source_provenance(root, manifest)? else {
+            return Ok(None);
+        };
+        // The Windows path limit leaves no room for a whole checksum.
+        let checksum = provenance.archive_checksum.trim_start_matches("sha256:");
+        let folder = root.join("target/native-build").join(format!(
+            "{}-{}",
+            embedded_rustc_identity().release,
+            checksum.get(..16).unwrap_or(checksum)
+        ));
+        let registry = || -> std::io::Result<Self> {
+            let lock = crate::atomic_fs::lock_exclusive(&folder)?;
+            let source = folder.join("source");
+            match std::fs::remove_dir_all(&source) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+            crate::tarball::unpack(&provenance.archive, &source).map_err(std::io::Error::other)?;
+            backdate(&source)?;
+            Ok(Self {
+                package: format!("{}@{}", manifest.package.name, manifest.package.version),
+                source,
+                target_dir: folder.join("target"),
+                _lock: lock,
+            })
+        };
+        registry().map(Some).map_err(|error| {
+            format!(
+                "cannot prepare the Rust crate of `{}`: {error}",
+                manifest.package.name
+            )
+        })
+    }
+
+    /// `paths` with the unpacked sources replaced by the installed files they
+    /// are copies of.
+    fn originals(&self, root: &Path, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+        paths
+            .into_iter()
+            .filter_map(|path| match path.strip_prefix(&self.source) {
+                Ok(relative) => {
+                    let original = root.join(relative);
+                    original.is_file().then_some(original)
+                }
+                Err(_) => Some(path),
+            })
+            .collect()
+    }
+
+    /// Copy the built library to a folder of its own, which stays unchanged
+    /// while it is linked, and let the next build in.
+    fn publish(self, root: &Path, artifact: &Path) -> Result<crate::atomic_fs::PinnedDir, String> {
+        let slot = root.join("target/native-library");
+        let publish = || {
+            let staged = crate::atomic_fs::StagedDir::new(&slot)?;
+            std::fs::copy(
+                artifact,
+                staged.path().join(artifact.file_name().unwrap_or_default()),
+            )?;
+            staged.publish_pinned(&slot)
+        };
+        publish().map_err(|error| {
+            format!(
+                "cannot keep the native library of `{}`: {error}",
+                self.package
+            )
+        })
+    }
+}
+
+/// Give unpacked files one old modification time. Cargo compiles a crate again
+/// when a source is newer than its last build, and unpacking makes every file
+/// new although the archive is the same.
+fn backdate(dir: &Path) -> std::io::Result<()> {
+    // Cargo treats a time of zero as unknown.
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_hours(24);
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            backdate(&entry.path())?;
+        } else {
+            std::fs::File::options()
+                .write(true)
+                .open(entry.path())?
+                .set_modified(time)?;
+        }
+    }
+    Ok(())
 }
 
 /// Query the rustc selected for a native crate directory.
@@ -1033,6 +1124,48 @@ pub(crate) fn is_library_file(file: &Path, crate_type: &str) -> bool {
     }
 }
 
+/// Refuse a rustc other than the one that built the Hew runtime, naming a fix
+/// the user can apply.
+fn require_rustc(
+    crate_dir: &Path,
+    rustc: &std::ffi::OsStr,
+    expected: &RustcIdentity,
+    registry: Option<&RegistryCrate>,
+) -> Result<(), String> {
+    let release = &expected.release;
+    let crate_name = registry.map_or_else(
+        || format!("[native] crate at {}", crate_dir.display()),
+        |registry| format!("Rust crate of `{}`", registry.package),
+    );
+    let actual = crate_rustc_identity(crate_dir, rustc).map_err(|error| {
+        format!(
+            "error[E_NATIVE_TOOLCHAIN]: no compatible native prebuilt is available, and building \
+             the {crate_name} requires {expected}. Install Rust from https://rustup.rs, then run \
+             `rustup toolchain install {release}`. {error}"
+        )
+    })?;
+    if actual != *expected {
+        let fix = if registry.is_some() {
+            format!(
+                "run `rustup toolchain install {release}`, then set the environment variable \
+                 `RUSTUP_TOOLCHAIN={release}` for this command"
+            )
+        } else {
+            format!(
+                "pin {}/rust-toolchain.toml to release {release}",
+                crate_dir.display()
+            )
+        };
+        return Err(format!(
+            "error[E_NATIVE_TOOLCHAIN]: the {crate_name} would build with {actual}, but the Hew \
+             runtime (libhew.a) was built with {expected}. A mismatched rustc embeds an \
+             incompatible libstd, and the final link would fail on a duplicate \
+             `rust_eh_personality` symbol. Fix: {fix}."
+        ));
+    }
+    Ok(())
+}
+
 /// Build a `[native]` Rust crate with Cargo's non-LTO `release-lib` profile
 /// and return the produced library and its target name.
 ///
@@ -1050,27 +1183,14 @@ pub(crate) fn build_rust_crate(
     expected: &RustcIdentity,
     target: &str,
     paths: &hew_compile::SourcePathPolicy,
+    registry: Option<&RegistryCrate>,
 ) -> Result<(PathBuf, String), String> {
     let cargo_toml = crate_manifest(root, rust)?;
     let crate_dir = root.join(rust.dir);
 
     // Refuse before cargo builds a static library with an incompatible libstd.
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let actual = crate_rustc_identity(&crate_dir, &rustc).map_err(|error| format!(
-        "error[E_NATIVE_TOOLCHAIN]: no compatible native prebuilt is available; [native] crate at {} requires {expected}. Install Cargo and run `rustup toolchain install {}`. {error}",
-        crate_dir.display(), expected.release,
-    ))?;
-    if actual != *expected {
-        return Err(format!(
-            "error[E_NATIVE_TOOLCHAIN]: [native] crate at {} would build with {actual}, \
-             but the Hew runtime (libhew.a) was built with {expected}. A mismatched rustc \
-             embeds an incompatible libstd, and the final link would fail on a duplicate \
-             `rust_eh_personality` symbol. Fix: pin {}/rust-toolchain.toml to release {}.",
-            crate_dir.display(),
-            crate_dir.display(),
-            expected.release,
-        ));
-    }
+    require_rustc(&crate_dir, &rustc, expected, registry)?;
 
     // Run cargo from the crate directory (not just `--manifest-path`) so that
     // rustup resolves the package's `rust-toolchain.toml` by walking up from
@@ -1100,10 +1220,16 @@ pub(crate) fn build_rust_crate(
         .args(["--target", target])
         .current_dir(&crate_dir)
         .stdin(std::process::Stdio::null());
+    if let Some(registry) = registry {
+        command.arg("--target-dir").arg(&registry.target_dir);
+    }
     let mut paths = std::borrow::Cow::Borrowed(paths);
     if paths.prefixes().next().is_some() {
-        paths =
-            std::borrow::Cow::Owned(cargo_path_policy(&crate_dir, &cargo_toml, &rustc, &paths)?);
+        let mut policy = cargo_path_policy(&crate_dir, &cargo_toml, &rustc, &paths)?;
+        if let Some(registry) = registry {
+            policy.insert(&registry.target_dir, Path::new("/target"));
+        }
+        paths = std::borrow::Cow::Owned(policy);
         // Cargo's effective flags include environment, target and hierarchical
         // config precedence. Preserve them before adding dependency-wide remaps.
         let config = cargo_config2::Config::load_with_options(
@@ -1493,6 +1619,7 @@ cxxflags = ["-gcodeview-command-line", "-mincremental-linker-compatible"]
             &mismatching,
             &embedded_rustc_identity().host,
             &hew_compile::SourcePathPolicy::default(),
+            None,
         )
         .unwrap_err();
 
@@ -1507,6 +1634,41 @@ cxxflags = ["-gcodeview-command-line", "-mincremental-linker-compatible"]
         assert!(
             !error.contains("cargo build failed"),
             "must fail before ever invoking cargo: {error}"
+        );
+    }
+
+    #[test]
+    fn a_registry_crate_refuses_a_mismatched_rustc_with_a_fix_outside_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("Cargo.toml"), "[package]\nname = \"p\"\n").unwrap();
+        let registry = RegistryCrate {
+            package: "acme.widget@1.0.0".to_string(),
+            source,
+            target_dir: dir.path().join("target"),
+            _lock: crate::atomic_fs::lock_exclusive(&dir.path().join("build")).unwrap(),
+        };
+        let error = build_rust_crate(
+            &registry.source,
+            &RustCrate { dir: "." },
+            &RustcIdentity {
+                release: "0.0.0".to_string(),
+                host: "nowhere".to_string(),
+            },
+            &embedded_rustc_identity().host,
+            &hew_compile::SourcePathPolicy::default(),
+            Some(&registry),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("Rust crate of `acme.widget@1.0.0`"),
+            "{error}"
+        );
+        assert!(error.contains("`RUSTUP_TOOLCHAIN=0.0.0`"), "{error}");
+        assert!(
+            !error.contains(&dir.path().display().to_string()),
+            "{error}"
         );
     }
 

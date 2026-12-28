@@ -5340,11 +5340,13 @@ The pool job owns a copy of every argument and its result until it finishes.
 Cancelling the caller, for example by a `scope within` deadline, resumes it at
 once; the call already running in C finishes on the pool, and its result is
 released there. Cancellation abandons the result, not the effect. Because the
-job must own its inputs, every parameter and the result must be a value the
-compiler can copy into the job: scalars, `string`, `bytes`, and collections and
-records of those. `consume` parameters, variadic functions, single-owner
-types, and `#[opaque]` handles and raw pointers, including those held inside a
-record, enum, tuple or collection, are refused with `E_OFFLOAD_SIGNATURE`. The runtime's
+job must own its inputs and uses them on another thread, every parameter and
+the result must be `Send` (§3.6) and a value the compiler can copy into the
+job: scalars, `string`, `bytes`, and collections and records of those.
+`consume` parameters, variadic functions, single-owner types, types that are
+not `Send` such as `Rc<T>` and `Weak<T>` (§3.7.5), and `#[opaque]` handles and raw
+pointers, including those held inside a record, enum, tuple or collection, are
+refused with `E_OFFLOAD_SIGNATURE`. The runtime's
 I/O error slot set by the function travels back to the caller with the result;
 other thread-local state of the C library does not.
 

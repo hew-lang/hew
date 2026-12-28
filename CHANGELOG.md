@@ -23,6 +23,11 @@
   and refuses one that reaches two types with one name, such as
   `orders.Event` and `audit.Event`, with `E_WIRE_SERVICE_CONTRACT`. Adding such
   a handler used to rename the existing payload and break existing clients.
+- An `#[offload]` or `#[blocking_on]` extern function whose parameter or result
+  is not `Send`, such as `Rc<T>`, `Weak<T>` or a record or collection holding
+  one, is refused with `E_OFFLOAD_SIGNATURE`. The job's copy was released on a
+  blocking-pool thread while the caller could still use the original, so the
+  non-atomic count could be updated from two threads at once.
 - `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
   follows from `remaining()`, and refuses header lines that other HTTP servers
   can read as different headers.

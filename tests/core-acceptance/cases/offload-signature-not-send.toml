@@ -1,0 +1,31 @@
+[[case]]
+id = "offload-signature-not-send"
+intent = "`#[offload]` refuses a parameter or result that is not `Send`, such as `Rc` bare, in a collection, in a record or as a result, and accepts a record of plain values."
+source = "cases/offload-signature-not-send.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OFFLOAD_SIGNATURE"
+line = 19
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OFFLOAD_SIGNATURE"
+line = 21
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OFFLOAD_SIGNATURE"
+line = 23
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OFFLOAD_SIGNATURE"
+line = 25
+column = 5

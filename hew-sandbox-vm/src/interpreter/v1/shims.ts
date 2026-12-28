@@ -922,22 +922,7 @@ const UNIT_FAMILIES = {
       lines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line)),
     );
   },
-  StringReplace: (_host, args) => {
-    const source = indexed(args, 0);
-    const original = source.value;
-    if (original.length === 0) return str("");
-    const pattern = text(args, 1);
-    const replacement = text(args, 2);
-    // An empty pattern, identity replacement, or absent needle leaves text intact.
-    if (
-      pattern === "" ||
-      pattern === replacement ||
-      !original.includes(pattern)
-    ) {
-      return source.retainOrCompact();
-    }
-    return str(joined(split(original, pattern), replacement));
-  },
+  StringReplace: replaceString,
   StringRepeat: (_host, args) =>
     str(repeated(text(args, 0), Math.max(0, index(args, 1)))),
   StringGetRange: (host, args, shape) => {
@@ -1917,6 +1902,23 @@ function popBack(_host: ShimHost, args: VmValue[]): VmValue {
   return popDeque(args, false);
 }
 
+function replaceString(_host: ShimHost, args: VmValue[]): VmValue {
+  const source = indexed(args, 0);
+  const original = source.value;
+  if (original.length === 0) return str("");
+  const pattern = text(args, 1);
+  const replacement = text(args, 2);
+  // An empty pattern, identity replacement, or absent needle leaves text intact.
+  if (
+    pattern === "" ||
+    pattern === replacement ||
+    !original.includes(pattern)
+  ) {
+    return source.retainOrCompact();
+  }
+  return str(joined(split(original, pattern), replacement));
+}
+
 const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_deadline_remaining: (host) =>
     int(saturatingI64(host.deadlineRemaining())),
@@ -1947,6 +1949,7 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     return UNIT;
   },
   hew_string_compare: compareStrings,
+  hew_string_replace: replaceString,
   hew_string_drop: (_host, args) => {
     indexed(args, 0).release();
     return UNIT;

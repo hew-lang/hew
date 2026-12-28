@@ -7,6 +7,10 @@ import std.encoding.cbor;
 import std.path;
 import std.string;
 
+extern "C" {
+    fn hew_string_replace(s: string, old: string, new: string) -> string;
+}
+
 const TENANT: MetaKey<string> = MetaKey.new();
 
 #[wire]
@@ -70,6 +74,15 @@ actor Store {
     receive fn pad(width: i64) -> i64 {
         "x".pad_right(width, '-').len()
     }
+
+    // The extern borrows `marked` and an owned temporary; a refused charge
+    // for its result releases all of them and `held`.
+    receive fn rewrite(width: i64) -> i64 {
+        let held = f"w{width}";
+        let marked = "a".repeat(200);
+        let wide = unsafe { hew_string_replace(marked, "a", "b".repeat(width)) };
+        wide.len() + held.len()
+    }
 }
 
 fn main() {
@@ -100,6 +113,10 @@ fn main() {
     stopped(padded);
     let fresh = spawn Store;
     println(fresh.pad(4).expect("pad fits"));
-    stop(fresh);
+    println(fresh.rewrite(2).expect("rewrite fits"));
+    match fresh.rewrite(500) {
+        .Err(.Trapped(_)) => println("extern limit"),
+        _ => println("extern admitted"),
+    }
     stopped(fresh);
 }

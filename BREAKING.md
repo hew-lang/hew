@@ -30,6 +30,18 @@ The [2026 specification](docs/specs/HEW-SPEC-2026.md) and the
 [language guide](docs/hew-language-guide.md) describe the current language.
 Old spellings and layouts quoted below are history, not current guidance.
 
+## Unreleased
+
+### Behaviour changes
+
+- **An actor with a tight `#[max_heap]` can need a higher limit for JSON.** A
+  `json.Value` now shares storage with the value it was read or copied from. An
+  actor that receives one is charged for the array capacity the sender reserved,
+  not for a compact copy, and pushing to an array that its sender still holds
+  needs room for the array and the edited copy together. In one test, an actor
+  that receives an array of 40 integers needs 788 bytes instead of 500, and
+  1272 instead of 972 to push to it. Raise the limit if such an actor now traps.
+
 ## Hew 0.15.0
 
 Most programs need the changes under **Source changes** only: each entry

@@ -8,6 +8,20 @@
   that run starts, so a run no longer pays for the one ahead of it. Runs that
   share a thread or worker now take turns.
 
+### Changed
+
+- `json.Value` reads and copies share the document instead of duplicating it,
+  and strings of up to 22 bytes need no separate allocation. Reading one field
+  no longer costs more in a larger document. A shared value is copied only when
+  it is edited.
+
+### Changed (breaking)
+
+- An actor with a tight `#[max_heap]` can need a higher limit for JSON it
+  receives or edits. It is charged for the sender's array capacity, where it
+  used to be charged for a compact copy, and editing an array that is still held
+  elsewhere needs room for the array and its copy at once.
+
 ## [0.15.0-rc1] - 2026-12-27
 
 ### Added
@@ -602,13 +616,6 @@
 
 ### Changed
 
-- `json.Value` copies and extracted fields (`get_field`, `array_get`, and value
-  clones) now share copy-on-write subtrees and inline short strings instead of
-  deep-copying on read, detaching only on mutation. Actor `#[max_heap]`
-  accounting charges each shared JSON backing once per actor on both native and
-  sandbox engines. Because received JSON values share their existing array
-  capacity instead of making a compact copy, an actor with a tight `#[max_heap]`
-  limit can need more headroom for received JSON.
 - An impl that targets a bare type parameter, `impl<T> Trait for T` or
   `impl<T> T`, is reported by the checker as `E_BLANKET_IMPL`, with the rest of
   the program's errors, instead of failing later in lowering.

@@ -81,7 +81,7 @@ enum Segment {
 type Route<T> {
     method: string;
     segments: Vec<Segment>;
-    param_count: i64;
+    literal: bool;
     value: T;
 }
 
@@ -118,16 +118,17 @@ impl<T: Clone> Router<T> {
                 return error .DuplicateRoute(method, pattern);
             }
         }
-        var param_count = 0;
+        var literal = true;
         for i in 1..segments.len() {
             match segments[i] {
                 .Parameter(_) => {
-                    param_count += 1;
+                    literal = false;
+                    break;
                 }
                 .Literal(_) => {}
             }
         }
-        self.routes.push(Route { method: method, segments: segments, param_count: param_count, value: value });
+        self.routes.push(Route { method: method, segments: segments, literal: literal, value: value });
     }
 
     /// Resolve an origin-form target such as `/users/42?view=full`.
@@ -153,7 +154,7 @@ impl<T: Clone> Router<T> {
             }
             if path_matches(candidate.segments, path) {
                 best = .Some(i);
-                if candidate.param_count == 0 {
+                if candidate.literal {
                     break;
                 }
             }
@@ -161,12 +162,10 @@ impl<T: Clone> Router<T> {
         let matched_idx = self.select_method_index(best, method)?;
         let route = self.routes[matched_idx];
         var parameters: Vec<(string, string)> = Vec.new();
-        if route.param_count > 0 {
-            for j in 1..route.segments.len() {
-                match route.segments[j] {
-                    .Parameter(name) => parameters.push((name, path[j])),
-                    .Literal(_) => {}
-                }
+        for j in 1..route.segments.len() {
+            match route.segments[j] {
+                .Parameter(name) => parameters.push((name, path[j])),
+                .Literal(_) => {}
             }
         }
         RouteMatch { value: route.value, parameters: parameters }
@@ -181,16 +180,13 @@ impl<T: Clone> Router<T> {
         if selected.method == method {
             return index;
         }
-        for i in 0..self.routes.len() {
-            let route = self.routes[i];
-            if route.method == method && same_shape(route.segments, selected.segments) {
-                return i;
-            }
-        }
         var allowed: Vec<string> = Vec.new();
         for i in 0..self.routes.len() {
             let route = self.routes[i];
             if same_shape(route.segments, selected.segments) {
+                if route.method == method {
+                    return i;
+                }
                 allowed.push(route.method);
             }
         }

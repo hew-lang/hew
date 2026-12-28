@@ -1089,7 +1089,7 @@ fn prepare_rename(
             if let Some(name) = name_at(&checked, offset).filter(|name| name != new_name) {
                 return Err(refused(
                     &path,
-                    format!("`{name}` cannot be renamed from here; rename it by hand"),
+                    format!("`{name}` cannot be renamed from here"),
                 ));
             }
         }

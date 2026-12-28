@@ -396,6 +396,17 @@ pub fn is_callable_parameter(parsed: &ParseResult, span: OffsetSpan) -> bool {
     })
 }
 
+/// Whether `span` names a parameter of an actor's `init`.
+#[must_use]
+pub fn is_init_parameter(parsed: &ParseResult, span: OffsetSpan) -> bool {
+    parsed.program.items.iter().any(|(item, _)| {
+        matches!(item, Item::Actor(decl)
+        if decl.init.iter().flat_map(|init| &init.params).any(|param| {
+            param.name_span.start == span.start && param.name_span.end == span.end
+        }))
+    })
+}
+
 /// Whether an argument label is a shorthand (`spawn Feed { start }`), which
 /// also uses a binding of the same name.
 fn labels_a_binding(output: &TypeCheckOutput, label: &SpanKey) -> bool {

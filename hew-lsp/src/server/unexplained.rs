@@ -99,16 +99,25 @@ pub(super) enum Place {
     Label,
     /// `f(name: ...)`
     ArgumentLabel,
+    /// `wired_to: { name: ... }`
+    WiredKey,
     Other,
 }
 
 impl Place {
+    /// Whether an identifier here can name an item or a member.
+    pub(super) fn can_name_item(self) -> bool {
+        self != Place::WiredKey
+    }
+
     /// Whether an identifier here can name a local. `labelled` is whether
-    /// that local is a parameter that calls can label, and `beside` whether
-    /// the identifier is in the item that declares it.
-    pub(super) fn can_name_local(self, labelled: bool, beside: bool) -> bool {
+    /// that local is a parameter that calls can label, `wired` whether it is
+    /// one of an actor's `init`, and `beside` whether the identifier is in the
+    /// item that declares it.
+    pub(super) fn can_name_local(self, labelled: bool, wired: bool, beside: bool) -> bool {
         match self {
             Place::ArgumentLabel => labelled,
+            Place::WiredKey => wired,
             Place::Member => false,
             Place::Label | Place::Other => beside,
         }
@@ -218,7 +227,7 @@ pub(super) fn identifiers(
                 Some(Place::ArgumentLabel)
             } else if after == Some(TokenRole::Colon) {
                 if wires_a_child(doc, span) {
-                    Some(Place::ArgumentLabel)
+                    Some(Place::WiredKey)
                 } else {
                     (!clean).then_some(Place::Label)
                 }

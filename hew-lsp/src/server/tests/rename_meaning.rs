@@ -421,6 +421,33 @@ fn main() {
     assert!(!text.contains("size"), "{text}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wired_key_only_stands_for_a_constructor_parameter() {
+    let source = "\
+actor Base { receive fn go() -> i64 { 1 } }
+actor Worker {
+    let base: Base;
+    init(peer: Base) { base = peer; }
+    receive fn get() -> i64 { match base.go() { .Ok(v) => v, .Err(_) => 0 } }
+}
+supervisor Pool {
+    strategy: one_for_one;
+    child b: Base;
+    child w: Worker wired_to: { peer: b };
+}
+fn peer() -> i64 { 3 }
+fn twice(peer: i64) -> i64 { peer * 2 }
+fn main() { let p = spawn Pool; println(p.w.get().is_ok()); println(twice(peer())); }
+";
+    let text = renamed(source, "peer() -> i64", "other").await;
+    assert_eq!(text.matches("other()").count(), 2, "{text}");
+    let text = renamed(source, "peer: i64", "other").await;
+    assert!(text.contains("(other: i64) -> i64 { other * 2 }"), "{text}");
+    let workspace = Workspace::new(&[("main.hew", source)]);
+    let message = workspace.refusal("main.hew", "peer: Base)", "other").await;
+    assert!(message.contains("line 10"), "{message}");
+}
+
 /// A program can depend on a name that none of its code writes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_name_that_something_else_looks_up_is_kept() {

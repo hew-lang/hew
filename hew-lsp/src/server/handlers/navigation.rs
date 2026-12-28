@@ -427,6 +427,7 @@ struct LocalScope {
     uri: Uri,
     item: std::ops::Range<usize>,
     labelled: bool,
+    wired: bool,
 }
 
 fn local_scope(
@@ -465,6 +466,7 @@ fn local_scope(
         uri: declaration.uri.clone(),
         item,
         labelled,
+        wired: hew_analysis::identity::is_init_parameter(&doc.parse_result, name),
     })
 }
 
@@ -510,9 +512,11 @@ fn find_by_name(
             candidates_in(server, &uri, &doc, &names, methods.as_ref())
                 .into_iter()
                 .filter(|(_, span, place)| {
-                    place.zip(local.as_ref()).is_none_or(|(place, local)| {
-                        let beside = local.uri == uri && local.item.contains(&span.start);
-                        place.can_name_local(local.labelled, beside)
+                    place.is_none_or(|place| {
+                        local.as_ref().map_or(place.can_name_item(), |local| {
+                            let beside = local.uri == uri && local.item.contains(&span.start);
+                            place.can_name_local(local.labelled, local.wired, beside)
+                        })
                     })
                 })
                 .map(|(candidate, ..)| candidate),

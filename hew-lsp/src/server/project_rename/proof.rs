@@ -125,6 +125,8 @@ pub(super) struct Target {
     within: Option<std::ops::Range<usize>>,
     /// Calls can label it, from any file.
     parameter: bool,
+    /// A supervisor can wire a sibling to it.
+    wired: bool,
     /// A trait and its implementations declare a method together.
     in_trait: bool,
     /// A type satisfies a trait by declaring its methods, so a file can depend
@@ -138,9 +140,9 @@ impl Target {
         let Some(place) = sighting.unexplained else {
             return false;
         };
-        self.within.as_ref().is_none_or(|item| {
+        self.within.as_ref().map_or(place.can_name_item(), |item| {
             let beside = path == self.source && item.contains(&sighting.span.start);
-            place.can_name_local(self.parameter, beside)
+            place.can_name_local(self.parameter, self.wired, beside)
         })
     }
 
@@ -408,9 +410,10 @@ impl Sightings {
         for sighting in &self.tokens {
             if sighting.spelling == Spelling::OldLabel
                 || edits.touches(path, sighting.span)
-                || !target.map_or(sighting.unexplained.is_some(), |target| {
-                    target.admits(path, sighting)
-                })
+                || !target.map_or(
+                    sighting.unexplained.is_some_and(Place::can_name_item),
+                    |target| target.admits(path, sighting),
+                )
             {
                 continue;
             }
@@ -652,6 +655,7 @@ fn target(
                 .map_or(0..usize::MAX, |(_, item)| item.clone())
         }),
         parameter: local && identity::is_callable_parameter(parsed, span),
+        wired: local && identity::is_init_parameter(parsed, span),
         in_trait,
         is_method: is_method(output, resolution),
         source,

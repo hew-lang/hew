@@ -32,6 +32,19 @@ pub(crate) enum Point {
     TeardownDone,
     /// This actor's cleanup is over and its end is about to be published.
     ActorEnd,
+    /// This supervisor's teardown took a nested role's slot and has not yet
+    /// claimed the nested supervisor's teardown.
+    NestedSlotTaken,
+    /// A sweep of settled hand-overs read one of its two tables and is about
+    /// to read the other. `who` is [`thread_mark`].
+    HandOverSweep,
+}
+
+/// A value that names the calling thread, for points that no supervisor or
+/// actor names.
+pub(crate) fn thread_mark() -> usize {
+    thread_local!(static MARK: u8 = const { 0 });
+    MARK.with(|mark| std::ptr::from_ref(mark) as usize)
 }
 
 #[derive(Default)]

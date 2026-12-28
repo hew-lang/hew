@@ -387,21 +387,17 @@ struct HandedOver {
 }
 
 impl HandedOver {
-    /// Whether a crash of the subtree can still ask for the ruling: its
-    /// record is open, its supervisor has not ended, or a crash under it is
-    /// still marked. A crash opens and marks its record in its own crash
-    /// frame, before the actor that crashed ends, and so before the
-    /// supervisor above it can end.
-    fn can_be_asked(&self, pending: &[crate::lifetime::local_handles::HewLocalPidId]) -> bool {
-        self.answer.is_none()
-            || self.end.as_ref().is_some_and(|end| !end.is_settled())
-            || pending.contains(&self.token)
+    /// Whether no crash of the subtree can ask for the ruling unless it is
+    /// still marked: the ruling is known and the subtree's supervisor has
+    /// ended. Both only ever become true.
+    fn has_ended(&self) -> bool {
+        self.answer.is_some() && self.end.as_ref().is_none_or(|end| end.is_settled())
     }
 }
 
 /// Subtrees an ancestor's restart has taken over. An entry stays while a
-/// crash of its subtree can still ask for the ruling
-/// ([`HandedOver::can_be_asked`]): a ruling that settles at once, as one
+/// crash of its subtree can still ask for the ruling (see
+/// [`forget_answered_subtrees`]): a ruling that settles at once, as one
 /// for a `temporary` role does, comes before the subtree has stopped, and a
 /// sibling can still crash while it stops. One entry per handed-over
 /// supervisor that has not ended, or whose crashes are still open: bounded
@@ -487,12 +483,25 @@ fn join_handed_over(record: FaultRecord) -> HandOver {
 
 /// Forget each settled hand-over that no crash of its subtree can still ask
 /// about. Run as a record settles and as a supervisor ends.
+///
+/// The ends are read before the marks. A crash marks its record before the
+/// actor that crashed ends, and so before its supervisor ends; an end seen
+/// here therefore comes after every mark below it, and the marks read next
+/// include them all. Read the other way round, a crash could mark and its
+/// supervisor end between the two reads, and the ruling it needs would go.
 pub(crate) fn forget_answered_subtrees() {
-    if !HANDED_OVER
+    let ended: Vec<_> = HANDED_OVER
         .lock_or_recover()
         .iter()
-        .any(|subtree| subtree.answer.is_some())
-    {
+        .filter(|subtree| subtree.has_ended())
+        .map(|subtree| (subtree.token, subtree.into))
+        .collect();
+    #[cfg(test)]
+    crate::supervisor::order_hooks::hit(
+        crate::supervisor::order_hooks::Point::HandOverSweep,
+        crate::supervisor::order_hooks::thread_mark(),
+    );
+    if ended.is_empty() {
         return;
     }
     let pending: Vec<_> = FAULT_MARKS
@@ -500,9 +509,9 @@ pub(crate) fn forget_answered_subtrees() {
         .iter()
         .flat_map(|marks| marks.chain.iter().copied())
         .collect();
-    HANDED_OVER
-        .lock_or_recover()
-        .retain(|subtree| subtree.can_be_asked(&pending));
+    HANDED_OVER.lock_or_recover().retain(|subtree| {
+        !ended.contains(&(subtree.token, subtree.into)) || pending.contains(&subtree.token)
+    });
 }
 
 /// Join `record` to `into`, the record a delayed restart carries for both:
@@ -1002,6 +1011,46 @@ mod tests {
             (0, 1),
             "(exit code while the subtree stops, after a crash once it ended)"
         );
+    }
+
+    /// A sweep that runs while a late crash marks its record and the
+    /// subtree's supervisor ends keeps the ruling for that crash, whichever
+    /// table it read first.
+    #[test]
+    fn a_sweep_racing_a_late_crash_and_the_end_keeps_the_ruling() {
+        use crate::supervisor::order_hooks::{self, Point};
+        let _runtime = crate::runtime_test_guard();
+        super::reset_process_exit_status();
+        let _hooks = order_hooks::Reset::install();
+        // SAFETY: the test owns the supervisor until it stops it.
+        let sup = unsafe {
+            crate::supervisor::hew_supervisor_new(crate::supervisor::STRATEGY_ONE_FOR_ONE, 3, 5)
+        };
+        // SAFETY: as above.
+        let subtree = unsafe { (*sup).token() };
+        let first = crash_under(subtree);
+        super::hand_over_subtree(subtree, first);
+        super::settle_supervised_fault(first, FaultRuling::Escalated);
+        super::settle_supervised_fault(first, FaultRuling::Accepted);
+        let (mark_tx, mark_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let sweep = std::thread::spawn(move || {
+            mark_tx.send(order_hooks::thread_mark()).expect("send mark");
+            go_rx.recv().expect("go");
+            super::forget_answered_subtrees();
+        });
+        order_hooks::hold(Point::HandOverSweep, mark_rx.recv().expect("mark"));
+        go_tx.send(()).expect("go");
+        order_hooks::wait_held(Point::HandOverSweep);
+        let late = crash_under(subtree);
+        // SAFETY: as above.
+        unsafe { crate::supervisor::hew_supervisor_stop(sup) };
+        order_hooks::release(Point::HandOverSweep);
+        sweep.join().expect("sweep");
+        super::settle_supervised_fault(late, FaultRuling::Unrecovered);
+        let code = super::final_exit_code(0);
+        super::reset_process_exit_status();
+        assert_eq!(code, 0, "the late crash takes the ruling it was handed");
     }
 
     /// A restart that fails leaves a crash heard afterwards unrecovered, and

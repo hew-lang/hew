@@ -66,16 +66,7 @@ jobs:
           make SHELL=bash hew-native HOST_BUILD_ARGS="--config .github/ci-compiler.toml -p xtask"
           make SHELL=bash wasm-runtime-debug XTASK_BIN=target/debug/xtask
       - name: Pack the build
-        # Cargo's top-level outputs, without the Rust libraries and dependency
-        # files that only another Cargo build reads.
-        run: |
-          {
-            find target/debug -maxdepth 1 \( -type f -o -type l \) \
-              ! -name '.*' ! -name '*.d' ! -name '*.rlib'
-            sed 's|^|target/wasm32-wasip1/debug/|' scripts/wasi-sdk-files.txt
-          } | tr -d '\r' > compiler-files.txt
-          tar -cf - -T compiler-files.txt | zstd -T0 -3 -q -o compiler.tar.zst
-          ls -l compiler.tar.zst
+        run: .github/scripts/pack-compiler.sh compiler.tar.zst
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: compiler-${{ inputs.runner }}

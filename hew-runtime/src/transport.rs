@@ -3667,7 +3667,10 @@ mod attempt_deadline_tests {
         let _unread = listener.accept().unwrap();
         TEST_WRITE_STALL_LIMIT.set(std::time::Duration::from_millis(50));
         let socket = NodeSocket(Socket::from(stream));
-        assert!(!socket.write_all(&vec![0; 64 * 1024 * 1024]));
+        // Connections write one TLS record at a time. Windows can accept a single
+        // write whole, whatever its size, and block only the next one.
+        let record = [0; 16 * 1024];
+        assert!((0..4096).any(|_| !socket.write_all(&record)));
     }
 
     #[test]

@@ -77,6 +77,9 @@
   recorded it, and a restart of such a child could
   make its supervisor give up. Every supervised child now takes its first turn
   only once its supervisor holds it.
+- A crash that the program's own policy leaves down, in a `temporary` child or
+  after a crash hook answers `GiveUp`, no longer makes the program exit 1 when
+  it arrives while its supervisor is stopping during a member start.
 - A one-way send to a full `drop_old` or `coalesce` mailbox no longer waits
   for the receiver's next dequeue after it met a parked call being admitted.
   A receiver whose next handler called the sender back could wait forever.

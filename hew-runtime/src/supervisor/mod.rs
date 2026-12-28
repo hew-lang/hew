@@ -1215,6 +1215,17 @@ impl ConstructionEvent {
         })
     }
 
+    /// Settle the record of an event no supervisor will rule on. A crash the
+    /// program's own policy leaves down is accepted, as its delivery would
+    /// have ruled; any other fault stays unrecovered.
+    fn discard(self) {
+        let ruling = match self {
+            Self::Actor(event) if event.declared => FaultRuling::Accepted,
+            _ => FaultRuling::Unrecovered,
+        };
+        crate::exit_status::settle_supervised_fault(self.record(), ruling);
+    }
+
     /// The caller keeps the parent actor live through mailbox admission.
     unsafe fn send(self, target: *mut HewActor) -> bool {
         match self {
@@ -1315,10 +1326,7 @@ unsafe fn flush_construction_events(sup: *mut HewSupervisor, target: *mut HewAct
         for event in events {
             // SAFETY: start retains the parent and its initialized dispatch actor.
             if unsafe { (*sup).cancelled.load(Ordering::Acquire) || !event.send(target) } {
-                crate::exit_status::settle_supervised_fault(
-                    event.record(),
-                    FaultRuling::Unrecovered,
-                );
+                event.discard();
             }
         }
     }

@@ -138,7 +138,7 @@ pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
     };
     starts.finish();
     for event in construction_events {
-        crate::exit_status::settle_supervised_fault(event.record(), FaultRuling::Unrecovered);
+        event.discard();
     }
     for (_, record) in records {
         crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);

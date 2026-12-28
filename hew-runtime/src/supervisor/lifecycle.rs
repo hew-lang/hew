@@ -177,10 +177,7 @@ unsafe fn defer_construction_event(
                 if !admit_child_event(sup, event) {
                     // Cancellation may close admission after dispatch observed
                     // running. This delivered envelope still owns its record.
-                    crate::exit_status::settle_supervised_fault(
-                        event.record(),
-                        FaultRuling::Unrecovered,
-                    );
+                    event.discard();
                 }
                 return true;
             }
@@ -1235,6 +1232,78 @@ pub(crate) mod tests {
                 .any(|record| crate::exit_status::fault_is_marked(*record)));
             hew_supervisor_stop(sup);
         }
+    }
+
+    /// A crash the program's own policy leaves down is accepted when its
+    /// event is discarded. That holds whichever way a stopping supervisor
+    /// discards it: refused at admission, drained with the constructor, or
+    /// flushed after cancellation.
+    #[test]
+    fn a_declared_crash_discarded_beside_a_constructor_is_accepted() {
+        let _runtime = crate::runtime_test_guard();
+        let declared_crash = || {
+            let record = crate::exit_status::open_supervised_fault();
+            let event = ChildEvent {
+                child_index: 0,
+                child_id: 123,
+                exit_state: HewActorState::Crashed as i32,
+                end_reason: crate::internal::types::ActorEndReason::from_terminal(
+                    HewActorState::Crashed as i32,
+                    false,
+                ),
+                crash_code: 212,
+                fault_record: record.as_raw(),
+                declared: true,
+            };
+            (record, event)
+        };
+        let mut outcomes = Vec::new();
+        for path in ["refused", "drained", "flushed"] {
+            crate::exit_status::reset_process_exit_status();
+            // SAFETY: the test owns the supervisor and its typed event.
+            unsafe {
+                let sup = hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 3, 5);
+                (*sup).constructing.store(true, Ordering::Release);
+                (*sup).running.store(1, Ordering::Release);
+                let (record, mut event) = declared_crash();
+                match path {
+                    "refused" => {
+                        publish_supervisor_cancellation(sup);
+                        assert!(defer_construction_event(
+                            sup,
+                            HewSysMsg::ChildCrashed,
+                            std::ptr::from_mut(&mut event).cast(),
+                            std::mem::size_of_val(&event),
+                        ));
+                    }
+                    "drained" => {
+                        assert!(admit_child_event(sup, ConstructionEvent::Actor(event)));
+                        publish_supervisor_cancellation(sup);
+                    }
+                    _ => {
+                        assert!(admit_child_event(sup, ConstructionEvent::Actor(event)));
+                        (*sup).cancelled.store(true, Ordering::Release);
+                        flush_construction_events(sup, std::ptr::null_mut());
+                    }
+                }
+                outcomes.push((
+                    path,
+                    crate::exit_status::supervised_fault_is_open(record),
+                    crate::exit_status::final_exit_code(0),
+                ));
+                hew_supervisor_stop(sup);
+            }
+        }
+        crate::exit_status::reset_process_exit_status();
+        assert_eq!(
+            outcomes,
+            [
+                ("refused", false, 0),
+                ("drained", false, 0),
+                ("flushed", false, 0)
+            ],
+            "each path settles the record and leaves the program's exit alone"
+        );
     }
 
     #[test]

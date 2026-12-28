@@ -65,6 +65,15 @@
 
 ### Fixed
 
+- `stop(sup.role)` of a transient role whose restart delay had just passed no
+  longer stops the whole supervisor. When the restart was still waiting for
+  the supervisor, for example behind a sibling's restart, the supervisor took
+  it anyway, found the role gone and gave up, stopping its healthy children.
+- A group restart that replaces a role whose restart delay passes before the
+  supervisor takes that restart, for example while the group waits on a
+  sibling's stop hook, charges the restart budget once. The waiting restart
+  charged it a second time, so a supervisor could give up with budget to
+  spare.
 - A set member that ends on its first turn, for example one whose `init`
   queues its own work, still reports its start. `spawn sup.set { ... }`
   returned `.Err(.Stopping(..))` for it, so a caller using `retry()` ran the

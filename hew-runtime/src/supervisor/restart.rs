@@ -244,6 +244,15 @@ unsafe fn stop_group_roles(
         return GroupStep::Done(Some((false, failures)));
     }
     roles.sort_unstable_by_key(|role| role.identity());
+    // The group answers the crash of every role it takes whose restart is
+    // waiting out a delay, fired or not: that restart neither brings the
+    // role back nor charges the budget, even while the group still stops
+    // the siblings before it (spec 5.4).
+    // SAFETY: the caller keeps `sup` live.
+    let timers = unsafe { &(*sup).restart_timers };
+    for role in &roles {
+        timers.absorb_role(role.identity());
+    }
     let joined = {
         let mut taken = group.shared.roles.lock_or_recover();
         let joined = *taken != roles;
@@ -614,8 +623,6 @@ unsafe fn stop_group_role(
 ) -> bool {
     match role {
         RestartChildRole::Actor(identity) => {
-            // SAFETY: the caller keeps `sup` live.
-            unsafe { &(*sup).restart_timers }.absorb_role(identity);
             let Some((child, stop_ns, taken_over)) = take_child_slot_by_identity(sup, identity)
             else {
                 // Resume behind the crash even when its ruling leaves the

@@ -91,10 +91,10 @@
 - A crash that the program's own policy leaves down, in a `temporary` child or
   after a crash hook answers `GiveUp`, no longer makes the program exit 1 when
   it arrives while its supervisor is stopping during a member start.
-- A `temporary` nested supervisor that gives up while its parent is stopping
-  no longer makes the program exit 1. The stopping parent could not rule on
-  the escalation and counted it as unrecovered; it now leaves the role down,
-  as its ruling would have.
+- A `temporary` nested supervisor that gives up, or whose child's crash hook
+  escalates, while its parent is stopping no longer makes the program exit 1.
+  The stopping tree could not rule on the escalation and counted it as
+  unrecovered; it now leaves the role down, as its ruling would have.
 - A `temporary` nested supervisor that gives up now stops the children it
   still holds and ends when its parent leaves the role down. It used to stay
   until the parent ended, so `stopped(parent.role)` never returned and the

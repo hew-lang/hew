@@ -1224,7 +1224,10 @@ impl ConstructionEvent {
     /// have ruled; any other fault stays unrecovered.
     fn discard(self) {
         let ruling = match self {
-            Self::Actor(event) if event.declared => FaultRuling::Accepted,
+            Self::Actor(ChildEvent { declared: true, .. })
+            | Self::Escalated(ChildSupervisorEscalation { declared: true, .. }) => {
+                FaultRuling::Accepted
+            }
             _ => FaultRuling::Unrecovered,
         };
         crate::exit_status::settle_supervised_fault(self.record(), ruling);
@@ -1565,6 +1568,9 @@ pub struct HewSupervisor {
     parent: *mut HewSupervisor,
     /// Index of this supervisor in parent's `child_supervisors` vec.
     index_in_parent: usize,
+    /// Whether the role this supervisor held in the parent it was detached
+    /// from is `temporary`, kept for an escalation that finds no parent.
+    left_temporary_role: AtomicBool,
 
     /// Completed restart cycles for Rust test observers and
     /// `hew_supervisor_get_child_wait`. Native role observers use retained
@@ -3059,13 +3065,14 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
     }
 }
 
-/// Whether `sup` holds a `temporary` role in its parent, which the program
-/// declared never comes back.
-fn escalation_is_declared(sup: *mut HewSupervisor) -> bool {
+/// Whether `sup` holds a `temporary` role in its parent, or held one in the
+/// parent that detached it, which the program declared never comes back.
+pub(super) fn escalation_is_declared(sup: *mut HewSupervisor) -> bool {
     // SAFETY: callers keep the child and its parent edge live; scalar copies.
     let (parent, index) = unsafe { ((*sup).parent, (*sup).index_in_parent) };
     if parent.is_null() {
-        return false;
+        // SAFETY: as above.
+        return unsafe { (*sup).left_temporary_role.load(Ordering::Acquire) };
     }
     // SAFETY: a live child's parent outlives it; the roster guards the spec.
     unsafe { &(*parent).roster }

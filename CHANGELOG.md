@@ -4,6 +4,8 @@
 
 ### Changed (breaking)
 
+- `frames(stream.Lines {})` refuses a line longer than 1 MiB as
+  `CodecError.FrameTooLarge`.
 - The `where` clause of a trait method binds any method that fills a trait
   object's slot without coming from an impl of the trait, such as an inherent
   method or another trait's method of the same name. A type that does not
@@ -23,6 +25,12 @@
   and refuses one that reaches two types with one name, such as
   `orders.Event` and `audit.Event`, with `E_WIRE_SERVICE_CONTRACT`. Adding such
   a handler used to rename the existing payload and break existing clients.
+- An `#[offload]` or `#[blocking_on]` extern function whose parameter or result
+  is not `Send`, such as `Rc<T>`, `Weak<T>` or a record or collection holding
+  one, is refused with `E_OFFLOAD_SIGNATURE` or `E_BLOCKING_ON_SIGNATURE`
+  respectively. The job's copy was released on a blocking-pool thread while the
+  caller could still use the original, so the non-atomic count could be updated
+  from two threads at once.
 - `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
   follows from `remaining()`, and refuses header lines that other HTTP servers
   can read as different headers.
@@ -33,6 +41,8 @@
 - `std.net.http.codec` refuses a `Content-Length` of more than 19 digits,
   leading zeros included, as `TooLarge`. HTTP allows that padding, but a
   client could send 65,000 zeros and make each later read check them again.
+- A node closes a connection whose peer reads nothing for 10 seconds, and limits
+  the unsent data it holds for each peer to 64 MiB.
 - A remote client that the cluster has forgotten after an outage must look its
   actors up again.
 - `--locked` refuses a `hew.lock` whose local packages no longer match their
@@ -78,6 +88,84 @@
 - A generator inside a closure or a `fork` body that takes a captured value,
   or loops over a captured stream, compiles. The compiler used to stop with
   an internal error.
+- A transport stream's `lines()` reports invalid UTF-8 as
+  `.Err(IoError.InvalidUtf8(error))` and ends, where it used to fault.
+- Decoding a finite number past the `f32` range into `f32` is
+  `.Err(DecodeError.Range)`, where it used to be `.Ok` with an infinity.
+- `gzip_decompress` returns every gzip member, and `gzip_decompress`,
+  `zlib_decompress` and `deflate_decompress` refuse bytes after the compressed
+  data as corrupt input. Trailing bytes used to be ignored. Zero padding after
+  the last gzip member is still accepted.
+- `string.to_float()` results are correctly rounded, so some values differ in
+  the last bit, and a magnitude past the `f64` range is an infinity rather
+  than a hang, a trap or NaN.
+- `stream.forward_io` fails with `IoError.TimedOut` or `IoError.Cancelled` when
+  a write stops partway, where it used to return success.
+- A QUIC stream whose send timed out or was cancelled is reset, and later
+  sends on it fail.
+- `brew install hew-lang/hew/hew` gives finished releases, and
+  `hew-lang/hew/hew-next` release candidates too. `hew` used to follow
+  candidates.
+
+### Fixed
+
+- A set member that ends on its first turn, for example one whose `init`
+  queues its own work, still reports its start. `spawn sup.set { ... }`
+  returned `.Err(.Stopping(..))` for it, so a caller using `retry()` ran the
+  job twice, and a bounded set could answer `.Err(.Full(..))` with no member
+  alive. A member now takes its first turn only once its supervisor holds it.
+- A supervisor whose declared `child` or `count:` member stops or crashes on
+  its first turn, for example one whose `init` queues its own work, no longer
+  fails to start. `spawn` of such a supervisor could fail with
+  `UnknownFault (-5)` when a worker ran the child before the supervisor had
+  recorded it, and a restart of such a child could
+  make its supervisor give up. Every supervised child now takes its first turn
+  only once its supervisor holds it.
+- A one-way send to a full `drop_old` or `coalesce` mailbox no longer waits
+  for the receiver's next dequeue after it met a parked call being admitted.
+  A receiver whose next handler called the sender back could wait forever.
+- A stalled program cancels a turn that was resuming when the stall asked
+  and that then waits again. The request found the turn running, woke
+  nobody, and the turn parked for good with its cancellation still pending.
+- A send wakes a parked worker even when the scheduler's record of parked
+  workers is out of date. With spinning off (`HEW_SPIN=0`, or more workers
+  than cores) the work could wait until a busy worker finished its turn.
+- `string.to_float()` returns the correctly rounded `f64` at once for any
+  input. A long exponent such as `"1e9999999999999"` used to hang and a
+  20-digit one trapped with `IntegerOverflow`; `"0e400"` gave NaN,
+  `"5e-324"` gave zero and ordinary decimals such as `"1.1038"` could miss by
+  one bit. The accepted text is unchanged.
+- `lines()` on a file, socket or child stream yields
+  `.Err(IoError.InvalidUtf8(error))` for a line that is not UTF-8, then ends,
+  instead of faulting the reading task.
+- `frames(stream.Lines {})` stops at the first newline of each frame, so a
+  chunk of many short lines costs time linear in its length, and it waits for
+  a long line with one native search per chunk. A line longer than 1 MiB is
+  `CodecError.FrameTooLarge` instead of being buffered without limit. A 64 KiB
+  chunk of newlines took about a second.
+- `io.read_all(timeout:)` that times out, fails or is cancelled returns the
+  input it had read to standard input, so the next read starts with it. The
+  input used to be lost.
+- Decoding a finite number past the `f32` range into an `f32` is
+  `.Err(DecodeError.Range)` in every format, as an integer past its type is.
+  It used to give an infinity.
+- `compress.gzip_decompress` returns every member of a multi-member file, with
+  the output limit applied to their sum. It used to return the first member
+  only.
+- `path.basename`, `dirname`, `extension` and `stem` take time linear in the
+  path. Trailing separators, many segments or many dots made them quadratic.
+- `io.read_line(timeout:)` ends at its deadline while input keeps arriving
+  without a newline, and the part of the line already read stays for the next
+  read. A worker used to stay in the read past the deadline and past `SIGTERM`.
+- A standard input or output deadline prints as `TimedOut(0)` on every
+  platform. It carried the socket timeout code, so Windows described a stdin
+  timeout as a failed connection.
+- `stream.forward_io` returns `IoError.TimedOut` when a socket write passes its
+  deadline partway through an item, and `IoError.Cancelled` when it is
+  cancelled. It used to report success.
+- A QUIC `send` or `send_timeout` that a deadline or cancellation stops partway
+  resets the stream's send side, so later sends fail instead of following a
+  truncated item.
 - `std.net.http.codec` reads the headers once per call. Parsing a small
   request takes about 85% fewer instructions, and a client that sends 64 KB of
   headers and then single bytes costs a server less than half the CPU it did.
@@ -110,9 +198,26 @@
 - A method with type parameters of its own no longer satisfies a trait method
   that has none. A bound or trait object that relied on it is refused with
   `E_TRAIT_BOUND` instead of failing inside the compiler.
+- `{:?}` renders a fixed array as `[1, 2, 3]`, on its own and inside records,
+  enum payloads, tuples, collections and other arrays. A record holding one
+  passed the checker and then failed to compile with `E_PHYSICAL_LOWERING`.
+- `{:?}` on a value with a part that has no structural rendering, such as a
+  record holding a callable, is refused with `E_TRAIT_BOUND` naming that part
+  and the type of this package to give `Display`. In a generic function that
+  renders a type parameter with `:?` or compares it in `assert`, the call that
+  chooses such a type is refused. Both passed the checker and failed when the
+  rendering was lowered. A failed `assert` comparison of a generic record now
+  shows its fields, not its type name.
+- `{:?}` renders a `Vec`, fixed array, `Option` or tuple of `duration` or
+  another builtin that prints through `Display`, as `[1s, 250ms]`. A `Vec` or
+  array of one was refused with `E_TRAIT_BOUND`.
 - `std.net.http.codec` no longer puts a pipelined request in the previous
   body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
   second `Host`.
+- A peer that stops reading no longer delays calls, relayed circuits or failure
+  detection on a node's other connections.
+- `Node.shutdown()` sends the replies of handlers that finish while the node
+  drains.
 - A node frees the actor handles held by a client that shut down, or that the
   cluster has forgotten after a crash. They used to count against the node's
   256 grants until it restarted, so later clients got `LookupError.AtCapacity`.
@@ -200,6 +305,13 @@
 - Reading a field of an element that holds an `Rc`, or calling a borrowing
   method on one, no longer copies the element: `v[0].r.strong_count()` counts
   the holders the program made, not one more.
+- The help for `unwrap`, `unwrap_or` and `??` on a `Result` shows how to recover
+  with `handle`. It used to suggest `??`, which takes only an `Option`.
+- `compileToSandboxBytecode(source)` from `@hew-lang/wasm` works without its
+  second argument, as the README shows. It used to throw a `TypeError`.
+- `hew-wasm-run --stdin -` gives a program the command's own standard input, and
+  a wrong option prints the usage instead of a stack trace.
+- `hew new` no longer warns when git is not installed.
 
 ## [0.15.0-rc1] - 2026-12-27
 
@@ -402,6 +514,21 @@
 
 ### Fixed
 
+- A seed keeps reconnecting when its connection drops while a second
+  connection to the same node is being admitted and that admission then
+  fails. The failed admission used to restore the dropped connection as live,
+  so discovery waited on it until the process restarted.
+- A remote monitor or link survives a peer that reconnects at the same
+  session just as its old connection is being torn down. The observation used
+  to stay with the old connection, and the target's exit never reached the
+  watcher while the new connection stayed up.
+- A filtered `Node.lookup` treats a peer that answers with an invalid grant
+  as declining and waits for the publisher's grant. One faulty peer used to
+  fail the whole lookup.
+- A call still waiting on a peer when its own node stops reports
+  `ConnectionDropped`. The peer forgets the caller's grant once the stopping
+  node announces its leave, and its `Unauthorized` refusal could reach the
+  caller first.
 - An actor that calls `unlink` no longer crashes from that link when the target
   had already crashed. The notice could be queued behind the running handler
   and arrive after it.

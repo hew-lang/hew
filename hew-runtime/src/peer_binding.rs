@@ -202,6 +202,10 @@ pub struct LiveClaim {
     /// as `(conn_id, publication_token)`: it carries the peer's traffic until
     /// the reservation publishes or aborts.
     pub superseding: Option<(c_int, u64)>,
+    /// While `Reserved`, the connected claim this admission replaced, as
+    /// `(conn_id, publication_token)`, until that connection retires. An
+    /// abort restores the replaced claim as connected only while this is set.
+    pub predecessor: Option<(c_int, u64)>,
 }
 
 impl LiveClaim {

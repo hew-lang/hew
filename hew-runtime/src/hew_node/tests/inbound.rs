@@ -388,6 +388,75 @@ fn node_stop_drains_inbound_ask_active() {
     crate::registry::hew_registry_clear();
 }
 
+/// `Node.shutdown()` drains accepted requests, so the reply of one that
+/// finishes during the drain reaches its caller.
+#[test]
+fn api_shutdown_sends_the_reply_of_a_request_that_finishes_while_it_drains() {
+    let _guard = crate::runtime_test_guard();
+    let (client, _, mut server, port) = start_authorized_tcp_pair(355, 356);
+    let address = CString::new(format!("127.0.0.1:{port}")).unwrap();
+    connect_started_nodes(&client, &server, &address);
+    // SAFETY: both nodes are live; shutdown takes over the server's allocation.
+    let (client_manager, server_manager, client_id, server_id) = unsafe {
+        (*server.as_ptr()).api_owned = true;
+        (
+            &*(*client.as_ptr()).conn_mgr,
+            (*server.as_ptr()).conn_mgr,
+            (*client.as_ptr()).auth.node_identity().unwrap(),
+            (*server.as_ptr()).auth.node_identity().unwrap(),
+        )
+    };
+    with_current_node(|current| *current = server.as_ptr() as usize);
+    server.0 = ptr::null_mut();
+    let asked = connection::claim_send_by_identity(client_manager, server_id, None).unwrap();
+    let (request, reply) = reply_table().register_with_waker(
+        ConnectionKey::new(client_manager, asked.connection_id()),
+        None,
+        PendingReplyKind::Ask(asked.publication_token),
+    );
+    drop(asked);
+    // SAFETY: the server's manager lives until the drain below completes.
+    let (publication, active, closed) = unsafe {
+        (
+            connection::claim_send_by_identity(&*server_manager, client_id, None)
+                .unwrap()
+                .publication_token,
+            connection::hew_connmgr_inbound_ask_active(server_manager).unwrap(),
+            connection::hew_connmgr_inbound_spawn_closed_flag(server_manager).unwrap(),
+        )
+    };
+
+    active.fetch_add(1, Ordering::SeqCst);
+    // SAFETY: the API owns the current node installed above.
+    let shutdown = thread::spawn(|| unsafe { hew_node_api_shutdown() });
+    poll_until(|_| {
+        thread::yield_now();
+        closed.load(Ordering::SeqCst)
+    });
+    send_reply_envelope(
+        355,
+        request,
+        publication,
+        b"finished",
+        server_manager,
+        &AtomicBool::new(false),
+    );
+    active.fetch_sub(1, Ordering::SeqCst);
+
+    assert_eq!(shutdown.join().unwrap(), 0);
+    let outcome = reply
+        .cond
+        .wait_while(reply.outcome.lock().unwrap(), |outcome| outcome.is_none())
+        .unwrap()
+        .take()
+        .unwrap();
+    assert_eq!(outcome.status, ReplyStatus::Success);
+    assert_eq!(outcome.data, b"finished");
+    with_current_node_read(|current| assert_eq!(*current, 0));
+    // SAFETY: the client is still live.
+    unsafe { assert_eq!(hew_node_stop(client.as_ptr()), 0) };
+}
+
 #[test]
 fn node_stop_waits_to_free_connmgr_until_inbound_ask_error_worker_drains() {
     struct HookResetGuard;
@@ -840,6 +909,13 @@ fn assert_metadata_refusal(
     manager: &connection::HewConnMgr,
     route: impl Fn(crate::call_metadata::DeliveryContext),
 ) {
+    // An admitted request would stay active, because no worker serves it.
+    let refused = || {
+        poll_until(|_| {
+            thread::yield_now();
+            manager.inbound_ask_active.load(Ordering::Acquire) == 0
+        });
+    };
     crate::call_metadata::register_i64_fixture(1, 2);
     let mut mismatch = crate::call_metadata::fixture(7);
     mismatch.metadata =
@@ -850,7 +926,7 @@ fn assert_metadata_refusal(
         }])
         .unwrap();
     route(mismatch);
-    assert_eq!(manager.inbound_ask_active.load(Ordering::Acquire), 0);
+    refused();
     // Well-formed CBOR text, with the right declaration and fingerprint,
     // still cannot be decoded as the registered integer.
     let mut wrong_value = crate::call_metadata::fixture(7);
@@ -862,11 +938,7 @@ fn assert_metadata_refusal(
         }])
         .unwrap();
     route(wrong_value);
-    assert_eq!(
-        manager.inbound_ask_active.load(Ordering::Acquire),
-        0,
-        "a malformed metadata value reached inbound admission"
-    );
+    refused();
 }
 
 #[test]
@@ -1760,9 +1832,13 @@ fn close_overtakes_repeated_setup(link: bool) {
             connection::claim_send_by_identity(client_manager, location.node(), None).unwrap();
         let (connection, publication) = (to_server.connection_id(), to_server.publication_token);
         drop(to_server);
-        monitors.hold_owner(location.node(), location.incarnation(), publication);
-        let resumed =
-            monitors.resume_held_owner(location.node(), location.incarnation(), publication);
+        // Stand the monitor on an earlier publication of the session that
+        // dropped and is held, then resume it onto the live one.
+        let (node, session, dropped) = (location.node(), location.incarnation(), !publication);
+        monitors.hold_owner(node, session, publication);
+        assert_eq!(monitors.resume_held_owner(node, session, dropped).len(), 1);
+        monitors.hold_owner(node, session, dropped);
+        let resumed = monitors.resume_held_owner(node, session, publication);
         assert_eq!(resumed.len(), 1);
         if link {
             crate::link::hew_native_actor_unlink(token);

@@ -5,8 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
 
-use crate::node_identity::NodeId;
-use crate::peer_binding::{ClaimState, ConnectionOrigin, LiveClaim, PeerCredential};
+use crate::peer_binding::{ConnectionOrigin, LiveClaim, PeerCredential};
 use crate::routing::hew_routing_remove_route_if_conn;
 use crate::set_last_error;
 use crate::transport::with_connection_attempt_deadline;
@@ -690,46 +689,6 @@ pub(super) unsafe fn add_connection_on_transport(
     }))
 }
 
-/// Pre-join admission-claim resolution for `hew_connmgr_remove` (see the
-/// call site's comment): aborts a still-`Reserved` claim owned by this exact
-/// admission (restoring `stashed_superseded`) and wakes any parked reader; a
-/// `Published`-but-about-to-be-suppressed claim instead hands the stash back
-/// for restoration AFTER retirement. Returns the claim to restore post-retire
-/// (if any).
-fn resolve_admission_claim_before_join(
-    mgr: &HewConnMgr,
-    peer_identity: Option<NodeId>,
-    conn_id: c_int,
-    publication_token: u64,
-    stashed_superseded: Option<LiveClaim>,
-) -> Option<LiveClaim> {
-    let peer_identity = peer_identity?;
-    let (lock, condvar) = &mgr.claims;
-    let mut guard = lock.lock_or_recover();
-    match guard.get(&peer_identity) {
-        Some(claim) if claim.conn_id == conn_id && claim.publication_token == publication_token => {
-            match claim.state {
-                ClaimState::Reserved => {
-                    match stashed_superseded {
-                        Some(prev) => {
-                            guard.insert(peer_identity, prev);
-                        }
-                        None => {
-                            guard.remove(&peer_identity);
-                        }
-                    }
-                    drop(guard);
-                    condvar.notify_all();
-                    None
-                }
-                ClaimState::Published | ClaimState::Refuting { .. } => stashed_superseded,
-                ClaimState::Retired => None,
-            }
-        }
-        _ => None,
-    }
-}
-
 /// Remove a connection from the manager and close it.
 ///
 /// Returns 0 on success, -1 if not found.
@@ -929,22 +888,18 @@ pub(super) fn remove_connection(
     // the reservation — restoring any claim this admission superseded — and
     // wake the waiter so the join cannot wedge on the backstop. Exact-owner
     // guarded (`conn_id` + token), so a successor's claim or an already-
-    // aborted admission is untouched.
-    //
-    // If the claim is already PUBLISHED but our removal SUPPRESSES the
-    // publication (`publication_removed` was set before the cluster notify),
-    // the stashed predecessor claim is still live restorable state — the
-    // publish path clears the stash only when publication completes. Carry it
-    // past the retirement below and restore it there, so a same-credential
-    // reconnect removed mid-publication hands authority back to the prior
-    // connection instead of orphaning it claimless.
-    let restore_after_retire = resolve_admission_claim_before_join(
-        mgr,
-        peer_identity,
-        conn_id,
-        publication_token,
-        conn.superseded_claim.lock_or_recover().take(),
-    );
+    // aborted admission is untouched. A publication that completed cleared
+    // its stash under the publication guard this removal took above, so a
+    // published claim has nothing to restore.
+    if let Some(peer_identity) = peer_identity {
+        abort_identity_claim(
+            mgr,
+            peer_identity,
+            conn_id,
+            publication_token,
+            conn.superseded_claim.lock_or_recover().take(),
+        );
+    }
     // Drop this admission's parked registry-flush retry frames (token-matched
     // so a successor's parked frames on a reused conn_id are never touched).
     mgr.pending_registry_flush.access(|map| {
@@ -972,33 +927,6 @@ pub(super) fn remove_connection(
         publication_token,
         &publication_sync,
     );
-
-    // Suppressed-publication restore (see the pre-join comment above): with our
-    // claim retired, hand the node's authority back to the superseded prior
-    // connection — guarded on an EMPTY slot so a racing fresh admission's
-    // reservation is never overwritten.
-    if let Some(prev) = restore_after_retire {
-        let Some(peer_identity) = peer_identity else {
-            return 0;
-        };
-        let (lock, condvar) = &mgr.claims;
-        let mut guard = lock.lock_or_recover();
-        match guard.entry(peer_identity) {
-            std::collections::hash_map::Entry::Occupied(mut occupied)
-                if occupied.get().state == ClaimState::Retired
-                    && occupied.get().conn_id == conn_id
-                    && occupied.get().publication_token == publication_token =>
-            {
-                occupied.insert(prev);
-            }
-            std::collections::hash_map::Entry::Vacant(vacant) => {
-                vacant.insert(prev);
-            }
-            std::collections::hash_map::Entry::Occupied(_) => {}
-        }
-        drop(guard);
-        condvar.notify_all();
-    }
 
     0
 }
@@ -1028,6 +956,9 @@ pub(crate) mod admission_script {
         /// A node-API dial on this transport id was admitted, before its
         /// reconnect is armed.
         Admitted(std::ffi::c_int),
+        /// The published connection on this transport id retired its claim,
+        /// before it settles what its publication owned.
+        Retired(std::ffi::c_int),
     }
 
     pub(crate) type Hook = Arc<dyn Fn(Point, ConnectionOrigin) + Send + Sync>;

@@ -338,6 +338,13 @@ impl<'a> InstanceService<'a> {
                     source: source_args.get(index).unwrap_or(value).clone(),
                 })
                 .collect(),
+            ResolvedTy::Array(element, _) => vec![crate::StructuralType {
+                value: (**element).clone(),
+                source: match &source {
+                    ResolvedTy::Array(declared, _) => (**declared).clone(),
+                    _ => (**element).clone(),
+                },
+            }],
             ResolvedTy::Named {
                 args,
                 head:

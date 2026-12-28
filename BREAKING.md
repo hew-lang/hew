@@ -512,6 +512,12 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Attributes, imports and syntax
 
+- **Offloaded calls need `Send` values.** An `#[offload]` or `#[blocking_on]`
+  extern function whose parameter or result is not `Send` is refused with
+  `E_OFFLOAD_SIGNATURE` or `E_BLOCKING_ON_SIGNATURE` respectively. This covers `Rc<T>`, `Weak<T>` and any record, enum,
+  tuple or collection holding one. These compiled, and the blocking-pool thread
+  could change the reference count while the caller used it. Pass the values
+  the C function reads, such as the record inside the `Rc`, instead.
 - **Imports of private names are refused.** `import shapes.{area};` is
   `E_VISIBILITY_PRIVATE` when `area` is private to `shapes`, and
   `E_VISIBILITY_PACKAGE` when it is `package`-visible in another package; it
@@ -575,6 +581,12 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   with its number. Renaming a member of the value type, or exchanging two
   numbers, makes the old and new keys incompatible. Upgrade the peers that
   share the key together.
+- A node closes a connection whose peer accepts no byte for 10 seconds, and
+  holds at most 64 MiB of unsent data for each peer. When that fills, new calls
+  to the peer wait as suspended turns, and new requests from it are refused
+  with `WorkerAtCapacity`.
+- A remote call that ends before its first byte is written reports that it was
+  not sent. It used to report an uncertain outcome.
 - A remote client that stays unreachable until the cluster forgets it, 30
   seconds after declaring it dead by default, loses its actor handles. Handles
   from `Node.lookup` then answer `ActorError.Dead`. They used to work again
@@ -767,8 +779,47 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   payload grew by eight bytes, so a generator's
   `Result<i64, CodecError>` output slot costs 24 bytes.
 
+- **`lines()` on a transport reports invalid UTF-8.** `lines()` on a file,
+  socket or child stream yields `.Err(IoError.InvalidUtf8(error))` for a line
+  that is not UTF-8 and then ends. It used to fault the reading task. A loop
+  that relied on the fault to stop must handle the `.Err`.
+- **`f32` decoding refuses out-of-range numbers.** `json.decode<f32>`,
+  `cbor.decode<f32>`, `msgpack.decode<f32>` and the other decoders refuse a
+  finite number past the `f32` range with `.Err(DecodeError.Range)`. They used
+  to return `.Ok` with an infinity. Decode into `f64` to accept such numbers.
+- **Decompression reads every gzip member and refuses trailing bytes.**
+  `compress.gzip_decompress` returns the data of every member of a
+  multi-member file, and the output limit covers their sum. It used to return
+  the first member. `gzip_decompress`, `zlib_decompress` and
+  `deflate_decompress` refuse bytes after the compressed data as corrupt
+  input; they used to ignore them. Zero bytes after the last gzip member,
+  the padding of a block-padded `.tar.gz`, are still accepted, as GNU gzip
+  accepts them.
+- **`string.to_float()` rounds correctly.** Some results differ from 0.14 in
+  the last bit, `"0e400"` is `0.0` rather than NaN, `"5e-324"` is the least
+  subnormal rather than `0.0`, and an exponent of 13 or more digits gives an
+  infinity or zero instead of hanging or trapping.
+- **`stream.forward_io` reports a stopped write.** It returns
+  `IoError.TimedOut` when a write to the destination passes its deadline
+  partway through an item, and `IoError.Cancelled` when the write is
+  cancelled. It used to return success. A destination that closes still ends
+  forwarding without an error.
+- **A QUIC send stopped by a deadline resets the stream.** A `send` or
+  `send_timeout` that a deadline or cancellation stops resets the stream's
+  send side. Later sends on that stream fail and the peer sees a reset. Open a
+  new stream to send again.
+- **`frames(stream.Lines {})` limits a line to 1 MiB.** A line longer than
+  1,048,576 bytes before its newline is `CodecError.FrameTooLarge`, whether
+  or not its newline has arrived. A longer line used to be accepted, and one
+  that never ended was buffered without limit. Use `LengthPrefixed` or your
+  own codec for longer records.
+
 #### Command line and packages
 
+- **Homebrew's `hew` installs finished releases only.** It used to follow
+  release candidates. To keep receiving them, run `brew uninstall hew` and
+  `brew install hew-lang/hew/hew-next`. `hew-stable` still works, with the same
+  releases as `hew`.
 - **`--locked` checks every local package and installed copy.** `hew build`,
   `hew run` and `hew check` with `--locked` refuse a `hew.lock` whose local
   packages no longer match their manifests, including a path dependency of a

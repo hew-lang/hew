@@ -1,0 +1,12 @@
+[[case]]
+id = "mailbox-one-way-send-beside-promoted-caller"
+intent = "A one-way send to a full drop_old or coalesce mailbox that meets a parked call's admitted slot settles when that call is queued, so a receiver that then calls the sender is answered."
+source = "cases/mailbox-one-way-send-beside-promoted-caller.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = "100\n"
+exit = 0

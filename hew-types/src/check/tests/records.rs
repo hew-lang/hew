@@ -1692,3 +1692,44 @@ fn main() {}
         );
     }
 }
+
+/// Checks `source` and returns how many declaration instances the structural
+/// render walk entered.
+fn structural_render_visits(source: &str) -> usize {
+    let result = hew_parser::parse(source);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
+    let output = checker.check_program(&result.program);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    checker.structural_render_visits
+}
+
+#[test]
+fn debug_render_walks_each_instance_once() {
+    use std::fmt::Write as _;
+    // Every record reaches every other: one walk per path would be factorial.
+    let names: Vec<String> = (0..10).map(|i| format!("N{i}")).collect();
+    let mut graph = String::new();
+    for name in &names {
+        let fields: Vec<String> = names
+            .iter()
+            .filter(|other| *other != name)
+            .map(|other| format!("k{other}: Vec<{other}>;"))
+            .collect();
+        let _ = writeln!(graph, "type {name} {{ id: i64; {} }}", fields.join(" "));
+    }
+    graph.push_str("fn show(w: N0) -> string { f\"{w:?}\" }\n");
+    assert!(structural_render_visits(&graph) <= names.len());
+
+    // Each layer reaches the next twice: one walk per path would be 2^22.
+    let mut chain = String::from("type T0 { n: i64; }\n");
+    for i in 1..=22 {
+        let below = i - 1;
+        let _ = writeln!(
+            chain,
+            "type T{i} {{ a: Vec<T{below}>; b: Option<T{below}>; }}"
+        );
+    }
+    chain.push_str("fn show(w: T22) -> string { f\"{w:?}\" }\n");
+    assert!(structural_render_visits(&chain) <= 23);
+}

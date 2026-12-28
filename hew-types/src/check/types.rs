@@ -2944,6 +2944,9 @@ pub(super) enum GenericRequirementKind {
         bounded: bool,
     },
     ResourceClose,
+    /// A value of this type is rendered with `:?` or as a failed `assert`
+    /// operand, so each instance needs a structural rendering.
+    StructuralRender,
     /// The operand of a structural actor builtin, still an inference variable
     /// where the call was checked: a closure parameter passed to `monitor`,
     /// `link`, `stop` and the like.
@@ -4010,6 +4013,11 @@ pub struct Checker {
     pub(super) annotation_types: HashMap<SpanKey, (Ty, Option<String>)>,
     pub(super) interpolation_display_types: HashMap<SpanKey, Ty>,
     pub(super) unrendered_assertion_operands: HashSet<SpanKey>,
+    /// Declaration instances already proven to render under `:?`, so each
+    /// is walked once per check however many paths reach it.
+    pub(super) structurally_rendered: HashSet<Ty>,
+    /// Declaration instances the structural render walk has entered.
+    pub(super) structural_render_visits: usize,
     /// Checker-side accumulator for [`TypeCheckOutput::unbounded_stops`].
     pub(super) unbounded_stops: HashSet<SpanKey>,
     /// Checker-side accumulator for
@@ -5218,6 +5226,8 @@ impl Checker {
             annotation_types: HashMap::new(),
             interpolation_display_types: HashMap::new(),
             unrendered_assertion_operands: HashSet::new(),
+            structurally_rendered: HashSet::new(),
+            structural_render_visits: 0,
             unbounded_stops: HashSet::new(),
             user_comparison_dispatch: HashMap::new(),
             arithmetic_dispatch: HashMap::new(),

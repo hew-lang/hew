@@ -111,6 +111,7 @@ pub(super) unsafe fn restart_children_for_strategy(
         .pending_group_restart
         .take();
     let mut group = pending.unwrap_or_else(|| PendingGroupRestart::new(sup));
+    group.readiness.clear();
     group.failures.push((failed, record));
     // SAFETY: the caller keeps `sup` live through the stops and spawns.
     let Some((restarted, mut failures)) = (unsafe { advance_group_restart(sup, strategy, group) })
@@ -304,6 +305,11 @@ unsafe fn stop_group_roles(
 
 /// Put a pending group restart back in the roster to wait.
 ///
+/// A signal that arrived while this pass held the group found none to
+/// resume and was spent. Each take clears the group's readiness and every
+/// wake sets it, so a wake since the take, or a stop that can now go
+/// further, sends the signal again once the group is back.
+///
 /// A stop that cancels the supervisor settles the records of the group it
 /// finds in the roster. While a dispatch holds the group, that stop finds
 /// none, so a dispatch returning the group after the cancellation settles
@@ -314,8 +320,8 @@ unsafe fn stop_group_roles(
 ///
 /// # Safety
 /// `sup` is live.
-unsafe fn return_group_restart(sup: *mut HewSupervisor, mut group: PendingGroupRestart) {
-    let abandoned = {
+pub(super) unsafe fn return_group_restart(sup: *mut HewSupervisor, mut group: PendingGroupRestart) {
+    let (abandoned, look_again) = {
         // SAFETY: the caller keeps `sup` live; the guard ends with this block.
         let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
         // SAFETY: as above.
@@ -324,11 +330,16 @@ unsafe fn return_group_restart(sup: *mut HewSupervisor, mut group: PendingGroupR
         } else {
             Vec::new()
         };
+        let look_again = group.readiness.is_ready() || group.stops_can_advance();
         roster.pending_group_restart = Some(group);
-        abandoned
+        (abandoned, look_again)
     };
     for (_, record) in abandoned {
         crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
+    }
+    if look_again {
+        // SAFETY: the caller keeps `sup` live; the direct id is immutable.
+        signal_group_restart(unsafe { (*sup).local_pid_id });
     }
 }
 
@@ -1512,6 +1523,7 @@ pub(crate) unsafe fn dispatch_group_restart(sup: *mut HewSupervisor) {
     let Some(mut group) = pending else {
         return;
     };
+    group.readiness.clear();
     if !group.advance_stops() {
         // SAFETY: the dispatch keeps `sup` live for this roster update.
         unsafe { return_group_restart(sup, group) };

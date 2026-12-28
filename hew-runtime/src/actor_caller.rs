@@ -177,7 +177,7 @@ impl HewSender {
 
 /// Snapshot the author of a checked call, including helper calls during construction.
 /// # Safety
-/// `state` is null or a live checked invocation. `out` is writable for one stamp.
+/// `state` is null or a live checked invocation. `out` is writable for one sender.
 /// `metadata` is null or a lexical snapshot live through admission setup.
 #[no_mangle]
 pub unsafe extern "C" fn hew_coro_state_sender(
@@ -214,7 +214,7 @@ pub unsafe extern "C" fn hew_coro_state_sender(
 
 /// Snapshot an unstructured host ingress sender through its existing runtime authority.
 /// # Safety
-/// `out` is writable for one stamp.
+/// `out` is writable for one sender.
 #[no_mangle]
 pub unsafe extern "C" fn hew_local_sender(out: *mut HewSender) {
     // SAFETY: the caller supplies the complete output slot.

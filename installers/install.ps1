@@ -117,6 +117,60 @@ function Write-ErrorAndExit {
     exit 1
 }
 
+# Append a folder to the Path value of a registry key unless an entry already
+# names it. [Environment]::GetEnvironmentVariable returns the value expanded,
+# and writing that back would replace entries such as %USERPROFILE%\bin.
+function Add-PathEntry {
+    param([Microsoft.Win32.RegistryKey]$Key, [string]$Entry)
+    $raw = [string]$Key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    foreach ($existing in $raw.Split(";")) {
+        if ([System.Environment]::ExpandEnvironmentVariables($existing).TrimEnd("\") -eq $Entry.TrimEnd("\")) {
+            return $false
+        }
+    }
+    $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+    if ($Key.GetValueNames() -contains "Path") {
+        $kind = $Key.GetValueKind("Path")
+    }
+    $value = if ($raw) { $raw.TrimEnd(";") + ";" + $Entry } else { $Entry }
+    $Key.SetValue("Path", $value, $kind)
+    return $true
+}
+
+# Add Hew to the user's PATH and set HEW_HOME and HEW_STD. Returns whether PATH
+# changed.
+function Set-UserEnvironment {
+    param([string]$InstallDir)
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+    try {
+        $pathUpdated = Add-PathEntry -Key $key -Entry (Join-Path $InstallDir "bin")
+    }
+    finally {
+        $key.Dispose()
+    }
+    $user = [System.EnvironmentVariableTarget]::User
+    $variables = @{ HEW_HOME = $InstallDir; HEW_STD = (Join-Path $InstallDir "std") }
+    foreach ($name in $variables.Keys) {
+        # Setting a variable also tells running programs, Explorer included, to
+        # read the environment again, which a registry write does not.
+        if ($pathUpdated -or [System.Environment]::GetEnvironmentVariable($name, $user) -ne $variables[$name]) {
+            [System.Environment]::SetEnvironmentVariable($name, $variables[$name], $user)
+        }
+    }
+    return $pathUpdated
+}
+
+function Write-PathUpdated {
+    param([string]$BinDir)
+    Write-Host "  Added " -NoNewline
+    Write-Host $BinDir -ForegroundColor Cyan -NoNewline
+    Write-Host " to your PATH."
+    Write-Host ""
+    Write-Host "  Restart your terminal, then run " -NoNewline
+    Write-Host "hew version" -ForegroundColor Cyan -NoNewline
+    Write-Host " to verify."
+}
+
 function Show-Help {
     Write-Banner
     Write-Host "  Hew installer" -ForegroundColor White
@@ -643,6 +697,10 @@ $versionFile = Join-Path $InstallDir ".hew-version"
 if (Test-ToolchainInstallationComplete -InstallDir $InstallDir -Version $Version) {
     Write-Host "  Hew v${Version} is already installed at ${InstallDir}" -ForegroundColor Yellow
     Write-Host ""
+    if (Set-UserEnvironment -InstallDir $InstallDir) {
+        Write-PathUpdated -BinDir (Join-Path $InstallDir "bin")
+        Write-Host ""
+    }
     Write-Host "  To reinstall, remove $versionFile and run again."
     Write-Host ""
     exit 0
@@ -799,26 +857,7 @@ finally {
 # Environment variables — add to user PATH and set HEW_HOME / HEW_STD
 # ---------------------------------------------------------------------------
 
-$pathUpdated = $false
-$userPath = [System.Environment]::GetEnvironmentVariable("Path", [System.EnvironmentVariableTarget]::User)
-if (-not ($userPath -split ";" | Where-Object { $_ -eq $BinDir })) {
-    $newPath = if ($userPath) { "${userPath};${BinDir}" } else { $BinDir }
-    [System.Environment]::SetEnvironmentVariable("Path", $newPath, [System.EnvironmentVariableTarget]::User)
-    $pathUpdated = $true
-}
-
-# Persist HEW_HOME so other tools can find the installation
-$currentHewHome = [System.Environment]::GetEnvironmentVariable("HEW_HOME", [System.EnvironmentVariableTarget]::User)
-if ($currentHewHome -ne $InstallDir) {
-    [System.Environment]::SetEnvironmentVariable("HEW_HOME", $InstallDir, [System.EnvironmentVariableTarget]::User)
-}
-
-# Persist HEW_STD for the standard library
-$StdDir = Join-Path $InstallDir "std"
-$currentHewStd = [System.Environment]::GetEnvironmentVariable("HEW_STD", [System.EnvironmentVariableTarget]::User)
-if ($currentHewStd -ne $StdDir) {
-    [System.Environment]::SetEnvironmentVariable("HEW_STD", $StdDir, [System.EnvironmentVariableTarget]::User)
-}
+$pathUpdated = Set-UserEnvironment -InstallDir $InstallDir
 
 # ---------------------------------------------------------------------------
 # Success message
@@ -830,13 +869,7 @@ Write-Host $InstallDir -ForegroundColor Green
 Write-Host ""
 
 if ($pathUpdated) {
-    Write-Host "  Added " -NoNewline
-    Write-Host $BinDir -ForegroundColor Cyan -NoNewline
-    Write-Host " to your PATH."
-    Write-Host ""
-    Write-Host "  Restart your terminal, then run " -NoNewline
-    Write-Host "hew version" -ForegroundColor Cyan -NoNewline
-    Write-Host " to verify."
+    Write-PathUpdated -BinDir $BinDir
 }
 else {
     Write-Host "  Run " -NoNewline

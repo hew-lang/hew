@@ -1856,7 +1856,7 @@ into a built-in unknown-variant value that a wildcard or binding matches
 
 The standard library's open enums include `TrapKind`, `CrashKind`,
 `ActorError`, `SendError`, `OffloadError`, `StartError<A>`, `LookupError`,
-`RegisterError`, `LinkError`, `NodeError`, `IoError` and the transport error
+`PublishError`, `LinkError`, `NodeError`, `IoError` and the transport error
 enums. Its closed enums include `DownReason`, `CrashAction`, `LinkPartition`
 and `CallOutcome`: they are the lifecycle model, and a new variant there is a
 change to the model that every match must see.
@@ -11475,7 +11475,8 @@ look the name up: this process only (local), every admitted member of the
 cluster, or the members a peer filter admits. Publishing works whether or not
 a node has started; a name published before `Node.start` becomes visible to
 the cluster when the node starts. It fails with `PublishError.InvalidName` for
-an empty name or one holding a NUL, and `PublishError.Dead` for an actor that
+an empty name, one holding a NUL or a cluster-visible name longer than 1,024
+bytes of UTF-8, and `PublishError.Dead` for an actor that
 has ended. There is no separate registration verb.
 
 Each `Node.publish` call returns an independent lease. Publishing the same

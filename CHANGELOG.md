@@ -94,6 +94,14 @@
 - **The Windows installer keeps your PATH entries as they are.** It wrote out
   entries such as `%USERPROFILE%\bin` as fixed folders. Running it again when
   Hew is installed now adds Hew to your PATH if it is missing.
+- A `var self` method call in a `select` arm, on a parameter, a vector
+  element, a map value or a nested element, and an indexed write through a
+  `#[resource]` key held in a variable (`entries[key].push(3)`), no longer
+  stops the compiler with an internal error.
+- A `match`, `if let` or `let … else` on a borrowed enum or `Option` whose
+  payload is a collection of values with no copy no longer stops the
+  compiler with an internal error when an arm names an element or loops over
+  the collection.
 - Closing a monitor just as its node reconnects no longer leaves the peer
   counting a watcher that is gone. The close could be sent before the
   monitor's repeated registration, which nothing then took back.

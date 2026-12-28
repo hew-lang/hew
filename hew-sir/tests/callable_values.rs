@@ -398,6 +398,157 @@ fn main() -> i64 {
     assert_eq!(receivers[0], receivers[1]);
 }
 
+/// A counting closure whose captures are all bit-copy may itself be a
+/// bit-copy value, and so may a record that holds only it. Calling a copy
+/// read from its place would advance the copy and leave the stored counter
+/// where it was.
+const COUNTING_HOLDER: &str = r"type Holder {
+    next: fn[var, clone]() -> i64;
+}
+
+fn main() -> i64 {
+    let count = 0;
+    var holder = Holder { next: || {
+        count = count + 1;
+        count
+    } };
+    holder.next()
+}
+";
+
+/// The body with the indirect call, the value it calls, and where the
+/// operation that defines that value sits.
+fn counting_call(
+    module: &mut SemModule,
+) -> (&mut hew_sir::SemFunction, hew_sir::ValueId, usize, usize) {
+    let main = module
+        .functions
+        .iter_mut()
+        .find(|function| {
+            function
+                .blocks
+                .iter()
+                .any(|block| matches!(block.terminator, SemTerminator::IndirectCall { .. }))
+        })
+        .unwrap();
+    let callee = main
+        .blocks
+        .iter()
+        .find_map(|block| match &block.terminator {
+            SemTerminator::IndirectCall { callee, .. } => Some(callee.operand.value),
+            _ => None,
+        })
+        .unwrap();
+    let (block, op) = main
+        .blocks
+        .iter()
+        .enumerate()
+        .find_map(|(block, body)| {
+            body.ops
+                .iter()
+                .position(|op| op.results.iter().any(|result| result.id == callee))
+                .map(|op| (block, op))
+        })
+        .unwrap();
+    (main, callee, block, op)
+}
+
+fn refuses_mutable_invocation(module: &SemModule) -> bool {
+    verify_module(module).iter().any(|diagnostic| {
+        format!("{diagnostic:?}").contains("mutable invocation requires an owned receiver")
+    })
+}
+
+#[test]
+fn a_mutable_call_on_a_copy_read_from_a_place_is_refused() {
+    let mut module = lower_source(COUNTING_HOLDER);
+    assert!(!refuses_mutable_invocation(&module));
+    let (main, _, block, op) = counting_call(&mut module);
+    let load = &mut main.blocks[block].ops[op];
+    let SemOpKind::LoadBorrow { place } = load.kind else {
+        panic!("a mutable field call borrows its stored owner");
+    };
+    load.kind = SemOpKind::LoadCopy { place };
+    for result in &mut load.results {
+        result.own = hew_sir::OwnKind::None;
+    }
+    assert!(refuses_mutable_invocation(&module));
+}
+
+#[test]
+fn a_mutable_call_on_a_part_of_a_copy_read_from_a_place_is_refused() {
+    // Taking a bit-copy holder apart does not make its part an owner: the
+    // part still belongs to the copy read from the place.
+    let mut module = lower_source(COUNTING_HOLDER);
+    let (main, callee, block, op) = counting_call(&mut module);
+    let (shape, holder_ty) = main
+        .blocks
+        .iter()
+        .flat_map(|block| &block.ops)
+        .find_map(|op| match (&op.kind, op.results.as_slice()) {
+            (SemOpKind::AggregateMake { shape, .. }, [result]) => Some((*shape, result.ty.clone())),
+            _ => None,
+        })
+        .expect("the holder is built from its closure");
+    let holder = main
+        .places
+        .iter()
+        .find(|place| place.ty == holder_ty)
+        .expect("the holder has a place")
+        .id;
+    let copy = hew_sir::ValueId(
+        main.blocks
+            .iter()
+            .flat_map(|block| block.ops.iter().flat_map(|op| &op.results))
+            .map(|result| result.id.0)
+            .chain(
+                main.blocks
+                    .iter()
+                    .flat_map(|block| &block.args)
+                    .map(|arg| arg.value.0),
+            )
+            .max()
+            .unwrap()
+            + 1_000,
+    );
+    let part_op = hew_sir::OpId(
+        main.blocks
+            .iter()
+            .flat_map(|block| &block.ops)
+            .map(|op| op.id.0)
+            .max()
+            .unwrap()
+            + 1_000,
+    );
+    let load = &mut main.blocks[block].ops[op];
+    assert!(matches!(load.kind, SemOpKind::LoadBorrow { .. }));
+    let callee_ty = load.results[0].ty.clone();
+    let provenance = load.provenance.clone();
+    load.kind = SemOpKind::LoadCopy { place: holder };
+    load.results = vec![hew_sir::ValueDef {
+        id: copy,
+        ty: holder_ty,
+        own: hew_sir::OwnKind::None,
+    }];
+    main.blocks[block].ops.insert(
+        op + 1,
+        hew_sir::SemOp {
+            id: part_op,
+            results: vec![hew_sir::ValueDef {
+                id: callee,
+                ty: callee_ty,
+                own: hew_sir::OwnKind::None,
+            }],
+            kind: SemOpKind::Destructure {
+                shape,
+                aggregate: hew_sir::Operand { value: copy },
+            },
+            provenance,
+        },
+    );
+    assert!(refuses_mutable_invocation(&module));
+}
+
 #[test]
 fn declared_consuming_parameters_own_their_normal_and_fault_cleanup() {
     for argument in ["41", "{ let zero = 0; 100 / zero }"] {

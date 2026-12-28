@@ -65,47 +65,47 @@ report() {
 
 status=0
 case "$part" in
-    compiler)
-        gmake hew-native HOST_BUILD_ARGS="--config .github/ci-compiler.toml -p xtask"
-        gmake wasm-runtime-debug XTASK_BIN=target/debug/xtask
-        .github/scripts/pack-compiler.sh compiler.tar.zst
-        ;;
-    tests)
-        gmake nextest-archive NEXTEST_ARCHIVE=nextest.tar.zst
-        # hew-cabi is excluded from the workspace run because its cfg(test)
-        # runtime stubs collide with hew-runtime's real symbols at link time.
-        gmake test-cabi || status=$?
-        report target/nextest/ci-cabi/junit.xml
-        ;;
-    nextest)
-        # The test archive holds the unoptimized compiler that Cargo built
-        # beside the test programs. The shared compiler replaces it.
-        unpack nextest
-        unpack compiler
-        cargo fetch --locked
-        # Default features include "full" (profiler + quic), so all QUIC
-        # transport tests run without an explicit flag.
-        gmake "test-weighted$strict" XTASK_BIN=target/debug/xtask \
-            NEXTEST_SHARD="$shard" NEXTEST_SHARDS="$shards" || status=$?
-        # The nightly's report holds known failures to their ledger.
-        if [[ -n "$strict" ]]; then
-            report target/nextest/ci/junit.xml
-        else
-            report target/nextest/ci/ratchet.xml
-        fi
-        ;;
-    acceptance)
-        unpack compiler
-        gmake -o hew-native core-acceptance XTASK_BIN=target/debug/xtask \
-            CORE_ACCEPTANCE_ARGS="--partition $shard/$shards" || status=$?
-        if [[ "$shard" == 0 ]]; then
-            gmake -o hew-native test-hew-ratchet XTASK_BIN=target/debug/xtask || status=$?
-            report target/hew-test-reports/hew-suite-ratchet.xml
-        fi
-        ;;
-    *)
-        echo "unknown part $part" >&2
-        exit 1
-        ;;
+compiler)
+    gmake hew-native HOST_BUILD_ARGS="--config .github/ci-compiler.toml -p xtask"
+    gmake wasm-runtime-debug XTASK_BIN=target/debug/xtask
+    .github/scripts/pack-compiler.sh compiler.tar.zst
+    ;;
+tests)
+    gmake nextest-archive NEXTEST_ARCHIVE=nextest.tar.zst
+    # hew-cabi is excluded from the workspace run because its cfg(test)
+    # runtime stubs collide with hew-runtime's real symbols at link time.
+    gmake test-cabi || status=$?
+    report target/nextest/ci-cabi/junit.xml
+    ;;
+nextest)
+    # The test archive holds the unoptimized compiler that Cargo built
+    # beside the test programs. The shared compiler replaces it.
+    unpack nextest
+    unpack compiler
+    cargo fetch --locked
+    # Default features include "full" (profiler + quic), so all QUIC
+    # transport tests run without an explicit flag.
+    gmake "test-weighted$strict" XTASK_BIN=target/debug/xtask \
+        NEXTEST_SHARD="$shard" NEXTEST_SHARDS="$shards" || status=$?
+    # The nightly's report holds known failures to their ledger.
+    if [[ -n "$strict" ]]; then
+        report target/nextest/ci/junit.xml
+    else
+        report target/nextest/ci/ratchet.xml
+    fi
+    ;;
+acceptance)
+    unpack compiler
+    gmake -o hew-native core-acceptance XTASK_BIN=target/debug/xtask \
+        CORE_ACCEPTANCE_ARGS="--partition $shard/$shards" || status=$?
+    if [[ "$shard" == 0 ]]; then
+        gmake -o hew-native test-hew-ratchet XTASK_BIN=target/debug/xtask || status=$?
+        report target/hew-test-reports/hew-suite-ratchet.xml
+    fi
+    ;;
+*)
+    echo "unknown part $part" >&2
+    exit 1
+    ;;
 esac
 exit "$status"

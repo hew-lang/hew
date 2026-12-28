@@ -1158,6 +1158,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_string_push", Some(Abi::Scalar("pip", "")), Some(Abi::Scalar("pip", ""))),
     ("hew_string_push_checked", Some(Abi::Scalar("pipp", "")), Some(Abi::Scalar("pipp", ""))),
     ("hew_string_repeat", Some(Abi::Scalar("plp", "")), Some(Abi::Scalar("plp", ""))),
+    ("hew_string_repeat_checked", Some(Abi::Scalar("plpp", "")), Some(Abi::Scalar("plpp", ""))),
     ("hew_string_replace", Some(Abi::Scalar("pppp", "")), Some(Abi::Scalar("pppp", ""))),
     ("hew_string_slice_codepoints", Some(Abi::Scalar("pllp", "u")), Some(Abi::Scalar("pllp", "u"))),
     ("hew_string_slice_codepoints_from", Some(Abi::Scalar("plp", "u")), Some(Abi::Scalar("plp", "u"))),

@@ -618,6 +618,8 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Numbers and text
 
+- `string.repeat` and `pad_left`/`pad_right` with a length that cannot be
+  allocated trap the actor with `HeapExceeded`. They used to abort the process.
 - **Float `math.min` and `math.max` follow IEEE 754-2019** `minimumNumber`
   and `maximumNumber` everywhere: of the two zeros, `min` gives `-0.0` and
   `max` gives `+0.0` in either order. The result depended on the engine, the

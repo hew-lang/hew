@@ -15,6 +15,7 @@ import {
   executeShaDigest,
 } from "./crypto.js";
 import { executeEncoding, type EncodingFormat } from "./encoding-values.js";
+import { HeapExceeded } from "./managed-budget.js";
 import { UrlHandleTable } from "./url.js";
 import {
   charProperty,
@@ -73,8 +74,14 @@ export class ShimFault extends Error {
   }
 }
 
+/** The longest string a JavaScript engine is required to hold (V8's limit). */
+const MAX_STRING_LENGTH = 2 ** 29 - 24;
+
+/** Repeat text. A length no string can hold faults the actor, as native does. */
 function repeated(value: string, count: number): string {
-  chargeAllocation(value.length * count);
+  const length = value.length * count;
+  if (length > MAX_STRING_LENGTH) throw new HeapExceeded();
+  chargeAllocation(length);
   return value.repeat(count);
 }
 

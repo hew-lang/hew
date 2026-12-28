@@ -20566,6 +20566,21 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "non-declarable",
+      "extent": "length-or-count",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_string_repeat_checked( *const HewString, i64, *mut i32, ) -> *mut HewString",
+        "wasm32-wasip1": "fn hew_string_repeat_checked( *const HewString, i64, *mut i32, ) -> *mut HewString"
+      },
+      "symbol": "hew_string_repeat_checked"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",

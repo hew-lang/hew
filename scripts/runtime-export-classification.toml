@@ -1427,6 +1427,7 @@ non-declarable = [
   "hew_string_drop_managed",
   "hew_string_literal_new",
   "hew_string_push_checked",
+  "hew_string_repeat_checked",
   "hew_string_to_bytes_owned",
   "hew_supervisor_children_len",
   "hew_supervisor_member_free",

@@ -521,6 +521,63 @@ pub fn string_try_from_str(value: &str) -> Option<*mut HewString> {
     Some(allocation.cast())
 }
 
+/// The byte length of `value` repeated `count` times, or `None` when that
+/// length does not fit in memory.
+///
+/// # Safety
+/// `value` must be null or a live managed string handle.
+#[must_use]
+pub unsafe fn string_repeat_len(value: *const HewString, count: usize) -> Option<usize> {
+    // SAFETY: the caller retains the live handle.
+    let len = unsafe { string_as_bytes(value) }.len().checked_mul(count)?;
+    isize::try_from(len).ok().map(|_| len)
+}
+
+/// Repeat `value` `count` times into one exact-capacity string, writing the
+/// result directly. `None` means the result does not fit in memory; nothing
+/// aborts on a size the caller chose.
+///
+/// # Safety
+/// `value` must be null or a live managed string handle.
+#[must_use]
+pub unsafe fn string_try_repeat(value: *const HewString, count: usize) -> Option<*mut HewString> {
+    // SAFETY: the caller retains the live handle.
+    let (bytes, len) = unsafe { (string_as_bytes(value), string_repeat_len(value, count)?) };
+    if len == 0 {
+        return Some(core::ptr::null_mut());
+    }
+    // SAFETY: the caller retains the live handle.
+    let scalar_len = unsafe { string_scalar_len(value) }.checked_mul(count)?;
+    let indexed = scalar_len != len;
+    let allocation =
+        crate::mem::buf_try_alloc(try_allocation_size(len, indexed)?).cast::<HewStringHeader>();
+    if allocation.is_null() {
+        return None;
+    }
+    // SAFETY: the allocation holds the header, `len` bytes and the optional
+    // index; each copy writes one disjoint piece of that payload.
+    unsafe {
+        allocation.write(HewStringHeader {
+            byte_len: len,
+            capacity: len,
+            scalar_len,
+            rc: AtomicU32::new(1),
+        });
+        let start = data(allocation.cast()).cast_mut();
+        for copy in 0..count {
+            core::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                start.add(copy * bytes.len()),
+                bytes.len(),
+            );
+        }
+        if indexed {
+            write_index(allocation.cast(), 0, 0);
+        }
+    }
+    Some(allocation.cast())
+}
+
 /// Validate and copy an arbitrary byte slice into one managed string.
 ///
 /// # Errors

@@ -1323,6 +1323,42 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 self.store(required_result()?, updated)?;
                 return self.emit_result_edge(result, normal);
             }
+            RuntimeCallFamily::StringRepeat => {
+                // The runtime refuses a length that does not fit before it
+                // allocates; the common publication below charges the rest.
+                let status = self
+                    .value_emitter()
+                    .entry_scratch(self.ctx.i32_type().into(), "string.repeat.status")?;
+                self.builder
+                    .build_store(status, self.ctx.i32_type().const_zero())
+                    .llvm_ctx("initialize string repeat status")?;
+                let function = get_or_declare_external(
+                    self.llvm,
+                    "hew_string_repeat_checked",
+                    ptr.fn_type(&[ptr.into(), self.ctx.i64_type().into(), ptr.into()], false),
+                )?;
+                let repeated = self.runtime_call_value(
+                    function,
+                    &[
+                        self.load(source(0)?, "string.repeat.text")?.into(),
+                        self.load(source(1)?, "string.repeat.count")?.into(),
+                        status.into(),
+                    ],
+                    "string.repeated",
+                )?;
+                let status = self
+                    .builder
+                    .build_load(self.ctx.i32_type(), status, "string.repeat.status")
+                    .llvm_ctx("read string repeat status")?
+                    .into_int_value();
+                self.check_budget_status(
+                    status,
+                    failure.ok_or_else(|| {
+                        CodegenError::FailClosed("string repeat lacks quota cleanup".into())
+                    })?,
+                )?;
+                self.store(required_result()?, repeated)?;
+            }
             RuntimeCallFamily::StringClear => {
                 let receiver = source(0)?;
                 let value = self.load(receiver, "string.clear.receiver")?;

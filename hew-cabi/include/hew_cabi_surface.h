@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1392u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1393u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1392] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1393] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -6758,6 +6758,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1392] = {
      "HewString, i64) -> *mut HewString\"}",
      "native,wasm32-wasip1", "stable", "not-applicable", "length-or-count",
      HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+    {"hew_string_repeat_checked",
+     "{\"native\": \"fn hew_string_repeat_checked( *const HewString, i64, *mut "
+     "i32, ) -> *mut HewString\", \"wasm32-wasip1\": \"fn "
+     "hew_string_repeat_checked( *const HewString, i64, *mut i32, ) -> *mut "
+     "HewString\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_string_replace",
      "{\"native\": \"fn hew_string_replace( *const HewString, *const "
      "HewString, *const HewString, ) -> *mut HewString\", \"wasm32-wasip1\": "

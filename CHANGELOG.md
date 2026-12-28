@@ -25,6 +25,8 @@
   and refuses one that reaches two types with one name, such as
   `orders.Event` and `audit.Event`, with `E_WIRE_SERVICE_CONTRACT`. Adding such
   a handler used to rename the existing payload and break existing clients.
+- `string.repeat` and `pad_left`/`pad_right` with a length that cannot be
+  allocated trap the actor with `HeapExceeded` instead of aborting the process.
 - `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
   follows from `remaining()`, and refuses header lines that other HTTP servers
   can read as different headers.
@@ -127,6 +129,10 @@
 - A method with type parameters of its own no longer satisfies a trait method
   that has none. A bound or trait object that relied on it is refused with
   `E_TRAIT_BOUND` instead of failing inside the compiler.
+- `"ab".repeat(n)` and `pad_left`/`pad_right` with a huge length trap the
+  actor with `HeapExceeded` instead of aborting the process, and repeat writes
+  its result once at its final length. On WASI a count past the address space
+  used to give an empty string.
 - `std.net.http.codec` no longer puts a pipelined request in the previous
   body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
   second `Host`.

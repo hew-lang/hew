@@ -479,3 +479,32 @@ fn chunked_bodies_trailers_and_any_transfer_encoding_are_refused() {
         }
     }
 }
+
+#[test]
+fn request_complete_stops_at_limits_so_parse_request_refuses() {
+    let many = "GET / HTTP/1.1\r\n" + "a: b\r\n".repeat(300) + "\r\n";
+    let big = "GET / HTTP/1.1\r\nX: " + "v".repeat(70000) + "\r\n\r\n";
+    let long = "POST / HTTP/1.1\r\nContent-Length: 9000000\r\n\r\n";
+    for msg in [many, big, long] {
+        // Feed each over-limit message in pieces calling only request_complete,
+        // without sending any body bytes after the closed head.
+        var raw = "";
+        var pos = 0;
+        var done = false;
+        let total = msg.len();
+        let step = if total > 1024 { 512 } else { 11 };
+        while !done && pos < total {
+            let next = if pos + step < total { pos + step } else { total };
+            raw = raw + msg[pos..next];
+            pos = next;
+            if codec.request_complete(raw) {
+                done = true;
+            }
+        }
+        assert(done);
+        match codec.parse_request(raw) {
+            .Err(err) => assert(err.status() == 413),
+            .Ok(_) => panic("expected 413 TooLarge"),
+        }
+    }
+}

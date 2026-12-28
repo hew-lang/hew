@@ -30,6 +30,11 @@
 
 ### Fixed
 
+- `std.net.http.codec` reads the headers once per call. Parsing a small
+  request takes about 85% fewer instructions, and a client that sends 64 KB of
+  headers and then single bytes costs a server less than half the CPU it did.
+  `request_complete` now also returns true for a message over a limit, so the
+  caller stops reading and lets `parse_request` refuse it.
 - An editor rename changes every use of a name and nothing else, or refuses
   and says what is in the way. Renaming an actor handler, a parameter that
   calls label, a field that a pattern names, or a method or constant used

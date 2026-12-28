@@ -2210,8 +2210,8 @@ fn cross_node_monitor_close_reclaims_watcher_entry() {
 fn repeated_cross_node_monitor_close_keeps_tables_empty() {
     let server_out = run_server_verdict_scenario("monitor_leak_low");
     assert!(
-        server_out.contains("PASS monitor_leak_low iterations=3 target=0 max=1"),
-        "server must observe one live registration at a time and exact zero cleanup; \
+        server_out.contains("PASS monitor_leak_low iterations=3 target=0"),
+        "server must observe one registration per cycle and exact zero cleanup; \
          server out:\n{server_out}"
     );
     assert!(

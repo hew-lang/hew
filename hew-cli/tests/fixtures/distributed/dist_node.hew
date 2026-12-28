@@ -3529,21 +3529,10 @@ fn scenario_client_monitor_close_reclaim(kv: KeyValue) -> i64 {
 }
 
 fn scenario_server_monitor_leak(kx: string, scenario: string, expected: i64) {
-    // Registration is derived from the monotonic event counter, not a sampled
-    // live count: each client cycle holds its registration open only briefly,
-    // and a sleep-poll under a coarse host timer tick (default Windows ~15.6ms)
-    // can phase-lock with the cycles and miss every count==1 window. The
-    // cumulative total cannot be missed. The sampled count keeps only its
-    // over-registration tooth (count > 1), which can never false-fail.
+    // The live count is not sampled during the cycles. A close and the next
+    // registration are sent independently, so the next can arrive first.
     var attempts: i64 = 0;
     loop {
-        let count = unsafe {
-            hew_dist_monitor_remote_watcher_count()
-        };
-        if count > 1 {
-            println(f"FAIL {scenario} target-count={count}");
-            return;
-        }
         if fs.exists(f"{kx}/leak.done") {
             break;
         }
@@ -3571,7 +3560,7 @@ fn scenario_server_monitor_leak(kx: string, scenario: string, expected: i64) {
         };
         if count == 0 {
             publish_atomic(kx, "leak.verdict", "target=0");
-            println(f"PASS {scenario} iterations={expected} target=0 max=1");
+            println(f"PASS {scenario} iterations={expected} target=0");
             return;
         }
         cleanup_attempts = cleanup_attempts + 1;

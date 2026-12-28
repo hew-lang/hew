@@ -146,6 +146,9 @@
   method on one, no longer runs the element's authored `Clone`: `v[0].n`,
   `m[k].n` and `v[0].show()` lend the element as 0.14.0 did. A read whose
   value is kept still copies it once.
+- A vector repeat `[x; n]` moves a temporary `x`, or a variable read for the
+  last time, into its last element, so it runs an authored `Clone` `n - 1`
+  times rather than `n`.
 - Reading a field of an element that holds an `Rc`, or calling a borrowing
   method on one, no longer copies the element: `v[0].r.strong_count()` counts
   the holders the program made, not one more.

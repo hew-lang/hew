@@ -548,6 +548,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
     makes a loop quadratic (about 1.5 million instructions growing to
     140 million at 5,000 calls). Declare the parameter `consume`, as in
     `fn add(consume v: Bag, x: i64)`, to take the caller's value.
+  - A repeat `[x; n]` runs an authored `Clone` once for each element, or one
+    time fewer where `x` moves into an element at its last use. Whether an
+    element is copied from `x` or from another element is not specified, so
+    a `clone` that changes the value may leave the elements different.
   - `Vec`, `HashMap` and `HashSet` are copy-on-write: copies share one
     backing until a write detaches the changed level, so a plain-data
     element's `Clone` runs when a shared copy is first written, not at the

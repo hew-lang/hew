@@ -321,7 +321,9 @@ fn array_repeat_copy_lowers_to_vec_push_loop() {
         );
     };
     assert_eq!(init.ty.user_facing().to_string(), "Vec<i64>");
-    assert_eq!(block.statements.len(), 4);
+    // The loop fills every slot but the last; the last is filled after it,
+    // where the source's final read may move it.
+    assert_eq!(block.statements.len(), 5);
     let HirStmtKind::Expr(hew_hir::HirExpr {
         kind: HirExprKind::ForRange { body, .. },
         ..
@@ -342,6 +344,31 @@ fn array_repeat_copy_lowers_to_vec_push_loop() {
             }) if args.len() == 2 && args[1].ty == hew_types::ResolvedTy::I64
         )),
         "for-range body should push i64 values into the result Vec"
+    );
+    let HirStmtKind::Expr(hew_hir::HirExpr {
+        kind: HirExprKind::If { then_expr, .. },
+        ..
+    }) = &block.statements[4].kind
+    else {
+        panic!("array repeat should fill its last slot after the loop");
+    };
+    let HirExprKind::Block(last) = &then_expr.kind else {
+        panic!("the last slot is filled in a block");
+    };
+    assert!(
+        last.statements.iter().any(|stmt| matches!(
+            &stmt.kind,
+            HirStmtKind::Expr(hew_hir::HirExpr {
+                kind: HirExprKind::Call {
+                    target: hew_types::CallTarget::Runtime(hew_types::RuntimeCallFamily::Vector(
+                        hew_types::VecValueOp::Push
+                    )),
+                    ..
+                },
+                ..
+            })
+        )),
+        "the last slot should be pushed after the loop"
     );
 }
 

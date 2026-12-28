@@ -2263,6 +2263,9 @@ sending a value the caller keeps runs that `Clone` once, at the send. For
 such a type the in-place `v = add(v, x)` above therefore holds only when the
 parameter is declared `consume`; a borrowed one copies on every call. This
 exact placement applies to a value whose static type runs an authored `Clone`.
+A repeat `[x; n]` runs an authored `Clone` once for each element, or one time
+fewer where `x` moves into an element at its last use. Whether an element is
+copied from `x` or from another element is not specified.
 A value held in a copy-on-write container or shared box (`Vec`, `HashMap`,
 `dyn (Trait + Clone)`) is copied with its holder: a copy of the
 holder, including a collection's own `.clone()`, shares the storage, and each

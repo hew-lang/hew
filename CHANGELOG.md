@@ -91,6 +91,10 @@
 - A crash that the program's own policy leaves down, in a `temporary` child or
   after a crash hook answers `GiveUp`, no longer makes the program exit 1 when
   it arrives while its supervisor is stopping during a member start.
+- A `temporary` nested supervisor that gives up now stops the children it
+  still holds and ends when its parent leaves the role down. It used to stay
+  until the parent ended, so `stopped(parent.role)` never returned and the
+  program failed with "program cannot finish".
 - When two children of a nested supervisor crash together and it gives up, the
   program's exit status no longer depends on when the stopped supervisor hears
   of the second crash. If that came after the parent had restarted the

@@ -950,6 +950,52 @@ pub(crate) unsafe fn restart_child_supervisor_after_failure(
     unsafe { restart_child_supervisor_with_budget(sup, failed_index, record) }
 }
 
+/// Retire the failed subtree of a `temporary` nested role: the role stays
+/// down, and the supervisor that gave up stops what it still holds and ends,
+/// as one a restart replaces does. Whether the role is temporary.
+///
+/// # Safety
+/// `sup` is live; no roster reference is held.
+unsafe fn retire_temporary_subtree(sup: *mut HewSupervisor, failed_index: usize) -> bool {
+    let detached = {
+        // SAFETY: forwarded from this function's contract.
+        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+        let Some(spec) = roster
+            .child_supervisor_specs
+            .get_mut(failed_index)
+            .and_then(Option::as_mut)
+            .filter(|spec| spec.restart_policy == RESTART_TEMPORARY)
+        else {
+            return false;
+        };
+        spec.spent = true;
+        let stop_ns = spec.stop_ns;
+        let child = roster.child_supervisors[failed_index];
+        if child.is_null() {
+            None
+        } else {
+            let token = roster.child_supervisor_tokens[failed_index];
+            let slot = role_book::Slot::nested(u32::try_from(failed_index).unwrap_or(u32::MAX));
+            // SAFETY: the caller keeps the parent alive; roster then book.
+            let book = unsafe { &(*sup).book };
+            book.write(slot, role_book::Event::Ruled(role_book::Outcome::Declined));
+            if let Some(occupant) = book.nested_occupant(slot, token) {
+                book.write(slot, role_book::Event::Vacated(occupant, None));
+            }
+            roster.child_supervisors[failed_index] = ptr::null_mut();
+            roster.child_supervisor_tokens[failed_index] =
+                crate::lifetime::local_handles::HewLocalPidId::INVALID;
+            Some((child, token, stop_ns))
+        }
+    };
+    if let Some((child, token, stop_ns)) = detached {
+        retain_nested_completion(sup, token);
+        stop_detached_nested_supervisor(sup, child, token, stop_ns);
+        notify_restart(sup);
+    }
+    true
+}
+
 /// Apply the existing budget and strategy after any selected delay has elapsed.
 pub(crate) unsafe fn restart_child_supervisor_with_budget(
     sup: *mut HewSupervisor,
@@ -960,6 +1006,12 @@ pub(crate) unsafe fn restart_child_supervisor_with_budget(
     let (max_restarts, window_ns, strategy) =
         unsafe { ((*sup).max_restarts, (*sup).window_ns, (*sup).strategy) };
     let sup_actor_id = supervisor_actor_id(sup);
+    // SAFETY: forwarded from this function's contract.
+    if unsafe { retire_temporary_subtree(sup, failed_index) } {
+        // A temporary subtree is declared never to come back: its failure is
+        // ruled as the program asked.
+        return FaultRuling::Accepted;
+    }
     let (restartable, recent, max_restarts, sup_actor_id, strategy) = {
         // SAFETY: caller keeps `sup` live; nested-roster validation and budget
         // bookkeeping are one synchronized snapshot.
@@ -968,15 +1020,6 @@ pub(crate) unsafe fn restart_child_supervisor_with_budget(
         let s = &mut *guard;
         debug_assert_eq!(s.child_supervisors.len(), s.child_supervisor_tokens.len());
         debug_assert_eq!(s.child_supervisors.len(), s.child_supervisor_specs.len());
-        if s.child_supervisor_specs
-            .get(failed_index)
-            .and_then(Option::as_ref)
-            .is_some_and(|spec| spec.restart_policy == RESTART_TEMPORARY)
-        {
-            // A temporary subtree is declared never to come back: its failure
-            // is ruled as the program asked.
-            return FaultRuling::Accepted;
-        }
         let restartable = s
             .child_supervisor_specs
             .get(failed_index)

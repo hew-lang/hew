@@ -1134,6 +1134,7 @@ fn verify_structural_rendering(
     }
     let expected: Vec<ResolvedTy> = match &key.value {
         ResolvedTy::Tuple(fields) => fields.clone(),
+        ResolvedTy::Array(element, _) => vec![(**element).clone()],
         ResolvedTy::Named {
             is_opaque: true, ..
         } => Vec::new(),

@@ -1,0 +1,63 @@
+// `{:?}` renders a fixed array as `[a, b]`, alone and wherever it sits: in a
+// record, an enum payload, a tuple, a collection, an option and another array.
+// An element with `Display` renders through it.
+type P {
+    id: i64;
+    c: [i64; 3];
+}
+
+type Named {
+    tags: [string; 2];
+}
+
+type Boxed<T> {
+    items: [T; 2];
+}
+
+// A callable has no parts to spell, so its holder renders through Display.
+type Step {
+    name: string;
+    run: fn(i64) -> i64;
+}
+
+impl Display for Step {
+    fn fmt(self) -> string {
+        f"step {self.name}"
+    }
+}
+
+type Plan {
+    steps: [Step; 2];
+}
+
+enum Shape {
+    Empty;
+    Grid([[i64; 2]; 2]);
+}
+
+fn main() {
+    let c: [i64; 3] = [1, 2, 3];
+    println(f"{c:?}");
+    let p = P { id: 1, c: [4, 5, 6] };
+    println(f"{p:?}");
+    let n = Named { tags: ["a", "b"] };
+    println(f"{n:?}");
+    let g: Boxed<bool> = Boxed { items: [true, false] };
+    println(f"{g:?}");
+    let s = Shape.Grid([[1, 2], [3, 4]]);
+    println(f"{s:?}");
+    let e = Shape.Empty;
+    println(f"{e:?}");
+    let t: ([f64; 2], char) = ([1.5, 2.0], 'x');
+    println(f"{t:?}");
+    let v: Vec<[i64; 2]> = [[7, 8], [9, 10]];
+    println(f"{v:?}");
+    let o: Option<[i64; 1]> = .Some([11]);
+    println(f"{o:?}");
+    let ps: [P; 2] = [P { id: 2, c: [0, 0, 1] }, P { id: 3, c: [1, 0, 0] }];
+    println(f"{ps:?}");
+    let none: [i64; 0] = [];
+    println(f"{none:?}");
+    let plan = Plan { steps: [Step { name: "a", run: |x| x + 1 }, Step { name: "b", run: |x| x * 2 }] };
+    println(f"{plan:?}");
+}

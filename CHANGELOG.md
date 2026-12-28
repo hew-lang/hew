@@ -25,6 +25,12 @@
   and refuses one that reaches two types with one name, such as
   `orders.Event` and `audit.Event`, with `E_WIRE_SERVICE_CONTRACT`. Adding such
   a handler used to rename the existing payload and break existing clients.
+- An `#[offload]` or `#[blocking_on]` extern function whose parameter or result
+  is not `Send`, such as `Rc<T>`, `Weak<T>` or a record or collection holding
+  one, is refused with `E_OFFLOAD_SIGNATURE` or `E_BLOCKING_ON_SIGNATURE`
+  respectively. The job's copy was released on a blocking-pool thread while the
+  caller could still use the original, so the non-atomic count could be updated
+  from two threads at once.
 - `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
   follows from `remaining()`, and refuses header lines that other HTTP servers
   can read as different headers.
@@ -148,6 +154,19 @@
 - A method with type parameters of its own no longer satisfies a trait method
   that has none. A bound or trait object that relied on it is refused with
   `E_TRAIT_BOUND` instead of failing inside the compiler.
+- `{:?}` renders a fixed array as `[1, 2, 3]`, on its own and inside records,
+  enum payloads, tuples, collections and other arrays. A record holding one
+  passed the checker and then failed to compile with `E_PHYSICAL_LOWERING`.
+- `{:?}` on a value with a part that has no structural rendering, such as a
+  record holding a callable, is refused with `E_TRAIT_BOUND` naming that part
+  and the type of this package to give `Display`. In a generic function that
+  renders a type parameter with `:?` or compares it in `assert`, the call that
+  chooses such a type is refused. Both passed the checker and failed when the
+  rendering was lowered. A failed `assert` comparison of a generic record now
+  shows its fields, not its type name.
+- `{:?}` renders a `Vec`, fixed array, `Option` or tuple of `duration` or
+  another builtin that prints through `Display`, as `[1s, 250ms]`. A `Vec` or
+  array of one was refused with `E_TRAIT_BOUND`.
 - `std.net.http.codec` no longer puts a pipelined request in the previous
   body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
   second `Host`.

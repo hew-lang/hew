@@ -37,8 +37,8 @@ pub(super) struct NativeInvocation {
 
 impl NativeInvocation {
     /// The supervisor retains config until this invocation has been drained.
-    /// `member` says the callback starts one set member from its keys: that
-    /// member takes its first turn only once [`Self::release_member`] runs.
+    /// `member` says the callback constructs a supervised actor: that actor
+    /// takes its first turn only once [`Self::release_member`] runs.
     #[expect(
         clippy::unnecessary_box_returns,
         reason = "callback output pointers must retain this allocation's address across suspension"
@@ -100,7 +100,7 @@ impl NativeInvocation {
         self.control.cancel_construction(reason);
     }
 
-    /// Enable the constructed member's first turn: its supervisor has
+    /// Enable the constructed actor's first turn: its supervisor has
     /// adopted it, or refused it and is about to stop it.
     pub(super) fn release_member(&self) {
         if let Some(hold) = &self.member {
@@ -156,6 +156,9 @@ impl NativeInvocation {
                     if self.frame.is_null() || crate::cont::hew_cont_done(self.frame) {
                         std::process::abort();
                     }
+                    // The body may be waiting on an actor it spawned for the
+                    // child's arguments. The child itself is published last.
+                    self.release_member();
                     return None;
                 }
                 if status == CoroStatus::Yielded as i32 {
@@ -271,7 +274,7 @@ impl HewSupervisorConstruction {
                 config.cast_const(),
                 &self.waker,
                 caller_token(),
-                false,
+                child.role_kind != ROLE_KIND_SUPERVISOR,
             ));
         }
     }
@@ -507,15 +510,19 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_poll(
             (*op.supervisor).roster.lock_or_recover().initial_member = None;
             // Keep the callback's owned result until adoption or discard has
             // consumed its identity. The live actor owns its route separately.
-            let _invocation = op.invocation.take();
+            let invocation = op
+                .invocation
+                .take()
+                .unwrap_or_else(|| std::process::abort());
             let (declaration, slot) = op.order[op.next];
             let cancelled = cancelled || (*op.supervisor).cancelled.load(Ordering::Acquire);
             match outcome {
                 Ok(token) => {
                     let kind = op.children[declaration].kind();
-                    if cancelled
-                        || !declaration::adopt_native_child(op.supervisor, slot, kind, token)
-                    {
+                    let adopted = !cancelled
+                        && declaration::adopt_native_child(op.supervisor, slot, kind, token);
+                    invocation.release_member();
+                    if !adopted {
                         discard_native_result(op.supervisor, kind, slot, token);
                         if op.fault.is_null() {
                             op.fault = crate::fault::hew_fault_new(
@@ -675,7 +682,7 @@ impl NativePublication {
     }
 
     /// Read the callback and exact-generation publication facts together.
-    /// The last field says the callback replays one set member's keys.
+    /// The last field says the callback constructs a supervised actor.
     unsafe fn snapshot(
         sup: *mut HewSupervisor,
         role: RestartChildRole,
@@ -700,7 +707,7 @@ impl NativePublication {
                         },
                         spec.native_spawn?,
                         spec.config.cast_const(),
-                        spec.replay.is_some(),
+                        true,
                     ))
                 }
                 RestartChildRole::Supervisor { index, identity } => {
@@ -1666,20 +1673,48 @@ mod tests {
         while worker.activate_one_global() || worker.poll_one_task() {}
     }
 
+    thread_local! {
+        /// How many more fixture actors end on their first message.
+        static ENDS_LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Fixture actors constructed so far.
+        static CONSTRUCTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// The message types the fixture actors have handled, in order.
+        static TURNS: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// What another actor does to the published actor before its start
+        /// resumes.
+        static BEFORE_ADOPTION: std::cell::Cell<Option<fn(HewLocalPidId)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// Arrange the fixture: `ends` actors end on their first message, and
+    /// `before_adoption` acts on each published actor before its start resumes.
+    fn quick_fixture(ends: usize, before_adoption: Option<fn(HewLocalPidId)>) {
+        ENDS_LEFT.set(ends);
+        CONSTRUCTED.set(0);
+        TURNS.with_borrow_mut(Vec::clear);
+        BEFORE_ADOPTION.set(before_adoption);
+    }
+
     unsafe extern "C-unwind" fn end_on_first_message(
         _ctx: *mut crate::execution_context::HewExecutionContext,
         _state: *mut c_void,
-        _msg_type: i32,
+        msg_type: i32,
         _data: *mut c_void,
         _size: usize,
         _borrow_mode: i32,
     ) -> *mut c_void {
-        actor::hew_actor_self_stop();
+        TURNS.with_borrow_mut(|turns| turns.push(msg_type));
+        let left = ENDS_LEFT.get();
+        if left > 0 {
+            ENDS_LEFT.set(left - 1);
+            actor::hew_actor_self_stop();
+        }
         ptr::null_mut()
     }
 
-    /// Start a member as compiled code does. Its `init` queues its own first
-    /// message, and a worker is free before the start resumes.
+    /// Start a supervised actor as compiled code does. Its `init` queues its
+    /// own first message, another message follows publication, and a worker
+    /// is free before the start resumes.
     unsafe extern "C-unwind" fn start_quick_member(
         owner: HewLocalPidId,
         _config: *const c_void,
@@ -1691,6 +1726,7 @@ mod tests {
         unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
             crate::mem::buf_alloc(1)
         }
+        CONSTRUCTED.set(CONSTRUCTED.get() + 1);
         // SAFETY: the invocation keeps its state and output slot live, and
         // the fixture owns the construction it nests in that state.
         unsafe {
@@ -1732,12 +1768,235 @@ mod tests {
                 0
             );
             coro_state::hew_coro_state_free(construction);
+            let _ = actor::hew_local_pid_send(token, 2, ptr::null_mut(), 0);
+            if let Some(act) = BEFORE_ADOPTION.get() {
+                act(token);
+            }
             run_ready();
             result.write(token);
             local_handles::hew_actor_handle_release(owner);
             coro_state::hew_coro_state_finish(state, 0);
             ptr::null_mut()
         }
+    }
+
+    /// Start one member of an empty temporary set and let every ready turn
+    /// run. Returns the start's outcome, the member's state if it is still
+    /// tracked, and the set's size.
+    fn start_one_member() -> (c_int, Option<i32>, usize) {
+        let (_, waker) = crate::wake::blocking::Readiness::new();
+        let owner = empty_set_with_policy(4, RESTART_TEMPORARY);
+        // SAFETY: the operation is polled to completion before its take.
+        unsafe {
+            let op = hew_supervisor_member_new(
+                local_handles::hew_actor_handle_retain(owner),
+                0,
+                start_quick_member,
+                ptr::null_mut(),
+                None,
+                waker.descriptor(),
+                ptr::null(),
+            );
+            assert_eq!(hew_supervisor_member_poll(op, 0), 1);
+            let mut token = HewLocalPidId::INVALID;
+            let mut info = ptr::null();
+            let outcome = hew_supervisor_member_take(op, &raw mut token, &raw mut info);
+            hew_supervisor_member_free(op);
+            run_ready();
+            let state = crate::lifetime::live_actors::pin_actor(token)
+                .map(|pin| pin.actor().actor_state.load(Ordering::Acquire));
+            let len = hew_supervisor_children_len(owner, 0);
+            local_handles::hew_actor_handle_release(token);
+            let parent = local_handles::pin_current_supervisor(owner)
+                .unwrap()
+                .supervisor();
+            hew_supervisor_stop(parent);
+            run_ready();
+            local_handles::hew_actor_handle_release(owner);
+            (outcome, state, usize::try_from(len).unwrap())
+        }
+    }
+
+    /// Messages queued on a member before its start adopts it are its first
+    /// turns, in the order they were sent.
+    #[test]
+    fn a_held_member_runs_its_queued_turns_in_order_once_adopted() {
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        quick_fixture(0, None);
+        let (taken, state, len) = start_one_member();
+        WORKER.set(ptr::null());
+        assert_eq!(taken, 0, "the start reports Started");
+        assert_eq!(TURNS.take(), vec![1, 2]);
+        assert_eq!((state, len), (Some(HewActorState::Idle as i32), 1));
+    }
+
+    /// A member that another actor terminates or traps before its start
+    /// adopts it ends without a turn, and adoption does not bring it back.
+    #[test]
+    fn a_member_ended_before_its_adoption_stays_ended() {
+        fn terminate(token: HewLocalPidId) {
+            let pin = crate::lifetime::live_actors::pin_actor(token).unwrap();
+            // SAFETY: the pin keeps the actor live for the request.
+            unsafe { actor::hew_actor_terminate(pin.as_ptr()) };
+        }
+        fn trap(token: HewLocalPidId) {
+            let pin = crate::lifetime::live_actors::pin_actor(token).unwrap();
+            // SAFETY: the pin keeps the actor live for the request.
+            unsafe {
+                actor::hew_actor_trap(
+                    pin.as_ptr(),
+                    crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED,
+                );
+            }
+        }
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        for (name, end) in [
+            ("terminate", terminate as fn(HewLocalPidId)),
+            ("trap", trap),
+        ] {
+            quick_fixture(0, Some(end));
+            let (_, state, len) = start_one_member();
+            assert_eq!(TURNS.take(), Vec::<i32>::new(), "{name}: no handler runs");
+            assert!(
+                state.is_none_or(|state| state == HewActorState::Stopped as i32
+                    || state == HewActorState::Crashed as i32),
+                "{name}: the member stays ended, found state {state:?}"
+            );
+            assert_eq!(len, 0, "{name}: the set holds nobody");
+        }
+        crate::exit_status::reset_process_exit_status();
+        WORKER.set(ptr::null());
+    }
+
+    /// A declared child or a counted member that ends on its first turn does
+    /// not stop its supervisor from starting.
+    #[test]
+    fn a_supervisor_starts_when_an_initial_child_ends_on_its_first_turn() {
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        for (role_kind, initial_count, member_max) in
+            [(ROLE_KIND_SET, 1, 4), (ROLE_KIND_ACTOR, 0, 0)]
+        {
+            quick_fixture(usize::MAX, None);
+            let child = HewNativeChildSpec {
+                restart_policy: RESTART_TEMPORARY,
+                role_kind,
+                spawn: Some(start_quick_member),
+                initial_count,
+                unbounded: 0,
+                member_max,
+                name: ptr::null(),
+                stop_ns: 0,
+                startup_rank: 0,
+                dispatch: None,
+                backoff_initial_ns: 0,
+                backoff_maximum_ns: 0,
+            };
+            let mut fault = ptr::null_mut();
+            // SAFETY: the descriptor's callback needs no config.
+            let owner = unsafe {
+                native_spawn_for_test(
+                    STRATEGY_ONE_FOR_ALL,
+                    3,
+                    5_000_000_000,
+                    ptr::null_mut(),
+                    None,
+                    &raw const child,
+                    1,
+                    &raw mut fault,
+                )
+            };
+            let code = if fault.is_null() {
+                0
+            } else {
+                // SAFETY: the spawn transferred its fault.
+                unsafe { crate::fault::hew_fault_code(fault) }
+            };
+            run_ready();
+            if owner != HewLocalPidId::INVALID {
+                // SAFETY: the owner handle keeps the supervisor's identity.
+                unsafe {
+                    let parent = local_handles::pin_current_supervisor(owner)
+                        .unwrap()
+                        .supervisor();
+                    hew_supervisor_stop(parent);
+                }
+                run_ready();
+                local_handles::hew_actor_handle_release(owner);
+            }
+            assert_eq!(code, 0, "role kind {role_kind}: the supervisor starts");
+            assert_eq!(
+                TURNS.take(),
+                vec![1],
+                "the child took its first turn and ended"
+            );
+        }
+        WORKER.set(ptr::null());
+    }
+
+    /// A permanent child's replacement that ends on its first turn is itself
+    /// replaced: the restart does not give up because the replacement was quick.
+    #[test]
+    fn a_replacement_that_ends_on_its_first_turn_is_restarted_again() {
+        let _runtime = crate::runtime_test_guard();
+        crate::exit_status::reset_process_exit_status();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        quick_fixture(2, None);
+        let child = HewNativeChildSpec {
+            restart_policy: RESTART_PERMANENT,
+            role_kind: ROLE_KIND_ACTOR,
+            spawn: Some(start_quick_member),
+            initial_count: 0,
+            unbounded: 0,
+            member_max: 0,
+            name: ptr::null(),
+            stop_ns: 0,
+            startup_rank: 0,
+            dispatch: None,
+            backoff_initial_ns: 0,
+            backoff_maximum_ns: 0,
+        };
+        let mut fault = ptr::null_mut();
+        // SAFETY: the descriptor's callback needs no config.
+        let owner = unsafe {
+            native_spawn_for_test(
+                STRATEGY_ONE_FOR_ONE,
+                5,
+                5_000_000_000,
+                ptr::null_mut(),
+                None,
+                &raw const child,
+                1,
+                &raw mut fault,
+            )
+        };
+        assert!(fault.is_null());
+        run_ready();
+        // SAFETY: the owner handle keeps the supervisor's identity.
+        let running = unsafe {
+            let parent = local_handles::pin_current_supervisor(owner)
+                .unwrap()
+                .supervisor();
+            let running = (*parent).running.load(Ordering::Acquire);
+            hew_supervisor_stop(parent);
+            running
+        };
+        run_ready();
+        local_handles::hew_actor_handle_release(owner);
+        WORKER.set(ptr::null());
+        assert_eq!(
+            (CONSTRUCTED.get(), running),
+            (3, 1),
+            "two quick incarnations are each replaced and the third stays up"
+        );
+        assert_eq!(crate::exit_status::final_exit_code(0), 0);
+        crate::exit_status::reset_process_exit_status();
     }
 
     /// A member takes its first turn under its supervisor, however soon a
@@ -1748,6 +2007,7 @@ mod tests {
         let _runtime = crate::runtime_test_guard();
         let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
         WORKER.set(&raw const sched);
+        quick_fixture(usize::MAX, None);
         let (_, waker) = crate::wake::blocking::Readiness::new();
         for policy in [RESTART_TEMPORARY, RESTART_TRANSIENT] {
             let owner = empty_set_with_policy(1, policy);

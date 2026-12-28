@@ -981,7 +981,7 @@ pub unsafe extern "C" fn hew_actor_publish_native(
     }
     if let Some(hold) = hold {
         drop(registration);
-        // A supervised member takes no turn its supervisor could not rule
+        // A supervised child takes no turn its supervisor could not rule
         // on: the start that adopts it enables its queued messages.
         hold.hold(actor.local_pid_id);
         return 0;
@@ -1014,37 +1014,40 @@ unsafe fn wake_published(raw: *mut HewActor, actor: &HewActor) {
     }
 }
 
-/// The first turn of a set member, held from its publication until the start
-/// that constructed it has adopted it or given it up. A member that ran
-/// before its supervisor held it could end with no roster to report to, and
-/// its start could not then say that it had run.
+/// The first turns of the actors a supervised child's body publishes, held
+/// until the supervisor has adopted the child or given it up. A child that
+/// ran before its supervisor held it could end with no roster to report to,
+/// and its start could not then say that it had run.
+///
+/// The body publishes the child last and returns. An actor it spawns for the
+/// child's arguments is published earlier and held with it, and is released
+/// as soon as the body waits, since the wait may be for that actor.
 #[derive(Debug, Default)]
 pub(crate) struct AdoptionHold {
-    member: std::sync::atomic::AtomicUsize,
+    held: std::sync::Mutex<Vec<crate::lifetime::local_handles::HewLocalPidId>>,
 }
 
 impl AdoptionHold {
-    fn hold(&self, member: crate::lifetime::local_handles::HewLocalPidId) {
-        let member = crate::lifetime::local_handles::hew_actor_handle_retain(member);
-        let previous = self.member.swap(member.as_usize(), Ordering::AcqRel);
-        debug_assert_eq!(previous, 0, "a start constructs one member");
+    fn hold(&self, actor: crate::lifetime::local_handles::HewLocalPidId) {
+        let actor = crate::lifetime::local_handles::hew_actor_handle_retain(actor);
+        self.held.lock_or_recover().push(actor);
     }
 
-    /// Enable the held member's first turn. The supervisor has adopted it, or
-    /// is about to stop it.
+    /// Enable the first turn of every held actor. The supervisor has adopted
+    /// the child or is about to stop it, or the body is waiting.
     pub(crate) fn release(&self) {
-        let member = crate::lifetime::local_handles::HewLocalPidId::from_usize(
-            self.member.swap(0, Ordering::AcqRel),
-        );
-        if let Some(pin) = live_actors::pin_actor(member) {
-            let actor = pin.actor();
-            actor
-                .actor_state
-                .swap(HewActorState::Idle as i32, Ordering::AcqRel);
-            // SAFETY: the pin retains the published actor and its mailbox.
-            unsafe { wake_published(pin.as_ptr(), actor) };
+        let held = std::mem::take(&mut *self.held.lock_or_recover());
+        for token in held {
+            if let Some(pin) = live_actors::pin_actor(token) {
+                let actor = pin.actor();
+                actor
+                    .actor_state
+                    .swap(HewActorState::Idle as i32, Ordering::AcqRel);
+                // SAFETY: the pin retains the published actor and its mailbox.
+                unsafe { wake_published(pin.as_ptr(), actor) };
+            }
+            crate::lifetime::local_handles::hew_actor_handle_release(token);
         }
-        crate::lifetime::local_handles::hew_actor_handle_release(member);
     }
 }
 

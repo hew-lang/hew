@@ -1157,7 +1157,9 @@ fn node_stop_waits_for_a_dial_in_flight_before_freeing_the_node_transport() {
 }
 
 /// Releases and resets test hooks however the test ends.
-struct HookReset<'a>(&'a [&'static std::sync::LazyLock<crate::hew_node::inbound::TestGate>]);
+pub(super) struct HookReset<'a>(
+    pub(super) &'a [&'static std::sync::LazyLock<crate::hew_node::inbound::TestGate>],
+);
 
 impl Drop for HookReset<'_> {
     fn drop(&mut self) {

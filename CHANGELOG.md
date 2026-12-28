@@ -339,6 +339,10 @@
 - A filtered `Node.lookup` treats a peer that answers with an invalid grant
   as declining and waits for the publisher's grant. One faulty peer used to
   fail the whole lookup.
+- A call still waiting on a peer when its own node stops reports
+  `ConnectionDropped`. The peer forgets the caller's grant once the stopping
+  node announces its leave, and its `Unauthorized` refusal could reach the
+  caller first.
 - An actor that calls `unlink` no longer crashes from that link when the target
   had already crashed. The notice could be queued behind the running handler
   and arrive after it.

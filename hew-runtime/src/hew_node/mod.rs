@@ -2243,7 +2243,19 @@ pub unsafe extern "C" fn hew_node_stop(node: *mut HewNode) -> c_int {
                 return 0;
             }
 
-            node.state.store(NODE_STATE_STOPPING, Ordering::Release);
+            // The stop owns the outcome of this node's pending calls: settle
+            // them before a peer can learn of it, so whatever a peer answers
+            // during the stop, the caller sees the dropped connection. An ask
+            // starts only while the node runs, under this lock, so none
+            // registers after the sweep.
+            with_current_node(|guard| {
+                node.state.store(NODE_STATE_STOPPING, Ordering::Release);
+                if *guard == node_ptr as usize {
+                    if let Some(table) = reply_table_opt() {
+                        table.fail_all();
+                    }
+                }
+            });
             if let Some(rt) = crate::runtime::rt_current_opt() {
                 rt.monitors.drain_remote_observations_for_shutdown();
             }
@@ -2267,6 +2279,8 @@ pub unsafe extern "C" fn hew_node_stop(node: *mut HewNode) -> c_int {
             // Replies are flushed; tell peers this node is leaving while their
             // connections still carry frames, so they record LEFT, not a crash.
             let leave = announce_leave(node);
+            #[cfg(test)]
+            inbound::NODE_STOP_AFTER_LEAVE_HOOK.hit();
 
             {
                 // A router still preparing a rejection may outlive the drain

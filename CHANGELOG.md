@@ -29,8 +29,9 @@
   allocated trap the actor with `HeapExceeded` instead of aborting the process.
 - A `#[max_heap]` actor counts extern string, bytes and collection results,
   offloaded and native I/O results, codec results, interceptor metadata,
-  `split`, `lines` and regex captures against its budget, so a program near
-  its limit can trap where it used to run.
+  `split`, `lines`, regex captures and a pending `mailbox(self, after:)`
+  message against its budget, so a program near its limit can trap where it
+  used to run.
 - An `#[offload]` or `#[blocking_on]` extern function whose parameter or result
   is not `Send`, such as `Rc<T>`, `Weak<T>` or a record or collection holding
   one, is refused with `E_OFFLOAD_SIGNATURE` or `E_BLOCKING_ON_SIGNATURE`
@@ -71,6 +72,10 @@
 
 ### Fixed
 
+- A `#[max_heap]` actor that cancels a `mailbox(self, after:)` timer gets its
+  message back in its budget. The cancelled message stayed counted, so a later
+  string of a different length could trap with `HeapExceeded`, and one of the
+  same length went uncounted.
 - A set member that ends on its first turn, for example one whose `init`
   queues its own work, still reports its start. `spawn sup.set { ... }`
   returned `.Err(.Stopping(..))` for it, so a caller using `retry()` ran the

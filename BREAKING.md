@@ -641,9 +641,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 - **A `#[max_heap]` actor is charged for results built outside its turn:**
   extern calls that return a string, bytes or a collection, `fs.read` and
   other offloaded or native I/O results, codec results, interceptor metadata,
-  `split`, `lines`, regex captures and a failed `Node.peer`. A program near
-  its limit can now trap with `HeapExceeded` where it used to run (or abort
-  the process).
+  `split`, `lines`, regex captures and a failed `Node.peer`. A pending
+  `mailbox(self, after:)` message counts as a pending send does until it is
+  cancelled or delivered. A program near its limit can now trap with
+  `HeapExceeded` where it used to run (or abort the process).
 - **Periodic and mailbox timers follow the destination's overflow policy.** A
   slow `#[every]` handler has at most one tick pending: ticks that fall due
   while one waits are dropped, the next tick keeps the phase set at spawn,
@@ -1025,7 +1026,8 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   - `hew_actor_submit_native*`, `hew_actor_construct_native` (adds the
     waiter bound) and the sender, message, invocation, stream and timer
     interfaces, including `hew_actor_timer_new` and
-    `hew_actor_timer_new_inline` (add a rejection flag and metadata);
+    `hew_actor_timer_new_inline` (add a rejection flag, metadata and a
+    seal status slot);
   - supervisor construction takes an `i64` restart count and a nanosecond
     window, and the new `hew_actor_mailbox_limits` sets mailbox limits;
   - the fifth parameter of `hew_stream_read_start_native` is the inner bytes

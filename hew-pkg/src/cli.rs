@@ -1471,8 +1471,6 @@ pub fn packages_placed_by_hand(root: &Path) -> bool {
 /// dependencies alone.
 pub use crate::atomic_fs::remove_entry;
 
-/// Whether `.hew/packages` holds a version that admits every requirement of
-/// the package `m` and of everything it depends on.
 /// Whether `packages` holds `name` at a version that `requirement` admits.
 fn installed_package_admits(packages: &Path, name: &str, requirement: &str) -> bool {
     crate::paths::package_link(packages, name)
@@ -1487,6 +1485,8 @@ fn installed_package_admits(packages: &Path, name: &str, requirement: &str) -> b
         })
 }
 
+/// Whether `.hew/packages` holds a version that admits every requirement of
+/// the package `m` and of everything it depends on.
 fn unlocked_packages_satisfy(root: &Path, m: &manifest::HewManifest) -> bool {
     let packages = project_packages_path(root);
     let requirements = |m: &manifest::HewManifest| -> Vec<(String, String)> {
@@ -1569,6 +1569,47 @@ fn fetch_locked_packages(
     fetch_packages(&missing, registry, &mut BTreeMap::new(), Select::Pinned)
 }
 
+/// Name the cause when the package cache cannot supply a locked package that
+/// replaces a changed copy in `.hew/packages`: that copy is why the install
+/// ran. Any other `error` is returned as it is.
+fn unreplaceable_copy(
+    root: &Path,
+    lock: &lockfile::LockFile,
+    registry: &registry::Registry,
+    error: Failure,
+) -> Failure {
+    let packages = project_packages_path(root);
+    let changed = lock
+        .packages
+        .iter()
+        .filter(|entry| matches!(entry.source.as_str(), "registry" | "local"))
+        .find(|entry| {
+            let cached = entry.registry.as_deref().is_some_and(|registry_id| {
+                registry
+                    .pin_package_dir_for_if_present(registry_id, &entry.name, &entry.version)
+                    .is_ok_and(|pin| pin.is_some())
+            });
+            !cached
+                && crate::paths::package_link(&packages, &entry.name)
+                    .ok()
+                    .filter(|copy| copy.join("hew.toml").is_file())
+                    .is_some_and(|copy| {
+                        checksum::compute_dir_checksum(&copy).ok() != entry.checksum
+                    })
+        });
+    match changed {
+        Some(entry) => Failure::new(
+            error.kind,
+            format!(
+                "the copy of {}@{} in .hew/packages differs from hew.lock, and the package \
+                 cache cannot replace it; run `hew pkg install` online\n  {}",
+                entry.name, entry.version, error.message
+            ),
+        ),
+        None => error,
+    }
+}
+
 /// The `hew.lock` of the package `m` at `root`, which `--locked` requires to
 /// match the manifest.
 fn current_lock(
@@ -1640,10 +1681,12 @@ pub(crate) fn install_dependencies(
 
     let (locked_lockfile, pinned_locked_registry) = if follows_lock {
         let lf = current_lock(root, m, registry_sources)?;
+        let unreplaceable = |error: Failure| unreplaceable_copy(root, &lf, registry, error);
         if !mode.offline {
-            fetch_locked_packages(&lf, registry, registry_sources)?;
+            fetch_locked_packages(&lf, registry, registry_sources).map_err(unreplaceable)?;
         }
-        let pinned = verify_locked_registry_packages(&lf, registry)?;
+        let pinned = verify_locked_registry_packages(&lf, registry)
+            .map_err(|error| unreplaceable(error.into()))?;
         (Some(lf), pinned)
     } else {
         (None, BTreeMap::new())
@@ -2212,10 +2255,29 @@ fn resolve_locked_graph(
             error => error.to_string(),
         })
     })?;
-    mark_local_publications(&mut resolved, |identity| {
+    let marked = mark_local_publications(&mut resolved, |identity| {
         pinned.get(identity).map(PathBuf::as_path)
-    })
-    .map_err(LockedGraphError::Package)?;
+    });
+    if let Err(package) = marked {
+        // A changed graph outranks a damaged copy: it needs a new lock, which
+        // installs every copy again. Judge it by the origins the lock records.
+        for (name, package) in &mut resolved {
+            let resolver::PackageSource::Registry { registry } = &package.source else {
+                continue;
+            };
+            let locked_local = lock
+                .packages
+                .iter()
+                .any(|entry| entry.name == *name && entry.source == "local");
+            if locked_local {
+                package.source = resolver::PackageSource::Local {
+                    registry: registry.clone(),
+                };
+            }
+        }
+        validate_locked_resolution(root, lock, &resolved).map_err(LockedGraphError::Graph)?;
+        return Err(LockedGraphError::Package(package));
+    }
     validate_locked_resolution(root, lock, &resolved).map_err(LockedGraphError::Graph)?;
     Ok(resolved)
 }
@@ -4522,13 +4584,14 @@ fn replace_local_package_copy(link: &Path, target: &Path) -> std::io::Result<()>
     copied
 }
 
-/// Recursively copy `src` to `dst`, skipping `.git`, `target`, and `.hew`.
+/// Recursively copy the package tree at `src` to `dst`, skipping `.git`,
+/// `target` and `.hew`. A symbolic link or junction is refused, as the package
+/// checksum refuses one, so that a copy can be compared with its source.
 ///
 /// # Errors
 ///
-/// Returns an `std::io::Error` when any file or directory operation fails.
-/// Copy the package tree at `src`, refusing a symbolic link or junction as
-/// the package checksum does, so that a copy can be compared with its source.
+/// Returns an `std::io::Error` for a link, or when any file or directory
+/// operation fails.
 fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {

@@ -38,6 +38,22 @@ fn run_eval_with_stdin(args: &[&str], input: &str) -> Output {
     run_eval_with_stdin_in_dir(args, input, repo_root())
 }
 
+#[track_caller]
+fn assert_prompt_stdout(output: &Output, check: impl FnOnce(&str) -> bool) {
+    assert!(
+        output.status.success(),
+        "prompt exited with {:?}\n{}",
+        output.status.code(),
+        support::describe_output(output),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        check(&stdout),
+        "unexpected prompt stdout\n{}",
+        support::describe_output(output),
+    );
+}
+
 #[cfg(unix)]
 fn run_eval_with_piped_stdin_and_pty_stdout(args: &[&str], input: &str) -> Output {
     let mut master = -1;
@@ -631,16 +647,9 @@ fn statement_replay_repl_does_not_repeat_one_shot_statement() {
 
     let output = run_eval_with_stdin(&["eval"], "println(\"once\");\n1 + 1\n:quit\n");
 
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout.matches("once\n").count(), 1, "stdout: {stdout}");
-    assert!(stdout.contains("2\n"), "stdout: {stdout}");
+    assert_prompt_stdout(&output, |stdout| {
+        stdout.matches("once\n").count() == 1 && stdout.contains("2\n")
+    });
 }
 
 /// A failing input surfaces the child's own stderr, and the session goes on.
@@ -650,14 +659,9 @@ fn repl_surfaces_runtime_stderr_and_continues() {
 
     let output = run_eval_with_stdin(&["eval"], "panic(\"eval stderr\")\n1 + 1\n:quit\n");
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "stdout: {stdout}\nstderr: {stderr}"
-    );
+    assert_prompt_stdout(&output, |stdout| stdout.contains("2\n"));
     assert!(stderr.contains("eval stderr"), "stderr: {stderr}");
-    assert!(stdout.contains("2\n"), "stdout: {stdout}");
 }
 
 #[cfg(unix)]
@@ -665,26 +669,11 @@ fn repl_surfaces_runtime_stderr_and_continues() {
 fn repl_suppresses_interactive_chrome_when_only_stdout_is_a_terminal() {
     let output = run_eval_with_piped_stdin_and_pty_stdout(&["eval"], ":quit\n");
 
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains("Hew REPL v"),
-        "piped stdin must suppress the startup banner even when stdout is a terminal; stdout: {stdout}"
-    );
-    assert!(
-        !stdout.contains("Type :help for commands"),
-        "piped stdin must suppress the startup help even when stdout is a terminal; stdout: {stdout}"
-    );
-    assert!(
-        !stdout.contains("hew>"),
-        "piped stdin must suppress the primary prompt even when stdout is a terminal; stdout: {stdout}"
-    );
+    assert_prompt_stdout(&output, |stdout| {
+        !stdout.contains("Hew REPL v")
+            && !stdout.contains("Type :help for commands")
+            && !stdout.contains("hew>")
+    });
 }
 
 #[test]
@@ -696,19 +685,10 @@ fn repl_loads_and_runs_hello_world_file() {
         ":load examples/playground/basics/hello_world.hew\nmain()\n:quit\n",
     );
 
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Hello, World!\n"), "stdout: {stdout}");
-    assert!(
-        stdout.contains("Loaded examples/playground/basics/hello_world.hew"),
-        "stdout: {stdout}"
-    );
+    assert_prompt_stdout(&output, |stdout| {
+        stdout.contains("Hello, World!\n")
+            && stdout.contains("Loaded examples/playground/basics/hello_world.hew")
+    });
 }
 
 #[test]
@@ -732,15 +712,7 @@ fn repl_accepts_multiline_function_and_keeps_it_in_session() {
         "fn foo() -> i64 {\n    41\n}\nfoo() + 1\n:quit\n",
     );
 
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("42\n"), "stdout: {stdout}");
+    assert_prompt_stdout(&output, |stdout| stdout.contains("42\n"));
 }
 
 #[test]
@@ -752,61 +724,29 @@ fn repl_type_command_reads_interactive_item() {
         "fn give_int() -> i64 { 42 }\n:type give_int()\n:quit\n",
     );
 
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("i64\n"), "stdout: {stdout}");
+    assert_prompt_stdout(&output, |stdout| stdout.contains("i64\n"));
 }
 
 #[test]
 fn repl_displays_typed_generator_description() {
     let output = run_eval_with_stdin(&["eval"], "gen { yield 1; yield 2; }\n:quit\n");
 
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("<Generator<i64, ()>>\n"),
-        "stdout: {stdout}"
-    );
-    assert!(
-        !stdout.contains("<generator>\n"),
-        "stdout must include typed generator details, not a placeholder: {stdout}"
-    );
+    assert_prompt_stdout(&output, |stdout| {
+        stdout.contains("<Generator<i64, ()>>\n") && !stdout.contains("<generator>\n")
+    });
 }
 
 #[test]
 fn repl_type_command_surfaces_diagnostic_when_no_type_info() {
     let output = run_eval_with_stdin(&["eval"], ":type None\n:quit\n");
 
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_prompt_stdout(&output, str::is_empty);
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
         stderr.contains("1 | None\n") && !stderr.contains("let "),
         "stderr: {stderr}"
     );
-    assert!(
-        stdout.is_empty(),
-        "diagnostic must be emitted on stderr, not stdout: {stdout}"
-    );
-    assert!(!stdout.contains("unknown"), "stdout: {stdout}");
     assert!(!stderr.contains("unknown"), "stderr: {stderr}");
 }
 
@@ -934,15 +874,7 @@ fn eval_repl_continues_balanced_incomplete_expression() {
 
     let output = run_eval_with_stdin(&["eval"], "1 +\n2\n:quit\n");
 
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("3\n"), "stdout: {stdout}");
+    assert_prompt_stdout(&output, |stdout| stdout.contains("3\n"));
 
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(!stderr.contains("expected expression"), "stderr: {stderr}");
@@ -1279,20 +1211,11 @@ fn eval_repl_load_valid_file_succeeds() {
         &format!(":load {}\nanswer()\n:quit\n", path.display()),
     );
 
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains(&format!("Loaded {}", path.display())),
-        "stdout: {stdout}"
-    );
-    assert!(stdout.contains(": 1 definition.\n"), "stdout: {stdout}");
-    assert!(stdout.contains("42\n"), "stdout: {stdout}");
+    assert_prompt_stdout(&output, |stdout| {
+        stdout.contains(&format!("Loaded {}", path.display()))
+            && stdout.contains(": 1 definition.\n")
+            && stdout.contains("42\n")
+    });
 }
 
 #[test]
@@ -1313,19 +1236,9 @@ fn eval_repl_load_resolves_sibling_imports_relative_to_file_path() {
 
     let output = run_eval_with_stdin(&["eval"], &format!(":load {}\n:quit\n", path.display()));
 
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains(&format!("Loaded {}", path.display())),
-        "stdout: {stdout}"
-    );
-    assert!(stdout.contains("42\n"), "stdout: {stdout}");
+    assert_prompt_stdout(&output, |stdout| {
+        stdout.contains(&format!("Loaded {}", path.display())) && stdout.contains("42\n")
+    });
 }
 
 /// `:clear` must confirm on stdout regardless of whether the
@@ -1333,17 +1246,7 @@ fn eval_repl_load_resolves_sibling_imports_relative_to_file_path() {
 #[test]
 fn eval_repl_clear_emits_confirmation() {
     let output = run_eval_with_stdin(&["eval"], ":clear\n:quit\n");
-    assert!(
-        output.status.success(),
-        "eval :clear exited with {:?}, stderr: {}",
-        output.status.code(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("Cleared "),
-        "expected :clear confirmation on stdout, got: {stdout}"
-    );
+    assert_prompt_stdout(&output, |stdout| stdout.contains("Cleared "));
 }
 
 /// `:clear` must drop all accumulated items and bindings so that previously
@@ -1361,20 +1264,11 @@ fn eval_repl_clear_resets_session_state() {
         "fn answer() -> i64 { 42 }\nanswer()\n:clear\nfn answer() -> i64 { 99 }\nanswer()\n:quit\n",
     );
 
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("42\n"), "stdout: {stdout}");
-    assert!(
-        stdout.contains("Cleared 1 definition and 0 values.\n"),
-        "stdout: {stdout}"
-    );
-    assert!(stdout.contains("99\n"), "stdout: {stdout}");
+    assert_prompt_stdout(&output, |stdout| {
+        stdout.contains("42\n")
+            && stdout.contains("Cleared 1 definition and 0 values.\n")
+            && stdout.contains("99\n")
+    });
 }
 
 #[test]
@@ -1386,15 +1280,7 @@ fn eval_repl_session_commands_introspect_state() {
         "fn answer(x: i64) -> i64 { x + 1 }\n:session\n:quit\n",
     );
 
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout, "fn answer(x: i64) -> i64\n");
+    assert_prompt_stdout(&output, |stdout| stdout == "fn answer(x: i64) -> i64\n");
 }
 
 #[test]
@@ -1407,18 +1293,9 @@ fn eval_repl_load_reports_session_delta() {
 
     let output = run_eval_with_stdin(&["eval"], &format!(":load {}\n:quit\n", path.display()));
 
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains(&format!("Loaded {}: 1 definition.", path.display())),
-        "stdout: {stdout}"
-    );
+    assert_prompt_stdout(&output, |stdout| {
+        stdout.contains(&format!("Loaded {}: 1 definition.", path.display()))
+    });
 }
 
 #[test]
@@ -2538,20 +2415,10 @@ fn eval_repl_non_tty_suppresses_interactive_chrome() {
 
     let output = run_eval_with_stdin(&["eval"], ":quit\n");
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_prompt_stdout(&output, |stdout| {
+        !stdout.contains("Hew REPL") && !stdout.contains("Type :help") && !stdout.contains("hew>")
+    });
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !stdout.contains("Hew REPL"),
-        "piped hew eval must not print the greeting: {stdout}"
-    );
-    assert!(
-        !stdout.contains("Type :help"),
-        "piped hew eval must not print the startup help line: {stdout}"
-    );
-    assert!(
-        !stdout.contains("hew>"),
-        "piped hew eval must not print the primary prompt: {stdout}"
-    );
     assert!(
         !stderr.contains("previous session ended"),
         "the removed cumulative failure counter must not resurface: {stderr}"
@@ -2571,15 +2438,9 @@ fn eval_repl_non_tty_suppresses_primary_and_continuation_prompts() {
     );
 
     assert_repl_emits_line(&output, "42");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains("hew>"),
-        "piped hew eval must not print the primary prompt: {stdout}"
-    );
-    assert!(
-        !stdout.contains("... "),
-        "piped hew eval must not print the continuation prompt: {stdout}"
-    );
+    assert_prompt_stdout(&output, |stdout| {
+        !stdout.contains("hew>") && !stdout.contains("... ")
+    });
 }
 
 /// `--quiet` explicitly suppresses the startup banner, in addition to the
@@ -2590,16 +2451,7 @@ fn eval_repl_quiet_flag_suppresses_startup_boilerplate() {
 
     let output = run_eval_with_stdin(&["eval", "--quiet"], ":quit\n");
 
-    assert!(
-        output.status.success(),
-        "hew eval --quiet exited non-zero\nstderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains("Hew REPL"),
-        "hew eval --quiet must not print the startup banner: {stdout}"
-    );
+    assert_prompt_stdout(&output, |stdout| !stdout.contains("Hew REPL"));
 }
 
 /// End-to-end: a user function that returns `Result<i64, string>` constructs
@@ -3148,14 +3000,7 @@ fn repl_definition_continuity() {
         &["eval"],
         "fn double(x: i64) -> i64 { x * 2 }\ndouble(21)\n:quit\n",
     );
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("42\n"), "stdout: {stdout}");
+    assert_prompt_stdout(&output, |stdout| stdout.contains("42\n"));
 }
 
 /// Regression test: side-effect deduplication — a statement with a side effect
@@ -3292,9 +3137,8 @@ fn eval_repl_recovers_after_worker_trap_and_type_error() {
         &["eval", "--quiet"],
         "{ let zero = 0; 1 / zero }\nlet bad: i64 = \"oops\";\n6 * 7\n:quit\n",
     );
+    assert_prompt_stdout(&output, |stdout| stdout == "42\n");
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    assert!(output.status.success(), "REPL did not recover: {stderr}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n");
     assert!(
         stderr.contains("DivideByZero"),
         "worker trap missing: {stderr}"
@@ -3325,9 +3169,8 @@ fn eval_aot_timeout_stops_worker_and_allows_next_submission() {
         b"for i in 0..1000000000000 { }\n6 * 7\n:quit\n",
     )
     .unwrap_or_else(|error| panic!("{error}"));
+    assert_prompt_stdout(&output, |stdout| stdout == "42\n");
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    assert!(output.status.success(), "REPL did not recover: {stderr}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n");
     assert_eq!(
         stderr.trim(),
         "error: evaluation timed out after 1s",

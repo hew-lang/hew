@@ -540,6 +540,10 @@ fn trimmed_rust_archive(root: &Path) -> Vec<u8> {
         assert_ok(&build(&build_args, &env), "preserve environment flags");
         assert_trimmed();
     }
+    // Drop this root's Cargo build directory before the second root runs so
+    // two full Rust target trees never sit in TMPDIR at once.
+    let _ = std::fs::remove_dir_all(&target);
+    let _ = std::fs::remove_dir_all(root.join("target"));
     archive
 }
 

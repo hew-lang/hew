@@ -140,7 +140,7 @@ impl Checker {
             }
             Err(reason) => {
                 let suggestion = if reason.starts_with(crate::service_contract::AMBIGUOUS_NAME) {
-                    "give the payload types distinct declaration names"
+                    crate::service_contract::AMBIGUOUS_NAME_HELP
                 } else {
                     "expose a smaller interface or split the service into separate interfaces"
                 };

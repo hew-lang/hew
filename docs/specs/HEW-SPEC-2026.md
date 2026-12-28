@@ -10568,15 +10568,18 @@ Every other change to a contract a peer uses is breaking: changing a field's
 type or number, adding a required field, changing a field between required
 and `optional`, removing an operation the peer calls, changing an operation's
 parameters, reply or declared failure, and adding a variant to a closed enum.
-A field or variant is matched by its number and its name together. A name
-found at another number on the other side is a changed number, even when both
-numbers are still in use, as when two fields of one type exchange numbers.
-Renaming a member that keeps its number is compatible at admission;
-`hew wire check --against` still reports it. A contract names each payload
-type by its declaration name without its module, whatever other operations
-the service has. A contract that reaches two types with one name, such as
-`orders.Event` and `audit.Event`, is refused at compile time
-(`E_WIRE_SERVICE_CONTRACT`).
+A field or variant is matched by its number and its text key together. The
+text key is the `#[serial(key = "...")]` value, or else the declared name
+after any `#[serial(case = "...")]` convention (§7.3.2.2), so it is the key that
+must keep its number. A key found at another number on the other side is a
+changed number, even when both numbers are still in use, as when two fields of
+one type exchange numbers. Changing a member's key while it keeps its number
+is compatible at admission;
+`hew wire check --against` still reports it. A payload type is named by its
+declaration name, without its module and whatever other operations the
+service has, and one contract cannot reach two types with the same name:
+a contract that reaches both `orders.Event` and `audit.Event` is refused at
+compile time (`E_WIRE_SERVICE_CONTRACT`).
 A breaking difference is refused with a typed error before any handler or
 interceptor runs: `LookupError.TypeMismatch` at lookup, and the
 incompatible-offer error at a session offer (HEW-DIST-SPEC §7.1). A handle

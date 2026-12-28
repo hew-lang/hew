@@ -20,6 +20,11 @@ rest of the 64 KiB offer carries the grant, address and authenticated session.
 
 Give the payload types distinct declaration names, such as `AuditEvent`.
 
+A type from a dependency cannot be renamed. Declare a `#[wire]` type of your
+own with the same fields, such as `AuditEvent`, and convert to and from the
+dependency's type where it is used, such as in the handler. A record that only holds the dependency's
+type as a field still reaches it, so it does not resolve the clash.
+
 For an oversized descriptor, expose a smaller interface. Split unrelated
 operations among services or move shared wire fields into a common record.
 The descriptor stores a shared record once. Local calls and ordinary codecs

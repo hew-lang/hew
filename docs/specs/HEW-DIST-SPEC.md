@@ -692,8 +692,10 @@ type arguments, ordered parameters, reply, declared failure and the graph of
 payload schemas they reach. Each payload type is named by its declaration
 name without its module, so one contract cannot reach two types with one name
 (`E_WIRE_SERVICE_CONTRACT`). A tagged field or variant is identified by its
-number and its name together: a name found at another number on the other
-side is a changed number, even when both numbers are still in use. A named
+number and its text key together: the `#[serial(key)]` value or the
+case-converted declared name (language spec §7.2). A key found at another
+number on the other side is a changed number, even when both numbers are
+still in use. A named
 payload field is identified by its encoded key. Local dispatch order, actor
 state and method bodies do not participate. The issuer session and service
 owner select candidates. A provider must offer every operation the client

@@ -183,7 +183,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_META_DUPLICATE`](E_META_DUPLICATE.md)                                           | A metadata scope binds the same key twice.                                                                                |
 | [`E_META_KEY`](E_META_KEY.md)                                                       | Metadata requires a constant declared with `MetaKey.new()`.                                                               |
 | [`E_META_PARENS`](E_META_PARENS.md)                                                 | `with` requires parentheses around the metadata bindings.                                                                 |
-| [`E_META_SCHEMA`](E_META_SCHEMA.md)                                                 | A metadata key needs a value type that is `Send` and wire-encodable.                                                      |
+| [`E_META_SCHEMA`](E_META_SCHEMA.md)                                                 | A metadata key needs a value type that is `Send`, wire-encodable and free of two payload types with one name.             |
 | [`E_MISSING_ASSOC_TYPE_BINDING`](E_MISSING_ASSOC_TYPE_BINDING.md)                   | A `dyn Trait` type leaves out an associated type the trait declares.                                                      |
 | [`E_MISSING_CODEGEN_TRIPLE`](E_MISSING_CODEGEN_TRIPLE.md)                           | The selected target has no code generator configuration.                                                                  |
 | [`E_MISSING_FIELD`](E_MISSING_FIELD.md)                                             | A record or struct-variant literal leaves out a field its type declares.                                                  |

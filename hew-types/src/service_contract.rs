@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The start of the refusal for two payload declarations with one name.
 pub const AMBIGUOUS_NAME: &str = "ambiguous wire name";
+/// How to resolve that refusal, for service contracts and metadata keys.
+pub const AMBIGUOUS_NAME_HELP: &str = "give the payload types distinct declaration names; for a dependency's type, declare a `#[wire]` type of your own with its fields and convert where it is used";
 
 /// A contract names each payload by its declared name alone, so adding an
 /// operation never renames the payloads of another. Two declarations with

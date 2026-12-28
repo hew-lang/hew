@@ -1,0 +1,21 @@
+import "orders/event.hew" as orders;
+import "audit/event.hew" as audit;
+
+// Neither package's `Event` can be renamed here.
+actor Store {
+    #[wire]
+    receive fn record(value: orders.Event) -> i64 {
+        value.id
+    }
+
+    #[wire]
+    receive fn audit_record(value: audit.Event) -> string {
+        value.user
+    }
+}
+
+fn main() {
+    let store = spawn Store;
+    let publication = Node.publish("store", store, visibility: .Cluster).expect("publish");
+    publication.close();
+}

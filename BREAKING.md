@@ -536,6 +536,12 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   with its number. Renaming a member of the value type, or exchanging two
   numbers, makes the old and new keys incompatible. Upgrade the peers that
   share the key together.
+- A node closes a connection whose peer accepts no byte for 10 seconds, and
+  holds at most 64 MiB of unsent data for each peer. When that fills, new calls
+  to the peer wait as suspended turns, and new requests from it are refused
+  with `WorkerAtCapacity`.
+- A remote call that ends before its first byte is written reports that it was
+  not sent. It used to report an uncertain outcome.
 - A remote client that stays unreachable until the cluster forgets it, 30
   seconds after declaring it dead by default, loses its actor handles. Handles
   from `Node.lookup` then answer `ActorError.Dead`. They used to work again

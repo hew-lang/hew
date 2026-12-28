@@ -41,6 +41,8 @@
 - `std.net.http.codec` refuses a `Content-Length` of more than 19 digits,
   leading zeros included, as `TooLarge`. HTTP allows that padding, but a
   client could send 65,000 zeros and make each later read check them again.
+- A node closes a connection whose peer reads nothing for 10 seconds, and limits
+  the unsent data it holds for each peer to 64 MiB.
 - A remote client that the cluster has forgotten after an outage must look its
   actors up again.
 - `--locked` refuses a `hew.lock` whose local packages no longer match their
@@ -170,6 +172,10 @@
 - `std.net.http.codec` no longer puts a pipelined request in the previous
   body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
   second `Host`.
+- A peer that stops reading no longer delays calls, relayed circuits or failure
+  detection on a node's other connections.
+- `Node.shutdown()` sends the replies of handlers that finish while the node
+  drains.
 - A node frees the actor handles held by a client that shut down, or that the
   cluster has forgotten after a crash. They used to count against the node's
   256 grants until it restarted, so later clients got `LookupError.AtCapacity`.

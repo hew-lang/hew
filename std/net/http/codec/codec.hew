@@ -319,7 +319,7 @@ pub fn response_over_limit(raw: string) -> bool {
 /// except that a 1xx, 204 or 304 response never has a body.
 /// [`Response.remaining`](#method.Response.remaining) holds what follows the
 /// body. Header lines follow the rules of
-/// [`parse_request`](#fn.parse_request).
+/// [`parse_request`](std.net.http.codec.request.html#fn.parse_request).
 pub fn parse_response(raw: string) -> Option<Response> fails ResponseError {
     if response_over_limit(raw) {
         return error ResponseError.TooLarge;

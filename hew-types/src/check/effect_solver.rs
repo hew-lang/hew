@@ -434,6 +434,8 @@ struct Node {
     witness: Option<String>,
     parent: Option<usize>,
     expanding: bool,
+    /// The instance is solved in the context-free value environment.
+    widened: bool,
     /// The size of the instance's arguments.
     size: usize,
 }
@@ -828,6 +830,12 @@ impl<'a> EffectSolver<'a> {
         {
             instance.values = 0;
         }
+        // Everything a context-free instance reaches is context-free too, so
+        // a recursion is solved once for each body and type arguments.
+        let mut widened = parent.is_some_and(|parent| self.nodes[parent].widened);
+        if widened {
+            self.widen_values(&mut instance);
+        }
         if let Some(id) = self.identities.get(&instance) {
             return *id;
         }
@@ -860,6 +868,7 @@ impl<'a> EffectSolver<'a> {
                     }
                     // The widened instance is new: it is solved like any
                     // other, and no ancestor's environment nests in its own.
+                    widened = true;
                     break;
                 }
                 expanding = true;
@@ -901,6 +910,7 @@ impl<'a> EffectSolver<'a> {
         self.nodes.push(Node {
             parent,
             expanding,
+            widened,
             size,
             ..Node::default()
         });
@@ -925,6 +935,11 @@ impl<'a> EffectSolver<'a> {
     /// recorded argument still counts as waiting. The environment is finite,
     /// so the recursion closes on this instance and the least fixed point
     /// decides it. The type arguments stay as they are.
+    ///
+    /// The instances a context-free instance reaches are widened the same
+    /// way. Their own environments would nest in the context-free one and
+    /// differ along every call path, and the recursion would be solved again
+    /// for each of them.
     fn widen_values(&mut self, instance: &mut Instance) -> Option<usize> {
         let mut values = self.values.borrow_mut();
         let types = values.types(instance.values).clone();

@@ -23,6 +23,10 @@
   then a byte at a time, could use many seconds of a server's CPU.
 - A remote client that the cluster has forgotten after an outage must look its
   actors up again.
+- `--locked` refuses a `hew.lock` whose local packages no longer match their
+  manifests and checksums each installed registry package on every build. On
+  Windows, a path dependency copied instead of linked may no longer hold a
+  symbolic link or junction.
 
 ### Fixed
 
@@ -61,6 +65,21 @@
   256 grants until it restarted, so later clients got `LookupError.AtCapacity`.
   It also frees them when an actor stops after its name was published again
   for another actor.
+- A build rereads the manifests of every local package below the root. A
+  local package's own path dependency that moves to another directory, or
+  whose requirement or version changes, now reaches the next `hew run`,
+  `hew build` or `hew check`, and `--locked` refuses the old `hew.lock` as
+  `hew pkg install --locked` does. A build used to keep the package the lock
+  had linked. A build judges registry packages by their copies in
+  `.hew/packages`, so it still works after the package cache is cleared, and
+  replaces a copy edited since the install. A registry copy that has lost its
+  provenance is reinstalled from the package cache, checked against the
+  checksum in `hew.lock`; the build used to refuse it.
+- Each build writes its intermediate objects to a directory of its own.
+  Outputs that share a stem, such as `program.one` and `program.two`, used to
+  share `program.o`, so one build could delete an object that `--emit-obj` had
+  written and concurrent builds could link each other's program. An
+  interrupted build removes the directory.
 - `runInWorker` in `@hew-lang/wasm-host` starts a queued run's time limit when
   that run starts, so a run no longer pays for the one ahead of it. Runs that
   share a thread or worker now take turns.

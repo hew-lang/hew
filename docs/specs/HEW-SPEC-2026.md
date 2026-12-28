@@ -9372,8 +9372,10 @@ when one was running.
 SIGTERM and SIGINT on Unix, and Ctrl-C and console close on Windows, are
 termination requests. By default a request is a shutdown request (§5.9.2);
 `main` keeps running and observes it only through refused calls and cancelled
-waits. A program with no actors keeps the platform default and ends without
-cleanup. SIGQUIT, SIGINFO and Ctrl-Break are not requests: they print the
+waits. A program that never starts the actor runtime keeps the platform
+default and ends without cleanup. Actors and tasks start it, and so do library
+operations that wait on I/O, offload work or read a stream, such as
+`io.read_line`. SIGQUIT, SIGINFO and Ctrl-Break are not requests: they print the
 held-open report (§5.9.5) and the program carries on.
 
 **Operator deadline.** `HEW_SHUTDOWN_WITHIN=<duration>` in the environment

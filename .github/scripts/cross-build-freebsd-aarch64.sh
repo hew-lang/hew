@@ -61,7 +61,9 @@ export CARGO_TARGET_DIR="$work/target"
 export CC_aarch64_unknown_freebsd="$work/bin/target-cc"
 export CXX_aarch64_unknown_freebsd="$work/bin/target-c++"
 export CARGO_TARGET_AARCH64_UNKNOWN_FREEBSD_LINKER="$work/bin/target-cc"
-export CARGO_TARGET_AARCH64_UNKNOWN_FREEBSD_RUSTFLAGS="-Lnative=$sysroot/usr/local/lib"
+# LLVM and AWS-LC call the compiler runtime's atomics, and rustc links without
+# the C compiler's default libraries.
+export CARGO_TARGET_AARCH64_UNKNOWN_FREEBSD_RUSTFLAGS="-Lnative=$sysroot/usr/local/lib -Clink-arg=-lgcc"
 # Rust publishes no standard library for this target.
 RUSTC_BOOTSTRAP=1 cargo build -Zbuild-std=std,panic_abort --locked \
     -p hew-cli -p hew-lib --profile release-lib --target "$target"

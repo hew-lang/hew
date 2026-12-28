@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-group-temporary-subtree-late-crash"
+intent = "A child that crashes while a one_for_all group restart stops a temporary nested supervisor for good settles with that restart, which recovered, so the program exits 0."
+source = "cases/supervisor-group-temporary-subtree-late-crash.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "x back: true\n"
+exit = 0

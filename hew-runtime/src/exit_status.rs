@@ -381,14 +381,31 @@ struct HandedOver {
     into: u64,
     /// That ruling, once the record has settled.
     answer: Option<FaultRuling>,
+    /// The end of the subtree's supervisor, which follows the end of every
+    /// actor below it; `None` when no supervisor holds the token.
+    end: Option<std::sync::Arc<crate::actor_native::NativeActorCompletion>>,
 }
 
-/// Subtrees an ancestor's restart has taken over. An entry stays until its
-/// record has settled and no open record is still marked under its subtree:
-/// a crash opens and marks its record in its own crash frame, before the
-/// subtree can be handed over, so every crash of the old subtree that is
-/// still to be ruled on keeps the entry. Bounded by
-/// [`state::MAX_OPEN_RECORDS`] per record.
+impl HandedOver {
+    /// Whether a crash of the subtree can still ask for the ruling: its
+    /// record is open, its supervisor has not ended, or a crash under it is
+    /// still marked. A crash opens and marks its record in its own crash
+    /// frame, before the actor that crashed ends, and so before the
+    /// supervisor above it can end.
+    fn can_be_asked(&self, pending: &[crate::lifetime::local_handles::HewLocalPidId]) -> bool {
+        self.answer.is_none()
+            || self.end.as_ref().is_some_and(|end| !end.is_settled())
+            || pending.contains(&self.token)
+    }
+}
+
+/// Subtrees an ancestor's restart has taken over. An entry stays while a
+/// crash of its subtree can still ask for the ruling
+/// ([`HandedOver::can_be_asked`]): a ruling that settles at once, as one
+/// for a `temporary` role does, comes before the subtree has stopped, and a
+/// sibling can still crash while it stops. One entry per handed-over
+/// supervisor that has not ended, or whose crashes are still open: bounded
+/// by the live supervisors and [`state::MAX_OPEN_RECORDS`].
 static HANDED_OVER: std::sync::Mutex<Vec<HandedOver>> = std::sync::Mutex::new(Vec::new());
 
 /// Records waiting on the record of the restart that took their subtree:
@@ -402,6 +419,7 @@ pub(crate) fn hand_over_subtree(
     token: crate::lifetime::local_handles::HewLocalPidId,
     record: FaultRecord,
 ) {
+    let end = crate::lifetime::local_handles::current_supervisor_completion(token);
     let mut handed = HANDED_OVER.lock_or_recover();
     // A record closes under this lock, so one open here answers the entry
     // when it settles.
@@ -416,6 +434,7 @@ pub(crate) fn hand_over_subtree(
             token,
             into: record.as_raw(),
             answer: None,
+            end,
         });
     }
 }
@@ -466,8 +485,16 @@ fn join_handed_over(record: FaultRecord) -> HandOver {
     HandOver::Joined
 }
 
-/// Forget each settled hand-over that no open record can still ask about.
-fn forget_answered_subtrees() {
+/// Forget each settled hand-over that no crash of its subtree can still ask
+/// about. Run as a record settles and as a supervisor ends.
+pub(crate) fn forget_answered_subtrees() {
+    if !HANDED_OVER
+        .lock_or_recover()
+        .iter()
+        .any(|subtree| subtree.answer.is_some())
+    {
+        return;
+    }
     let pending: Vec<_> = FAULT_MARKS
         .lock_or_recover()
         .iter()
@@ -475,7 +502,7 @@ fn forget_answered_subtrees() {
         .collect();
     HANDED_OVER
         .lock_or_recover()
-        .retain(|subtree| subtree.answer.is_none() || pending.contains(&subtree.token));
+        .retain(|subtree| subtree.can_be_asked(&pending));
 }
 
 /// Join `record` to `into`, the record a delayed restart carries for both:
@@ -891,12 +918,14 @@ mod tests {
             super::settle_supervised_fault(self.second, FaultRuling::Unrecovered);
         }
 
-        /// The exit code of the run, and how many hand-overs are still kept.
-        fn end(self) -> (i64, usize) {
-            let outcome = (
-                super::final_exit_code(0),
-                crate::util::MutexExt::lock_or_recover(&super::HANDED_OVER).len(),
-            );
+        /// The exit code of the run, then the exit code once a later crash
+        /// under the subtree is ruled unrecovered: a ruling still kept for
+        /// the subtree would answer it instead.
+        fn end(self) -> (i64, i64) {
+            let run = super::final_exit_code(0);
+            let later = crash_under(self.subtree);
+            super::settle_supervised_fault(later, FaultRuling::Unrecovered);
+            let outcome = (run, super::final_exit_code(0));
             super::reset_process_exit_status();
             drop(self);
             outcome
@@ -920,7 +949,8 @@ mod tests {
 
     /// A crash in a subtree that a restart took over is answered by that
     /// restart, whether the stopped supervisor hears of the crash before the
-    /// restart settles or after. Nothing is kept once both have settled.
+    /// restart settles or after. Once both have settled, the ruling answers
+    /// no later crash.
     #[test]
     fn a_crash_in_a_restarted_subtree_is_answered_by_the_restart_at_any_time() {
         let before = HandOverRun::begin();
@@ -935,8 +965,42 @@ mod tests {
 
         assert_eq!(
             (before, after),
-            ((0, 0), (0, 0)),
-            "(exit code, hand-overs kept) heard before the restart settled, and after"
+            ((0, 1), (0, 1)),
+            "(exit code, then after a later crash) heard before the restart settled, and after"
+        );
+    }
+
+    /// A ruling can settle before the subtree it answers has stopped, as one
+    /// for a `temporary` role does at once, and a sibling can still crash
+    /// while the subtree stops. That crash takes the ruling, which is kept
+    /// until the subtree's supervisor has ended, and answers no crash after.
+    #[test]
+    fn a_crash_while_its_subtree_stops_takes_a_ruling_that_settled_first() {
+        let _runtime = crate::runtime_test_guard();
+        super::reset_process_exit_status();
+        // SAFETY: the test owns the supervisor until it stops it.
+        let sup = unsafe {
+            crate::supervisor::hew_supervisor_new(crate::supervisor::STRATEGY_ONE_FOR_ONE, 3, 5)
+        };
+        // SAFETY: as above.
+        let subtree = unsafe { (*sup).token() };
+        let first = crash_under(subtree);
+        super::hand_over_subtree(subtree, first);
+        super::settle_supervised_fault(first, FaultRuling::Escalated);
+        super::settle_supervised_fault(first, FaultRuling::Accepted);
+        let late = crash_under(subtree);
+        super::settle_supervised_fault(late, FaultRuling::Unrecovered);
+        let stopping = super::final_exit_code(0);
+        // SAFETY: as above.
+        unsafe { crate::supervisor::hew_supervisor_stop(sup) };
+        let after_end = crash_under(subtree);
+        super::settle_supervised_fault(after_end, FaultRuling::Unrecovered);
+        let ended = super::final_exit_code(0);
+        super::reset_process_exit_status();
+        assert_eq!(
+            (stopping, ended),
+            (0, 1),
+            "(exit code while the subtree stops, after a crash once it ended)"
         );
     }
 
@@ -961,7 +1025,7 @@ mod tests {
 
         assert_eq!(
             (failed, open_above, escalated),
-            ((1, 0), 1, (0, 0)),
+            ((1, 1), 1, (0, 1)),
             "(failed restart, while open further up, restarted further up)"
         );
     }
@@ -977,7 +1041,7 @@ mod tests {
         let replacement = crash_under(token(0x52));
         super::settle_supervised_fault(replacement, FaultRuling::Unrecovered);
         run.second_crash_is_heard();
-        assert_eq!(run.end(), (1, 0));
+        assert_eq!(run.end(), (1, 1));
     }
 
     /// A subtree handed over again before a late crash is heard is ruled by
@@ -992,7 +1056,7 @@ mod tests {
         run.second_crash_is_heard();
         let joined = super::final_exit_code(0);
         super::settle_supervised_fault(third, FaultRuling::Unrecovered);
-        assert_eq!((joined, run.end()), (1, (1, 0)));
+        assert_eq!((joined, run.end()), (1, (1, 1)));
     }
 
     /// Arming a restart timer is likewise a transfer: the timer's fire rules.

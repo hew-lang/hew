@@ -283,7 +283,12 @@ pub(crate) unsafe fn claim_nested_supervisor_for_detach(
     // claim makes this path the only authority allowed to detach/publish it.
     // On the cleanup fallback, the exact control proves access is closed and
     // fully drained while the parent roster retains allocation ownership.
-    unsafe { (*sup).parent = ptr::null_mut() };
+    unsafe {
+        if escalation_is_declared(sup) {
+            (*sup).left_temporary_role.store(true, Ordering::Release);
+        }
+        (*sup).parent = ptr::null_mut();
+    }
     // SAFETY: the claimed detached allocation remains live through stop or a
     // fail-closed handoff back to canonical cleanup.
     unsafe { roots::hew_shutdown_register_supervisor(sup) };
@@ -339,7 +344,11 @@ fn take_nested_supervisor_slot(
         &mut roster.child_supervisor_tokens[index],
         crate::lifetime::local_handles::HewLocalPidId::INVALID,
     );
-    roster.child_supervisor_specs[index].take();
+    let temporary = roster.child_supervisor_specs[index]
+        .take()
+        .is_some_and(|spec| spec.restart_policy == RESTART_TEMPORARY);
+    // SAFETY: the parent's roster still owns the allocation it held.
+    unsafe { &(*supervisor_ptr).left_temporary_role }.store(temporary, Ordering::Release);
     Some((supervisor_ptr, token))
 }
 

@@ -44,7 +44,11 @@ unsafe fn settle_stopped_child_event(kind: HewSysMsg, data: *mut c_void, data_si
                 if data_size >= std::mem::size_of::<ChildSupervisorEscalation>() =>
             {
                 // SAFETY: the privileged system envelope has this typed size.
-                Some(unsafe { (*data.cast::<ChildSupervisorEscalation>()).fault_record })
+                let event = unsafe { &*data.cast::<ChildSupervisorEscalation>() };
+                if event.declared {
+                    ruling = FaultRuling::Accepted;
+                }
+                Some(event.fault_record)
             }
             HewSysMsg::DelayedRestart
                 if data_size >= std::mem::size_of::<DelayedRestartEvent>() =>
@@ -116,7 +120,12 @@ unsafe fn dispatch_child_supervisor_escalated(
         })
     };
     if !current || declined() {
-        crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
+        let ruling = if event.declared {
+            FaultRuling::Accepted
+        } else {
+            FaultRuling::Unrecovered
+        };
+        crate::exit_status::settle_supervised_fault(record, ruling);
         return;
     }
     // SAFETY: parent supervisor is valid for the lifetime of this dispatch.
@@ -482,6 +491,7 @@ pub(super) fn new_supervisor(
         window_ns,
         parent: ptr::null_mut(),
         index_in_parent: 0,
+        left_temporary_role: AtomicBool::new(false),
         running: AtomicI32::new(0),
         token_owned: false,
         constructing: AtomicBool::new(false),
@@ -846,17 +856,35 @@ pub(crate) unsafe fn notify_child_actor_end_event(
 }
 
 /// Whether the program's own policy leaves the crashed child in `index` down,
-/// as the supervisor's ruling will find: its crash hook answered `GiveUp`, or
-/// it answered nothing that escalates and the child is `temporary`.
+/// as the supervisor's ruling will find: its crash hook answered `GiveUp`, it
+/// answered `Escalate` from a supervisor whose own role is `temporary`, or it
+/// answered nothing that escalates and the child is `temporary`.
 ///
 /// # Safety
 /// `sup` is live.
 unsafe fn crash_is_declared(sup: *mut HewSupervisor, index: u32, child_id: u64) -> bool {
     // SAFETY: forwarded from this function's contract.
+    match unsafe { declared_crash_answer(sup, index, child_id) } {
+        // The parent's roster is read with this one's released.
+        Some(true) => escalation_is_declared(sup),
+        Some(false) => true,
+        None => false,
+    }
+}
+
+/// `None` when the crash comes back, `Some(false)` when the policy leaves the
+/// child down, and `Some(true)` when the crash hook escalates it.
+///
+/// # Safety
+/// `sup` is live.
+unsafe fn declared_crash_answer(
+    sup: *mut HewSupervisor,
+    index: u32,
+    child_id: u64,
+) -> Option<bool> {
+    // SAFETY: forwarded from this function's contract.
     let roster = unsafe { &(*sup).roster }.lock_or_recover();
-    let Some(spec) = roster.child_specs.get(index as usize) else {
-        return false;
-    };
+    let spec = roster.child_specs.get(index as usize)?;
     let taken = roster
         .taken_answers
         .iter()
@@ -875,12 +903,13 @@ unsafe fn crash_is_declared(sup: *mut HewSupervisor, index: u32, child_id: u64) 
             .and_then(crate::actor_native::NativeActor::crash_action)
     });
     match action {
-        Some(CRASH_ACTION_GIVE_UP) => true,
-        Some(CRASH_ACTION_ESCALATE) => false,
-        _ => !restart_policy_restarts(
+        Some(CRASH_ACTION_GIVE_UP) => Some(false),
+        Some(CRASH_ACTION_ESCALATE) => Some(true),
+        _ => (!restart_policy_restarts(
             spec.restart_policy,
             crate::internal::types::ActorEndReason::Crashed,
-        ),
+        ))
+        .then_some(false),
     }
 }
 
@@ -905,19 +934,30 @@ pub unsafe extern "C" fn hew_supervisor_notify_child_supervisor_escalation(
     fault_record: u64,
 ) {
     cabi_guard!(sup.is_null());
-    // SAFETY: the caller retains the supervisor while its current slot is copied.
-    let child_token = unsafe { &(*sup).roster }
-        .lock_or_recover()
-        .child_supervisor_tokens
-        .get(supervisor_index as usize)
-        .copied()
-        .unwrap_or(crate::lifetime::local_handles::HewLocalPidId::INVALID);
+    let (child_token, declared) = {
+        // SAFETY: the caller retains the supervisor while its current slot is copied.
+        let roster = unsafe { &(*sup).roster }.lock_or_recover();
+        let index = supervisor_index as usize;
+        (
+            roster
+                .child_supervisor_tokens
+                .get(index)
+                .copied()
+                .unwrap_or(crate::lifetime::local_handles::HewLocalPidId::INVALID),
+            roster
+                .child_supervisor_specs
+                .get(index)
+                .and_then(Option::as_ref)
+                .is_some_and(|spec| spec.restart_policy == RESTART_TEMPORARY),
+        )
+    };
     let event = ChildSupervisorEscalation {
         supervisor_index,
         child_token,
         exit_state,
         crash_code,
         fault_record,
+        declared,
     };
 
     // SAFETY: the caller retains the parent through event admission.
@@ -1187,6 +1227,7 @@ pub(crate) mod tests {
                     exit_state: HewActorState::Crashed as i32,
                     crash_code: 212,
                     fault_record: records[1].as_raw(),
+                    declared: false,
                 }),
                 ConstructionEvent::Delayed(DelayedRestartEvent {
                     child_identity: 1,
@@ -1311,6 +1352,39 @@ pub(crate) mod tests {
         );
     }
 
+    /// A stopping parent that discards the escalation of a `temporary`
+    /// nested role leaves it down, as its ruling would have: the program
+    /// declared that, so the run does not fail. Any other discarded
+    /// escalation stays unrecovered.
+    #[test]
+    fn a_discarded_escalation_of_a_temporary_role_is_accepted() {
+        let _runtime = crate::runtime_test_guard();
+        let mut exits = Vec::new();
+        for declared in [true, false] {
+            crate::exit_status::reset_process_exit_status();
+            let record = crate::exit_status::open_supervised_fault();
+            let mut event = ChildSupervisorEscalation {
+                supervisor_index: 0,
+                child_token: crate::lifetime::local_handles::HewLocalPidId::INVALID,
+                exit_state: HewActorState::Crashed as c_int,
+                crash_code: 0,
+                fault_record: record.as_raw(),
+                declared,
+            };
+            // SAFETY: the payload is a live typed escalation of its own size.
+            unsafe {
+                discard_child_event(
+                    HewSysMsg::ChildSupervisorEscalated as i32,
+                    (&raw mut event).cast(),
+                    std::mem::size_of_val(&event),
+                );
+            }
+            exits.push((declared, crate::exit_status::final_exit_code(0)));
+        }
+        crate::exit_status::reset_process_exit_status();
+        assert_eq!(exits, [(true, 0), (false, 1)]);
+    }
+
     #[test]
     fn supervisor_discarded_clean_stop_preserves_successful_exit() {
         let _runtime = crate::runtime_test_guard();
@@ -1386,6 +1460,7 @@ pub(crate) mod tests {
                         exit_state: HewActorState::Crashed as i32,
                         crash_code: 212,
                         fault_record: records[1].as_raw(),
+                        declared: false,
                     }),
                     ConstructionEvent::Delayed(DelayedRestartEvent {
                         child_identity: 1,
@@ -3905,6 +3980,7 @@ pub(crate) mod tests {
                 fault_record: record.as_raw(),
                 exit_state: HewActorState::Crashed as c_int,
                 crash_code: 0,
+                declared: false,
             };
             dispatch_child_supervisor_escalated(
                 root,

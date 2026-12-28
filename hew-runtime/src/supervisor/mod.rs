@@ -1187,6 +1187,10 @@ struct ChildSupervisorEscalation {
     /// The escalated crash record. The escalation TRANSFERS ownership; this
     /// parent's ruling — not the send — settles it.
     fault_record: u64,
+    /// Whether the escalating role is `temporary`: the program declared it
+    /// stays down, so a parent that cannot rule on the escalation, because it
+    /// is stopping or the role's stop was requested, accepts it (rule 6).
+    declared: bool,
 }
 
 #[repr(C)]
@@ -1220,7 +1224,10 @@ impl ConstructionEvent {
     /// have ruled; any other fault stays unrecovered.
     fn discard(self) {
         let ruling = match self {
-            Self::Actor(event) if event.declared => FaultRuling::Accepted,
+            Self::Actor(ChildEvent { declared: true, .. })
+            | Self::Escalated(ChildSupervisorEscalation { declared: true, .. }) => {
+                FaultRuling::Accepted
+            }
             _ => FaultRuling::Unrecovered,
         };
         crate::exit_status::settle_supervised_fault(self.record(), ruling);
@@ -1565,6 +1572,9 @@ pub struct HewSupervisor {
     parent: *mut HewSupervisor,
     /// Index of this supervisor in parent's `child_supervisors` vec.
     index_in_parent: usize,
+    /// Whether the role this supervisor held in the parent it was detached
+    /// from is `temporary`, kept for an escalation that finds no parent.
+    left_temporary_role: AtomicBool,
 
     /// Completed restart cycles for Rust test observers and
     /// `hew_supervisor_get_child_wait`. Native role observers use retained
@@ -1581,6 +1591,10 @@ pub struct HewSupervisor {
 impl HewSupervisor {
     pub(crate) fn self_actor(&self) -> *mut HewActor {
         self.self_actor
+    }
+
+    pub(crate) fn token(&self) -> crate::lifetime::local_handles::HewLocalPidId {
+        self.local_pid_id
     }
 }
 
@@ -2376,6 +2390,7 @@ fn escalate_to_parent(sup: *mut HewSupervisor, record: FaultRecord) -> bool {
         // SAFETY: the child remains live throughout escalation.
         child_token: unsafe { (*sup).local_pid_id },
         fault_record: record.as_raw(),
+        declared: escalation_is_declared(sup),
         exit_state: HewActorState::Crashed as c_int,
         // Child-supervisor escalation: no single trap code applies to the
         // subtree-restart-budget exhaustion that triggered this escalation.
@@ -3046,9 +3061,30 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
     }
     if escalate_to_parent(sup, record) {
         FaultRuling::Escalated
+    } else if escalation_is_declared(sup) {
+        // The parent that refused it would have left the role down.
+        FaultRuling::Accepted
     } else {
         FaultRuling::Unrecovered
     }
+}
+
+/// Whether `sup` holds a `temporary` role in its parent, or held one in the
+/// parent that detached it, which the program declared never comes back.
+pub(super) fn escalation_is_declared(sup: *mut HewSupervisor) -> bool {
+    // SAFETY: callers keep the child and its parent edge live; scalar copies.
+    let (parent, index) = unsafe { ((*sup).parent, (*sup).index_in_parent) };
+    if parent.is_null() {
+        // SAFETY: as above.
+        return unsafe { (*sup).left_temporary_role.load(Ordering::Acquire) };
+    }
+    // SAFETY: a live child's parent outlives it; the roster guards the spec.
+    unsafe { &(*parent).roster }
+        .lock_or_recover()
+        .child_supervisor_specs
+        .get(index)
+        .and_then(Option::as_ref)
+        .is_some_and(|spec| spec.restart_policy == RESTART_TEMPORARY)
 }
 
 /// Retain a nested supervisor's completion among `sup`'s retiring children,

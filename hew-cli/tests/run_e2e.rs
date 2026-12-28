@@ -382,7 +382,7 @@ fn main() {
 fn tcp_loopback_recv_roundtrip_returns_written_bytes() {
     require_codegen();
 
-    let addr = unused_loopback_addr();
+    let addr = format!("127.0.0.1:{}", hew_testutil::port::reserve_loopback_port());
     let dir = support::tempdir();
     let path = dir.path().join("tcp_loopback_roundtrip.hew");
     std::fs::write(
@@ -437,14 +437,6 @@ fn main() {{
         actual,
         "server-read=client-ping:r319\nclient-read=tcp-echo:hew-net-r319\n"
     );
-}
-
-fn unused_loopback_addr() -> String {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .expect("bind ephemeral loopback listener")
-        .local_addr()
-        .expect("read ephemeral loopback address")
-        .to_string()
 }
 
 #[test]

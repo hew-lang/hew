@@ -83,7 +83,7 @@ impl Drop for ChildGuard {
 #[ignore = "run by `make observe-functional-test` with built compiler artifacts"]
 fn profiler_endpoint_captures_fixture_observability_data() {
     let fixture = build_fixture_binary();
-    let port = reserve_local_port();
+    let port = hew_testutil::port::reserve_loopback_port();
     let base_url = format!("http://127.0.0.1:{port}");
     let child = ChildGuard::new(
         Command::new(&fixture.binary)
@@ -194,9 +194,9 @@ fn restarts_by_child_counts_each_child_separately() {
             ("second", &second_key, &second_identity),
         ],
     );
-    let first_node_port = reserve_local_port();
-    let second_node_port = reserve_local_port();
-    let port = reserve_local_port();
+    let first_node_port = hew_testutil::port::reserve_loopback_port();
+    let second_node_port = hew_testutil::port::reserve_loopback_port();
+    let port = hew_testutil::port::reserve_loopback_port();
     let base_url = format!("http://127.0.0.1:{port}");
     let child = ChildGuard::new(
         Command::new(&fixture.binary)
@@ -606,14 +606,6 @@ fn hew_binary_path() -> PathBuf {
     target_dir()
         .join(profile_dir())
         .join(format!("hew{}", std::env::consts::EXE_SUFFIX))
-}
-
-fn reserve_local_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("reserve local profiler port")
-        .local_addr()
-        .expect("read reserved profiler port")
-        .port()
 }
 
 fn wait_for_valid_snapshot(

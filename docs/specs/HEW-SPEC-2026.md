@@ -10254,7 +10254,9 @@ the same item type can send more items after an `Err`.
 
 On these transports, `lines()` yields `Result<string, fs.IoError>` and
 `chunks(n)` yields `Result<bytes, fs.IoError>`. Only clean EOF flushes
-a partial line or chunk. Collecting the lines returns `string fails fs.IoError`.
+a partial line or chunk. A line that is not UTF-8, including one that EOF
+cuts off partway through a character, is the stream's
+`Err(IoError.InvalidUtf8(error))`, and the stream then ends. Collecting the lines returns `string fails fs.IoError`.
 
 Every actor stream reports errors in the same domain as
 a completion call. Its final `Err` carries `ActorError<E>`. The producer's
@@ -10390,8 +10392,11 @@ resynchronize; `CodecError` also distinguishes `InvalidConfig(string)`,
 END and never errors. Because `encode` returns `bytes`, an item past a
 codec's bound panics and names the codec. The `lines()` convenience
 retains its existing line-normalization and EOF behaviour; `frames(Lines {})`
-delivers typed codec errors. If real EOF arrives partway through a UTF-8
-character, `lines()` faults. A character split across Close decodes normally.
+delivers typed codec errors. On a file, socket or child stream, a line that
+is not UTF-8, including one that real EOF cuts off partway through a
+character, is the stream's one `Err(IoError.InvalidUtf8(error))`; the lines
+after it are not read and the stream ends (§6.4.4). On a `Stream<bytes>`,
+whose items cannot carry an error, `lines()` faults on such a line. A character split across Close decodes normally.
 
 `input.frames(codec)` consumes a `Stream<bytes>` and a `Codec<T> + Send`
 value, returning `Stream<Result<T, CodecError>>` for `T: Send`. The adapter

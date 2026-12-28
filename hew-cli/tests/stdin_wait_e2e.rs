@@ -138,6 +138,58 @@ fn main() {
 }
 "#;
 
+const PARTIAL: &str = r#"
+import std.io;
+
+fn main() {
+    match io.read_line(timeout: 200ms) {
+        .Ok(line) => println(f"early {line ?? "eof"}"),
+        .Err(_) => println("timed out"),
+    }
+    println(f"line [{io.read_line().expect("standard I/O") ?? "eof"}]");
+}
+"#;
+
+const ENDLESS: &str = r#"
+import std.io;
+
+fn main() {
+    match io.read_line(timeout: 200ms) {
+        .Ok(line) => println(f"early {line ?? "eof"}"),
+        .Err(_) => println("timed out"),
+    }
+    let line = io.read_line().expect("standard I/O") ?? "eof";
+    println(f"line of {line.len()} bytes, all x {line.replace("x", "").is_empty()}");
+}
+"#;
+
+const LONG_LINE: &str = r#"
+import std.io;
+
+fn main() {
+    match io.read_line(timeout: 5s) {
+        .Ok(line) => println(f"{(line ?? "eof").len()}"),
+        .Err(error) => println(f"failed {error}"),
+    }
+    println(io.read_line().expect("standard I/O") ?? "eof");
+}
+"#;
+
+const READ_ALL: &str = r#"
+import std.io;
+
+fn main() {
+    match io.read_all(timeout: 200ms) {
+        .Ok(all) => println(f"early [{all}]"),
+        .Err(error) => {
+            println(f"read_all failed: {error}");
+            println("timed out");
+        }
+    }
+    println(f"rest [{io.read_all().expect("standard I/O")}]");
+}
+"#;
+
 #[cfg(unix)]
 const FAILING: &str = r#"
 import std.io;
@@ -344,6 +396,119 @@ fn a_cancelled_front_reader_passes_its_turn_to_the_next() {
         assert_eq!(
             stdout, "deadline passed\nx deadline\ny late\nafter eof\n",
             "{opt}"
+        );
+    }
+}
+
+#[test]
+fn a_timed_out_read_line_keeps_the_part_of_the_line_it_had() {
+    require_codegen();
+    let dir = tempfile::tempdir().expect("tempdir");
+    for opt in ["O0", "O2"] {
+        let binary = build(dir.path(), "partial", PARTIAL, opt);
+        let stdout = drive(
+            spawn(&binary, None, true),
+            &[
+                (After::Pause(0), b"part"),
+                (After::Printed("timed out"), b"ial\n"),
+            ],
+        );
+        assert_eq!(stdout, "timed out\nline [partial]\n", "{opt}");
+    }
+}
+
+#[test]
+fn a_line_deadline_holds_while_input_keeps_arriving() {
+    require_codegen();
+    let dir = tempfile::tempdir().expect("tempdir");
+    for opt in ["O0", "O2"] {
+        let binary = build(dir.path(), "endless", ENDLESS, opt);
+        let mut child = spawn(&binary, Some("1"), true);
+        let mut stdin = child.stdin.take().expect("stdin pipe");
+        let stdout = child.stdout.take().expect("stdout");
+        let (lines, printed) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let _ = lines.send(line.expect("read stdout"));
+            }
+        });
+        // Bytes without a newline keep arriving until the program reports its
+        // deadline, so the read always has more input ready. A read that kept
+        // the worker while input was ready would never report it.
+        let started = Instant::now();
+        let first = loop {
+            if let Ok(line) = printed.try_recv() {
+                break line;
+            }
+            if started.elapsed() > Duration::from_secs(10) {
+                let _ = child.kill();
+                panic!("{opt}: the read did not end at its deadline");
+            }
+            stdin.write_all(&[b'x'; 4096]).expect("write stdin");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(first, "timed out", "{opt}");
+        stdin.write_all(b"\n").expect("write stdin");
+        drop(stdin);
+        let second = printed
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the rest of the line");
+        assert!(
+            second.starts_with("line of ") && second.ends_with(" bytes, all x true"),
+            "{opt}: {second}"
+        );
+        assert!(child.wait().expect("wait").success(), "{opt}");
+    }
+}
+
+/// A regular file is always readable, so a line longer than one read is
+/// read through to its newline without waiting on the reactor, which cannot
+/// watch a regular file.
+#[test]
+fn a_long_line_from_a_file_is_read_whole() {
+    require_codegen();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let input = dir.path().join("input");
+    let mut bytes = vec![b'y'; 200_000];
+    bytes.extend_from_slice(b"\nend\n");
+    std::fs::write(&input, bytes).expect("write input");
+    for opt in ["O0", "O2"] {
+        let binary = build(dir.path(), "long_line", LONG_LINE, opt);
+        let output = Command::new(&binary)
+            .stdin(std::fs::File::open(&input).expect("open input"))
+            .output()
+            .expect("run program");
+        assert!(output.status.success(), "{opt}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "200000\nend\n",
+            "{opt}"
+        );
+    }
+}
+
+#[test]
+fn a_timed_out_read_all_returns_what_it_read() {
+    require_codegen();
+    let dir = tempfile::tempdir().expect("tempdir");
+    for opt in ["O0", "O2"] {
+        let binary = build(dir.path(), "read_all", READ_ALL, opt);
+        // Two lines and part of a third arrive before the deadline, the rest
+        // only once the program has reported the timeout.
+        let stdout = drive(
+            spawn(&binary, None, true),
+            &[
+                (After::Pause(0), b"one\ntwo\nthr"),
+                (After::Printed("timed out"), b"ee\n"),
+            ],
+        );
+        assert!(
+            stdout.starts_with("read_all failed: TimedOut"),
+            "{opt}: {stdout}"
+        );
+        assert!(
+            stdout.ends_with("rest [one\ntwo\nthree\n]\n"),
+            "{opt}: {stdout}"
         );
     }
 }

@@ -145,8 +145,11 @@ pub fn forward<T>(consume from: Stream<T>, consume to: Sink<T>) {
     to.finish();
 }
 
-/// Forward successful items and report the first read error. As for
-/// `forward`, a closed destination ends forwarding immediately.
+/// Forward successful items and report the first read or write error. As for
+/// `forward`, a closed destination ends forwarding immediately. A write that
+/// passes its deadline is `IoError.TimedOut`, and a cancelled one
+/// `IoError.Cancelled`: part of the item may have reached the peer, so retire
+/// the destination.
 ///
 /// ```hew,no_run
 /// import std.net;
@@ -162,8 +165,12 @@ pub fn forward<T>(consume from: Stream<T>, consume to: Sink<T>) {
 /// ```
 pub fn forward_io<T>(consume from: Stream<Result<T, fs.IoError>>, consume to: Sink<T>) fails fs.IoError {
     for item in from {
-        if to.send(item?).is_err() {
-            return;
+        match to.send(item?) {
+            .Ok(()) => {}
+            .Err(.Closed) => return,
+            .Err(.WriteTimedOut(_)) | .Err(.TimedOut) => return error fs.IoError.TimedOut(0),
+            .Err(.Cancelled) => return error fs.IoError.Cancelled(0),
+            .Err(failure) => return error fs.IoError.Message(f"forward: {failure}"),
         }
     }
     to.finish();
@@ -308,7 +315,8 @@ impl Stream<string> {
 impl Stream<bytes> {
     /// Yield newline-free UTF-8 lines, normalizing CRLF and flushing a final
     /// unterminated line at EOF. Lines longer than one MiB are split into
-    /// bounded pieces at UTF-8 scalar boundaries. Closing the adapter closes its source cooperatively.
+    /// bounded pieces at UTF-8 scalar boundaries. A line that is not UTF-8
+    /// faults the reader. Closing the adapter closes its source cooperatively.
     pub fn lines(consume self) -> Stream<string> {
         from_generator(normalized_lines(self))
     }
@@ -339,6 +347,8 @@ impl Stream<Result<string, fs.IoError>> {
 
 impl Stream<Result<bytes, fs.IoError>> {
     /// Yield normalized lines. Only clean EOF flushes an unterminated line.
+    /// A line that is not UTF-8 yields `Err(fs.IoError.InvalidUtf8(error))`,
+    /// and the stream ends there.
     pub fn lines(consume self) -> Stream<Result<string, fs.IoError>> {
         from_generator(transport_lines(self))
     }
@@ -354,13 +364,6 @@ impl Stream<Result<bytes, fs.IoError>> {
     }
 }
 
-fn line_text(content: bytes) -> string {
-    match utf8.decode(content) {
-        .Ok(text) => text,
-        .Err(_) => panic("stream line contains invalid UTF-8"),
-    }
-}
-
 type LineBuffer {
     buffer: bytes;
     scanned: i64;
@@ -372,7 +375,9 @@ impl LineBuffer {
         LineBuffer { buffer: bytes.new(), scanned: 0, skip_delimiter: false }
     }
 
-    fn pop_line(var self, done: bool) -> Option<string> {
+    /// The next complete line, or `None` until more bytes arrive. A line
+    /// that is not UTF-8 fails; the caller ends the stream there.
+    fn pop_line(var self, done: bool) -> Option<string> fails utf8.Utf8Error {
         let limit = 1024 * 1024;
         if self.skip_delimiter {
             if self.buffer.len() >= 2 && self.buffer[0] == 13 && self.buffer[1] == 10 {
@@ -398,7 +403,7 @@ impl LineBuffer {
         }
         if end >= 0 && (end < limit || (end == limit && self.buffer[end - 1] == 13)) {
             let content_end = if end > 0 && self.buffer[end - 1] == 13 { end - 1 } else { end };
-            let line = line_text(self.buffer[0..content_end]);
+            let line = utf8.decode(self.buffer[0..content_end])?;
             self.buffer = self.buffer[end + 1 .. self.buffer.len()];
             self.scanned = 0;
             return .Some(line);
@@ -409,9 +414,9 @@ impl LineBuffer {
                 .Ok(text) => (text, limit),
                 .Err(error) if error.error_len.is_none() => {
                     let valid_end = error.valid_up_to;
-                    (line_text(self.buffer[0..valid_end]), valid_end)
+                    (utf8.decode(self.buffer[0..valid_end])?, valid_end)
                 }
-                .Err(_) => panic("stream line contains invalid UTF-8"),
+                .Err(invalid) => return error invalid,
             };
             self.buffer = self.buffer[consumed..self.buffer.len()];
             self.skip_delimiter = consumed == limit;
@@ -419,7 +424,7 @@ impl LineBuffer {
             return .Some(line);
         }
         if done && !self.buffer.is_empty() {
-            let tail = line_text(self.buffer);
+            let tail = utf8.decode(self.buffer)?;
             self.buffer = bytes.new();
             return .Some(tail);
         }
@@ -428,29 +433,49 @@ impl LineBuffer {
     }
 }
 
+// A `Stream<string>` item cannot carry an error, so a line that is not UTF-8
+// faults the reader (HEW-SPEC-2026 §6.4.6).
 gen fn normalized_lines(consume input: Stream<bytes>) -> string {
     var lines = LineBuffer.new();
     for chunk in input {
         lines.buffer.append(chunk);
-        while let .Some(line) = lines.pop_line(false) {
-            yield line;
+        loop {
+            match lines.pop_line(false) {
+                .Ok(.Some(line)) => yield line,
+                .Ok(.None) => break,
+                .Err(_) => panic("stream line contains invalid UTF-8"),
+            }
         }
     }
-    while let .Some(line) = lines.pop_line(true) {
-        yield line;
+    loop {
+        match lines.pop_line(true) {
+            .Ok(.Some(line)) => yield line,
+            .Ok(.None) => break,
+            .Err(_) => panic("stream line contains invalid UTF-8"),
+        }
     }
 }
 
+// A transport line that is not UTF-8 is the stream's one `Err`, after which
+// the stream ends (HEW-SPEC-2026 §6.4.4).
 gen fn transport_lines(consume input: Stream<Result<bytes, fs.IoError>>) -> string fails fs.IoError {
     var lines = LineBuffer.new();
     for item in input {
         lines.buffer.append(item?);
-        while let .Some(line) = lines.pop_line(false) {
-            yield line;
+        loop {
+            match lines.pop_line(false) {
+                .Ok(.Some(line)) => yield line,
+                .Ok(.None) => break,
+                .Err(invalid) => return error fs.IoError.InvalidUtf8(invalid),
+            }
         }
     }
-    while let .Some(line) = lines.pop_line(true) {
-        yield line;
+    loop {
+        match lines.pop_line(true) {
+            .Ok(.Some(line)) => yield line,
+            .Ok(.None) => break,
+            .Err(invalid) => return error fs.IoError.InvalidUtf8(invalid),
+        }
     }
 }
 
@@ -504,10 +529,13 @@ pub type Lines {
 
 impl Codec<string> for Lines {
     fn decode(self, buf: bytes) -> Result<Decoded<string>, CodecError> {
+        // Stop at the first newline: a frame costs its own length, not the
+        // whole buffer's.
         var end = -1;
         for i in 0..buf.len() {
-            if end < 0 && buf[i] == 10 {
+            if buf[i] == 10 {
                 end = i;
+                break;
             }
         }
         if end < 0 {

@@ -1,0 +1,34 @@
+import std.encoding.compress;
+
+fn show(label: string, result: Result<bytes, compress.CompressError>) {
+    match result {
+        .Ok(data) => println(f"{label}: {data.len()} bytes"),
+        .Err(error) => println(f"{label}: {error}"),
+    }
+}
+
+fn main() {
+    let first = "first member\n".repeat(400).to_bytes();
+    let second = "second\n".repeat(300).to_bytes();
+    var two = compress.gzip_compress(first).expect("gzip");
+    two.append(compress.gzip_compress(second).expect("gzip"));
+    // Every member, in order.
+    let both = compress.gzip_decompress(two, 1000000).expect("two members");
+    var expected = first;
+    expected.append(second);
+    println(f"two members: {both.len()} bytes, in order {both == expected}");
+    // The limit covers the members' sum, not each one.
+    show("limit below the sum", compress.gzip_decompress(two, first.len() + 10));
+    show("limit at the sum", compress.gzip_decompress(two, first.len() + second.len()));
+    // Bytes after a member that are not a member are refused.
+    var garbage = compress.gzip_compress(first).expect("gzip");
+    garbage.append(b"junk");
+    show("gzip and garbage", compress.gzip_decompress(garbage, 1000000));
+    var zlib = compress.zlib_compress(first).expect("zlib");
+    zlib.append(b"junk");
+    show("zlib and garbage", compress.zlib_decompress(zlib, 1000000));
+    var deflate = compress.deflate_compress(first).expect("deflate");
+    deflate.append(b"junk");
+    show("deflate and garbage", compress.deflate_decompress(deflate, 1000000));
+    show("zlib alone", compress.zlib_decompress(compress.zlib_compress(first).expect("zlib"), 1000000));
+}

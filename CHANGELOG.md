@@ -39,9 +39,54 @@
   manifests and checksums each installed registry package on every build. On
   Windows, a path dependency copied instead of linked may no longer hold a
   symbolic link or junction.
+- A transport stream's `lines()` reports invalid UTF-8 as
+  `.Err(IoError.InvalidUtf8(error))` and ends, where it used to fault.
+- Decoding a finite number past the `f32` range into `f32` is
+  `.Err(DecodeError.Range)`, where it used to be `.Ok` with an infinity.
+- `gzip_decompress` returns every gzip member, and `gzip_decompress`,
+  `zlib_decompress` and `deflate_decompress` refuse bytes after the compressed
+  data as corrupt input. Trailing bytes used to be ignored.
+- `string.to_float()` results are correctly rounded, so some values differ in
+  the last bit, and a magnitude past the `f64` range is an infinity rather
+  than a hang, a trap or NaN.
+- `stream.forward_io` fails with `IoError.TimedOut` or `IoError.Cancelled` when
+  a write stops partway, where it used to return success.
+- A QUIC stream whose send timed out or was cancelled is reset, and later
+  sends on it fail.
 
 ### Fixed
 
+- `string.to_float()` returns the correctly rounded `f64` at once for any
+  input. A long exponent such as `"1e9999999999999"` used to hang and a
+  20-digit one trapped with `IntegerOverflow`; `"0e400"` gave NaN,
+  `"5e-324"` gave zero and ordinary decimals such as `"1.1038"` could miss by
+  one bit. The accepted text is unchanged.
+- `lines()` on a file, socket or child stream yields
+  `.Err(IoError.InvalidUtf8(error))` for a line that is not UTF-8, then ends,
+  instead of faulting the reading task.
+- `frames(stream.Lines {})` stops at the first newline of each frame, so a
+  chunk of many short lines costs time linear in its length. A 64 KiB chunk
+  of newlines took about a second.
+- `io.read_all(timeout:)` that times out, fails or is cancelled returns the
+  input it had read to standard input, so the next read starts with it. The
+  input used to be lost.
+- Decoding a finite number past the `f32` range into an `f32` is
+  `.Err(DecodeError.Range)` in every format, as an integer past its type is.
+  It used to give an infinity.
+- `compress.gzip_decompress` returns every member of a multi-member file, with
+  the output limit applied to their sum. It used to return the first member
+  only.
+- `path.basename`, `dirname`, `extension` and `stem` take time linear in the
+  path. Trailing separators, many segments or many dots made them quadratic.
+- `io.read_line(timeout:)` ends at its deadline while input keeps arriving
+  without a newline, and the part of the line already read stays for the next
+  read. A worker used to stay in the read past the deadline and past `SIGTERM`.
+- `stream.forward_io` returns `IoError.TimedOut` when a socket write passes its
+  deadline partway through an item, and `IoError.Cancelled` when it is
+  cancelled. It used to report success.
+- A QUIC `send` or `send_timeout` that a deadline or cancellation stops partway
+  resets the stream's send side, so later sends fail instead of following a
+  truncated item.
 - `std.net.http.codec` reads the headers once per call. Parsing a small
   request takes about 85% fewer instructions, and a client that sends 64 KB of
   headers and then single bytes costs a server less than half the CPU it did.
@@ -327,6 +372,7 @@
   by task.
 
 ### Fixed
+
 
 - An actor that calls `unlink` no longer crashes from that link when the target
   had already crashed. The notice could be queued behind the running handler

@@ -12,9 +12,8 @@ use hew_runtime::bytes::BytesTriple;
 use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 use std::io::{self, Read};
 
-use flate2::read::{
-    DeflateDecoder, DeflateEncoder, GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder,
-};
+use flate2::bufread::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
+use flate2::read::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::Compression;
 use hew_cabi::cabi::{malloc_bytes, str_to_malloc};
 use hew_cabi::string::{string_from_str, HewString};
@@ -205,6 +204,26 @@ unsafe fn read_to_malloc(
     ptr
 }
 
+/// A decoder over a whole input buffer that refuses bytes left over once the
+/// compressed data ends, so truncation and concatenation are not silent.
+struct WholeInput<D> {
+    decoder: D,
+    rest: fn(&D) -> &[u8],
+}
+
+impl<D: Read> Read for WholeInput<D> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let count = self.decoder.read(buf)?;
+        if count == 0 && !buf.is_empty() && !(self.rest)(&self.decoder).is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "trailing data after the compressed stream",
+            ));
+        }
+        Ok(count)
+    }
+}
+
 /// Build a byte slice from a raw pointer and length, returning `None` on
 /// invalid arguments.
 ///
@@ -287,7 +306,12 @@ unsafe fn hew_gzip_decompress_with_limit(
     // SAFETY: out_len is valid per caller contract; forwarding to read_to_malloc.
     unsafe {
         read_to_malloc(
-            GzDecoder::new(slice),
+            // Every member of a multi-member file, as RFC 1952 allows; the
+            // output limit covers their sum.
+            WholeInput {
+                decoder: MultiGzDecoder::new(slice),
+                rest: |decoder| decoder.get_ref(),
+            },
             out_len,
             max_output_len,
             ReadMode::Decompress,
@@ -331,7 +355,10 @@ unsafe fn hew_deflate_decompress_with_limit(
     // SAFETY: out_len is valid per caller contract; forwarding to read_to_malloc.
     unsafe {
         read_to_malloc(
-            DeflateDecoder::new(slice),
+            WholeInput {
+                decoder: DeflateDecoder::new(slice),
+                rest: |decoder| decoder.get_ref(),
+            },
             out_len,
             max_output_len,
             ReadMode::Decompress,
@@ -375,7 +402,10 @@ unsafe fn hew_zlib_decompress_with_limit(
     // SAFETY: out_len is valid per caller contract; forwarding to read_to_malloc.
     unsafe {
         read_to_malloc(
-            ZlibDecoder::new(slice),
+            WholeInput {
+                decoder: ZlibDecoder::new(slice),
+                rest: |decoder| decoder.get_ref(),
+            },
             out_len,
             max_output_len,
             ReadMode::Decompress,

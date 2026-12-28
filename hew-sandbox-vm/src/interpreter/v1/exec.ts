@@ -10663,16 +10663,16 @@ class ExecutorV1 {
   private settleFault(debt: number): void {
     // A crash under a subtree an ancestor's restart took over, which its own
     // supervisor can no longer rule on, joins the fault that restart answers
-    // and settles with it (matching native).
+    // and settles with it, or takes its answer when that fault has already
+    // been recovered (matching native).
     const into = this.faultDebts
       .get(debt)
       ?.chain.map((owner) => owner.handedTo)
-      .find(
-        (handed) =>
-          handed !== undefined &&
-          handed !== debt &&
-          this.faultDebts.has(handed),
-      );
+      .find((handed) => handed !== undefined && handed !== debt);
+    if (into !== undefined && !this.faultDebts.has(into)) {
+      this.recoverFault(debt);
+      return;
+    }
     if (into !== undefined) {
       for (const [joined, target] of this.joinedFaults)
         if (target === debt) this.joinedFaults.set(joined, into);

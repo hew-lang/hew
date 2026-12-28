@@ -1005,8 +1005,7 @@ fn two_node_remote_ask_timeout_reports_timeout() {
     );
     let ask = pending_remote_ask(target, expiry);
     SimulatedNodeClock::advance_wheel(TEST_REMOTE_ASK_TIMEOUT_MS);
-    let (replied, err) = ask.join().expect("remote ask");
-    assert!(replied == 0, "timed-out remote ask must return null");
+    let (err, _) = ask.join().expect("remote ask");
     assert_eq!(
         err,
         AskError::Timeout as i32,
@@ -1083,11 +1082,12 @@ fn unconfigured_peer_pair_rejected_during_connection_admission() {
 }
 
 /// Return only after the call registered its waker and its first poll found
-/// no outcome. The waiter retains the grant until teardown wakes the call.
+/// no outcome. The waiter retains the grant until teardown wakes the call,
+/// then yields the call's status and the reply it wrote.
 fn pending_remote_ask(
     target: GrantedTestTarget,
     expiry: crate::request_deadline::RequestDeadline,
-) -> thread::JoinHandle<(usize, i32)> {
+) -> thread::JoinHandle<(i32, u32)> {
     let (registered, pending) = std::sync::mpsc::channel();
     let handle = thread::spawn(move || {
         let (readiness, waker) = crate::wake::blocking::Readiness::new();
@@ -1117,7 +1117,7 @@ fn pending_remote_ask(
             let mut output = 0_u32;
             let err = hew_remote_call_take(call, (&raw mut output).cast());
             hew_remote_call_free(call);
-            (usize::from(err == AskError::None as i32), err)
+            (err, output)
         }
     });
     pending
@@ -1232,10 +1232,9 @@ fn node_stop_wins_over_a_peer_answer_to_a_pending_ask() {
     // node2 claims the queued ask with node1's grant gone and refuses it
     // while node1's connection still carries the answer.
     OCCUPIED.release();
-    let (replied, ask_err) = ask_handle.join().expect("ask thread panicked");
+    let (ask_err, _) = ask_handle.join().expect("ask thread panicked");
     NODE_STOP_AFTER_LEAVE_HOOK.release();
     assert_eq!(stopper.join().expect("stop thread"), 0);
-    assert!(replied == 0, "stopped node should fail pending remote asks");
     assert_eq!(
         ask_err,
         AskError::ConnectionDropped as i32,
@@ -1245,6 +1244,92 @@ fn node_stop_wins_over_a_peer_answer_to_a_pending_ask() {
     // SAFETY: the actor and node2 were allocated in this test and remain valid here.
     unsafe {
         let _ = crate::actor::hew_actor_free(occupied_actor);
+        assert_eq!(hew_node_stop(node2.as_ptr()), 0);
+    }
+    crate::registry::hew_registry_clear();
+}
+
+/// Parks [`held_echo_dispatch`] before it answers.
+static HELD: std::sync::LazyLock<crate::hew_node::inbound::TestGate> =
+    std::sync::LazyLock::new(crate::hew_node::inbound::TestGate::default);
+
+/// Answer as [`ask_probe_dispatch`] does once [`HELD`] lets the actor go.
+unsafe extern "C-unwind" fn held_echo_dispatch(
+    ctx: *mut crate::execution_context::HewExecutionContext,
+    state: *mut c_void,
+    msg_type: i32,
+    data: *mut c_void,
+    size: usize,
+    borrow_mode: i32,
+) -> *mut c_void {
+    HELD.hit();
+    // SAFETY: the runtime lends this dispatch's arguments for the call.
+    unsafe { ask_probe_dispatch(ctx, state, msg_type, data, size, borrow_mode) }
+}
+
+/// A stopping node drains the requests it accepted before it leaves. A
+/// gateway handler among them may be waiting on its own call to another
+/// node, so that call still takes the peer's answer during the drain.
+#[test]
+fn node_stop_drain_delivers_a_pending_ask_answer() {
+    use crate::hew_node::inbound::NODE_STOP_INBOUND_DRAIN_HOOK;
+    let _guard = crate::runtime_test_guard();
+    let _real_sched;
+    crate::registry::hew_registry_clear();
+
+    let (node1, _node1_port, node2, node2_port) = start_authorized_tcp_pair(336, 337);
+
+    _real_sched = init_real_scheduler();
+
+    crate::pid::hew_pid_set_local_node(337);
+    let held_actor = spawn_remote_test_actor(held_echo_dispatch);
+    crate::pid::hew_pid_set_local_node(336);
+    assert!(!held_actor.is_null(), "actor spawn failed");
+    // SAFETY: the actor was just spawned successfully and remains valid here.
+    let actor_id = unsafe { (*held_actor).id };
+
+    let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
+    connect_started_nodes(&node1, &node2, &connect_addr);
+    let target = granted_target_for_node(
+        &node1,
+        &node2,
+        actor_id,
+        inbound_test_codec(held_echo_dispatch, std::mem::size_of::<u32>()),
+        1,
+    );
+    let _reset = super::lifecycle::HookReset(&[&HELD, &NODE_STOP_INBOUND_DRAIN_HOOK]);
+    HELD.arm(true);
+    let ask_handle =
+        pending_remote_ask(target, crate::request_deadline::RequestDeadline::default());
+    assert!(
+        HELD.wait_for_enter(Duration::from_secs(10)),
+        "node2 takes the ask and holds its answer"
+    );
+
+    NODE_STOP_INBOUND_DRAIN_HOOK.arm(true);
+    let node1_addr = node1.as_ptr() as usize;
+    let stopper = thread::spawn(move || {
+        // SAFETY: node1 stays allocated until this thread is joined.
+        unsafe { hew_node_stop(node1_addr as *mut HewNode) }
+    });
+    assert!(
+        NODE_STOP_INBOUND_DRAIN_HOOK.wait_for_enter(Duration::from_secs(10)),
+        "node1 reaches its drain"
+    );
+    HELD.release();
+    let (ask_err, reply) = ask_handle.join().expect("ask thread panicked");
+    NODE_STOP_INBOUND_DRAIN_HOOK.release();
+    assert_eq!(stopper.join().expect("stop thread"), 0);
+    assert_eq!(
+        ask_err,
+        AskError::None as i32,
+        "an answer that arrives during the drain reaches the caller"
+    );
+    assert_eq!(reply, 14);
+
+    // SAFETY: the actor and node2 were allocated in this test and remain valid here.
+    unsafe {
+        let _ = crate::actor::hew_actor_free(held_actor);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
     crate::registry::hew_registry_clear();
@@ -1315,11 +1400,7 @@ fn connection_drop_wakes_pending_remote_ask() {
             0
         );
     }
-    let (replied, ask_err) = ask_handle.join().expect("ask thread panicked");
-    assert!(
-        replied == 0,
-        "connection drop should fail the pending remote ask"
-    );
+    let (ask_err, _) = ask_handle.join().expect("ask thread panicked");
     assert_eq!(
         ask_err,
         AskError::ConnectionDropped as i32,
@@ -1460,11 +1541,7 @@ fn swim_dead_wakes_pending_remote_ask_with_partition() {
         incarnation.expect("the authenticated peer has a membership record"),
     );
 
-    let (replied, ask_err) = ask_handle.join().expect("ask thread panicked");
-    assert!(
-        replied == 0,
-        "SWIM-DEAD must fail the pending remote ask (no fabricated reply)"
-    );
+    let (ask_err, _) = ask_handle.join().expect("ask thread panicked");
     // The teeth: the exact Partition discriminant (14), distinct from
     // ConnectionDropped (6) and Timeout (5).
     assert_eq!(

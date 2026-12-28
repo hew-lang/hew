@@ -143,6 +143,11 @@ pub(super) static NODE_STOP_BEFORE_CONNMGR_FREE_HOOK: std::sync::LazyLock<TestGa
 #[cfg(test)]
 pub(super) static NODE_CONNECT_AFTER_DIAL_HOOK: std::sync::LazyLock<TestGate> =
     std::sync::LazyLock::new(TestGate::default);
+/// Parks node stop once it has closed admission, before it drains the
+/// requests it accepted.
+#[cfg(test)]
+pub(super) static NODE_STOP_INBOUND_DRAIN_HOOK: std::sync::LazyLock<TestGate> =
+    std::sync::LazyLock::new(TestGate::default);
 /// Parks node stop once it has announced its leave, while its connections
 /// still carry peer replies.
 #[cfg(test)]

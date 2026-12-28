@@ -10980,6 +10980,13 @@ Codec surface:
   `@N` schema every format module reads.
 - `wire.DecodeError` names the path of the value that failed. A malformed
   document returns `Err`; it does not trap.
+- An `f32` field reads its number as the nearest `f64` and narrows that to
+  the nearest `f32`; a finite number past the `f32` range is
+  `DecodeError.Range`. In a text format the decimal is rounded twice, so a
+  value within half an `f64` unit of the midpoint between two `f32` values
+  may round differently from direct decimal-to-`f32` parsing, including a
+  `Range` error for a value just below the overflow midpoint. Binary formats
+  carry an exact `f64` and round once.
 - `toml.encode` and `toml.decode` refuse a non-record root and a `#[wire]`
   record with a required `Option` field (`E_FORMAT_CANNOT_REPRESENT`).
 

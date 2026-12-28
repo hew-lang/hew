@@ -279,6 +279,11 @@ impl<'t> Source<'t> {
     /// past the `f32` range has no nearest `f32` and is refused, as an integer
     /// past its target type is.
     ///
+    /// A text format's decimal has already been rounded to `f64`, so this
+    /// rounds it twice: a value within half an `f64` unit of an `f32`
+    /// midpoint may round differently from direct decimal-to-`f32` parsing,
+    /// and one just below the overflow midpoint is refused.
+    ///
     /// # Errors
     /// `Type` when the value is not a number, `Range` when it does not fit.
     #[expect(

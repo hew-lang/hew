@@ -23,6 +23,9 @@
 - `runInWorker` in `@hew-lang/wasm-host` starts a queued run's time limit when
   that run starts, so a run no longer pays for the one ahead of it. Runs that
   share a thread or worker now take turns.
+- **The Windows installer keeps your PATH entries as they are.** It wrote out
+  entries such as `%USERPROFILE%\bin` as fixed folders. Running it again when
+  Hew is installed now adds Hew to your PATH if it is missing.
 
 ## [0.15.0-rc1] - 2026-12-27
 

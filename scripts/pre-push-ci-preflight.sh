@@ -7,6 +7,7 @@
 
 set -Eeuo pipefail
 
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
@@ -16,28 +17,35 @@ say() { echo "pre-push: $*" >&2; }
 # a deleted ref has an all-zero local sha.
 head=""
 refs=0
+pushed=""
 if [ ! -t 0 ]; then
-    while read -r _ local_sha _ _; do
+    pushed="$(cat)"
+    while read -r _ local_sha _; do
+        [ -n "$local_sha" ] || continue
         refs=$((refs + 1))
         case "$local_sha" in
         *[!0]*) head="$local_sha" ;;
         esac
-    done
+    done <<<"$pushed"
 fi
 if [ "$refs" -gt 0 ] && [ -z "$head" ]; then
     exit 0
 fi
 head="${head:-HEAD}"
 
-if ! base="$(git merge-base origin/main "$head" 2>/dev/null)"; then
-    say "no origin/main to compare with; run \`git fetch origin main\` and re-push."
-    exit 1
-fi
-
-# The installed hook runs this copy of the script against whatever branch is
-# checked out, and the plan below comes from that branch.
+# The installed hook is the main checkout's copy, whichever worktree or branch
+# is pushed. Hand over to the branch's own copy, which matches its tools.
 if [ ! -f hew-testutil/src/push_plan.rs ]; then
     say "this branch is older than the pre-push checks; run \`git merge origin/main\` and re-push."
+    exit 1
+fi
+own="$REPO_ROOT/scripts/pre-push-ci-preflight.sh"
+if ! [ "$own" -ef "$self" ]; then
+    exec bash "$own" "$@" <<<"$pushed"
+fi
+
+if ! base="$(git merge-base origin/main "$head" 2>/dev/null)"; then
+    say "no origin/main to compare with; run \`git fetch origin main\` and re-push."
     exit 1
 fi
 

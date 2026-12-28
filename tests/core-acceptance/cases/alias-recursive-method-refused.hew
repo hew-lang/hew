@@ -1,0 +1,15 @@
+// A method call on a value of a recursive alias reports the alias once and
+// ends: the alias has no target whose methods could answer.
+type Loop = Loop;
+
+type Grow<T> = Grow<Option<T>>;
+
+type Ping = Pong;
+
+type Pong = Ping;
+
+fn _read(value: Loop, grow: Grow<i64>, ping: Ping) -> i64 {
+    value.tag() + grow.tag() + ping.tag()
+}
+
+fn main() {}

@@ -6,6 +6,16 @@
 
 - A node closes a connection whose peer reads nothing for 10 seconds, and limits
   the unsent data it holds for each peer to 64 MiB.
+- The `where` clause of a trait method binds any method that fills a trait
+  object's slot without coming from an impl of the trait, such as an inherent
+  method or another trait's method of the same name. A type that does not
+  satisfy it can no longer become a trait object of the trait.
+- A method that two traits implemented for an alias both provide is ambiguous
+  on the alias, `E_AMBIGUOUS_METHOD`, even when the alias's target has a
+  method of that name. The target's method was called instead.
+- A trait that is its own supertrait, directly or through other traits, is
+  refused with `E_SUPERTRAIT_CYCLE`, once for each group of traits that reach
+  one another, at its earliest-declared trait, naming the cycle.
 - `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
   follows from `remaining()`, and refuses header lines that other HTTP servers
   can read as different headers.
@@ -18,6 +28,17 @@
   detection on a node's other connections.
 - `Node.shutdown()` sends the replies of handlers that finish while the node
   drains.
+- A recursive type alias, or a declaration that redeclares a protected prelude
+  name, in a peer file of a directory module is reported in that file instead
+  of the module's first file. The prelude refusal no longer adds an internal
+  identity error.
+- A method call on a value of a recursive type alias reports the alias instead
+  of hanging the compiler.
+- A method call on a trait of a supertrait cycle reports the method missing
+  instead of overflowing the compiler's stack.
+- A method with type parameters of its own no longer satisfies a trait method
+  that has none. A bound or trait object that relied on it is refused with
+  `E_TRAIT_BOUND` instead of failing inside the compiler.
 - `std.net.http.codec` no longer puts a pipelined request in the previous
   body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
   second `Host`.
@@ -29,6 +50,9 @@
 - `runInWorker` in `@hew-lang/wasm-host` starts a queued run's time limit when
   that run starts, so a run no longer pays for the one ahead of it. Runs that
   share a thread or worker now take turns.
+- **The Windows installer keeps your PATH entries as they are.** It wrote out
+  entries such as `%USERPROFILE%\bin` as fixed folders. Running it again when
+  Hew is installed now adds Hew to your PATH if it is missing.
 
 ## [0.15.0-rc1] - 2026-12-27
 
@@ -116,7 +140,8 @@
   list exactly what `hew` accepts.
 - `hew build`, `hew check`, `hew run` and `hew test` install missing
   dependencies before they compile. `--locked` refuses to change `hew.lock`
-  and `--offline` refuses to use the network.
+  and `--offline` refuses to use the network, though it can still write
+  `hew.lock` and install local and cached packages.
 - `hew explain` explains lints, keywords and the shipped standard library as
   well as error codes, as in `hew explain select` and
   `hew explain Vec.push`. `hew explain --search TEXT` searches all of them.
@@ -186,7 +211,8 @@
 - `Node.publish(name, actor, visibility: ...)` publishes an actor under a
   name and returns a `Publication` whose `close()` withdraws the name and
   revokes every handle acquired through it. `.Local`, `.Cluster` and
-  `.Filter(fn[nowait, send](PeerInfo) -> bool)` choose who can see it.
+  `.Filter(fn[nowait, send](PeerInfo) -> bool)` choose who can see it. A
+  `.Cluster` name over 1,024 bytes of UTF-8 is `PublishError.InvalidName`.
   `Node.lookup<A>(name)` returns a typed handle after visibility and contract
   checks, and `cluster.snapshot()` and `cluster.wait_registered(name)` give
   location metadata.
@@ -733,8 +759,8 @@ and the diagnostic for each change.
 - **Command line and packages:** package commands moved under `hew pkg`,
   `hew watch` became `--watch`, `hew check --fix` became `hew fix`,
   `hew check --explain-cow` became `hew query cow`, and `hew tool live` is
-  removed; machine output is `--format json` everywhere and `HEW_FORMAT`
-  applies to every command; failures exit with 5 or 2 and carry a code;
+  removed; machine output is `--format json` and `HEW_FORMAT` selects it
+  wherever a command offers it; failures exit with 5 or 2 and carry a code;
   builds optimize by default; commands install missing dependencies;
   `hew eval` keeps values and has no default time limit; whole packages are
   checked; `hew test` fails on unresolved imports and leaves out unlisted

@@ -1856,7 +1856,7 @@ into a built-in unknown-variant value that a wildcard or binding matches
 
 The standard library's open enums include `TrapKind`, `CrashKind`,
 `ActorError`, `SendError`, `OffloadError`, `StartError<A>`, `LookupError`,
-`RegisterError`, `LinkError`, `NodeError`, `IoError` and the transport error
+`PublishError`, `LinkError`, `NodeError`, `IoError` and the transport error
 enums. Its closed enums include `DownReason`, `CrashAction`, `LinkPartition`
 and `CallOutcome`: they are the lifecycle model, and a new variant there is a
 change to the model that every match must see.
@@ -4549,6 +4549,13 @@ calling a `Shown` default on it, whose body assumes `Self: Display`, is refused
 each of its instances, and `Wrap<i64>` is accepted. A concrete `Wrap<Plain>`
 does not meet an impl condition `U: Shown`, so `Holder<Wrap<Plain>>` is not
 `Display` under `impl<U: Shown> Display for Holder<U>`.
+
+Supertraits form no cycle. A trait that is its own supertrait, directly as in
+`trait A: A` or through others as in `trait A: B` with `trait B: A`, is
+refused (`E_SUPERTRAIT_CYCLE`). Each group of traits that reach one another
+is reported once, at its earliest-declared member, and the error names a
+cycle through that member in order (`A → B → A`). Trait arguments do not break a cycle:
+`trait A<T>: B<T>` with `trait B<T>: A<T>` is refused the same way.
 
 #### 3.8.3 Trait Bounds
 
@@ -11475,7 +11482,8 @@ look the name up: this process only (local), every admitted member of the
 cluster, or the members a peer filter admits. Publishing works whether or not
 a node has started; a name published before `Node.start` becomes visible to
 the cluster when the node starts. It fails with `PublishError.InvalidName` for
-an empty name or one holding a NUL, and `PublishError.Dead` for an actor that
+an empty name, one holding a NUL or a cluster-visible name longer than 1,024
+bytes of UTF-8, and `PublishError.Dead` for an actor that
 has ended. There is no separate registration verb.
 
 Each `Node.publish` call returns an independent lease. Publishing the same

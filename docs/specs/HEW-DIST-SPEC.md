@@ -358,6 +358,15 @@ Optional feature bit `7` (wait probes) lets a node send wait probes (§8.1) on
 the connection. A node sends one only when the peer's record sets the bit; it
 does not change the schema hash, and a peer without it never receives one.
 
+Feature bit `8` (structural contracts, `HEW_FEATURE_STRUCTURAL_CONTRACTS`) is
+required. A service grant carries a length-delimited structural contract
+(language spec §7.2), and a node MUST refuse a peer whose record lacks the bit,
+once the records are exchanged and before any admission step of §4.1.
+
+Optional feature bit `9` (lookup, `HEW_FEATURE_LOOKUP`) says that the node
+answers `CTRL_LOOKUP_REQUEST` and `CTRL_LOOKUP_RELEASE` (§7). A node sends a
+lookup request only to a peer whose record sets the bit.
+
 ### 4.1 One connection per peer
 
 Two nodes can dial each other at once. Both ends MUST keep the same connection
@@ -408,9 +417,9 @@ step costs the initiator half a round trip and the responder a round trip.
 
 The records are bound into the channel transcript, so feature bits cannot be
 altered without failing the handshake. Feature bit `1` advertises gossip, bit
-`2` is reserved, bit `3` is retired and is not reused, bit `4` is required
-(responder commit), and bits `5`–`7` are optional (service sessions, terminal
-fault, wait probes).
+`2` is reserved, bit `3` is retired and is not reused, bits `4` (responder
+commit) and `8` (structural contracts) are required, and bits `5`–`7` and `9`
+are optional (service sessions, terminal fault, wait probes, lookup).
 
 ## 5. Wire framing and schema
 
@@ -560,13 +569,24 @@ members for which the predicate returns `true`. `PeerInfo` carries
 `region: string` (the peer's admitted region, or `""` when admission metadata
 is absent). Only cluster visibility announces a direct or stable-role
 `Location` in the authenticated registry, including for names published
-before startup. A filtered name stays private until lookup admission.
+before startup. A filtered name is never advertised in the registry or in
+gossip, and only an admitted caller receives a grant for it. The name is not
+secret from the peers a caller asks (below).
 There is no separate registration verb.
 
 `Node.lookup<A>(name) -> Result<A, LookupError>` returns an ordinary actor
-value. A local name returns the local handle. A remote name sends one
+value. A local name returns the local handle. A remote name is resolved by an
 authenticated lookup request, naming the name and the caller's contract for
-`A`, to the publishing node. That node checks the publication's visibility
+`A`. When the caller's registry records the publishing node and that node's
+connection supports lookup, the caller sends one request, to that node.
+Otherwise the caller does not know the publisher, as for every filtered name
+and for a cluster name it has not yet learnt, and it sends the same request to
+every connected, admitted peer that advertises lookup (handshake bit `9`, §4).
+Each of those peers therefore receives the name and the contract, including
+peers that hold no such publication or that the filter excludes. The lookup
+returns the first grant. Without one, it completes when every request has been
+answered or its connection has been lost, or when the caller's deadline
+expires. The publishing node checks the publication's visibility
 against the requesting session and the contract against the published one
 (language spec §7.2), and answers with a grant for the requesting session or a
 refusal. A caller outside the visibility receives `LookupError.NotFound`, the

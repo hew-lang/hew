@@ -1564,7 +1564,7 @@ pub(crate) fn release_parked_ask_channel(a: &HewActor) {
 ///
 /// `actor` is owned by the calling activation frame, which holds the `Running`
 /// CAS, and its parked continuation just reported `Pending`.
-unsafe fn settle_pending_resume(actor: *mut HewActor) {
+pub(crate) unsafe fn settle_pending_resume(actor: *mut HewActor) {
     // SAFETY: caller owns `actor`.
     let a = unsafe { &*actor };
     let mailbox = a.mailbox.cast::<HewMailbox>();
@@ -1603,7 +1603,15 @@ unsafe fn settle_pending_resume(actor: *mut HewActor) {
             a.dispatch
                 .map_or(std::ptr::null(), |f| f as *const std::ffi::c_void),
         );
-        if crate::coro_exec::take_pending_wake(a)
+        // A stall's turn cancellation asked for while this resume ran found
+        // `Running` and woke nobody: its requester latched, then failed its
+        // own `Suspended -> Runnable`. This side publishes `Suspended`, then
+        // reads the latch, so one of the two requeues the actor. The resume
+        // that follows takes the cancellation, so this does not spin.
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if (crate::coro_exec::take_pending_wake(a)
+            // SAFETY: the activation keeps the mailbox live.
+            || unsafe { mailbox::mailbox_turn_cancel_pending(mailbox) })
             && a.actor_state
                 .compare_exchange(
                     HewActorState::Suspended as i32,

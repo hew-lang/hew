@@ -1603,29 +1603,29 @@ fn notify_parked_worker_inner(sched: &Scheduler, start: usize) -> Option<usize> 
     // parker cache lines.
     if sched.worker_count <= 64 {
         let mut mask = sched.parked_mask.load(Ordering::Acquire);
-        if mask != 0 {
-            while mask != 0 {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "start < worker_count <= 64 fits in u32"
-                )]
-                let rotated = mask.rotate_right(start as u32);
-                let offset = rotated.trailing_zeros() as usize;
-                let idx = (start + offset) % 64;
-                if idx < sched.worker_count && sched.parkers[idx].notify_one_if_parked() {
-                    sched
-                        .parked_mask
-                        .fetch_and(!(1u64 << idx), Ordering::Release);
-                    return Some(idx);
-                }
-                mask &= !(1u64 << idx);
+        while mask != 0 {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "start < worker_count <= 64 fits in u32"
+            )]
+            let rotated = mask.rotate_right(start as u32);
+            let offset = rotated.trailing_zeros() as usize;
+            let idx = (start + offset) % 64;
+            if idx < sched.worker_count && sched.parkers[idx].notify_one_if_parked() {
+                sched
+                    .parked_mask
+                    .fetch_and(!(1u64 << idx), Ordering::Release);
+                return Some(idx);
             }
-            return None;
+            mask &= !(1u64 << idx);
         }
     }
 
-    // Fallback for >64 workers or test-constructed schedulers where
-    // `parker.parked` was set directly without setting `parked_mask`.
+    // The mask is a hint. The clear above runs after the parker's mutex is
+    // released, so it can land on a worker that already ran and parked again,
+    // and a worker woken through its inbox keeps its bit until it runs. A
+    // mask that names nobody parked therefore proves nothing: ask each parker.
+    // This is also the path for more than 64 workers.
     for offset in 0..sched.worker_count {
         let idx = (start + offset) % sched.worker_count;
         if sched.parkers[idx].notify_one_if_parked() {
@@ -3910,6 +3910,21 @@ mod tests {
         sched.parked_workers.store(1, Ordering::SeqCst);
     }
 
+    /// A worker can park again before the notifier that woke it clears its
+    /// mask bit, which leaves it asleep with the bit clear. Another worker's
+    /// stale bit must not then hide it from the next wake.
+    #[test]
+    fn a_parked_worker_is_woken_after_a_late_clear_dropped_its_mask_bit() {
+        let (sched, _local0, _local1) = two_worker_scheduler();
+        // Worker 0 parked again; the late clear took its bit.
+        sched.parkers[0].parked.store(true, Ordering::SeqCst);
+        sched.parked_workers.store(1, Ordering::SeqCst);
+        // Worker 1 was woken through its inbox and has not yet run.
+        sched.parked_mask.fetch_or(1 << 1, Ordering::SeqCst);
+        assert_eq!(notify_parked_worker(&sched, 1), Some(0));
+        assert!(!sched.parkers[0].parked.load(Ordering::SeqCst));
+    }
+
     /// A peer's run queue, its LIFO-slot occupant and its deque, is taken
     /// only when the peer's claim stood still for the whole interval, and
     /// exactly one of owner and taker gets each actor.
@@ -5688,6 +5703,53 @@ mod tests {
             }
             mailbox::hew_mailbox_free(mailbox);
         }
+    }
+
+    /// A stall's turn cancellation asked for while a resumed handler runs
+    /// finds `Running` and wakes nobody. When that handler waits again, the
+    /// park requeues the actor and the next resume takes the cancellation.
+    #[test]
+    fn a_turn_cancel_asked_for_during_a_resume_requeues_the_parking_actor() {
+        let sched = NoWorkerSchedulerForTest::install();
+        // SAFETY: fresh mailbox, no preconditions.
+        let mailbox = unsafe { mailbox::hew_mailbox_new() };
+        assert!(!mailbox.is_null());
+        let mut actor = stub_actor();
+        actor.mailbox = mailbox.cast();
+        actor
+            .actor_state
+            .store(HewActorState::Running as i32, Ordering::Release);
+        let actor_ptr: *mut HewActor = (&raw const actor).cast_mut();
+
+        // The resumed handler has waited again: its frame is parked and the
+        // activation still holds `Running`.
+        let frame = crate::coro_exec::test_support::ScratchFrameOwner::new(1);
+        assert!(crate::coro_exec::begin_park(&actor).is_ok());
+        // SAFETY: `frame` outlives the park.
+        unsafe { crate::coro_exec::finish_park(&actor, frame.handle()) };
+        // The stall asked while the handler ran, so it woke nobody.
+        // SAFETY: the mailbox is live.
+        assert!(unsafe { mailbox::mailbox_request_turn_cancel(mailbox.cast()) });
+
+        // SAFETY: this test owns the activation.
+        unsafe { crate::activation::settle_pending_resume(actor_ptr) };
+        assert_eq!(
+            actor.actor_state.load(Ordering::Acquire),
+            HewActorState::Runnable as i32,
+            "the park leaves the cancelled turn runnable"
+        );
+        assert_eq!(sched.pop_global(), Some(actor_ptr));
+
+        activate_actor(actor_ptr);
+        assert!(
+            // SAFETY: the mailbox is live.
+            !unsafe { mailbox::mailbox_turn_cancel_pending(mailbox.cast()) },
+            "the resume takes the cancellation"
+        );
+        assert_eq!(frame.resumes.load(Ordering::Acquire), 1);
+        assert_eq!(frame.destroyed.load(Ordering::Acquire), 1);
+        // SAFETY: nothing else references the mailbox.
+        unsafe { mailbox::hew_mailbox_free(mailbox) };
     }
 
     #[test]

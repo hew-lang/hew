@@ -1953,6 +1953,7 @@ impl Ty {
             | Ty::String
             | Ty::Unit => true,
             Ty::Tuple(members) => members.iter().all(Ty::renders_structurally),
+            Ty::Array(element, _) => element.renders_structurally(),
             Ty::Named { head, args } => {
                 !head.is_actor()
                     && head.builtin().is_none_or(BuiltinType::renders_structurally)

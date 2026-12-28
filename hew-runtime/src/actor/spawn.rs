@@ -969,28 +969,138 @@ pub unsafe extern "C" fn hew_actor_publish_native(
             construction.end();
         }
     }
+    // SAFETY: the constructor retains its live invocation.
+    let hold = unsafe { &*construction }
+        .execution()
+        .adoption_hold()
+        .cloned();
     registration.take();
     if crate::program_end::main_can_handoff() {
         // SAFETY: the construction pin retains the actor and its mailbox.
         unsafe { &*actor.mailbox.cast::<HewMailbox>() }.allow_first_main_turn();
     }
+    if let Some(hold) = hold {
+        drop(registration);
+        // A supervised child takes no turn its supervisor could not rule
+        // on: the start that adopts it enables its queued messages.
+        hold.hold(actor.local_pid_id);
+        return 0;
+    }
     actor
         .actor_state
         .swap(HewActorState::Idle as i32, Ordering::AcqRel);
     drop(registration);
+    // SAFETY: the pin retains the actor and its mailbox.
+    unsafe { wake_published(raw, actor) };
+    0
+}
+
+/// Schedule the work a newly `Idle` actor received while it was constructed.
+///
+/// # Safety
+/// `raw` is the live actor `actor` borrows.
+unsafe fn wake_published(raw: *mut HewActor, actor: &HewActor) {
     // Producers that linked work during construction could not wake it.
     // Publish Idle before checking both lanes, then share their wake CAS;
     // a later producer either wins that CAS or finds its work scheduled.
-    // SAFETY: the send guard retains the actor and its mailbox.
+    // SAFETY: the caller retains the actor and its mailbox.
     let pending = unsafe {
         mailbox::hew_mailbox_has_messages(actor.mailbox.cast()) != 0
             || mailbox::mailbox_is_closed(actor.mailbox.cast())
     };
     if pending || actor.pending_external_trap_code.load(Ordering::Acquire) != 0 {
-        // SAFETY: the send guard pins the actor through its wake handoff.
+        // SAFETY: the caller pins the actor through its wake handoff.
         unsafe { finish_mailbox_enqueue(raw, actor) };
     }
-    0
+}
+
+/// The first turn of the actor a supervised child's body returns, held until
+/// the supervisor has adopted the child or given it up. A child that ran
+/// before its supervisor held it could end with no roster to report to, and
+/// its start could not then say that it had run.
+///
+/// The body publishes the child last and returns. An actor it spawns for the
+/// child's arguments is published earlier and cannot be told from the child
+/// then, so it is held too, but only while nothing can wait on it: the hold
+/// lets go of what it has when the body begins another construction, and
+/// whenever the body's turn waits.
+#[derive(Debug, Default)]
+pub(crate) struct AdoptionHold {
+    held: std::sync::Mutex<Vec<crate::lifetime::local_handles::HewLocalPidId>>,
+}
+
+impl AdoptionHold {
+    fn hold(&self, actor: crate::lifetime::local_handles::HewLocalPidId) {
+        let actor = crate::lifetime::local_handles::hew_actor_handle_retain(actor);
+        self.held.lock_or_recover().push(actor);
+    }
+
+    /// Enable the first turn of every held actor. The supervisor has adopted
+    /// the child or is about to stop it, or the body is waiting.
+    pub(crate) fn release(&self) {
+        let held = std::mem::take(&mut *self.held.lock_or_recover());
+        for token in held {
+            if let Some(pin) = live_actors::pin_actor(token) {
+                let actor = pin.actor();
+                actor
+                    .actor_state
+                    .swap(HewActorState::Idle as i32, Ordering::AcqRel);
+                // SAFETY: the pin retains the published actor and its mailbox.
+                unsafe { wake_published(pin.as_ptr(), actor) };
+            }
+            crate::lifetime::local_handles::hew_actor_handle_release(token);
+        }
+    }
+}
+
+impl Drop for AdoptionHold {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+thread_local! {
+    /// The holds of the child bodies the running turn is inside, innermost
+    /// last.
+    static ADOPTING: std::cell::RefCell<Vec<std::sync::Arc<AdoptionHold>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Names a child body's hold on the running turn while the body runs.
+pub(crate) struct Adopting(());
+
+impl AdoptionHold {
+    /// Enter a child's body, which runs until the guard drops.
+    pub(crate) fn enter(self: &std::sync::Arc<Self>) -> Adopting {
+        ADOPTING.with_borrow_mut(|holds| holds.push(std::sync::Arc::clone(self)));
+        Adopting(())
+    }
+
+    /// The running turn is about to wait. Whatever its child bodies hold was
+    /// published for a child's arguments, and the wait may be for it.
+    pub(crate) fn release_for_wait() {
+        ADOPTING.with_borrow(|holds| {
+            for hold in holds {
+                hold.release();
+            }
+        });
+    }
+
+    /// Take the running turn's holds off the thread it parks on.
+    pub(crate) fn take_for_park() -> Vec<std::sync::Arc<Self>> {
+        ADOPTING.take()
+    }
+
+    /// Give a resumed turn its holds back.
+    pub(crate) fn restore_after_park(holds: Vec<std::sync::Arc<Self>>) {
+        ADOPTING.set(holds);
+    }
+}
+
+impl Drop for Adopting {
+    fn drop(&mut self) {
+        ADOPTING.with_borrow_mut(Vec::pop);
+    }
 }
 
 /// Return failed construction to the actor's ordinary terminal cleanup owner.

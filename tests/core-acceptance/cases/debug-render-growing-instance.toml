@@ -1,0 +1,13 @@
+[[case]]
+id = "debug-render-growing-instance"
+intent = "The `{:?}` check ends on a declaration that reaches itself at ever larger type arguments; only the growing instantiation is reported."
+source = "cases/debug-render-growing-instance.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_LIMIT_CLASS_RECURSION"
+line = 10
+column = 16

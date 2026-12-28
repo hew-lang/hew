@@ -103,6 +103,10 @@
   of the subtree it took over, on native targets and in the playground,
   including a sibling that crashes only while the subtree is stopping after
   the parent left a `temporary` role down.
+- In the playground, a crash in a nested supervisor that gave up, while it
+  stops for its parent's restart or because its parent leaves a `temporary`
+  role down, names its role from that supervisor down, as a compiled program
+  does. The playground still named the parent, so its crash report differed.
 - In the playground, a `transient` nested supervisor that gives up is
   restarted by its parent, as it is in a compiled program. The playground
   treated the give-up as a requested stop: the subtree stayed down, calls to

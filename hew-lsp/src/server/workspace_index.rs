@@ -1262,10 +1262,10 @@ fn resolve_named_imports(
 
 fn extract_identifiers(source: &str, definitions: &HashMap<String, Range>) -> HashSet<String> {
     let mut idents = HashSet::new();
-    for (token, _) in hew_lexer::lex(source) {
+    for (token, span) in hew_lexer::lex(source) {
         match token {
-            hew_lexer::Token::Identifier(name) => {
-                idents.insert(name.to_owned());
+            word if hew_parser::parser::Parser::is_ident_token(&word) => {
+                idents.insert(source[span.start..span.end].to_owned());
             }
             hew_lexer::Token::InterpolatedString(raw) => {
                 collect_identifier_words(raw, &mut idents);

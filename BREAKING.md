@@ -1471,7 +1471,7 @@ json`, the language server and the terminal header now report one code per
   `E_*` code and drop it from the message, and the terminal prints it as
   `error[E_ELEMENT_NO_COPY]` instead of `error: E_ELEMENT_NO_COPY: ...`.
   Scripts that match on `code` should match the `E_*` code. `hew explain
-  <CODE>` describes each code.
+<CODE>` describes each code.
 - **Compiler errors that reported a plain kind now have codes.** Type-checker
   and parser errors that printed as a bare `error:` and reported a CamelCase
   kind in JSON, the language server and the playground's `kind` field now

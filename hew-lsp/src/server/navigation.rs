@@ -144,7 +144,17 @@ pub(super) fn identity_definition_location(
     documents: &DashMap<Url, DocumentState>,
 ) -> Option<Location> {
     let output = doc.type_output.as_ref()?;
-    let (selected_span, resolution) = checked_resolution_at(doc, offset)?;
+    if !matches!(
+        hew_analysis::identity::resolution_at(output, 0, offset),
+        Some((_, hew_types::check::scope::Resolution::Local(_)))
+    ) {
+        if let Some(parameter) = labelled_parameter_location(uri, doc, offset, documents) {
+            return Some(parameter);
+        }
+    }
+    let (selected_span, resolution) = checked_resolution_at(doc, offset).or_else(|| {
+        hew_analysis::identity::declaration_at(output, &doc.source, &doc.parse_result, offset)
+    })?;
     if let hew_types::check::scope::Resolution::Local(_) = resolution {
         let spelling = doc.source.get(selected_span.start..selected_span.end)?;
         let span = hew_analysis::identity::reference_spans(output, 0, resolution)
@@ -159,6 +169,20 @@ pub(super) fn identity_definition_location(
     declaration_location(uri, doc, &target, documents)
 }
 
+/// The parameter that an argument label names.
+pub(super) fn labelled_parameter_location(
+    uri: &Url,
+    doc: &DocumentState,
+    offset: usize,
+    documents: &DashMap<Url, DocumentState>,
+) -> Option<Location> {
+    let output = doc.type_output.as_ref()?;
+    let (_, target, parameter) = hew_analysis::identity::argument_label_at(output, 0, offset)?;
+    target_location(uri, doc, &target, documents, |_, parsed| {
+        hew_analysis::identity::parameter_name_span(parsed, &target, parameter)
+    })
+}
+
 /// Map a checker-owned declaration through the current buffer or its source file.
 pub(super) fn declaration_location(
     uri: &Url,
@@ -166,14 +190,27 @@ pub(super) fn declaration_location(
     target: &hew_analysis::identity::DeclarationTarget,
     documents: &DashMap<Url, DocumentState>,
 ) -> Option<Location> {
+    target_location(uri, doc, target, documents, |source, parsed| {
+        hew_analysis::identity::declaration_name_span(source, parsed, target)
+    })
+}
+
+/// Map a name that `locate` finds in the file of a checker-owned declaration
+/// through the current buffer or that file.
+fn target_location(
+    uri: &Url,
+    doc: &DocumentState,
+    target: &hew_analysis::identity::DeclarationTarget,
+    documents: &DashMap<Url, DocumentState>,
+    locate: impl Fn(&str, &ParseResult) -> Option<hew_analysis::OffsetSpan>,
+) -> Option<Location> {
     let target_uri = target
         .source
         .as_deref()
         .and_then(Url::from_checked_file_path)
         .unwrap_or_else(|| uri.clone());
     if same_source_file(&target_uri, uri) {
-        let span =
-            hew_analysis::identity::declaration_name_span(&doc.source, &doc.parse_result, target)?;
+        let span = locate(&doc.source, &doc.parse_result)?;
         return Some(Location {
             uri: uri.clone(),
             range: offset_range_to_lsp(&doc.source, &doc.line_offsets, span.start, span.end),
@@ -181,11 +218,7 @@ pub(super) fn declaration_location(
     }
     let target_uri = super::analysis::open_document_uri(&target_uri, documents);
     if let Some(target_doc) = documents.get(&target_uri) {
-        let span = hew_analysis::identity::declaration_name_span(
-            &target_doc.source,
-            &target_doc.parse_result,
-            target,
-        )?;
+        let span = locate(&target_doc.source, &target_doc.parse_result)?;
         return Some(Location {
             uri: target_uri,
             range: offset_range_to_lsp(
@@ -198,7 +231,7 @@ pub(super) fn declaration_location(
     }
     let source = std::fs::read_to_string(target.source.as_ref()?).ok()?;
     let parsed = hew_parser::parse(&source);
-    let span = hew_analysis::identity::declaration_name_span(&source, &parsed, target)?;
+    let span = locate(&source, &parsed)?;
     let offsets = hew_analysis::util::compute_line_offsets(&source);
     Some(Location {
         uri: target_uri,
@@ -415,8 +448,11 @@ pub(super) fn find_named_import_spans(
         .into_iter()
         .filter(|(token, _)| !matches!(token, hew_lexer::Token::DocComment(_)))
         .collect();
-    let (index, (_, imported)) = tokens.iter().enumerate().find(|(index, (token, _))| {
-        matches!(token, hew_lexer::Token::Identifier(name) if *name == import_name.name.name.as_str())
+    let spelled = |span: &hew_lexer::Span, name: &str| {
+        source.get(names_start + span.start..names_start + span.end) == Some(name)
+    };
+    let (index, (_, imported)) = tokens.iter().enumerate().find(|(index, (_, span))| {
+        spelled(span, import_name.name.name.as_str())
             && (*index == 0 || matches!(tokens[*index - 1].0, hew_lexer::Token::Comma))
     })?;
     let import_name_span = hew_analysis::OffsetSpan {
@@ -428,9 +464,8 @@ pub(super) fn find_named_import_spans(
             if !matches!(tokens.get(index + 1)?.0, hew_lexer::Token::As) {
                 return None;
             }
-            let (token, span) = tokens.get(index + 2)?;
-            if !matches!(token, hew_lexer::Token::Identifier(name) if *name == alias.name.as_str())
-            {
+            let (_, span) = tokens.get(index + 2)?;
+            if !spelled(span, alias.name.as_str()) {
                 return None;
             }
             hew_analysis::OffsetSpan {

@@ -21,6 +21,9 @@
   lines as `TooLarge`, as it does a head over 64 KiB. A read loop reads every
   line again after each read, so a client that sent thousands of short lines,
   then a byte at a time, could use many seconds of a server's CPU.
+- `std.net.http.codec` refuses a `Content-Length` of more than 19 digits,
+  leading zeros included, as `TooLarge`. HTTP allows that padding, but a
+  client could send 65,000 zeros and make each later read check them again.
 - A remote client that the cluster has forgotten after an outage must look its
   actors up again.
 - `--locked` refuses a `hew.lock` whose local packages no longer match their
@@ -30,6 +33,11 @@
 
 ### Fixed
 
+- `std.net.http.codec` reads the headers once per call. Parsing a small
+  request takes about 85% fewer instructions, and a client that sends 64 KB of
+  headers and then single bytes costs a server less than half the CPU it did.
+  `request_complete` now also returns true for a message over a limit, so the
+  caller stops reading and lets `parse_request` refuse it.
 - An editor rename changes every use of a name and nothing else, or refuses
   and says what is in the way. Renaming an actor handler, a parameter that
   calls label, a field that a pattern names, or a method or constant used

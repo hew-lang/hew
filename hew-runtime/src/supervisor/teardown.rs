@@ -284,6 +284,8 @@ pub(crate) unsafe fn claim_nested_supervisor_for_detach(
     // On the cleanup fallback, the exact control proves access is closed and
     // fully drained while the parent roster retains allocation ownership.
     unsafe { (*sup).parent = ptr::null_mut() };
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::NestedDetached, sup as usize);
     // SAFETY: the claimed detached allocation remains live through stop or a
     // fail-closed handoff back to canonical cleanup.
     unsafe { roots::hew_shutdown_register_supervisor(sup) };

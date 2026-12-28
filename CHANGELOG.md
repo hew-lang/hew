@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `runInWorker` in `@hew-lang/wasm-host` starts a queued run's time limit when
+  that run starts, so a run no longer pays for the one ahead of it. Runs that
+  share a thread or worker now take turns.
+
 ### Changed (breaking)
 
 - `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. It was

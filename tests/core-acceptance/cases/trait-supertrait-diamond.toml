@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-supertrait-diamond"
+intent = "A supertrait reached by two paths, one through an imported module, is no cycle: the traits register and dispatch through a bound and `dyn`."
+source = "fixtures/trait-supertrait-diamond/main.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "square 9 [3]\nsquare\n4\n"
+exit = 0

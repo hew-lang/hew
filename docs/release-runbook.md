@@ -412,14 +412,14 @@ and tests each packaged SDK. `.github/workflows/ci.yml` runs its complete
 suite, which qualifies Linux x86-64. `.github/workflows/release-gate.yml`
 checks the release identity and `make release-checks`, then runs:
 
-| Target / job    | Build scope                             | Test scope                                                         |
-| --------------- | --------------------------------------- | ------------------------------------------------------------------ |
-| Linux aarch64   | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                        |
-| macOS arm64     | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                        |
-| Windows x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance, installer, debugger   |
-| FreeBSD x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, acceptance, Hew suites                      |
-| FreeBSD aarch64 | hew-cli, hew-lib (cross, `release-lib`) | Emulated compile+run smoke test                                    |
-| Sanitizers      | Rust runtime (ASan, Linux x86_64)       | `make asan` (runs under `platforms=all`)                           |
+| Target / job    | Build scope                             | Test scope                                                       |
+| --------------- | --------------------------------------- | ---------------------------------------------------------------- |
+| Linux aarch64   | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                      |
+| macOS arm64     | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                      |
+| Windows x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance, installer, debugger |
+| FreeBSD x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, acceptance, Hew suites                    |
+| FreeBSD aarch64 | hew-cli, hew-lib (cross, `release-lib`) | Emulated compile+run smoke test                                  |
+| Sanitizers      | Rust runtime (ASan, Linux x86_64)       | `make asan` (runs under `platforms=all`)                         |
 
 Linux aarch64, macOS and Windows run `native-suites.yml`: one job builds the
 compiler, another the test programs, and every partition runs those files.

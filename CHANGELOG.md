@@ -4,14 +4,59 @@
 
 ### Changed (breaking)
 
+- The `where` clause of a trait method binds any method that fills a trait
+  object's slot without coming from an impl of the trait, such as an inherent
+  method or another trait's method of the same name. A type that does not
+  satisfy it can no longer become a trait object of the trait.
+- A method that two traits implemented for an alias both provide is ambiguous
+  on the alias, `E_AMBIGUOUS_METHOD`, even when the alias's target has a
+  method of that name. The target's method was called instead.
+- A trait that is its own supertrait, directly or through other traits, is
+  refused with `E_SUPERTRAIT_CYCLE`, once for each group of traits that reach
+  one another, at its earliest-declared trait, naming the cycle.
 - `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
   follows from `remaining()`, and refuses header lines that other HTTP servers
   can read as different headers.
+- `std.net.http.codec` refuses a request or response with more than 256 header
+  lines as `TooLarge`, as it does a head over 64 KiB. A read loop reads every
+  line again after each read, so a client that sent thousands of short lines,
+  then a byte at a time, could use many seconds of a server's CPU.
 - A remote client that the cluster has forgotten after an outage must look its
   actors up again.
+- `--locked` refuses a `hew.lock` whose local packages no longer match their
+  manifests and checksums each installed registry package on every build. On
+  Windows, a path dependency copied instead of linked may no longer hold a
+  symbolic link or junction.
 
 ### Fixed
 
+- An editor rename changes every use of a name and nothing else, or refuses
+  and says what is in the way. Renaming an actor handler, a parameter that
+  calls label, a field that a pattern names, or a method or constant used
+  inside an f-string used to leave uses behind. Renaming a parameter to the
+  name of a constant in the same function used to change what the function
+  computes. An `extern "C"` function keeps its name, because the linker looks
+  it up, unless `#[extern_symbol(name)]` gives the symbol separately.
+  In a large package, renaming a method that shares its old or new name with a
+  trait's method can take up to a minute. The editor keeps answering
+  meanwhile, and shows a message from which the rename can be cancelled.
+- `hew query refs`, `hew query calls` and "Find references" include actor
+  handler calls, argument and `spawn` labels, shorthand field patterns, uses
+  under an import alias, uses inside f-strings, and names such as `state` that
+  are keywords elsewhere. They leave out builtins that only share a name. A
+  query lists the places that could be uses but that the compiler cannot
+  confirm, in text and as `unresolved` in JSON, instead of leaving them out.
+- A recursive type alias, or a declaration that redeclares a protected prelude
+  name, in a peer file of a directory module is reported in that file instead
+  of the module's first file. The prelude refusal no longer adds an internal
+  identity error.
+- A method call on a value of a recursive type alias reports the alias instead
+  of hanging the compiler.
+- A method call on a trait of a supertrait cycle reports the method missing
+  instead of overflowing the compiler's stack.
+- A method with type parameters of its own no longer satisfies a trait method
+  that has none. A bound or trait object that relied on it is refused with
+  `E_TRAIT_BOUND` instead of failing inside the compiler.
 - `std.net.http.codec` no longer puts a pipelined request in the previous
   body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
   second `Host`.
@@ -20,6 +65,21 @@
   256 grants until it restarted, so later clients got `LookupError.AtCapacity`.
   It also frees them when an actor stops after its name was published again
   for another actor.
+- A build rereads the manifests of every local package below the root. A
+  local package's own path dependency that moves to another directory, or
+  whose requirement or version changes, now reaches the next `hew run`,
+  `hew build` or `hew check`, and `--locked` refuses the old `hew.lock` as
+  `hew pkg install --locked` does. A build used to keep the package the lock
+  had linked. A build judges registry packages by their copies in
+  `.hew/packages`, so it still works after the package cache is cleared, and
+  replaces a copy edited since the install. A registry copy that has lost its
+  provenance is reinstalled from the package cache, checked against the
+  checksum in `hew.lock`; the build used to refuse it.
+- Each build writes its intermediate objects to a directory of its own.
+  Outputs that share a stem, such as `program.one` and `program.two`, used to
+  share `program.o`, so one build could delete an object that `--emit-obj` had
+  written and concurrent builds could link each other's program. An
+  interrupted build removes the directory.
 - `runInWorker` in `@hew-lang/wasm-host` starts a queued run's time limit when
   that run starts, so a run no longer pays for the one ahead of it. Runs that
   share a thread or worker now take turns.
@@ -34,6 +94,14 @@
   payload is a collection of values with no copy no longer stops the
   compiler with an internal error when an arm names an element or loops over
   the collection.
+- Closing a monitor just as its node reconnects no longer leaves the peer
+  counting a watcher that is gone. The close could be sent before the
+  monitor's repeated registration, which nothing then took back.
+- **Registry packages with Rust code compile once.** Every `hew run` compiled
+  their crate and all its dependencies again. When the installed Rust version is
+  wrong, the error now names a fix you can apply. The first build says
+  that it is compiling the crate, and Cargo's own output appears only if it
+  fails. For a crate of your own, Cargo's output appears as it is written.
 
 ## [0.15.0-rc1] - 2026-12-27
 

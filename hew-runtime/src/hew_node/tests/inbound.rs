@@ -1683,6 +1683,101 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
     }
 }
 
+/// A close that overtakes the setup a returned session sends again must not
+/// leave the peer with a watcher that nothing retracts.
+#[test]
+fn a_closed_monitor_is_not_registered_again_when_its_session_returns() {
+    use crate::lifetime::local_handles::{
+        hew_actor_handle_release, register_current_imported_actor,
+    };
+    let _guard = crate::runtime_test_guard();
+    let _scheduler = init_real_scheduler();
+    let (client, _, server, port) = start_authorized_tcp_pair(375, 376);
+    crate::pid::hew_pid_set_local_node(376);
+    let target = spawn_remote_test_actor(noop_dispatch);
+    inbound_test_codec(noop_dispatch, 0);
+    crate::pid::hew_pid_set_local_node(375);
+    let watcher = spawn_remote_test_actor(noop_dispatch);
+    let address = CString::new(format!("127.0.0.1:{port}")).unwrap();
+    // SAFETY: both nodes and actor allocations remain live through the monitor.
+    unsafe {
+        connect_started_nodes(&client, &server, &address);
+        let client_manager = &*(*client.as_ptr()).conn_mgr;
+        let server_manager = &*(*server.as_ptr()).conn_mgr;
+        let client_identity = (*client.as_ptr()).auth.node_identity().unwrap();
+        let claim =
+            connection::claim_send_by_identity(server_manager, client_identity, None).unwrap();
+        let location = connection::local_location_for_actor(server_manager, (*target).id).unwrap();
+        let (export, offer) = server_manager
+            .service_exports
+            .export(
+                claim.peer_session(),
+                1,
+                location,
+                super::service_contract("tests.Counter.handle"),
+            )
+            .unwrap();
+        drop(claim);
+        let token = register_current_imported_actor(service_api::ImportedService::from_offer(
+            Arc::downgrade(&client_manager.service_exports),
+            offer,
+        ))
+        .unwrap();
+        let (readiness, waker) = crate::wake::blocking::Readiness::new();
+        let mut context = crate::execution_context::HewExecutionContext {
+            actor: watcher,
+            actor_id: (*watcher).id,
+            ..Default::default()
+        };
+        let previous = crate::execution_context::set_current_context(&raw mut context);
+        let monitor =
+            crate::actor_observe::hew_native_actor_observe_new(token, 0, waker.descriptor());
+        await_observation_setup(monitor, &readiness);
+        let mut monitor_id = 0;
+        assert_eq!(
+            crate::actor_observe::hew_native_actor_observe_take(monitor, &raw mut monitor_id),
+            0
+        );
+        crate::actor_observe::hew_native_actor_observe_free(monitor);
+        let _ = crate::execution_context::set_current_context(previous);
+
+        let rt = crate::runtime::rt_current();
+        let monitors = &rt.monitors;
+        assert_eq!(monitors.remote_watcher_count(), 1);
+        let to_server =
+            connection::claim_send_by_identity(client_manager, location.node(), None).unwrap();
+        let (connection, publication) = (to_server.connection_id(), to_server.publication_token);
+        drop(to_server);
+        monitors.hold_owner(location.node(), location.incarnation(), publication);
+        let resumed =
+            monitors.resume_held_owner(location.node(), location.incarnation(), publication);
+        assert_eq!(resumed.len(), 1);
+        crate::monitor::hew_actor_demonitor(monitor_id);
+        wait_for("the peer to drop the closed monitor", || {
+            monitors.remote_watcher_count() == 0
+        });
+        for observation in resumed {
+            monitor_link::resume_observation(
+                (*client.as_ptr()).conn_mgr,
+                connection,
+                publication,
+                observation,
+            );
+        }
+        wait_for("the repeated setup to settle", || {
+            reply_table().pending.lock_or_recover().is_empty()
+        });
+        assert_eq!(monitors.remote_watcher_count(), 0);
+
+        drop(export);
+        hew_actor_handle_release(token);
+        crate::actor::hew_actor_free(watcher);
+        crate::actor::hew_actor_free(target);
+        assert_eq!(hew_node_stop(server.as_ptr()), 0);
+        assert_eq!(hew_node_stop(client.as_ptr()), 0);
+    }
+}
+
 #[test]
 fn linking_to_an_unreachable_peer_crashes_the_linker_unless_it_unlinks() {
     use crate::lifetime::local_handles::{

@@ -1,0 +1,13 @@
+[[case]]
+id = "alias-ambiguous-method-refused"
+intent = "A method that two traits implemented for an alias both provide is ambiguous on the alias, even when the alias target has a method of that name; a qualified call settles it."
+source = "cases/alias-ambiguous-method-refused.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_AMBIGUOUS_METHOD"
+line = 31
+column = 13

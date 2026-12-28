@@ -154,6 +154,22 @@ hosts and distributed peers.
   `E_RECURSIVE_TYPE`, as in `type N { p: P<i64>; }` where `P<i64>` holds
   `i64.Item` and that is `N`. No value of it could be built. Recursion through
   `Vec`, `HashMap` or `Rc` still compiles.
+- **A trait method's `where` clause binds every method that fills a trait
+  object's slot.** That includes a method that does not come from an impl of
+  the trait. With `impl Holder { fn shout(self) -> i64 { .. } }` or `impl Loud
+for Holder` supplying `shout`, and no `impl Shout for Holder`, `let d: dyn
+Shout = h;` is refused with `E_TRAIT_BOUND` when `Holder` holds an `Rc`.
+  Coerce only types that satisfy the clause.
+- **A method that two traits implemented for an alias both provide is
+  ambiguous on the alias** (`E_AMBIGUOUS_METHOD`), even when the alias's
+  target has a method of that name. With `type Point = (i64, i64);`, impls of
+  `Left` and `Right` for `Point` and of `PairName` for `(i64, i64)`,
+  `point.name()` called `PairName.name`. Name the trait: `Left.name(point)`.
+- **A trait that is its own supertrait is refused** at its declaration with
+  `E_SUPERTRAIT_CYCLE`: `trait A: A`, `trait Left: Right` with `trait Right:
+Left`, and longer or generic cycles such as `trait A<T>: B<T>` with `trait
+B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
+  what the traits share into a trait both extend.
 
 #### Closures and captures
 
@@ -507,6 +523,12 @@ hosts and distributed peers.
   refuses a second `Host` header. Both refuse control characters in a request
   target or a status line. `codec.build_request` refuses a space in the
   method, host or path. Percent-encode spaces in a path.
+- `codec.parse_request` and `codec.parse_response` return `TooLarge` for more
+  than 256 header lines, and `codec.over_limit` and
+  `codec.response_over_limit` return true for them. Only the 64 KiB limit on
+  the head applied before. Send fewer headers, or join values that belong to
+  one header with commas.
+
 #### Copies, `Clone` and collections
 
 - **An authored `impl Clone` runs for every copy that clones.** Hew 0.14.0
@@ -648,6 +670,19 @@ hosts and distributed peers.
 
 #### Command line and packages
 
+- **`--locked` checks every local package and installed copy.** `hew build`,
+  `hew run` and `hew check` with `--locked` refuse a `hew.lock` whose local
+  packages no longer match their manifests, including a path dependency of a
+  path dependency that moved or changed its requirement. They used to build
+  with the packages the lock had linked. Run `hew pkg install` to update the
+  lock. `--locked` also checksums each registry package in `.hew/packages`
+  against `hew.lock` on every build, and installs again one that differs, so a
+  locked build reads each of those packages in full.
+- **Copied path dependencies refuse links.** On Windows, a path dependency
+  that Hew copies because a junction cannot reach it, on a network share or a
+  FAT or exFAT volume, may no longer hold a symbolic link or junction. The
+  copy used to follow the link; it is now refused, as `hew pkg publish`
+  refuses one. Replace the link with the files it points to.
 - **Commands moved.** The old spellings are refused, and exit with 2:
   - registry and package commands are under `hew pkg`: `hew pkg install`,
     `publish`, `native build`, `key generate`, `outdated`, `search`, `info`,
@@ -1454,7 +1489,7 @@ json`, the language server and the terminal header now report one code per
   `E_*` code and drop it from the message, and the terminal prints it as
   `error[E_ELEMENT_NO_COPY]` instead of `error: E_ELEMENT_NO_COPY: ...`.
   Scripts that match on `code` should match the `E_*` code. `hew explain
-  <CODE>` describes each code.
+<CODE>` describes each code.
 - **Compiler errors that reported a plain kind now have codes.** Type-checker
   and parser errors that printed as a bare `error:` and reported a CamelCase
   kind in JSON, the language server and the playground's `kind` field now

@@ -2463,6 +2463,59 @@ fn trusted_source_and_native_share_key_and_refresh_grant() {
     assert_eq!(state.accepted_puts, 2);
 }
 
+/// Several builds at once link the library of the first one, and Cargo compiles
+/// nothing for them.
+fn assert_later_builds_reuse_the_crate(
+    package: &Path,
+    manifest: &hew_pkg::manifest::HewManifest,
+    toolchain: &hew_pkg::native::NativeToolchain,
+    native: &hew_pkg::native::NativeBuild,
+) {
+    let library = fs::read(&native.inputs[0]).unwrap();
+    assert!(library.len() > 8);
+    let compiled = || {
+        let builds = fs::read_dir(package.join("target/native-build")).unwrap();
+        let folders: Vec<_> = builds
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir())
+            .collect();
+        assert_eq!(folders.len(), 1, "{folders:?}");
+        let name = native.inputs[0].file_name().unwrap();
+        let profile = folders[0].join("target").join(&toolchain.target);
+        fs::metadata(profile.join("release-lib").join(name))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let first = compiled();
+    std::thread::scope(|scope| {
+        let builds = [(); 3].map(|()| {
+            scope.spawn(|| hew_pkg::native::build(package, manifest, toolchain).unwrap())
+        });
+        for build in builds {
+            let native = build.join().unwrap().unwrap();
+            assert_eq!(fs::read(&native.inputs[0]).unwrap(), library);
+            assert!(native.dependencies.contains(&package.join("lib.rs")));
+        }
+    });
+    assert_eq!(compiled(), first, "an unchanged crate was compiled again");
+}
+
+fn assert_a_reinstalled_copy_builds_afresh(
+    package: &Path,
+    manifest: &hew_pkg::manifest::HewManifest,
+    toolchain: &hew_pkg::native::NativeToolchain,
+) {
+    assert!(
+        !package.join("target").exists(),
+        "a reinstalled copy keeps no earlier build output"
+    );
+    let rebuilt = hew_pkg::native::build(package, manifest, toolchain)
+        .unwrap()
+        .unwrap();
+    assert!(rebuilt.inputs[0].is_file());
+}
+
 #[test]
 fn local_publication_installs_locks_and_builds_retained_native_source() {
     let mock = MockRegistry::start();
@@ -2509,7 +2562,7 @@ fn local_publication_installs_locks_and_builds_retained_native_source() {
         .unwrap()
         .unwrap();
     assert_eq!(native.inputs.len(), 1);
-    assert!(fs::metadata(&native.inputs[0]).unwrap().len() > 8);
+    assert_later_builds_reuse_the_crate(&package, &manifest, &toolchain, &native);
     assert!(
         mock.log().is_empty(),
         "local native build must not contact the registry: {:?}",
@@ -2526,6 +2579,9 @@ fn local_publication_installs_locks_and_builds_retained_native_source() {
     assert!(hew_pkg::native::build(&package, &manifest, &toolchain)
         .unwrap_err()
         .contains("missing verified source provenance"));
+    let output = hew_command(&mock, app.path(), home.path(), &["install", "--locked"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_a_reinstalled_copy_builds_afresh(&package, &manifest, &toolchain);
     let cache = hew_pkg::registry::Registry::with_root(home.path().join("packages"));
     let metadata = cache
         .package_dir_for(mock.client().registry_identity(), NAME, VERSION)

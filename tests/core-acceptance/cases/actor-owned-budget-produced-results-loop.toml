@@ -1,0 +1,14 @@
+[[case]]
+id = "actor-owned-budget-produced-results-loop"
+intent = "A bounded actor with a 24 KiB budget runs split, lines, repeat, pad_left, an extern string, path.join, os.env, JSON encode and decode, map iteration and map formatting 4000 times, charging and releasing each result exactly once."
+source = "cases/actor-owned-budget-produced-results-loop.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "wasi", "vm"]
+timeout_seconds = 60
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "284900\n"
+exit = 0

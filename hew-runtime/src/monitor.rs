@@ -665,6 +665,7 @@ mod remote {
             for (id, _) in &selected {
                 entries.remove(id);
             }
+            crate::link::cancel_remote_exits(actor, target);
             drop(entries);
             for (id, authority) in &selected {
                 self.remove_reciprocal_target(actor, target, *id, authority.publication);
@@ -761,14 +762,16 @@ mod remote {
                     },
                 ) if entry_target == target => {
                     observations.remove(&monitor_id);
-                    Some(LinkDown {
+                    let down = LinkDown {
                         local_actor_id,
                         target,
                         reason,
                         end_reason,
                         crash_kind,
                         policy_tag,
-                    })
+                    };
+                    crate::link::expect_cross_node_exit(&down);
+                    Some(down)
                 }
                 _ => None,
             }
@@ -886,8 +889,9 @@ mod remote {
                     _ => None,
                 })
                 .collect();
-            for (monitor_id, _) in &ids {
+            for (monitor_id, down) in &ids {
                 observations.remove(monitor_id);
+                crate::link::expect_cross_node_exit(down);
             }
             ids.into_iter().map(|(_, down)| down).collect()
         }
@@ -1358,8 +1362,8 @@ mod remote {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use remote::{
-    MonitorDown, ObservationAuthority, RemoteTerminal, RemoteWatcherSetup, RemoteWatcherTarget,
-    ResumedObservation,
+    LinkDown, MonitorDown, ObservationAuthority, RemoteTerminal, RemoteWatcherSetup,
+    RemoteWatcherTarget, ResumedObservation,
 };
 
 #[inline]
@@ -3553,6 +3557,59 @@ mod tests {
             );
             mailbox::hew_msg_node_free(node);
             assert!(mailbox::hew_mailbox_try_recv_sys(mailbox).is_null());
+            (*watcher)
+                .actor_state
+                .store(HewActorState::Idle as i32, Ordering::Release);
+            assert_eq!(crate::actor::hew_actor_free(watcher), 0);
+        }
+    }
+
+    /// The peer's crash notice has been taken off the wire and `unlink` runs
+    /// before or after its exit is queued.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn unlink_cancels_a_remote_exit_already_taken_from_the_registry() {
+        let _guard = crate::runtime_test_guard();
+        // SAFETY: this test owns an empty actor without scheduler workers.
+        unsafe {
+            let watcher =
+                crate::actor::hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch));
+            (*watcher)
+                .actor_state
+                .store(HewActorState::Runnable as i32, Ordering::Release);
+            let watcher_id = (*watcher).id;
+            let mailbox = (*watcher).mailbox.cast::<mailbox::HewMailbox>();
+            let target = remote_location(9, 73, 6);
+            for (unlink_before_send, unlink_after_send) in
+                [(true, false), (false, true), (false, false)]
+            {
+                let state = monitor_state();
+                let id = state.register_link_watcher(target, watcher_id, 3).unwrap();
+                let down = state
+                    .deliver_link_down_to_ref(id, target, 200, DownReason::Crashed as u32, 1)
+                    .expect("the link is registered");
+                if unlink_before_send {
+                    state.remove_imported_links(watcher_id, target);
+                }
+                assert!(crate::link::deliver_cross_node_link_exit(
+                    down.local_actor_id,
+                    down.target,
+                    down.reason,
+                    down.end_reason,
+                    down.policy_tag,
+                    down.crash_kind,
+                ));
+                if unlink_after_send {
+                    state.remove_imported_links(watcher_id, target);
+                }
+                let node = mailbox::hew_mailbox_try_recv_sys(mailbox);
+                assert!(!node.is_null());
+                mailbox::hew_msg_node_free(node);
+                assert_eq!(
+                    crate::link::claim_exit(watcher_id, HewNotificationTarget::remote(target)),
+                    !unlink_before_send && !unlink_after_send
+                );
+            }
             (*watcher)
                 .actor_state
                 .store(HewActorState::Idle as i32, Ordering::Release);

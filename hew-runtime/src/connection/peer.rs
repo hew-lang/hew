@@ -107,17 +107,24 @@ pub(crate) fn retire_departed_peers(mgr: &HewConnMgr, now_ms: u64) {
         let retired =
             claim.state == ClaimState::Retired && cluster.member_state(claim.route_slot) == -1;
         if retired {
-            forgotten.push(*identity);
+            forgotten.push(crate::envelope::NodeSessionIdentity {
+                node_id: *identity,
+                session_incarnation: claim.session_incarnation,
+            });
         }
         !retired
     });
-    for identity in &forgotten {
+    for peer in &forgotten {
         // SAFETY: the manager's routing table is null or live with it.
-        unsafe { crate::routing::hew_routing_forget_node(mgr.routing_table, *identity) };
+        unsafe { crate::routing::hew_routing_forget_node(mgr.routing_table, peer.node_id) };
     }
     drop(claims);
     if !forgotten.is_empty() {
         condvar.notify_all();
+    }
+    // Service state locks before claims, so its share goes after they unlock.
+    for peer in forgotten {
+        mgr.service_exports.end_retired_session(peer);
     }
 }
 

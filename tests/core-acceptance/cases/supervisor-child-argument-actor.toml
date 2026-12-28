@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-child-argument-actor"
+intent = "A supervisor starts when something waits on an actor spawned for a child's arguments before the child is adopted: the child's init, the argument itself, or an outside actor."
+source = "cases/supervisor-child-argument-actor.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "init asked: 1\nmembers: 2\narguments asked: 1 1\nregistry asked: 1\n"
+exit = 0

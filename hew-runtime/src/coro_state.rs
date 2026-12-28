@@ -674,6 +674,9 @@ pub unsafe extern "C" fn hew_coro_state_init_construction(
     // holds, and so awaits nobody.
     if let Some(Adoption::Awaited(hold)) = execution.rare.as_ref().and_then(|r| r.adoption.as_ref())
     {
+        // Whatever the start published before this construction was for an
+        // argument, which this construction's `init` may wait on.
+        hold.release();
         context.rare.get_or_insert_with(Box::default).adoption =
             Some(Adoption::Held(std::sync::Arc::clone(hold)));
     }

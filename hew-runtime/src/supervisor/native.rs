@@ -31,7 +31,7 @@ pub(super) struct NativeInvocation {
     frame: *mut c_void,
     started: bool,
     control: Arc<local_handles::SupervisorControl>,
-    /// A set member's first turn, held until its start adopts it.
+    /// The child's first turn, held until its supervisor adopts it.
     member: Option<Arc<actor::AdoptionHold>>,
 }
 
@@ -130,6 +130,7 @@ impl NativeInvocation {
             };
             let owner = execution.actor_turn;
             let _restore = RestoreExecutionContext(previous);
+            let _adopting = self.member.as_ref().map(actor::AdoptionHold::enter);
             let _ = crate::execution_context::set_current_context(&raw mut context);
             crate::fault::with_owning_actor(owner, || {
                 let mut run = || {
@@ -156,7 +157,7 @@ impl NativeInvocation {
                     if self.frame.is_null() || crate::cont::hew_cont_done(self.frame) {
                         std::process::abort();
                     }
-                    // The body may be waiting on an actor it spawned for the
+                    // The body waits, perhaps on an actor it spawned for the
                     // child's arguments. The child itself is published last.
                     self.release_member();
                     return None;

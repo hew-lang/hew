@@ -1014,14 +1014,16 @@ unsafe fn wake_published(raw: *mut HewActor, actor: &HewActor) {
     }
 }
 
-/// The first turns of the actors a supervised child's body publishes, held
-/// until the supervisor has adopted the child or given it up. A child that
-/// ran before its supervisor held it could end with no roster to report to,
-/// and its start could not then say that it had run.
+/// The first turn of the actor a supervised child's body returns, held until
+/// the supervisor has adopted the child or given it up. A child that ran
+/// before its supervisor held it could end with no roster to report to, and
+/// its start could not then say that it had run.
 ///
 /// The body publishes the child last and returns. An actor it spawns for the
-/// child's arguments is published earlier and held with it, and is released
-/// as soon as the body waits, since the wait may be for that actor.
+/// child's arguments is published earlier and cannot be told from the child
+/// then, so it is held too, but only while nothing can wait on it: the hold
+/// lets go of what it has when the body begins another construction, and
+/// whenever the body's turn waits.
 #[derive(Debug, Default)]
 pub(crate) struct AdoptionHold {
     held: std::sync::Mutex<Vec<crate::lifetime::local_handles::HewLocalPidId>>,
@@ -1054,6 +1056,50 @@ impl AdoptionHold {
 impl Drop for AdoptionHold {
     fn drop(&mut self) {
         self.release();
+    }
+}
+
+thread_local! {
+    /// The holds of the child bodies the running turn is inside, innermost
+    /// last.
+    static ADOPTING: std::cell::RefCell<Vec<std::sync::Arc<AdoptionHold>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Names a child body's hold on the running turn while the body runs.
+pub(crate) struct Adopting(());
+
+impl AdoptionHold {
+    /// Enter a child's body, which runs until the guard drops.
+    pub(crate) fn enter(self: &std::sync::Arc<Self>) -> Adopting {
+        ADOPTING.with_borrow_mut(|holds| holds.push(std::sync::Arc::clone(self)));
+        Adopting(())
+    }
+
+    /// The running turn is about to wait. Whatever its child bodies hold was
+    /// published for a child's arguments, and the wait may be for it.
+    pub(crate) fn release_for_wait() {
+        ADOPTING.with_borrow(|holds| {
+            for hold in holds {
+                hold.release();
+            }
+        });
+    }
+
+    /// Take the running turn's holds off the thread it parks on.
+    pub(crate) fn take_for_park() -> Vec<std::sync::Arc<Self>> {
+        ADOPTING.take()
+    }
+
+    /// Give a resumed turn its holds back.
+    pub(crate) fn restore_after_park(holds: Vec<std::sync::Arc<Self>>) {
+        ADOPTING.set(holds);
+    }
+}
+
+impl Drop for Adopting {
+    fn drop(&mut self) {
+        ADOPTING.with_borrow_mut(Vec::pop);
     }
 }
 

@@ -3420,6 +3420,7 @@ impl Checker {
             generator_capture_facts: self.generator_capture_facts.clone(),
             generator_frame_sources: self.generator_frame_sources.clone(),
             generator_alive_values: self.generator_alive_values.clone(),
+            refused_generator_captures: self.refused_generator_captures.clone(),
             generator_frame: self.generator_frame.clone(),
             select_sources: self.select_sources.clone(),
             task_lifetimes: self.task_lifetimes.clone(),

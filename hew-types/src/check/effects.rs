@@ -324,8 +324,9 @@ pub(super) struct EffectGraph {
     /// The impl methods a coercion to a trait object puts in the object's
     /// table, with the body that coerces and the impl's type arguments
     /// there. The table instantiates each method whether or not a call
-    /// reaches it.
-    pub(super) erased_methods: HashMap<(SpanKey, crate::DefId), ErasedMethod>,
+    /// reaches it. A site checked more than once keeps every distinct
+    /// owner and argument list it was checked with.
+    pub(super) erased_methods: HashMap<(SpanKey, crate::DefId), Vec<ErasedMethod>>,
     pub(super) argument_sites: HashMap<(SpanKey, usize), SpanKey>,
     /// Diagnostic context only. The ordinary callable qualifiers enforce
     /// the predicate contract, including through forwarded arguments.

@@ -1,0 +1,7 @@
+[[case]]
+id = "generator-send-many-instances"
+intent = "A generic function with 1,331 instances that no recursion builds has every instance checked for Send and is accepted."
+source = "cases/generator-send-many-instances.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+kind = "check"

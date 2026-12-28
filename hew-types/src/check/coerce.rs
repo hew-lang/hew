@@ -716,11 +716,18 @@ impl Checker {
                 )
             },
         );
+        let generator = capture
+            .filter(|capture| capture.ty.contains_generator())
+            .map(|capture| capture.ty.clone());
         self.report_error(
             TypeErrorKind::InvalidSend,
             span,
             format!("cannot supply `{}`: {reason}", expected.user_facing()),
         );
+        if let Some(generator) = generator {
+            self.refused_generator_captures
+                .push((span.clone(), generator));
+        }
         true
     }
 
@@ -1064,6 +1071,28 @@ impl Checker {
         true
     }
 
+    /// Record that the coercion at `span` puts the impl method `declaration`
+    /// in a trait object's table, with the impl's type arguments there.
+    fn record_erased_method(
+        &mut self,
+        declaration: crate::DefId,
+        arguments: &HashMap<crate::ParamHead, Ty>,
+        span: &Span,
+    ) {
+        let erased = (self.effect_graph.current_body.clone(), arguments.clone());
+        let entries = self
+            .effect_graph
+            .erased_methods
+            .entry((
+                SpanKey::in_module(span, self.current_module_idx),
+                declaration,
+            ))
+            .or_default();
+        if !entries.contains(&erased) {
+            entries.push(erased);
+        }
+    }
+
     /// Build the [`DynCoercion`] erasing `concrete_type` into `dyn traits`, or
     /// `None` when a bound is unsatisfied or not object-safe.
     fn build_dyn_trait_coercion(
@@ -1162,13 +1191,7 @@ impl Checker {
                     ) {
                         continue;
                     }
-                    self.effect_graph.erased_methods.insert(
-                        (
-                            SpanKey::in_module(span, self.current_module_idx),
-                            selection.declaration,
-                        ),
-                        (self.effect_graph.current_body.clone(), substitution.clone()),
-                    );
+                    self.record_erased_method(selection.declaration, &substitution, span);
                     self.record_generic_instantiation_site(
                         self.current_callable_declaration(),
                         selection.declaration,

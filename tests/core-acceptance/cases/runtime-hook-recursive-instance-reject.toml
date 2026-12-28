@@ -1,6 +1,6 @@
 [[case]]
 id = "runtime-hook-recursive-instance-reject"
-intent = "A closure that waits in a recursive instance cannot be stored where a close hook calls it."
+intent = "A closure that waits in a recursive instance cannot be stored where a close hook calls it, and the error is at the recursive call that builds the instance."
 source = "cases/runtime-hook-recursive-instance-reject.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -8,5 +8,5 @@ kind = "reject"
 
 [[case.expected.diagnostics]]
 code = "InvalidOperation"
-line = 47
-column = 5
+line = 42
+column = 9

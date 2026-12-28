@@ -12,16 +12,19 @@ type Entry = (SpanKey, Option<String>);
 type Boundary = (Actuals, Option<Entry>);
 type Arguments = Vec<(crate::ParamHead, Ty)>;
 
-/// The instances of one generic body that this lists before it stops. The
-/// program is refused past as many instances of a function.
-const MAX_CONSTRUCTION_INSTANCES: usize = 1024;
+/// The instances of one generic body on a call cycle that this lists before
+/// it stops. A body no cycle reaches has as many instances as the program
+/// writes, and all of them are listed.
+const MAX_RECURSIVE_INSTANCES: usize = 1024;
 
 /// Why the instances that construct a body are not all known. An obligation
 /// in such a body is not proven, so it fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::check) enum Unproven {
-    /// Generic recursion keeps building larger or further instances.
+    /// An instance's type arguments pass the specialization limit.
     Unbounded,
+    /// A call cycle builds more instances of the body than are listed.
+    Recursive,
     /// A call whose receiver is still a type parameter may reach the body.
     Unselected,
     /// No body is recorded as constructing this closure.
@@ -32,10 +35,43 @@ impl Unproven {
     /// What the diagnostic says stands between the obligation and its proof.
     pub(in crate::check) fn reason(self) -> &'static str {
         match self {
-            Self::Unbounded => "instances that generic recursion builds without a bound",
+            Self::Unbounded => {
+                "generic instances whose type arguments grow past the specialization limit"
+            }
+            Self::Recursive => {
+                "more instances than are checked of a generic function that recursion builds"
+            }
             Self::Unselected => "an instance whose trait implementation is not selected",
-            Self::Unowned => "a closure with no known constructing body",
+            Self::Unowned => "a closure or generator block with no known constructing body",
         }
+    }
+}
+
+/// Whether `part` is `whole` or a type inside it.
+fn within(part: &Ty, whole: &Ty) -> bool {
+    part == whole || whole.any_child(&|child| within(part, child))
+}
+
+/// Where the instance `applied` enters generic code, for the diagnostic. An
+/// edge that only hands on its own instance's types, whole or in part, keeps
+/// the place that instance entered. An edge that brings in a type of its own
+/// is the place to look, so a recursive call or a coercion that introduces
+/// the type is named instead of the first call of the chain.
+fn entering(
+    boundary: Option<&Entry>,
+    actuals: &Actuals,
+    applied: &Actuals,
+    here: impl FnOnce() -> Entry,
+) -> Entry {
+    match boundary {
+        Some(boundary)
+            if applied
+                .values()
+                .all(|ty| actuals.values().any(|held| within(ty, held))) =>
+        {
+            boundary.clone()
+        }
+        _ => here(),
     }
 }
 
@@ -53,8 +89,11 @@ struct Edges {
     uses: BTreeSet<(SpanKey, crate::DefId)>,
     /// Impl methods the body puts in a trait object's table.
     erasures: BTreeSet<(SpanKey, crate::DefId)>,
-    /// Closures the body constructs, which run in its instance.
+    /// Closures and generators the body constructs, which run in its
+    /// instance.
     bodies: BTreeSet<EffectBody>,
+    /// The trait default body this materialized default runs.
+    defaults: BTreeSet<EffectBody>,
 }
 
 #[derive(Default)]
@@ -64,6 +103,8 @@ struct BodyContexts {
     contexts: Vec<Boundary>,
     seen: HashSet<(Arguments, Option<Entry>)>,
     instances: HashSet<Arguments>,
+    /// Whether a call cycle builds this body, once that is asked.
+    recursive: Option<bool>,
     unproven: Option<(Unproven, Option<Entry>)>,
 }
 
@@ -79,6 +120,16 @@ impl BodyContexts {
 #[derive(Default)]
 pub(in crate::check) struct ConstructionContexts {
     bodies: HashMap<EffectBody, BodyContexts>,
+    /// The bodies whose instances build each body.
+    owners: HashMap<EffectBody, Vec<EffectBody>>,
+}
+
+impl Unproven {
+    /// The listed instances stop short of the ones a recursion builds, so
+    /// one error for each of them says nothing more.
+    pub(in crate::check) fn cuts_instances(self) -> bool {
+        matches!(self, Self::Unbounded | Self::Recursive)
+    }
 }
 
 impl ConstructionContexts {
@@ -104,7 +155,12 @@ impl ConstructionContexts {
         let Some(entry) = self.bodies.get_mut(body) else {
             return;
         };
-        if entry.fixed || matches!(entry.unproven, Some((Unproven::Unbounded, _))) {
+        if entry.fixed
+            || entry
+                .unproven
+                .as_ref()
+                .is_some_and(|(unproven, _)| unproven.cuts_instances())
+        {
             return;
         }
         let mut arguments: Arguments = actuals.iter().map(|(key, ty)| (*key, ty.clone())).collect();
@@ -120,13 +176,49 @@ impl ConstructionContexts {
             return;
         }
         entry.instances.insert(arguments);
-        if entry.instances.len() > MAX_CONSTRUCTION_INSTANCES {
-            entry.unproven = Some((Unproven::Unbounded, entered));
-            return;
+        if entry.instances.len() > MAX_RECURSIVE_INSTANCES {
+            let owners = &self.owners;
+            let recursive = *entry.recursive.get_or_insert_with(|| {
+                let mut reached = HashSet::new();
+                let mut pending: Vec<&EffectBody> =
+                    owners.get(body).into_iter().flatten().collect();
+                while let Some(owner) = pending.pop() {
+                    if owner == body {
+                        return true;
+                    }
+                    if reached.insert(owner) {
+                        pending.extend(owners.get(owner).into_iter().flatten());
+                    }
+                }
+                false
+            });
+            if recursive {
+                entry.unproven = Some((Unproven::Recursive, entered));
+                return;
+            }
         }
         entry.contexts.push((actuals.clone(), entered.clone()));
         queue.push_back((Some(body.clone()), (actuals, entered)));
     }
+}
+
+/// A coercion site and impl method, with the body that coerces.
+type ErasureSite<'a> = (&'a (SpanKey, crate::DefId), &'a Option<EffectBody>);
+
+/// What can build an instance of each declaration.
+#[derive(Default)]
+struct InstanceSources<'a> {
+    /// The calls that name the declaration, as indices into the call list.
+    direct: HashMap<crate::DefId, Vec<usize>>,
+    /// The calls that name a trait method slot.
+    slots: HashMap<(crate::DefId, crate::DefId), Vec<usize>>,
+    /// The places the declaration is used as a value.
+    uses: HashMap<crate::DefId, Vec<&'a SpanKey>>,
+    /// The coercions that put the declaration in a trait object's table,
+    /// each with the body that coerces.
+    erasures: HashMap<crate::DefId, Vec<ErasureSite<'a>>>,
+    /// The materialized defaults that run each trait default body.
+    inheriting: HashMap<&'a EffectBody, Vec<&'a EffectBody>>,
 }
 
 /// The worklist state of [`Checker::construction_contexts`].
@@ -258,6 +350,16 @@ impl Checker {
             queue: VecDeque::new(),
         };
         self.discover_constructing_bodies(graph, roots, &mut construction);
+        for (body, owner) in &construction.dependencies {
+            if let Some(owner) = owner {
+                construction
+                    .solved
+                    .owners
+                    .entry(body.clone())
+                    .or_default()
+                    .push(owner.clone());
+            }
+        }
         // A call outside every body is made once, with no substitution.
         if construction.edges.contains_key(&None) {
             construction.queue.push_back((None, (Actuals::new(), None)));
@@ -267,37 +369,96 @@ impl Checker {
         construction.solved
     }
 
-    /// The calls that name each declaration, and the calls that name each
-    /// trait method slot, as indices into `calls`.
-    #[expect(
-        clippy::type_complexity,
-        reason = "two indices over the same call list"
-    )]
-    fn index_call_targets(
+    /// Index the calls, value uses and coercions by the declaration each
+    /// can build an instance of.
+    fn index_instance_sources<'a>(
         &self,
+        graph: &'a EffectGraph,
         calls: &[(&EffectCallSite, &Invocation)],
-    ) -> (
-        HashMap<crate::DefId, Vec<usize>>,
-        HashMap<(crate::DefId, crate::DefId), Vec<usize>>,
-    ) {
-        let mut direct: HashMap<crate::DefId, Vec<usize>> = HashMap::new();
-        let mut slots: HashMap<(crate::DefId, crate::DefId), Vec<usize>> = HashMap::new();
+    ) -> InstanceSources<'a> {
+        let mut sources = InstanceSources::default();
         for (index, (site, _)) in calls.iter().enumerate() {
             match self.effect_call_target(site) {
                 Some(CallTarget::User(id) | CallTarget::ImplMethod(id)) => {
-                    direct.entry(*id).or_default().push(index);
+                    sources.direct.entry(*id).or_default().push(index);
                 }
                 Some(CallTarget::StaticTraitMethod {
                     declaring_trait,
                     method,
-                }) => slots
+                }) => sources
+                    .slots
                     .entry((*declaring_trait, *method))
                     .or_default()
                     .push(index),
                 _ => {}
             }
         }
-        (direct, slots)
+        for (site, declaration) in &graph.value_uses {
+            sources.uses.entry(*declaration).or_default().push(site);
+        }
+        for sites in sources.uses.values_mut() {
+            sites.sort();
+        }
+        for (site, entries) in &graph.erased_methods {
+            sources
+                .erasures
+                .entry(site.1)
+                .or_default()
+                .extend(entries.iter().map(|(owner, _)| (site, owner)));
+        }
+        for sites in sources.erasures.values_mut() {
+            sites.sort();
+        }
+        for (owner, (source, _)) in &graph.defaults {
+            sources.inheriting.entry(source).or_default().push(owner);
+        }
+        for owners in sources.inheriting.values_mut() {
+            owners.sort();
+        }
+        sources
+    }
+
+    /// Record the edges that build an instance of the generic function
+    /// `declaration`, and answer the bodies they start from.
+    fn generic_declaration_owners(
+        &self,
+        graph: &EffectGraph,
+        declaration: crate::DefId,
+        sources: &InstanceSources<'_>,
+        calls: &[(&EffectCallSite, &Invocation)],
+        edges: &mut HashMap<Option<EffectBody>, Edges>,
+    ) -> Vec<Option<EffectBody>> {
+        let mut owners = Vec::new();
+        let slot = self.implemented_trait_method(declaration);
+        let named = sources
+            .direct
+            .get(&declaration)
+            .into_iter()
+            .chain(slot.and_then(|slot| sources.slots.get(&slot)))
+            .flatten();
+        for &index in named {
+            let owner = calls[index].1.owner.clone();
+            edges.entry(owner.clone()).or_default().calls.insert(index);
+            owners.push(owner);
+        }
+        for site in sources.uses.get(&declaration).into_iter().flatten() {
+            let owner = graph.expression_owners.get(*site).cloned();
+            edges
+                .entry(owner.clone())
+                .or_default()
+                .uses
+                .insert(((*site).clone(), declaration));
+            owners.push(owner);
+        }
+        for (site, owner) in sources.erasures.get(&declaration).into_iter().flatten() {
+            edges
+                .entry((*owner).clone())
+                .or_default()
+                .erasures
+                .insert((*site).clone());
+            owners.push((*owner).clone());
+        }
+        owners
     }
 
     /// Find the bodies whose instances can reach a root, and the edges that
@@ -308,27 +469,11 @@ impl Checker {
         roots: impl IntoIterator<Item = EffectBody>,
         construction: &mut Construction<'_>,
     ) {
-        let (direct, slots) = self.index_call_targets(&construction.calls);
-        let mut uses: HashMap<crate::DefId, Vec<&SpanKey>> = HashMap::new();
-        for (site, declaration) in &graph.value_uses {
-            uses.entry(*declaration).or_default().push(site);
-        }
-        for sites in uses.values_mut() {
-            sites.sort();
-        }
+        let sources = self.index_instance_sources(graph, &construction.calls);
         let generic = |declaration: &crate::DefId| {
             self.fn_sigs
                 .get(declaration)
                 .is_some_and(|sig| !sig.type_params.is_empty())
-        };
-        let candidates = |declaration: &crate::DefId| {
-            let slot = self.implemented_trait_method(*declaration);
-            direct
-                .get(declaration)
-                .into_iter()
-                .chain(slot.and_then(|slot| slots.get(&slot)))
-                .flatten()
-                .copied()
         };
         let Construction {
             calls,
@@ -345,33 +490,39 @@ impl Checker {
             let mut entry = BodyContexts::default();
             let mut owners: Vec<Option<EffectBody>> = Vec::new();
             match &body {
-                EffectBody::Declaration(declaration) if generic(declaration) => {
-                    for index in candidates(declaration) {
-                        let owner = calls[index].1.owner.clone();
-                        edges.entry(owner.clone()).or_default().calls.insert(index);
-                        owners.push(owner);
-                    }
-                    for site in uses.get(declaration).into_iter().flatten() {
-                        let owner = graph.expression_owners.get(*site).cloned();
+                // A trait's default body runs once for each impl that
+                // inherits it, with that impl's receiver and trait arguments.
+                _ if sources.inheriting.contains_key(&body) => {
+                    for owner in &sources.inheriting[&body] {
                         edges
-                            .entry(owner.clone())
+                            .entry(Some((*owner).clone()))
                             .or_default()
-                            .uses
-                            .insert(((*site).clone(), *declaration));
-                        owners.push(owner);
-                    }
-                    for (site, (owner, _)) in &graph.erased_methods {
-                        if site.1 == *declaration {
-                            edges
-                                .entry(owner.clone())
-                                .or_default()
-                                .erasures
-                                .insert(site.clone());
-                            owners.push(owner.clone());
-                        }
+                            .defaults
+                            .insert(body.clone());
+                        owners.push(Some((*owner).clone()));
                     }
                 }
-                EffectBody::Closure(span) => {
+                EffectBody::Declaration(declaration) if generic(declaration) => {
+                    owners = self.generic_declaration_owners(
+                        graph,
+                        *declaration,
+                        &sources,
+                        calls,
+                        edges,
+                    );
+                }
+                // A generator function's deferred body runs in the instance
+                // of the call that made the generator.
+                EffectBody::Generator(declaration) => {
+                    let owner = EffectBody::Declaration(*declaration);
+                    edges
+                        .entry(Some(owner.clone()))
+                        .or_default()
+                        .bodies
+                        .insert(body.clone());
+                    owners.push(Some(owner));
+                }
+                EffectBody::Closure(span) | EffectBody::GeneratorBlock(span) => {
                     if let Some(owner) = graph.expression_owners.get(span) {
                         edges
                             .entry(Some(owner.clone()))
@@ -383,7 +534,7 @@ impl Checker {
                         entry.unproven = Some((Unproven::Unowned, None));
                     }
                 }
-                _ => {
+                EffectBody::Declaration(_) => {
                     entry.fixed = true;
                     entry.contexts.push((Actuals::new(), None));
                     queue.push_back((Some(body.clone()), (Actuals::new(), None)));
@@ -425,40 +576,7 @@ impl Checker {
             };
             for &index in &out.calls {
                 let (site, call) = calls[index];
-                let entered = || {
-                    boundary.clone().unwrap_or_else(|| {
-                        (site.diagnostic_span().clone(), call.source_module.clone())
-                    })
-                };
-                match self.select_effect_target(site, call, &actuals) {
-                    TargetSelection::Selected(declaration, applied) => solved.insert(
-                        &EffectBody::Declaration(declaration),
-                        applied,
-                        Some(entered()),
-                        queue,
-                    ),
-                    TargetSelection::Other => {}
-                    TargetSelection::Unresolved => {
-                        // Any implementation of the slot may be the callee.
-                        let Some(CallTarget::StaticTraitMethod {
-                            declaring_trait,
-                            method,
-                        }) = self.effect_call_target(site)
-                        else {
-                            continue;
-                        };
-                        for (body, entry) in &mut solved.bodies {
-                            let EffectBody::Declaration(declaration) = body else {
-                                continue;
-                            };
-                            if self.implemented_trait_method(*declaration)
-                                == Some((*declaring_trait, *method))
-                            {
-                                entry.mark(Unproven::Unselected, Some(entered()));
-                            }
-                        }
-                    }
-                }
+                self.propagate_call(site, call, (&actuals, boundary.as_ref()), solved, queue);
             }
             for (site, declaration) in &out.uses {
                 let applied = self.call_cleanup_substitutions(
@@ -467,7 +585,7 @@ impl Checker {
                     None,
                     &actuals,
                 );
-                let entered = boundary.clone().unwrap_or_else(|| {
+                let entered = entering(boundary.as_ref(), &actuals, &applied, || {
                     (
                         site.clone(),
                         self.expr_type_source_modules.get(site).cloned().flatten(),
@@ -481,31 +599,88 @@ impl Checker {
                 );
             }
             for site in &out.erasures {
-                let Some((_, arguments)) = graph.erased_methods.get(site) else {
-                    continue;
-                };
-                let applied = arguments
-                    .iter()
-                    .map(|(parameter, ty)| (*parameter, self.instantiate_schema_type(ty, &actuals)))
-                    .collect();
-                let entered = boundary.clone().unwrap_or_else(|| {
-                    (
-                        site.0.clone(),
-                        self.expr_type_source_modules
-                            .get(&site.0)
-                            .cloned()
-                            .flatten(),
-                    )
-                });
+                let entries = graph.erased_methods.get(site).into_iter().flatten();
+                for (_, arguments) in entries.filter(|(erasing, _)| *erasing == owner) {
+                    let applied: Actuals = arguments
+                        .iter()
+                        .map(|(parameter, ty)| {
+                            (*parameter, self.instantiate_schema_type(ty, &actuals))
+                        })
+                        .collect();
+                    let entered = entering(boundary.as_ref(), &actuals, &applied, || {
+                        (
+                            site.0.clone(),
+                            self.expr_type_source_modules
+                                .get(&site.0)
+                                .cloned()
+                                .flatten(),
+                        )
+                    });
+                    solved.insert(
+                        &EffectBody::Declaration(site.1),
+                        applied,
+                        Some(entered),
+                        queue,
+                    );
+                }
+            }
+            if let Some((_, arguments)) = owner.as_ref().and_then(|owner| graph.defaults.get(owner))
+            {
+                for body in &out.defaults {
+                    let mut applied = actuals.clone();
+                    applied.extend(arguments.iter().map(|(parameter, ty)| {
+                        (*parameter, self.instantiate_schema_type(ty, &actuals))
+                    }));
+                    solved.insert(body, applied, boundary.clone(), queue);
+                }
+            }
+            for body in &out.bodies {
+                solved.insert(body, actuals.clone(), boundary.clone(), queue);
+            }
+        }
+    }
+
+    /// Carry one instance of a caller through one of its calls.
+    fn propagate_call(
+        &self,
+        site: &EffectCallSite,
+        call: &Invocation,
+        (actuals, boundary): (&Actuals, Option<&Entry>),
+        solved: &mut ConstructionContexts,
+        queue: &mut VecDeque<(Option<EffectBody>, Boundary)>,
+    ) {
+        let here = || (site.diagnostic_span().clone(), call.source_module.clone());
+        let entered = || boundary.cloned().unwrap_or_else(here);
+        match self.select_effect_target(site, call, actuals) {
+            TargetSelection::Selected(declaration, applied) => {
+                let entered = entering(boundary, actuals, &applied, here);
                 solved.insert(
-                    &EffectBody::Declaration(site.1),
+                    &EffectBody::Declaration(declaration),
                     applied,
                     Some(entered),
                     queue,
                 );
             }
-            for body in &out.bodies {
-                solved.insert(body, actuals.clone(), boundary.clone(), queue);
+            TargetSelection::Other => {}
+            TargetSelection::Unresolved => {
+                // Any implementation of the slot may be the callee.
+                let Some(CallTarget::StaticTraitMethod {
+                    declaring_trait,
+                    method,
+                }) = self.effect_call_target(site)
+                else {
+                    return;
+                };
+                for (body, entry) in &mut solved.bodies {
+                    let EffectBody::Declaration(declaration) = body else {
+                        continue;
+                    };
+                    if self.implemented_trait_method(*declaration)
+                        == Some((*declaring_trait, *method))
+                    {
+                        entry.mark(Unproven::Unselected, Some(entered()));
+                    }
+                }
             }
         }
     }

@@ -385,3 +385,142 @@ fn generator_recursion_at_a_growing_type_is_refused_at_the_call() {
     );
     assert_eq!(&source[error.span.clone()], "g(x, 2)");
 }
+
+#[test]
+fn generator_send_names_the_recursive_call_that_brings_in_the_type() {
+    let source = r"
+        fn need<T: Send>(consume g: T) -> T { g }
+        fn f<T: Clone>(consume x: T, n: i64) -> i64 {
+            var t: i64 = 0;
+            for v in need(gen { let held = x.clone(); yield 1; let _u = held; }) { t += v; }
+            if n > 0 { t += f(Rc.new(1), n - 1); }
+            t
+        }
+        fn main() { println(f(1, 2)); }
+    ";
+    let errors = check_source(source).errors;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let spans: Vec<_> = errors[0]
+        .notes
+        .iter()
+        .map(|(span, _, _)| &source[span.clone()])
+        .collect();
+    assert!(spans.contains(&"f(Rc.new(1), n - 1)"), "{errors:?}");
+    assert!(!spans.contains(&"f(1, 2)"), "{errors:?}");
+}
+
+#[test]
+fn generator_send_names_the_coercion_that_brings_in_the_type() {
+    let source = r"
+        fn need<T: Send>(consume g: T) -> T { g }
+        type Holder<T> { x: T; }
+        trait Walk { fn walk(self, n: i64) -> i64; }
+        impl<T: Clone> Walk for Holder<T> {
+            fn walk(self, n: i64) -> i64 {
+                let x = self.x.clone();
+                var t: i64 = 0;
+                for v in need(gen { let _k = x; yield 1; }) { t += v; }
+                if n > 0 {
+                    let next: dyn Walk = Holder { x: Rc.new(1) };
+                    t += next.walk(n - 1);
+                }
+                t
+            }
+        }
+        fn main() {
+            let w: dyn Walk = Holder { x: 1 };
+            println(w.walk(2));
+        }
+    ";
+    let errors = check_source(source).errors;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0]
+            .notes
+            .iter()
+            .any(|(span, _, _)| &source[span.clone()] == "Holder { x: Rc.new(1) }"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_refused_generator_capture_points_at_the_yield_its_value_is_alive_at() {
+    for consumer in [
+        "let t = fork { for v in g { println(v); } }; let _ = await t;",
+        "let _ = sink.run(move || { var t: i64 = 0; for v in g { t += v; } t });",
+    ] {
+        let source = format!(
+            r"
+            actor Sink {{
+                receive fn run(f: fn[once, send]() -> i64) -> i64 {{ f() }}
+            }}
+            gen fn counts() -> i64 {{
+                let shared = Rc.new(1);
+                yield shared.get();
+            }}
+            fn main() {{
+                let sink = spawn Sink;
+                let g = counts();
+                {consumer}
+            }}
+            "
+        );
+        let errors = check_source(&source).errors;
+        let refused: Vec<_> = errors
+            .iter()
+            .filter(|error| error.kind == crate::error::TypeErrorKind::InvalidSend)
+            .collect();
+        assert_eq!(refused.len(), 1, "{errors:?}");
+        assert!(
+            refused[0]
+                .notes
+                .iter()
+                .any(|(span, _, _)| source[span.clone()].starts_with("yield shared.get()")),
+            "{errors:?}"
+        );
+        assert!(!refused[0].suggestions.is_empty(), "{errors:?}");
+    }
+}
+
+#[test]
+fn a_default_method_that_erases_is_checked_for_each_impl_that_inherits_it() {
+    let program = |first: &str, second: &str| {
+        format!(
+            r"
+            fn need<T: Send>(consume g: T) -> T {{ g }}
+            type Holder<T> {{ x: T; }}
+            trait Walk {{ fn[suspends] walk(self) -> i64; }}
+            impl<T: Clone> Walk for Holder<T> {{
+                fn walk(self) -> i64 {{
+                    let x = self.x.clone();
+                    let _g = need(gen {{ let _k = x; yield 1; }});
+                    1
+                }}
+            }}
+            trait Maker<T: Clone> {{
+                fn item(self) -> T;
+                fn go(self) -> i64 {{
+                    let w: dyn Walk = Holder {{ x: self.item() }};
+                    w.walk()
+                }}
+            }}
+            type A {{ }}
+            type B {{ }}
+            {first}
+            {second}
+            fn main() {{ println(A {{ }}.go() + B {{ }}.go()); }}
+            "
+        )
+    };
+    let plain = "impl Maker<i64> for A { fn item(self) -> i64 { 1 } }";
+    let text = r#"impl Maker<string> for B { fn item(self) -> string { "s" } }"#;
+    let local = "impl Maker<Rc<i64>> for B { fn item(self) -> Rc<i64> { Rc.new(1) } }";
+    let errors = check_source(&program(plain, text)).errors;
+    assert!(errors.is_empty(), "{errors:?}");
+    for source in [program(plain, local), program(local, plain)] {
+        let errors = check_source(&source).errors;
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].kind, crate::error::TypeErrorKind::InvalidSend);
+        assert!(errors[0].message.contains("Rc<i64>"), "{errors:?}");
+    }
+}

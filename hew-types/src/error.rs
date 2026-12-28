@@ -331,6 +331,11 @@ impl DiagChannel {
 /// A secondary diagnostic location with its own source-file attribution.
 pub type TypeErrorNote = (Span, String, Option<String>);
 
+/// The attribution of a note in the root unit, on a diagnostic that belongs
+/// to another module. A note with no attribution is drawn in its
+/// diagnostic's own file.
+pub const ROOT_NOTE_SOURCE: &str = "<root>";
+
 /// A type error with location, message, and diagnostic hints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeError {
@@ -406,6 +411,17 @@ impl TypeError {
     ) -> Self {
         self.notes.push((span, note.into(), source_module));
         self
+    }
+
+    /// Attribute to the root unit each note that names no module, when this
+    /// diagnostic belongs to another module. Call it once every note carries
+    /// the module of its own span.
+    pub fn attribute_root_notes(&mut self) {
+        if self.source_module.is_some() {
+            for (_, _, module) in &mut self.notes {
+                module.get_or_insert_with(|| ROOT_NOTE_SOURCE.to_string());
+            }
+        }
     }
 
     /// Attach a producer-owned fix alternative.

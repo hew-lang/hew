@@ -1,0 +1,68 @@
+// A value whose type is settled only after the `yield` it is alive at
+// counts with its final type.
+fn need<T: Send>(consume g: T) -> T { g }
+
+gen fn list() -> i64 {
+    var v = Vec.new();
+    yield 1;
+    v.push(Rc.new(1));
+    yield v.len();
+}
+
+gen fn choice() -> i64 {
+    var o: Option<_> = .None;
+    yield 1;
+    o = .Some(Rc.new(1));
+    if let .Some(r) = o { yield r.get(); }
+}
+
+// One coercion in a generic function fills the table for each instance; the
+// instance over an Rc is refused whichever call comes first.
+type Holder<T> {
+    x: T;
+}
+
+trait Walk {
+    fn walk(self) -> i64;
+}
+
+impl<T: Clone> Walk for Holder<T> {
+    fn walk(self) -> i64 {
+        let x = self.x.clone();
+        var total: i64 = 0;
+        for v in need(gen { let _k = x; yield 1; }) { total += v; }
+        total
+    }
+}
+
+fn first<T: Clone>(consume x: T) -> i64 {
+    let w: dyn Walk = Holder { x: x };
+    w.walk()
+}
+
+type Kept<T> {
+    x: T;
+}
+
+impl<T: Clone> Walk for Kept<T> {
+    fn walk(self) -> i64 {
+        let x = self.x.clone();
+        var total: i64 = 0;
+        for v in need(gen { let _k = x; yield 1; }) { total += v; }
+        total
+    }
+}
+
+fn second<T: Clone>(consume x: T) -> i64 {
+    let w: dyn Walk = Kept { x: x };
+    w.walk()
+}
+
+fn main() {
+    for v in need(list()) { println(v); }
+    for v in need(choice()) { println(v); }
+    println(first(1));
+    println(first(Rc.new(1)));
+    println(second(Rc.new(1)));
+    println(second(1));
+}

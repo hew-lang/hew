@@ -886,7 +886,7 @@ impl Checker {
                     accepted = false;
                     errors.push(self.unlisted_instance_error(site, unproven, entered));
                     // The instances listed are only the ones within the bound.
-                    if unproven == effects::Unproven::Unbounded {
+                    if unproven.cuts_instances() {
                         continue;
                     }
                 }
@@ -908,8 +908,12 @@ impl Checker {
                 }
             }
         }
+        for error in &mut errors {
+            error.attribute_root_notes();
+        }
         errors.sort_by_key(|error| error.span.start);
         self.errors.extend(errors);
+        self.explain_refused_generator_captures();
     }
 
     /// The error for a generator whose constructing instances are not all
@@ -953,57 +957,137 @@ impl Checker {
         let mut error = TypeError::new(TypeErrorKind::InvalidSend, site.start..site.end, message);
         self.explain_written_generator(instance, &mut error.message, &mut error.suggestions);
         error.source_module = self.expr_type_source_modules.get(site).cloned().flatten();
-        if let Some(held) = held {
-            let at = &held.suspension;
-            let module = self.expr_type_source_modules.get(at).cloned().flatten();
-            if let Some(name) = &held.name {
-                let note = if held.moved {
-                    format!("`{name}` was moved earlier and is still in scope at this `yield`")
-                } else {
-                    format!("`{name}` is in scope at this `yield`")
-                };
-                error = error.with_note_source(at.start..at.end, note, module);
-                error.suggestions.push(format!(
-                    "declare and use `{name}` in an inner block, as in `{{ let {name} = ...; ... }}`, or in a helper function, so that it is out of scope before the `yield`"
-                ));
-            } else {
-                error = error.with_note_source(
-                    at.start..at.end,
-                    "the statement that made the value has not finished at this `yield`",
-                    module,
-                );
-                error.suggestions.push(
-                    "finish that statement in a block that ends before the `yield`".to_string(),
-                );
-            }
-        }
+        error = self.explain_held_value(error, held.as_ref());
         if let Some((call, module)) = boundary {
             error = error.with_note_source(
                 call.start..call.end,
-                "this call instantiates the generator's non-Send frame",
+                "this builds the instance of the generator whose frame is not Send",
                 module,
             );
         }
-        if let Some(effects::EffectBody::GeneratorBlock(origin)) = origin {
+        self.note_generator_origin(error, origin.as_ref())
+    }
+
+    /// Point at the `yield` a value that is not `Send` is alive at, and say
+    /// how to end its scope first.
+    fn explain_held_value(
+        &self,
+        mut error: crate::error::TypeError,
+        held: Option<&HeldValue>,
+    ) -> crate::error::TypeError {
+        let Some(held) = held else {
+            return error;
+        };
+        let at = &held.suspension;
+        let module = self.expr_type_source_modules.get(at).cloned().flatten();
+        if let Some(name) = &held.name {
+            let note = if held.moved {
+                format!("`{name}` was moved earlier and is still in scope at this `yield`")
+            } else {
+                format!("`{name}` is in scope at this `yield`")
+            };
+            error = error.with_note_source(at.start..at.end, note, module);
+            error.suggestions.push(format!(
+                "declare and use `{name}` in an inner block, as in `{{ let {name} = ...; ... }}`, or in a helper function, so that it is out of scope before the `yield`"
+            ));
+        } else {
             error = error.with_note_source(
-                origin.start..origin.end,
-                "this generator is constructed here",
-                self.expr_type_source_modules.get(origin).cloned().flatten(),
+                at.start..at.end,
+                "the statement that made the value has not finished at this `yield`",
+                module,
             );
+            error
+                .suggestions
+                .push("finish that statement in a block that ends before the `yield`".to_string());
         }
         error
     }
 
+    fn note_generator_origin(
+        &self,
+        error: crate::error::TypeError,
+        origin: Option<&effects::EffectBody>,
+    ) -> crate::error::TypeError {
+        match origin {
+            Some(effects::EffectBody::GeneratorBlock(origin)) => error.with_note_source(
+                origin.start..origin.end,
+                "this generator is constructed here",
+                self.expr_type_source_modules.get(origin).cloned().flatten(),
+            ),
+            _ => error,
+        }
+    }
+
+    /// A generator inside `ty` that is not `Send`, and the closure capture
+    /// that holds it when `ty` is a closure.
+    fn unsendable_generator(&self, ty: &Ty) -> Option<(Ty, Option<String>)> {
+        if ty.as_generator().is_some() {
+            return (!self.type_is_send(ty)).then(|| (ty.clone(), None));
+        }
+        let Ty::Closure {
+            identity: effects::EffectBody::Closure(key),
+            ..
+        } = ty.callable_body()
+        else {
+            return None;
+        };
+        self.closure_capture_facts
+            .get(key)
+            .into_iter()
+            .flatten()
+            .find_map(|capture| {
+                let ty = self.subst.resolve(&capture.ty);
+                self.unsendable_generator(&ty).map(|(generator, inner)| {
+                    (generator, inner.or_else(|| Some(capture.name.clone())))
+                })
+            })
+    }
+
+    /// Give the errors that refused a closure for a generator it captures
+    /// the note and help of that generator's frame. The frames are complete
+    /// only once every body is checked.
+    fn explain_refused_generator_captures(&mut self) {
+        for (span, ty) in std::mem::take(&mut self.refused_generator_captures) {
+            let ty = self.subst.resolve(&ty);
+            let (_, origin, held) = self.generator_send_failure(&ty);
+            let Some(index) = self.errors.iter().position(|error| {
+                error.kind == crate::error::TypeErrorKind::InvalidSend
+                    && error.span == span
+                    && error.notes.is_empty()
+                    && error.message.starts_with("cannot supply")
+            }) else {
+                continue;
+            };
+            let error = self.errors.remove(index);
+            let error = self.explain_held_value(error, held.as_ref());
+            let mut error = self.note_generator_origin(error, origin.as_ref());
+            error.attribute_root_notes();
+            // The frame check reports the same closure at the same place
+            // with the same explanation; the callback's error stands for it.
+            self.errors.retain(|other| {
+                other.kind != error.kind
+                    || other.span != error.span
+                    || other.notes != error.notes
+                    || other.suggestions != error.suggestions
+            });
+            let index = index.min(self.errors.len());
+            self.errors.insert(index, error);
+        }
+    }
+
     /// Explain a failed marker derivation using the same instantiated frame.
-    fn generator_send_failure<'a>(
-        &'a self,
-        ty: &'a Ty,
-    ) -> (
-        String,
-        Option<&'a effects::EffectBody>,
-        Option<&'a HeldValue>,
-    ) {
-        if let Ty::Generator { producers, .. } = ty {
+    fn generator_send_failure(
+        &self,
+        ty: &Ty,
+    ) -> (String, Option<effects::EffectBody>, Option<HeldValue>) {
+        let (generator, capture) = self
+            .unsendable_generator(ty)
+            .unwrap_or_else(|| (ty.clone(), None));
+        let subject = capture.map_or_else(
+            || "generator".to_string(),
+            |name| format!("the generator that `{name}` holds"),
+        );
+        if let Ty::Generator { producers, .. } = &generator {
             for producer in producers {
                 let Some(frame) = self.registry.generator_frame(producer) else {
                     continue;
@@ -1038,19 +1122,19 @@ impl Checker {
                         Some(HeldValue {
                             name: Some(name), ..
                         }) => format!(
-                            "generator cannot be sent: `{name}` of type `{shown}` is in scope at a `yield` and is not proven Send"
+                            "{subject} cannot be sent: `{name}` of type `{shown}` is in scope at a `yield` and is not proven Send"
                         ),
                         Some(_) if index >= residents => format!(
-                            "generator cannot be sent: a temporary `{shown}` is alive at a `yield` and is not proven Send"
+                            "{subject} cannot be sent: a temporary `{shown}` is alive at a `yield` and is not proven Send"
                         ),
                         _ => {
                             let role = if captured { "captured" } else { "retained" };
                             format!(
-                                "generator cannot be sent: {role} `{shown}` is not proven Send"
+                                "{subject} cannot be sent: {role} `{shown}` is not proven Send"
                             )
                         }
                     };
-                    return (message, Some(&producer.body), held);
+                    return (message, Some(producer.body.clone()), held.cloned());
                 }
             }
         }

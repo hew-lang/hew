@@ -4561,6 +4561,10 @@ pub struct Checker {
     pub(super) generator_frame_sources:
         HashMap<super::effects::EffectBody, Vec<(usize, IndirectCallCandidates)>>,
     /// The values alive at each generator's suspensions, for diagnostics.
+    /// Refusals of a closure for a generator it captures, by error span,
+    /// with the generator's type. The frame that explains each one is known
+    /// once every body is checked.
+    pub(super) refused_generator_captures: Vec<(Span, Ty)>,
     pub(super) generator_alive_values:
         HashMap<super::effects::EffectBody, Vec<super::generator_send::HeldValue>>,
     /// What the generator body being checked can hold at its suspensions.
@@ -5409,6 +5413,7 @@ impl Checker {
             generator_capture_facts: HashMap::new(),
             generator_frame_sources: HashMap::new(),
             generator_alive_values: HashMap::new(),
+            refused_generator_captures: Vec::new(),
             generator_frame: None,
             select_sources: HashMap::new(),
             task_lifetimes: super::task_lifetimes::TaskLifetimes::default(),

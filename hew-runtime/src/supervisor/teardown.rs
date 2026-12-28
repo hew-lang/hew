@@ -1013,12 +1013,19 @@ impl crate::wake::scheduled::ReadyWork for TeardownTask {
                 outcome
             };
             match outcome {
-                None | Some(TeardownPoll::Done(_)) => {
+                None => {
+                    let _ = self.ready.finish(true);
+                    return;
+                }
+                Some(TeardownPoll::Done(_)) => {
+                    crate::program_end::waiter_moved();
                     let _ = self.ready.finish(true);
                     return;
                 }
                 // What it waits for changed without an edge of its own.
-                Some(TeardownPoll::Waiting { moved: true }) => {}
+                Some(TeardownPoll::Waiting { moved: true }) => {
+                    crate::program_end::waiter_moved();
+                }
                 Some(TeardownPoll::Waiting { moved: false }) => {
                     if self.ready.finish(false) {
                         // Notified while it looked: look again.

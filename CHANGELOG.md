@@ -65,6 +65,13 @@
   256 grants until it restarted, so later clients got `LookupError.AtCapacity`.
   It also frees them when an actor stops after its name was published again
   for another actor.
+- A supervisor restarting a group of children looks again when a child it
+  waits on finishes stopping just as the restart goes back to waiting, and
+  sends its wake-up again when the runtime could not queue it. The restart
+  could wait for good, and the program ended with "cannot finish".
+- A supervisor's stop that starts to wait just after another actor's turn
+  ended is looked at once more before the program is reported as unable to
+  finish.
 - A build rereads the manifests of every local package below the root. A
   local package's own path dependency that moves to another directory, or
   whose requirement or version changes, now reaches the next `hew run`,

@@ -529,6 +529,11 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   refuses a second `Host` header. Both refuse control characters in a request
   target or a status line. `codec.build_request` refuses a space in the
   method, host or path. Percent-encode spaces in a path.
+- `codec.parse_request` and `codec.parse_response` return `TooLarge` for more
+  than 256 header lines, and `codec.over_limit` and
+  `codec.response_over_limit` return true for them. Only the 64 KiB limit on
+  the head applied before. Send fewer headers, or join values that belong to
+  one header with commas.
 
 #### Copies, `Clone` and collections
 

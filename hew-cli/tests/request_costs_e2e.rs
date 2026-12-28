@@ -1,11 +1,11 @@
 //! Deterministic allocation and copy budgets for request-shaped programs.
 //!
 //! The corpus in `fixtures/request_costs` holds complete steady-state loops:
-//! JSON parse and transform, HTTP routing, frame relay between actors, a
-//! database-shaped query loop, loops that read, move and edit rows, and
-//! asks with a deadline or a failing handler. Each test holds one workload to
-//! counts per round, where a round is the fixed request mix its fixture
-//! documents.
+//! JSON parse and transform, HTTP routing, a refused flood of header lines,
+//! frame relay between actors, a database-shaped query loop, loops that read,
+//! move and edit rows, and asks with a deadline or a failing handler. Each test
+//! holds one workload to counts per round, where a round is the fixed request
+//! mix its fixture documents.
 //!
 //! The runtime counts come from the difference between a long and a short
 //! window, so start-up cost cancels. A driver actor on one worker measures
@@ -342,6 +342,28 @@ fn http_routing_stays_within_its_budget() {
             copies: 20,
             detaches: 39,
         },
+    );
+}
+
+#[test]
+fn a_flood_of_header_lines_is_refused_without_reading_them_all() {
+    // One check of a head with 16,000 lines per round. A line that is read
+    // costs a string, so the budget allows only a copy of the head.
+    let refused = |allocations| RoundBudget {
+        allocations,
+        string_bytes: 0,
+        string_retains: 0,
+        slots: 0,
+        retains: 0,
+        detaches: 0,
+    };
+    assert_rounds(
+        "http_header_flood",
+        &[
+            ("open_head", 1, refused(0)),
+            ("whole_head", 1, refused(1)),
+            ("parse", 1, refused(1)),
+        ],
     );
 }
 

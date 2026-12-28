@@ -96,3 +96,56 @@ fn a_built_request_refuses_a_space_in_its_request_line() {
     assert(codec.build_request("GET /x", "h", "/", "", "").is_err());
     assert(codec.build_get("h", "/a%20b").is_ok());
 }
+
+fn header_lines(count: i64) -> string {
+    var lines = "";
+    for i in 0..count {
+        lines += f"X-{i}: v\r\n";
+    }
+    lines
+}
+
+#[test]
+fn a_message_has_at_most_256_header_lines() {
+    let request = "GET / HTTP/1.1\r\n";
+    let response = "HTTP/1.1 200 OK\r\n";
+    let full = header_lines(256) + "\r\n";
+    assert(!codec.over_limit(request + full));
+    assert(codec.parse_request(request + full).expect("valid").expect("complete").header("X-255") == .Some("v"));
+    assert(!codec.response_over_limit(response + full));
+    assert(codec.parse_response(response + full).expect("valid").expect("complete").header("X-255") == .Some("v"));
+    let excess = header_lines(257) + "\r\n";
+    assert(codec.over_limit(request + excess));
+    assert(codec.response_over_limit(response + excess));
+    match codec.parse_request(request + excess) {
+        .Err(error) => assert(error.status() == 413),
+        .Ok(_) => assert(false),
+    }
+    match codec.parse_response(response + excess) {
+        .Err(.TooLarge) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn header_lines_are_counted_before_the_head_ends() {
+    // A full head may arrive cut anywhere, including inside its blank line.
+    let full = header_lines(256) + "\r\n";
+    for cut in 0..=full.len() {
+        assert(!codec.over_limit("GET / HTTP/1.1\r\n" + full[0..cut]));
+        assert(!codec.response_over_limit("HTTP/1.1 200 OK\r\n" + full[0..cut]));
+    }
+    assert(codec.over_limit("GET / HTTP/1.1\r\n" + header_lines(257)));
+    assert(codec.response_over_limit("HTTP/1.1 200 OK\r\n" + header_lines(257)));
+}
+
+#[test]
+fn body_lines_are_not_header_lines() {
+    let body = header_lines(400);
+    let outgoing = codec.build_request("POST", "localhost", "/", body, "text/plain").expect("valid request");
+    assert(!codec.over_limit(outgoing));
+    assert(codec.parse_request(outgoing).expect("valid").expect("complete").body() == body);
+    let reply = codec.response_text(200, body).expect("valid reply");
+    assert(!codec.response_over_limit(reply));
+    assert(codec.parse_response(reply).expect("valid").expect("complete").body() == body);
+}

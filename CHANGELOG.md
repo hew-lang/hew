@@ -17,6 +17,10 @@
 - `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
   follows from `remaining()`, and refuses header lines that other HTTP servers
   can read as different headers.
+- `std.net.http.codec` refuses a request or response with more than 256 header
+  lines as `TooLarge`, as it does a head over 64 KiB. A read loop reads every
+  line again after each read, so a client that sent thousands of short lines,
+  then a byte at a time, could use many seconds of a server's CPU.
 - A node closes a connection whose peer reads nothing for 10 seconds, and limits
   the unsent data it holds for each peer to 64 MiB.
 - A remote client that the cluster has forgotten after an outage must look its

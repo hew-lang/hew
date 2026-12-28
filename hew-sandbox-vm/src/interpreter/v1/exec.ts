@@ -11432,6 +11432,16 @@ class ExecutorV1 {
       for (const index of this.restartGroup(owner, failed)) {
         if (affected.has(index)) continue;
         affected.add(index);
+        // The group answers the crash of every role it takes whose restart
+        // waits out a delay: that timer neither restarts the role nor
+        // charges the budget, even while the group still stops the siblings
+        // before it (spec 5.4).
+        const armed = owner.restartTimers.get(index);
+        if (armed) {
+          armed.cancel();
+          owner.restartTimers.delete(index);
+          for (const debt of armed.debts) this.recoverFault(debt);
+        }
         // A temporary role, or one whose requested stop keeps it down, stops
         // with the group and does not start again (spec 5.2).
         if (
@@ -11480,14 +11490,6 @@ class ExecutorV1 {
         return;
       }
       stopped.add(index);
-      // The group's return answers a crash waiting out its restart delay:
-      // its timer neither restarts the role nor charges the budget.
-      const armed = owner.restartTimers.get(index);
-      if (armed) {
-        armed.cancel();
-        owner.restartTimers.delete(index);
-        for (const debt of armed.debts) this.recoverFault(debt);
-      }
       const child = owner.children.get(index) ?? null;
       if (child?.kind === "actor")
         this.actorFor(child).stopOrigin ??= { group, supervisor: owner };

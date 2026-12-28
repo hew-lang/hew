@@ -274,6 +274,39 @@ pub(crate) trait EdgeWaiter: Send + Sync {
     /// Publish the parked work to run again. Called with no lock held that
     /// the work's own poll takes.
     fn wake(self: std::sync::Arc<Self>);
+
+    /// What the parked work is and where it waits.
+    #[cfg(feature = "stall-dump")]
+    fn describe(&self) -> String {
+        String::from("a waiter")
+    }
+}
+
+/// The parked waits, each with the progress stamp it parked on.
+#[cfg(feature = "stall-dump")]
+pub(crate) fn describe_parked(out: &mut String) {
+    let Ok(parked) = PARKED.try_lock() else {
+        out.push_str("parked waits: locked\n");
+        return;
+    };
+    let _ = writeln!(
+        out,
+        "parked waits={} progress={} looked_again={} waking={} edges={} edge_waiters={}",
+        parked.len(),
+        crate::platform::executor::progress_stamp(),
+        LOOKED_AGAIN.load(Ordering::SeqCst),
+        WAKING_PARKED.load(Ordering::SeqCst),
+        EDGES.load(Ordering::SeqCst),
+        EDGE_WAITERS.load(Ordering::SeqCst),
+    );
+    for entry in parked.iter() {
+        let _ = writeln!(
+            out,
+            "  parked at progress={} {}",
+            entry.stamp,
+            entry.waiter.describe()
+        );
+    }
 }
 
 /// Work parked until an edge: its sample keeps raises counted while it waits,
@@ -1264,6 +1297,8 @@ fn write_stall_report() {
         &work,
     );
     crate::exit_status::record_unfinished_work();
+    #[cfg(feature = "stall-dump")]
+    crate::stall_dump::write();
 }
 
 /// Rung 1: cancel every handler turn parked where nothing can wake it,

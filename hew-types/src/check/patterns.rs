@@ -1038,6 +1038,7 @@ impl Checker {
             Pattern::RecordShorthand { .. } => None,
             _ => unreachable!("only record-shaped patterns reach the field plan"),
         };
+        let names_record_fields = variant_fields.is_none();
         let declared: Vec<(String, Ty)> = variant_fields.unwrap_or_else(|| {
             let order = if td.field_order.is_empty() {
                 let mut names: Vec<String> = td.fields.keys().cloned().collect();
@@ -1146,6 +1147,10 @@ impl Checker {
         if invalid {
             self.invalid_pattern_plan_spans.insert(key);
             return;
+        }
+
+        if names_record_fields {
+            self.record_pattern_field_resolutions(fields, *head);
         }
 
         let listed: HashMap<&str, &hew_parser::ast::PatternField> = fields

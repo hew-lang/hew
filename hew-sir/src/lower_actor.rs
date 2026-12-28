@@ -1012,7 +1012,8 @@ impl Builder<'_, '_> {
         // Ordinary completion keeps a receiver loan until it settles. A select
         // stores its addressed target beyond preparation, so it takes a snapshot.
         let (target, _) = if let Some(loans) = loans.as_deref_mut() {
-            let stable_tail = args.iter().all(Self::stable_argument_read);
+            let stable_tail =
+                self.later_arguments_leave(receiver, args.iter().map(|arg| (arg, false)))?;
             self.borrow_delivery_target(receiver, loans, stable_tail)?
         } else {
             self.delivery_target(receiver)?

@@ -392,7 +392,7 @@ fn main() {
     let nums2 = nums;
     println([arr[0]].len());
     println(arr2[1]);
-    println(m[\"a\"]);
+    println([m[\"a\"]].len());
     let s1 = \"x\";
     let s2 = s1 + \"y\";
     let b1: bytes = b\"ab\";

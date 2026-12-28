@@ -1,0 +1,49 @@
+// An offloaded call's copies of its arguments and result are used and
+// released on a blocking-pool thread, so each must be `Send`. An `Rc` count is
+// not atomic: refuse it bare, in a collection, in a record, and as a result.
+type Holder {
+    label: string;
+}
+
+type Shared {
+    a: Rc<i64>;
+    w: Weak<i64>;
+}
+
+type Plain {
+    name: string;
+    counts: Vec<i64>;
+}
+
+extern "C" {
+    #[offload]
+    fn slow_rc(v: Rc<i64>, ms: i64) -> i64;
+    #[offload]
+    fn slow_vec(v: Vec<Rc<Holder>>, ms: i64) -> i64;
+    #[offload]
+    fn slow_shared(v: Vec<Shared>) -> i64;
+    #[offload]
+    fn slow_make(ms: i64) -> Rc<Holder>;
+    #[offload]
+    fn slow_plain(p: Plain) -> Plain;
+}
+
+// A blocking call on a borrowed handle follows the same copy rules for its
+// other parameters and its result.
+#[opaque]
+#[resource]
+type Conn {
+}
+
+impl Conn {
+    fn close(consume self) {}
+}
+
+extern "C" {
+    #[blocking_on(c)]
+    fn conn_send_rc(c: Conn, v: Rc<i64>) -> i64;
+    #[blocking_on(c)]
+    fn conn_take_weak(c: Conn) -> Weak<Holder>;
+}
+
+fn main() {}

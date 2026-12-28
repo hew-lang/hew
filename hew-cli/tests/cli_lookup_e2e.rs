@@ -180,6 +180,289 @@ fn references_cross_files_and_skip_namesakes() {
     );
 }
 
+const COUNTER: &str = "\
+pub const LIMIT: i64 = 10;
+
+pub actor Counter {
+    var count: i64 = 0;
+    receive fn bump(by: i64) -> i64 {
+        count = count + by;
+        count
+    }
+}
+
+pub type Reading { value: i64; }
+
+pub trait Show { fn show(self) -> string; }
+
+impl Show for Reading {
+    fn show(self) -> string { \"reading\" }
+}
+
+pub fn shown<T: Show>(item: T) -> string { item.show() }
+
+pub fn double(n: i64) -> i64 { n * 2 }
+
+pub fn idle() -> i64 { 0 }
+";
+
+const COUNTER_USES: &str = "\
+import app.counter;
+
+fn main() {
+    let c = spawn counter.Counter;
+    let first = match c.bump(3) { .Ok(n) => n, .Err(_) => 0 };
+    println(f\"{first} {c.bump(by: 1).is_ok()} {counter.LIMIT}\");
+    let reading = counter.Reading { value: 1 };
+    let counter.Reading { value } = reading;
+    println(f\"{value} {counter.shown(reading)}\");
+    let doubled: Vec<i64> = [1, 2].iter().map(counter.double).collect();
+    println(f\"{doubled.len()}\");
+}
+";
+
+fn counter_project() -> Project {
+    let project = Project::new();
+    project.write("counter.hew", COUNTER);
+    project.write("uses.hew", COUNTER_USES);
+    project
+}
+
+fn caller_names(answer: &Value) -> Vec<&str> {
+    answer["function"]["callers"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{answer}"))
+        .iter()
+        .map(|peer| peer["name"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn handler_calls_and_uses_in_strings_are_found() {
+    let project = counter_project();
+    let handler = project.at("counter.hew", "bump", 0);
+    for (declaration, uses) in [
+        (
+            &handler,
+            vec![
+                handler.clone(),
+                project.at("uses.hew", "bump", 0),
+                project.at("uses.hew", "bump", 1),
+            ],
+        ),
+        (
+            &project.at("counter.hew", "LIMIT", 0),
+            vec![
+                project.at("counter.hew", "LIMIT", 0),
+                project.at("uses.hew", "LIMIT", 0),
+            ],
+        ),
+        (
+            &project.at("counter.hew", "by", 0),
+            vec![
+                project.at("counter.hew", "by", 0),
+                project.at("counter.hew", "by;", 0),
+                project.at("uses.hew", "by", 0),
+            ],
+        ),
+        (
+            &project.at("counter.hew", "value", 0),
+            vec![
+                project.at("counter.hew", "value", 0),
+                project.at("uses.hew", "value", 0),
+                project.at("uses.hew", "value", 1),
+            ],
+        ),
+    ] {
+        let answer = project.json(&["query", "refs", declaration]);
+        assert_eq!(places(&answer["references"]), uses, "{answer}");
+        assert_eq!(answer["unresolved"], json!([]), "{answer}");
+    }
+    let calls = project.json(&["query", "calls", &handler]);
+    assert_eq!(caller_names(&calls), ["main"]);
+    assert_eq!(
+        calls["function"]["callers"][0]["calls"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(calls["unresolved"], json!([]));
+}
+
+#[test]
+fn an_incomplete_answer_says_so() {
+    let project = counter_project();
+    // The checker does not know what `lost` is, so neither call has a callee.
+    project.write(
+        "broken.hew",
+        "fn broken() {\n    let lost = missing();\n    println(f\"{lost.idle()} {lost.bump(1)}\");\n}\n",
+    );
+    let handler = project.at("counter.hew", "bump", 0);
+    let guess = project.at("broken.hew", "bump", 0);
+    for question in ["refs", "calls"] {
+        let answer = project.json(&["query", question, &handler]);
+        assert_eq!(places(&answer["unresolved"]), [guess.as_str()], "{answer}");
+        let output = project.run(&["query", question, &handler]);
+        support::assert_success(&output, question);
+        let note = String::from_utf8_lossy(&output.stderr);
+        assert!(note.contains("can be incomplete"), "{note}");
+        assert!(note.contains(&guess), "{note}");
+    }
+    let idle = project.at("counter.hew", "idle", 0);
+    let calls = project.text(&["query", "calls", &idle]);
+    assert!(
+        calls.contains("none that the compiler can confirm"),
+        "{calls}"
+    );
+}
+
+#[test]
+fn calls_that_go_through_a_trait_or_a_value_are_not_denied() {
+    let project = counter_project();
+    // `shown` reaches this method through its trait.
+    let method = project.json(&["query", "calls", &project.at("counter.hew", "show", 1)]);
+    assert_eq!(method["function"]["name"], "Reading.show");
+    assert!(caller_names(&method).is_empty());
+    assert_eq!(
+        places(&method["unresolved"]),
+        [project.at("counter.hew", "show()", 0)]
+    );
+    // `double` is handed to `map`, which calls it.
+    let double = project.json(&["query", "calls", &project.at("counter.hew", "double", 0)]);
+    assert_eq!(
+        places(&double["unresolved"]),
+        [project.at("uses.hew", "double)", 0)]
+    );
+}
+
+#[test]
+fn a_type_that_fits_a_trait_can_be_called_through_it() {
+    let project = Project::new();
+    project.write(
+        "item.hew",
+        "pub trait Read { fn read(self) -> i64; }\n\
+         pub trait Seek { fn read(self) -> i64; fn seek(self) -> i64; }\n\
+         pub type Item { v: i64; }\n\
+         impl Item { pub fn read(self) -> i64 { self.v } }\n\
+         pub fn both<T: Read>(t: T) -> i64 { t.read() }\n\
+         pub fn other<T: Seek>(t: T) -> i64 { t.read() }\n",
+    );
+    let calls = project.json(&["query", "calls", &project.at("item.hew", "read", 2)]);
+    assert!(caller_names(&calls).is_empty());
+    assert_eq!(
+        places(&calls["unresolved"]),
+        [project.at("item.hew", "read", 3)]
+    );
+}
+
+#[test]
+fn answers_leave_out_what_only_shares_the_name() {
+    let project = Project::new();
+    project.write(
+        "bag.hew",
+        "pub type Bag { items: Vec<i64>; }\n\
+         impl Bag { pub fn len(self) -> i64 { self.items.len() } }\n\
+         pub fn by() -> i64 { 1 }\n\
+         pub fn free(by: i64) -> i64 { by }\n\
+         pub fn size(bag: Bag) -> i64 { let len = bag.len(); len + \"ab\".len() }\n",
+    );
+    let calls = project.json(&["query", "calls", &project.at("bag.hew", "len", 0)]);
+    assert_eq!(caller_names(&calls), ["size"]);
+    assert_eq!(calls["unresolved"], json!([]), "{calls}");
+    let by = project.at("bag.hew", "by", 0);
+    let refs = project.json(&["query", "refs", &by]);
+    assert_eq!(places(&refs["references"]), [by.as_str()]);
+    assert_eq!(refs["unresolved"], json!([]), "{refs}");
+}
+
+#[test]
+fn uses_under_an_import_alias_are_found() {
+    let project = Project::new();
+    project.write(
+        "sums.hew",
+        "pub fn total(a: i64) -> i64 { a }\npub type Pair { x: i64; }\n",
+    );
+    project.write(
+        "aliased.hew",
+        "import app.sums.{total as sum, Pair as Two};\n\
+         fn add() -> i64 { let two = Two { x: 1 }; sum(two.x) }\n",
+    );
+    let uses = [
+        project.at("aliased.hew", "total", 0),
+        project.at("aliased.hew", "sum,", 0),
+        project.at("aliased.hew", "sum(", 0),
+        project.at("sums.hew", "total", 0),
+    ];
+    for cursor in &uses {
+        let refs = project.json(&["query", "refs", cursor]);
+        assert_eq!(places(&refs["references"]), uses, "{refs}");
+        let calls = project.json(&["query", "calls", cursor]);
+        assert_eq!(caller_names(&calls), ["add"], "{calls}");
+    }
+    let refs = project.json(&["query", "refs", &project.at("sums.hew", "Pair", 0)]);
+    assert_eq!(places(&refs["references"]).len(), 4, "{refs}");
+}
+
+#[test]
+fn a_builtin_call_is_not_a_use_of_its_namesake() {
+    let project = Project::new();
+    project.write(
+        "nap.hew",
+        "actor Cat { receive fn sleep() -> i64 { 1 } }\n\
+         fn rest() { sleep(1ms); }\n\
+         fn wake() { let c = spawn Cat; let _ = c.sleep(); }\n",
+    );
+    let handler = project.at("nap.hew", "sleep", 0);
+    let calls = project.json(&["query", "calls", &handler]);
+    assert_eq!(caller_names(&calls), ["wake"], "{calls}");
+    let builtin = project.at("nap.hew", "sleep", 1);
+    let refs = project.json(&["query", "refs", &builtin]);
+    assert_eq!(places(&refs["references"]), [builtin.as_str()], "{refs}");
+
+    project.write(
+        "round.hew",
+        "pub enum Shape { Circle { radius: i64; } Dot; }\n\
+         fn radius() -> i64 { 3 }\n\
+         fn size(s: Shape) -> i64 { match s { .Circle { radius: r } => r, .Dot => radius() } }\n",
+    );
+    let refs = project.json(&["query", "refs", &project.at("round.hew", "radius", 1)]);
+    let expected = [1, 3].map(|n| project.at("round.hew", "radius", n));
+    assert_eq!(places(&refs["references"]), expected, "{refs}");
+}
+
+#[test]
+fn a_supervisor_parameter_can_be_filled_through_wiring() {
+    let project = Project::new();
+    project.write(
+        "pools.hew",
+        "actor Base { receive fn a() -> i64 { 1 } }\n\
+         supervisor Inner(peer: Base) { strategy: one_for_one; child k: Base; }\n\
+         supervisor Outer { strategy: one_for_one; child b: Base; \
+         child i: Inner wired_to: { peer: b }; }\n",
+    );
+    let refs = project.json(&["query", "refs", &project.at("pools.hew", "peer", 0)]);
+    assert_eq!(
+        places(&refs["unresolved"]),
+        [project.at("pools.hew", "peer", 1)],
+        "{refs}"
+    );
+}
+
+#[test]
+fn names_that_are_keywords_elsewhere_are_found() {
+    let project = Project::new();
+    project.write(
+        "gate.hew",
+        "actor Gate { receive fn entry(state: i64) -> i64 { state } }\n\
+         fn pass() { let g = spawn Gate; let _ = g.entry(state: 1); }\n",
+    );
+    let calls = project.json(&["query", "calls", &project.at("gate.hew", "entry", 0)]);
+    assert_eq!(caller_names(&calls), ["pass"], "{calls}");
+    let refs = project.json(&["query", "refs", &project.at("gate.hew", "state", 0)]);
+    assert_eq!(places(&refs["references"]).len(), 3, "{refs}");
+}
+
 #[test]
 fn definition_hover_and_calls_follow_a_qualified_call() {
     let project = Project::new();

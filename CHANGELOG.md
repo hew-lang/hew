@@ -10,14 +10,148 @@
 
 ### Changed (breaking)
 
+- `frames(stream.Lines {})` refuses a line longer than 1 MiB as
+  `CodecError.FrameTooLarge`.
+- The `where` clause of a trait method binds any method that fills a trait
+  object's slot without coming from an impl of the trait, such as an inherent
+  method or another trait's method of the same name. A type that does not
+  satisfy it can no longer become a trait object of the trait.
+- A method that two traits implemented for an alias both provide is ambiguous
+  on the alias, `E_AMBIGUOUS_METHOD`, even when the alias's target has a
+  method of that name. The target's method was called instead.
+- A trait that is its own supertrait, directly or through other traits, is
+  refused with `E_SUPERTRAIT_CYCLE`, once for each group of traits that reach
+  one another, at its earliest-declared trait, naming the cycle.
+- Remote admission refuses two peers that number two same-typed `#[wire]`
+  fields or variants the other way round, with `LookupError.TypeMismatch` at
+  lookup and the incompatible-offer error at a session offer. They were
+  admitted and exchanged the values. Metadata schema fingerprints now cover
+  member keys. 0.15.0-rc1 and 0.15.0 nodes do not interoperate.
+- A service contract names each payload type by its declaration name alone,
+  and refuses one that reaches two types with one name, such as
+  `orders.Event` and `audit.Event`, with `E_WIRE_SERVICE_CONTRACT`. Adding such
+  a handler used to rename the existing payload and break existing clients.
+- An `#[offload]` or `#[blocking_on]` extern function whose parameter or result
+  is not `Send`, such as `Rc<T>`, `Weak<T>` or a record or collection holding
+  one, is refused with `E_OFFLOAD_SIGNATURE` or `E_BLOCKING_ON_SIGNATURE`
+  respectively. The job's copy was released on a blocking-pool thread while the
+  caller could still use the original, so the non-atomic count could be updated
+  from two threads at once.
 - `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
   follows from `remaining()`, and refuses header lines that other HTTP servers
   can read as different headers.
+- `std.net.http.codec` refuses a request or response with more than 256 header
+  lines as `TooLarge`, as it does a head over 64 KiB. A read loop reads every
+  line again after each read, so a client that sent thousands of short lines,
+  then a byte at a time, could use many seconds of a server's CPU.
+- `std.net.http.codec` refuses a `Content-Length` of more than 19 digits,
+  leading zeros included, as `TooLarge`. HTTP allows that padding, but a
+  client could send 65,000 zeros and make each later read check them again.
 - A remote client that the cluster has forgotten after an outage must look its
   actors up again.
+- `--locked` refuses a `hew.lock` whose local packages no longer match their
+  manifests and checksums each installed registry package on every build. On
+  Windows, a path dependency copied instead of linked may no longer hold a
+  symbolic link or junction.
+- A transport stream's `lines()` reports invalid UTF-8 as
+  `.Err(IoError.InvalidUtf8(error))` and ends, where it used to fault.
+- Decoding a finite number past the `f32` range into `f32` is
+  `.Err(DecodeError.Range)`, where it used to be `.Ok` with an infinity.
+- `gzip_decompress` returns every gzip member, and `gzip_decompress`,
+  `zlib_decompress` and `deflate_decompress` refuse bytes after the compressed
+  data as corrupt input. Trailing bytes used to be ignored. Zero padding after
+  the last gzip member is still accepted.
+- `string.to_float()` results are correctly rounded, so some values differ in
+  the last bit, and a magnitude past the `f64` range is an infinity rather
+  than a hang, a trap or NaN.
+- `stream.forward_io` fails with `IoError.TimedOut` or `IoError.Cancelled` when
+  a write stops partway, where it used to return success.
+- A QUIC stream whose send timed out or was cancelled is reset, and later
+  sends on it fail.
 
 ### Fixed
 
+- `string.to_float()` returns the correctly rounded `f64` at once for any
+  input. A long exponent such as `"1e9999999999999"` used to hang and a
+  20-digit one trapped with `IntegerOverflow`; `"0e400"` gave NaN,
+  `"5e-324"` gave zero and ordinary decimals such as `"1.1038"` could miss by
+  one bit. The accepted text is unchanged.
+- `lines()` on a file, socket or child stream yields
+  `.Err(IoError.InvalidUtf8(error))` for a line that is not UTF-8, then ends,
+  instead of faulting the reading task.
+- `frames(stream.Lines {})` stops at the first newline of each frame, so a
+  chunk of many short lines costs time linear in its length, and it waits for
+  a long line with one native search per chunk. A line longer than 1 MiB is
+  `CodecError.FrameTooLarge` instead of being buffered without limit. A 64 KiB
+  chunk of newlines took about a second.
+- `io.read_all(timeout:)` that times out, fails or is cancelled returns the
+  input it had read to standard input, so the next read starts with it. The
+  input used to be lost.
+- Decoding a finite number past the `f32` range into an `f32` is
+  `.Err(DecodeError.Range)` in every format, as an integer past its type is.
+  It used to give an infinity.
+- `compress.gzip_decompress` returns every member of a multi-member file, with
+  the output limit applied to their sum. It used to return the first member
+  only.
+- `path.basename`, `dirname`, `extension` and `stem` take time linear in the
+  path. Trailing separators, many segments or many dots made them quadratic.
+- `io.read_line(timeout:)` ends at its deadline while input keeps arriving
+  without a newline, and the part of the line already read stays for the next
+  read. A worker used to stay in the read past the deadline and past `SIGTERM`.
+- A standard input or output deadline prints as `TimedOut(0)` on every
+  platform. It carried the socket timeout code, so Windows described a stdin
+  timeout as a failed connection.
+- `stream.forward_io` returns `IoError.TimedOut` when a socket write passes its
+  deadline partway through an item, and `IoError.Cancelled` when it is
+  cancelled. It used to report success.
+- A QUIC `send` or `send_timeout` that a deadline or cancellation stops partway
+  resets the stream's send side, so later sends fail instead of following a
+  truncated item.
+- `std.net.http.codec` reads the headers once per call. Parsing a small
+  request takes about 85% fewer instructions, and a client that sends 64 KB of
+  headers and then single bytes costs a server less than half the CPU it did.
+  `request_complete` now also returns true for a message over a limit, so the
+  caller stops reading and lets `parse_request` refuse it.
+- An editor rename changes every use of a name and nothing else, or refuses
+  and says what is in the way. Renaming an actor handler, a parameter that
+  calls label, a field that a pattern names, or a method or constant used
+  inside an f-string used to leave uses behind. Renaming a parameter to the
+  name of a constant in the same function used to change what the function
+  computes. An `extern "C"` function keeps its name, because the linker looks
+  it up, unless `#[extern_symbol(name)]` gives the symbol separately.
+  In a large package, renaming a method that shares its old or new name with a
+  trait's method can take up to a minute. The editor keeps answering
+  meanwhile, and shows a message from which the rename can be cancelled.
+- `hew query refs`, `hew query calls` and "Find references" include actor
+  handler calls, argument and `spawn` labels, shorthand field patterns, uses
+  under an import alias, uses inside f-strings, and names such as `state` that
+  are keywords elsewhere. They leave out builtins that only share a name. A
+  query lists the places that could be uses but that the compiler cannot
+  confirm, in text and as `unresolved` in JSON, instead of leaving them out.
+- A recursive type alias, or a declaration that redeclares a protected prelude
+  name, in a peer file of a directory module is reported in that file instead
+  of the module's first file. The prelude refusal no longer adds an internal
+  identity error.
+- A method call on a value of a recursive type alias reports the alias instead
+  of hanging the compiler.
+- A method call on a trait of a supertrait cycle reports the method missing
+  instead of overflowing the compiler's stack.
+- A method with type parameters of its own no longer satisfies a trait method
+  that has none. A bound or trait object that relied on it is refused with
+  `E_TRAIT_BOUND` instead of failing inside the compiler.
+- `{:?}` renders a fixed array as `[1, 2, 3]`, on its own and inside records,
+  enum payloads, tuples, collections and other arrays. A record holding one
+  passed the checker and then failed to compile with `E_PHYSICAL_LOWERING`.
+- `{:?}` on a value with a part that has no structural rendering, such as a
+  record holding a callable, is refused with `E_TRAIT_BOUND` naming that part
+  and the type of this package to give `Display`. In a generic function that
+  renders a type parameter with `:?` or compares it in `assert`, the call that
+  chooses such a type is refused. Both passed the checker and failed when the
+  rendering was lowered. A failed `assert` comparison of a generic record now
+  shows its fields, not its type name.
+- `{:?}` renders a `Vec`, fixed array, `Option` or tuple of `duration` or
+  another builtin that prints through `Display`, as `[1s, 250ms]`. A `Vec` or
+  array of one was refused with `E_TRAIT_BOUND`.
 - `std.net.http.codec` no longer puts a pipelined request in the previous
   body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
   second `Host`.
@@ -26,9 +160,88 @@
   256 grants until it restarted, so later clients got `LookupError.AtCapacity`.
   It also frees them when an actor stops after its name was published again
   for another actor.
+- A supervisor restarting a group of children looks again when a child it
+  waits on finishes stopping just as the restart goes back to waiting, and
+  sends its wake-up again when the runtime could not queue it. The restart
+  could wait for good, and the program ended with "cannot finish".
+- A supervisor's stop that starts to wait just after another actor's turn
+  ended is looked at once more before the program is reported as unable to
+  finish.
+- A build rereads the manifests of every local package below the root. A
+  local package's own path dependency that moves to another directory, or
+  whose requirement or version changes, now reaches the next `hew run`,
+  `hew build` or `hew check`, and `--locked` refuses the old `hew.lock` as
+  `hew pkg install --locked` does. A build used to keep the package the lock
+  had linked. A build judges registry packages by their copies in
+  `.hew/packages`, so it still works after the package cache is cleared, and
+  replaces a copy edited since the install. A registry copy that has lost its
+  provenance is reinstalled from the package cache, checked against the
+  checksum in `hew.lock`; the build used to refuse it.
+- Each build writes its intermediate objects to a directory of its own.
+  Outputs that share a stem, such as `program.one` and `program.two`, used to
+  share `program.o`, so one build could delete an object that `--emit-obj` had
+  written and concurrent builds could link each other's program. An
+  interrupted build removes the directory.
 - `runInWorker` in `@hew-lang/wasm-host` starts a queued run's time limit when
   that run starts, so a run no longer pays for the one ahead of it. Runs that
   share a thread or worker now take turns.
+- **The Windows installer keeps your PATH entries as they are.** It wrote out
+  entries such as `%USERPROFILE%\bin` as fixed folders. Running it again when
+  Hew is installed now adds Hew to your PATH if it is missing.
+- A `var self` method call in a `select` arm, on a parameter, a vector
+  element, a map value or a nested element, and an indexed write through a
+  `#[resource]` key held in a variable (`entries[key].push(3)`), no longer
+  stops the compiler with an internal error.
+- A `match`, `if let` or `let … else` on a borrowed enum or `Option` whose
+  payload is a collection of values with no copy no longer stops the
+  compiler with an internal error when an arm names an element or loops over
+  the collection.
+- Closing a monitor just as its node reconnects no longer leaves the peer
+  counting a watcher that is gone. The close could be sent before the
+  monitor's repeated registration, which nothing then took back.
+- **Registry packages with Rust code compile once.** Every `hew run` compiled
+  their crate and all its dependencies again. When the installed Rust version is
+  wrong, the error now names a fix you can apply. The first build says
+  that it is compiling the crate, and Cargo's own output appears only if it
+  fails. For a crate of your own, Cargo's output appears as it is written.
+- A copy of a record, tuple or other value that holds an `Rc` or `Weak` stays
+  a holder until its own scope ends. With `{ let b = a; }`, `a` used to be
+  emptied at the copy, so `strong_count()` read one too few, `Weak.upgrade()`
+  gave `.None` while `a` was still in scope and a resource closed early.
+  A value handed to a `consume` parameter, a collection, a `match` on its
+  enum variant or back to its own variable, and one whose copy runs an
+  authored `Clone`, still moves at its last use. A tuple, record,
+  nested-payload or `let` pattern copies the parts it binds, and the
+  variable keeps its value until its scope ends.
+- A record literal evaluates its `..base` before its fields, wherever the base
+  is written, as `hew fmt` writes it. `Q { ..q, a: { q.b = 99; 7 } }` used to
+  read `q` after the field and carry `99`. A base moved out of a variable
+  that a field assigns keeps the value the variable had.
+- A call no longer copies an argument because a later argument is a call or
+  names another variable: `inspect(p, text)` and `read(t, one())` lend `p`
+  and `t` instead of running their authored `Clone`. A later argument that
+  changes the first one still leaves the call the value it was given.
+- A variable passed to a `consume` parameter, declared or inferred, moves
+  after the arguments that read it, so `eat(d, d.n)` runs no `Clone` and
+  `v = grow(v, v.len())` grows the vector in place. One that a later
+  argument changes, as in `eat(v, v.pop())`, is passed as it was, and so is
+  actor state, which a call may change without naming it.
+- A consuming trait method called on a generic or `dyn` receiver may read the
+  receiver in its arguments, as on a concrete type:
+  `request.respond(request.label())` no longer reports a use after move.
+- A destructuring `for` loop such as `for (k, v) in pairs` copies each item
+  at most once, and not at all when it consumes the collection. It used to
+  run an authored `Clone` two or three times per item.
+- Reading a field of a vector element or map value, or calling a borrowing
+  method on one, no longer runs the element's authored `Clone`: `v[0].n`,
+  `m[k].n` and `v[0].show()` lend the element as 0.14.0 did. A read whose
+  value is kept still copies it once.
+- A vector repeat `[x; n]` moves a temporary `x`, or a variable read for the
+  last time, into its last element, so it runs an authored `Clone` `n - 1`
+  times rather than `n`.
+- Reading a field of an element that holds an `Rc`, or calling a borrowing
+  method on one, no longer copies the element: `v[0].r.strong_count()` counts
+  the holders the program made, not one more.
 
 ## [0.15.0-rc1] - 2026-12-27
 
@@ -231,6 +444,21 @@
 
 ### Fixed
 
+- A seed keeps reconnecting when its connection drops while a second
+  connection to the same node is being admitted and that admission then
+  fails. The failed admission used to restore the dropped connection as live,
+  so discovery waited on it until the process restarted.
+- A remote monitor or link survives a peer that reconnects at the same
+  session just as its old connection is being torn down. The observation used
+  to stay with the old connection, and the target's exit never reached the
+  watcher while the new connection stayed up.
+- A filtered `Node.lookup` treats a peer that answers with an invalid grant
+  as declining and waits for the publisher's grant. One faulty peer used to
+  fail the whole lookup.
+- A call still waiting on a peer when its own node stops reports
+  `ConnectionDropped`. The peer forgets the caller's grant once the stopping
+  node announces its leave, and its `Unauthorized` refusal could reach the
+  caller first.
 - An actor that calls `unlink` no longer crashes from that link when the target
   had already crashed. The notice could be queued behind the running handler
   and arrive after it.

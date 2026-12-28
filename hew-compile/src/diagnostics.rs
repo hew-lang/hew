@@ -351,7 +351,9 @@ impl fmt::Display for FrontendFailure {
 
 impl std::error::Error for FrontendFailure {}
 
-pub(crate) fn is_warning_diagnostic(d: &FrontendDiagnostic) -> bool {
+/// Whether a diagnostic leaves the program accepted.
+#[must_use]
+pub fn is_warning_diagnostic(d: &FrontendDiagnostic) -> bool {
     match &d.kind {
         FrontendDiagnosticKind::Type(e) => e.severity == hew_types::error::Severity::Warning,
         FrontendDiagnosticKind::Parse(e) => e.severity == hew_parser::Severity::Warning,

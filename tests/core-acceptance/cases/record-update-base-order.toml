@@ -1,0 +1,26 @@
+[[case]]
+id = "record-update-base-order"
+intent = "A record literal evaluates its base before its fields, wherever the base is written."
+source = "cases/record-update-base-order.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+first base
+first b
+first a
+2 1 30
+middle base
+middle b
+middle a
+2 1 30
+last base
+last b
+last a
+2 1 30
+7 2 3 99
+7 2 3 99
+"""
+exit = 0

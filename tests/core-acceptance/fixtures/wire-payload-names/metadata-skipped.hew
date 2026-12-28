@@ -1,0 +1,16 @@
+import orders;
+import audit;
+
+// The metadata schema leaves out a skipped field, as a service contract does.
+#[wire]
+type Carrier {
+    order: orders.Event @1;
+    #[serial(skip)]
+    cache: Option<audit.Event> @2;
+}
+
+const CARRIER: MetaKey<Carrier> = MetaKey.new();
+
+fn main() {
+    println("ok");
+}

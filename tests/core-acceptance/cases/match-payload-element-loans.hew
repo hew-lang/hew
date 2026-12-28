@@ -1,0 +1,182 @@
+// A match on a borrowed value whose payload is a collection of values with no
+// copy can name an element of the payload, or loop over it, on every exit:
+// the normal end, a fault, an early return and a recovered fault.
+
+#[resource]
+type File {
+    id: i64;
+}
+
+impl File {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+
+    fn n(self) -> i64 {
+        self.id
+    }
+}
+
+trait Sized {
+    fn n(self) -> i64;
+}
+
+impl Sized for File {
+    fn n(self) -> i64 {
+        self.id
+    }
+}
+
+enum Tree {
+    Leaf(File);
+    Node(Vec<Tree>);
+}
+
+enum Group<T> {
+    Many(Vec<T>);
+    Zero;
+}
+
+type Shelf {
+    files: Vec<File>;
+}
+
+actor Store {
+    var held: Option<Vec<File>>;
+
+    receive fn total() -> i64 {
+        match held {
+            .Some(files) => {
+                var sum = 0;
+                for file in files {
+                    sum += file.n();
+                }
+                sum
+            }
+            .None => 0,
+        }
+    }
+}
+
+fn file(id: i64) -> File {
+    File { id: id }
+}
+
+fn sum(t: Tree) -> i64 {
+    match t {
+        .Leaf(x) => x.id,
+        .Node(kids) => {
+            var total = 0;
+            for kid in kids {
+                total += sum(kid);
+            }
+            total
+        }
+    }
+}
+
+fn first(g: Option<Vec<File>>) -> i64 {
+    match g {
+        .Some(v) => {
+            let x = v[0];
+            x.n()
+        }
+        .None => 0,
+    }
+}
+
+fn if_let(g: Option<Vec<File>>) -> i64 {
+    var s = 0;
+    if let .Some(v) = g {
+        for x in v {
+            s += x.n();
+        }
+    }
+    s
+}
+
+fn let_else(g: Option<Vec<File>>) -> i64 {
+    let .Some(v) = g else {
+        return 0;
+    };
+    var s = 0;
+    for x in v {
+        s += x.n();
+    }
+    s
+}
+
+fn early(g: Option<Vec<File>>, leave: bool) -> i64 {
+    match g {
+        .Some(v) => {
+            let x = v[0];
+            if leave {
+                return 5;
+            }
+            x.id
+        }
+        .None => 0,
+    }
+}
+
+fn field(shelf: Option<Shelf>) -> i64 {
+    match shelf {
+        .Some(s) => {
+            let x = s.files[1];
+            x.n()
+        }
+        .None => 0,
+    }
+}
+
+fn lookup(m: HashMap<string, Shelf>) -> i64 {
+    match m.get("a") {
+        .Some(s) => {
+            let x = s.files[0];
+            x.n()
+        }
+        .None => 0,
+    }
+}
+
+fn recovered(g: Option<Vec<File>>) -> i64 {
+    scope {
+        match g {
+            .Some(v) => {
+                let x = v[0];
+                x.n()
+            }
+            .None => 0,
+        }
+    } handle failure { 9 }
+}
+
+fn generic<T: Sized>(g: Group<T>) -> i64 {
+    match g {
+        .Many(v) => {
+            var s = 0;
+            for x in v {
+                s += x.n();
+            }
+            s
+        }
+        .Zero => 0,
+    }
+}
+
+fn main() {
+    println(f"tree {sum(Tree.Node([Tree.Leaf(file(1)), Tree.Leaf(file(2))]))}");
+    println(f"first {first(.Some([file(3), file(4)]))}");
+    println(f"if let {if_let(.Some([file(5), file(6)]))}");
+    println(f"let else {let_else(.Some([file(7)]))}");
+    println(f"early {early(.Some([file(8)]), true)}");
+    println(f"field {field(.Some(Shelf { files: [file(9), file(10)] }))}");
+    var m: HashMap<string, Shelf> = HashMap.new();
+    m.insert("a", Shelf { files: [file(11)] });
+    println(f"lookup {lookup(m)}");
+    println(f"recovered {recovered(.Some([file(12)]))}");
+    println(f"generic {generic(Group.Many([file(13), file(14)]))}");
+    let store = spawn Store { held: .Some([file(15), file(16)]) };
+    println(f"actor {store.total().expect("total")}");
+    println("end");
+}

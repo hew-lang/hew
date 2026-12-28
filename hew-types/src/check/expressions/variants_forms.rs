@@ -97,17 +97,155 @@ impl Checker {
 
     /// Whether `ty` has a structural rendering: a value `f"{v:?}"` can spell
     /// from its own parts.
-    ///
-    /// A pending inference variable defers - the surrounding inference
-    /// reports its own error, and a resolved type reaches physical MIR, which
-    /// verifies the recipe it builds. A user declaration renders through its
-    /// declared fields; a compiler carrier renders only when its builtin
-    /// identity says it has structure.
     pub(in crate::check) fn renders_structurally(&mut self, ty: &Ty) -> bool {
-        self.subst
-            .resolve(ty)
-            .materialize_literal_defaults()
-            .renders_structurally()
+        let resolved = self.subst.resolve(ty).materialize_literal_defaults();
+        self.first_unrendered(&resolved).is_none()
+    }
+
+    /// The first part of `ty` that `:?` cannot spell, with the type this
+    /// package would give `Display`.
+    fn first_unrendered(&mut self, ty: &Ty) -> Option<Unrendered> {
+        let mut walk = RenderWalk::default();
+        let found = self.unrendered_part(ty, None, &mut walk);
+        if found.is_none() {
+            self.structurally_rendered.extend(walk.done);
+        }
+        found
+    }
+
+    /// The first part of `ty` that `:?` cannot spell, at any depth, with the
+    /// innermost type holding it that this package can give `Display`.
+    ///
+    /// A part with `Display` renders through it, as rendering selects it at
+    /// every depth, so only each part's own head is tested here and its
+    /// arguments are left to the walk. A user declaration renders through its
+    /// fields and variant payloads at this instance, so a field that cannot
+    /// render is reported here rather than when the rendering is lowered. A
+    /// type parameter is checked at each instantiation instead (see
+    /// [`Self::require_structural_render`]). A pending inference variable
+    /// defers; the surrounding inference reports its own error.
+    ///
+    /// Each declaration instance is walked once per check. One met again on
+    /// the current path adds nothing; one finished earlier in this walk adds
+    /// nothing either, as any part that cannot render ends the whole walk; and
+    /// a walk that finds every part renders remembers its instances. A declaration that reaches itself at ever larger arguments,
+    /// such as `P<T>` holding a `P<(T, T)>`, has only its arguments checked
+    /// once it has grown [`GROWTH_LIMIT`] times on the path, so the walk ends;
+    /// such a type is refused for its growing instantiation anyway.
+    fn unrendered_part(
+        &mut self,
+        ty: &Ty,
+        holder: Option<&Ty>,
+        walk: &mut RenderWalk,
+    ) -> Option<Unrendered> {
+        if matches!(ty, Ty::Var(_) | Ty::Error) || self.implements_display(ty) {
+            return None;
+        }
+        let unrendered = |owner: Option<&Ty>| {
+            Some(Unrendered {
+                part: ty.clone(),
+                owner: owner.cloned(),
+            })
+        };
+        let owned = self.package_owns(ty).then_some(ty);
+        let holder = owned.or(holder);
+        let members: Vec<Ty> = match ty {
+            Ty::Tuple(members) => members.clone(),
+            Ty::Array(element, _) => vec![(**element).clone()],
+            Ty::Named {
+                head: crate::TypeHead::Param(_),
+                ..
+            } => Vec::new(),
+            Ty::Named { head, .. } if head.is_actor() => return unrendered(holder),
+            Ty::Named {
+                head: crate::TypeHead::Builtin(builtin),
+                args,
+            } => {
+                if !builtin.renders_structurally() {
+                    return unrendered(holder);
+                }
+                args.clone()
+            }
+            Ty::Named {
+                head: crate::TypeHead::Nominal(nominal),
+                args,
+            } => {
+                if self.structurally_rendered.contains(ty)
+                    || walk.done.contains(ty)
+                    || walk.visiting.contains(ty)
+                    || self.opaque_type_ids.contains(&nominal.id)
+                {
+                    return None;
+                }
+                let def = self.type_defs.get(&nominal.id)?;
+                if matches!(def.kind, TypeDefKind::Actor | TypeDefKind::Supervisor) {
+                    return unrendered(holder);
+                }
+                let size = type_size(ty);
+                let growth = walk
+                    .visiting
+                    .iter()
+                    .filter(|seen| {
+                        matches!(seen, Ty::Named { head: crate::TypeHead::Nominal(other), .. }
+                            if other.id == nominal.id)
+                            && type_size(seen) < size
+                    })
+                    .count();
+                if growth >= GROWTH_LIMIT {
+                    args.clone()
+                } else {
+                    let params = def.type_params.clone();
+                    let declared: Vec<Ty> = def
+                        .fields
+                        .values()
+                        .chain(def.variants.values().flat_map(|variant| match variant {
+                            VariantDef::Unit => Vec::new(),
+                            VariantDef::Tuple(payload) => payload.iter().collect(),
+                            VariantDef::Struct(fields) => fields.iter().map(|(_, ty)| ty).collect(),
+                        }))
+                        .cloned()
+                        .collect();
+                    self.structural_render_visits += 1;
+                    walk.visiting.push(ty.clone());
+                    let found = declared.iter().find_map(|member| {
+                        let member = self
+                            .instantiate_type_def_member(member, &params, args)
+                            .materialize_literal_defaults();
+                        self.unrendered_part(&member, holder, walk)
+                    });
+                    walk.visiting.pop();
+                    if found.is_none() {
+                        walk.done.insert(ty.clone());
+                    }
+                    return found;
+                }
+            }
+            Ty::Named { args, .. } => args.clone(),
+            leaf if leaf.renders_structurally() => Vec::new(),
+            _ => return unrendered(holder),
+        };
+        members
+            .iter()
+            .find_map(|member| self.unrendered_part(member, holder, walk))
+    }
+
+    /// Whether this package declares `ty`, so it may write `impl Display` for
+    /// it.
+    fn package_owns(&self, ty: &Ty) -> bool {
+        let Ty::Named {
+            head: crate::TypeHead::Nominal(nominal),
+            ..
+        } = ty
+        else {
+            return false;
+        };
+        let (Some(owner), Some(site)) = (
+            self.defs.module(nominal.id.declaration()),
+            self.scope_site(),
+        ) else {
+            return false;
+        };
+        self.defs.same_package(owner, site.file)
     }
 
     /// Verify that `ty` renders under `:?`.
@@ -115,24 +253,58 @@ impl Checker {
     /// `f"{v:?}"` reaches here only when `v` has no `Display` impl to defer
     /// to, so this is the structural half of the same admission.
     pub(in crate::check) fn require_structural_render(&mut self, ty: &Ty, span: &Span) {
-        if self.renders_structurally(ty) {
-            return;
+        let resolved = self.subst.resolve(ty).materialize_literal_defaults();
+        self.require_instance_render(&resolved, span);
+        if let Some(error) = self.structural_render_error(&resolved, span) {
+            self.errors.push(error);
         }
-        let rendered = self
-            .subst
-            .resolve(ty)
-            .materialize_literal_defaults()
-            .user_facing()
-            .to_string();
-        self.report_error(
-            TypeErrorKind::BoundsNotSatisfied,
-            span,
-            format!(
-                "type `{rendered}` has no structural rendering (`:?` renders \
-scalars, strings, tuples, records, enums, `Vec` and `HashMap`; anything \
-else needs `impl Display for {rendered}`)"
-            ),
+    }
+
+    /// Owe a structural rendering of `ty` at each instantiation, when a type
+    /// parameter or a pending inference variable decides its parts.
+    pub(in crate::check) fn require_instance_render(&mut self, ty: &Ty, span: &Span) {
+        if ty.has_type_parameters() || ty.has_inference_var() {
+            self.record_generic_requirement(
+                super::super::types::GenericRequirementKind::StructuralRender,
+                ty,
+                span,
+            );
+        }
+    }
+
+    /// The refusal of `:?` on `ty` at `span`, when a part of it cannot render.
+    pub(in crate::check) fn structural_render_error(
+        &mut self,
+        resolved: &Ty,
+        span: &Span,
+    ) -> Option<TypeError> {
+        let Unrendered { part, owner } = self.first_unrendered(resolved)?;
+        let rendered = resolved.user_facing().to_string();
+        let inner = if part == *resolved {
+            String::new()
+        } else {
+            format!(" because it holds `{}`", part.user_facing())
+        };
+        let remedy = owner.map_or_else(
+            || {
+                "anything else needs a type of your own that holds it and implements `Display`"
+                    .to_string()
+            },
+            |owner| {
+                format!(
+                    "anything else needs `impl Display for {}`",
+                    owner.user_facing()
+                )
+            },
         );
+        Some(TypeError::new(
+            TypeErrorKind::BoundsNotSatisfied,
+            span.clone(),
+            format!(
+                "type `{rendered}` has no structural rendering{inner} (`:?` renders \
+scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {remedy})"
+            ),
+        ))
     }
 
     /// Verify that `ty` has a `Display` impl reachable by f-string
@@ -1035,4 +1207,34 @@ else needs `impl Display for {rendered}`)"
     pub(super) fn ty_is_substrate_handle(ty: &Ty) -> bool {
         matches!(ty, Ty::Named { head: crate::TypeHead::Builtin(builtin), .. } if builtin.is_substrate_handle())
     }
+}
+
+/// How many times one declaration may grow on a render walk's path before
+/// only its arguments are checked.
+const GROWTH_LIMIT: usize = 4;
+
+/// A structural render walk: the declaration instances on its current path,
+/// and those it has finished.
+#[derive(Default)]
+struct RenderWalk {
+    visiting: Vec<Ty>,
+    done: HashSet<Ty>,
+}
+
+/// The number of type constructors in `ty`, which a growing instantiation
+/// raises at each step.
+fn type_size(ty: &Ty) -> usize {
+    let size = std::cell::Cell::new(1);
+    ty.any_child(&|child| {
+        size.set(size.get() + type_size(child));
+        false
+    });
+    size.get()
+}
+
+/// A part `:?` cannot spell, and the innermost type holding it that the
+/// package can give `Display`.
+struct Unrendered {
+    part: Ty,
+    owner: Option<Ty>,
 }

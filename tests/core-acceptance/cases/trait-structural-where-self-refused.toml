@@ -1,0 +1,13 @@
+[[case]]
+id = "trait-structural-where-self-refused"
+intent = "A trait method's `where Self: Send` binds an inherent method that fills the `dyn` slot structurally: a type that is not `Send` is refused at the coercion."
+source = "cases/trait-structural-where-self-refused.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 19
+column = 24

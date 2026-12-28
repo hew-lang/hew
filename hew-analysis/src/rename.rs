@@ -496,6 +496,15 @@ pub fn plan_rename_with_output(
     if !conflicts.is_empty() {
         return Err(RenameError::Conflicts { conflicts });
     }
+    if is_local {
+        // A parameter's name is also the label its callers write. A label
+        // binds nothing, so no name around it conflicts.
+        spans.extend(crate::identity::argument_label_spans(
+            output,
+            parse_result,
+            &spans,
+        ));
+    }
     Ok(spans
         .into_iter()
         .filter(|span| source.get(span.start..span.end) == Some(name.as_str()))

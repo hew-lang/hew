@@ -1,0 +1,108 @@
+[[case]]
+id = "vec-into-iter-clone-counts"
+intent = "into_iter moves each item while the cursor is the only holder, and copies each item taken once, when it is yielded, while another holder is alive."
+source = "cases/vec-into-iter-clone-counts.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+next
+case1 used later, all taken
+  clone 1
+  got 101 tags 2
+  clone 2
+  got 102 tags 2
+  clone 3
+  got 103 tags 2
+  clone 4
+  got 104 tags 2
+  clone 5
+  got 105 tags 2
+  source 5 1 tags 1
+case2 used later, two of five taken
+  clone 1
+  got 101 tags 2
+  clone 2
+  got 102 tags 2
+  source 5 1
+case3 not used later
+  got 1 tags 2
+  got 2 tags 2
+  got 3 tags 2
+  got 4 tags 2
+  got 5 tags 2
+case4 dropped halfway
+  clone 1
+  got 101 tags 2
+  clone 2
+  got 102 tags 2
+  discard 5
+  got 3 tags 2
+  got 4 tags 2
+  got 5 tags 2
+case5 no authored Clone, source used later
+  got 1 changed, source one two
+case6 for over into_iter, source used later
+  clone 1
+  got 101
+  clone 2
+  got 102
+  clone 3
+  got 103
+  clone 4
+  got 104
+  clone 5
+  got 105
+  source 5
+next_back
+case1 used later, all taken
+  clone 5
+  got 105 tags 2
+  clone 4
+  got 104 tags 2
+  clone 3
+  got 103 tags 2
+  clone 2
+  got 102 tags 2
+  clone 1
+  got 101 tags 2
+  source 5 1 tags 1
+case2 used later, two of five taken
+  clone 5
+  got 105 tags 2
+  clone 4
+  got 104 tags 2
+  source 5 1
+case3 not used later
+  got 5 tags 2
+  got 4 tags 2
+  got 3 tags 2
+  got 2 tags 2
+  got 1 tags 2
+case4 dropped halfway
+  clone 5
+  got 105 tags 2
+  clone 4
+  got 104 tags 2
+  discard 5
+  got 3 tags 2
+  got 2 tags 2
+  got 1 tags 2
+case5 no authored Clone, source used later
+  got 2 changed, source one two
+case6 for over into_iter, source used later
+  clone 1
+  got 101
+  clone 2
+  got 102
+  clone 3
+  got 103
+  clone 4
+  got 104
+  clone 5
+  got 105
+  source 5
+"""
+exit = 0

@@ -257,6 +257,8 @@ const RULES: &[Rule] = &[
     rule("tools/downstream/", &[], Tests::None),
     rule("scripts/tests/", &[], Tests::None),
     rule("scripts/miri-tests.sh", &[], Tests::None),
+    rule("scripts/pre-commit-fmt.sh", &[], Tests::None),
+    rule("scripts/pre-push-ci-preflight.sh", &[], Tests::None),
     rule("scripts/check-reference-links.py", &[Docs], Tests::None),
     rule("scripts/check-", &[], Tests::None),
     rule(".github/ISSUE_TEMPLATE/", &[], Tests::None),

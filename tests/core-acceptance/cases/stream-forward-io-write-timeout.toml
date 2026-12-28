@@ -1,0 +1,10 @@
+[[case]]
+id = "stream-forward-io-write-timeout"
+intent = "`stream.forward_io` returns `IoError.TimedOut` when a socket write passes its deadline partway through an item, rather than reporting success."
+source = "cases/stream-forward-io-write-timeout.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "forward failed: TimedOut(0)\n"
+exit = 0

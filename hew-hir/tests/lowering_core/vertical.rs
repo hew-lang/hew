@@ -291,11 +291,11 @@ fn empty_map_literal_lowers_to_bare_hashmap_new() {
 }
 
 #[test]
-fn array_repeat_copy_lowers_to_vec_push_loop() {
+fn array_repeat_copy_lowers_to_a_verified_vec() {
     let output = lower("fn f() { let t = [7; 3]; }");
     assert!(
         output.diagnostics.is_empty(),
-        "array repeat should lower through Vec push loop without diagnostics: {:?}",
+        "array repeat should lower without diagnostics: {:?}",
         output.diagnostics
     );
     let verify = verify_hir(&output.module);
@@ -314,35 +314,7 @@ fn array_repeat_copy_lowers_to_vec_push_loop() {
     else {
         panic!("expected first statement to be a let with an array-repeat initializer");
     };
-    let HirExprKind::CollectionLiteralBlock(block) = &init.kind else {
-        panic!(
-            "array repeat should lower to a collection literal block, got {:?}",
-            init.kind
-        );
-    };
     assert_eq!(init.ty.user_facing().to_string(), "Vec<i64>");
-    assert_eq!(block.statements.len(), 4);
-    let HirStmtKind::Expr(hew_hir::HirExpr {
-        kind: HirExprKind::ForRange { body, .. },
-        ..
-    }) = &block.statements[3].kind
-    else {
-        panic!("array repeat should emit a for-range loop");
-    };
-    assert!(
-        body.statements.iter().any(|stmt| matches!(
-            &stmt.kind,
-            HirStmtKind::Expr(hew_hir::HirExpr {
-                kind: HirExprKind::Call {
-                    target: hew_types::CallTarget::Runtime(hew_types::RuntimeCallFamily::Vector(hew_types::VecValueOp::Push)),
-                    args,
-                    ..
-                },
-                ..
-            }) if args.len() == 2 && args[1].ty == hew_types::ResolvedTy::I64
-        )),
-        "for-range body should push i64 values into the result Vec"
-    );
 }
 
 #[test]

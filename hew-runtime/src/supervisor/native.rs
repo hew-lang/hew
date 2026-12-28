@@ -1762,10 +1762,7 @@ mod tests {
         }
     }
 
-    /// Restart the child from this thread. The supervisor's own dispatch
-    /// restarts one serialized with the signal that its stop finished. Here
-    /// that signal can arrive while this thread holds the group and find
-    /// nothing to resume, so it is sent again once the group is back.
+    /// Restart the child from this thread, off the supervisor's own turn.
     ///
     /// # Safety
     /// `parent` is live and pinned by the caller.
@@ -1776,14 +1773,12 @@ mod tests {
     ) -> FaultRuling {
         // SAFETY: forwarded from this function's contract.
         unsafe {
-            let ruling = restart::restart_children_for_strategy(
+            restart::restart_children_for_strategy(
                 parent,
                 STRATEGY_ONE_FOR_ONE,
                 RestartChildRole::Actor(identity),
                 record,
-            );
-            super::super::signal_group_restart((*parent).local_pid_id);
-            ruling
+            )
         }
     }
 

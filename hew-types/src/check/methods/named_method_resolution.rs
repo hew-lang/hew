@@ -101,7 +101,9 @@ impl Checker {
     }
 
     /// The type whose methods answer a call on an alias that has no such method
-    /// of its own. `None` when the receiver is no alias or answers itself.
+    /// of its own. `None` when the receiver is no alias or answers itself. An
+    /// alias whose own trait methods are ambiguous answers itself, so the
+    /// ambiguity is reported rather than settled by the target's methods.
     pub(in crate::check) fn method_alias_target(
         &mut self,
         receiver: &Ty,
@@ -135,9 +137,9 @@ impl Checker {
                     method,
                 )
                 .is_some()
-                    || matches!(
+                    || !matches!(
                         self.select_method(&current, method),
-                        MethodSelection::Unique(..)
+                        MethodSelection::Missing
                     )
             };
             if answers {

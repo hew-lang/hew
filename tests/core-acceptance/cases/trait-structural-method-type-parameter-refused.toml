@@ -1,0 +1,19 @@
+[[case]]
+id = "trait-structural-method-type-parameter-refused"
+intent = "A method that declares its own type parameter does not satisfy a trait method that declares none, as a bound or as a trait object."
+source = "cases/trait-structural-method-type-parameter-refused.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 22
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TYPE_MISMATCH"
+line = 23
+column = 22

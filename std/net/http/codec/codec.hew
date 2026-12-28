@@ -293,20 +293,20 @@ fn authority_with_port(authority: string, scheme: string) -> string {
 // ── Response parsing ──────────────────────────────────────────────────
 /// Whether `raw` has exceeded a size bound and the read loop must STOP and fail
 /// closed (F2). True when the buffered bytes exceed the total ceiling, the head
-/// exceeds the header ceiling (even before a terminator is seen), or the declared
-/// `Content-Length` exceeds the body ceiling. The response read loop checks this
-/// each iteration so a malicious server cannot OOM the client with an unbounded
-/// head/body or an enormous `Content-Length`.
+/// exceeds the header ceiling or 256 header lines (even before a terminator is
+/// seen), or the declared `Content-Length` exceeds the body ceiling. The response
+/// read loop checks this each iteration so a malicious server cannot OOM the
+/// client with an unbounded head/body or an enormous `Content-Length`.
 pub fn response_over_limit(raw: string) -> bool {
     if raw.byte_len() > CLIENT_MAX_RESPONSE_BYTES {
         return true;
     }
     let sep = match raw.find("\r\n\r\n") {
         .Some(i) => i,
-        .None => return raw.byte_len() > CLIENT_MAX_HEADER_BYTES,
+        .None => return raw.byte_len() > CLIENT_MAX_HEADER_BYTES || open_head_has_too_many_lines(raw),
     };
     let head = raw[0..sep];
-    if head.byte_len() > CLIENT_MAX_HEADER_BYTES {
+    if head.byte_len() > CLIENT_MAX_HEADER_BYTES || has_more_line_ends(head, HEADER_LINE_LIMIT) {
         return true;
     }
     let declared = declared_content_length(header_section_of(head));

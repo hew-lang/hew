@@ -294,6 +294,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_SPAWN_LAMBDA_SYNTAX_REMOVED`](E_SPAWN_LAMBDA_SYNTAX_REMOVED.md)                 | A lambda actor used the removed `spawn (...) => ...` form.                                                                |
 | [`E_SPAWN_PAREN_ARGS`](E_SPAWN_PAREN_ARGS.md)                                       | `spawn` passed an actor's state in parentheses.                                                                           |
 | [`E_STRING_INDEX_ASSIGN`](E_STRING_INDEX_ASSIGN.md)                                 | A string was changed by assigning to an index or range.                                                                   |
+| [`E_SUPERTRAIT_CYCLE`](E_SUPERTRAIT_CYCLE.md)                                       | A trait is, directly or through others, its own supertrait.                                                               |
 | [`E_SUPERVISOR_BACKOFF_TYPE`](E_SUPERVISOR_BACKOFF_TYPE.md)                         | A supervisor's `backoff:` clause is not a restart backoff policy.                                                         |
 | [`E_SUPERVISOR_CHILD_NOT_SUPERVISABLE`](E_SUPERVISOR_CHILD_NOT_SUPERVISABLE.md)     | A supervisor child names a type that is neither an actor nor a supervisor.                                                |
 | [`E_SUPERVISOR_CYCLE`](E_SUPERVISOR_CYCLE.md)                                       | Supervisors supervise each other in a loop.                                                                               |

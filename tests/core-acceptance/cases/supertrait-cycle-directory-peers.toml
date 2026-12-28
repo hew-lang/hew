@@ -1,0 +1,21 @@
+[[case]]
+id = "supertrait-cycle-directory-peers"
+intent = "A supertrait cycle and a recursive alias in peer files of one directory module are each reported in the declaring file, not the module's first file."
+source = "fixtures/supertrait-cycle-directory-peers/main.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_SUPERTRAIT_CYCLE"
+line = 3
+column = 1
+file = "shapes/left.hew"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 4
+column = 1
+file = "shapes/right.hew"

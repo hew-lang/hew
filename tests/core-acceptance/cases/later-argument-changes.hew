@@ -94,6 +94,116 @@ fn early_break() -> string {
     f"{out} then {s}"
 }
 
+// A variable passed to a `consume` parameter keeps the value it had when a
+// later argument changes it in place, with no block around the change.
+type Tag {
+    id: i64;
+}
+
+impl Clone for Tag {
+    fn clone(self) -> Tag {
+        println(f"clone {self.id}");
+        Tag { id: self.id + 100 }
+    }
+}
+
+type Pile {
+    items: Vec<i64>;
+}
+
+impl Pile {
+    fn spend(consume self, k: i64) -> string {
+        f"{self.items.len()}/{k}"
+    }
+}
+
+trait Spend {
+    fn sp(consume self, k: i64) -> string;
+}
+
+impl Spend for Pile {
+    fn sp(consume self, k: i64) -> string {
+        f"{self.items.len()}/{k}"
+    }
+}
+
+impl Count {
+    fn spend(consume self, k: i64) -> string {
+        f"{self.n}/{k}"
+    }
+}
+
+fn eat_count(consume c: Count, k: i64) -> string {
+    f"{c.n}/{k}"
+}
+
+fn eat_vec(consume v: Vec<i64>, k: i64) -> string {
+    f"{v.len()}/{k}"
+}
+
+fn eat_tags(consume v: Vec<Tag>, k: i64) -> string {
+    f"{v.len()}/{k}"
+}
+
+fn eat_unit(consume v: Vec<i64>, k: ()) -> string {
+    f"{v.len()}"
+}
+
+fn eat_map(consume m: HashMap<string, i64>, k: Option<i64>) -> string {
+    f"{m.len()}/{k ?? -1}"
+}
+
+fn eat_set(consume s: HashSet<i64>, k: bool) -> string {
+    f"{s.len()}/{k}"
+}
+
+fn eat_spend<T: Spend>(consume t: T, k: i64) -> string {
+    t.sp(k)
+}
+
+fn stash(v: Vec<i64>, k: i64) -> Vec<i64> {
+    println(f"stash {k}");
+    v
+}
+
+fn consumed_forms() {
+    var a = [1, 2, 3];
+    println(f"consume pop {eat_vec(a, a.pop())}");
+    var b = [1, 2, 3];
+    println(f"consume remove {eat_vec(b, b.remove(0))}");
+    var f = [1, 2, 3];
+    println(f"consume arith {eat_vec(f, f.pop() + 0)}");
+    var c = [1, 2, 3];
+    println(f"consume clear {eat_unit(c, c.clear())}");
+    var p = [1, 2, 3];
+    println(f"consume push {eat_unit(p, p.push(4))}");
+    var m: HashMap<string, i64> = HashMap.new();
+    m.insert("a", 1);
+    println(f"consume map remove {eat_map(m, m.remove("a"))}");
+    var set: HashSet<i64> = HashSet.new();
+    println(f"consume set insert {eat_set(set, set.insert(4))}");
+    var w = Pile { items: [1, 2] };
+    println(f"consume field pop {eat_vec(w.items, w.items.pop())}");
+    var t = [Tag { id: 1 }, Tag { id: 2 }];
+    println(f"consume authored pop {eat_tags(t, t.pop().id)}");
+    var n = Count { n: 1 };
+    println(f"consume var self {eat_count(n, n.step())}");
+    var r = Count { n: 5 };
+    println(f"consume receiver {r.spend(r.step())}");
+    var d = Pile { items: [1, 2, 3] };
+    println(f"consume receiver field {d.spend(d.items.pop())}");
+    var e = Pile { items: [1, 2, 3] };
+    println(f"consume trait {e.sp(e.items.pop())}");
+    var g = Pile { items: [1, 2, 3] };
+    println(f"consume generic {eat_spend(g, g.items.pop())}");
+    var h = [1, 2, 3];
+    let kept = stash(h, h.pop());
+    println(f"inferred {kept.len()} {h.len()}");
+    var k = [1, 2, 3];
+    k = stash(k, k.pop());
+    println(f"reassign {k.len()}");
+}
+
 fn main() {
     // A closure holds its own copy of what it captures.
     let s = "old";
@@ -169,4 +279,5 @@ fn main() {
     println(early_return(true));
     println(early_return(false));
     println(early_break());
+    consumed_forms();
 }

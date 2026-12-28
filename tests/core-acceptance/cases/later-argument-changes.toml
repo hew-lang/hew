@@ -28,5 +28,25 @@ yield changed
 returned old
 old 1 then new
 old 0 then new0
+consume pop 3/3
+consume remove 3/1
+consume arith 3/3
+consume clear 3
+consume push 3
+consume map remove 1/1
+consume set insert 0/true
+consume field pop 2/2
+clone 1
+clone 2
+consume authored pop 2/102
+consume var self 1/2
+consume receiver 5/6
+consume receiver field 3/3
+consume trait 3/3
+consume generic 3/3
+stash 3
+inferred 3 2
+stash 3
+reassign 3
 """
 exit = 0

@@ -467,12 +467,9 @@ pub(super) enum PreparedAccess {
     /// A place the call takes. When a later argument reads it, the call
     /// evaluates the place after its other arguments. `closure` is the capture
     /// boundary around the call: a closure in an argument keeps what it reads.
-    /// A `copy` place has a copy, so a later argument may still change it;
-    /// the call then copies it where it is written instead.
     Moved {
         later: LaterArguments,
         closure: Option<usize>,
-        copy: bool,
     },
     Task,
     Shared,

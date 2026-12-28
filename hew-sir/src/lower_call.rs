@@ -70,6 +70,14 @@ impl Builder<'_, '_> {
                                     target.signature.return_ty,
                                     ResolvedTy::Unit | ResolvedTy::Never
                                 )
+                                // A consumed receiver that a later argument
+                                // reads moves after it (§12.11), which the
+                                // ordinary argument lowering arranges.
+                                || target.signature.params[0].passing
+                                    == SemParamPassing::Consume
+                                    && args[1..]
+                                        .iter()
+                                        .any(|arg| Self::may_name_variable_of(&args[0], arg))
                             {
                                 break;
                             }
@@ -273,7 +281,16 @@ impl Builder<'_, '_> {
                     ..
                 } if changes
                     && Self::may_use_binding(receiver, binding, false)
-                    && Self::may_update_receiver(*target_family) =>
+                    && Self::may_update_receiver(target_family.runtime_family()) =>
+                {
+                    true
+                }
+                HirExprKind::Call { target, args, .. }
+                    if changes
+                        && args
+                            .first()
+                            .is_some_and(|receiver| Self::may_use_binding(receiver, binding, false))
+                        && Self::builtin_may_update_receiver(target) =>
                 {
                     true
                 }
@@ -323,11 +340,27 @@ impl Builder<'_, '_> {
         })
     }
 
-    /// Whether a builtin collection method may update its receiver. One with
-    /// no runtime contract is assumed to.
-    fn may_update_receiver(family: hew_types::MethodTargetFamily) -> bool {
+    /// Whether a call to a builtin operation may update its first argument,
+    /// the receiver of a method such as `v.pop()`.
+    fn builtin_may_update_receiver(target: &CallTarget) -> bool {
+        match target {
+            CallTarget::Runtime(family) | CallTarget::DeclaredRuntime { family, .. } => {
+                Self::may_update_receiver(Some(*family))
+            }
+            CallTarget::Builtin { endpoint } => Self::may_update_receiver(
+                hew_types::RuntimeCallFamily::from_catalog_endpoint(endpoint),
+            ),
+            CallTarget::RuntimeCollection(family) => {
+                Self::may_update_receiver(family.runtime_family())
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a builtin method may update its receiver, the first argument
+    /// of its runtime operation. One with no runtime contract is assumed to.
+    fn may_update_receiver(family: Option<hew_types::RuntimeCallFamily>) -> bool {
         family
-            .runtime_family()
             .and_then(hew_types::RuntimeCallFamily::semantic_contract)
             .is_none_or(|contract| {
                 matches!(
@@ -354,7 +387,10 @@ impl Builder<'_, '_> {
     /// Whether a consumed receiver variable moves after the arguments, which
     /// may still read it (§12.11). When an argument may change it, the call
     /// keeps the value it was given, so the receiver moves first.
-    fn receiver_moves_last(receiver: &HirExpr, args: &[HirExpr]) -> bool {
+    fn receiver_moves_last<'e>(
+        receiver: &HirExpr,
+        args: impl IntoIterator<Item = &'e HirExpr>,
+    ) -> bool {
         let HirExprKind::BindingRef {
             resolved: ResolvedRef::Binding(binding),
             ..
@@ -362,10 +398,9 @@ impl Builder<'_, '_> {
         else {
             return false;
         };
-        Self::names_variable(receiver)
-            && !args
-                .iter()
-                .any(|arg| Self::may_change_binding(arg, *binding))
+        !args
+            .into_iter()
+            .any(|arg| Self::may_change_binding(arg, *binding))
     }
 
     fn stable_argument_read_inner(expr: &HirExpr) -> bool {
@@ -2218,13 +2253,17 @@ impl Builder<'_, '_> {
         // A variable the call consumes moves after the arguments that read
         // it (§12.11), whether `consume` is declared or inferred.
         let mut moved_last = Vec::new();
+        let others = |index: usize| {
+            args.iter()
+                .enumerate()
+                .filter(move |(other, _)| *other != index)
+                .map(|(_, arg)| arg)
+        };
         order.retain(|&index| {
             let last = params[index].passing == SemParamPassing::Consume
                 && prelowered.is_none_or(|(slot, _)| slot != index)
-                && Self::receiver_moves_last(&args[index], args)
-                && args.iter().enumerate().any(|(other, arg)| {
-                    other != index && Self::may_name_variable_of(&args[index], arg)
-                });
+                && Self::receiver_moves_last(&args[index], others(index))
+                && others(index).any(|arg| Self::may_name_variable_of(&args[index], arg));
             if last {
                 moved_last.push(index);
             }

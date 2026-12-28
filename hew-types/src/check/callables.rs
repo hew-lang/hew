@@ -1621,7 +1621,7 @@ impl Checker {
     /// one. An affine place, including a receiver, must stay live until invocation.
     pub(super) fn prepare_argument_loan(&mut self, expr: &Expr, span: &Span) -> bool {
         if let Some((root, path)) = self.expr_place(expr) {
-            self.prepare_place(root, path, span, PreparedAccess::Argument);
+            self.prepare_affine_place(root, path, span, PreparedAccess::Argument);
             return true;
         }
         let borrowed = self.reads_affine_loan(expr, span);
@@ -1657,7 +1657,7 @@ impl Checker {
         }
     }
 
-    fn prepare_place(
+    fn prepare_affine_place(
         &mut self,
         root: hew_parser::ast::Ident,
         path: Vec<String>,
@@ -1672,37 +1672,27 @@ impl Checker {
         let Some(binding) = self.env.lookup_ref(root).map(|binding| binding.id) else {
             return;
         };
-        // A copyable place the call takes also moves after the arguments
-        // that only read it (§12.7), so the call does not copy it.
-        let access = match access {
-            PreparedAccess::Moved { later, closure, .. } => PreparedAccess::Moved {
-                later,
-                closure,
-                copy: !affine,
-            },
-            access if affine => access,
-            _ => return,
-        };
-        self.prepared_inputs.push(super::types::PreparedInput {
-            binding,
-            path,
-            span: span.clone(),
-            access,
-        });
+        if affine {
+            self.prepared_inputs.push(super::types::PreparedInput {
+                binding,
+                path,
+                span: span.clone(),
+                access,
+            });
+        }
     }
 
     /// The call takes this place once its other arguments are evaluated, so
     /// they may still read it.
     pub(super) fn prepare_moved_argument(&mut self, expr: &Expr, span: &Span) {
         if let Some((root, path)) = self.expr_place(expr) {
-            self.prepare_place(
+            self.prepare_affine_place(
                 root,
                 path,
                 span,
                 PreparedAccess::Moved {
                     later: LaterArguments::Ignore,
                     closure: self.lambda_capture_depth,
-                    copy: false,
                 },
             );
         }
@@ -1722,7 +1712,7 @@ impl Checker {
         let current = self.lambda_capture_depth;
         let mut found = false;
         for input in &mut self.prepared_inputs {
-            if let PreparedAccess::Moved { later, closure, .. } = &mut input.access {
+            if let PreparedAccess::Moved { later, closure } = &mut input.access {
                 if *closure == current
                     && *later != LaterArguments::Replace
                     && input.binding == binding
@@ -1860,8 +1850,8 @@ impl Checker {
         let (binding, ty) = (binding.id, binding.ty.clone());
         if !read {
             for input in &mut self.prepared_inputs {
-                if let PreparedAccess::Moved { later, copy, .. } = &mut input.access {
-                    if input.binding == binding && (*later == LaterArguments::Ignore || *copy) {
+                if let PreparedAccess::Moved { later, .. } = &mut input.access {
+                    if input.binding == binding && *later == LaterArguments::Ignore {
                         *later = LaterArguments::Replace;
                     }
                 }

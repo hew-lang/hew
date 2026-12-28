@@ -130,7 +130,8 @@
   changes the first one still leaves the call the value it was given.
 - A variable passed to a `consume` parameter, declared or inferred, moves
   after the arguments that read it, so `eat(d, d.n)` runs no `Clone` and
-  `v = grow(v, v.len())` grows the vector in place.
+  `v = grow(v, v.len())` grows the vector in place. One that a later
+  argument changes, as in `eat(v, v.pop())`, is passed as it was.
 - A consuming trait method called on a generic or `dyn` receiver may read the
   receiver in its arguments, as on a concrete type:
   `request.respond(request.label())` no longer reports a use after move.

@@ -12697,7 +12697,10 @@ one, that the call takes by `consume` moves after the other arguments are
 evaluated. They can read it wherever they stand, so `keep(t.id, t)`,
 `keep(t, t.id)` and `req.respond_text(200, req.path())` are valid. Another
 argument that changes or moves a value after reading it, or a closure that
-captures it, is refused (`E_OWN_USE_AFTER_MOVE`). The receiver of a
+captures it, is refused (`E_OWN_USE_AFTER_MOVE`). A copyable variable that
+another argument may change is passed where it is written instead, so the
+call receives the value the variable had: `eat(v, v.pop())` passes `v` as it
+was before the `pop`. The receiver of a
 `consume self` call through a `dyn` object moves first. When a later argument
 faults, the owners that earlier arguments produced are released. Every
 parameter without a default must be supplied exactly once. A parameter with

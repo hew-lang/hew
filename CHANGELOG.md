@@ -83,10 +83,13 @@
   enum payloads, tuples, collections and other arrays. A record holding one
   passed the checker and then failed to compile with `E_PHYSICAL_LOWERING`.
 - `{:?}` on a value with a part that has no structural rendering, such as a
-  record holding a callable, is refused with `E_TRAIT_BOUND` naming that part.
-  It passed the checker and failed when the rendering was lowered. A failed
-  `assert` comparison of a generic record now shows its fields, not its type
-  name.
+  record holding a callable, is refused with `E_TRAIT_BOUND` naming that part
+  and the type of this package to give `Display`. It passed the checker and
+  failed when the rendering was lowered. A failed `assert` comparison of a
+  generic record now shows its fields, not its type name.
+- `{:?}` renders a `Vec`, fixed array, `Option` or tuple of `duration` or
+  another builtin that prints through `Display`, as `[1s, 250ms]`. A `Vec` or
+  array of one was refused with `E_TRAIT_BOUND`.
 - `std.net.http.codec` no longer puts a pipelined request in the previous
   body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
   second `Host`.

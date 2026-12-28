@@ -1,5 +1,6 @@
 // `:?` refuses a value whose part has no structural rendering at any depth,
-// naming the part, instead of failing when the rendering is lowered.
+// naming the part, instead of failing when the rendering is lowered. The
+// advice names the innermost type of this package that holds the part.
 type Holder {
     n: i64;
     f: fn(i64) -> i64;
@@ -9,9 +10,17 @@ type Outer {
     cells: [Holder; 1];
 }
 
+type Wrap<T> {
+    v: T;
+}
+
 fn main() {
     let h = Holder { n: 1, f: |x| x };
     println(f"{h:?}");
     let o = Outer { cells: [Holder { n: 2, f: |x| x }] };
     println(f"{o:?}");
+    let w: Wrap<Wrap<Holder>> = Wrap { v: Wrap { v: Holder { n: 3, f: |x| x } } };
+    println(f"{w:?}");
+    let bare: [fn(i64) -> i64; 1] = [|x| x];
+    println(f"{bare:?}");
 }

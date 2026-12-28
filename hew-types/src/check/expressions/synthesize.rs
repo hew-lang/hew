@@ -1208,20 +1208,21 @@ impl Checker {
         }
         .unwrap_or_else(|| {
             if !matches!(container, Ty::Error) {
-                self.report_error(
+                let (needed, help) = if error.is_some() {
+                    ("`handle` requires Result", None)
+                } else {
+                    (
+                        "`??` requires Option",
+                        container
+                            .as_result()
+                            .map(|_| crate::check::advice::RESULT_DEFAULT.to_string()),
+                    )
+                };
+                self.report_error_with_suggestions(
                     TypeErrorKind::TryOperand,
                     span,
-                    if error.is_some() {
-                        format!(
-                            "`handle` requires Result, found `{}`",
-                            container.user_facing()
-                        )
-                    } else {
-                        format!(
-                            "`??` requires Option, found `{}`; handle Result errors explicitly",
-                            container.user_facing()
-                        )
-                    },
+                    format!("{needed}, found `{}`", container.user_facing()),
+                    help.into_iter().collect(),
                 );
             }
             (Ty::Error, Ty::Error)

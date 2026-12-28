@@ -137,6 +137,9 @@ docker run --rm -v $(pwd):/work ghcr.io/hew-lang/hew run /work/main.hew
 docker run --rm -it --entrypoint sh -v $(pwd):/work ghcr.io/hew-lang/hew
 ```
 
+The image runs as uid 1000. If the mounted folder belongs to another uid, add
+`-u "$(id -u):$(id -g)"` so that Hew can write to it.
+
 To build a local image from a Linux release archive in `dist/`:
 
 ```sh

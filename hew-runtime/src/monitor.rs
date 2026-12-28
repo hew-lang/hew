@@ -7,7 +7,6 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-#[cfg(any(test, not(target_arch = "wasm32")))]
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Barrier;
@@ -119,7 +118,7 @@ pub(crate) fn forget_actor_terminal(actor_id: u64) {
 pub(crate) struct MonitorState {
     table: [PoisonSafeRw<MonitorShard>; MONITOR_SHARDS],
     /// Sole watcher-side observation authority for local/remote monitors and links.
-    observations: Mutex<HashMap<u64, ObservationEntry>>,
+    observations: Arc<Mutex<HashMap<u64, ObservationEntry>>>,
     /// Target-side remote registrations and watcher accounting.
     #[cfg(not(target_arch = "wasm32"))]
     remote: remote::RemoteMonitorState,
@@ -177,7 +176,7 @@ impl MonitorState {
                     terminal_reasons: HashMap::new(),
                 })
             }),
-            observations: Mutex::new(HashMap::new()),
+            observations: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(not(target_arch = "wasm32"))]
             remote: remote::RemoteMonitorState::new(),
             ref_counter: AtomicU64::new(1),
@@ -487,7 +486,7 @@ mod remote {
             authority: ObservationAuthority,
             completion: Option<Arc<crate::actor_native::NativeActorCompletion>>,
         ) {
-            crate::util::MutexExt::lock_or_recover(&self.observations).insert(
+            crate::util::MutexExt::lock_or_recover(&*self.observations).insert(
                 id,
                 ObservationEntry {
                     remote: ObservationRemote {
@@ -508,7 +507,7 @@ mod remote {
             payload: &crate::envelope::LinkReqPayload,
             publication: u64,
         ) -> bool {
-            let entries = crate::util::MutexExt::lock_or_recover(&self.observations);
+            let entries = crate::util::MutexExt::lock_or_recover(&*self.observations);
             self.reciprocal_matches(&entries, payload, publication)
         }
 
@@ -540,15 +539,17 @@ mod remote {
             )
         }
 
-        /// Whether this node still holds the observation, which a close removes.
-        pub(crate) fn observes(&self, id: u64) -> bool {
-            crate::util::MutexExt::lock_or_recover(&self.observations).contains_key(&id)
+        /// A check, for any thread, of whether this node still holds the
+        /// observation. A close removes it.
+        pub(crate) fn observation_check(&self, id: u64) -> impl Fn() -> bool + Send + 'static {
+            let observations = Arc::clone(&self.observations);
+            move || crate::util::MutexExt::lock_or_recover(&*observations).contains_key(&id)
         }
 
         /// Record the peer's observation id for the other end of a link.
         pub(crate) fn set_peer_ref(&self, id: u64, peer_ref: u64) {
             if let Some(entry) =
-                crate::util::MutexExt::lock_or_recover(&self.observations).get_mut(&id)
+                crate::util::MutexExt::lock_or_recover(&*self.observations).get_mut(&id)
             {
                 entry.remote.peer_ref = peer_ref;
             }
@@ -611,7 +612,7 @@ mod remote {
             session: u32,
             publication: u64,
         ) -> Vec<ResumedObservation> {
-            let mut entries = crate::util::MutexExt::lock_or_recover(&self.observations);
+            let mut entries = crate::util::MutexExt::lock_or_recover(&*self.observations);
             let held = self.take_held_owner(node, session);
             if held.is_empty() {
                 return Vec::new();
@@ -654,7 +655,7 @@ mod remote {
             actor: u64,
             target: Location,
         ) -> Vec<(u64, ObservationAuthority)> {
-            let mut entries = crate::util::MutexExt::lock_or_recover(&self.observations);
+            let mut entries = crate::util::MutexExt::lock_or_recover(&*self.observations);
             let selected: Vec<_> = entries
                 .iter()
                 .filter_map(|(&id, entry)| {
@@ -987,7 +988,7 @@ mod remote {
         }
 
         pub(crate) fn permits_terminal(&self, id: u64, target: Location, publication: u64) -> bool {
-            crate::util::MutexExt::lock_or_recover(&self.observations)
+            crate::util::MutexExt::lock_or_recover(&*self.observations)
                 .get(&id)
                 .is_some_and(|entry| {
                     entry.target == ObservationTarget::Remote(target)
@@ -1027,7 +1028,7 @@ mod remote {
             let register = |actor: &HewActor| {
                 self.table[shard_index].access(|shard| {
                     let caller = reciprocal
-                        .map(|_| crate::util::MutexExt::lock_or_recover(&self.observations));
+                        .map(|_| crate::util::MutexExt::lock_or_recover(&*self.observations));
                     if refused(caller.as_ref()) {
                         return RemoteWatcherSetup::Refused;
                     }
@@ -1111,7 +1112,7 @@ mod remote {
             let target_actor_id = selected.actor_id();
             self.table[get_shard_index(target_actor_id)].access(|shard| {
                 let caller =
-                    reciprocal.then(|| crate::util::MutexExt::lock_or_recover(&self.observations));
+                    reciprocal.then(|| crate::util::MutexExt::lock_or_recover(&*self.observations));
                 if refused(caller.as_ref()) {
                     return RemoteWatcherSetup::Refused;
                 }

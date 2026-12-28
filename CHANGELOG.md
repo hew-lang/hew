@@ -292,6 +292,9 @@
 - **Upgrading replaces the standard library.** The installers left modules
   behind that the new release had removed or moved, and they could still be
   imported. The shell installer also says when no C compiler is on your PATH.
+- **The Windows installer keeps your PATH entries as they are.** It wrote out
+  entries such as `%USERPROFILE%\bin` as fixed folders. Running it again when
+  Hew is installed now adds Hew to your PATH if it is missing.
 - **Debugging shows what a program is working on.** A breakpoint on a function
   shows its arguments in gdb and LLDB, a loop's variable is readable from the
   first line of its body, and vectors print as `Vec(3) = {3, 4, 5}` in gdb and

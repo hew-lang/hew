@@ -86,8 +86,9 @@ jobs:
           - { suite: nextest, shard: 3, shards: 5 }
           - { suite: nextest, shard: 4, shards: 5 }
           - { suite: nextest, shard: 5, shards: 5 }
-          - { suite: acceptance, shard: 0, shards: 2 }
-          - { suite: acceptance, shard: 1, shards: 2 }
+          - { suite: acceptance, shard: 0, shards: 3 }
+          - { suite: acceptance, shard: 1, shards: 3 }
+          - { suite: acceptance, shard: 2, shards: 3 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

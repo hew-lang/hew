@@ -1050,12 +1050,23 @@ impl Checker {
             let Some(cycle) = self.supertrait_cycle_through(declaration, &component) else {
                 continue;
             };
-            let path = cycle
+            let names = cycle
                 .iter()
                 .chain(std::iter::once(&declaration))
                 .map(|id| self.defs.name(*id).to_string())
-                .collect::<Vec<_>>()
-                .join(" → ");
+                .collect::<Vec<_>>();
+            // A long cycle names its first and last few traits and counts
+            // the rest, so the message stays one readable line.
+            let path = if names.len() > 10 {
+                format!(
+                    "{} → … {} more … → {}",
+                    names[..4].join(" → "),
+                    names.len() - 7,
+                    names[names.len() - 3..].join(" → ")
+                )
+            } else {
+                names.join(" → ")
+            };
             let span = self
                 .defs
                 .site(declaration)

@@ -2,8 +2,27 @@
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
+  follows from `remaining()`, and refuses header lines that other HTTP servers
+  can read as different headers.
+- A remote client that the cluster has forgotten after an outage must look its
+  actors up again.
+
 ### Fixed
 
+- `std.net.http.codec` no longer puts a pipelined request in the previous
+  body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
+  second `Host`.
+- A node frees the actor handles held by a client that shut down, or that the
+  cluster has forgotten after a crash. They used to count against the node's
+  256 grants until it restarted, so later clients got `LookupError.AtCapacity`.
+  It also frees them when an actor stops after its name was published again
+  for another actor.
+- `runInWorker` in `@hew-lang/wasm-host` starts a queued run's time limit when
+  that run starts, so a run no longer pays for the one ahead of it. Runs that
+  share a thread or worker now take turns.
 - Nested scopes and generators cost the same at every depth. Each level used to
   subscribe to the cancellation of every enclosing level, so a nest of N levels
   did N squared work: 400 nested scopes that each fork a task took 147 million

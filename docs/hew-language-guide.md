@@ -6815,7 +6815,9 @@ Build requests with `build_get(host, path)` / `build_request(...)`, handling
 A complete response provides `status()` / `body()` / `header(name)` /
 `content_type()`. The server side uses `parse_request`, returning
 `Result<Option<Request>, RequestError>`, then reads `method()` / `path()` /
-`header(name)` from a complete request. `response_text` / `response_json` build
+`header(name)` from a complete request. `remaining()` returns what the buffer
+held after the body, so a pipelined request starts the next parse.
+`response_text` / `response_json` build
 replies with checked `BuildError` results. A handler can open its own `Listener` or `Connection`.
 An actor can also own a handle passed at construction. A supervisor that
 needs to restart a child must be able to recreate its inputs. Full client+server program (two routes):

@@ -1,0 +1,72 @@
+name: Setup native suites
+description: >
+  Prepare a Linux, macOS or Windows runner to build Hew or to run its native
+  test suites: Python, LLVM, Rust, Make and the platform's compiler settings.
+
+inputs:
+  cache-shared-key:
+    description: Scope of the Rust cache; see setup-rust-build.
+    required: true
+  cache-dependencies:
+    description: Keep the compiled third-party crates; see setup-rust-build.
+    required: false
+    default: "false"
+  packages:
+    description: Extra Ubuntu packages, for Linux runners.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python 3.12
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+
+    - name: Install Ubuntu packages
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        read -ra packages <<<"$PACKAGES"
+        .github/scripts/install-ubuntu-packages.sh pkg-config zlib1g-dev libzstd-dev "${packages[@]}"
+
+    # lld-link needs the MSVC and UCRT library paths exported by vcvarsall.
+    - name: Setup MSVC environment
+      if: runner.os == 'Windows'
+      uses: ./.github/actions/setup-msvc
+
+    - name: Install GNU Make
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: choco install make --yes --no-progress
+
+    - name: Install LLVM
+      uses: ./.github/actions/setup-llvm
+      with:
+        minimal: "true"
+
+    # aws-lc-sys wants NASM on windows-msvc; the crate's prebuilt objects
+    # avoid that dependency.
+    - name: Configure the compiler environment
+      shell: bash
+      run: |
+        case "$RUNNER_OS" in
+          macOS)
+            {
+              echo "CC=${LLVM_PREFIX}/bin/clang"
+              echo "CXX=${LLVM_PREFIX}/bin/clang++"
+              echo "MACOSX_DEPLOYMENT_TARGET=13.0"
+            } >> "$GITHUB_ENV"
+            ;;
+          Windows) echo "AWS_LC_SYS_PREBUILT_NASM=1" >> "$GITHUB_ENV" ;;
+        esac
+
+    - uses: ./.github/actions/setup-rust-build
+      with:
+        targets: wasm32-wasip1
+        tools: nextest@0.9.120
+        cache-shared-key: ${{ inputs.cache-shared-key }}
+        cache-dependencies: ${{ inputs.cache-dependencies }}

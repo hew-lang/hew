@@ -2334,9 +2334,10 @@ fn discovery_metadata_display_releases_temporary_and_named_strings() {
 #[test]
 fn configured_seed_discovers_and_rejoins_without_explicit_connect() {
     let scene = SecureScenario::new();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("seed port");
+    let port = hew_testutil::port::reserve_loopback_port();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).expect("seed port");
     listener.set_nonblocking(true).unwrap();
-    let port = listener.local_addr().unwrap().port().to_string();
+    let port = port.to_string();
     let env = [("HEW_DIST_SEED_PORT", port.as_str())];
     let mut server = scene.spawn_server_with_env("persistent_seed", &env);
     let mut client = scene.spawn_client("persistent_seed", &env);

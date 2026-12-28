@@ -491,6 +491,20 @@ hosts and distributed peers.
 
 ### Behaviour changes
 
+- A remote client that stays unreachable until the cluster forgets it, 30
+  seconds after declaring it dead by default, loses its actor handles. Handles
+  from `Node.lookup` then answer `ActorError.Dead`. They used to work again
+  when the same process reconnected. Look the actor up again after an outage.
+- `std.net.http.codec` ends a body after `Content-Length` bytes and returns
+  what follows from `remaining()`. A request without `Content-Length`, and a
+  1xx, 204 or 304 response, has no body. The body used to include every
+  buffered byte after the head.
+- `codec.parse_request` and `codec.parse_response` refuse header lines with
+  control characters other than tab, a space before the colon, a name that is
+  not an HTTP token, or folding onto a second line. `parse_request` also
+  refuses a second `Host` header. Both refuse control characters in a request
+  target or a status line. `codec.build_request` refuses a space in the
+  method, host or path. Percent-encode spaces in a path.
 #### Copies, `Clone` and collections
 
 - **An authored `impl Clone` runs for every copy that clones.** Hew 0.14.0

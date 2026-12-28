@@ -325,13 +325,13 @@ fn http_routing_stays_within_its_budget() {
             "http_routing",
             747,
             RoundBudget {
-                allocations: 166,
+                allocations: 145,
                 // Includes the formatted appends the counter covers since #4307:
                 // the f-string segments, and the text they move when they grow it.
                 string_bytes: 2030,
                 string_retains: 46,
                 slots: 0,
-                retains: 10,
+                retains: 9,
                 detaches: 0,
             },
         )],
@@ -339,7 +339,7 @@ fn http_routing_stays_within_its_budget() {
     assert_sites(
         "http_routing",
         &SiteBudget {
-            copies: 20,
+            copies: 16,
             detaches: 39,
         },
     );

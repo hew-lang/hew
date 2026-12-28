@@ -540,6 +540,11 @@ mod remote {
             )
         }
 
+        /// Whether this node still holds the observation, which a close removes.
+        pub(crate) fn observes(&self, id: u64) -> bool {
+            crate::util::MutexExt::lock_or_recover(&self.observations).contains_key(&id)
+        }
+
         /// Record the peer's observation id for the other end of a link.
         pub(crate) fn set_peer_ref(&self, id: u64, peer_ref: u64) {
             if let Some(entry) =

@@ -1192,7 +1192,7 @@ pub(crate) fn resume_held_observations(
     }
 }
 
-fn resume_observation(
+pub(super) fn resume_observation(
     conn_mgr: *mut HewConnMgr,
     conn_id: c_int,
     publication: u64,
@@ -1259,11 +1259,12 @@ fn resume_observation(
     let submitted = claim.ok_or(AskError::SendFailed).and_then(|claim| {
         claim.submit(
             move || {
-                table
-                    .pending
-                    .lock_or_recover()
-                    .contains_key(&setup_id)
-                    .then_some(bytes)
+                // A close removes the observation before it sends its own frame,
+                // which can go out first. The peer would then keep the watcher.
+                let wanted = table.pending.lock_or_recover().contains_key(&setup_id)
+                    && crate::runtime::rt_current_opt()
+                        .is_some_and(|rt| rt.monitors.observes(observation.ref_id));
+                wanted.then_some(bytes)
             },
             move |result| {
                 if result.is_err() {

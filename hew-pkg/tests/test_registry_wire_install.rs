@@ -326,14 +326,78 @@ fn native_prebuilt_sqlite_without_cargo() {
     .unwrap();
     assert_failure(&run(&profile, &project, &["build"]), "against hew.lock");
     fs::write(project.join("hew.lock"), original_lock).unwrap();
-    let provenance = project.join(".hew/packages/hew/db/sqlite/.hew-registry-cache.toml");
+    // A copy that has lost its provenance is installed again from the
+    // package cache, whose bytes must match the checksum in hew.lock.
+    let copy = project.join(".hew/packages/hew/db/sqlite");
+    let provenance = copy.join(".hew-registry-cache.toml");
     let retained = fs::read(&provenance).unwrap();
-    fs::remove_file(&provenance).unwrap();
-    assert_failure(
-        &run(&profile, &project, &["build"]),
-        "missing verified source provenance",
+    let copied_source = copy.join("sqlite.hew");
+    let original_source = fs::read(&copied_source).unwrap();
+    let lose_provenance = || fs::remove_file(&provenance).unwrap();
+    let run_query = || {
+        let output = hew_testutil::run_command_bounded(
+            &mut Command::new(project.join("sqlite-query")),
+            "run SQLite query",
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap();
+        assert_success(&output);
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
+    };
+    server.clear_requests();
+    lose_provenance();
+    assert_success(&run(&profile, &project, &["build", "-o", "sqlite-query"]));
+    assert_eq!(fs::read(&provenance).unwrap(), retained);
+    run_query();
+    // An edit made alongside is not built: the copy is replaced.
+    for args in [
+        &["build", "-o", "sqlite-query"][..],
+        &["build", "--locked", "-o", "sqlite-query"],
+    ] {
+        writable(&copied_source);
+        fs::write(&copied_source, "this is not the published source\n").unwrap();
+        lose_provenance();
+        assert_success(&run(&profile, &project, args));
+        assert_eq!(fs::read(&copied_source).unwrap(), original_source);
+        assert_eq!(fs::read(&provenance).unwrap(), retained);
+        run_query();
+    }
+    // The signed records are checked again online; the bytes come from the
+    // package cache, not a download.
+    let requests = server.requests();
+    assert!(
+        !requests
+            .iter()
+            .any(|path| path.starts_with("/archives/") || path == "/native.tar.zst"),
+        "a copy is installed again from the package cache: {requests:?}"
     );
-    fs::write(provenance, retained).unwrap();
+    // A cached package whose archive was altered replaces nothing.
+    let cached_archive = Registry::with_root(profile.cache.clone())
+        .list_packages()
+        .into_iter()
+        .find(|package| package.name == "hew.db.sqlite")
+        .unwrap()
+        .path
+        .join(".hew-registry-cache.tar.zst");
+    let cached_original = fs::read(&cached_archive).unwrap();
+    writable(&cached_archive);
+    fs::write(&cached_archive, b"altered cached archive").unwrap();
+    lose_provenance();
+    let refused = run(&profile, &project, &["build"]);
+    assert_failure(&refused, "locked package hew.db.sqlite@");
+    assert_failure(&refused, "invalid retained package archive");
+    assert!(!provenance.exists(), "a refused copy gains no provenance");
+    fs::write(&cached_archive, cached_original).unwrap();
+    // Without the cached package an offline build says how to get it back.
+    let away = profile.cache.with_file_name("packages-away");
+    fs::rename(&profile.cache, &away).unwrap();
+    assert_failure(
+        &run(&profile, &project, &["build", "--offline"]),
+        "run `hew pkg install` online to fetch it again",
+    );
+    fs::rename(&away, &profile.cache).unwrap();
+    assert_success(&run(&profile, &project, &["build", "-o", "sqlite-query"]));
+    run_query();
     server.reply("/native.tar.zst", 200, b"corrupted native archive".to_vec());
     let corrupt = Profile::new();
     corrupt.configure("", &[("fixture", &server, Some(WireNames::Dotted))]);
@@ -753,6 +817,17 @@ impl Profile {
             VERSION,
         )
     }
+}
+
+/// Let the test change a file that an install left read-only.
+fn writable(path: &Path) {
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "the test damages its own installed package"
+    )]
+    permissions.set_readonly(false);
+    fs::set_permissions(path, permissions).unwrap();
 }
 
 fn assert_success(output: &Output) {

@@ -154,6 +154,7 @@ fi
 # ── LLVM ────────────────────────────────────────────────────────────────────
 llvm_root="${prefix}/llvm-${LLVM_VERSION}"
 # shellcheck source=scripts/llvm-files.sh
+# shellcheck disable=SC1091
 . "${repo}/scripts/llvm-files.sh"
 install_llvm() {
     local top="LLVM-${LLVM_VERSION}-Linux-${arch}" members=()

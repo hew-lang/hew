@@ -1009,6 +1009,14 @@ impl crate::wake::scheduled::ReadyWork for TeardownTask {
         loop {
             // Sampled before the look, so an edge raised while it looks wakes
             // it again.
+            #[cfg(test)]
+            let who = self
+                .stop
+                .lock_or_recover()
+                .as_ref()
+                .map_or(0, |stop| stop.sup as usize);
+            #[cfg(test)]
+            order_hooks::hit(order_hooks::Point::TeardownPoll, who);
             let edge = crate::program_end::EdgeSample::take();
             let outcome = {
                 let mut guard = self.stop.lock_or_recover();
@@ -1024,6 +1032,8 @@ impl crate::wake::scheduled::ReadyWork for TeardownTask {
                     return;
                 }
                 Some(TeardownPoll::Done(_)) => {
+                    #[cfg(test)]
+                    order_hooks::hit(order_hooks::Point::TeardownDone, who);
                     crate::program_end::waiter_moved();
                     let _ = self.ready.finish(true);
                     return;

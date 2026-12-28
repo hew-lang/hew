@@ -358,13 +358,13 @@ impl ServiceState {
             return;
         };
         let _ = claim.submit(
+            bytes.len(),
             move || {
                 if let Some(delivery) = delivery {
                     #[cfg(test)]
                     delivery.before_send.hit();
-                    // Preparation runs under the channel's send lock. Closing
-                    // a grant before this point must not publish a later offer
-                    // after its retraction, even if pool workers run out of order.
+                    // Closing a grant before this point must not publish its
+                    // offer after the retraction.
                     if !delivery.live.load(Ordering::Acquire) {
                         return None;
                     }
@@ -447,6 +447,7 @@ impl ServiceState {
         let owner = Arc::downgrade(owner);
         claim
             .submit(
+                bytes.len(),
                 move || Some(bytes),
                 move |result| {
                     if result.is_err() {

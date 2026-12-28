@@ -131,7 +131,8 @@ published Hew release; nothing here pushes into them.
   `@hew-lang/tree-sitter-hew` to npmjs by trusted publishing behind its `npm`
   environment.
 - **homebrew-hew**: driven by `publish-homebrew` above; `update-formula.yml`
-  downloads the release archives and commits the formulae.
+  downloads the release archives and commits the formulae: `hew-next` for a
+  candidate, and `hew` and `hew-stable` too for a final release.
 - **playground-client and playground-sandbox**: publish their package archives
   as immutable GitHub Release assets, with checksum sidecars. The sandbox
   wrapper pins its compiler and VM dependencies; publish a matching wrapper
@@ -709,7 +710,8 @@ macOS release notes:
 <asset> --repo hew-lang/hew` passes for a downloaded archive
 - [ ] Download and smoke-test at least one platform archive
 - [ ] `docker run --rm ghcr.io/hew-lang/hew:<version> version` reports the tag
-- [ ] Homebrew formula updated: `brew install hew-lang/hew/hew`
+- [ ] Homebrew formula updated: `brew install hew-lang/hew/hew`, or
+      `hew-lang/hew/hew-next` for a candidate
 - [ ] The GitHub Release contains
       `hew-v<version>-reference-docs.tar.gz`, and docs.hew.sh shows that stable
       release after its publishing pipeline consumes the archive

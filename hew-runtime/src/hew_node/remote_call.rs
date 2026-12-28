@@ -20,53 +20,48 @@ use std::ptr;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-enum RemoteAskSetupResult {
-    Ok((Arc<PendingReply>, Arc<WireEscape>)),
-    Error(AskError),
-}
-
-/// Set up an outbound remote ask: serialize the request, register a pending
-/// reply slot woken through `waker` and send the ask envelope over the mesh.
-/// Returns the pending reply and exact route on successful submission, or a typed
-/// [`AskError`] on any setup failure.
-///
-/// # Safety
-///
-/// - `target` and `grant` identify an authenticated recipient-bound actor grant.
-/// - `data` must point to at least `size` readable bytes, or be null when
-///   `size` is 0.
-#[allow(
-    clippy::too_many_lines,
-    reason = "function orchestrates end-to-end remote ask setup across encoding, auth, and parking"
-)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the owned request retains its exact grant and deadline"
-)]
-fn setup_remote_ask(
+/// A call's request, borrowed from the operation that owns it until the frame
+/// is encoded.
+pub(super) struct Request {
     target: Location,
+    source: Option<Location>,
     dispatch: *const c_void,
     msg_type: i32,
-    data: *mut c_void,
+    data: *const c_void,
     size: usize,
-    waker: crate::wake::OwnedWaker,
     deadline: RequestDeadline,
     grant: u64,
     kind: crate::request_state::RequestKind,
     delivery: crate::call_metadata::DeliveryContext,
-) -> RemoteAskSetupResult {
-    if deadline.expired() {
-        return RemoteAskSetupResult::Error(AskError::Timeout);
+}
+
+type Registered = (Arc<PendingReply>, Arc<WireEscape>, Option<Box<Request>>);
+
+/// Set up an outbound remote ask: register a pending reply slot woken through
+/// `waker`, then serialize the request and queue it on the target's
+/// connection. The request comes back when that connection is full; the call
+/// then waits for room and tries again with [`resume`].
+///
+/// # Safety
+///
+/// - `request.target` and `request.grant` identify an authenticated
+///   recipient-bound actor grant.
+/// - `request.data` points to at least `request.size` readable bytes, or is
+///   null when the size is 0.
+unsafe fn setup_remote_ask(
+    request: Request,
+    waker: crate::wake::OwnedWaker,
+) -> Result<Registered, AskError> {
+    if request.deadline.expired() {
+        return Err(AskError::Timeout);
     }
+    let target = request.target;
     with_current_node_read(|guard| {
-        let node_ptr = *guard as *mut HewNode;
-        if node_ptr.is_null() {
-            return RemoteAskSetupResult::Error(AskError::NodeNotRunning);
-        }
         // SAFETY: read lock pins CURRENT_NODE.
-        let node = unsafe { &*node_ptr };
+        let node =
+            unsafe { (*guard as *const HewNode).as_ref() }.ok_or(AskError::NodeNotRunning)?;
         if node.state.load(Ordering::Acquire) != NODE_STATE_RUNNING || node.conn_mgr.is_null() {
-            return RemoteAskSetupResult::Error(AskError::NodeNotRunning);
+            return Err(AskError::NodeNotRunning);
         }
 
         // SAFETY: routing_table is valid while node is running.
@@ -76,82 +71,24 @@ fn setup_remote_ask(
             routing::LocationRoute::Remote {
                 route_slot, conn, ..
             } => (conn, route_slot),
-            routing::LocationRoute::Partition => {
-                return RemoteAskSetupResult::Error(AskError::Partition);
-            }
-            routing::LocationRoute::StaleRef => {
-                return RemoteAskSetupResult::Error(AskError::StaleRef);
-            }
-            routing::LocationRoute::Local { .. } => {
-                return RemoteAskSetupResult::Error(AskError::Unauthorized);
-            }
+            routing::LocationRoute::Partition => return Err(AskError::Partition),
+            routing::LocationRoute::StaleRef => return Err(AskError::StaleRef),
+            routing::LocationRoute::Local { .. } => return Err(AskError::Unauthorized),
         };
 
         // Quarantine consult: a peer the failure detector buried and that has not yet rejoined at a strictly higher
         // incarnation fails closed here — before any request bytes are serialized,
         // so nothing is allocated on the blocked path.
         if quarantine_blocks_send(node, target_node_id) || peer_buried(node, target_node_id) {
-            return RemoteAskSetupResult::Error(AskError::Partition);
+            return Err(AskError::Partition);
         }
-
-        // Bind this exact actor location to the authenticated manager claim
-        // before encoding or allocating a pending reply slot.
-        // SAFETY: CURRENT_NODE pins the running node's connection manager.
-        let Some(send_claim) =
-            (unsafe { connection::claim_send_to_location(&*node.conn_mgr, conn_id, target) })
-        else {
-            return RemoteAskSetupResult::Error(AskError::Unauthorized);
-        };
-
-        let Some(codec) = crate::xnode_serial::lookup_request(dispatch, msg_type) else {
-            return RemoteAskSetupResult::Error(AskError::EncodeFailed);
-        };
-        // Serialize the request value before it leaves this address space —
-        // `data`/`size` is the raw in-memory struct (which may hold heap
-        // pointers). The codec for `msg_type` encodes its CONTENTS; the receiver
-        // reconstructs the value. Every request needs a registered descriptor
-        // for its declaration identity, including an empty payload.
-        let serialized_req: Option<(*mut u8, usize)> = if size > 0 {
-            let mut out_len: usize = 0;
-            // SAFETY: data is a valid value of the message type; out_len valid.
-            // Keyed by `(dispatch, msg_type)` — the target actor TYPE's request
-            // serializer; a colliding `msg_type` on another actor type cannot
-            // select the wrong codec.
-            let bytes = unsafe {
-                crate::xnode_serial::encode_payload(
-                    dispatch,
-                    msg_type,
-                    data.cast_const(),
-                    &raw mut out_len,
-                )
-            };
-            if bytes.is_null() {
-                return RemoteAskSetupResult::Error(AskError::EncodeFailed);
-            }
-            Some((bytes, out_len))
-        } else {
-            None
-        };
-        let request = match serialized_req {
-            Some((bytes, len)) => {
-                // SAFETY: the encoder returned this live sized-block allocation.
-                let request = unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec();
-                // SAFETY: the pool now owns the copied bytes, not the sized block.
-                unsafe { crate::xnode_serial::hew_ser_free_bytes(bytes) };
-                request
-            }
-            None => Vec::new(),
-        };
-
-        let connection = ConnectionKey::new(node.conn_mgr.cast_const(), conn_id);
-        let (request_id, pending) = reply_table().register_with_waker(
-            connection,
-            Some(waker),
-            PendingReplyKind::Ask(send_claim.publication_token),
-        );
 
         // SAFETY: the running node owns a live connection manager.
         let manager = unsafe { &*node.conn_mgr };
+        // Bind this exact actor location to the authenticated manager claim
+        // before encoding or allocating a pending reply slot.
+        let claim = connection::claim_send_to_location(manager, conn_id, target)
+            .ok_or(AskError::Unauthorized)?;
         let source = {
             let actor = crate::actor::hew_actor_self();
             if actor.is_null() {
@@ -161,72 +98,161 @@ fn setup_remote_ask(
                 connection::local_location_for_actor(manager, unsafe { (*actor).id })
             }
         };
-        let table = Arc::clone(&crate::runtime::rt_current().node.tables().reply_table);
-        let completion_table = Arc::clone(&table);
-        let route = WireEscape::new(&pending, target, send_claim.publication_token);
-        let outbound = Arc::clone(&route);
-        let submitted = send_claim.submit_with_claim(
-            move || {
-                // A cancelled or expired call must not start after waiting for
-                // the pool or another sender to release the channel.
-                if !table
-                    .pending
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .contains_key(&request_id)
-                {
-                    return None;
-                }
-                let remaining = deadline.remaining();
-                if remaining.is_some_and(|budget| budget <= 0) {
-                    table.refuse(request_id, AskError::Timeout);
-                    return None;
-                }
-                // SAFETY: the job owns the serialized request through preparation.
-                match unsafe {
-                    encode_envelope_frame_from_raw_parts(
-                        Some(target),
-                        source,
-                        crate::envelope::EnvelopeMessage::Service {
-                            handler: codec.declaration.to_string(),
-                            grant_id: grant,
-                            kind,
-                        },
-                        request.as_ptr(),
-                        request.len(),
-                        request_id,
-                        remaining.map(i64::cast_unsigned),
-                        delivery,
-                    )
-                } {
-                    Ok(bytes) => Some(bytes),
-                    Err(error) => {
-                        set_last_error(format!("granted actor call: {error}"));
-                        table.refuse(request_id, AskError::EncodeFailed);
-                        None
-                    }
-                }
-            },
-            move |claim, result| {
-                match result {
-                    Err(connection::ChannelError::FrameTooLarge { .. }) => {
-                        // The channel proved nonpublication before writes or nonce use.
-                        completion_table.refuse(request_id, AskError::MessageTooLarge);
-                    }
-                    Ok(()) => {
-                        outbound
-                            .request_sent(|bytes| claim.wait_probes() && claim.send(bytes) == 0);
-                    }
-                    Err(connection::ChannelError::Preparation) => {}
-                    Err(_) => completion_table.fail_connection(connection),
-                }
-            },
+
+        let connection = ConnectionKey::new(node.conn_mgr.cast_const(), conn_id);
+        let (request_id, pending) = reply_table().register_with_waker(
+            connection,
+            Some(waker),
+            PendingReplyKind::Ask(claim.publication_token),
         );
-        if let Err(reason) = submitted {
-            reply_table().refuse(request_id, reason);
+        let route = WireEscape::new(&pending, target, claim.publication_token);
+        let request = Request { source, ..request };
+        // SAFETY: the caller keeps the request live through setup.
+        match unsafe { queue_request(claim, &request, &pending, &route) } {
+            Ok(queued) => Ok((pending, route, (!queued).then(|| Box::new(request)))),
+            Err(reason) => {
+                reply_table().remove(request_id);
+                Err(reason)
+            }
         }
-        RemoteAskSetupResult::Ok((pending, route))
     })
+}
+
+/// Serialize `request` and queue it for the peer, or return `false` when the
+/// connection has no room and `pending` will be woken once it has.
+///
+/// # Safety
+/// `request.data` holds a live value of the message's type.
+unsafe fn queue_request(
+    claim: connection::SendClaim,
+    request: &Request,
+    pending: &Arc<PendingReply>,
+    route: &Arc<WireEscape>,
+) -> Result<bool, AskError> {
+    let request_id = pending.request_id;
+    if pending
+        .waker
+        .as_ref()
+        .is_some_and(|waker| claim.wait_as(request_id, waker))
+    {
+        return Ok(false);
+    }
+    let codec = crate::xnode_serial::lookup_request(request.dispatch, request.msg_type)
+        .ok_or(AskError::EncodeFailed)?;
+    // The request is the raw in-memory struct, which may hold heap pointers.
+    // The codec for `msg_type` encodes its contents and the receiver
+    // reconstructs the value. Every request needs a registered descriptor for
+    // its declaration identity, including an empty payload.
+    let payload = if request.size > 0 {
+        let mut length: usize = 0;
+        // SAFETY: the caller supplies a live value; `length` is writable.
+        // Keyed by `(dispatch, msg_type)`, so a colliding `msg_type` on
+        // another actor type cannot select the wrong codec.
+        let bytes = unsafe {
+            crate::xnode_serial::encode_payload(
+                request.dispatch,
+                request.msg_type,
+                request.data,
+                &raw mut length,
+            )
+        };
+        if bytes.is_null() {
+            return Err(AskError::EncodeFailed);
+        }
+        // SAFETY: the encoder returned this live sized-block allocation.
+        let payload = unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec();
+        // SAFETY: the queue owns the copied bytes, not the sized block.
+        unsafe { crate::xnode_serial::hew_ser_free_bytes(bytes) };
+        payload
+    } else {
+        Vec::new()
+    };
+
+    let table = Arc::clone(&crate::runtime::rt_current().node.tables().reply_table);
+    let completion_table = Arc::clone(&table);
+    let outbound = Arc::clone(route);
+    let connection = pending.connection;
+    let (target, source, grant, kind, deadline) = (
+        request.target,
+        request.source,
+        request.grant,
+        request.kind,
+        request.deadline,
+    );
+    let delivery = request.delivery.clone();
+    let queued = claim.submit_admitted(
+        payload.len(),
+        move || {
+            let remaining = deadline.remaining();
+            if remaining.is_some_and(|budget| budget <= 0) {
+                table.refuse(request_id, AskError::Timeout);
+                return None;
+            }
+            // SAFETY: the queued frame owns the serialized request.
+            let bytes = match unsafe {
+                encode_envelope_frame_from_raw_parts(
+                    Some(target),
+                    source,
+                    crate::envelope::EnvelopeMessage::Service {
+                        handler: codec.declaration.to_string(),
+                        grant_id: grant,
+                        kind,
+                    },
+                    payload.as_ptr(),
+                    payload.len(),
+                    request_id,
+                    remaining.map(i64::cast_unsigned),
+                    delivery,
+                )
+            } {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    set_last_error(format!("granted actor call: {error}"));
+                    table.refuse(request_id, AskError::EncodeFailed);
+                    return None;
+                }
+            };
+            if bytes.len() > crate::transport::MAX_FRAME_SIZE {
+                table.refuse(request_id, AskError::MessageTooLarge);
+                return None;
+            }
+            // A cancelled call must not start after waiting in the queue.
+            table.begin_send(request_id).then_some(bytes)
+        },
+        move |claim, result| match result {
+            Ok(()) => {
+                outbound.request_sent(|bytes| claim.wait_probes() && claim.clone().queue(bytes));
+            }
+            Err(connection::ChannelError::Preparation) => {}
+            Err(_) => completion_table.fail_connection(connection),
+        },
+    )?;
+    *route.queued.lock_or_recover() = Some(queued);
+    Ok(true)
+}
+
+/// Try again to queue a request that found its connection full.
+fn resume(
+    blocked: &mut Option<Box<Request>>,
+    pending: &Arc<PendingReply>,
+    route: &Arc<WireEscape>,
+) {
+    let Some(request) = blocked else {
+        return;
+    };
+    let result = route.claim().and_then(|claim| {
+        // SAFETY: the actor operation retains the request until this call is
+        // ready or freed.
+        unsafe { queue_request(claim, request, pending, route) }
+    });
+    match result {
+        Ok(false) => {}
+        Ok(true) => *blocked = None,
+        Err(reason) => {
+            *blocked = None;
+            reply_table().refuse(pending.request_id, reason);
+        }
+    }
 }
 
 /// Materialize a completed [`ReplyOutcome`] into this node's address space:
@@ -302,10 +328,17 @@ pub struct HewRemoteCall {
     pub(super) msg_type: i32,
     pub(super) reply_size: usize,
     pub(crate) failure: Option<Arc<crate::failure_snapshot::FailureSnapshot>>,
+    /// The request of a call whose connection has no room for it yet.
+    pub(super) blocked: Option<Box<Request>>,
 }
 
 impl HewRemoteCall {
     fn ready(&mut self) -> bool {
+        if let RemoteCallRoute::Wire(pending, route, _) = &self.route {
+            if !self.deadline.expired() {
+                resume(&mut self.blocked, pending, route);
+            }
+        }
         let pending = match &self.route {
             RemoteCallRoute::Wire(pending, _, _)
             | RemoteCallRoute::Offer(pending, _)
@@ -326,6 +359,8 @@ impl HewRemoteCall {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .is_some()
         {
+            // The caller may free the request once this call is ready.
+            self.blocked = None;
             return true;
         }
         if self.deadline.raw() < 0 {
@@ -340,6 +375,7 @@ impl HewRemoteCall {
         // already removed it deposits its outcome and wakes this call again.
         self.timed_out = reply_table().remove(pending.request_id).is_some();
         if self.timed_out {
+            self.blocked = None;
             withdraw_remote(&self.route);
         }
         self.timed_out
@@ -347,10 +383,12 @@ impl HewRemoteCall {
 }
 
 /// Start an authenticated call while its actor operation retains the original
-/// request. Encoding borrows its fields; no byte or field loan escapes setup.
+/// request. Encoding borrows its fields, at once or when the connection next
+/// has room.
 ///
 /// # Safety
-/// The request and waker remain live through this synchronous encoding step.
+/// The waker remains live through this call, and the request until the call is
+/// ready or freed.
 #[expect(
     clippy::too_many_arguments,
     reason = "one exact granted request contract"
@@ -372,24 +410,26 @@ pub(super) unsafe fn start_granted_call(
         Ok((target, grant)) => {
             // SAFETY: the caller retains the live descriptor through setup.
             let wake = unsafe { crate::wake::OwnedWaker::retain(&*waker) };
-            setup_remote_ask(
+            let request = Request {
                 target,
+                source: None,
                 dispatch,
-                message,
-                request,
-                request_size,
-                wake,
+                msg_type: message,
+                data: request.cast_const(),
+                size: request_size,
                 deadline,
                 grant,
                 kind,
                 delivery,
-            )
+            };
+            // SAFETY: the caller keeps the request live until the call ends.
+            unsafe { setup_remote_ask(request, wake) }
         }
-        Err(error) => RemoteAskSetupResult::Error(error),
+        Err(error) => Err(error),
     };
-    let route = match setup {
-        RemoteAskSetupResult::Ok((pending, route)) => RemoteCallRoute::Wire(pending, route, kind),
-        RemoteAskSetupResult::Error(error) => RemoteCallRoute::Failed(error),
+    let (route, blocked) = match setup {
+        Ok((pending, route, blocked)) => (RemoteCallRoute::Wire(pending, route, kind), blocked),
+        Err(error) => (RemoteCallRoute::Failed(error), None),
     };
     Box::into_raw(Box::new(HewRemoteCall {
         route,
@@ -405,6 +445,7 @@ pub(super) unsafe fn start_granted_call(
         msg_type: message,
         reply_size,
         failure: None,
+        blocked,
     }))
 }
 
@@ -433,10 +474,12 @@ pub(super) struct WireEscape {
     request_id: u64,
     target: Location,
     publication: u64,
-    // Pool workers can take the channel lock out of submission order. The
-    // receiver can only follow a probe after it has admitted the request.
-    // Some holds early probes. None means the request is on the wire.
+    // The receiver can only follow a probe after it has admitted the request,
+    // which may still wait for room. Some holds early probes. None means the
+    // request is on the wire.
     before_send: Mutex<Option<VecDeque<WaitProbe>>>,
+    /// The request while it waits to be written.
+    queued: Mutex<Option<connection::Queued>>,
 }
 
 impl WireEscape {
@@ -447,6 +490,7 @@ impl WireEscape {
             target,
             publication,
             before_send: Mutex::new(Some(VecDeque::new())),
+            queued: Mutex::new(None),
         })
     }
 
@@ -467,45 +511,45 @@ impl WireEscape {
         .ok()
     }
 
-    /// Hand early probes to the worker that wrote the request. Later probes
-    /// can go straight to the pool. Never hold the queue lock during I/O.
-    pub(super) fn request_sent(&self, mut send: impl FnMut(&[u8]) -> bool) {
+    /// Queue the probes that came before the request was written.
+    pub(super) fn request_sent(&self, mut send: impl FnMut(Vec<u8>) -> bool) {
         let deferred = self.before_send.lock_or_recover().take();
         for probe in deferred.into_iter().flatten() {
             if let Some(bytes) = self.frame(EnvelopeMessage::WaitProbe(probe)) {
-                if !send(&bytes) {
+                if !send(bytes) {
                     break;
                 }
             }
         }
     }
 
-    fn submit(&self, message: EnvelopeMessage) {
+    /// A send claim on the call's own connection publication.
+    fn claim(&self) -> Result<connection::SendClaim, AskError> {
         with_current_node_read(|guard| {
             // SAFETY: the read guard pins the optional current node for this closure.
-            let Some(node) = (unsafe { (*guard as *const HewNode).as_ref() }) else {
-                return;
-            };
-            if node.conn_mgr as usize != self.connection.conn_mgr
-                || node.state.load(Ordering::Acquire) != NODE_STATE_RUNNING
-            {
-                return;
-            }
+            let node = unsafe { (*guard as *const HewNode).as_ref() }
+                .filter(|node| {
+                    node.conn_mgr as usize == self.connection.conn_mgr
+                        && node.state.load(Ordering::Acquire) == NODE_STATE_RUNNING
+                })
+                .ok_or(AskError::NodeNotRunning)?;
             // SAFETY: CURRENT_NODE pins the manager until its owned claim is acquired.
-            let Some(claim) = connection::claim_send(
-                unsafe { &*node.conn_mgr },
-                self.connection.conn_id,
-                Some(self.publication),
-            ) else {
-                return;
-            };
-            if matches!(message, EnvelopeMessage::WaitProbe(_)) && !claim.wait_probes() {
-                return;
-            }
-            if let Some(bytes) = self.frame(message) {
-                let _ = claim.submit(move || Some(bytes), |_| {});
-            }
-        });
+            let manager = unsafe { &*node.conn_mgr };
+            connection::claim_send(manager, self.connection.conn_id, Some(self.publication))
+                .ok_or(AskError::ConnectionDropped)
+        })
+    }
+
+    fn submit(&self, message: EnvelopeMessage) {
+        let Ok(claim) = self.claim() else {
+            return;
+        };
+        if matches!(message, EnvelopeMessage::WaitProbe(_)) && !claim.wait_probes() {
+            return;
+        }
+        if let Some(bytes) = self.frame(message) {
+            claim.queue(bytes);
+        }
     }
 }
 
@@ -534,12 +578,18 @@ pub(crate) fn escape(call: &HewRemoteCall) -> Option<Arc<dyn Escape>> {
     Some(route.clone())
 }
 
-/// Cancellation removes the reply slot first. A request still awaiting the
-/// channel lock then skips preparation. An in-flight write already owns that
-/// lock, so the withdrawal follows it on the same publication.
+/// End a call whose registration the caller has removed. A request that has not
+/// begun to leave drops out of its connection's queue; otherwise the peer is
+/// told, on the same publication and after the request.
 fn withdraw_remote(route: &RemoteCallRoute) {
-    if let RemoteCallRoute::Wire(_, route, _) = route {
-        route.submit(EnvelopeMessage::Withdraw);
+    if let RemoteCallRoute::Wire(pending, route, _) = route {
+        if pending.sent.load(Ordering::Acquire) {
+            route.submit(EnvelopeMessage::Withdraw);
+        } else if let Some(queued) = route.queued.lock_or_recover().take() {
+            queued.cancel();
+        } else if let Ok(claim) = route.claim() {
+            claim.stop_waiting(pending.request_id);
+        }
     }
 }
 
@@ -666,8 +716,12 @@ pub(crate) unsafe fn take_imported_request(
     let operation = unsafe { &mut *operation };
     let (pending, kind) = match &operation.route {
         RemoteCallRoute::Failed(error) => return RequestOutcome::Refused(*error),
-        RemoteCallRoute::Wire(..) if operation.timed_out => {
-            return RequestOutcome::Completed(AskError::Timeout as i32)
+        RemoteCallRoute::Wire(pending, ..) if operation.timed_out => {
+            return if pending.sent.load(Ordering::Acquire) {
+                RequestOutcome::Completed(AskError::Timeout as i32)
+            } else {
+                RequestOutcome::Refused(AskError::Timeout)
+            }
         }
         RemoteCallRoute::Wire(pending, _, kind) => (pending, *kind),
         _ => return RequestOutcome::Completed(AskError::DecodeFailure as i32),

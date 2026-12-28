@@ -24,7 +24,10 @@ fn main() {
 
 Omit `on_full` to use the mailbox declaration. To wait for admission on a
 completion call, call the actor handle directly. If no more callers can wait,
-the call returns `ActorError.Rejected` with `SendError.Full` and the request.
+that call releases its arguments and returns `ActorError.Full`. To get the
+request back and retry it, call through `policy(target, on_full: .Reject)` or
+submit through `mailbox(target)`. They refuse instead of waiting and return
+`ActorError.Rejected` with `SendError.Full` and the request.
 In explicit mailbox types, replace `WaitSend` or `DropNewestSend` with
 `DeclaredSend` for the declared policy or `RejectSend` to refuse when
 admission would wait.

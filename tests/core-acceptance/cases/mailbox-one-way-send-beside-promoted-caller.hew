@@ -1,0 +1,94 @@
+import std.stream;
+
+// A parked call is admitted to a full mailbox as soon as a slot opens, and
+// its slot is counted before its request is queued. A one-way send that
+// arrives in between cannot decide its policy yet. It must decide once the
+// call is queued: here the receiver's next handler calls the sender back, so
+// a sender still waiting for the receiver to dequeue would never answer.
+actor Echo {
+    receive fn tell_old(to: Old) {
+        let _ = mailbox(to).put(2);
+    }
+    receive fn tell_latest(to: Latest) {
+        let _ = mailbox(to).put("k", 2);
+    }
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor Old {
+    mailbox { capacity: 1; waiters: 4; overflow: drop_old; }
+    receive fn hold(ready: Sink<i64>, gate: Stream<i64>) {
+        ready.send(1).expect("entered");
+        gate.recv().expect("released");
+    }
+    receive fn put(value: i64) {}
+    receive fn work(echo: Echo) -> i64 {
+        echo.ping().expect("the sender answers")
+    }
+}
+
+actor Latest {
+    mailbox { capacity: 1; waiters: 4; overflow: coalesce(key); fallback: drop_old; }
+    receive fn hold(ready: Sink<i64>, gate: Stream<i64>) {
+        ready.send(1).expect("entered");
+        gate.recv().expect("released");
+    }
+    receive fn put(key: string, value: i64) {}
+    receive fn work(echo: Echo) -> i64 {
+        echo.ping().expect("the sender answers")
+    }
+}
+
+fn ask_old(to: Old, echo: Echo) -> i64 {
+    to.work(echo).expect("old work")
+}
+
+fn ask_latest(to: Latest, echo: Echo) -> i64 {
+    to.work(echo).expect("latest work")
+}
+
+fn drop_old(echo: Echo) -> i64 {
+    let old = spawn Old;
+    let (entered, ready): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("ready");
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    mailbox(old).hold(entered, gate).expect("hold");
+    ready.recv().expect("holding");
+    mailbox(old).put(1).expect("fill");
+    let asked = fork ask_old(old, echo);
+    mailbox(echo).tell_old(old).expect("tell");
+    release.send(1).expect("release");
+    let answer = await asked;
+    stop(old);
+    stopped(old);
+    answer
+}
+
+fn coalesce(echo: Echo) -> i64 {
+    let latest = spawn Latest;
+    let (entered, ready): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("ready");
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    mailbox(latest).hold(entered, gate).expect("hold");
+    ready.recv().expect("holding");
+    mailbox(latest).put("k", 1).expect("fill");
+    let asked = fork ask_latest(latest, echo);
+    mailbox(echo).tell_latest(latest).expect("tell");
+    release.send(1).expect("release");
+    let answer = await asked;
+    stop(latest);
+    stopped(latest);
+    answer
+}
+
+fn main() {
+    let echo = spawn Echo;
+    var answered = 0;
+    for _ in 0..50 {
+        answered += drop_old(echo);
+        answered += coalesce(echo);
+    }
+    println(answered);
+    stop(echo);
+    stopped(echo);
+}

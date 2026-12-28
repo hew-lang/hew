@@ -65,6 +65,27 @@
 
 ### Fixed
 
+- A set member that ends on its first turn, for example one whose `init`
+  queues its own work, still reports its start. `spawn sup.set { ... }`
+  returned `.Err(.Stopping(..))` for it, so a caller using `retry()` ran the
+  job twice, and a bounded set could answer `.Err(.Full(..))` with no member
+  alive. A member now takes its first turn only once its supervisor holds it.
+- A supervisor whose declared `child` or `count:` member stops or crashes on
+  its first turn, for example one whose `init` queues its own work, no longer
+  fails to start. `spawn` of such a supervisor could fail with
+  `UnknownFault (-5)` when a worker ran the child before the supervisor had
+  recorded it, and a restart of such a child could
+  make its supervisor give up. Every supervised child now takes its first turn
+  only once its supervisor holds it.
+- A one-way send to a full `drop_old` or `coalesce` mailbox no longer waits
+  for the receiver's next dequeue after it met a parked call being admitted.
+  A receiver whose next handler called the sender back could wait forever.
+- A stalled program cancels a turn that was resuming when the stall asked
+  and that then waits again. The request found the turn running, woke
+  nobody, and the turn parked for good with its cancellation still pending.
+- A send wakes a parked worker even when the scheduler's record of parked
+  workers is out of date. With spinning off (`HEW_SPIN=0`, or more workers
+  than cores) the work could wait until a busy worker finished its turn.
 - `string.to_float()` returns the correctly rounded `f64` at once for any
   input. A long exponent such as `"1e9999999999999"` used to hang and a
   20-digit one trapped with `IntegerOverflow`; `"0e400"` gave NaN,

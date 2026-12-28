@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-children-quick-member"
+intent = "A set member that ends on its first turn still reports its start: no start is refused as Stopping or Full, and every job runs exactly once."
+source = "cases/supervisor-children-quick-member.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = "started=600 stopping=0 full=0 runs=600\n"
+exit = 0

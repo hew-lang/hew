@@ -1,0 +1,19 @@
+[[case]]
+id = "debug-unrenderable-field"
+intent = "`{:?}` on a record holding a callable, directly or inside a fixed array, is refused at the checker with the part named."
+source = "cases/debug-unrenderable-field.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 14
+column = 16
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 16
+column = 16

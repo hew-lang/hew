@@ -1,0 +1,17 @@
+// `:?` refuses a value whose part has no structural rendering at any depth,
+// naming the part, instead of failing when the rendering is lowered.
+type Holder {
+    n: i64;
+    f: fn(i64) -> i64;
+}
+
+type Outer {
+    cells: [Holder; 1];
+}
+
+fn main() {
+    let h = Holder { n: 1, f: |x| x };
+    println(f"{h:?}");
+    let o = Outer { cells: [Holder { n: 2, f: |x| x }] };
+    println(f"{o:?}");
+}

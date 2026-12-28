@@ -79,6 +79,14 @@
 - A method with type parameters of its own no longer satisfies a trait method
   that has none. A bound or trait object that relied on it is refused with
   `E_TRAIT_BOUND` instead of failing inside the compiler.
+- `{:?}` renders a fixed array as `[1, 2, 3]`, on its own and inside records,
+  enum payloads, tuples, collections and other arrays. A record holding one
+  passed the checker and then failed to compile with `E_PHYSICAL_LOWERING`.
+- `{:?}` on a value with a part that has no structural rendering, such as a
+  record holding a callable, is refused with `E_TRAIT_BOUND` naming that part.
+  It passed the checker and failed when the rendering was lowered. A failed
+  `assert` comparison of a generic record now shows its fields, not its type
+  name.
 - `std.net.http.codec` no longer puts a pipelined request in the previous
   body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
   second `Host`.

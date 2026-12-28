@@ -97,17 +97,71 @@ impl Checker {
 
     /// Whether `ty` has a structural rendering: a value `f"{v:?}"` can spell
     /// from its own parts.
-    ///
-    /// A pending inference variable defers - the surrounding inference
-    /// reports its own error, and a resolved type reaches physical MIR, which
-    /// verifies the recipe it builds. A user declaration renders through its
-    /// declared fields; a compiler carrier renders only when its builtin
-    /// identity says it has structure.
     pub(in crate::check) fn renders_structurally(&mut self, ty: &Ty) -> bool {
-        self.subst
-            .resolve(ty)
-            .materialize_literal_defaults()
-            .renders_structurally()
+        let resolved = self.subst.resolve(ty).materialize_literal_defaults();
+        self.unrendered_part(&resolved, &mut Vec::new()).is_none()
+    }
+
+    /// The first part of `ty` that `:?` cannot spell, at any depth.
+    ///
+    /// A part with `Display` renders through it, as rendering selects it at
+    /// every depth. A user declaration renders through its fields and variant
+    /// payloads at this instance, so a field that cannot render is reported
+    /// here rather than when the rendering is lowered. A pending inference
+    /// variable defers; the surrounding inference reports its own error.
+    /// `visiting` guards recursive declarations.
+    pub(in crate::check) fn unrendered_part(
+        &mut self,
+        ty: &Ty,
+        visiting: &mut Vec<crate::NominalId>,
+    ) -> Option<Ty> {
+        if matches!(ty, Ty::Var(_) | Ty::Error) || self.implements_display(ty) {
+            return None;
+        }
+        if !ty.renders_structurally() {
+            return Some(ty.clone());
+        }
+        let members: Vec<Ty> = match ty {
+            Ty::Tuple(members) => members.clone(),
+            Ty::Array(element, _) => vec![(**element).clone()],
+            Ty::Named {
+                head: crate::TypeHead::Nominal(nominal),
+                args,
+            } => {
+                if visiting.contains(&nominal.id) || self.opaque_type_ids.contains(&nominal.id) {
+                    return None;
+                }
+                let def = self.type_defs.get(&nominal.id)?;
+                if matches!(def.kind, TypeDefKind::Actor | TypeDefKind::Supervisor) {
+                    return Some(ty.clone());
+                }
+                let params = def.type_params.clone();
+                let declared: Vec<Ty> = def
+                    .fields
+                    .values()
+                    .chain(def.variants.values().flat_map(|variant| match variant {
+                        VariantDef::Unit => Vec::new(),
+                        VariantDef::Tuple(payload) => payload.iter().collect(),
+                        VariantDef::Struct(fields) => fields.iter().map(|(_, ty)| ty).collect(),
+                    }))
+                    .cloned()
+                    .collect();
+                visiting.push(nominal.id);
+                let found = declared.iter().find_map(|member| {
+                    let member = self
+                        .instantiate_type_def_member(member, &params, args)
+                        .materialize_literal_defaults();
+                    self.unrendered_part(&member, visiting)
+                });
+                visiting.pop();
+                return found;
+            }
+            Ty::Named { args, .. } => args.clone(),
+            _ => Vec::new(),
+        };
+        members
+            .iter()
+            .find_map(|member| self.unrendered_part(member, visiting))
     }
 
     /// Verify that `ty` renders under `:?`.
@@ -115,22 +169,24 @@ impl Checker {
     /// `f"{v:?}"` reaches here only when `v` has no `Display` impl to defer
     /// to, so this is the structural half of the same admission.
     pub(in crate::check) fn require_structural_render(&mut self, ty: &Ty, span: &Span) {
-        if self.renders_structurally(ty) {
+        let resolved = self.subst.resolve(ty).materialize_literal_defaults();
+        let Some(part) = self.unrendered_part(&resolved, &mut Vec::new()) else {
             return;
-        }
-        let rendered = self
-            .subst
-            .resolve(ty)
-            .materialize_literal_defaults()
-            .user_facing()
-            .to_string();
+        };
+        let rendered = resolved.user_facing().to_string();
+        let inner = if part == resolved {
+            String::new()
+        } else {
+            format!(" because it holds `{}`", part.user_facing())
+        };
+        let shown = part.user_facing().to_string();
         self.report_error(
             TypeErrorKind::BoundsNotSatisfied,
             span,
             format!(
-                "type `{rendered}` has no structural rendering (`:?` renders \
-scalars, strings, tuples, records, enums, `Vec` and `HashMap`; anything \
-else needs `impl Display for {rendered}`)"
+                "type `{rendered}` has no structural rendering{inner} (`:?` renders \
+scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; anything \
+else needs `impl Display for {shown}`)"
             ),
         );
     }

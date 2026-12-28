@@ -24,6 +24,14 @@ impl ReadOwnership {
 }
 
 impl super::HewAsyncIo {
+    /// The account a stream read's result is charged to, if any.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn read_owner(&self) -> Option<ValueOwner> {
+        self.stream_content
+            .as_ref()
+            .and_then(|ownership| ownership.lock_or_recover().owner.clone())
+    }
+
     pub(super) fn prepare_content_publication(
         &self,
         result: Result<super::IoValue, super::IoFailure>,

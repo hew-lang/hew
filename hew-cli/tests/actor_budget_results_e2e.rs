@@ -376,3 +376,33 @@ fn main() {
         );
     }
 }
+
+/// A bounded TCP reader that keeps every chunk reports its own trap, with
+/// the actor, handler and source location, and `main` goes on. WASI refuses
+/// the program (`tcp-networking` in `wasm-capability-manifest.toml`).
+#[test]
+fn bounded_tcp_reader_traps_alone_with_its_location() {
+    require_codegen();
+    let dir = tempdir();
+    let source = repo_root().join("tests/core-acceptance/cases/actor-owned-budget-tcp-reader.hew");
+    for level in ["0", "2"] {
+        let output = run(dir.path(), &source, &["--opt-level", level]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.stdout == b"4194304\nhoarder trapped: HeapExceeded\nmain continues\n"
+                && stderr.contains("hew: failure: HeapExceeded (200)")
+                && stderr.contains("in actor Reader#2 handler Reader.hoard")
+                && stderr.contains("at Reader.hoard (")
+                && !stderr.contains("Reader.drain"),
+            "O{level}: only the hoarding reader traps, at its own site:\n{}",
+            describe_output(&output)
+        );
+    }
+    let refused = run(dir.path(), &source, &["--target", "wasm32-wasi"]);
+    assert!(
+        !refused.status.success()
+            && String::from_utf8_lossy(&refused.stderr).contains("E_TARGET_UNSUPPORTED"),
+        "WASI must refuse TCP networking:\n{}",
+        describe_output(&refused)
+    );
+}

@@ -326,14 +326,40 @@ pub fn managed_storage_shape(
     Ok(shape)
 }
 
+/// Standard handles whose runtime state is foreign bookkeeping, never typed
+/// Hew values: a semaphore's count and waiters, and the sockets, files and
+/// buffers of the transport and file handles. What they read out is a fresh
+/// result its caller charges, so the handle itself retains no payload.
+const FOREIGN_HANDLES: [hew_types::KnownDecl; 17] = {
+    use hew_types::KnownDecl as K;
+    [
+        K::SemaphoreHandle,
+        K::NetConnection,
+        K::NetListener,
+        K::TlsStream,
+        K::ReadFile,
+        K::WriteFile,
+        K::ReadDir,
+        K::WriteDir,
+        K::WebSocketServer,
+        K::WebSocketConnection,
+        K::HttpServer,
+        K::HttpRequest,
+        K::HttpResponse,
+        K::QuicEndpoint,
+        K::QuicConnection,
+        K::QuicStream,
+        K::SmtpConnection,
+    ]
+};
+
 fn managed_structural_shape(
     module: &SemModule,
     ty: &ResolvedTy,
 ) -> Result<ManagedStorageShape, ManagedLayoutError> {
     if matches!(ty, ResolvedTy::Named { head: TypeHead::Nominal(head), args, .. }
-        if head.id == hew_types::KnownDecl::SemaphoreHandle.nominal() && args.is_empty())
+        if args.is_empty() && FOREIGN_HANDLES.iter().any(|known| head.id == known.nominal()))
     {
-        // The semaphore retains count/waiter bookkeeping, never typed Hew values.
         Ok(ManagedStorageShape::Handle(ManagedHandleKind::Pointer))
     } else if let Some(shape) = module.variant_shape_for_type(ty) {
         Ok(ManagedStorageShape::Variant {
@@ -626,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn children_and_canonical_semaphores_have_no_retained_payload() {
+    fn children_and_canonical_foreign_handles_have_no_retained_payload() {
         let module = SemModule::default();
         let children = ResolvedTy::Named {
             head: TypeHead::Builtin(BuiltinType::Children),
@@ -638,15 +664,22 @@ mod tests {
             managed_storage_shape(&module, &children).unwrap(),
             ManagedStorageShape::Handle(ManagedHandleKind::Actor)
         );
-        let semaphore = ResolvedTy::Named {
-            head: hew_types::KnownDecl::SemaphoreHandle.head(),
-            args: Vec::new(),
-            is_opaque: true,
-        };
-        assert_eq!(
-            managed_storage_shape(&module, &semaphore).unwrap(),
-            ManagedStorageShape::Handle(ManagedHandleKind::Pointer)
-        );
+        for handle in [
+            hew_types::KnownDecl::SemaphoreHandle,
+            hew_types::KnownDecl::NetConnection,
+            hew_types::KnownDecl::NetListener,
+        ] {
+            let ty = ResolvedTy::Named {
+                head: handle.head(),
+                args: Vec::new(),
+                is_opaque: true,
+            };
+            assert_eq!(
+                managed_storage_shape(&module, &ty).unwrap(),
+                ManagedStorageShape::Handle(ManagedHandleKind::Pointer),
+                "{handle:?}"
+            );
+        }
         let opaque = ResolvedTy::Named {
             head: TypeHead::Nominal(hew_types::NominalHead::new(
                 hew_types::KnownDecl::Timer.nominal(),

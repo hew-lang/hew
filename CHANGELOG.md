@@ -170,6 +170,11 @@
   `Node.peer`, or `call.meta` in an interceptor, or when it encodes, formats
   or hashes a map or set it holds. Those values now count against its
   budget, and a refusal traps only that actor.
+- A `#[max_heap]` actor can hold a `net.Connection`, `net.Listener`, TLS,
+  WebSocket, HTTP, QUIC or SMTP handle, or a file or directory handle. Spawning
+  one used to fail with a bare `HeapExceeded` in the spawning code. A TCP read
+  in such an actor takes at most what the actor can hold, so a reader that
+  keeps one chunk live at a time drains any stream on a small budget.
 - `{:?}` renders a fixed array as `[1, 2, 3]`, on its own and inside records,
   enum payloads, tuples, collections and other arrays. A record holding one
   passed the checker and then failed to compile with `E_PHYSICAL_LOWERING`.

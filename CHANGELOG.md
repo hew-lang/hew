@@ -77,6 +77,12 @@
   recorded it, and a restart of such a child could
   make its supervisor give up. Every supervised child now takes its first turn
   only once its supervisor holds it.
+- A nested supervisor that gives up as soon as it starts, for example one
+  with `intensity: 0` whose child crashes on its first turn, no longer ends
+  the program. It could give up before its parent had recorded it and was then
+  treated as the root of the tree: `spawn` of the parent failed with
+  `UnknownFault (-5)`, or a restart was lost, and the program exited 1. The
+  failure now reaches the parent, which rules on it by its own policy.
 - A crash that the program's own policy leaves down, in a `temporary` child or
   after a crash hook answers `GiveUp`, no longer makes the program exit 1 when
   it arrives while its supervisor is stopping during a member start.

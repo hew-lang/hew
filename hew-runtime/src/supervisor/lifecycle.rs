@@ -752,6 +752,11 @@ pub unsafe extern "C" fn hew_supervisor_start(sup: *mut HewSupervisor) -> c_int 
         (*self_actor).state_size = 0; // mark as non-owned
     }
 
+    // A nested supervisor rules only under its parent: its buffered child
+    // events wait for the adoption that names the parent.
+    // SAFETY: the fresh actor is live and no sender has its address yet.
+    actor::AdoptionHold::hold_started_supervisor(unsafe { &*self_actor });
+
     // SAFETY: construction has exclusive authority over the self-actor slot.
     unsafe {
         (*sup).self_actor = self_actor;

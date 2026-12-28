@@ -1,0 +1,17 @@
+[[case]]
+id = "consumed-receiver-roots"
+intent = "Actor state passed to a consume parameter or receiver gets the value it had when a later argument changes it, and a consumed dyn receiver may be read by its arguments."
+source = "cases/consumed-receiver-roots.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+Ok(101) Ok(202) Ok(301)
+front:front
+captured 101
+generic 1012
+dyn 112
+"""
+exit = 0

@@ -388,19 +388,23 @@ impl Builder<'_, '_> {
     /// may still read it (§12.11). When an argument may change it, the call
     /// keeps the value it was given, so the receiver moves first.
     fn receiver_moves_last<'e>(
+        &self,
         receiver: &HirExpr,
         args: impl IntoIterator<Item = &'e HirExpr>,
-    ) -> bool {
+    ) -> Result<bool, SirLoweringError> {
         let HirExprKind::BindingRef {
             resolved: ResolvedRef::Binding(binding),
             ..
         } = &receiver.kind
         else {
-            return false;
+            return Ok(false);
         };
-        !args
-            .into_iter()
-            .any(|arg| Self::may_change_binding(arg, *binding))
+        // Actor state or a capture may change through a call that never
+        // names it, so only a variable no other path reaches moves last.
+        Ok(self.independent_argument_root(receiver)? == Some(*binding)
+            && !args
+                .into_iter()
+                .any(|arg| Self::may_change_binding(arg, *binding)))
     }
 
     fn stable_argument_read_inner(expr: &HirExpr) -> bool {
@@ -1472,7 +1476,7 @@ impl Builder<'_, '_> {
             // cannot cross this boundary as an owner. A consumed variable
             // moves after the arguments, which may still read it (§12.11).
             if decision == crate::BoundaryDecision::Move
-                && Self::receiver_moves_last(receiver, args)
+                && self.receiver_moves_last(receiver, args)?
             {
                 let arguments =
                     self.lower_user_arguments(args, evaluation_order, &dispatch.params, loans)?;
@@ -1994,27 +1998,28 @@ impl Builder<'_, '_> {
     /// in. A receiver variable that the call consumes moves after the
     /// arguments, which may still read it (§12.11).
     fn static_receiver_order(
+        &self,
         arguments: &[HirExpr],
         receiver_offset: usize,
         receiver_passing: Option<SemParamPassing>,
         evaluation_order: &[usize],
-    ) -> Vec<usize> {
+    ) -> Result<Vec<usize>, SirLoweringError> {
         let receiver_moves_last = receiver_offset == 1
             && receiver_passing == Some(SemParamPassing::Consume)
-            && Self::receiver_moves_last(&arguments[0], &arguments[1..]);
+            && self.receiver_moves_last(&arguments[0], &arguments[1..])?;
         if receiver_moves_last {
             let tail: Vec<usize> = if evaluation_order.is_empty() {
                 (1..arguments.len()).collect()
             } else {
                 evaluation_order.iter().map(|index| index + 1).collect()
             };
-            tail.into_iter().chain(std::iter::once(0)).collect()
+            Ok(tail.into_iter().chain(std::iter::once(0)).collect())
         } else if evaluation_order.is_empty() || receiver_offset == 0 {
-            evaluation_order.to_vec()
+            Ok(evaluation_order.to_vec())
         } else {
-            std::iter::once(0)
+            Ok(std::iter::once(0)
                 .chain(evaluation_order.iter().map(|index| index + 1))
-                .collect()
+                .collect())
         }
     }
 
@@ -2083,12 +2088,12 @@ impl Builder<'_, '_> {
             ).into());
         }
         let mut loans = Vec::new();
-        let evaluation_order = Self::static_receiver_order(
+        let evaluation_order = self.static_receiver_order(
             &arguments,
             receiver_offset,
             signature.params.first().map(|param| param.passing),
             evaluation_order,
-        );
+        )?;
         let lowered_args = self.lower_user_arguments(
             &arguments,
             &evaluation_order,
@@ -2261,10 +2266,13 @@ impl Builder<'_, '_> {
                 .filter(move |(other, _)| *other != index)
                 .map(|(_, arg)| arg)
         };
+        let movable = (0..args.len())
+            .map(|index| self.receiver_moves_last(&args[index], others(index)))
+            .collect::<Result<Vec<_>, _>>()?;
         order.retain(|&index| {
             let last = params[index].passing == SemParamPassing::Consume
                 && prelowered.is_none_or(|(slot, _)| slot != index)
-                && Self::receiver_moves_last(&args[index], others(index))
+                && movable[index]
                 && others(index).any(|arg| Self::may_name_variable_of(&args[index], arg));
             if last {
                 moved_last.push(index);

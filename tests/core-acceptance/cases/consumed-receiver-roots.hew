@@ -1,0 +1,135 @@
+// A consumed receiver or argument moves after the arguments that read it
+// only when nothing else can change it. Actor state can change through a
+// call that never names it, so each call below gets the state as it was.
+// A `dyn` receiver that the call consumes may still be read by its
+// arguments. A closure works on its own copy of what it captures, so calling
+// one in an argument leaves the variable as it was. A `var self` call through
+// a generic bound or a `dyn` object in a later argument leaves the earlier
+// argument the value it had; the `dyn` copy shares until the call writes.
+
+type Bag {
+    xs: Vec<i64>;
+}
+
+impl Bag {
+    fn total(consume self, extra: i64) -> i64 {
+        self.xs.len() * 100 + extra
+    }
+}
+
+fn eat(consume b: Bag, extra: i64) -> i64 {
+    b.xs.len() * 100 + extra
+}
+
+trait Eat {
+    fn eaten(consume self, extra: i64) -> i64;
+}
+
+impl Eat for Bag {
+    fn eaten(consume self, extra: i64) -> i64 {
+        self.xs.len() * 100 + extra
+    }
+}
+
+actor Keeper {
+    var bag: Bag = Bag { xs: [1] };
+
+    fn grow(n: i64) -> i64 {
+        bag.xs.push(9);
+        n
+    }
+
+    receive fn a() -> i64 {
+        bag.total(grow(1))
+    }
+
+    receive fn b() -> i64 {
+        eat(bag, grow(bag.xs.len()))
+    }
+
+    receive fn c() -> i64 {
+        bag.eaten(grow(1))
+    }
+}
+
+trait Label {
+    fn label(self) -> string;
+    fn consume_it(consume self, tag: string) -> string;
+}
+
+type Door {
+    name: string;
+}
+
+impl Label for Door {
+    fn label(self) -> string {
+        self.name
+    }
+
+    fn consume_it(consume self, tag: string) -> string {
+        f"{self.name}:{tag}"
+    }
+}
+
+type Count {
+    n: i64;
+}
+
+trait Bump {
+    fn bump(var self) -> i64;
+    fn value(self) -> i64;
+}
+
+impl Clone for Count {
+    fn clone(self) -> Count {
+        Count { n: self.n + 100 }
+    }
+}
+
+impl Bump for Count {
+    fn bump(var self) -> i64 {
+        self.n = self.n + 1;
+        self.n
+    }
+
+    fn value(self) -> i64 {
+        self.n
+    }
+}
+
+fn eat_t<T: Bump>(consume t: T, k: i64) -> i64 {
+    t.value() * 10 + k
+}
+
+fn generic<T: Bump>(consume start: T) -> i64 {
+    var t = start;
+    eat_t(t, t.bump())
+}
+
+fn eat_dyn(consume d: dyn (Bump + Clone), k: i64) -> i64 {
+    d.value() * 10 + k
+}
+
+fn through_dyn(consume start: dyn (Bump + Clone)) -> i64 {
+    var d = start;
+    eat_dyn(d, d.bump())
+}
+
+fn captured() -> i64 {
+    let bag = Bag { xs: [1] };
+    var grow = |n: i64| {
+        bag.xs.push(9);
+        n
+    };
+    eat(bag, grow(1))
+}
+
+fn main() {
+    let k = spawn Keeper;
+    println(f"{k.a():?} {k.b():?} {k.c():?}");
+    let d: dyn Label = Door { name: "front" };
+    println(d.consume_it(d.label()));
+    println(f"captured {captured()}");
+    println(f"generic {generic(Count { n: 1 })}");
+    println(f"dyn {through_dyn(Count { n: 1 })}");
+}

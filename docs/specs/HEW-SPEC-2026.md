@@ -12713,9 +12713,10 @@ argument that changes or moves a value after reading it, or a closure that
 captures it, is refused (`E_OWN_USE_AFTER_MOVE`). A copyable variable that
 another argument may change is passed where it is written instead, so the
 call receives the value the variable had: `eat(v, v.pop())` passes `v` as it
-was before the `pop`. The receiver of a
-`consume self` call through a `dyn` object moves first. When a later argument
-faults, the owners that earlier arguments produced are released. Every
+was before the `pop`. This holds for the receiver of a `consume self` call
+through a generic bound or a `dyn` object too, so `d.consume_it(d.label())`
+is valid. Actor state, which a call may change without naming it, is passed
+where it is written. When a later argument faults, the owners that earlier arguments produced are released. Every
 parameter without a default must be supplied exactly once. A parameter with
 `= expression` may be omitted; a name alone does not make it optional.
 

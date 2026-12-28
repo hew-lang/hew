@@ -65,6 +65,7 @@
 //! }
 //! ```
 
+import std.encoding.utf8;
 import std.iter;
 
 // ── Hardening limits (fail-closed DoS / injection bounds) ─────────────
@@ -88,12 +89,14 @@ pub const MAX_READS: i64 = 4096;
 /// A fully-buffered HTTP/1.1 request parsed from the bytes read off an accepted
 /// connection. `verb` is the method (`GET`/`POST`/…), `target` the request path,
 /// `header_section` the raw header block (CRLF-separated lines after the request
-/// line), and `body_text` the request body. Parsing returns only validated requests.
+/// line), `body_text` the request body and `rest_text` what followed it.
+/// Parsing returns only validated requests.
 pub type Request {
     verb: string;
     target: string;
     header_section: string;
     body_text: string;
+    rest_text: string;
 }
 
 /// A malformed or oversized buffered HTTP request.
@@ -145,6 +148,18 @@ impl RequestMethods for Request {
     }
 }
 
+impl Request {
+    /// The text buffered after this request, such as the start of a pipelined
+    /// request. Empty when the buffer ended with the body.
+    ///
+    /// Start the next read with it: `raw = request.remaining();`. A request
+    /// without `Content-Length` has no body, so everything after its head is
+    /// here.
+    pub fn remaining(self) -> string {
+        self.rest_text
+    }
+}
+
 // ── Request framing + parsing ─────────────────────────────────────────
 /// Whether `raw` holds a complete HTTP/1.1 request: the header terminator
 /// (CRLF-CRLF) is present AND, when a `Content-Length` header is declared, the
@@ -189,6 +204,13 @@ pub fn over_limit(raw: string) -> bool {
 /// Parse a buffered request. `None` means more header or declared body bytes
 /// are needed. Malformed framing and size limits return a checked error;
 /// `RequestError.status()` supplies the rejection status for the response.
+///
+/// The body is exactly `Content-Length` bytes, and
+/// [`Request.remaining`](#method.Request.remaining) holds what follows it.
+/// Control characters, a space before a header's colon and folded header lines
+/// are malformed, because another HTTP server could read them as a different
+/// set of headers. So is a second `Host` header, because servers differ in
+/// which one they use.
 pub fn parse_request(raw: string) -> Option<Request> fails RequestError {
     if over_limit(raw) {
         return error RequestError.TooLarge;
@@ -198,35 +220,46 @@ pub fn parse_request(raw: string) -> Option<Request> fails RequestError {
         .None => return .None,
     };
     let head = raw[0..sep];
-    let body = raw[sep + 4 .. raw.len()];
-    if body.byte_len() > MAX_BODY_BYTES {
-        return error RequestError.TooLarge;
-    }
+    let after_head = raw[sep + 4 .. raw.len()];
     let request_line = first_line(head);
     if !valid_request_line(request_line) {
         return error RequestError.Malformed("invalid request line");
     }
     let header_section = header_section_after_request_line(head);
-    if !headers_have_colons(header_section) || header_count(header_section, "Transfer-Encoding") > 0 {
+    if !valid_headers(header_section) || header_count(header_section, "Transfer-Encoding") > 0 {
         return error RequestError.Malformed("invalid or unsupported request headers");
+    }
+    if header_count(header_section, "Host") > 1 {
+        return error RequestError.Malformed("duplicate Host");
     }
     let count = header_count(header_section, "Content-Length");
     if count > 1 {
         return error RequestError.Malformed("duplicate Content-Length");
     }
+    var length_in_bytes = 0;
     if count == 1 {
         let length = match find_header(header_section, "Content-Length") {
             .Some(value) => value,
             .None => "",
         };
-        if length.is_empty() || !iter.all(length.iter(), |c: char| c.is_digit()) {
+        if !is_decimal(length) {
             return error RequestError.Malformed("invalid Content-Length");
         }
-        if body.byte_len() < content_length_of(header_section) {
+        length_in_bytes = content_length_of(header_section);
+        if after_head.byte_len() < length_in_bytes {
             return .None;
         }
     }
-    .Some(Request { verb: token_at(request_line, 0), target: token_at(request_line, 1), header_section: header_section, body_text: body })
+    let (body, rest) = split_at_byte(after_head, length_in_bytes) handle _ {
+        return error RequestError.Malformed("Content-Length ends inside a character");
+    };
+    .Some(Request {
+        verb: token_at(request_line, 0),
+        target: token_at(request_line, 1),
+        header_section: header_section,
+        body_text: body,
+        rest_text: rest,
+    })
 }
 
 // ── Response building ─────────────────────────────────────────────────
@@ -252,7 +285,7 @@ pub fn build_response(status: i64, content_type: string, body: string) -> string
     if status < 100 || status > 599 {
         return error BuildError.InvalidStatus(status);
     }
-    if has_control_char(content_type) {
+    if !is_field_text(content_type) {
         return error BuildError.InvalidField("content_type contains a control character");
     }
     let nl = "\r\n";
@@ -317,7 +350,7 @@ fn content_length_of(header_section: string) -> i64 {
     if (value).is_empty() {
         return 0;
     }
-    if !(!value.is_empty() && iter.all(value.iter(), |c: char| c.is_digit())) {
+    if !is_decimal(value) {
         return 0;
     }
     match value.to_int() {
@@ -341,9 +374,9 @@ fn find_header(header_section: string, name: string) -> Option<string> {
         // the old `colon > 0` guard did.
         match line.find(":") {
             .Some(colon) if colon > 0 => {
-                let key = (line[0..colon]).trim().to_lower();
+                let key = line[0..colon].to_lower();
                 if key == target {
-                    found = .Some((line[colon + 1 .. line.len()]).trim());
+                    found = .Some(trim_blanks(line[colon + 1 .. line.len()]));
                 }
             }
             _ => {}
@@ -353,7 +386,7 @@ fn find_header(header_section: string, name: string) -> Option<string> {
 }
 
 /// Number of header lines whose name (case-insensitive) equals `name`. Used to
-/// reject duplicate/conflicting `Content-Length` and any `Transfer-Encoding`.
+/// reject duplicate `Content-Length` or `Host` and any `Transfer-Encoding`.
 fn header_count(header_section: string, name: string) -> i64 {
     if (header_section).is_empty() {
         return 0;
@@ -366,7 +399,7 @@ fn header_count(header_section: string, name: string) -> i64 {
         let line = lines[i];
         match line.find(":") {
             .Some(colon) if colon > 0 => {
-                let key = (line[0..colon]).trim().to_lower();
+                let key = line[0..colon].to_lower();
                 if key == target {
                     count = count + 1;
                 }
@@ -377,29 +410,94 @@ fn header_count(header_section: string, name: string) -> i64 {
     count
 }
 
-/// Whether every non-empty line of a header section carries a ':' name/value
-/// separator (with a non-empty name). The fail-closed gate for SF3: a request
-/// with any non-empty header line lacking a `:` (e.g. a bare `BadHeader`) is
-/// malformed and must be rejected with `400` rather than silently skipped.
-fn headers_have_colons(header_section: string) -> bool {
-    if (header_section).is_empty() {
+/// Whether every line of a header section is a token, a colon directly after it
+/// and a value without control characters other than tab. An empty section is
+/// valid. A line that starts with a blank, which older HTTP versions joined to
+/// the previous header, has no token and is refused.
+fn valid_headers(header_section: string) -> bool {
+    if header_section.is_empty() {
         return true;
     }
-    let lines = (header_section).split("\r\n");
-    let n = lines.len();
-    for i in 0..n {
-        let line = lines[i];
-        if !(line).is_empty() {
-            // Both a MISSING colon and a colon at index 0 (empty header name)
-            // are malformed — the old `<= 0` guard covered both; a blind
-            // `is_some()` here would wrongly accept `:value`.
-            match line.find(":") {
-                .Some(colon) if colon > 0 => {}
-                _ => return false,
+    for line in header_section.split("\r\n") {
+        match line.find(":") {
+            .Some(colon) => {
+                if !is_token(line[0..colon]) || !is_field_text(line[colon + 1 .. line.len()]) {
+                    return false;
+                }
             }
+            .None => return false,
         }
     }
     true
+}
+
+/// Whether `s` is a non-empty HTTP token, such as a method or header name.
+fn is_token(s: string) -> bool {
+    !s.is_empty() && iter.all(s.iter(), |c: char| {
+        let b = c as i64;
+        let upper = b >= 65 && b <= 90;
+        let lower = b >= 97 && b <= 122;
+        let digit = b >= 48 && b <= 57;
+        upper || lower || digit || "!#$%&'*+-.^_`|~".find(f"{c}").is_some()
+    })
+}
+
+/// Whether `s` holds no control character except tab, as a header value or a
+/// reason phrase must.
+fn is_field_text(s: string) -> bool {
+    iter.all(s.iter(), |c: char| {
+        let b = c as i64;
+        b == 9 || (b >= 32 && b != 127)
+    })
+}
+
+/// Whether `s` is a non-empty request target or host without spaces or control
+/// characters, either of which would split the line that carries it.
+fn is_unbroken(s: string) -> bool {
+    !s.is_empty() && iter.all(s.iter(), |c: char| {
+        let b = c as i64;
+        b > 32 && b != 127
+    })
+}
+
+/// Whether `s` is a non-empty run of ASCII digits.
+fn is_decimal(s: string) -> bool {
+    !s.is_empty() && iter.all(s.iter(), |c: char| {
+        let b = c as i64;
+        b >= 48 && b <= 57
+    })
+}
+
+/// Trim the spaces and tabs HTTP allows around a header value. `trim` also
+/// removes other Unicode spaces, which are part of the value.
+fn trim_blanks(s: string) -> string {
+    let blank = |c: Option<char>| c == .Some(' ') || c == .Some('\t');
+    var start = 0;
+    var end = s.len();
+    while start < end && blank(s.get(start)) {
+        start = start + 1;
+    }
+    while end > start && blank(s.get(end - 1)) {
+        end = end - 1;
+    }
+    s[start..end]
+}
+
+/// Split `text` after `length` UTF-8 bytes, at most its byte length. Fails when
+/// that is inside a character.
+fn split_at_byte(text: string, length: i64) -> (string, string) fails utf8.Utf8Error {
+    let total = text.byte_len();
+    if length == total {
+        return (text, "");
+    }
+    if length == 0 {
+        return ("", text);
+    }
+    if total == text.len() {
+        return (text[0..length], text[length..total]);
+    }
+    let encoded = text.to_bytes();
+    (utf8.decode(encoded[0..length])?, utf8.decode(encoded[length..total])?)
 }
 
 /// The first CRLF-terminated line of a head block (the request line).
@@ -428,7 +526,7 @@ fn valid_request_line(line: string) -> bool {
     if !is_alpha_token(method) {
         return false;
     }
-    if (target).is_empty() {
+    if !is_unbroken(target) {
         return false;
     }
     if !((target).starts_with("/") || target == "*") {
@@ -457,24 +555,4 @@ fn is_alpha_token(s: string) -> bool {
         }
     }
     true
-}
-
-/// Whether `s` contains an ASCII control character (`< 0x20` or `0x7F`),
-/// including CR/LF. The fail-closed gate for F4 header smuggling: caller-provided
-/// header values carrying such bytes are rejected so they cannot inject extra
-/// CRLF-delimited headers into the framed output.
-fn has_control_char(s: string) -> bool {
-    let n = s.len();
-    for i in 0..n {
-        // In-bounds loop: char_at(i) is always Some; the unreachable None
-        // fails CLOSED (treat as a control character -> reject).
-        let b = match s.get(i) {
-            .Some(c) => c as i64,
-            .None => return true,
-        };
-        if b < 32 || b == 127 {
-            return true;
-        }
-    }
-    false
 }

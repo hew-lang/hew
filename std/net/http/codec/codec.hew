@@ -64,8 +64,6 @@
 //! }
 //! ```
 
-import std.iter;
-
 // ── Hardening limits (fail-closed DoS bounds) ─────────────────────────
 /// Maximum bytes accepted in the response head (status line + headers). A head
 /// larger than this returns `ResponseError.TooLarge` before further buffering.
@@ -92,6 +90,16 @@ pub type Response {
     code: i64;
     body_text: string;
     header_section: string;
+    rest_text: string;
+}
+
+impl Response {
+    /// The text buffered after this response, such as a second response on the
+    /// same connection. Empty when the buffer ended with the body, and always
+    /// when the body runs until the server closes.
+    pub fn remaining(self) -> string {
+        self.rest_text
+    }
 }
 
 /// A request or response that cannot be serialized safely.
@@ -156,19 +164,20 @@ pub fn build_get(host: string, path: string) -> string fails BuildError {
 /// FAILS CLOSED on header smuggling (F4): a `method`, `host`, `path`, or
 /// `content_type` carrying a `\r`/`\n` or other control character would inject
 /// extra headers (or split the request line), so any such value is rejected and
-/// a checked error is returned before any request bytes are emitted.
+/// a checked error is returned before any request bytes are emitted. So is a
+/// space in `method`, `host` or `path`; percent-encode it in a path.
 pub fn build_request(method: string, host: string, path: string, body: string, content_type: string) -> string fails BuildError {
     let req_path = if (path).is_empty() { "/" } else { path };
-    if contains_control_char(method) {
-        return error BuildError.InvalidField("method contains a control character");
+    if !is_token(method) {
+        return error BuildError.InvalidField("method is not an HTTP token");
     }
-    if contains_control_char(host) {
-        return error BuildError.InvalidField("host contains a control character");
+    if !is_unbroken(host) {
+        return error BuildError.InvalidField("host is empty or contains a space or control character");
     }
-    if contains_control_char(req_path) {
-        return error BuildError.InvalidField("req_path contains a control character");
+    if !is_unbroken(req_path) {
+        return error BuildError.InvalidField("path contains a space or control character");
     }
-    if contains_control_char(content_type) {
+    if !is_field_text(content_type) {
         return error BuildError.InvalidField("content_type contains a control character");
     }
     let nl = "\r\n";
@@ -306,7 +315,11 @@ pub fn response_over_limit(raw: string) -> bool {
 
 /// Parse a buffered HTTP response. `None` means more header or declared body
 /// bytes are needed; malformed framing and size limits return an error.
-/// Responses without `Content-Length` use the caller's read-to-close framing.
+/// Responses without `Content-Length` use the caller's read-to-close framing,
+/// except that a 1xx, 204 or 304 response never has a body.
+/// [`Response.remaining`](#method.Response.remaining) holds what follows the
+/// body. Header lines follow the rules of
+/// [`parse_request`](#fn.parse_request).
 pub fn parse_response(raw: string) -> Option<Response> fails ResponseError {
     if response_over_limit(raw) {
         return error ResponseError.TooLarge;
@@ -316,8 +329,8 @@ pub fn parse_response(raw: string) -> Option<Response> fails ResponseError {
         .None => return .None,
     };
     let head = raw[0..sep];
-    let body = raw[sep + 4 .. raw.len()];
-    if body.byte_len() > CLIENT_MAX_BODY_BYTES {
+    let after_head = raw[sep + 4 .. raw.len()];
+    if after_head.byte_len() > CLIENT_MAX_BODY_BYTES {
         return error ResponseError.TooLarge;
     }
     let code = parse_status_code(first_line(head));
@@ -325,26 +338,34 @@ pub fn parse_response(raw: string) -> Option<Response> fails ResponseError {
         return error ResponseError.Malformed("invalid HTTP status line");
     }
     let header_section = header_section_of(head);
-    if !headers_have_colons(header_section) || header_count(header_section, "Transfer-Encoding") > 0 {
+    if !valid_headers(header_section) || header_count(header_section, "Transfer-Encoding") > 0 {
         return error ResponseError.Malformed("invalid or unsupported response headers");
     }
     let count = header_count(header_section, "Content-Length");
     if count > 1 {
         return error ResponseError.Malformed("duplicate Content-Length");
     }
+    var length_in_bytes = after_head.byte_len();
     if count == 1 {
         let length = match find_header(header_section, "Content-Length") {
             .Some(value) => value,
             .None => "",
         };
-        if length.is_empty() || !iter.all(length.iter(), |c: char| c.is_digit()) {
+        if !is_decimal(length) {
             return error ResponseError.Malformed("invalid Content-Length");
         }
-        if body.byte_len() < declared_content_length(header_section) {
-            return .None;
-        }
+        length_in_bytes = declared_content_length(header_section);
     }
-    .Some(Response { code: code, body_text: body, header_section: header_section })
+    if code < 200 || code == 204 || code == 304 {
+        length_in_bytes = 0;
+    }
+    if after_head.byte_len() < length_in_bytes {
+        return .None;
+    }
+    let (body, rest) = split_at_byte(after_head, length_in_bytes) handle _ {
+        return error ResponseError.Malformed("Content-Length ends inside a character");
+    };
+    .Some(Response { code: code, body_text: body, header_section: header_section, rest_text: rest })
 }
 
 /// Parse + validate the status code from an HTTP status line
@@ -353,7 +374,7 @@ pub fn parse_response(raw: string) -> Option<Response> fails ResponseError {
 /// `100`-`599` range — so `BOGUS 200`, `HTTP/9 200`, a 2- or 4-digit code, or an
 /// out-of-range status is NOT accepted as a success response.
 fn parse_status_code(status_line: string) -> i64 {
-    if (status_line).is_empty() {
+    if status_line.is_empty() || !is_field_text(status_line) {
         return -1;
     }
     let parts = (status_line).split(" ");
@@ -364,7 +385,7 @@ fn parse_status_code(status_line: string) -> i64 {
         return -1;
     }
     let code_str = parts[1];
-    if !(!code_str.is_empty() && iter.all(code_str.iter(), |c: char| c.is_digit())) {
+    if !is_decimal(code_str) {
         return -1;
     }
     if code_str.len() != 3 {
@@ -424,31 +445,11 @@ fn declared_content_length(header_section: string) -> i64 {
     if (value).is_empty() {
         return 0;
     }
-    if !(!value.is_empty() && iter.all(value.iter(), |c: char| c.is_digit())) {
+    if !is_decimal(value) {
         return 0;
     }
     match value.to_int() {
         .Ok(n) => n,
         .Err(_) => CLIENT_MAX_BODY_BYTES + 1,
     }
-}
-
-/// Whether `s` contains an ASCII control character (`< 0x20` or `0x7F`),
-/// including CR/LF. The fail-closed gate for F4 request smuggling: caller-provided
-/// request-line/header values carrying such bytes are rejected so they cannot
-/// inject extra CRLF-delimited headers or split the request line.
-fn contains_control_char(s: string) -> bool {
-    let n = s.len();
-    for i in 0..n {
-        // In-bounds loop: char_at(i) is always Some; the unreachable None
-        // fails CLOSED (treat as a control character -> reject).
-        let b = match s.get(i) {
-            .Some(c) => c as i64,
-            .None => return true,
-        };
-        if b < 32 || b == 127 {
-            return true;
-        }
-    }
-    false
 }

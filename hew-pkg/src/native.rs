@@ -1166,6 +1166,81 @@ fn require_rustc(
     Ok(())
 }
 
+/// What the terminal shows of Cargo's output. An author sees all of it for
+/// their own crate. For a registry package, whose warnings are not the user's
+/// to fix, one line says that it compiles, and the rest is held for a failure.
+struct CrateProgress<'a> {
+    registry_package: Option<&'a str>,
+    announced: bool,
+    held: String,
+}
+
+impl<'a> CrateProgress<'a> {
+    fn new(registry_package: Option<&'a str>) -> Self {
+        Self {
+            registry_package,
+            announced: false,
+            held: String::new(),
+        }
+    }
+
+    /// The text to print when Cargo writes `line`.
+    fn show(&mut self, line: &str) -> String {
+        let Some(package) = self.registry_package else {
+            return line.to_string();
+        };
+        self.held.push_str(line);
+        // Cargo names neither step when it reuses an earlier build.
+        let works = line.contains("Compiling") || line.contains("Downloading");
+        if self.announced || !works {
+            return String::new();
+        }
+        self.announced = true;
+        format!("Compiling the Rust crate of {package} (first use)\n")
+    }
+}
+
+/// Run `command`, handing each line of its standard error to `show` as it
+/// arrives, and return its status and standard output.
+fn output_showing_progress(
+    command: &mut Command,
+    mut show: impl FnMut(&str),
+) -> std::io::Result<std::process::Output> {
+    use std::io::{BufRead as _, Read as _};
+    let mut child = command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let mut stdout = child.stdout.take().expect("standard output is piped");
+    let stderr = child.stderr.take().expect("standard error is piped");
+    // Both pipes are read at once, so that neither can fill and stop Cargo.
+    let read = std::thread::scope(|scope| {
+        let messages = scope.spawn(move || {
+            let mut messages = Vec::new();
+            stdout.read_to_end(&mut messages).map(|_| messages)
+        });
+        let mut lines = std::io::BufReader::new(stderr);
+        let mut line = Vec::new();
+        let shown = loop {
+            line.clear();
+            match lines.read_until(b'\n', &mut line) {
+                Ok(0) => break Ok(()),
+                Ok(_) => show(&String::from_utf8_lossy(&line)),
+                Err(error) => break Err(error),
+            }
+        };
+        drop(lines);
+        let messages = messages.join().expect("reading a pipe does not panic");
+        shown.and(messages)
+    });
+    let status = child.wait()?;
+    Ok(std::process::Output {
+        status,
+        stdout: read?,
+        stderr: Vec::new(),
+    })
+}
+
 /// Build a `[native]` Rust crate with Cargo's non-LTO `release-lib` profile
 /// and return the produced library and its target name.
 ///
@@ -1255,14 +1330,13 @@ pub(crate) fn build_rust_crate(
                 .map_err(|e| format!("failed to encode native Cargo rustflags: {e}"))?,
         );
     }
-    let output = command
-        .output()
-        .map_err(|e| format!("failed to run cargo: {e}"))?;
-    eprint!(
-        "{}",
-        paths.display_text(&String::from_utf8_lossy(&output.stderr))
-    );
+    let mut progress = CrateProgress::new(registry.map(|registry| registry.package.as_str()));
+    let output = output_showing_progress(&mut command, |line| {
+        eprint!("{}", progress.show(&paths.display_text(line)));
+    })
+    .map_err(|e| format!("failed to run cargo: {e}"))?;
     if !output.status.success() {
+        eprint!("{}", progress.held);
         return Err(format!(
             "cargo build failed for [native] crate {}",
             crate_dir.display()
@@ -1594,6 +1668,60 @@ cxxflags = ["-gcodeview-command-line", "-mincremental-linker-compatible"]
         let metadata = cargo_metadata(&crate_dir.join("Cargo.toml")).unwrap();
         let object = Path::new(metadata["build_directory"].as_str().unwrap()).join("deps/a.o");
         assert_eq!(policy.display(&object), Path::new("/target/deps/a.o"));
+    }
+
+    #[test]
+    fn a_registry_crate_says_once_that_it_compiles() {
+        let mut registry = CrateProgress::new(Some("acme.widget@1.0.0"));
+        assert_eq!(registry.show("    Blocking waiting for file lock\n"), "");
+        assert_eq!(
+            registry.show("   Compiling cc v1.0.0\n"),
+            "Compiling the Rust crate of acme.widget@1.0.0 (first use)\n"
+        );
+        assert_eq!(registry.show("   Compiling widget v1.0.0\n"), "");
+        assert_eq!(registry.show("error: no\n"), "");
+        assert_eq!(
+            registry.held,
+            "    Blocking waiting for file lock\n   Compiling cc v1.0.0\n   \
+             Compiling widget v1.0.0\nerror: no\n"
+        );
+
+        let mut reused = CrateProgress::new(Some("acme.widget@1.0.0"));
+        assert_eq!(reused.show("    Finished `release-lib` profile\n"), "");
+
+        let mut own = CrateProgress::new(None);
+        assert_eq!(
+            own.show("   Compiling mine v1.0.0\n"),
+            "   Compiling mine v1.0.0\n"
+        );
+    }
+
+    /// The program waits for a file that only the first line's arrival
+    /// creates, so output held back until it ends would never let it end.
+    #[cfg(unix)]
+    #[test]
+    fn progress_is_shown_while_the_command_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = dir.path().join("seen");
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                "echo first >&2; tries=0; while [ ! -e \"$1\" ]; do \
+                 tries=$((tries + 1)); [ $tries -lt 600 ] || exit 1; sleep 0.05; done; \
+                 echo message; echo last >&2",
+                "sh",
+            ])
+            .arg(&seen);
+        let mut lines = Vec::new();
+        let output = output_showing_progress(&mut command, |line| {
+            std::fs::write(&seen, "").unwrap();
+            lines.push(line.to_string());
+        })
+        .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"message\n");
+        assert_eq!(lines, ["first\n", "last\n"]);
     }
 
     #[test]

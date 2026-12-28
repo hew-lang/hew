@@ -2161,12 +2161,8 @@ mod tests {
 
     #[test]
     fn classify_connect_error_on_closed_loopback_port() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-
         let method = ManagedString::new("GET");
-        let url = ManagedString::new(format!("http://127.0.0.1:{port}/"));
+        let url = ManagedString::new("http://127.0.0.1:1/");
         // SAFETY: empty tuple vec is valid for this call.
         let headers = unsafe { make_tuple_vec(&[]) };
         let resp = send(&method, &url, headers);

@@ -1974,11 +1974,17 @@ fn spawn_dial(
 
 /// How far a scripted crossing has got.
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag marks an independent event of the script"
+)]
 struct CrossingProgress {
     /// The higher node's own dial has returned.
     higher_dial_settled: bool,
     /// The lower node's dial is waiting for the higher node's commit.
     lower_awaiting_commit: bool,
+    /// The lower node has begun to admit the higher node's dial.
+    lower_admitting: bool,
     /// A scripted wait gave up instead of seeing its condition.
     timed_out: bool,
 }
@@ -2244,6 +2250,52 @@ fn opposite_admission_orders_keep_one_connection() {
     crate::registry::hew_registry_clear();
 }
 
+/// Block until `mgr` publishes the connection to `peer` that `origin` opened.
+/// Returns whether it did within five seconds.
+fn await_published(
+    mgr: &connection::HewConnMgr,
+    peer: crate::node_identity::NodeId,
+    origin: ConnectionOrigin,
+) -> bool {
+    let (claims, changed) = &mgr.claims;
+    let (_claims, timeout) = changed
+        .wait_timeout_while(claims.lock_or_recover(), Duration::from_secs(5), |claims| {
+            !claims
+                .get(&peer)
+                .is_some_and(|claim| claim.state == ClaimState::Published && claim.origin == origin)
+        })
+        .unwrap();
+    !timeout.timed_out()
+}
+
+/// Dials cross only when the lower node begins to admit the higher dial
+/// before it publishes its own; otherwise the higher dial is a later redial,
+/// which replaces the lower one. Hold both admissions of `lower` to that order.
+fn admit_before_publishing(
+    lower: &connection::HewConnMgr,
+    higher: crate::node_identity::NodeId,
+    progress: &Progress,
+) -> connection::admission_script::Hook {
+    let progress = Arc::clone(progress);
+    let mgr = std::ptr::from_ref(lower) as usize;
+    Arc::new(move |point, origin| {
+        if point != connection::admission_script::Point::Authenticated {
+            return;
+        }
+        if origin == ConnectionOrigin::Dialled {
+            await_progress(&progress, |state| state.lower_admitting);
+            return;
+        }
+        progress.0.lock_or_recover().lower_admitting = true;
+        progress.1.notify_all();
+        // SAFETY: the manager outlives its admissions.
+        let mgr = unsafe { &*(mgr as *const connection::HewConnMgr) };
+        if !await_published(mgr, higher, ConnectionOrigin::Dialled) {
+            progress.0.lock_or_recover().timed_out = true;
+        }
+    })
+}
+
 /// A dial that yields to the peer's crossing dial is closed, and its transport
 /// id can name another connection before reconnect is armed. Reconnect goes to
 /// the connection the dial yielded to, never to the id's next holder.
@@ -2260,11 +2312,14 @@ fn yielded_dial_arms_reconnect_on_the_kept_connection() {
             } else {
                 ((&b, port_b), (&a, port_a))
             };
+        let lower_mgr = (*lower.as_ptr()).conn_mgr;
         let higher_mgr = (*higher.as_ptr()).conn_mgr;
-        let lower_identity = (*lower.as_ptr())
-            .auth
-            .node_identity()
-            .expect("lower identity");
+        let [lower_identity, higher_identity] = [lower, higher].map(|node| {
+            (*node.as_ptr())
+                .auth
+                .node_identity()
+                .expect("node identity")
+        });
         let reissued = Arc::new(Mutex::new(None));
         let progress: Progress = Arc::default();
         let higher_hook: connection::admission_script::Hook = {
@@ -2279,20 +2334,7 @@ fn yielded_dial_arms_reconnect_on_the_kept_connection() {
                     // Hold the higher node's own dial until the lower node's
                     // dial has published here, so the higher dial yields.
                     (Point::Authenticated, ConnectionOrigin::Dialled) => {
-                        let (claims, changed) = &mgr.claims;
-                        let (_claims, timeout) = changed
-                            .wait_timeout_while(
-                                claims.lock_or_recover(),
-                                Duration::from_secs(5),
-                                |claims| {
-                                    !claims.get(&lower_identity).is_some_and(|claim| {
-                                        claim.state == ClaimState::Published
-                                            && claim.origin == ConnectionOrigin::Accepted
-                                    })
-                                },
-                            )
-                            .unwrap();
-                        if timeout.timed_out() {
+                        if !await_published(mgr, lower_identity, ConnectionOrigin::Accepted) {
                             progress.0.lock_or_recover().timed_out = true;
                         }
                     }
@@ -2304,8 +2346,11 @@ fn yielded_dial_arms_reconnect_on_the_kept_connection() {
                 }
             })
         };
-        let script =
-            connection::admission_script::install(&[(higher_mgr.cast_const(), higher_hook)]);
+        let lower_hook = admit_before_publishing(&*lower_mgr, higher_identity, &progress);
+        let script = connection::admission_script::install(&[
+            (lower_mgr.cast_const(), lower_hook),
+            (higher_mgr.cast_const(), higher_hook),
+        ]);
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let lower_dial = spawn_dial(lower, higher_port, &barrier, None);
         let higher_dial = spawn_dial(higher, lower_port, &barrier, None);
@@ -2314,7 +2359,7 @@ fn yielded_dial_arms_reconnect_on_the_kept_connection() {
         drop(script);
         assert!(
             !progress.0.lock_or_recover().timed_out,
-            "the lower dial published before the higher dial went on"
+            "the scripted crossing ran in order"
         );
         let reissued = reissued
             .lock_or_recover()

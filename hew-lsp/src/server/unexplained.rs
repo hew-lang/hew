@@ -90,6 +90,25 @@ pub(super) fn reference_leaf(
     Some(leaf)
 }
 
+/// A parameter that calls or `spawn` can name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Parameter {
+    /// Of an actor's `init`, so that a supervisor can wire a sibling to it.
+    OfInit,
+    Other,
+}
+
+impl Parameter {
+    /// The parameter whose name is at `span`.
+    pub(super) fn at(parsed: &hew_parser::ParseResult, span: OffsetSpan) -> Option<Self> {
+        if hew_analysis::identity::is_init_parameter(parsed, span) {
+            Some(Self::OfInit)
+        } else {
+            hew_analysis::identity::is_callable_parameter(parsed, span).then_some(Self::Other)
+        }
+    }
+}
+
 /// Where an unexplained identifier is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place {
@@ -110,14 +129,13 @@ impl Place {
         self != Place::WiredKey
     }
 
-    /// Whether an identifier here can name a local. `labelled` is whether
-    /// that local is a parameter that calls can label, `wired` whether it is
-    /// one of an actor's `init`, and `beside` whether the identifier is in the
-    /// item that declares it.
-    pub(super) fn can_name_local(self, labelled: bool, wired: bool, beside: bool) -> bool {
+    /// Whether an identifier here can name a local. `parameter` is set when
+    /// other items can name that local, and `beside` when the identifier is in
+    /// the item that declares it.
+    pub(super) fn can_name_local(self, parameter: Option<Parameter>, beside: bool) -> bool {
         match self {
-            Place::ArgumentLabel => labelled,
-            Place::WiredKey => wired,
+            Place::ArgumentLabel => parameter.is_some(),
+            Place::WiredKey => parameter == Some(Parameter::OfInit),
             Place::Member => false,
             Place::Label | Place::Other => beside,
         }

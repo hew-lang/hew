@@ -25,7 +25,7 @@ use super::{
     Source,
 };
 use crate::server::position_to_offset;
-use crate::server::unexplained::{identifiers, reference_leaf, Place, TokenRole};
+use crate::server::unexplained::{identifiers, reference_leaf, Parameter, Place, TokenRole};
 use crate::server::uri::FileUriExt;
 
 /// What a name stands for.
@@ -124,9 +124,7 @@ pub(super) struct Target {
     /// The top-level item around a local: nothing outside it is a use.
     within: Option<std::ops::Range<usize>>,
     /// Calls can label it, from any file.
-    parameter: bool,
-    /// A supervisor can wire a sibling to it.
-    wired: bool,
+    parameter: Option<Parameter>,
     /// A trait and its implementations declare a method together.
     in_trait: bool,
     /// A type satisfies a trait by declaring its methods, so a file can depend
@@ -142,7 +140,7 @@ impl Target {
         };
         self.within.as_ref().map_or(place.can_name_item(), |item| {
             let beside = path == self.source && item.contains(&sighting.span.start);
-            place.can_name_local(self.parameter, self.wired, beside)
+            place.can_name_local(self.parameter, beside)
         })
     }
 
@@ -654,8 +652,7 @@ fn target(
                 .find(around)
                 .map_or(0..usize::MAX, |(_, item)| item.clone())
         }),
-        parameter: local && identity::is_callable_parameter(parsed, span),
-        wired: local && identity::is_init_parameter(parsed, span),
+        parameter: local.then(|| Parameter::at(parsed, span)).flatten(),
         in_trait,
         is_method: is_method(output, resolution),
         source,
@@ -746,7 +743,7 @@ pub(super) fn prepare(
     }
     let shared = target
         .as_ref()
-        .is_some_and(|target| target.within.is_none() || target.parameter)
+        .is_some_and(|target| target.within.is_none() || target.parameter.is_some())
         && query.uri.to_checked_file_path().is_some();
     let project = if shared {
         let mut root_paths = workspace_roots

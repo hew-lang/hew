@@ -14,7 +14,7 @@ use hew_types::check::SpanKey;
 use hew_types::{DeclarationKind, TypeCheckOutput};
 
 use super::super::unexplained::{
-    identifiers, reference_leaf, runtime_callees, tokens, Place, TokenRole,
+    identifiers, reference_leaf, runtime_callees, tokens, Parameter, Place, TokenRole,
 };
 use super::super::{
     collect_import_items, find_cross_file_definition, find_definition_in_ast,
@@ -422,12 +422,11 @@ fn aliases(doc: &DocumentState, names: &[String]) -> Vec<String> {
     aliases
 }
 
-/// The item that declares a local, and whether calls can label the local.
+/// The item that declares a local, and whether other items can name the local.
 struct LocalScope {
     uri: Uri,
     item: std::ops::Range<usize>,
-    labelled: bool,
-    wired: bool,
+    parameter: Option<Parameter>,
 }
 
 fn local_scope(
@@ -451,8 +450,8 @@ fn local_scope(
         start: at(declaration.range.start),
         end: at(declaration.range.end),
     };
-    let labelled = hew_analysis::identity::is_callable_parameter(&doc.parse_result, name);
-    if !is_local && !labelled {
+    let parameter = Parameter::at(&doc.parse_result, name);
+    if !is_local && parameter.is_none() {
         return None;
     }
     let item = doc
@@ -465,8 +464,7 @@ fn local_scope(
     Some(LocalScope {
         uri: declaration.uri.clone(),
         item,
-        labelled,
-        wired: hew_analysis::identity::is_init_parameter(&doc.parse_result, name),
+        parameter,
     })
 }
 
@@ -515,7 +513,7 @@ fn find_by_name(
                     place.is_none_or(|place| {
                         local.as_ref().map_or(place.can_name_item(), |local| {
                             let beside = local.uri == uri && local.item.contains(&span.start);
-                            place.can_name_local(local.labelled, local.wired, beside)
+                            place.can_name_local(local.parameter, beside)
                         })
                     })
                 })

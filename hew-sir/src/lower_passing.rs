@@ -287,7 +287,7 @@ impl<'a> InstanceService<'a> {
         })
     }
 
-    fn copy_reaches_authored_clone(
+    pub(super) fn copy_reaches_authored_clone(
         &self,
         ty: &ResolvedTy,
         erased_callable: &dyn Fn() -> bool,

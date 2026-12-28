@@ -569,6 +569,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
     makes a loop quadratic (about 1.5 million instructions growing to
     140 million at 5,000 calls). Declare the parameter `consume`, as in
     `fn add(consume v: Bag, x: i64)`, to take the caller's value.
+  - A repeat `[x; n]` runs an authored `Clone` once for each element, or one
+    time fewer where `x` moves into an element at its last use. Whether an
+    element is copied from `x` or from another element is not specified, so
+    a `clone` that changes the value may leave the elements different.
   - `Vec`, `HashMap` and `HashSet` are copy-on-write: copies share one
     backing until a write detaches the changed level, so a plain-data
     element's `Clone` runs when a shared copy is first written, not at the
@@ -576,6 +580,29 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
     heap budget counts a retained backing once, and a write to a shared
     collection, including removing an end of a `Vec`, needs room for the
     replacement.
+- `into_iter()` on a vector that is still used afterwards runs the element's
+  authored `Clone` once for each item it yields. 0.14.0 yielded those items
+  without running it.
+- A value that holds an `Rc` or `Weak` and has no authored `Clone`, such as a
+  record with an `Rc` field, is no longer moved out of a variable when the
+  body binds a copy of it at its last read, as in `let b = a;`. `a` stays a
+  holder until its scope ends, so the count is one higher there and a
+  resource it shares closes later. Handing the value to a `consume`
+  parameter, a collection, a `match` on its enum variant or back to its own
+  variable still moves it. A tuple, record, nested-payload or `let` pattern
+  copies the parts it binds, and the variable keeps its value until its
+  scope ends.
+- A record literal's `..base` is evaluated before its fields, wherever it is
+  written. It used to be evaluated after them, so a field that printed or
+  changed the base's variable ran first. A base moved out of a variable,
+  because a field it supplies has no copy, still moves last.
+- An authored `Clone` runs less often in calls: not for an argument that a
+  later argument leaves alone, and not for a variable passed to a `consume`
+  parameter that a later argument reads. Its side effects no longer appear
+  there.
+- A destructuring `for` loop runs an authored `Clone` at most once per item,
+  and not at all over a collection it consumes, where it used to run two or
+  three times.
 - **A resource passed to a `consume self` trait default closes when the
   default returns**, not when the caller's binding leaves scope. Move work
   that needs it open before the call or into the default.

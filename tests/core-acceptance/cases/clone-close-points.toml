@@ -1,0 +1,28 @@
+[[case]]
+id = "clone-close-points"
+intent = "A copy of a value holding an Rc stays a holder until its scope ends, over bindings, calls, spreads, tuples and elements."
+source = "cases/clone-close-points.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+bind count 2
+bind after: alive 2
+pass count 2
+pass after: alive 2
+spread count 2
+spread after: alive 2
+tuple count 2 7
+tuple after: alive 2
+element count 2
+element after: alive 2
+end
+close 6
+close 5
+close 4
+close 2
+close 1
+"""
+exit = 0

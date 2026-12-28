@@ -126,6 +126,44 @@
   wrong, the error now names a fix you can apply. The first build says
   that it is compiling the crate, and Cargo's own output appears only if it
   fails. For a crate of your own, Cargo's output appears as it is written.
+- A copy of a record, tuple or other value that holds an `Rc` or `Weak` stays
+  a holder until its own scope ends. With `{ let b = a; }`, `a` used to be
+  emptied at the copy, so `strong_count()` read one too few, `Weak.upgrade()`
+  gave `.None` while `a` was still in scope and a resource closed early.
+  A value handed to a `consume` parameter, a collection, a `match` on its
+  enum variant or back to its own variable, and one whose copy runs an
+  authored `Clone`, still moves at its last use. A tuple, record,
+  nested-payload or `let` pattern copies the parts it binds, and the
+  variable keeps its value until its scope ends.
+- A record literal evaluates its `..base` before its fields, wherever the base
+  is written, as `hew fmt` writes it. `Q { ..q, a: { q.b = 99; 7 } }` used to
+  read `q` after the field and carry `99`. A base moved out of a variable
+  that a field assigns keeps the value the variable had.
+- A call no longer copies an argument because a later argument is a call or
+  names another variable: `inspect(p, text)` and `read(t, one())` lend `p`
+  and `t` instead of running their authored `Clone`. A later argument that
+  changes the first one still leaves the call the value it was given.
+- A variable passed to a `consume` parameter, declared or inferred, moves
+  after the arguments that read it, so `eat(d, d.n)` runs no `Clone` and
+  `v = grow(v, v.len())` grows the vector in place. One that a later
+  argument changes, as in `eat(v, v.pop())`, is passed as it was, and so is
+  actor state, which a call may change without naming it.
+- A consuming trait method called on a generic or `dyn` receiver may read the
+  receiver in its arguments, as on a concrete type:
+  `request.respond(request.label())` no longer reports a use after move.
+- A destructuring `for` loop such as `for (k, v) in pairs` copies each item
+  at most once, and not at all when it consumes the collection. It used to
+  run an authored `Clone` two or three times per item.
+- Reading a field of a vector element or map value, or calling a borrowing
+  method on one, no longer runs the element's authored `Clone`: `v[0].n`,
+  `m[k].n` and `v[0].show()` lend the element as 0.14.0 did. A read whose
+  value is kept still copies it once.
+- A vector repeat `[x; n]` moves a temporary `x`, or a variable read for the
+  last time, into its last element, so it runs an authored `Clone` `n - 1`
+  times rather than `n`.
+- Reading a field of an element that holds an `Rc`, or calling a borrowing
+  method on one, no longer copies the element: `v[0].r.strong_count()` counts
+  the holders the program made, not one more.
 
 ## [0.15.0-rc1] - 2026-12-27
 

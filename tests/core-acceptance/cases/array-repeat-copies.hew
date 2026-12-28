@@ -1,0 +1,162 @@
+// A repeat `[x; n]` runs an authored `Clone` once for each element, or one
+// time fewer where `x` moves into an element at its last use. Which element a
+// copy is made from is not specified, so each line counts the elements still
+// equal to the original rather than naming the copies.
+
+type Item {
+    log: string;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        println("clone");
+        Item { log: f"{self.log}+" }
+    }
+}
+
+fn vec_count(items: Vec<Item>) -> i64 {
+    var same = 0;
+    var i = 0;
+    while i < items.len() {
+        if items[i].log == "x" {
+            same = same + 1;
+        }
+        i = i + 1;
+    }
+    same
+}
+
+fn vec1_place() {
+    let v = [Item { log: "x" }];
+    let copies = [v[0]; 1];
+    println(f"vec1 place {vec_count(copies)} {v[0].log}");
+}
+
+fn vec1_kept() {
+    let x = Item { log: "x" };
+    let copies = [x; 1];
+    println(f"vec1 kept {vec_count(copies)} {x.log}");
+}
+
+fn vec1_last() {
+    let x = Item { log: "x" };
+    let copies = [x; 1];
+    println(f"vec1 last {vec_count(copies)}");
+}
+
+fn vec1_temporary() {
+    let copies = [Item { log: "x" }; 1];
+    println(f"vec1 temporary {vec_count(copies)}");
+}
+
+fn fixed1_place() {
+    let v = [Item { log: "x" }];
+    let copies: [Item; 1] = [v[0]; 1];
+    println(f"fixed1 place {fixed_1(copies)} {v[0].log}");
+}
+
+fn fixed1_kept() {
+    let x = Item { log: "x" };
+    let copies: [Item; 1] = [x; 1];
+    println(f"fixed1 kept {fixed_1(copies)} {x.log}");
+}
+
+fn fixed1_last() {
+    let x = Item { log: "x" };
+    let copies: [Item; 1] = [x; 1];
+    println(f"fixed1 last {fixed_1(copies)}");
+}
+
+fn fixed1_temporary() {
+    let copies: [Item; 1] = [Item { log: "x" }; 1];
+    println(f"fixed1 temporary {fixed_1(copies)}");
+}
+
+fn vec3_place() {
+    let v = [Item { log: "x" }];
+    let copies = [v[0]; 3];
+    println(f"vec3 place {vec_count(copies)} {v[0].log}");
+}
+
+fn vec3_kept() {
+    let x = Item { log: "x" };
+    let copies = [x; 3];
+    println(f"vec3 kept {vec_count(copies)} {x.log}");
+}
+
+fn vec3_last() {
+    let x = Item { log: "x" };
+    let copies = [x; 3];
+    println(f"vec3 last {vec_count(copies)}");
+}
+
+fn vec3_temporary() {
+    let copies = [Item { log: "x" }; 3];
+    println(f"vec3 temporary {vec_count(copies)}");
+}
+
+fn fixed3_place() {
+    let v = [Item { log: "x" }];
+    let copies: [Item; 3] = [v[0]; 3];
+    println(f"fixed3 place {fixed_3(copies)} {v[0].log}");
+}
+
+fn fixed3_kept() {
+    let x = Item { log: "x" };
+    let copies: [Item; 3] = [x; 3];
+    println(f"fixed3 kept {fixed_3(copies)} {x.log}");
+}
+
+fn fixed3_last() {
+    let x = Item { log: "x" };
+    let copies: [Item; 3] = [x; 3];
+    println(f"fixed3 last {fixed_3(copies)}");
+}
+
+fn fixed3_temporary() {
+    let copies: [Item; 3] = [Item { log: "x" }; 3];
+    println(f"fixed3 temporary {fixed_3(copies)}");
+}
+
+fn fixed_1(items: [Item; 1]) -> i64 {
+    var same = 0;
+    var i = 0;
+    while i < items.len() {
+        if items[i].log == "x" {
+            same = same + 1;
+        }
+        i = i + 1;
+    }
+    same
+}
+
+fn fixed_3(items: [Item; 3]) -> i64 {
+    var same = 0;
+    var i = 0;
+    while i < items.len() {
+        if items[i].log == "x" {
+            same = same + 1;
+        }
+        i = i + 1;
+    }
+    same
+}
+
+fn main() {
+    vec1_place();
+    vec1_kept();
+    vec1_last();
+    vec1_temporary();
+    fixed1_place();
+    fixed1_kept();
+    fixed1_last();
+    fixed1_temporary();
+    vec3_place();
+    vec3_kept();
+    vec3_last();
+    vec3_temporary();
+    fixed3_place();
+    fixed3_kept();
+    fixed3_last();
+    fixed3_temporary();
+}

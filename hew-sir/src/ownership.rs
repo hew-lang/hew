@@ -298,6 +298,20 @@ pub struct PlaceDecl {
     pub origin: PlaceOrigin,
 }
 
+/// Whether a program cannot tell how many holders a value of `class` has or
+/// when one of them is released.
+///
+/// Every rewrite that shortens a holder's lifetime or merges two copies into
+/// one owner, such as moving a local out at its last read or lending a
+/// collection element instead of copying it, applies only to such a class.
+/// A value that reaches an `Rc`, a `Weak` or a resource is `AffineResource`:
+/// `strong_count()`, `Weak.upgrade()` and `close()` show its holders, so
+/// each copy the body writes must stay a holder until its own scope ends.
+#[must_use]
+pub(crate) fn holders_are_silent(class: ValueClass) -> bool {
+    matches!(class, ValueClass::BitCopy | ValueClass::CowValue)
+}
+
 /// An explicit value or place dependency. Projection parents and local loans
 /// use the same identity vocabulary; neither invents another owning value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -74,6 +74,13 @@ impl Uses {
                         params.insert(op.results[0].id, slot);
                     }
                 }
+                // A prepared call holds its receiver through a loan of the
+                // parameter's own loan.
+                SemOpKind::BeginBorrow { ref owner } => {
+                    if let Some(&slot) = params.get(&owner.value) {
+                        params.insert(op.results[0].id, slot);
+                    }
+                }
                 SemOpKind::LoadTake { place }
                 | SemOpKind::LoadCopy { place }
                 | SemOpKind::StoreAssign { place, .. } => {
@@ -84,11 +91,11 @@ impl Uses {
                 _ => {}
             }
         }
-        let mut forward = |target, args: &[BoundaryOperand]| {
+        let mut forward = |target, first: usize, args: &[BoundaryOperand]| {
             for (index, arg) in args.iter().enumerate() {
                 if let Some(&source) = params.get(&arg.operand.value) {
                     self.forwards
-                        .entry((target, index))
+                        .entry((target, first + index))
                         .or_default()
                         .push(source);
                 }
@@ -106,16 +113,28 @@ impl Uses {
                             }
                         }
                     }
-                    SemOpKind::TaskInvoke {
-                        callee: InvocationCallee::Direct(target),
-                        args,
-                        ..
-                    } => forward(*target, args),
+                    // A prepared call in a `select` arm is an operation, and
+                    // its receiver and arguments carry their own decisions.
+                    SemOpKind::TaskInvoke { callee, args, .. } => {
+                        for arg in callee.receiver().into_iter().chain(args) {
+                            if arg.decision != BoundaryDecision::Borrow {
+                                if let Some(&slot) = params.get(&arg.operand.value) {
+                                    self.pending.push(slot);
+                                }
+                            }
+                        }
+                        match callee {
+                            InvocationCallee::Direct(target) => forward(*target, 0, args),
+                            // The receiver is the target's first parameter.
+                            InvocationCallee::Mutable { target, .. } => forward(*target, 1, args),
+                            InvocationCallee::Dyn { .. } | InvocationCallee::Indirect { .. } => {}
+                        }
+                    }
                     _ => {}
                 }
             }
             if let SemTerminator::Call { callee, args, .. } = &block.terminator {
-                forward(*callee, args);
+                forward(*callee, 0, args);
             }
             block.terminator.visit_boundary_operands(|_, arg| {
                 if arg.decision != BoundaryDecision::Borrow {

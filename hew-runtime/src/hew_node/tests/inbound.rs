@@ -1759,6 +1759,15 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
 /// leave the peer with a watcher that nothing retracts.
 #[test]
 fn a_closed_monitor_is_not_registered_again_when_its_session_returns() {
+    close_overtakes_repeated_setup(false);
+}
+
+#[test]
+fn a_closed_link_is_not_registered_again_when_its_session_returns() {
+    close_overtakes_repeated_setup(true);
+}
+
+fn close_overtakes_repeated_setup(link: bool) {
     use crate::lifetime::local_handles::{
         hew_actor_handle_release, register_current_imported_actor,
     };
@@ -1802,8 +1811,11 @@ fn a_closed_monitor_is_not_registered_again_when_its_session_returns() {
             ..Default::default()
         };
         let previous = crate::execution_context::set_current_context(&raw mut context);
-        let monitor =
-            crate::actor_observe::hew_native_actor_observe_new(token, 0, waker.descriptor());
+        let monitor = crate::actor_observe::hew_native_actor_observe_new(
+            token,
+            u8::from(link),
+            waker.descriptor(),
+        );
         await_observation_setup(monitor, &readiness);
         let mut monitor_id = 0;
         assert_eq!(
@@ -1811,11 +1823,11 @@ fn a_closed_monitor_is_not_registered_again_when_its_session_returns() {
             0
         );
         crate::actor_observe::hew_native_actor_observe_free(monitor);
-        let _ = crate::execution_context::set_current_context(previous);
 
         let rt = crate::runtime::rt_current();
         let monitors = &rt.monitors;
-        assert_eq!(monitors.remote_watcher_count(), 1);
+        // A link's peer watches this end in turn.
+        assert_eq!(monitors.remote_watcher_count(), 1 + usize::from(link));
         let to_server =
             connection::claim_send_by_identity(client_manager, location.node(), None).unwrap();
         let (connection, publication) = (to_server.connection_id(), to_server.publication_token);
@@ -1824,8 +1836,13 @@ fn a_closed_monitor_is_not_registered_again_when_its_session_returns() {
         let resumed =
             monitors.resume_held_owner(location.node(), location.incarnation(), publication);
         assert_eq!(resumed.len(), 1);
-        crate::monitor::hew_actor_demonitor(monitor_id);
-        wait_for("the peer to drop the closed monitor", || {
+        if link {
+            crate::link::hew_native_actor_unlink(token);
+        } else {
+            crate::monitor::hew_actor_demonitor(monitor_id);
+        }
+        let _ = crate::execution_context::set_current_context(previous);
+        wait_for("the peer to drop the closed observation", || {
             monitors.remote_watcher_count() == 0
         });
         for observation in resumed {

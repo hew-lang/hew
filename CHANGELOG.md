@@ -14,6 +14,15 @@
 - A trait that is its own supertrait, directly or through other traits, is
   refused with `E_SUPERTRAIT_CYCLE`, once for each group of traits that reach
   one another, at its earliest-declared trait, naming the cycle.
+- Remote admission refuses two peers that number two same-typed `#[wire]`
+  fields or variants the other way round, with `LookupError.TypeMismatch` at
+  lookup and the incompatible-offer error at a session offer. They were
+  admitted and exchanged the values. Metadata schema fingerprints now cover
+  member keys. 0.15.0-rc1 and 0.15.0 nodes do not interoperate.
+- A service contract names each payload type by its declaration name alone,
+  and refuses one that reaches two types with one name, such as
+  `orders.Event` and `audit.Event`, with `E_WIRE_SERVICE_CONTRACT`. Adding such
+  a handler used to rename the existing payload and break existing clients.
 - `std.net.http.codec` ends a body after `Content-Length` bytes, returns what
   follows from `remaining()`, and refuses header lines that other HTTP servers
   can read as different headers.
@@ -79,6 +88,13 @@
   256 grants until it restarted, so later clients got `LookupError.AtCapacity`.
   It also frees them when an actor stops after its name was published again
   for another actor.
+- A supervisor restarting a group of children looks again when a child it
+  waits on finishes stopping just as the restart goes back to waiting, and
+  sends its wake-up again when the runtime could not queue it. The restart
+  could wait for good, and the program ended with "cannot finish".
+- A supervisor's stop that starts to wait just after another actor's turn
+  ended is looked at once more before the program is reported as unable to
+  finish.
 - A build rereads the manifests of every local package below the root. A
   local package's own path dependency that moves to another directory, or
   whose requirement or version changes, now reaches the next `hew run`,
@@ -100,6 +116,14 @@
 - **The Windows installer keeps your PATH entries as they are.** It wrote out
   entries such as `%USERPROFILE%\bin` as fixed folders. Running it again when
   Hew is installed now adds Hew to your PATH if it is missing.
+- A `var self` method call in a `select` arm, on a parameter, a vector
+  element, a map value or a nested element, and an indexed write through a
+  `#[resource]` key held in a variable (`entries[key].push(3)`), no longer
+  stops the compiler with an internal error.
+- A `match`, `if let` or `let … else` on a borrowed enum or `Option` whose
+  payload is a collection of values with no copy no longer stops the
+  compiler with an internal error when an arm names an element or loops over
+  the collection.
 - Closing a monitor just as its node reconnects no longer leaves the peer
   counting a watcher that is gone. The close could be sent before the
   monitor's repeated registration, which nothing then took back.

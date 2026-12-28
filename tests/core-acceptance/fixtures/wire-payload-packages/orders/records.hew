@@ -1,0 +1,4 @@
+#[wire]
+pub type Event {
+    id: i64 @1;
+}

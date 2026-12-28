@@ -863,18 +863,67 @@ pub(crate) fn cut_for_program_end() {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many of this thread's next group restart signals the mailbox
+    /// refuses, as it does when the message cannot be allocated.
+    pub(crate) static REFUSE_GROUP_RESTART_SIGNALS: std::cell::Cell<u32> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// Ask a supervisor to look at its pending group restart again.
+///
+/// At most one signal is queued: the look it brings finds whatever changed
+/// before it, so a signal raised while one is queued adds nothing. A
+/// supervisor that takes no pin has closed, and its teardown owns the group
+/// and looks at every idle edge. A signal the mailbox refuses is sent again
+/// at the program's next idle edge.
 fn signal_group_restart(supervisor: crate::lifetime::local_handles::HewLocalPidId) {
     let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(supervisor) else {
         return;
     };
+    let sup = pin.supervisor();
     // SAFETY: the pin protects the self actor through mailbox admission.
-    let self_actor = unsafe { (*pin.supervisor()).self_actor };
-    if !self_actor.is_null() {
-        // SAFETY: the pin retains the target; the signal carries no payload.
-        unsafe {
-            actor::send_system_message(self_actor, HewSysMsg::GroupRestart, ptr::null_mut(), 0);
+    let self_actor = unsafe { (*sup).self_actor };
+    if self_actor.is_null() {
+        return;
+    }
+    // SAFETY: the pin keeps the supervisor live.
+    let queued = unsafe { &(*sup).group_signal_queued };
+    if queued.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    #[cfg(test)]
+    let refused = REFUSE_GROUP_RESTART_SIGNALS.with(|left| {
+        let refuse = left.get() > 0;
+        left.set(left.get().saturating_sub(1));
+        refuse
+    });
+    #[cfg(not(test))]
+    let refused = false;
+    // SAFETY: the pin retains the target; the signal carries no payload.
+    let sent = !refused
+        && unsafe {
+            actor::send_system_message(self_actor, HewSysMsg::GroupRestart, ptr::null_mut(), 0)
+        };
+    if !sent {
+        queued.store(false, Ordering::Release);
+        if crate::driver::active() || crate::platform::executor::actor_progress_available() {
+            crate::program_end::park_until_edge(
+                Arc::new(GroupSignalRetry(supervisor)),
+                crate::program_end::EdgeSample::take(),
+            );
         }
+    }
+}
+
+/// A group restart signal the mailbox refused, parked until the program's
+/// next idle edge.
+struct GroupSignalRetry(crate::lifetime::local_handles::HewLocalPidId);
+
+impl crate::program_end::EdgeWaiter for GroupSignalRetry {
+    fn wake(self: Arc<Self>) {
+        signal_group_restart(self.0);
     }
 }
 
@@ -1374,6 +1423,9 @@ pub struct HewSupervisor {
     /// restart-timer control mirrors this state under its mutex only for timer
     /// wakeup and raw-borrow exclusion.
     cancelled: AtomicBool,
+    /// Whether a group restart signal is queued for the self actor and not
+    /// yet taken; see [`signal_group_restart`].
+    group_signal_queued: AtomicBool,
     /// Shared cancellation and lifetime authority for delayed-restart threads.
     /// A timer holds an `Arc` lease from before spawn until its final raw
     /// supervisor access is complete; teardown cancels/wakes the control and

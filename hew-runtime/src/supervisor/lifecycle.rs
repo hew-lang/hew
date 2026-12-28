@@ -271,6 +271,13 @@ pub(crate) unsafe fn supervisor_sys_dispatch_impl(
         return;
     };
 
+    if kind == HewSysMsg::GroupRestart {
+        // The signal is taken: a change from here on sends its own, and the
+        // look below finds every change before it.
+        // SAFETY: state points to the live supervisor backing this dispatch.
+        unsafe { (*sup).group_signal_queued.swap(false, Ordering::AcqRel) };
+    }
+
     // A queued lifecycle event can outlive its parent's restart budget or
     // the program's deadline. In either case teardown owns the remaining
     // roster, and this envelope still owns its fault record. A pending group
@@ -473,6 +480,7 @@ pub(super) fn new_supervisor(
         token_owned: false,
         constructing: AtomicBool::new(false),
         cancelled: AtomicBool::new(false),
+        group_signal_queued: AtomicBool::new(false),
         restart_timers: Arc::new(RestartTimerControl::new()),
         self_actor: ptr::null_mut(),
         roster: Mutex::new(SupervisorRoster {
@@ -2579,6 +2587,99 @@ pub(crate) mod tests {
             drop(group);
             hew_supervisor_stop(sup);
         }
+    }
+
+    /// A group restart whose one sibling has stopped, held out of `sup`'s
+    /// roster. The sibling has no completion, so nothing signals its end
+    /// but the test.
+    ///
+    /// # Safety
+    /// `sup` is a live tree from [`make_supervisor_with_child`].
+    unsafe fn group_with_a_stopped_sibling(sup: *mut HewSupervisor) -> PendingGroupRestart {
+        // SAFETY: forwarded from this function's contract.
+        unsafe {
+            let child = take_child_slot(sup, 0);
+            (*child)
+                .actor_state
+                .store(HewActorState::Stopped as i32, Ordering::Release);
+            let mut group = PendingGroupRestart::new(sup);
+            group.stopping.push(child_stop::ChildStop::begin(
+                child, -1, None, None, None, None,
+            ));
+            group
+        }
+    }
+
+    /// Whether `sup`'s self actor has taken every signal sent to it and
+    /// finished the turn that took the last.
+    ///
+    /// # Safety
+    /// `sup` is live.
+    unsafe fn self_actor_is_idle(sup: *mut HewSupervisor) -> bool {
+        // SAFETY: forwarded from this function's contract.
+        unsafe {
+            let self_actor = (*sup).self_actor;
+            let mailbox = (*self_actor).mailbox.cast::<crate::mailbox::HewMailbox>();
+            crate::mailbox::hew_mailbox_sys_len(mailbox) == 0
+                && (*self_actor).actor_state.load(Ordering::Acquire) == HewActorState::Idle as i32
+                && !(*self_actor).dispatch_active.load(Ordering::Acquire)
+        }
+    }
+
+    /// # Safety
+    /// `sup` is live.
+    unsafe fn group_restart_pending(sup: *mut HewSupervisor) -> bool {
+        // SAFETY: forwarded from this function's contract.
+        unsafe { &(*sup).roster }
+            .lock_or_recover()
+            .pending_group_restart
+            .is_some()
+    }
+
+    #[test]
+    fn a_group_restart_signal_spent_on_a_held_group_is_sent_again_on_its_return() {
+        let _rt = crate::runtime_test_guard();
+        let _scheduler = crate::scheduler::RealSchedulerForTest::install();
+        // A restart begun off the supervisor's own turn holds the group while
+        // the stop it waits on finishes. The signal for that end reaches the
+        // supervisor first and finds no group. Once the group is back, the
+        // supervisor has to look again, or the restart waits for good.
+        // SAFETY: this test owns the supervisor tree.
+        unsafe {
+            let (sup, _child, _self_actor) = make_supervisor_with_child();
+            let group = group_with_a_stopped_sibling(sup);
+            group.waker.wake();
+            wait_until(|| self_actor_is_idle(sup));
+            assert!(!group_restart_pending(sup));
+
+            restart::return_group_restart(sup, group);
+            wait_until(|| self_actor_is_idle(sup) && !group_restart_pending(sup));
+            hew_supervisor_stop(sup);
+        }
+        wait_for_published_stops();
+    }
+
+    #[test]
+    fn a_refused_group_restart_signal_is_sent_again_at_the_next_idle_edge() {
+        let _rt = crate::runtime_test_guard();
+        let _scheduler = crate::scheduler::RealSchedulerForTest::install();
+        // The mailbox refuses a signal it cannot allocate. The group waits on
+        // nothing else, so the signal is owed until the mailbox takes it.
+        // SAFETY: this test owns the supervisor tree.
+        unsafe {
+            let (sup, _child, _self_actor) = make_supervisor_with_child();
+            let group = group_with_a_stopped_sibling(sup);
+            (*sup).roster.lock_or_recover().pending_group_restart = Some(group);
+
+            REFUSE_GROUP_RESTART_SIGNALS.set(1);
+            signal_group_restart((*sup).local_pid_id);
+            assert_eq!(REFUSE_GROUP_RESTART_SIGNALS.get(), 0);
+
+            crate::program_end::idle_edge();
+            wait_until(|| self_actor_is_idle(sup) && !group_restart_pending(sup));
+            hew_supervisor_stop(sup);
+        }
+        wait_for_published_stops();
     }
 
     #[test]

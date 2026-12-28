@@ -1,0 +1,116 @@
+// A `var self` call writes back to its receiver whatever place holds it, in a
+// plain call and in a `select` arm: a variable, a parameter, a field, a vector
+// element, a map value and a nested element.
+
+#[resource]
+type Key {
+    id: i64;
+}
+
+impl Key {
+    fn close(consume self) {
+        println(f"close key {self.id}");
+    }
+}
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        self.id
+    }
+}
+
+impl Eq for Key {
+    fn eq(self, other: Key) -> bool {
+        self.id == other.id
+    }
+}
+
+type Count {
+    n: i64;
+}
+
+impl Count {
+    fn step(var self) -> i64 {
+        self.n = self.n + 1;
+        self.n
+    }
+
+    fn step_later(var self) -> i64 {
+        let amount = fork {
+            1
+        };
+        self.n = self.n + await amount;
+        self.n
+    }
+}
+
+type Holder {
+    count: Count;
+}
+
+machine Meter {
+    events {
+        Add { amount: i64; }
+    }
+
+    state Idle;
+    state Acc { sum: i64; }
+
+    on Add { amount }: Idle => Acc when amount > 0 { sum: amount }
+
+    default { state }
+}
+
+fn on_param(var c: Count) -> i64 {
+    let plain = c.step();
+    let selected = select {
+        n from c.step_later() => n,
+    };
+    plain * 100 + selected * 10 + c.n
+}
+
+fn main() {
+    var c = Count { n: 0 };
+    let _ = c.step();
+    let picked = select {
+        n from c.step_later() => n,
+    };
+    println(f"variable {picked} {c.n}");
+    println(f"parameter {on_param(Count { n: 0 })}");
+    var h = Holder { count: Count { n: 0 } };
+    let _ = h.count.step();
+    let picked_field = select {
+        n from h.count.step_later() => n,
+    };
+    println(f"field {picked_field} {h.count.n}");
+    var items = [Count { n: 0 }, Count { n: 10 }];
+    let _ = items[1].step();
+    let picked_element = select {
+        n from items[1].step_later() => n,
+    };
+    println(f"element {picked_element} {items[1].n} {items[0].n}");
+    var map: HashMap<string, Count> = HashMap.new();
+    map.insert("a", Count { n: 20 });
+    let _ = map["a"].step();
+    let picked_value = select {
+        n from map["a"].step_later() => n,
+    };
+    println(f"map value {picked_value} {map["a"].n}");
+    var grid: Vec<Vec<Count>> = [[Count { n: 30 }]];
+    let _ = grid[0][0].step();
+    let picked_nested = select {
+        n from grid[0][0].step_later() => n,
+    };
+    println(f"nested {picked_nested} {grid[0][0].n}");
+    var meters: Vec<Meter> = [.Idle];
+    let _ = meters[0].step(.Add { amount: 1 }).expect("meter step");
+    println(f"machine element {meters[0].state_name()}");
+    var entries: HashMap<Key, Vec<i64>> = HashMap.new();
+    entries.insert(Key { id: 1 }, [1, 2]);
+    let query = Key { id: 1 };
+    entries[query].push(3);
+    println(f"resource key {query.id} {entries[query].len()}");
+    // The key is lent only for the write, so it can be closed afterwards.
+    query.close();
+    println("end");
+}

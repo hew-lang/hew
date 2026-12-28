@@ -950,7 +950,7 @@ impl Builder<'_, '_> {
             .as_ref()
             .map(|b| b.preserved.clone())
             .unwrap_or_default();
-        self.hold_loans_for_defers(loan_floor);
+        self.hold_outliving_loans(loan_floor);
         let mut steps = self.plan_task_joins(floor, true);
         // A constructor can fail while its caller is still collecting local
         // argument loans. Those loans are live, but have no lexical cleanup

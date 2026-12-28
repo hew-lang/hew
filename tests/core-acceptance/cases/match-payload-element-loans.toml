@@ -1,0 +1,39 @@
+[[case]]
+id = "match-payload-element-loans"
+intent = "A match on a borrowed enum or Option whose payload is a collection of values with no copy can name an element or loop over it, and every resource closes once."
+source = "cases/match-payload-element-loans.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+tree 3
+close 1
+close 2
+first 3
+close 3
+close 4
+if let 11
+close 5
+close 6
+let else 7
+close 7
+early 5
+close 8
+field 10
+close 9
+close 10
+lookup 11
+recovered 12
+close 12
+generic 27
+close 13
+close 14
+actor 31
+end
+close 11
+close 15
+close 16
+"""
+exit = 0

@@ -555,7 +555,8 @@ pub unsafe fn string_try_repeat(value: *const HewString, count: usize) -> Option
         return None;
     }
     // SAFETY: the allocation holds the header, `len` bytes and the optional
-    // index; each copy writes one disjoint piece of that payload.
+    // index, and `len` covers at least one piece; each copy extends the
+    // written prefix into the disjoint bytes after it.
     unsafe {
         allocation.write(HewStringHeader {
             byte_len: len,
@@ -564,12 +565,12 @@ pub unsafe fn string_try_repeat(value: *const HewString, count: usize) -> Option
             rc: AtomicU32::new(1),
         });
         let start = data(allocation.cast()).cast_mut();
-        for copy in 0..count {
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                start.add(copy * bytes.len()),
-                bytes.len(),
-            );
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), start, bytes.len());
+        let mut filled = bytes.len();
+        while filled < len {
+            let step = filled.min(len - filled);
+            core::ptr::copy_nonoverlapping(start, start.add(filled), step);
+            filled += step;
         }
         if indexed {
             write_index(allocation.cast(), 0, 0);

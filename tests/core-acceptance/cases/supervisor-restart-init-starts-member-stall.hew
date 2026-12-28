@@ -1,0 +1,56 @@
+// A declared child's restart builds its replacement in the supervisor's
+// serialized construction. The replacement's init starts a member of the
+// same supervisor through a helper, and that member cannot join its set
+// until the construction ends, so neither finishes. Once main returns,
+// nothing can move: the program reports the pending restart and exits 1.
+import std.stream;
+
+actor Job {
+    receive fn hi() -> i64 { 1 }
+}
+
+actor Helper {
+    let entered: Sink<i64>;
+    var office: Option<Office> = Option.None;
+    receive fn attach(o: Office) {
+        office = Option.Some(o);
+    }
+    receive fn hire() -> string {
+        match office {
+            .Some(o) => {
+                entered.send(1).expect("announce");
+                match spawn o.jobs {} {
+                    .Ok(_) => "hired",
+                    .Err(_) => "refused",
+                }
+            }
+            .None => "no office yet",
+        }
+    }
+}
+
+actor Boss {
+    init(hr: Helper) {
+        let _ = hr.hire();
+    }
+    receive fn hi() -> i64 { 2 }
+    receive fn boom() { panic("boss"); }
+}
+
+supervisor Office(helper: Helper) {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child boss: Boss { hr: helper };
+    children jobs: Job;
+}
+
+fn main() {
+    let (entered, hiring): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let helper = spawn Helper { entered };
+    let office = spawn Office { helper };
+    helper.attach(office).expect("attach");
+    println(f"boss: {office.boss.hi().expect("boss")}");
+    let _ = office.boss.boom();
+    hiring.recv().expect("the replacement's init is hiring");
+    println("main returns during the replacement's init");
+}

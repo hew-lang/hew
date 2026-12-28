@@ -9392,8 +9392,10 @@ when one was running.
 SIGTERM and SIGINT on Unix, and Ctrl-C and console close on Windows, are
 termination requests. By default a request is a shutdown request (§5.9.2);
 `main` keeps running and observes it only through refused calls and cancelled
-waits. A program with no actors keeps the platform default and ends without
-cleanup. SIGQUIT, SIGINFO and Ctrl-Break are not requests: they print the
+waits. A program that never starts the actor runtime keeps the platform
+default and ends without cleanup. Actors and tasks start it, and so do library
+operations that wait on I/O, offload work or read a stream, such as
+`io.read_line`. SIGQUIT, SIGINFO and Ctrl-Break are not requests: they print the
 held-open report (§5.9.5) and the program carries on.
 
 **Operator deadline.** `HEW_SHUTDOWN_WITHIN=<duration>` in the environment
@@ -10274,7 +10276,9 @@ the same item type can send more items after an `Err`.
 
 On these transports, `lines()` yields `Result<string, fs.IoError>` and
 `chunks(n)` yields `Result<bytes, fs.IoError>`. Only clean EOF flushes
-a partial line or chunk. Collecting the lines returns `string fails fs.IoError`.
+a partial line or chunk. A line that is not UTF-8, including one that EOF
+cuts off partway through a character, is the stream's
+`Err(IoError.InvalidUtf8(error))`, and the stream then ends. Collecting the lines returns `string fails fs.IoError`.
 
 Every actor stream reports errors in the same domain as
 a completion call. Its final `Err` carries `ActorError<E>`. The producer's
@@ -10399,7 +10403,10 @@ buffer unchanged unless the codec discarded a malformed record); `encode`
 returns one item's frame. The shape follows value semantics: a `var`
 parameter is the callee's own copy, so a codec hands the remaining bytes
 back instead of advancing the caller's buffer in place. `std.stream` ships
-`Lines` (`Codec<string>`) and three `Codec<bytes>` framings:
+`Lines` (`Codec<string>`), whose line holds at most 1 MiB (1,048,576
+bytes) before its newline and is otherwise
+`FrameTooLarge { declared: 1048577, max: 1048576 }` whether or not the
+newline has arrived, and three `Codec<bytes>` framings:
 `FixedWidth.new(width)`, records of exactly `width` bytes;
 `LengthPrefixed { width, order, max }`, a 1-, 2- or 4-byte length in
 either byte order whose declared length above `max` is
@@ -10410,8 +10417,11 @@ resynchronize; `CodecError` also distinguishes `InvalidConfig(string)`,
 END and never errors. Because `encode` returns `bytes`, an item past a
 codec's bound panics and names the codec. The `lines()` convenience
 retains its existing line-normalization and EOF behaviour; `frames(Lines {})`
-delivers typed codec errors. If real EOF arrives partway through a UTF-8
-character, `lines()` faults. A character split across Close decodes normally.
+delivers typed codec errors. On a file, socket or child stream, a line that
+is not UTF-8, including one that real EOF cuts off partway through a
+character, is the stream's one `Err(IoError.InvalidUtf8(error))`; the lines
+after it are not read and the stream ends (§6.4.4). On a `Stream<bytes>`,
+whose items cannot carry an error, `lines()` faults on such a line. A character split across Close decodes normally.
 
 `input.frames(codec)` consumes a `Stream<bytes>` and a `Codec<T> + Send`
 value, returning `Stream<Result<T, CodecError>>` for `T: Send`. The adapter
@@ -10990,6 +11000,13 @@ Codec surface:
   `@N` schema every format module reads.
 - `wire.DecodeError` names the path of the value that failed. A malformed
   document returns `Err`; it does not trap.
+- An `f32` field reads its number as the nearest `f64` and narrows that to
+  the nearest `f32`; a finite number past the `f32` range is
+  `DecodeError.Range`. In a text format the decimal is rounded twice, so a
+  value within half an `f64` unit of the midpoint between two `f32` values
+  may round differently from direct decimal-to-`f32` parsing, including a
+  `Range` error for a value just below the overflow midpoint. Binary formats
+  carry an exact `f64` and round once.
 - `toml.encode` and `toml.decode` refuse a non-record root and a `#[wire]`
   record with a required `Option` field (`E_FORMAT_CANNOT_REPRESENT`).
 

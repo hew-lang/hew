@@ -5210,6 +5210,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_de_f32( *mut c_void) -> f64",
+        "wasm32-wasip1": "fn hew_de_f32( *mut c_void) -> f64"
+      },
+      "symbol": "hew_de_f32"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_de_f64( *mut c_void) -> f64",
         "wasm32-wasip1": "fn hew_de_f64( *mut c_void) -> f64"
       },
@@ -18957,6 +18972,28 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "stable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [
+          "borrow"
+        ],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_stdin_unread( *const BytesTriple)",
+        "wasm32-wasip1": "fn hew_stdin_unread( *const BytesTriple)"
+      },
+      "symbol": "hew_stdin_unread"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "non-declarable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
@@ -20438,6 +20475,28 @@
         "wasm32-wasip1": "fn hew_string_literal_new( *const u8, u32, *mut *mut HewString, )"
       },
       "symbol": "hew_string_literal_new"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [
+          "borrow"
+        ],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_string_parse_float( *const HewString) -> f64",
+        "wasm32-wasip1": "fn hew_string_parse_float( *const HewString) -> f64"
+      },
+      "symbol": "hew_string_parse_float"
     },
     {
       "availability": [

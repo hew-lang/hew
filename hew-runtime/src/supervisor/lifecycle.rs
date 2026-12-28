@@ -2731,6 +2731,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_group_restart_signal_refused_after_every_worker_parked_is_sent_again() {
+        let _rt = crate::runtime_test_guard();
+        let _scheduler = crate::scheduler::RealSchedulerForTest::install();
+        // A timer or reactor thread can raise the group's wake after the last
+        // worker parked. The wake's own edge comes before the refusal and no
+        // worker is left to raise another, so the refusal raises the edge its
+        // retry waits for.
+        // SAFETY: this test owns the supervisor tree.
+        unsafe {
+            let (sup, _child, _self_actor) = make_supervisor_with_child();
+            let group = group_with_a_stopped_sibling(sup);
+            let waker = Arc::clone(&group.waker);
+            (*sup).roster.lock_or_recover().pending_group_restart = Some(group);
+            wait_until(|| self_actor_is_idle(sup) && !crate::scheduler::worker_awake());
+
+            REFUSE_GROUP_RESTART_SIGNALS.set(1);
+            waker.wake();
+            assert_eq!(REFUSE_GROUP_RESTART_SIGNALS.get(), 0);
+
+            wait_until(|| self_actor_is_idle(sup) && !group_restart_pending(sup));
+            hew_supervisor_stop(sup);
+        }
+        wait_for_published_stops();
+    }
+
+    #[test]
     fn child_get_live_returns_handle() {
         let _rt = crate::runtime_test_guard();
         // SAFETY: test owns the supervisor tree; cleans up after assertions.

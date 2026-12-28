@@ -24,6 +24,9 @@ pub(crate) enum Point {
     Built,
     /// A nested supervisor's escalation was handed to this parent.
     EscalationSent,
+    /// A pass of the group took one role and has not yet looked whether
+    /// the stop it began there ended.
+    RoleTaken,
     /// This parent's group began a nested supervisor's stop.
     NestedStopBegun,
     /// This supervisor's teardown is about to look at what it waits on.

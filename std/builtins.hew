@@ -538,7 +538,7 @@ impl Error for LookupError {}
 /// Error returned when `Node.publish` cannot bind a name.
 #[open]
 pub enum PublishError {
-    /// The name is empty or contains a NUL character.
+    /// The name is empty, holds a NUL or is a `.Cluster` name over 1,024 bytes.
     InvalidName;
     /// The actor has ended, so the name would answer nothing.
     Dead;

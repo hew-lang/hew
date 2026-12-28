@@ -94,7 +94,8 @@
   list exactly what `hew` accepts.
 - `hew build`, `hew check`, `hew run` and `hew test` install missing
   dependencies before they compile. `--locked` refuses to change `hew.lock`
-  and `--offline` refuses to use the network.
+  and `--offline` refuses to use the network, though it can still write
+  `hew.lock` and install local and cached packages.
 - `hew explain` explains lints, keywords and the shipped standard library as
   well as error codes, as in `hew explain select` and
   `hew explain Vec.push`. `hew explain --search TEXT` searches all of them.
@@ -164,7 +165,8 @@
 - `Node.publish(name, actor, visibility: ...)` publishes an actor under a
   name and returns a `Publication` whose `close()` withdraws the name and
   revokes every handle acquired through it. `.Local`, `.Cluster` and
-  `.Filter(fn[nowait, send](PeerInfo) -> bool)` choose who can see it.
+  `.Filter(fn[nowait, send](PeerInfo) -> bool)` choose who can see it. A
+  `.Cluster` name over 1,024 bytes of UTF-8 is `PublishError.InvalidName`.
   `Node.lookup<A>(name)` returns a typed handle after visibility and contract
   checks, and `cluster.snapshot()` and `cluster.wait_registered(name)` give
   location metadata.
@@ -711,8 +713,8 @@ and the diagnostic for each change.
 - **Command line and packages:** package commands moved under `hew pkg`,
   `hew watch` became `--watch`, `hew check --fix` became `hew fix`,
   `hew check --explain-cow` became `hew query cow`, and `hew tool live` is
-  removed; machine output is `--format json` everywhere and `HEW_FORMAT`
-  applies to every command; failures exit with 5 or 2 and carry a code;
+  removed; machine output is `--format json` and `HEW_FORMAT` selects it
+  wherever a command offers it; failures exit with 5 or 2 and carry a code;
   builds optimize by default; commands install missing dependencies;
   `hew eval` keeps values and has no default time limit; whole packages are
   checked; `hew test` fails on unresolved imports and leaves out unlisted

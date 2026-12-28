@@ -313,7 +313,9 @@ hosts and distributed peers.
   (`InvalidName`, `Dead`). Replace `whereis<A>`, untyped `Node.lookup` and
   `std.net.service.acquire<A>` with `Node.lookup<A>(name)`, or use
   `cluster.snapshot()` and `cluster.wait_registered(name)` for location, and
-  handle `LookupError.AtCapacity` on remote lookups. `Visibility.Filter`
+  handle `LookupError.AtCapacity` on remote lookups. A `.Cluster` name over
+  1,024 bytes of UTF-8 is refused with `PublishError.InvalidName`; shorten
+  it, or publish it with `.Local` visibility. `Visibility.Filter`
   takes a `fn[nowait, send](PeerInfo) -> bool` predicate.
 - **`#[offload]` calls return a `Result`.** An extern declared to return `T`
   yields `Result<T, OffloadError>`. Match `OffloadError.TimedOut`,
@@ -669,14 +671,17 @@ hosts and distributed peers.
   the diagnostics array of commands that print one. Match the code, not the
   text. A flag that does not parse keeps its `error: ...` line.
 - **Builds optimize by default.** `hew build`, `hew run`, `hew test` and
-  `hew run --watch` compile at `--opt-level 2`. Pass `-g` for a debugger or
-  `--opt-level 0` for the fastest compile. `[native]` C, C++ and assembly
+  `hew run --watch` compile at `--opt-level 2`. Pass `-g` to `hew build` or
+  `hew run` for a debugger, or `--opt-level 0` to any of them for the fastest
+  compile. `[native]` C, C++ and assembly
   sources follow the same level.
 - **Commands install missing dependencies.** `hew build`, `hew check`,
   `hew run` and `hew test` do what `hew pkg install` does when a dependency is
   missing or `hew.lock` is out of date, and can write `hew.lock` and
   `.hew/packages` or use the network. Pass `--locked` in CI to fail when
   `hew.lock` would change, or `--offline` to fail when the network is needed.
+  `--offline` alone can still write `hew.lock` and install local and cached
+  packages.
   Packages placed by hand still build without a `hew.lock` when they satisfy
   every requirement and Hew has never installed into that `.hew/packages`.
 - **`hew eval` keeps values and has no default time limit.** The prompt runs
@@ -839,6 +844,27 @@ hosts and distributed peers.
   mutators take `*mut *mut` the owned handle and may replace it: use the
   updated handle after a successful call. Collection headers and the
   `HashSet` representation changed. Rebuild native packages and embedders.
+- **Sender snapshots.** C embedders that declare them update both the
+  declarations and the output storage. The output grows from a 24-byte caller
+  stamp to a 32-byte sender, the stamp followed by a metadata pointer, so a
+  caller that keeps the old allocation is written past its end.
+
+  ```c
+  typedef struct { uint64_t kind, identity_hi, identity_lo; } HewCallerStamp;
+  typedef struct { HewCallerStamp stamp; const void *metadata; } HewSender;
+
+  /* 0.14 */
+  void hew_local_sender(HewCallerStamp *out);
+  void hew_coro_state_sender(const void *state, HewCallerStamp *out);
+
+  /* 0.15 */
+  void hew_local_sender(HewSender *out);
+  void hew_coro_state_sender(const void *state, const void *metadata,
+                             HewSender *out);
+  ```
+
+  Pass `NULL` for `metadata` when there is none.
+
 - **Changed signatures.** Rebuild against the matching runtime:
   - `hew_actor_submit_native*`, `hew_actor_construct_native` (adds the
     waiter bound) and the sender, message, invocation, stream and timer
@@ -868,7 +894,9 @@ hosts and distributed peers.
 - **`hew-cabi`:** `HewManagedStorageVisitor` has new `leaf_edges` and
   `pending` fields; set them to `None` and null when you build a visitor. A
   visitor handed to `visit_value` still has everything below the slot
-  visited when the call returns.
+  visited when the call returns. `HewVec` adds an `owners` field, and
+  `hew_runtime`'s `HewLayoutHashMap` adds `owners` and `tombstones`; build
+  both through their constructors.
 - **`hew-auth`:** JWT errors carry `JwtErrorDetail` (`code`, `detail`), and
   validation returns the status with it. `WorkLimit::hash` and
   `WorkLimit::verify` return `Result<_, PasswordAuthError>`; a password
@@ -948,6 +976,97 @@ hosts and distributed peers.
     `TraitObjectDetach`. `DestroyAction` replaces `PoolRelease` with
     `ChildrenRelease` and adds `EndHandle`, `SharedTraitObject` and
     `StartKeysRelease`.
+  - `hew_lexer`: `Token` adds `With` and `KeywordCategory` adds `Retired`.
+  - `hew_types::actor_protocol`: `MailboxContract` adds `Construction`, for
+    limits that the spawn supplies, and `Bounded` adds `waiters`.
+    `capacity()` returns `None` for a construction-time bound as well as for
+    an unbounded mailbox, and the default is now a bound of 1,024.
+    `ActorProtocolDescriptor` adds `service_contracts`, and
+    `ActorHandlerDescriptor` and `ActorHandlerSpec` rename `wire_identity` to
+    `wire_declaration`.
+  - `hew_runtime`: `ActorErrorRole` adds `Full` and `ExitReason` adds
+    `MetadataLimit`. `RequestKind` replaces `SendWait` and `SendDropNewest`
+    with `SendDeclared`. `EnvelopeFrame` adds `delivery`,
+    `ServiceOfferPayload` drops `handlers`, `HewExecutionContext` adds
+    `deferred_actor_stream` and `incoming`, and `ActorSnapshot` and
+    `hew_observe_protocol`'s `ActorInfo` add `activity`.
+  - `hew_parser::ast`: `Expr` replaces `Race` with `With`,
+    `OverflowFallback` drops `Block`, `SupervisorStrategy` drops
+    `SimpleOneForOne`, `TypeDecl` adds `is_open`, `ChildSpec` replaces
+    `is_pool` with `kind` and `has_template`, and `CallableCapabilities`
+    replaces `suspends` with `wait` and `send`.
+  - `hew_types`: `ActorMethodRefusal` drops `Race`; `Predicate` and `MarkerTrait` drop `Frozen`; `KnownDecl` adds
+    `IoError`, `OffloadError`, `Publication` and `Visibility`;
+    `ValueClass` adds `AffineHandle`; `DiagChannel` adds `Environment`;
+    `SealedFields` adds `MetadataKey` and `TraceIdentity`;
+    `BuiltinEnumPayload` adds `String`; `SendFact` drops
+    `DeferredToClosureFacts`; `VecMethod` adds `CursorRead`;
+    `VecUnsupported` replaces `FunctionGet` and `Layout` with
+    `CloneWithoutCopy`; `CallableCandidate` adds `SequenceItem`;
+    `CodecDirection` adds `MetaGet` and `MetaSet`; `Intrinsic` adds
+    `MathReplacesMin` and `MathReplacesMax`.
+  - `hew_types::runtime_call`: `RuntimeCallFamily` drops the `Vec*`,
+    `Node*` and supervisor pool members and adds `ActorSetStage`,
+    `ActorTrace` and `ChildrenLen`; `RuntimeCallAbiShape` drops
+    `VecBool`, `VecI32GetSet`, `VecLayout`, `VecOwned` and
+    `VecScalarDirect`; `RuntimeValueKind` drops `PoolMember`, `PoolView` and
+    `WhereisResult`; `ServiceOp` adds `Publish`, `Lookup` and
+    `ClosePublication`; `ServiceHandleKind` adds `Publication`; `TcpOp` adds
+    `ReadStream`.
+  - `hew_types` structs: `TypeCheckOutput` drops
+    `impl_method_declaration_ids`, `pool_accessor_sites` and
+    `race_operands` and adds `arithmetic_dispatch`, `children_sites`,
+    `generator_views`, `io_timeouts`, `metadata_keys`,
+    `moves_after_arguments`, `trait_qualified_calls` and
+    `unavailable_default_bodies`. `FnSig` adds `default_supertraits`,
+    `io_timeout` and `variadic`; `SupervisorRestartBudget` replaces
+    `window_secs` with `window_ns`; `ClosureCaptureFact` adds `taken`;
+    `Binding` and `OwnershipState` add `lent_places`; `SuspensionEffects`
+    adds `nonwaiting_generators`; `NormalizedProgram` drops `transitions`;
+    `DeclaredType` adds `is_std_handle`; `TraitObjectLayout` adds `shared`;
+    `DataTable` and `SerialLayout` add `open`, `reserved` and `version`, and
+    `hew_codec`'s `Table` adds `open` and its `property::Node` adds
+    `OpenVariant`.
+  - `hew_hir`: `HirExprKind` replaces `TaskRace` with `ChildrenOperation`,
+    `StartMember` and `With`; `HirSupervisorStrategy` drops
+    `SimpleOneForOne`; `HirSupervisorChild` replaces `is_pool` and
+    `pool_count` with `is_set` and `count`; `HirSupervisorDecl` replaces
+    `window_secs` with `window_ns`; `HirModule` replaces
+    `pool_accessor_sites` with `io_timeouts`; `HirExternFn` adds
+    `is_variadic`, `HirActorDecl` `mailbox_bounds`, `HirTypeDecl`
+    `open_wire`, `HirBlock` `continues` and `exit`, `HirBinaryStep`
+    `dispatch`, `HirLambdaCapture` `acquisition`, `HirBinding` and
+    `HirMatchArmBinding` `origin`, and `HirSourceFacts` `return_sites` and
+    `scope_exit_sites`. `BuiltinTy` adds `OptionalDuration`.
+  - `hew_sir`: `SemOpKind` drops `TaskRace`; `SemRestartStrategy` drops
+    `SimpleOneForOne`; `SirOwnershipError` and `SirDiagnosticKind` drop
+    `InvalidGeneratorSend`; `ManagedLayoutError` drops `MissingFacts`.
+    `SemActorHandler` drops `wire_identity`; `SemActor` adds `lambda_args`,
+    `mailbox_dynamic`, `mailbox_waiters`, `service_contract` and
+    `service_interface`; `SemSupervisor` replaces `window_secs` with
+    `window_ns` and `SemSupervisorChild` `pool_count` with `is_set` and
+    `count`; `SemModule` adds `clone_impls`, `nonwaiting_applications` and
+    `nonwaiting_generators`; `SemGenericTemplate` drops `send_parameters`;
+    `SemClosure` drops `generator_send_sites` and `locally_invoked`;
+    `LoweredModule` drops `generator_send_refusals`; `SirSourceRefusal`
+    drops `generator`; `SemDebugFacts` adds `checked_call_effects`,
+    `return_sites` and `scope_exit_sites`; `Binding` adds `origin`,
+    `ExternSignature` `c_variadic`, `ActorCallProtocol` `metadata`,
+    `CallableTargets` `application` and `SemVtable` `shared`.
+  - `hew_mir`: `PhysicalOp` drops `TaskRace`, `PhysicalOffload` adds `kind`
+    and `observes_deadline`, and `PhysicalVtable` adds `shared`.
+  - `hew_wasm::sandbox`: `RestartStrategy` drops `SimpleOneForOne`; `TrapName` adds `MetadataLimit`; `OffloadDetail`
+    replaces `function` with `endpoint` and adds `observes_deadline`;
+    `ServiceAcquireDetail` adds `operation`; `ManagedType` adds
+    `clone_impl`; `Actor` adds `mailbox_dynamic` and `mailbox_waiters`;
+    `ActorHandler` adds `stage`; `Vtable` adds `shared`; `Supervisor` drops
+    `max_restarts` and `window_secs`; `SupervisorChild` replaces `is_pool`
+    with `set_limit`.
+  - `hew_compile`: `FrontendOptions` adds `handler_order` and `import_dirs`,
+    `ImportResolutionContext` adds `import_dirs` and `live`'s `SourceView`
+    adds `label`. `hew_codegen_rs`'s `ExecutableOptions` replaces
+    `allow_parallel_object` with `link_units` and `reload`, and
+    `hew_pkg`'s `ManifestError` adds `Edit`.
 
 #### Sandbox and browser hosts
 

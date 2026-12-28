@@ -618,7 +618,8 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Numbers and text
 
-- `string.repeat` and `pad_left`/`pad_right` with a length that cannot be
+- **An unallocatable `string.repeat` or pad traps the actor.**
+  `string.repeat` and `pad_left`/`pad_right` with a length that cannot be
   allocated trap the actor with `HeapExceeded`. They used to abort the process.
 - **Float `math.min` and `math.max` follow IEEE 754-2019** `minimumNumber`
   and `maximumNumber` everywhere: of the two zeros, `min` gives `-0.0` and
@@ -631,12 +632,12 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Actors, timers and deadlines
 
-- In a `#[max_heap]` actor, results built outside its turn count against its
-  budget: extern calls that return a string, bytes or a collection, `fs.read`
-  and other offloaded or native I/O results, codec results, interceptor
-  metadata, `split`, `lines`, regex captures and a failed `Node.peer`. A
-  program near its limit can now trap with `HeapExceeded` where it used to run
-  (or abort the process).
+- **A `#[max_heap]` actor is charged for results built outside its turn:**
+  extern calls that return a string, bytes or a collection, `fs.read` and
+  other offloaded or native I/O results, codec results, interceptor metadata,
+  `split`, `lines`, regex captures and a failed `Node.peer`. A program near
+  its limit can now trap with `HeapExceeded` where it used to run (or abort
+  the process).
 - **Periodic and mailbox timers follow the destination's overflow policy.** A
   slow `#[every]` handler has at most one tick pending: ticks that fall due
   while one waits are dropped, the next tick keeps the phase set at spawn,

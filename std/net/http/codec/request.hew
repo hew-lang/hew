@@ -525,7 +525,9 @@ fn eq_ascii_ci(s: string, start: i64, end: i64, target: string) -> bool {
 }
 
 /// Parse a trimmed non-empty decimal integer in `raw_start..raw_end`.
-/// Returns `(false, 0)` if empty or non-decimal; `(true, max_body + 1)` on i64 overflow.
+/// Returns `(false, 0)` if empty or a non-digit appears before the limit;
+/// returns `(true, max_body + 1)` at the 20th digit (leading zeros included)
+/// or the first digit that overflows `i64`.
 fn parse_decimal_range(s: string, raw_start: i64, raw_end: i64, max_body: i64) -> (bool, i64) {
     var src = s;
     var start = raw_start;
@@ -550,22 +552,20 @@ fn parse_decimal_range(s: string, raw_start: i64, raw_end: i64, max_body: i64) -
         return (false, 0);
     }
     var value = 0;
-    var overflow = false;
+    var digits = 0;
     for i in start..end {
         let b = char_code_at(src, i);
         if b < 48 || b > 57 {
             return (false, 0);
         }
-        if !overflow {
-            let digit = b - 48;
-            if value > 922337203685477580 || (value == 922337203685477580 && digit > 7) {
-                overflow = true;
-            } else {
-                value = value * 10 + digit;
-            }
+        digits += 1;
+        let digit = b - 48;
+        if digits > 19 || value > 922337203685477580 || (value == 922337203685477580 && digit > 7) {
+            return (true, max_body + 1);
         }
+        value = value * 10 + digit;
     }
-    if overflow { (true, max_body + 1) } else { (true, value) }
+    (true, value)
 }
 
 /// Whether `b` is an RFC 9110 `tchar` byte.

@@ -21,6 +21,9 @@
   lines as `TooLarge`, as it does a head over 64 KiB. A read loop reads every
   line again after each read, so a client that sent thousands of short lines,
   then a byte at a time, could use many seconds of a server's CPU.
+- `std.net.http.codec` refuses a `Content-Length` of more than 19 digits,
+  leading zeros included, as `TooLarge`. HTTP allows leading-zero padding, but
+  re-reading 65,000 zeros on every single-byte read still cost seconds of CPU.
 - A remote client that the cluster has forgotten after an outage must look its
   actors up again.
 - `--locked` refuses a `hew.lock` whose local packages no longer match their

@@ -508,3 +508,72 @@ fn request_complete_stops_at_limits_so_parse_request_refuses() {
         }
     }
 }
+
+#[test]
+fn content_length_over_19_digits_is_too_large() {
+    // 19 digits with leading zeros are accepted when the value fits.
+    let ok19 = "0".repeat(18) + "2";
+    let req19 = f"POST / HTTP/1.1\r\nContent-Length: {ok19}\r\n\r\nok";
+    assert(!codec.over_limit(req19));
+    assert(codec.request_complete(req19));
+    assert(codec.parse_request(req19).expect("valid 19-digit req").expect("complete").body() == "ok");
+    let resp19 = f"HTTP/1.1 200 OK\r\nContent-Length: {ok19}\r\n\r\nok";
+    assert(!codec.response_over_limit(resp19));
+    assert(codec.parse_response(resp19).expect("valid 19-digit resp").expect("complete").body() == "ok");
+
+    // 20 digits (leading zeros included) are refused as TooLarge on both.
+    let too_many_digits = "0".repeat(19) + "2";
+    let req20 = f"POST / HTTP/1.1\r\nContent-Length: {too_many_digits}\r\n\r\nok";
+    assert(codec.over_limit(req20));
+    assert(codec.request_complete(req20));
+    match codec.parse_request(req20) {
+        .Err(err) => assert(err.status() == 413),
+        .Ok(_) => panic("expected 20-digit request Content-Length to be TooLarge"),
+    }
+    let resp20 = f"HTTP/1.1 200 OK\r\nContent-Length: {too_many_digits}\r\n\r\nok";
+    assert(codec.response_over_limit(resp20));
+    match codec.parse_response(resp20) {
+        .Err(codec.ResponseError.TooLarge) => {}
+        _ => panic("expected 20-digit response Content-Length to be TooLarge"),
+    }
+
+    // 65,000 leading zeros are refused on the first read on both request and response.
+    let pad65k = "0".repeat(65000) + "8000000";
+    var req_raw = f"POST / HTTP/1.1\r\nContent-Length: {pad65k}\r\n\r\n";
+    var reads = 0;
+    var done = false;
+    while !done && reads < 10 {
+        reads += 1;
+        req_raw = req_raw + "x";
+        if codec.over_limit(req_raw) || codec.request_complete(req_raw) {
+            done = true;
+        }
+    }
+    assert(done && reads == 1);
+    match codec.parse_request(req_raw) {
+        .Err(err) => assert(err.status() == 413),
+        .Ok(_) => panic("expected 65,000-zero request to be TooLarge"),
+    }
+    let resp_pad = f"HTTP/1.1 200 OK\r\nContent-Length: {pad65k}\r\n\r\nx";
+    assert(codec.response_over_limit(resp_pad));
+    match codec.parse_response(resp_pad) {
+        .Err(codec.ResponseError.TooLarge) => {}
+        _ => panic("expected 65,000-zero response to be TooLarge"),
+    }
+
+    // 20 or more letters, or a non-digit before the 20th digit, are still Malformed (400).
+    for bad in ["a".repeat(25), "0".repeat(19) + "a"] {
+        let bad_req = f"POST / HTTP/1.1\r\nContent-Length: {bad}\r\n\r\n";
+        assert(!codec.over_limit(bad_req));
+        match codec.parse_request(bad_req) {
+            .Err(err) => assert(err.status() == 400),
+            .Ok(_) => panic("expected non-digit Content-Length request to be Malformed"),
+        }
+        let bad_resp = f"HTTP/1.1 200 OK\r\nContent-Length: {bad}\r\n\r\n";
+        assert(!codec.response_over_limit(bad_resp));
+        match codec.parse_response(bad_resp) {
+            .Err(codec.ResponseError.Malformed(_)) => {}
+            _ => panic("expected non-digit Content-Length response to be Malformed"),
+        }
+    }
+}

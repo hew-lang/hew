@@ -528,6 +528,12 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   `codec.response_over_limit` return true for them. Only the 64 KiB limit on
   the head applied before. Send fewer headers, or join values that belong to
   one header with commas.
+- `codec.parse_request` and `codec.parse_response` return `TooLarge` for a
+  `Content-Length` of more than 19 digits, leading zeros included, and
+  `codec.over_limit`, `codec.request_complete` and
+  `codec.response_over_limit` return true for it. HTTP allows leading-zero
+  padding, and values up to 19 digits still parse when they fit the body limit.
+  Strip excess leading zeros from `Content-Length` values.
 
 #### Copies, `Clone` and collections
 

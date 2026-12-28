@@ -450,6 +450,16 @@ impl RemoteLookup {
             ) {
                 Ok(offer) => offer,
                 Err(declined) => {
+                    // A grant that does not decode, or is not addressed to
+                    // this lookup, ranks below the errors a lookup reports,
+                    // so record which peer sent it.
+                    let issuer = attempt.lease.as_ref().map_or_else(
+                        || "an unknown peer".to_owned(),
+                        |lease| format!("peer {}", lease.issuer.node_id),
+                    );
+                    crate::set_last_error(format!(
+                        "remote lookup: declined the grant from {issuer}: {declined:?}"
+                    ));
                     error = select_lookup_error(error, declined);
                     continue;
                 }

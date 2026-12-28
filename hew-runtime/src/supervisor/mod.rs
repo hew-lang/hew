@@ -2841,7 +2841,12 @@ pub(super) unsafe fn cancel_armed_restart(sup: *mut HewSupervisor, slot: Slot) {
         // A member may have retired since the request was ruled.
         owner.book.read(|roles| {
             roles.get(slot)?;
-            Some(roster.child_specs.get(slot.index as usize)?.identity)
+            if slot.nested {
+                let spec = roster.child_supervisor_specs.get(slot.index as usize)?;
+                Some(spec.as_ref()?.identity)
+            } else {
+                Some(roster.child_specs.get(slot.index as usize)?.identity)
+            }
         })
     };
     if let Some(identity) = identity {
@@ -2851,22 +2856,32 @@ pub(super) unsafe fn cancel_armed_restart(sup: *mut HewSupervisor, slot: Slot) {
     }
 }
 
-/// Write `event` to the actor role whose spec has `identity`, if it is still
-/// declared.
+/// Write `event` to the actor or nested supervisor role whose spec has
+/// `identity`, if it is still declared. A request the role held for this
+/// ruling is applied with it: a stop that met the crash before its restart
+/// delay was armed cancels that restart.
 pub(super) fn rule_spec(sup: *mut HewSupervisor, identity: u64, event: role_book::Event) {
     // SAFETY: callers keep `sup` live; roster then book.
     let roster = unsafe { &(*sup).roster }.lock_or_recover();
-    if let Some(index) = roster
+    let slot = roster
         .child_specs
         .iter()
         .position(|candidate| candidate.identity == identity)
-    {
-        // SAFETY: as above.
-        unsafe { &(*sup).book }.write(
-            role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX)),
-            event,
-        );
-    }
+        .map(|index| role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX)))
+        .or_else(|| {
+            roster
+                .child_supervisor_specs
+                .iter()
+                .position(|spec| spec.as_ref().is_some_and(|spec| spec.identity == identity))
+                .map(|index| role_book::Slot::nested(u32::try_from(index).unwrap_or(u32::MAX)))
+        });
+    let Some(slot) = slot else {
+        return;
+    };
+    // SAFETY: as above.
+    let effects = unsafe { &(*sup).book }.write(slot, event);
+    drop(roster);
+    role::apply_effects(sup, slot, effects);
 }
 
 /// Attach admission to the same end the role observes before exposing the actor.

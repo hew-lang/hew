@@ -83,6 +83,11 @@
   treated as the root of the tree: `spawn` of the parent failed with
   `UnknownFault (-5)`, or a restart was lost, and the program exited 1. The
   failure now reaches the parent, which rules on it by its own policy.
+- `stop(sup.role)` settles at once when the role is a nested supervisor that
+  waits out a restart delay, or when the stop arrives before the supervisor
+  has ruled on the role's crash. The stop was held until the delay passed: the
+  subtree was built again and only then stopped, and the program exited 0
+  although the crash was never recovered.
 - A crash that the program's own policy leaves down, in a `temporary` child or
   after a crash hook answers `GiveUp`, no longer makes the program exit 1 when
   it arrives while its supervisor is stopping during a member start.

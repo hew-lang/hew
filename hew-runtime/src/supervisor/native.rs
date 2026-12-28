@@ -2332,6 +2332,110 @@ mod tests {
         check_root_rules_on_its_subtree(2, true, 3);
     }
 
+    /// A stop of a nested role that waits out its restart delay settles at
+    /// once: the role is gone, its armed restart is cancelled and the subtree
+    /// is not built again (spec 5.10.3, rule 5).
+    #[test]
+    fn a_stop_of_a_nested_role_in_its_restart_delay_settles_at_once() {
+        const HOUR_NS: i64 = 3_600_000_000_000;
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        SUBTREES.set(0);
+        CRASHES_EARLY.set(0);
+        crate::exit_status::reset_process_exit_status();
+        let root = spawn_tree(
+            3,
+            &HewNativeChildSpec {
+                restart_policy: RESTART_TRANSIENT,
+                backoff_initial_ns: HOUR_NS,
+                backoff_maximum_ns: HOUR_NS,
+                ..permanent_role(ROLE_KIND_SUPERVISOR, start_subtree)
+            },
+        )
+        .expect("the root starts");
+        crash_leaf(live_subtree(root).expect("the root adopted its subtree"));
+        let slot = role_book::Slot::nested(0);
+        let state = || {
+            let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+            // SAFETY: the pin keeps the root live.
+            let sup = unsafe { &*pin.supervisor() };
+            (
+                sup.book.read(|roles| roles.get(slot).unwrap().own()),
+                sup.book.read(|roles| roles.get(slot).unwrap().is_held()),
+                sup.restart_timers.state.lock_or_recover().armed.len(),
+            )
+        };
+        assert_eq!(state().2, 1, "the subtree's restart is armed");
+        let delayed = state();
+
+        role::role_request(root, slot, crate::actor_native::EndCause::Stop);
+        run_ready();
+        assert_eq!(
+            state(),
+            (
+                role::Ruling::Gone(ChildSlotReason::SupervisorShutdown),
+                false,
+                0
+            ),
+            "(ruling, stop held, armed restarts) after the stop; before it: {delayed:?}"
+        );
+        assert_eq!(SUBTREES.get(), 1, "the subtree is not built again");
+
+        stop_tree(root);
+        crate::exit_status::reset_process_exit_status();
+        WORKER.set(ptr::null());
+    }
+
+    /// A stop that reaches a nested role before its supervisor has ruled on
+    /// the crash under it still settles the role: the ruling that arms the
+    /// restart delay finds the stop, and cancels the restart.
+    #[test]
+    fn a_stop_ahead_of_a_nested_roles_delay_ruling_cancels_its_restart() {
+        const HOUR_NS: i64 = 3_600_000_000_000;
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        SUBTREES.set(0);
+        CRASHES_EARLY.set(0);
+        crate::exit_status::reset_process_exit_status();
+        let root = spawn_tree(
+            3,
+            &HewNativeChildSpec {
+                restart_policy: RESTART_TRANSIENT,
+                backoff_initial_ns: HOUR_NS,
+                backoff_maximum_ns: HOUR_NS,
+                ..permanent_role(ROLE_KIND_SUPERVISOR, start_subtree)
+            },
+        )
+        .expect("the root starts");
+        let slot = role_book::Slot::nested(0);
+        trap_leaf(live_subtree(root).expect("the root adopted its subtree"));
+        role::role_request(root, slot, crate::actor_native::EndCause::Stop);
+        run_ready();
+        let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+        // SAFETY: the pin keeps the root live.
+        let sup = unsafe { &*pin.supervisor() };
+        let settled = (
+            matches!(
+                sup.book.read(|roles| roles.get(slot).unwrap().own()),
+                role::Ruling::Gone(_)
+            ),
+            sup.book.read(|roles| roles.get(slot).unwrap().is_held()),
+            sup.restart_timers.state.lock_or_recover().armed.len(),
+            SUBTREES.get(),
+        );
+        drop(pin);
+        assert_eq!(
+            settled,
+            (true, false, 0, 1),
+            "(role gone, stop held, armed restarts, subtree constructions)"
+        );
+        stop_tree(root);
+        crate::exit_status::reset_process_exit_status();
+        WORKER.set(ptr::null());
+    }
+
     #[test]
     fn member_reservation_is_private_and_cancelled_keys_are_released_once() {
         let _runtime = crate::runtime_test_guard();

@@ -212,10 +212,15 @@ pub fn response_json(status: i64, json: string) -> string fails BuildError {
     build_response(status, "application/json", json)?
 }
 
-/// Build a full HTTP/1.1 response: the status line, `Content-Type`,
-/// `Content-Length` (derived from `body`), `Connection: close`, the blank line,
-/// then the body. The status text is a small well-known mapping (anything
-/// unknown is labelled `Status`).
+/// Build a full HTTP/1.1 response: the status line, `Content-Type` (omitted
+/// when empty), `Content-Length` (derived from `body`), `Connection: close`,
+/// the blank line, then the body. The status text is a small well-known
+/// mapping (anything unknown is labelled `Status`).
+///
+/// Per RFC 9110 (§6.4.1, §8.6 and §15), 1xx, 204, 205 and 304 responses cannot
+/// carry a body: passing a non-empty `body` returns `BuildError.InvalidField`.
+/// `Content-Length` is omitted for 1xx, 204 and 304, while 205 keeps
+/// `Content-Length: 0` (RFC 9110 §15.3.6).
 ///
 /// FAILS CLOSED on header smuggling (F4): a `content_type` carrying a `\r`/`\n`
 /// or other control character would inject extra headers into the response, so
@@ -227,24 +232,43 @@ pub fn build_response(status: i64, content_type: string, body: string) -> string
     if !is_field_text(content_type) {
         return error BuildError.InvalidField("content_type contains a control character");
     }
+    if build_status_forbids_body(status) && !body.is_empty() {
+        return error BuildError.InvalidField(f"status {status} cannot carry a body");
+    }
     let nl = "\r\n";
     var resp = f"HTTP/1.1 {status} {status_text(status)}" + nl;
-    resp = resp + f"Content-Type: {content_type}" + nl;
-    resp = resp + f"Content-Length: {body.byte_len()}" + nl;
+    if !content_type.is_empty() {
+        resp = resp + f"Content-Type: {content_type}" + nl;
+    }
+    if !(status < 200 || status == 204 || status == 304) {
+        resp = resp + f"Content-Length: {body.byte_len()}" + nl;
+    }
     resp = resp + "Connection: close" + nl;
     resp = resp + nl;
     resp = resp + body;
     resp
 }
 
+/// Whether `build_response` refuses a non-empty body for `status` (RFC 9110
+/// §6.4.1 and §15: 1xx, 204, 205 and 304). Kept separate from `parse_response`,
+/// because a server sending 205 must not send content (§15.3.6) yet keeps
+/// `Content-Length: 0`, and a parser must still follow the length a peer sends
+/// with 205 rather than forcing it to zero.
+fn build_status_forbids_body(status: i64) -> bool {
+    status < 200 || status == 204 || status == 205 || status == 304
+}
+
 /// Reason phrase for a status code (the common subset; `Status` otherwise).
 fn status_text(status: i64) -> string {
     match status {
+        100 => "Continue",
         200 => "OK",
         201 => "Created",
         204 => "No Content",
+        205 => "Reset Content",
         301 => "Moved Permanently",
         302 => "Found",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",

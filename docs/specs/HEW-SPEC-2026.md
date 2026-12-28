@@ -10383,7 +10383,10 @@ buffer unchanged unless the codec discarded a malformed record); `encode`
 returns one item's frame. The shape follows value semantics: a `var`
 parameter is the callee's own copy, so a codec hands the remaining bytes
 back instead of advancing the caller's buffer in place. `std.stream` ships
-`Lines` (`Codec<string>`) and three `Codec<bytes>` framings:
+`Lines` (`Codec<string>`), whose line holds at most 1 MiB (1,048,576
+bytes) before its newline and is otherwise
+`FrameTooLarge { declared: 1048577, max: 1048576 }` whether or not the
+newline has arrived, and three `Codec<bytes>` framings:
 `FixedWidth.new(width)`, records of exactly `width` bytes;
 `LengthPrefixed { width, order, max }`, a 1-, 2- or 4-byte length in
 either byte order whose declared length above `max` is

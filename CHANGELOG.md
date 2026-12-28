@@ -4,6 +4,8 @@
 
 ### Changed (breaking)
 
+- `frames(stream.Lines {})` refuses a line longer than 1 MiB as
+  `CodecError.FrameTooLarge`.
 - The `where` clause of a trait method binds any method that fills a trait
   object's slot without coming from an impl of the trait, such as an inherent
   method or another trait's method of the same name. A type that does not
@@ -65,8 +67,10 @@
   `.Err(IoError.InvalidUtf8(error))` for a line that is not UTF-8, then ends,
   instead of faulting the reading task.
 - `frames(stream.Lines {})` stops at the first newline of each frame, so a
-  chunk of many short lines costs time linear in its length. A 64 KiB chunk
-  of newlines took about a second.
+  chunk of many short lines costs time linear in its length, and it waits for
+  a long line with one native search per chunk. A line longer than 1 MiB is
+  `CodecError.FrameTooLarge` instead of being buffered without limit. A 64 KiB
+  chunk of newlines took about a second.
 - `io.read_all(timeout:)` that times out, fails or is cancelled returns the
   input it had read to standard input, so the next read starts with it. The
   input used to be lost.
@@ -372,7 +376,6 @@
   by task.
 
 ### Fixed
-
 
 - An actor that calls `unlink` no longer crashes from that link when the target
   had already crashed. The notice could be queued behind the running handler

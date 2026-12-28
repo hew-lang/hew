@@ -524,22 +524,42 @@ pub fn from_generator<T>(consume input: Generator<T, ()>) -> Stream<T> {}
 fn from_encoder<T>(consume output: Sink<bytes>, consume encode: fn(T) -> bytes) -> Sink<T> {}
 
 /// Newline-terminated text frames. The newline is not part of the item.
+///
+/// A line holds at most 1 MiB (1,048,576 bytes) before its newline. A
+/// longer line is `CodecError.FrameTooLarge`, whether its newline has arrived
+/// or not, so the result does not depend on how the bytes arrived.
 pub type Lines {
+}
+
+/// The most bytes a `Lines` frame holds before its newline.
+const LINE_LIMIT: i64 = 1048576;
+
+fn line_too_large() -> CodecError {
+    CodecError.FrameTooLarge { declared: LINE_LIMIT + 1, max: LINE_LIMIT }
 }
 
 impl Codec<string> for Lines {
     fn decode(self, buf: bytes) -> Result<Decoded<string>, CodecError> {
+        // A buffer without a newline is searched natively, so waiting for a
+        // long line costs one fast pass per chunk.
+        if !buf.contains(10) {
+            if buf.len() > LINE_LIMIT {
+                return .Err(line_too_large());
+            }
+            return .Ok(Decoded.Incomplete(buf));
+        }
         // Stop at the first newline: a frame costs its own length, not the
-        // whole buffer's.
+        // whole buffer's, and never more than the limit.
+        let scan = if buf.len() > LINE_LIMIT + 1 { LINE_LIMIT + 1 } else { buf.len() };
         var end = -1;
-        for i in 0..buf.len() {
+        for i in 0..scan {
             if buf[i] == 10 {
                 end = i;
                 break;
             }
         }
         if end < 0 {
-            return .Ok(Decoded.Incomplete(buf));
+            return .Err(line_too_large());
         }
         let line = buf[0..end];
         let rest = buf[end + 1 .. buf.len()];

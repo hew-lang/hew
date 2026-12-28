@@ -722,6 +722,11 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   `send_timeout` that a deadline or cancellation stops resets the stream's
   send side. Later sends on that stream fail and the peer sees a reset. Open a
   new stream to send again.
+- **`frames(stream.Lines {})` limits a line to 1 MiB.** A line longer than
+  1,048,576 bytes before its newline is `CodecError.FrameTooLarge`, whether
+  or not its newline has arrived. A longer line used to be accepted, and one
+  that never ended was buffered without limit. Use `LengthPrefixed` or your
+  own codec for longer records.
 
 #### Command line and packages
 

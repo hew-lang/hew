@@ -12,15 +12,8 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 tar --zstd -xf "$archive" -C "$stage"
 mkdir -p target/debug target/wasm32-wasip1/debug
-install -m 755 "$stage/compiled-hew/debug/hew" target/debug/hew
-if [[ -f "$stage/compiled-hew/debug/xtask" ]]; then
-    install -m 755 "$stage/compiled-hew/debug/xtask" target/debug/xtask
-fi
-install -m 644 "$stage/compiled-hew/debug/libhew_native.a" target/debug/libhew_native.a
-install -m 755 "$stage/compiled-hew/debug/libhew_native.so" target/debug/libhew_native.so
-# Keep the versioned link beside the shared runtime.
-cp -P "$stage"/compiled-hew/debug/libhew.so.* target/debug/
-install -m 644 "$stage/compiled-hew/debug/libhew_runtime.a" target/debug/libhew_runtime.a
+# -P keeps the versioned link beside the shared runtime.
+cp -P --remove-destination "$stage"/compiled-hew/debug/* target/debug/
 while IFS= read -r file; do
     install -m 644 "$stage/compiled-hew/wasm32-wasip1/debug/$file" target/wasm32-wasip1/debug/
 done <"$(dirname "$0")/wasi-sdk-files.txt"

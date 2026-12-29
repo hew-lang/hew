@@ -1976,8 +1976,23 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .build_unconditional_branch(done)
                 .llvm_ctx("publish absent key")?;
             self.builder.position_at_end(done);
+            self.publish_codec_result(result, unwind)?;
         }
         self.emit_result_edge(Some(result), normal)
+    }
+
+    /// A codec builds its result with the runtime's unaccounted producers, so
+    /// a bounded actor charges the complete value once, here, before any use.
+    /// Refusal faults the actor with `HeapExceeded` along the codec's unwind.
+    fn publish_codec_result(&self, result: StorageId, unwind: &PhysicalEdge) -> CodegenResult<()> {
+        if self
+            .module
+            .managed_types
+            .contains_key(&self.storage(result)?.ty)
+        {
+            self.publish_managed_result(result, unwind)?;
+        }
+        Ok(())
     }
 
     #[expect(
@@ -2103,6 +2118,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 )?;
                 self.store(result, text)?;
             }
+            self.publish_codec_result(result, unwind)?;
             return self.emit_result_edge(Some(result), normal);
         }
         let layout =
@@ -2221,6 +2237,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 )
                 .llvm_ctx("take decoded property argument")?;
             self.store(result, value)?;
+            self.publish_codec_result(result, unwind)?;
             return self.emit_result_edge(Some(result), normal);
         }
         let cases = decode_result.ok_or_else(|| {
@@ -2265,6 +2282,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &[error],
             cases.glue,
         )?;
+        self.publish_codec_result(result, unwind)?;
         self.emit_result_edge(Some(result), normal)?;
         self.builder.position_at_end(success);
         runtime(&values, "hew_de_free", None, &[reader])?;
@@ -2282,6 +2300,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &[value],
             cases.glue,
         )?;
+        self.publish_codec_result(result, unwind)?;
         self.emit_result_edge(Some(result), normal)
     }
 }

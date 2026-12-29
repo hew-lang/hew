@@ -228,6 +228,26 @@ pub mod layout_intrinsics {
         drop_fn: Some(string_drop),
         clone_fn: Some(string_clone),
     };
+
+    macro_rules! plain {
+        ($name:ident, $ty:ty) => {
+            #[allow(non_upper_case_globals)]
+            pub static $name: HewValueLayout = HewValueLayout {
+                code_owner: std::ptr::null(),
+                managed: std::ptr::null(),
+                release_start: None,
+                size: std::mem::size_of::<$ty>(),
+                align: std::mem::align_of::<$ty>(),
+                ownership_kind: HewTypeOwnershipKind::Plain,
+                drop_fn: None,
+                clone_fn: None,
+            };
+        };
+    }
+
+    plain!(hew_layout_val_i32, i32);
+    plain!(hew_layout_val_i64, i64);
+    plain!(hew_layout_val_f64, f64);
 }
 pub mod trait_object {
     pub unsafe fn hew_dyn_box_free(_: *mut u8, _: usize, _: usize) {

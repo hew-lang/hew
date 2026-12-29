@@ -726,6 +726,7 @@ pub(crate) fn terminator_successors(
             args,
             result,
             normal,
+            failure,
             ..
         } => call_successors(
             function,
@@ -733,7 +734,7 @@ pub(crate) fn terminator_successors(
             args,
             *result,
             Some(normal),
-            None,
+            failure.as_ref(),
             state,
             block,
         ),
@@ -2101,6 +2102,7 @@ pub(crate) fn verify_terminator(
             result_abi,
             c_variadic,
             normal,
+            failure,
             ..
         } => {
             if *failure_domain != hew_types::CallableFailureDomain::Abort {
@@ -2186,6 +2188,14 @@ pub(crate) fn verify_terminator(
                 return Err(PhysicalError::new(
                     "extern result ABI differs from its target classification",
                 ));
+            }
+            if let Some(failure) = failure {
+                if result.is_none() {
+                    return Err(PhysicalError::new(
+                        "extern budget cleanup has no result to charge",
+                    ));
+                }
+                edge(failure)?;
             }
             edge(normal)
         }

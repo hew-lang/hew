@@ -1,0 +1,14 @@
+[[case]]
+id = "actor-owned-budget-foreign-handles"
+intent = "A 16 KiB bounded actor holding a regex pattern, a URL and a child process spawns and works through them; a handler that keeps every match traps alone while main goes on."
+source = "cases/actor-owned-budget-foreign-handles.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads"]
+timeout_seconds = 60
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "14890\nhoarder trapped: HeapExceeded\nmain continues\n"
+exit = 1

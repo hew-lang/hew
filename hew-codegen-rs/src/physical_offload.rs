@@ -251,7 +251,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         result: Option<StorageId>,
         normal: &PhysicalEdge,
         cancel: &PhysicalEdge,
-        _unwind: &PhysicalEdge,
+        unwind: &PhysicalEdge,
     ) -> CodegenResult<()> {
         use hew_mir::RuntimeVariantRole as Role;
         let thunks = self.offload_thunks(id)?;
@@ -518,6 +518,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.builder.position_at_end(done);
         self.free_handle("hew_async_io_free", request)?;
         wait.end(self)?;
+        // The pool built the outcome off the actor's turn, so a bounded actor
+        // charges it, an error included, before using it.
+        if self.module.managed_types.contains_key(out_ty) {
+            self.publish_managed_result(out, unwind)?;
+        }
         self.emit_result_edge(result, normal)?;
         self.stack_wait.set(None);
         Ok(())

@@ -29,6 +29,10 @@ export interface ProtoMessage {
   setVarint(number: number, value: bigint): void;
   varint(number: number, fallback: bigint): bigint;
   setString(number: number, value: string): void;
+  /** The message's charged size once `number` holds this varint. */
+  bytesAfterVarint(number: number): bigint;
+  /** The message's charged size once `number` holds this string. */
+  bytesAfterString(number: number, value: string): bigint;
   string(number: number): string;
   has(number: number): boolean;
   free(): void;

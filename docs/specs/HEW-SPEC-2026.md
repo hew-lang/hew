@@ -1188,9 +1188,14 @@ operand is a literal, constant, or plain read of a local, parameter, or field
 borrows the slice without allocating a temporary string. Collection
 storage is charged by retained capacity, using compiler-defined payload sizes
 that are the same on native and browser execution. Primitive stack locals and
-runtime, allocator and foreign-resource bookkeeping are outside this budget.
-Use host process isolation for a total process memory limit. `#[max_heap]` is
-experimental (§1.2).
+runtime, allocator and foreign-resource bookkeeping are outside this budget,
+so a bounded actor may hold any `#[opaque]` handle: a socket, file, pattern,
+URL, child process, a `Publication<A>` lease or a package's own FFI type,
+generic or not. What such a handle returns is an ordinary value and is charged
+when the actor receives it. The standard handles that grow with what Hew code
+puts in them are charged for that growth (std spec §2.4). Use host process
+isolation for a total process memory limit. `#[max_heap]` is experimental
+(§1.2).
 
 Aliases within one actor share a backing-storage charge. If several actors
 retain the same immutable backing, each actor pays for it. Suspended frames

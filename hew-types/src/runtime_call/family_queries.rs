@@ -630,6 +630,10 @@ impl RuntimeCallFamily {
             | F::CancelTokenRetain
             | F::DequePopFront
             | F::DequePopBack
+            | F::DequePushFront
+            | F::DequePushBack
+            | F::ProtoSetString
+            | F::ProtoSetVarint
             | F::DurationAbs
             | F::DurationHours
             | F::DurationIsZero
@@ -772,6 +776,8 @@ impl RuntimeCallFamily {
             | F::StringIndex
             | F::StringLen
             | F::StringRepeat
+            | F::StringPadLeft
+            | F::StringPadRight
             | F::StringReplace
             | F::StringClone
             | F::StringSplit

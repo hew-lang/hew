@@ -276,11 +276,15 @@ impl<'a> Reader<'a> {
         }))
     }
 
+    /// The file that declares `target`, as the edits name it. An unsaved
+    /// buffer has no physical path, so `self.path` is not one there.
     fn source_of(&self, target: &identity::DeclarationTarget) -> PathBuf {
         target
             .source
             .as_deref()
-            .map_or_else(|| self.path.to_path_buf(), physical_path)
+            .map(physical_path)
+            .filter(|source| *source != physical_path(self.path))
+            .unwrap_or_else(|| self.path.to_path_buf())
     }
 
     fn parsed(&mut self, source: &Path) -> Option<&(String, hew_parser::ParseResult)> {

@@ -203,7 +203,7 @@ pub fn join(a: string, b: string) -> string {
         return b;
     }
     if rooted(b, windows) {
-        if windows && has_volume(a) && !b.starts_with("\\\\") && !b.starts_with("//") {
+        if windows && has_volume(a) {
             return a[0..volume_end(a)] + b;
         }
         return b;
@@ -421,7 +421,13 @@ fn rooted(p: string, windows: bool) -> bool {
 }
 
 fn has_volume(p: string) -> bool {
-    has_drive(p) || p.starts_with("\\\\") || p.starts_with("//")
+    has_drive(p) || has_server(p)
+}
+
+/// Whether a Windows path starts with a server name, such as `\\server\share`.
+/// A longer run of separators is only a repeated root.
+fn has_server(p: string) -> bool {
+    p.len() > 2 && is_separator(p[0], true) && is_separator(p[1], true) && !is_separator(p[2], true)
 }
 
 fn has_drive(p: string) -> bool {
@@ -444,7 +450,7 @@ fn volume_end(p: string) -> i64 {
     if has_drive(p) {
         return 2;
     }
-    if p.starts_with("\\\\") || p.starts_with("//") {
+    if has_server(p) {
         let server = first_separator_pos(p, 2, true);
         if server < p.len() {
             return first_separator_pos(p, server + 1, true);

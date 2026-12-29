@@ -209,14 +209,20 @@ where
 
     let temp_path = temp_path_for(path)?;
     let mut file = create_temp_file(&temp_path, mode)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
-    }
-    file.write_all(content)?;
-    file.sync_all()?;
+    let written = (|| -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+        }
+        file.write_all(content)?;
+        file.sync_all()
+    })();
     drop(file);
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
 
     before_rename(&temp_path)?;
 
@@ -1544,5 +1550,65 @@ mod tests {
             generation.file_name().unwrap().to_string_lossy(),
             format!(".package.generation-{:032x}", 8_u128)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_removes_temp_file_on_file_size_limit() {
+        const ENV_FLAG: &str = "HEW_TEST_WRITE_ATOMIC_FSIZE_CHILD";
+        const TEST_NAME: &str =
+            "atomic_fs::tests::write_atomic_removes_temp_file_on_file_size_limit";
+
+        if std::env::var_os(ENV_FLAG).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .env(ENV_FLAG, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "child failed with {:?}\nstdout:\n{stdout}\nstderr:\n{}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("target");
+        fs::write(&path, "old-content").unwrap();
+
+        let mut saved = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `saved` is a valid place for `getrlimit` to write to.
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut saved) };
+        assert_eq!(read, 0);
+        // SAFETY: ignoring `SIGXFSZ` makes writes past `RLIMIT_FSIZE` return
+        // `EFBIG` instead of terminating the child test process.
+        let _ = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+        let reduced = libc::rlimit {
+            rlim_cur: saved.rlim_cur.min(16),
+            rlim_max: saved.rlim_max,
+        };
+        // SAFETY: `reduced` is a valid `rlimit` with `rlim_cur <= rlim_max`.
+        if unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &raw const reduced) } != 0 {
+            // Skip if this environment refuses `RLIMIT_FSIZE` changes.
+            return;
+        }
+        let result = write_atomic(&path, &[b'x'; 4096], 0o644);
+        // SAFETY: restoring the process's previous soft limit (`saved.rlim_cur <= saved.rlim_max`).
+        let _ = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &raw const saved) };
+
+        let error = result.expect_err("write past RLIMIT_FSIZE must fail");
+        assert_eq!(error.raw_os_error(), Some(libc::EFBIG), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old-content");
+        let entries: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, [std::ffi::OsString::from("target")]);
     }
 }

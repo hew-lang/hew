@@ -320,12 +320,24 @@ minor and the release finishes on its own branch.
    once more at the final. Nothing comes from `main` into the branch, except a
    named fix taken by cherry-pick. `main` itself only has to be green when a
    release is cut from it.
-5. Nightlies on `main` no longer cover the candidate. Run them on the
-   candidate commit:
+5. Nightlies on `main` no longer cover the candidate. Before each cut, run
+   the ones that repeat the gate's platforms on the fixes branch, and cut once
+   they pass:
 
    ```bash
-   for wf in nightly-sanitizers nightly-macos-windows nightly-extras freebsd formal-verification; do
-     gh workflow run "$wf.yml" --ref vX.Y.Z-fixes
+   gh workflow run nightly-macos-windows.yml --ref vX.Y.Z-fixes
+   gh workflow run freebsd.yml --ref vX.Y.Z-fixes
+   ```
+
+   Don't run those two on the release commit. They would compete with the gate
+   for GitHub's five macOS machines, and the gate repeats their suites there.
+   Only Clippy on macOS and Windows, the lexer and parser unit tests, and the
+   macOS leak checks run in the nightly alone. Run the others, which need only
+   Linux machines, on the release commit:
+
+   ```bash
+   for wf in nightly-sanitizers nightly-extras formal-verification; do
+     gh workflow run "$wf.yml" --ref release/vX.Y.Z-rcN
    done
    ```
 

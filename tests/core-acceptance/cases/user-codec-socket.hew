@@ -16,7 +16,7 @@ impl SocketCodec {
 }
 
 impl stream.Codec<string> for SocketCodec {
-    fn decode(self, buf: bytes) -> Result<stream.Decoded<string>, stream.CodecError> {
+    fn decode(var self, buf: bytes) -> Result<stream.Decoded<string>, stream.CodecError> {
         .Ok(stream.Decoded.Incomplete(buf))
     }
 

@@ -32,7 +32,7 @@ actor A {
 
 actor B {
     receive fn produce(consume input: Stream<bytes>, a: A) -> i64 {
-        let frames: Stream<Result<string, stream.CodecError>> = input.frames(stream.Lines {});
+        let frames: Stream<Result<string, stream.CodecError>> = input.frames(stream.Lines.new());
         assert(frames.recv().expect("frame").expect("line") == "x");
         frames.close();
         match a.ping() {

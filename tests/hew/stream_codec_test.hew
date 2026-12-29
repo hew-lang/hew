@@ -1,5 +1,5 @@
 //! Behavioural tests for the `std.stream` byte codecs: `FixedWidth`,
-//! `LengthPrefixed` and `Slip`.
+//! `LengthPrefixed`, `Slip` and `Lines`.
 
 import std.encoding.binary;
 import std.stream;
@@ -14,13 +14,14 @@ fn of(values: Vec<i64>) -> bytes {
 
 /// Feed `wire` one byte at a time and collect every frame `decode` returns.
 fn feed_bytewise(codec: stream.LengthPrefixed, wire: bytes) -> Vec<bytes> {
+    var decoder = codec;
     var frames: Vec<bytes> = Vec.new();
     var buffer = bytes.new();
     for byte in wire {
         buffer.push(byte);
         var more = true;
         while more {
-            match codec.decode(buffer) {
+            match decoder.decode(buffer) {
                 .Ok(stream.Decoded.Frame(frame, rest)) => {
                     frames.push(frame);
                     buffer = rest;
@@ -37,20 +38,17 @@ fn feed_bytewise(codec: stream.LengthPrefixed, wire: bytes) -> Vec<bytes> {
 }
 
 fn slip_frames(codec: stream.Slip, wire: bytes, step: i64) -> Vec<bytes> {
+    var decoder = codec;
     var frames: Vec<bytes> = Vec.new();
     var buffer = bytes.new();
     var at = 0;
     while at < wire.len() {
-        let end = if at + step < wire.len() {
-            at + step
-        } else {
-            wire.len()
-        };
+        let end = if at + step < wire.len() { at + step } else { wire.len() };
         buffer.append(wire[at..end]);
         at = end;
         var more = true;
         while more {
-            match codec.decode(buffer) {
+            match decoder.decode(buffer) {
                 .Ok(stream.Decoded.Frame(frame, rest)) => {
                     frames.push(frame);
                     buffer = rest;
@@ -69,7 +67,7 @@ fn slip_frames(codec: stream.Slip, wire: bytes, step: i64) -> Vec<bytes> {
 // ── FixedWidth ───────────────────────────────────────────────────────
 #[test]
 fn test_fixed_width_frames_across_chunks_and_with_multiple_records_per_chunk() {
-    let codec = stream.FixedWidth.new(3).expect("positive record width");
+    var codec = stream.FixedWidth.new(3).expect("positive record width");
     let (sink, input): (stream.Sink<bytes>, stream.Stream<bytes>) = stream.pipe(4).expect("pipe");
     let decoded: stream.Stream<Result<bytes, stream.CodecError>> = input.frames(codec);
     sink.send(of([1, 2])).expect("first chunk");
@@ -91,7 +89,7 @@ fn test_fixed_width_frames_across_chunks_and_with_multiple_records_per_chunk() {
 
 #[test]
 fn test_fixed_width_reports_trailing_partial_record_once_at_eof() {
-    let codec = stream.FixedWidth.new(3).expect("positive record width");
+    var codec = stream.FixedWidth.new(3).expect("positive record width");
     let (sink, input): (stream.Sink<bytes>, stream.Stream<bytes>) = stream.pipe(2).expect("pipe");
     let decoded: stream.Stream<Result<bytes, stream.CodecError>> = input.frames(codec);
     sink.send(of([10, 11, 12, 13])).expect("one record and a partial");
@@ -128,7 +126,7 @@ fn test_fixed_width_constructor_rejects_zero_width() {
 
 #[test]
 fn test_fixed_width_decode_rejects_an_invalid_direct_value() {
-    let codec = stream.FixedWidth { width: 0 };
+    var codec = stream.FixedWidth { width: 0 };
     match codec.decode(bytes.new()) {
         .Err(stream.CodecError.InvalidConfig(detail)) => assert(detail.contains("must be positive")),
         _ => panic("a directly constructed zero-width codec must be rejected"),
@@ -138,14 +136,14 @@ fn test_fixed_width_decode_rejects_an_invalid_direct_value() {
 #[test]
 #[should_panic]
 fn test_fixed_width_encode_rejects_a_mismatched_record_length() {
-    let codec = stream.FixedWidth.new(3).expect("positive record width");
+    var codec = stream.FixedWidth.new(3).expect("positive record width");
     codec.encode(of([1, 2]));
 }
 
 #[test]
 #[should_panic]
 fn test_fixed_width_encode_rejects_an_invalid_direct_value() {
-    let codec = stream.FixedWidth { width: 0 };
+    var codec = stream.FixedWidth { width: 0 };
     codec.encode(bytes.new());
 }
 
@@ -154,7 +152,7 @@ fn test_fixed_width_encode_rejects_an_invalid_direct_value() {
 fn test_length_prefixed_round_trips_split_at_every_byte() {
     for width in [1, 2, 4] {
         for order in [binary.ByteOrder.Big, binary.ByteOrder.Little] {
-            let codec = stream.LengthPrefixed { width: width, order: order, max: 300 };
+            var codec = stream.LengthPrefixed { width: width, order: order, max: 300 };
             var wire = codec.encode(of([1, 2, 3]));
             wire.append(codec.encode(bytes.new()));
             wire.append(codec.encode(of([0xC0, 0xDB])));
@@ -181,7 +179,7 @@ fn test_length_prefixed_byte_order() {
 
 #[test]
 fn test_length_prefixed_rejects_length_above_max() {
-    let codec = stream.LengthPrefixed { width: 2, order: binary.ByteOrder.Big, max: 4 };
+    var codec = stream.LengthPrefixed { width: 2, order: binary.ByteOrder.Big, max: 4 };
     match codec.decode(of([0, 5, 1, 2, 3, 4, 5])) {
         .Err(stream.CodecError.FrameTooLarge { declared, max }) => {
             assert(declared == 5);
@@ -199,7 +197,7 @@ fn test_length_prefixed_rejects_length_above_max() {
 
 #[test]
 fn test_length_prefixed_zero_length_and_short_prefix() {
-    let codec = stream.LengthPrefixed { width: 4, order: binary.ByteOrder.Little, max: 16 };
+    var codec = stream.LengthPrefixed { width: 4, order: binary.ByteOrder.Little, max: 16 };
     match codec.decode(of([0, 0, 0, 0, 9])) {
         .Ok(stream.Decoded.Frame(frame, rest)) => assert(frame.len() == 0 && rest == of([9])),
         _ => panic("zero length is an empty frame"),
@@ -212,7 +210,7 @@ fn test_length_prefixed_zero_length_and_short_prefix() {
 
 #[test]
 fn test_length_prefixed_rejects_bad_width() {
-    let codec = stream.LengthPrefixed { width: 3, order: binary.ByteOrder.Big, max: 16 };
+    var codec = stream.LengthPrefixed { width: 3, order: binary.ByteOrder.Big, max: 16 };
     match codec.decode(of([0, 0, 1, 7])) {
         .Err(stream.CodecError.InvalidConfig(detail)) => assert(detail.contains("not 1, 2 or 4")),
         _ => panic("invalid length-prefix width must be InvalidConfig"),
@@ -235,7 +233,7 @@ fn test_pipe_negative_capacity_returns_typed_pipe_error() {
 // ── Slip ─────────────────────────────────────────────────────────────
 #[test]
 fn test_slip_escapes_round_trip() {
-    let codec = stream.Slip { max: 64 };
+    var codec = stream.Slip.new(64);
     let payload = of([0xC0, 1, 0xDB, 0xDC, 0xDD, 0xC0, 0xDB]);
     let wire = codec.encode(payload);
     assert(wire == of([0xC0, 0xDB, 0xDC, 1, 0xDB, 0xDD, 0xDC, 0xDD, 0xDB, 0xDC, 0xDB, 0xDD, 0xC0]));
@@ -246,7 +244,7 @@ fn test_slip_escapes_round_trip() {
 
 #[test]
 fn test_slip_split_at_every_byte() {
-    let codec = stream.Slip { max: 64 };
+    var codec = stream.Slip.new(64);
     var wire = codec.encode(of([1, 0xC0, 2]));
     wire.append(codec.encode(of([0xDB])));
     wire.append(codec.encode(of([3, 4, 5])));
@@ -259,7 +257,7 @@ fn test_slip_split_at_every_byte() {
 
 #[test]
 fn test_slip_skips_bad_escape_and_keeps_next_frame() {
-    let codec = stream.Slip { max: 64 };
+    var codec = stream.Slip.new(64);
     // A complete packet, a record with ESC followed by an ordinary byte, then
     // a good packet: the first and last survive.
     var wire = codec.encode(of([9]));
@@ -275,7 +273,7 @@ fn test_slip_skips_bad_escape_and_keeps_next_frame() {
 
 #[test]
 fn test_slip_skips_oversized_record() {
-    let codec = stream.Slip { max: 4 };
+    var codec = stream.Slip.new(4);
     var wire = of([1, 2, 3, 4, 5, 0xC0]);
     wire.append(codec.encode(of([6, 7, 8, 9])));
     for step in [1, 2, 64] {
@@ -287,7 +285,7 @@ fn test_slip_skips_oversized_record() {
 
 #[test]
 fn test_slip_caps_an_unterminated_record() {
-    let codec = stream.Slip { max: 8 };
+    var codec = stream.Slip.new(8);
     var noise = bytes.new();
     for _ in 0..100 {
         noise.push(0x55);
@@ -308,7 +306,7 @@ fn test_slip_caps_an_unterminated_record() {
 
 #[test]
 fn test_slip_ignores_empty_records_and_waits_on_trailing_escape() {
-    let codec = stream.Slip { max: 8 };
+    var codec = stream.Slip.new(8);
     match codec.decode(of([0xC0, 0xC0, 0xC0, 5, 0xDB])) {
         .Ok(stream.Decoded.Incomplete(kept)) => assert(kept == of([5, 0xDB])),
         _ => panic("empty records are skipped and a trailing ESC waits"),
@@ -316,5 +314,44 @@ fn test_slip_ignores_empty_records_and_waits_on_trailing_escape() {
     match codec.decode(of([5, 0xDB, 0xDD, 0xC0])) {
         .Ok(stream.Decoded.Frame(frame, rest)) => assert(frame == of([5, 0xDB]) && rest.len() == 0),
         _ => panic("the escape completes once its byte arrives"),
+    }
+}
+
+#[test]
+fn test_slip_remembers_its_place_between_calls() {
+    var codec = stream.Slip.new(8);
+    match codec.decode(of([1, 2, 0xDB])) {
+        .Ok(stream.Decoded.Incomplete(kept)) => assert(kept == of([1, 2, 0xDB])),
+        _ => panic("no END yet"),
+    }
+    match codec.decode(of([1, 2, 0xDB, 0xDC, 0xC0, 3])) {
+        .Ok(stream.Decoded.Frame(frame, rest)) => assert(frame == of([1, 2, 0xC0]) && rest == of([3])),
+        _ => panic("the frame ends"),
+    }
+    match codec.decode(of([3, 0xC0])) {
+        .Ok(stream.Decoded.Frame(frame, rest)) => assert(frame == of([3]) && rest.is_empty()),
+        _ => panic("the next frame starts at the rest"),
+    }
+}
+
+// ── Lines ────────────────────────────────────────────────────────────
+#[test]
+fn test_lines_take_their_own_limit() {
+    for step in [1, 2, 64] {
+        let (sink, input): (stream.Sink<bytes>, stream.Stream<bytes>) = stream.pipe(64).expect("pipe");
+        let wire = "abcd\n\nefghi\nlost\n".to_bytes();
+        for at in (0..wire.len()).step_by(step) {
+            let end = if at + step < wire.len() { at + step } else { wire.len() };
+            sink.send(wire[at..end]).expect("send");
+        }
+        sink.finish();
+        let frames = input.frames(stream.Lines.new(4));
+        assert(frames.recv().expect("line").expect("four bytes fit") == "abcd");
+        assert(frames.recv().expect("line").expect("an empty line") == "");
+        match frames.recv() {
+            .Some(.Err(stream.CodecError.FrameTooLarge { declared, max })) => assert(declared == 5 && max == 4),
+            _ => panic("five bytes do not fit"),
+        }
+        assert(frames.recv().is_none());
     }
 }

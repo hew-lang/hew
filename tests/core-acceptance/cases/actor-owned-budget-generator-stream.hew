@@ -2,7 +2,7 @@ import std.stream;
 
 fn read_frames() -> i64 {
     let (text_sink, text_input): (stream.Sink<bytes>, stream.Stream<bytes>) = stream.pipe(1).expect("text pipe");
-    let text: stream.Stream<Result<string, stream.CodecError>> = text_input.frames(stream.Lines {});
+    let text: stream.Stream<Result<string, stream.CodecError>> = text_input.frames(stream.Lines.new());
     text_sink.send([114, 101, 116, 97, 105, 110, 10]).expect("text frame");
     let length = match text.recv() { .Some(.Ok(value)) => value.len(), _ => -1, };
     text.close();
@@ -28,7 +28,7 @@ actor Reader {
 
 type EmptyCodec {}
 impl stream.Codec<i64> for EmptyCodec {
-    fn decode(self, buf: bytes) -> Result<stream.Decoded<i64>, stream.CodecError> {
+    fn decode(var self, buf: bytes) -> Result<stream.Decoded<i64>, stream.CodecError> {
         .Ok(stream.Decoded.Incomplete(buf))
     }
     fn encode(self, item: i64) -> bytes { bytes.new() }

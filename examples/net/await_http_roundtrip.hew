@@ -3,8 +3,6 @@
 //! with `fork`: a discarded receive call is an ask, and waiting on the server
 //! would leave nobody to make the request.
 
-import std.encoding.utf8;
-
 import std.net;
 
 import std.os;
@@ -28,11 +26,10 @@ actor Server {
             .Err(.Cancelled(_)) => return,
             .Err(error) => panic(f"accept: {error}"),
         };
-        var raw = "";
+        var reader = codec.request_reader();
         var reads = 0;
         var done = false;
         while !done {
-            // `None` is the peer's end of stream; an empty chunk ends the loop.
             let incoming = if reads == 0 {
                 select {
                     _ from os.wait_for_shutdown() => return,
@@ -41,33 +38,21 @@ actor Server {
             } else {
                 conn.recv()
             };
-            let chunk = match incoming {
-                .Ok(.Some(data)) => utf8.decode(data) handle error {
-                    println(f"invalid UTF-8: {error}");
-                    return;
-                },
+            reads = reads + 1;
+            match incoming {
+                .Ok(.Some(data)) => if reader.push(data) {
+                    done = true;
+                }
+                .Ok(.None) => {
+                    done = true;
+                }
                 .Err(error) => {
                     println(f"read failed: {error}");
                     return;
                 }
-                .Ok(.None) => "",
-            };
-            reads = reads + 1;
-            if (chunk).is_empty() {
-                done = true;
-            } else {
-                raw = raw + chunk;
-                if codec.over_limit(raw) {
-                    done = true;
-                } else if codec.request_complete(raw) {
-                    done = true;
-                }
-            }
-            if reads > codec.MAX_READS {
-                done = true;
             }
         }
-        let reply = match codec.parse_request(raw) {
+        let reply = match reader.parse() {
             .Ok(.Some(req)) => match req.path() {
                 "/hello" => codec.response_text(200, "hi from hew"),
                 _ => codec.response_text(404, "nope"),
@@ -91,37 +76,24 @@ actor Client {
             .Err(_) => panic(f"network setup failed"),
         };
         let _ = conn.send(codec.build_get(host, parts.1).expect("valid request fields").to_bytes());
-        var raw = "";
-        var reads = 0;
+        var reader = codec.response_reader();
         var done = false;
         while !done {
-            // `None` is the peer's end of stream; an empty chunk ends the loop.
-            let chunk = match conn.recv() {
-                .Ok(.Some(data)) => utf8.decode(data) handle error {
-                    println(f"invalid UTF-8: {error}");
-                    return;
-                },
+            match conn.recv() {
+                .Ok(.Some(data)) => if reader.push(data) {
+                    done = true;
+                }
+                .Ok(.None) => {
+                    done = true;
+                }
                 .Err(error) => {
                     println(f"read failed: {error}");
                     return;
                 }
-                .Ok(.None) => "",
-            };
-            reads = reads + 1;
-            if (chunk).is_empty() {
-                done = true;
-            } else {
-                raw = raw + chunk;
-                if codec.response_over_limit(raw) {
-                    done = true;
-                }
-            }
-            if reads > codec.CLIENT_MAX_READS {
-                done = true;
             }
         }
         let _ = conn.close();
-        let resp = codec.parse_response(raw).expect("valid response").expect("complete response");
+        let resp = reader.parse().expect("valid response").expect("complete response");
         let line = match resp.status() {
             200 => f"client-received: {resp.body()}",
             _ => f"client-error: {resp.status()}",

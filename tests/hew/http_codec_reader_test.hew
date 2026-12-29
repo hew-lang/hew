@@ -1,0 +1,419 @@
+import std.net.http.codec;
+
+#[test]
+fn request_reader_handles_every_byte_cut_including_inside_utf8_characters() {
+    let body = "café 雪 😀";
+    let msg = codec.build_request("POST", "localhost", "/notes", body, "text/plain").expect("build");
+    let wire = msg.to_bytes();
+
+    // 1. 1-byte-at-a-time stream (cuts inside every 2-, 3- and 4-byte UTF-8 scalar).
+    var r1 = codec.request_reader();
+    var stopped = false;
+    for i in 0..wire.len() {
+        assert(!stopped);
+        stopped = r1.push(wire[i .. i + 1]);
+        if i + 1 < wire.len() {
+            assert(!stopped);
+        }
+    }
+    assert(stopped);
+    let parsed = r1.parse().expect("valid").expect("complete");
+    assert(parsed.method() == "POST");
+    assert(parsed.path() == "/notes");
+    assert(parsed.body() == body);
+    assert(parsed.remaining() == "");
+
+    // 2. Every two-chunk byte split 0..=wire.len().
+    for cut in 0..=wire.len() {
+        var r2 = codec.request_reader();
+        let s1 = r2.push(wire[0..cut]);
+        if cut < wire.len() {
+            assert(!s1);
+            assert(r2.parse().expect("valid partial").is_none());
+            assert(r2.push(wire[cut..wire.len()]));
+        } else {
+            assert(s1);
+        }
+        let got = r2.parse().expect("valid").expect("complete");
+        assert(got.body() == body);
+        assert(got.remaining() == "");
+    }
+}
+
+#[test]
+fn response_reader_handles_byte_cuts_read_to_close_and_cutoff_utf8() {
+    let body = "café 雪 😀";
+    let framed = codec.response_text(200, body).expect("build").to_bytes();
+    var r1 = codec.response_reader();
+    for i in 0..framed.len() {
+        let stop = r1.push(framed[i .. i + 1]);
+        assert(stop == (i + 1 == framed.len()));
+    }
+    let got = r1.parse().expect("valid").expect("complete");
+    assert(got.status() == 200);
+    assert(got.body() == body);
+
+    // Read-to-close response without Content-Length ending cleanly on UTF-8.
+    let open = "HTTP/1.1 200 OK\r\n\r\ncafé".to_bytes();
+    var r2 = codec.response_reader();
+    for i in 0..open.len() {
+        assert(!r2.push(open[i .. i + 1]));
+    }
+    assert(r2.parse().expect("valid open").expect("complete").body() == "café");
+
+    // Read-to-close response ending inside a UTF-8 character returns None (incomplete).
+    var r3 = codec.response_reader();
+    assert(!r3.push(open[0 .. open.len() - 1]));
+    assert(r3.parse().expect("incomplete at EOF").is_none());
+
+    // Malformed head + cut-off UTF-8 still reports Malformed (error precedence).
+    let bad_open = "BAD\r\n\r\ncafé".to_bytes();
+    var r4 = codec.response_reader();
+    let _ = r4.push(bad_open[0 .. bad_open.len() - 1]);
+    match r4.parse() {
+        .Err(codec.ResponseError.Malformed(m)) => assert(m == "invalid HTTP status line"),
+        _ => panic("expected Malformed status line"),
+    }
+
+    // Invalid UTF-8 inside a request head or body fails closed immediately.
+    var bad_head = "GET /".to_bytes();
+    bad_head.push(0xFF);
+    var r5 = codec.request_reader();
+    assert(r5.push(bad_head));
+    match r5.parse() {
+        .Err(codec.RequestError.Malformed(_)) => {}
+        _ => panic("expected Malformed for invalid UTF-8 in head"),
+    }
+    var bad_body = "POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\nhi".to_bytes();
+    bad_body.push(0xFF);
+    bad_body.push(0x21);
+    var r6 = codec.request_reader();
+    assert(r6.push(bad_body));
+    match r6.parse() {
+        .Err(codec.RequestError.Malformed(_)) => {}
+        _ => panic("expected Malformed for invalid UTF-8 in body"),
+    }
+}
+
+#[test]
+fn invalid_bytes_and_oversized_next_message_are_cut_invariant() {
+    // 1. Complete GET followed by invalid UTF-8: every byte cut accepts req 1 and refuses req 2.
+    var glued_get = "GET /one HTTP/1.1\r\n\r\n".to_bytes();
+    glued_get.append(b"\xff\xfe");
+    for cut in 0..=glued_get.len() {
+        var r = codec.request_reader();
+        let _ = r.push(glued_get[0..cut]);
+        let _ = r.push(glued_get[cut..glued_get.len()]);
+        let one = r.parse().expect("req 1 valid").expect("req 1 complete");
+        assert(one.path() == "/one");
+        match r.parse() {
+            .Err(codec.RequestError.Malformed(_)) => {}
+            _ => panic(f"expected Malformed for req 2 at cut {cut}"),
+        }
+    }
+
+    // 2. Complete UTF-8 POST followed by invalid UTF-8: every byte cut accepts req 1 and refuses req 2.
+    var glued_post = "POST /one HTTP/1.1\r\nContent-Length: 5\r\n\r\ncafé".to_bytes();
+    glued_post.append(b"\xff\xfe");
+    for cut in 0..=glued_post.len() {
+        var r = codec.request_reader();
+        let _ = r.push(glued_post[0..cut]);
+        let _ = r.push(glued_post[cut..glued_post.len()]);
+        let one = r.parse().expect("post 1 valid").expect("post 1 complete");
+        assert(one.body() == "café");
+        match r.parse() {
+            .Err(codec.RequestError.Malformed(_)) => {}
+            _ => panic(f"expected Malformed for post 2 at cut {cut}"),
+        }
+    }
+
+    // 3. Read-to-close response followed by invalid UTF-8: every cut refuses that response.
+    var glued_open_resp = "HTTP/1.1 200 OK\r\n\r\nok".to_bytes();
+    glued_open_resp.append(b"\xff\xfe");
+    for cut in 0..=glued_open_resp.len() {
+        var r = codec.response_reader();
+        let _ = r.push(glued_open_resp[0..cut]);
+        let _ = r.push(glued_open_resp[cut..glued_open_resp.len()]);
+        match r.parse() {
+            .Err(codec.ResponseError.Malformed(_)) => {}
+            _ => panic(f"expected Malformed for open resp at cut {cut}"),
+        }
+    }
+
+    // 4. Framed response followed by invalid UTF-8: every cut accepts resp 1 and refuses resp 2.
+    var glued_framed_resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_bytes();
+    glued_framed_resp.append(b"\xff\xfe");
+    for cut in 0..=glued_framed_resp.len() {
+        var r = codec.response_reader();
+        let _ = r.push(glued_framed_resp[0..cut]);
+        let _ = r.push(glued_framed_resp[cut..glued_framed_resp.len()]);
+        let one = r.parse().expect("resp 1 valid").expect("resp 1 complete");
+        assert(one.body() == "ok");
+        match r.parse() {
+            .Err(codec.ResponseError.Malformed(_)) => {}
+            _ => panic(f"expected Malformed for resp 2 at cut {cut}"),
+        }
+    }
+
+    // 5. Complete request glued to an oversized (> MAX_REQUEST_BYTES) second request:
+    // req 1 succeeds and req 2 fails TooLarge regardless of where the chunk splits.
+    let huge_req_stream = ("GET /one HTTP/1.1\r\n\r\nPOST /two HTTP/1.1\r\nX: " + "a".repeat(8500000)).to_bytes();
+    for cut in [0, 10, 21, 22, 64, huge_req_stream.len()] {
+        var r = codec.request_reader();
+        let _ = r.push(huge_req_stream[0..cut]);
+        let _ = r.push(huge_req_stream[cut..huge_req_stream.len()]);
+        let one = r.parse().expect("req 1 before huge valid").expect("req 1 complete");
+        assert(one.path() == "/one");
+        match r.parse() {
+            .Err(codec.RequestError.TooLarge) => {}
+            _ => panic(f"expected TooLarge for req 2 at cut {cut}"),
+        }
+    }
+
+    // 6. Complete framed response glued to an oversized (> CLIENT_MAX_RESPONSE_BYTES) second response.
+    let huge_resp_stream = ("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokHTTP/1.1 200 OK\r\nX: " + "a".repeat(16900000)).to_bytes();
+    for cut in [0, 15, 40, 41, 100, huge_resp_stream.len()] {
+        var r = codec.response_reader();
+        let _ = r.push(huge_resp_stream[0..cut]);
+        let _ = r.push(huge_resp_stream[cut..huge_resp_stream.len()]);
+        let one = r.parse().expect("resp 1 before huge valid").expect("resp 1 complete");
+        assert(one.body() == "ok");
+        match r.parse() {
+            .Err(codec.ResponseError.TooLarge) => {}
+            _ => panic(f"expected TooLarge for resp 2 at cut {cut}"),
+        }
+    }
+}
+
+#[test]
+fn request_reader_pipelining_preserves_utf8_carry_across_requests() {
+    let r1 = "POST /one HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\ncafé";
+    let r2 = "POST /two HTTP/1.1\r\nHost: h\r\nX-A: 雪\r\nContent-Length: 4\r\n\r\n😀";
+    let r3 = "GET /three HTTP/1.1\r\nHost: h\r\n\r\n";
+    let stream = (r1 + r2 + r3).to_bytes();
+
+    // Feed 3 bytes at a time so cuts land inside UTF-8 scalars AND across boundaries.
+    var reader = codec.request_reader();
+    var paths: Vec<string> = Vec.new();
+    var bodies: Vec<string> = Vec.new();
+    var pos = 0;
+    while pos < stream.len() {
+        let next = if pos + 3 < stream.len() { pos + 3 } else { stream.len() };
+        if reader.push(stream[pos..next]) {
+            var draining = true;
+            while draining {
+                match reader.parse().expect("valid pipelined") {
+                    .Some(req) => {
+                        paths.push(req.path());
+                        bodies.push(req.body());
+                    }
+                    .None => {
+                        draining = false;
+                    }
+                }
+            }
+        }
+        pos = next;
+    }
+    assert(paths.len() == 3);
+    assert(paths[0] == "/one" && bodies[0] == "café");
+    assert(paths[1] == "/two" && bodies[1] == "😀");
+    assert(paths[2] == "/three" && bodies[2] == "");
+    assert(reader.parse().expect("empty after drain").is_none());
+}
+
+#[test]
+fn reader_enforces_all_limits_and_allows_8mb_in_1kb_reads() {
+    // 1. > 256 header lines refused on open head byte-by-byte.
+    var lines = "GET / HTTP/1.1\r\n";
+    for i in 0..257 {
+        lines += f"X-{i}: v\r\n";
+    }
+    var r_lines = codec.request_reader();
+    let lb = lines.to_bytes();
+    var stopped = false;
+    for i in 0..lb.len() {
+        if r_lines.push(lb[i .. i + 1]) {
+            stopped = true;
+            break;
+        }
+    }
+    assert(stopped);
+    match r_lines.parse() {
+        .Err(codec.RequestError.TooLarge) => {}
+        _ => panic("expected TooLarge for 257 lines"),
+    }
+
+    // 2. > 64 KiB open head refused immediately.
+    var r_head = codec.request_reader();
+    assert(r_head.push(("GET / HTTP/1.1\r\nX: " + "a".repeat(65537)).to_bytes()));
+    match r_head.parse() {
+        .Err(codec.RequestError.TooLarge) => {}
+        _ => panic("expected TooLarge for >64 KiB head"),
+    }
+
+    // 3. > 19-digit Content-Length refused on first read.
+    var r_zeros = codec.request_reader();
+    let zeros = ("POST / HTTP/1.1\r\nContent-Length: " + "0".repeat(65000) + "8000000\r\n\r\n").to_bytes();
+    assert(r_zeros.push(zeros));
+    match r_zeros.parse() {
+        .Err(codec.RequestError.TooLarge) => {}
+        _ => panic("expected TooLarge for 65,000-zero Content-Length"),
+    }
+
+    // 4. Full 8 MiB body in 1 KiB reads (8,193 reads) succeeds (exceeded old MAX_READS = 4096).
+    let head = f"POST /big HTTP/1.1\r\nContent-Length: {codec.MAX_BODY_BYTES}\r\n\r\n".to_bytes();
+    let chunk = "a".repeat(1024).to_bytes();
+    var r_big = codec.request_reader();
+    assert(!r_big.push(head));
+    var reads = 1;
+    var done = false;
+    while !done {
+        reads += 1;
+        if r_big.push(chunk) {
+            done = true;
+        }
+    }
+    assert(reads == 8193);
+    let big_req = r_big.parse().expect("valid 8 MiB").expect("complete");
+    assert(big_req.body().byte_len() == codec.MAX_BODY_BYTES);
+}
+
+#[test]
+fn max_size_request_followed_by_small_requests_survives_crossing_max_total() {
+    // 8 MiB body + head near 64 KiB (total 8,454,091 <= MAX_REQUEST_BYTES = 8,454,144),
+    // followed by three small requests (~153 bytes, with 'é' straddling MAX_REQUEST_BYTES).
+    // Every chunk size must deliver all four requests intact.
+    let head_prefix = f"POST /big HTTP/1.1\r\nHost: h\r\nContent-Length: {codec.MAX_BODY_BYTES}\r\nX-Pad: ";
+    let pad_len = 65479 - head_prefix.byte_len();
+    let req1 = head_prefix + "h".repeat(pad_len) + "\r\n\r\n" + "b".repeat(codec.MAX_BODY_BYTES);
+    let req2 = "POST /two HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\ncafé";
+    let req3 = "GET /three HTTP/1.1\r\nHost: h\r\nX-Tag: 雪\r\n\r\n";
+    let req4 = "POST /four HTTP/1.1\r\nHost: h\r\nContent-Length: 4\r\n\r\n😀";
+    let stream = (req1 + req2 + req3 + req4).to_bytes();
+    assert(req1.byte_len() <= codec.MAX_REQUEST_BYTES);
+    assert(stream.len() > codec.MAX_REQUEST_BYTES);
+    for chunk_size in [1024, 65536, 1048576] {
+        var reader = codec.request_reader();
+        var paths: Vec<string> = Vec.new();
+        var bodies: Vec<string> = Vec.new();
+        var pos = 0;
+        while pos < stream.len() {
+            let next = if pos + chunk_size < stream.len() { pos + chunk_size } else { stream.len() };
+            if reader.push(stream[pos..next]) {
+                var draining = true;
+                while draining {
+                    match reader.parse().expect(f"valid at chunk_size {chunk_size}") {
+                        .Some(req) => {
+                            paths.push(req.path());
+                            bodies.push(req.body());
+                        }
+                        .None => {
+                            draining = false;
+                        }
+                    }
+                }
+            }
+            pos = next;
+        }
+        assert(paths.len() == 4);
+        assert(paths[0] == "/big" && bodies[0].byte_len() == codec.MAX_BODY_BYTES);
+        assert(paths[1] == "/two" && bodies[1] == "café");
+        assert(paths[2] == "/three" && bodies[2] == "");
+        assert(paths[3] == "/four" && bodies[3] == "😀");
+        assert(reader.parse().expect("empty after drain").is_none());
+    }
+
+    // A caller that ignores `true` and keeps pushing stays bounded: after the
+    // chunk that crosses MAX_REQUEST_BYTES, extra pushes return `true` without
+    // growing the buffer, and the first valid request still parses cleanly.
+    var r_bounded = codec.request_reader();
+    let filler = "a".repeat(65536).to_bytes();
+    let _ = r_bounded.push("GET /first HTTP/1.1\r\n\r\n".to_bytes());
+    for _ in 0..200 {
+        let _ = r_bounded.push(filler);
+    }
+    let first = r_bounded.parse().expect("first valid").expect("first complete");
+    assert(first.path() == "/first");
+    match r_bounded.parse() {
+        .Err(codec.RequestError.TooLarge) => {}
+        _ => panic("expected TooLarge for ignored-push overflow"),
+    }
+}
+
+#[test]
+fn exact_64kb_open_head_survives_every_cut_inside_terminator() {
+    // 1. Request with head of exactly MAX_HEADER_BYTES (65,536 bytes) + "\r\n\r\n" (65,540 bytes).
+    let req_prefix = "GET /exact HTTP/1.1\r\nHost: h\r\nX-Pad: ";
+    let exact_req_head = req_prefix + "a".repeat(codec.MAX_HEADER_BYTES - req_prefix.byte_len());
+    assert(exact_req_head.byte_len() == codec.MAX_HEADER_BYTES);
+    let exact_req = exact_req_head + "\r\n\r\n";
+    let exact_req_bytes = exact_req.to_bytes();
+
+    // Every two-chunk cut across and inside "\r\n\r\n" (65534..=65540) must succeed,
+    // and direct parse_request on every open prefix must return None rather than TooLarge.
+    for cut in 65534..=65540 {
+        if cut < 65540 {
+            assert(codec.parse_request(exact_req[0..cut]).expect(f"open req prefix {cut}").is_none());
+        } else {
+            let direct = codec.parse_request(exact_req).expect("full exact req").expect("complete");
+            assert(direct.path() == "/exact");
+        }
+        var r = codec.request_reader();
+        let stop1 = r.push(exact_req_bytes[0..cut]);
+        if cut < 65540 {
+            assert(!stop1);
+            assert(r.parse().expect(f"reader open req {cut}").is_none());
+            assert(r.push(exact_req_bytes[cut..65540]));
+        } else {
+            assert(stop1);
+        }
+        let got = r.parse().expect(f"reader complete req {cut}").expect("complete");
+        assert(got.path() == "/exact");
+    }
+
+    // 1-byte-at-a-time across the exact 64 KiB terminator boundary.
+    var r_byte = codec.request_reader();
+    assert(!r_byte.push(exact_req_bytes[0..65534]));
+    for i in 65534..65540 {
+        let stop = r_byte.push(exact_req_bytes[i .. i + 1]);
+        assert(stop == (i == 65539));
+    }
+    assert(r_byte.parse().expect("bytewise exact req").expect("complete").path() == "/exact");
+
+    // 2. Response with head of exactly CLIENT_MAX_HEADER_BYTES (65,536 bytes) + "\r\n\r\nok".
+    let resp_prefix = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-Pad: ";
+    let exact_resp_head = resp_prefix + "a".repeat(codec.CLIENT_MAX_HEADER_BYTES - resp_prefix.byte_len());
+    assert(exact_resp_head.byte_len() == codec.CLIENT_MAX_HEADER_BYTES);
+    let exact_resp = exact_resp_head + "\r\n\r\nok";
+    let exact_resp_bytes = exact_resp.to_bytes();
+    for cut in 65534..=65540 {
+        if cut < 65540 {
+            assert(codec.parse_response(exact_resp[0..cut]).expect(f"open resp prefix {cut}").is_none());
+        }
+        var rr = codec.response_reader();
+        assert(!rr.push(exact_resp_bytes[0..cut]));
+        if cut < 65540 {
+            assert(rr.parse().expect(f"reader open resp {cut}").is_none());
+        }
+        assert(rr.push(exact_resp_bytes[cut..exact_resp_bytes.len()]));
+        let got = rr.parse().expect(f"reader complete resp {cut}").expect("complete");
+        assert(got.status() == 200 && got.body() == "ok");
+    }
+
+    // 3. Head of MAX_HEADER_BYTES + 1 (65,537 bytes) is refused immediately at every tail cut.
+    let over_req = exact_req_head + "b\r\n\r\n";
+    let over_req_bytes = over_req.to_bytes();
+    for cut in 65537..=65541 {
+        match codec.parse_request(over_req[0..cut]) {
+            .Err(codec.RequestError.TooLarge) => {}
+            _ => panic(f"expected TooLarge for over-limit open prefix {cut}"),
+        }
+        var ro = codec.request_reader();
+        assert(ro.push(over_req_bytes[0..cut]));
+        match ro.parse() {
+            .Err(codec.RequestError.TooLarge) => {}
+            _ => panic(f"expected TooLarge in reader at {cut}"),
+        }
+    }
+}

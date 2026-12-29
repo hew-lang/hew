@@ -30,5 +30,4 @@
 - Checking a deep chain of generic calls no longer takes cubic time.
 - `vec.min` and `vec.max` run an authored `Clone` once for the item returned,
   not once for each comparison.
-- A name from a refused import is no longer also reported as undefined, and an
-  output path that cannot be written is named.
+- A name from a refused import is no longer also reported as undefined.

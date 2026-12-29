@@ -19,8 +19,6 @@
 - A wait in `#[nowait]` code, or in a callback that must not wait, has the code
   `E_NOWAIT_SUSPENDS`. It was reported as a general invalid operation.
   Update scripts that match the code.
-- An output path that cannot be written is reported as
-  ``error[E_CODEGEN_ENV]: cannot write `path`: ..``, naming the path.
 
 ### Native, ABI and wire changes
 

@@ -68,7 +68,7 @@ fn an_unwritable_output_is_reported_with_its_path_and_code() {
     assert!(!output.status.success(), "{}", describe_output(&output));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("error[E_CODEGEN_ENV]: cannot write `") && stderr.contains("plain-file"),
+        stderr.contains("error[E_FILE_ACCESS]: ") && stderr.contains("plain-file"),
         "{}",
         describe_output(&output)
     );

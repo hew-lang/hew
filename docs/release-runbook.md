@@ -119,38 +119,43 @@ failed job.
 
 ## Downstream repositories
 
-Each sibling repository releases from its own `v*` tag and consumes the
-published Hew release; nothing here pushes into them.
+A Hew release isn't finished until the repositories that ship or pin it have
+moved to it. They follow the final release in the order below. Steps in the
+same group don't depend on each other.
 
-- **vscode-hew**: bump `package.json` and pin the new archives' hashes in
-  `hew-release.sha256`, then tag. Its `release.yml` bundles `hew` and
-  `std/` from the pinned archives, starts the language server with `hew lsp`,
-  and publishes to the Marketplace behind its
-  `vs-marketplace` environment with Marketplace Trusted Publishing.
-- **tree-sitter-hew**: tag after a grammar change; `publish.yml` publishes
-  `@hew-lang/tree-sitter-hew` to npmjs by trusted publishing behind its `npm`
-  environment.
-- **homebrew-hew**: driven by `publish-homebrew` above; `update-formula.yml`
-  downloads the release archives and commits the formulae: `hew-next` for a
-  candidate, and `hew` and `hew-stable` too for a final release.
-- **playground-client and playground-sandbox**: publish their package archives
-  as immutable GitHub Release assets, with checksum sidecars. The sandbox
-  wrapper pins its compiler and VM dependencies; publish a matching wrapper
-  after the new engine packages are available, before updating browser consumers.
-  Verify the actual published archives against their checksums.
-- **hew.sh and hew.run**: pin `@hew-lang/wasm` and `@hew-lang/sandbox-vm` to the
-  same published engine version from npmjs. Pin the client and sandbox wrapper
-  dependencies to their public GitHub Release archive URLs and regenerate the
-  lockfile from those published bytes. Remove obsolete GitHub Packages scope
-  routing from the consumer. Prove a fresh installation with empty user/global
-  npm configuration and no package-registry credentials, then run the consumer's
-  build and browser checks. The hew.sh publishing pipeline also consumes
-  `hew-v<version>-reference-docs.tar.gz` for final releases and owns indexing,
-  metadata and hosting. Keep the prior released pins until the complete
-  replacement dependency graph is published and verified.
-- **playground**: the server consumes the published packages and release assets
-  on its own build and deployment pipeline. Browser package updates do not
-  require a new server image to be published by the compiler release workflow.
+Prepare every step as a draft pull request once the first candidate is out, and
+test it against each candidate. Merge none of them, and point no live site or
+stable package at a candidate, until the final release is published. In several
+repositories the merge is the deployment.
+
+| Group | Repository                  | Waits for                                 | Change and check                                                                                                                                                                               | How it ships                                                                        |
+| ----- | --------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| 0     | tree-sitter-hew, vim-hew    | the release's syntax                      | Sync the grammar (see [Downstream grammar sync](#downstream-grammar-sync)). Tag tree-sitter-hew from the commit in the release's `tools/downstream/tree-sitter.lock`, not from a later `main`. | tree-sitter-hew: `v*` tag, npm behind its `npm` environment. vim-hew: merge         |
+| 1     | hew                         | the tag                                   | GitHub Release, npm, GHCR, `dist.hewpkg.com`, homebrew-hew                                                                                                                                     | `release.yml` behind its `release` environment                                      |
+| 2     | docs.hew.sh                 | group 1                                   | Dispatch `Prepare docs.hew.sh release` in hew.sh                                                                                                                                               | that workflow                                                                       |
+| 2     | ecosystem                   | group 1                                   | Set `HEW_REVISION` and `HEW_VERSION` in `toolchain.env`, the packages' `hew` range and the README; run its tests and `make publish-check`                                                      | merge publishes every new package version to the registry                           |
+| 2     | vscode-hew                  | group 1                                   | Bump `package.json`, write the changelog, pin the four archives in `hew-release.sha256`, run `npm run check:fixtures`                                                                          | merge, then a `v*` tag; the Marketplace step waits in `vs-marketplace`              |
+| 2     | hew-app-ios                 | npm packages                              | `scripts/bundle_compiler.mjs` with the published packages, the vendored grammar, `HewSyntax.swift`, the app version, 11 release notes; run the simulator tests on a Mac                        | merge starts a TestFlight build; the App Store submission is manual                 |
+| 2     | playground                  | the tag, npm packages                     | Set `HEW_DEFAULT_VERSION`, publish both images, pin their digests in the cluster repository                                                                                                    | merge, then the cluster change                                                      |
+| 2     | hew-app-observe             | group 1                                   | Move the SDK pins, `Cargo.lock` and the manual's recorded output                                                                                                                               | its own `v*` tag; copy the public files to hew's `observe-desktop-vX.Y.Z` release   |
+| 3     | examples                    | ecosystem                                 | Set `ECOSYSTEM_REV` in `scripts/bootstrap-packages.sh` and the README's SDK version                                                                                                            | merge                                                                               |
+| 3     | hew-app-android             | hew-app-ios on `main`                     | `scripts/sync_ios_content.py`, the grammar, `HewSyntax.kt`, the app version, 11 changelogs; check a minified build by hand                                                                     | merge, then a `v*` tag for Play's internal track; `play-promote.yml` for production |
+| 3     | playground-client           | playground, when the server's API changed | Test against the live server                                                                                                                                                                   | `v*` tag attaches the package to its GitHub Release                                 |
+| 4     | hew.sh, hew.run, hew-studio | npm packages, playground-client           | Bump `@hew-lang/*` and the client, rebuild compiled samples; in hew.sh also `src/data/release.ts`, `docs-site/release.json` and the `hew.template` version from ecosystem                      | merge deploys                                                                       |
+| 4     | hewbot                      | as hew.sh                                 | The same package bump                                                                                                                                                                          | `wrangler deploy` by hand                                                           |
+| 5     | hew.sh                      | group 4                                   | The release post, and `public/install.{sh,ps1}` if hew's `installers/` changed                                                                                                                 | merge deploys                                                                       |
+
+After each step, check the published result rather than the workflow's status:
+install the package, open the page, or run the binary.
+
+Some steps need a person's account or approval, so ask for them early: the
+`release`, `npm` and `vs-marketplace` environments, the App Store submission,
+the Play production promotion, and moving npm's `next` tag for
+`@hew-lang/wasm`, `@hew-lang/sandbox-vm` and `@hew-lang/wasm-host` from the last
+candidate to the final version (`npm dist-tag add PACKAGE@X.Y.Z next`).
+
+Release tags in these repositories are protected and signed, so create them
+where the signing key is.
 
 ## Platform policy
 
@@ -756,7 +761,8 @@ macOS release notes:
 - [ ] The GitHub Release contains
       `hew-v<version>-reference-docs.tar.gz`, and docs.hew.sh shows that stable
       release after its publishing pipeline consumes the archive
-- [ ] VS Code extension tagged and published from vscode-hew
+- [ ] Every step in [Downstream repositories](#downstream-repositories) is shipped
+      and checked
 - [ ] Author blog post at `hew-lang/hew.sh/src/content/blog/<YYYY>/<MM>/release-v<XYZ>.md` — required for any release with breaking changes; recommended for all minor releases.
 - [ ] Verify the live `hew --version` on a freshly-installed binary matches the tagged version.
 - [ ] Open the next planned development version on main in a separate PR. After

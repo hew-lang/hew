@@ -1,0 +1,34 @@
+// Two traits implemented for an alias both provide `name`. The call on the
+// alias is ambiguous; the target's own `name` does not settle it.
+type Point = (i64, i64);
+
+trait Left {
+    fn name(self) -> string;
+}
+
+trait Right {
+    fn name(self) -> string;
+}
+
+trait PairName {
+    fn name(self) -> string;
+}
+
+impl Left for Point {
+    fn name(self) -> string { "left" }
+}
+
+impl Right for Point {
+    fn name(self) -> string { "right" }
+}
+
+impl PairName for (i64, i64) {
+    fn name(self) -> string { "target" }
+}
+
+fn main() {
+    let point: Point = (1, 2);
+    println(point.name());
+    println(Left.name(point));
+    println(Right.name(point));
+}

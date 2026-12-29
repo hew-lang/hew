@@ -6,33 +6,14 @@
 //! test here proves the failure is now reported at construction and that the
 //! success path is unchanged.
 //!
-//! Every address is loopback and every port is ephemeral: a port is claimed by
-//! binding `127.0.0.1:0`, read back, and either held (to force a conflict) or
-//! released (to force a refusal). No fixed port is held and nothing sleeps.
+//! Every address is loopback. A conflict is forced by holding an ephemeral port,
+//! and a refusal by dialling port 1, where nothing listens. Nothing sleeps.
 
 import std.net.http.server as http;
 
 import std.net.url;
 
 import std.net.websocket;
-
-/// Claim an ephemeral loopback port and release it.
-///
-/// Nothing listens on the returned port, so a connect to it is refused
-/// immediately rather than waiting on a timeout.
-fn closed_loopback_port() -> i64 {
-    match websocket.listen("127.0.0.1:0") {
-        .Ok(server) => {
-            let port = server.port();
-            server.close();
-            port
-        }
-        .Err(_err) => {
-            panic("could not claim an ephemeral loopback port");
-            0
-        }
-    }
-}
 
 #[test]
 #[real_time]
@@ -193,8 +174,7 @@ fn test_websocket_listen_reports_an_unparsable_address_as_invalid_argument() {
 #[test]
 #[real_time]
 fn test_websocket_connect_reports_a_refused_connection_as_a_failure() {
-    let port = closed_loopback_port();
-    let target = f"ws://127.0.0.1:{port}/";
+    let target = "ws://127.0.0.1:1/";
     match websocket.connect(target, websocket.options()) {
         .Ok(conn) => {
             conn.close();
@@ -233,8 +213,7 @@ fn test_websocket_connect_reports_an_unparsable_url_as_a_failure() {
 #[test]
 #[real_time]
 fn test_websocket_listen_succeeds_after_a_connection_failure() {
-    let port = closed_loopback_port();
-    let target = f"ws://127.0.0.1:{port}/";
+    let target = "ws://127.0.0.1:1/";
     match websocket.connect(target, websocket.options()) {
         .Ok(conn) => {
             conn.close();

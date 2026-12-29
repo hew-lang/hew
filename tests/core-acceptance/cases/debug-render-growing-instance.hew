@@ -1,0 +1,13 @@
+// A declaration that reaches itself at ever larger arguments still ends the
+// `:?` check; the program is refused for its growing instantiation alone.
+type P<T> {
+    v: T;
+    next: Vec<P<(T, T)>>;
+}
+
+// hew:allow(dead_code)
+pub fn show(p: P<i64>) {
+    println(f"{p:?}");
+}
+
+fn main() {}

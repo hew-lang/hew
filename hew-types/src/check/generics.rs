@@ -1536,10 +1536,20 @@ impl Checker {
                 return false;
             };
 
-            if !self.structural_method_receiver_applies(&concrete_ty, &type_sig)
-                || self
-                    .method_declaration(&concrete_ty, method_name, &type_sig)
-                    .is_none()
+            if !self.structural_method_receiver_applies(&concrete_ty, &type_sig) {
+                return false;
+            }
+            let Some(declaration) = self.method_declaration(&concrete_ty, method_name, &type_sig)
+            else {
+                return false;
+            };
+            // The slot's method declares no type parameters of its own, so a
+            // call through the trait supplies none. A method that declares
+            // one cannot fill the slot.
+            if self
+                .impl_method_binders
+                .get(&declaration)
+                .is_some_and(|binders| !binders.method_params.is_empty())
             {
                 return false;
             }
@@ -1756,7 +1766,7 @@ impl Checker {
         method: &str,
         skip_receiver: bool,
     ) -> Option<FnSig> {
-        self.lookup_trait_method_with_origin_inner(trait_id, method, skip_receiver)
+        self.lookup_trait_method_with_origin_inner(trait_id, method, skip_receiver, &mut Vec::new())
             .map(|(_, sig)| sig)
     }
 
@@ -1771,7 +1781,7 @@ impl Checker {
         trait_id: crate::DefId,
         method: &str,
     ) -> Option<(crate::DefId, FnSig)> {
-        self.lookup_trait_method_with_origin_inner(trait_id, method, true)
+        self.lookup_trait_method_with_origin_inner(trait_id, method, true, &mut Vec::new())
     }
 
     /// The dispatch layout of a whole trait-object type: every method of
@@ -1951,13 +1961,44 @@ impl Checker {
         out
     }
 
+    /// `visited` holds the traits already searched, so a cyclic supertrait
+    /// hierarchy ends the search instead of recursing without bound.
     fn lookup_trait_method_with_origin_inner(
         &mut self,
         trait_id: crate::DefId,
         method: &str,
         skip_receiver: bool,
+        visited: &mut Vec<crate::DefId>,
     ) -> Option<(crate::DefId, FnSig)> {
+        if visited.contains(&trait_id) {
+            return None;
+        }
+        visited.push(trait_id);
         // Check the trait's own methods first (direct declaration).
+        if let Some(signature) = self.trait_own_method_signature(trait_id, method, skip_receiver) {
+            return Some((trait_id, signature));
+        }
+        // Walk super-traits — propagate origin unchanged from the recursion.
+        for super_trait in self.trait_supers(trait_id).collect::<Vec<_>>() {
+            if let Some(result) = self.lookup_trait_method_with_origin_inner(
+                super_trait,
+                method,
+                skip_receiver,
+                visited,
+            ) {
+                return Some(result);
+            }
+        }
+        None
+    }
+
+    /// The signature of `method` as `trait_id` itself declares it.
+    fn trait_own_method_signature(
+        &mut self,
+        trait_id: crate::DefId,
+        method: &str,
+        skip_receiver: bool,
+    ) -> Option<FnSig> {
         let found_method = self.trait_info(trait_id).and_then(|info| {
             info.methods
                 .iter()
@@ -1978,7 +2019,7 @@ impl Checker {
                         signature.param_names.insert(0, "self".to_string());
                         signature.param_defaults.insert(0, None);
                     }
-                    return Some((trait_id, signature));
+                    return Some(signature);
                 }
             }
             let skip = if skip_receiver {
@@ -2028,37 +2069,24 @@ impl Checker {
                 .params
                 .first()
                 .is_some_and(|p| p.is_receiver && p.is_mutable);
-            return Some((
-                trait_id,
-                FnSig {
-                    type_params,
-                    bounds,
-                    param_names,
-                    params: params
-                        .into_iter()
-                        .zip(m.params.iter().skip(skip))
-                        .map(|(ty, parameter)| crate::CallableParameter {
-                            ty,
-                            ownership: crate::ParameterOwnership::from_consume(
-                                parameter.is_consume,
-                            ),
-                        })
-                        .collect(),
-                    return_type,
-                    requires_mutable_receiver,
-                    consumes_receiver: m.consumes_self,
-                    associated: !m.params.first().is_some_and(|p| p.is_receiver),
-                    ..FnSig::default()
-                },
-            ));
-        }
-        // Walk super-traits — propagate origin unchanged from the recursion.
-        for super_trait in self.trait_supers(trait_id).collect::<Vec<_>>() {
-            if let Some(result) =
-                self.lookup_trait_method_with_origin_inner(super_trait, method, skip_receiver)
-            {
-                return Some(result);
-            }
+            return Some(FnSig {
+                type_params,
+                bounds,
+                param_names,
+                params: params
+                    .into_iter()
+                    .zip(m.params.iter().skip(skip))
+                    .map(|(ty, parameter)| crate::CallableParameter {
+                        ty,
+                        ownership: crate::ParameterOwnership::from_consume(parameter.is_consume),
+                    })
+                    .collect(),
+                return_type,
+                requires_mutable_receiver,
+                consumes_receiver: m.consumes_self,
+                associated: !m.params.first().is_some_and(|p| p.is_receiver),
+                ..FnSig::default()
+            });
         }
         None
     }

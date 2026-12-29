@@ -1,0 +1,22 @@
+// A trait that is its own supertrait, directly, through one or two others,
+// or through generic supertraits, is refused once per cycle at its
+// declaration. A trait that only extends a cycle is not itself reported.
+trait Same: Same {}
+
+trait Left: Right {}
+
+trait Right: Left {}
+
+trait One: Two {}
+
+trait Two: Three {}
+
+trait Three: One {}
+
+trait Wrap<T>: Hold<T> {}
+
+trait Hold<T>: Wrap<T> {}
+
+trait Outside: Left {}
+
+fn main() {}

@@ -4,15 +4,14 @@ use std::ffi::c_int;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use crate::blocking_pool::PoolUnavailable;
 use crate::internal::types::AskError;
 use crate::node_identity::{Location, NodeId};
 use crate::peer_binding::{ClaimState, LiveClaim};
 use crate::set_last_error;
-use crate::transport::HEW_CONN_INVALID;
 use crate::util::MutexExt;
 
 use super::channel::{ChannelError, ChannelProtection};
+use super::outbox::{self, Bound, Queued};
 use super::{HewConnMgr, ReaderLifecycleGuard, CONN_STATE_ACTIVE, CONN_STATE_CLOSED};
 
 /// One manager-issued authority for an authenticated peer and transport slot.
@@ -25,7 +24,7 @@ pub(crate) struct SendClaim {
     session_incarnation: u32,
     pub(crate) peer_region: Arc<str>,
     peer_feature_flags: u32,
-    _guard: ReaderLifecycleGuard,
+    lease: ReaderLifecycleGuard,
     pub(crate) publication_token: u64,
     publication_removed: Arc<std::sync::atomic::AtomicBool>,
     channel: Arc<ChannelProtection>,
@@ -36,6 +35,25 @@ pub(crate) struct SendClaim {
 // Manager removal closes the socket before waiting for all such leases, and the
 // channel serializes encryption and transport access across senders.
 unsafe impl Send for SendClaim {}
+
+impl Clone for SendClaim {
+    fn clone(&self) -> Self {
+        Self {
+            transport: self.transport.clone(),
+            conn_id: self.conn_id,
+            identity: self.identity,
+            route_slot: self.route_slot,
+            session_incarnation: self.session_incarnation,
+            peer_region: Arc::clone(&self.peer_region),
+            peer_feature_flags: self.peer_feature_flags,
+            lease: self.lease.lifecycle.register(),
+            publication_token: self.publication_token,
+            publication_removed: Arc::clone(&self.publication_removed),
+            channel: Arc::clone(&self.channel),
+            gossip_out: Arc::clone(&self.gossip_out),
+        }
+    }
+}
 
 impl SendClaim {
     pub(crate) fn connection_id(&self) -> c_int {
@@ -93,90 +111,106 @@ impl SendClaim {
         Arc::clone(&self.publication_removed)
     }
 
-    /// Transfer this lease to the existing pool. The caller never waits on the
-    /// channel's send lock or on a peer accepting the frame.
+    pub(super) fn channel(&self) -> &Arc<ChannelProtection> {
+        &self.channel
+    }
+
+    /// Queue a frame that nothing on this node holds back. `size` is about
+    /// what it holds until it is written. The caller never waits for the peer.
     ///
     /// # Errors
-    /// Refuses before the frame is prepared: [`AskError::LocalShutdown`] when
-    /// the runtime's pool is missing or stopped, and
-    /// [`AskError::WorkerAtCapacity`] when no pool thread runs and none can be
-    /// started. Neither says anything about the destination.
+    /// Refuses before the frame is prepared: [`AskError::ConnectionDropped`]
+    /// when the peer left too much unread and lost its connection,
+    /// [`AskError::LocalShutdown`] when the runtime's pool is missing or
+    /// stopped, and [`AskError::WorkerAtCapacity`] when no pool thread runs and
+    /// none can be started.
     pub(crate) fn submit(
         self,
+        size: usize,
         prepare: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
         complete: impl FnOnce(Result<(), ChannelError>) + Send + 'static,
     ) -> Result<(), AskError> {
-        self.submit_with_claim(prepare, move |_, result| complete(result))
+        outbox::queue(
+            self,
+            Bound::Peer,
+            size,
+            Box::new(prepare),
+            Box::new(move |_, result| complete(result)),
+        )
+        .map(|_| ())
     }
 
-    /// Run the completion on the same worker with the original publication
-    /// still pinned and the channel's send lock released.
-    pub(crate) fn submit_with_claim(
+    /// Queue an encoded frame whose loss needs no answer.
+    pub(crate) fn queue(self, bytes: Vec<u8>) -> bool {
+        self.submit(bytes.len(), move || Some(bytes), |_| {})
+            .is_ok()
+    }
+
+    /// Queue a frame of admitted work, which is bounded where it was admitted.
+    /// The completion runs on the writing thread with the publication pinned.
+    ///
+    /// # Errors
+    /// As [`Self::submit`].
+    pub(crate) fn submit_admitted(
         self,
+        size: usize,
         prepare: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
         complete: impl FnOnce(&Self, Result<(), ChannelError>) + Send + 'static,
-    ) -> Result<(), AskError> {
-        fn enqueue<F: FnOnce() + Send + 'static>(work: F) -> Result<(), AskError> {
-            unsafe extern "C" fn run<F: FnOnce()>(context: *mut std::ffi::c_void) {
-                // SAFETY: successful submission transfers this box to one callback.
-                let work = unsafe { Box::from_raw(context.cast::<F>()) };
-                work();
-            }
-            let Some(pool) = crate::blocking_pool::shared_blocking_pool_opt() else {
-                return Err(AskError::LocalShutdown);
-            };
-            let job = Box::into_raw(Box::new(work));
-            // SAFETY: the installed pool receives an owned closure. Its send
-            // lease keeps the connection alive until this callback returns.
-            unsafe { crate::blocking_pool::submit_on_worker(pool, run::<F>, job.cast()) }.map_err(
-                |reason| {
-                    // SAFETY: the pool only takes ownership on successful admission.
-                    drop(unsafe { Box::from_raw(job) });
-                    match reason {
-                        PoolUnavailable::Stopped => AskError::LocalShutdown,
-                        PoolUnavailable::NoWorker => AskError::WorkerAtCapacity,
-                    }
-                },
-            )
-        }
-        enqueue(move || {
-            let result = self.send_prepared_result(prepare);
-            complete(&self, result);
-        })
+    ) -> Result<Queued, AskError> {
+        outbox::queue(
+            self,
+            Bound::Sender,
+            size,
+            Box::new(prepare),
+            Box::new(complete),
+        )
     }
 
-    pub(crate) fn send(&self, frame: &[u8]) -> c_int {
-        self.send_prepared(|| Some(frame))
+    /// Queue a failure-detector message ahead of every other frame.
+    pub(super) fn queue_probe(self, bytes: Vec<u8>) -> bool {
+        outbox::queue_probe(self, bytes)
     }
 
-    /// Send a control frame from a local SWIM or registry-gossip encoder.
-    pub(super) fn send_gossip<B: AsRef<[u8]>>(&self, prepare: impl FnOnce() -> Option<B>) -> c_int {
-        if self.send_prepared_with_kind(prepare, true).is_ok() {
-            0
+    /// Send a frame and wait until it is written.
+    pub(super) fn send_and_wait(self, bytes: Vec<u8>) -> bool {
+        outbox::send_and_wait(self, bytes)
+    }
+
+    /// Make the queue look full, or give that room back.
+    #[cfg(test)]
+    pub(crate) fn fill_queue_for_test(&self, full: bool) {
+        if full {
+            self.channel.outbox.occupy_for_test(outbox::QUEUE_LIMIT);
         } else {
-            -1
+            self.channel.outbox.vacate_for_test(outbox::QUEUE_LIMIT);
         }
     }
 
-    pub(crate) fn send_prepared<B: AsRef<[u8]>>(
-        &self,
-        prepare: impl FnOnce() -> Option<B>,
-    ) -> c_int {
-        if self.send_prepared_result(prepare).is_ok() {
-            0
-        } else {
-            -1
-        }
+    /// Whether this connection holds as much unsent data as it may.
+    pub(crate) fn queue_full(&self) -> bool {
+        self.channel.outbox.full()
     }
 
-    pub(crate) fn send_prepared_result<B: AsRef<[u8]>>(
-        &self,
-        prepare: impl FnOnce() -> Option<B>,
-    ) -> Result<(), ChannelError> {
-        self.send_prepared_with_kind(prepare, false)
+    /// Whether call `request` must wait for room; `waker` runs once there is.
+    pub(crate) fn wait_as(&self, request: u64, waker: &crate::wake::OwnedWaker) -> bool {
+        self.channel.outbox.wait_as(request, waker)
     }
 
-    fn send_prepared_with_kind<B: AsRef<[u8]>>(
+    pub(crate) fn stop_waiting(&self, request: u64) {
+        self.channel.outbox.stop_waiting(request);
+    }
+
+    pub(super) fn wait_for_room(&self, limit: std::time::Duration) -> bool {
+        self.channel.outbox.wait_for_room(limit)
+    }
+
+    /// Close the connection, which its reader then removes.
+    pub(crate) fn interrupt(&self) {
+        self.channel.interrupt();
+    }
+
+    /// Write one frame. Only the connection's queue calls this.
+    pub(super) fn write<B: AsRef<[u8]>>(
         &self,
         prepare: impl FnOnce() -> Option<B>,
         known_gossip: bool,
@@ -244,7 +278,7 @@ fn claim_send_admitted(
                 session_incarnation: connection.peer_session_incarnation,
                 peer_region: Arc::clone(&connection.peer_region),
                 peer_feature_flags: connection.peer_feature_flags,
-                _guard: connection.claimed_send_lifecycle.register(),
+                lease: connection.claimed_send_lifecycle.register(),
                 publication_token: connection.publication_token,
                 publication_removed: Arc::clone(&connection.publication_removed),
                 channel: Arc::clone(&connection.channel),
@@ -321,7 +355,7 @@ pub(super) fn send_on_held_connection(
     manager: &HewConnMgr,
     conn_id: c_int,
     publication_token: u64,
-    bytes: &[u8],
+    bytes: Vec<u8>,
 ) -> c_int {
     claim_send_admitted(
         manager,
@@ -329,7 +363,7 @@ pub(super) fn send_on_held_connection(
         Some(publication_token),
         ClaimState::holds_connection,
     )
-    .map_or(-1, |claim| claim.send(bytes))
+    .map_or(-1, |claim| if claim.queue(bytes) { 0 } else { -1 })
 }
 
 /// A send claim for SWIM to `route_slot`. SWIM also reaches a buried peer
@@ -357,46 +391,15 @@ pub(super) fn claim_swim_send_to_route(manager: &HewConnMgr, route_slot: u16) ->
         .then_some(claim)
 }
 
-pub(super) unsafe fn send_preencoded_on_manager(
-    mgr_ref: &HewConnMgr,
-    conn_id: c_int,
-    publication_token: u64,
-    data: *const u8,
-    len: usize,
-) -> c_int {
-    let Some(claim) = claim_send(mgr_ref, conn_id, Some(publication_token)) else {
-        return -1;
-    };
-    if data.is_null() && len != 0 {
-        return -1;
-    }
-    let frame = if len == 0 {
-        &[]
-    } else {
-        // SAFETY: the caller lends `len` readable bytes for this send.
-        unsafe { std::slice::from_raw_parts(data, len) }
-    };
-    claim.send(frame)
-}
-
-/// Send a pre-encoded frame only if `conn_id` still names the exact published
+/// Queue an encoded frame only if `conn_id` still names the exact published
 /// connection incarnation identified by `publication_token`.
-///
-/// # Safety
-///
-/// `mgr` must be valid and `data` readable for `len` bytes.
-pub(crate) unsafe fn hew_connmgr_send_preencoded_claimed(
-    mgr: *mut HewConnMgr,
+pub(super) fn queue_on_publication(
+    manager: &HewConnMgr,
     conn_id: c_int,
     publication_token: u64,
-    data: *const u8,
-    len: usize,
-) -> c_int {
-    if mgr.is_null() || conn_id == HEW_CONN_INVALID || (data.is_null() && len > 0) {
-        return -1;
-    }
-    // SAFETY: caller guarantees `mgr` and `data` validity.
-    unsafe { send_preencoded_on_manager(&*mgr, conn_id, publication_token, data, len) }
+    frame: Vec<u8>,
+) -> bool {
+    claim_send(manager, conn_id, Some(publication_token)).is_some_and(|claim| claim.queue(frame))
 }
 
 /// The live connection to the peer at route slot `node_id`, if any.

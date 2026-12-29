@@ -4363,6 +4363,10 @@ mod tests {
         fn tcp_stream_backing_reads_bytes_until_peer_closes() {
             use std::net::{TcpListener, TcpStream};
 
+            // The read takes the installed runtime's path when there is one,
+            // so another test's runtime must not come and go beside it.
+            let _guard = crate::runtime_test_guard();
+
             // Bind on OS-assigned port to avoid conflicts in parallel test runs.
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
@@ -4395,6 +4399,10 @@ mod tests {
             use std::net::{TcpListener, TcpStream};
             #[cfg(unix)]
             use std::os::unix::io::AsRawFd;
+
+            // The read takes the installed runtime's path when there is one,
+            // so another test's runtime must not come and go beside it.
+            let _guard = crate::runtime_test_guard();
 
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();

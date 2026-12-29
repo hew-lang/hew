@@ -112,7 +112,23 @@ impl Checker {
         };
         if !matches!(&ty, Ty::Error) {
             self.record_value_path_resolution(&receiver.0, &receiver.1);
-            self.record_call_resolution(span, &method.1, true);
+            self.record_call_resolution(span, &method.1, args, true);
+            // `Shape.Circle(1)` constructs a variant.
+            if matches!(
+                self.method_call_receiver_kinds
+                    .get(&SpanKey::in_module(span, self.current_module_idx)),
+                Some(MethodCallReceiverKind::EnumConstructorPath { .. })
+            ) {
+                self.record_context_variant_resolution(&ty, method.0.name, &method.1);
+            }
+            // `handlers.done()` calls the value a field holds.
+            if matches!(
+                self.method_call_rewrites
+                    .get(&SpanKey::in_module(span, self.current_module_idx)),
+                Some(MethodCallRewrite::RecordFnFieldCall { .. })
+            ) {
+                self.record_field_resolution(receiver, method);
+            }
         }
         self.finish_named_arguments(args, || format!("method `{}`", method.0), &ty, span);
         ty
@@ -329,7 +345,7 @@ impl Checker {
                         Expr::FieldAccess { field, .. } => (&field.1, true),
                         _ => (&function.1, false),
                     };
-                    self.record_call_resolution(span, callee_span, method_like);
+                    self.record_call_resolution(span, callee_span, args, method_like);
                 }
                 self.finish_named_arguments(args, || Self::callee_label(function), &ty, span);
                 ty
@@ -1192,20 +1208,21 @@ impl Checker {
         }
         .unwrap_or_else(|| {
             if !matches!(container, Ty::Error) {
-                self.report_error(
+                let (needed, help) = if error.is_some() {
+                    ("`handle` requires Result", None)
+                } else {
+                    (
+                        "`??` requires Option",
+                        container
+                            .as_result()
+                            .map(|_| crate::check::advice::RESULT_DEFAULT.to_string()),
+                    )
+                };
+                self.report_error_with_suggestions(
                     TypeErrorKind::TryOperand,
                     span,
-                    if error.is_some() {
-                        format!(
-                            "`handle` requires Result, found `{}`",
-                            container.user_facing()
-                        )
-                    } else {
-                        format!(
-                            "`??` requires Option, found `{}`; handle Result errors explicitly",
-                            container.user_facing()
-                        )
-                    },
+                    format!("{needed}, found `{}`", container.user_facing()),
+                    help.into_iter().collect(),
                 );
             }
             (Ty::Error, Ty::Error)

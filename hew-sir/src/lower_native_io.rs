@@ -51,9 +51,10 @@ impl Builder<'_, '_> {
         let argument_loan_depth = self.argument_receiver_loans.len();
         for (index, argument) in args.iter().enumerate() {
             let loan_floor = loans.len();
-            let stable_tail = args[index + 1..]
-                .iter()
-                .all(|arg| Self::stable_argument_read(arg));
+            let stable_tail = self.later_arguments_leave(
+                argument,
+                args[index + 1..].iter().map(|arg| (*arg, false)),
+            )?;
             inputs.push(BoundaryOperand {
                 operand: self.lower_call_read(argument, &mut loans, stable_tail, true)?,
                 decision: BoundaryDecision::Borrow,

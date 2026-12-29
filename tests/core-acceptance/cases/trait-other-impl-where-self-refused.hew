@@ -1,0 +1,27 @@
+// Another trait's method that fills a trait object's slot answers to the slot
+// trait's `where Self: Send`: a type that is not `Send` cannot become a
+// `dyn (Shout + Send)`, and a `dyn Shout` cannot call the method.
+trait Shout {
+    fn shout(self) -> i64 where Self: Send;
+}
+
+trait Loud {
+    fn shout(self) -> i64;
+}
+
+type Holder {
+    r: Rc<i64>;
+}
+
+impl Loud for Holder {
+    fn shout(self) -> i64 {
+        self.r.get()
+    }
+}
+
+fn main() {
+    let d: dyn Shout = Holder { r: Rc.new(41) };
+    println(d.shout());
+    let e: dyn (Shout + Send) = Holder { r: Rc.new(41) };
+    println(e.shout());
+}

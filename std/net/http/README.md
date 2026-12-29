@@ -85,6 +85,12 @@ The pure Hew `std.net.http.codec` module operates on `std.net` connections:
 - Call `listener.accept()`, read until
   `request_complete()`, parse with `parse_request`, and write a response built
   by `response_text`, `response_json` or `build_response`.
+- A body is exactly `Content-Length` bytes. `remaining()` on a request or
+  response returns what was buffered after it, such as a pipelined request.
+- Both parsers accept at most 256 header lines and 64 KiB of head. A larger
+  head is `TooLarge`.
+- Both parsers and both builders refuse control characters, and spaces where
+  they would split a line or a header name.
 
 Calls wait directly. Accept and read can suspend the caller while I/O is
 pending. Use `fork` when the client and server must make progress concurrently;

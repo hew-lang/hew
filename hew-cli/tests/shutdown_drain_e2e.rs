@@ -3,7 +3,7 @@
 mod support;
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -23,14 +23,6 @@ impl Drop for ChildGuard {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn allocate_loopback_port() -> u16 {
-    TcpListener::bind(("127.0.0.1", 0))
-        .expect("bind ephemeral loopback listener")
-        .local_addr()
-        .expect("read loopback listener address")
-        .port()
 }
 
 fn fixture_source(port: u16) -> String {
@@ -288,7 +280,7 @@ fn main() {
 #[test]
 fn a_handler_waiting_after_main_returns_keeps_serving() {
     require_codegen();
-    let port = allocate_loopback_port();
+    let port = hew_testutil::port::reserve_loopback_port();
     let dir = tempfile::tempdir().expect("create program-end fixture directory");
     let binary = compile_fixture(&fixture_source(port), dir.path(), 0);
     let mut fixture = spawn_fixture(&binary);
@@ -2101,12 +2093,24 @@ fn main() {
     };
     tell(&mut client, &port);
     wait_for_line(&client.lines, "MAIN_DONE");
-    // Two reports in a row are the program's end loop finding it held open.
-    for _ in 0..2 {
+    let only_consumer =
+        |actors: &[String]| actors.len() == 1 && actors[0].starts_with("hew:   Consumer#");
+    // Keeper's reply reaches main before its turn ends, so a report can still
+    // find it running.
+    let deadline = Instant::now() + PROCESS_TIMEOUT;
+    loop {
         let actors = await_main_returned(&client);
-        assert_eq!(actors.len(), 1, "{actors:?}");
-        assert!(actors[0].starts_with("hew:   Consumer#"), "{actors:?}");
+        if only_consumer(&actors) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Keeper kept holding the program: {actors:?}"
+        );
     }
+    // A second report is the program's end loop finding it held open.
+    let actors = await_main_returned(&client);
+    assert!(only_consumer(&actors), "{actors:?}");
     tell(&mut server, "send");
     wait_for_line(&client.lines, "hello");
     let (status, _stdout, stderr) = finish_fixture(client);

@@ -288,7 +288,8 @@ fn main() {
 ```
 
 `{value:?}` renders a value from its own parts: scalars, strings, tuples,
-records, enums, `Vec` and `HashMap`, nested to any depth. A type with an
+fixed arrays, records, enums, `Vec` and `HashMap`, nested to any depth. A fixed
+array renders like a `Vec`, as `[1, 2, 3]`. A type with an
 `impl Display` renders through that instead at every depth, including inside
 records, enum payloads and collections. A struct-like enum case preserves its
 field names (`Circle { radius: 3 }`); a tuple case renders positionally
@@ -300,9 +301,12 @@ without disclosing its contents. Anything else -- a callable, an actor
 handle, a task -- has no parts to spell, and `:?` on one is an error that
 names the type.
 
-The compiler currently reports an unrenderable nested field, such as a task
-inside a record, during native lowering. Supply a `Display` implementation for
-the enclosing type when its public spelling should omit such a field.
+The same holds at any depth: `:?` on a record that holds a callable or a task
+is an error that names the record and the part. A generic function that
+renders a type parameter this way is checked at each call: the call that
+chooses such a type is the error. Supply a `Display`
+implementation for the enclosing type when its public spelling should omit
+such a field.
 
 ### Numeric conversion via `as`
 
@@ -418,7 +422,7 @@ families for opting into a different overflow policy explicitly.
 `.wrapping_add()`/`.wrapping_sub()`/`.wrapping_mul()` wrap on overflow — the
 same behaviour §12.2 documents for the `&+`/`&-`/`&*` operators, spelled as a
 method rather than an operator. `.checked_add()`/`.checked_sub()`/
-`.checked_mul()` return `Option<T>` (`None` on overflow, `Some(v)`
+`.checked_mul()` return `Option<T>` (`None` on overflow, `.Some(v)`
 otherwise). `.saturating_add()`/`.saturating_sub()`/`.saturating_mul()` clamp
 to the type's max/min instead of wrapping or trapping.
 
@@ -2263,7 +2267,7 @@ them independently. All three return a result. Handle `InvalidLimit(detail)`
 for bad bounds, `Unbounded` for an unbounded mailbox and `NoContext` for
 a helper running outside an actor turn or after admission closes.
 Calling a control directly in `main` gives `E_ACTOR_CONTEXT_REQUIRED`.
-`Mailbox.capacity()` and `Mailbox.waiters()` return `Some(n)` or `None`
+`Mailbox.capacity()` and `Mailbox.waiters()` return `.Some(n)` or `None`
 when there is no bounded mailbox in the current context.
 
 Capacity starts at one and the waiter limit can be zero. Both have a
@@ -2273,7 +2277,7 @@ parked callers. If you lower capacity to one with two messages queued,
 the queue still follows its full-mailbox policy. With `block`, callers can
 still park while waiter places remain. They enter the queue in order once
 occupancy falls below capacity. With `drop_new`, a new submission returns
-`Ok(Delivery.Discarded)`. With `drop_old`, it replaces the oldest evictable
+`.Ok(Delivery.Discarded)`. With `drop_old`, it replaces the oldest evictable
 one-way message, keeping the count at two, or returns a rejection with
 `SendError.Full` if every message is obligated.
 To remove both limits, declare `mailbox unbounded;` with no other clauses.
@@ -4921,7 +4925,7 @@ fn main() {
 }
 ```
 
-`.find(needle)` returns `Option<i64>` — `Some(byte_index)` of the first occurrence, or `None` when the needle does not occur. Consume it with `match`, or use `?? -1` when a sentinel is convenient.
+`.find(needle)` returns `Option<i64>` — `.Some(byte_index)` of the first occurrence, or `None` when the needle does not occur. Consume it with `match`, or use `?? -1` when a sentinel is convenient.
 
 ### .len() and .contains()
 
@@ -5843,6 +5847,17 @@ hew query symbols --name parse      # declarations by name
 
 Both take `--format json`.
 
+`refs` and `calls` also list the places that could be a use but that the
+compiler cannot confirm, such as a method call on a value with a type error or
+a call through a trait. In JSON they are in `unresolved`; an empty list there
+means that the compiler could explain every place with that name.
+
+An editor rename changes the name in every place that uses it, or refuses and
+says why. It does not look at names that a running program shows: after a
+field is renamed, `{value:?}` prints the new name, and a type written as JSON
+uses it as the key. To keep reading JSON that is already stored, give the field
+its old key with `#[serial(key = "old_name")]`.
+
 ### Applying diagnostic fixes
 
 Preview safe edits with `hew fix --dry-run main.hew`, then apply them
@@ -6514,9 +6529,9 @@ fn main() {
 ```
 
 `sink.send(x)` waits for capacity and returns `Result<(), SendError>`:
-`Err(SendError.Closed)` once the reader is gone. Discarding that result is
+`.Err(SendError.Closed)` once the reader is gone. Discarding that result is
 a compile error (`E_RESULT_DROPPED`); handle it, or write `let _ =`.
-`try_send` never waits and adds `Err(SendError.Full)`. `stream.recv()`
+`try_send` never waits and adds `.Err(SendError.Full)`. `stream.recv()`
 yields `Option<T>` and `None` is end of data only; `for item in input`
 drains to the end. A zero-length `bytes` or empty `string` is an item.
 Both calls suspend the calling turn instead of blocking a worker.
@@ -6536,8 +6551,8 @@ example: [`examples/pipe/`](../examples/pipe).
 
 ### Handling transport read errors
 
-For a direct socket read, `conn.recv()` returns `Ok(.Some(chunk))`,
-`Ok(.None)` at clean EOF or `Err(error)` on failure. Use `conn.recv()?` in
+For a direct socket read, `conn.recv()` returns `.Ok(.Some(chunk))`,
+`.Ok(.None)` at clean EOF or `.Err(error)` on failure. Use `conn.recv()?` in
 a function that propagates `fs.IoError`.
 
 Files opened with `stream.open`, socket read halves from `conn.split()`
@@ -6580,7 +6595,7 @@ Calling a `receive gen fn` creates a stream. Its first read starts one
 exclusive turn on the actor. Before calling the producer again, close the
 stream, read to the end or read its terminal failure. Otherwise a call from
 another actor can crash the waiting turn with `CrashKind.WaitCycle`. A call
-from `main`, even through a task it awaits, returns `Err(.Trapped(info))`
+from `main`, even through a task it awaits, returns `.Err(.Trapped(info))`
 with that kind. Closing early cancels the producer and keeps its changes.
 
 Even a producer without a `fails` clause can crash or be unavailable.
@@ -6611,14 +6626,14 @@ fn main() {
 
 `#[nowait]` checks the handler body. Reading the stream can still wait.
 If the producer yields a `Result` as data, its errors arrive as
-`Ok(Err(e))` and the next item can still arrive.
+`.Ok(.Err(e))` and the next item can still arrive.
 
 A handler declared `receive gen fn rows() -> Row fails DbError` gives you
 `Stream<Result<Row, ActorError<DbError>>>`. Each row arrives in `Ok`.
 After the last successful row, a declared failure arrives as
-`Err(.Failed(error))` and a crash as `Err(.Trapped(info))`. Reading either
+`.Err(.Failed(error))` and a crash as `.Err(.Trapped(info))`. Reading either
 error releases the producer immediately. The next read returns `None`.
-Use `error.split()` on an `ActorError` to get `Ok(e)` for a declared
+Use `error.split()` on an `ActorError` to get `.Ok(e)` for a declared
 failure. All other errors, including delivery failures and the reader's
 deadline, stay in `Err` with their original payloads.
 
@@ -6645,7 +6660,7 @@ Use a valid Hew field name for each named group. A group that participates
 in every match gives a `string` field. For example, `(?P<x>a*)` can capture
 `""`. A group that an alternative or repetition can skip gives an
 `Option<string>` field. With `(?P<x>a*)?`, a participating empty group
-gives `Some("")` and a skipped group gives `None`. You can return the
+gives `.Some("")` and a skipped group gives `None`. You can return the
 captured strings or pass them to another function.
 
 Regex alternatives separated by `|` can bind the same object when their
@@ -6845,11 +6860,13 @@ fn main() {
 Build requests with `build_get(host, path)` / `build_request(...)`, handling
 `BuildError`. Parse replies with `parse_response`, which returns
 `Result<Option<Response>, ResponseError>`:
-`Ok(None)` needs more input, and `Err` reports malformed or oversized input.
+`.Ok(.None)` needs more input, and `Err` reports malformed or oversized input.
 A complete response provides `status()` / `body()` / `header(name)` /
 `content_type()`. The server side uses `parse_request`, returning
 `Result<Option<Request>, RequestError>`, then reads `method()` / `path()` /
-`header(name)` from a complete request. `response_text` / `response_json` build
+`header(name)` from a complete request. `remaining()` returns what the buffer
+held after the body, so a pipelined request starts the next parse.
+`response_text` / `response_json` build
 replies with checked `BuildError` results. A handler can open its own `Listener` or `Connection`.
 An actor can also own a handle passed at construction. A supervisor that
 needs to restart a child must be able to recreate its inputs. Full client+server program (two routes):
@@ -6884,7 +6901,7 @@ fn main() {
 
 Every call starts. The first success cancels the other producers and
 waits for their cleanup before returning. If every call fails, `Err`
-contains every error in failure order. Empty input returns `Err([])`.
+contains every error in failure order. Empty input returns `.Err([])`.
 A producer fault propagates through the enclosing scope.
 
 ### Deadlines for calls and I/O
@@ -6913,7 +6930,7 @@ fn main() {}
 Use `deadline_remaining()` to pass the current budget to a blocking library.
 This call never suspends, so you can use it inside an interceptor or in
 `fn[nowait]` code. It returns `None` without an ambient deadline and
-`Some(0ns)` once the deadline has passed.
+`.Some(0ns)` once the deadline has passed.
 
 | Deadline | Effect |
 | --- | --- |
@@ -6927,7 +6944,7 @@ An incoming deadline leaves `sleep` and `sleep_until` alone. It stays with
 the request, so a spawned actor, one-way message or timer does not inherit it.
 
 For a transport read, ready bytes or clean EOF win over expiry. When a read
-would wait, `conn.recv(timeout: 2s)` returns `Err(fs.IoError.TimedOut(_))` at
+would wait, `conn.recv(timeout: 2s)` returns `.Err(fs.IoError.TimedOut(_))` at
 the earliest deadline. A split read half delivers the error as its final
 item and returns `None` on the next read.
 
@@ -7050,8 +7067,11 @@ request, even with the same `compute` signature. If the provider already
 implements a named interface, the generated module preserves that
 interface's identity.
 
-The generated module has one namespace. If the service needs both
+A service contract names each payload type by its declaration name alone, and
+the generated module has one namespace. If the service needs both
 `events.Event` and `audit.Event`, give the types distinct declaration names.
+The compiler refuses a service that reaches both, so adding a handler never
+renames a type an existing client uses.
 Changing an import alias leaves the declaration name unchanged. The compiler
 also rejects private imported types and names hidden by a generic parameter
 before writing any output.
@@ -7310,13 +7330,24 @@ runs again.
 Each recipient may hold 64 remote grants by default. Set
 `HEW_NODE_GRANT_LIMIT` before startup to change that limit (maximum 255 of
 256 slots). On `LookupError.AtCapacity`, release unneeded handles or retry
-when capacity becomes available. Excluded callers receive only
+when capacity becomes available. A recipient that shuts down frees its grants
+at once. One that crashes or loses its network frees them when the cluster
+forgets it, 30 seconds after declaring it dead by default; if it returns later,
+it must look its actors up again. Excluded callers receive only
 `LookupError.NotFound`. Filtered names stay out of the registration list. Use typed lookup directly
 once the provider signals that the publication is ready.
 
+A filtered name is not a secret. A caller cannot know which node publishes it,
+so `Node.lookup` sends the name and the contract of `A` to every connected peer,
+including peers that do not publish it. The same happens for a cluster name the
+caller has not yet learnt. A successful lookup returns with the first grant. An
+unsuccessful one waits until every peer has answered or disconnected, or until
+the caller's deadline expires.
+
 Publishing works before `Node.start`. The node advertises existing cluster
 publications when it starts. Empty names and names containing NUL return
-`PublishError.InvalidName`. Publishing an actor that has ended returns
+`PublishError.InvalidName`, as does a `.Cluster` name longer than 1,024 bytes
+of UTF-8. Publishing an actor that has ended returns
 `PublishError.Dead`. Use an actor or interface as the type argument to
 `Node.lookup<A>(name)`. If you publish a local `Counter` that implements
 `Reader`, callers can look it up as either `Counter` or `Reader`. A
@@ -7883,10 +7914,10 @@ fn report(rows: Vec<string>) -> string fails OffloadError {
 The job gets its own copy of each argument, so a deadline or cancellation
 resumes the caller immediately while the C call finishes on the pool and its
 result is discarded there. The call can still have side effects. Parameters
-and the result must be copyable values
-(scalars, `string`, `bytes`, collections and records of them); a `consume`
-parameter, a variadic function, or an `#[opaque]` handle or raw pointer,
-even one held inside a record or collection, is `E_OFFLOAD_SIGNATURE`. The standard library's file system and DNS calls are
+and the result must be copyable `Send` values (scalars, `string`, `bytes`,
+collections and records of them); a `consume` parameter, a variadic function,
+an `Rc` or `Weak`, or an `#[opaque]` handle or raw pointer, even one held
+inside a record or collection, is `E_OFFLOAD_SIGNATURE`. The standard library's file system and DNS calls are
 declared this way.
 
 ### Blocking on a connection — `#[blocking_on]`

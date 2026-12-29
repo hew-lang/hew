@@ -1,0 +1,220 @@
+# Build and test Hew natively on one platform, for release-gate.yml.
+#
+# As on Linux x86-64 (ci.yml), one job builds the compiler and another the test
+# programs, and every partition runs those same files. The compiler is
+# optimized (.github/ci-compiler.toml) and keeps its debug assertions and
+# overflow checks: the suites compile thousands of programs, and an
+# unoptimized compiler spent most of their time.
+
+name: Native suites
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: "Full commit SHA to build and test."
+        type: string
+        required: true
+      runner:
+        description: "Runner label."
+        type: string
+        required: true
+      nextest_shards:
+        description: "Partitions of the workspace tests, as a JSON array from 1."
+        type: string
+        required: true
+      acceptance_shards:
+        description: "Partitions of native acceptance, as a JSON array from 0."
+        type: string
+        required: true
+      nextest_plan:
+        description: "Nextest filterset of the workspace tests to run."
+        type: string
+        default: "all()"
+
+permissions:
+  contents: read
+  checks: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compiler:
+    name: build compiler
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha }}
+      - uses: ./.github/actions/setup-ubuntu-dns
+        if: runner.os == 'Linux'
+      - uses: ./.github/actions/setup-native-suites
+        with:
+          cache-shared-key: native-compiler
+          cache-dependencies: "true"
+      - name: Build compiler, runtimes and xtask
+        run: |
+          make SHELL=bash hew-native HOST_BUILD_ARGS="--config .github/ci-compiler.toml -p xtask"
+          make SHELL=bash wasm-runtime-debug XTASK_BIN=target/debug/xtask
+      - name: Pack the build
+        run: .github/scripts/pack-compiler.sh compiler.tar.zst
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compiler-${{ inputs.runner }}
+          path: compiler.tar.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  tests:
+    name: build tests
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    env:
+      # Hundreds of statically linked programs: line tables would be most of
+      # the archive. A panic still names its file and line.
+      CARGO_PROFILE_DEV_DEBUG: "none"
+      CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: "none"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha }}
+      - uses: ./.github/actions/setup-ubuntu-dns
+        if: runner.os == 'Linux'
+      - uses: ./.github/actions/setup-native-suites
+        with:
+          cache-shared-key: native-tests
+          cache-dependencies: "true"
+      # Linux x86-64 owns the portable syntax suite. The formatter tests
+      # below keep each platform's filesystem and line endings covered.
+      - name: Build workspace tests
+        run: >-
+          make SHELL=bash nextest-archive NEXTEST_ARCHIVE=nextest.tar.zst
+          NEXTEST_WORKSPACE_EXCLUDE="hew-lexer hew-parser"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-${{ inputs.runner }}
+          path: nextest.tar.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Run formatter fidelity and C-ABI crate tests
+        run: make -k SHELL=bash hew-fmt-fidelity test-cabi
+      - name: Upload test reports
+        if: always()
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
+        with:
+          commit: ${{ inputs.source_sha }}
+          report_paths: target/nextest/ci-cabi/junit.xml
+          check_name: Release Gate Test Results (${{ inputs.runner }} C ABI)
+          fail_on_failure: true
+          fail_on_parse_error: true
+          require_tests: true
+
+  nextest:
+    name: nextest ${{ matrix.shard }}/${{ strategy.job-total }}
+    needs: [compiler, tests]
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.nextest_shards) }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha }}
+      - uses: ./.github/actions/setup-ubuntu-dns
+        if: runner.os == 'Linux'
+      # Some tests run Cargo on small packages.
+      - uses: ./.github/actions/setup-native-suites
+        with:
+          cache-shared-key: native-tests
+          packages: gdb
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: ./.github/actions/setup-wasmtime
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "*-${{ inputs.runner }}"
+          merge-multiple: true
+      # The archive holds the unoptimized compiler that Cargo built beside the
+      # test programs. The shared compiler replaces it.
+      - name: Install test programs and compiler
+        run: |
+          for archive in nextest compiler; do
+            zstd -dc "$archive.tar.zst" | tar -xf -
+            rm "$archive.tar.zst"
+          done
+          cargo fetch --locked
+      - name: Run workspace test partition
+        env:
+          NEXTEST_PLAN: ${{ inputs.nextest_plan }}
+        run: >-
+          make SHELL=bash test-weighted-strict
+          XTASK_BIN=target/debug/xtask
+          NEXTEST_SHARD=${{ matrix.shard }} NEXTEST_SHARDS=${{ strategy.job-total }}
+      - name: Upload test reports
+        if: always()
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
+        with:
+          commit: ${{ inputs.source_sha }}
+          report_paths: target/nextest/ci/junit.xml
+          check_name: Release Gate Test Results (${{ inputs.runner }} nextest ${{ matrix.shard }}/${{ strategy.job-total }})
+          fail_on_failure: true
+          fail_on_parse_error: true
+          require_tests: true
+
+      # With the compiler and test artifacts above, enough to debug a failure.
+      - name: Retain compiled distributed fixtures
+        if: failure() && runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distributed-fixtures-${{ inputs.runner }}-${{ matrix.shard }}
+          path: |
+            ~/AppData/Local/Temp/**/dist_node.exe
+            ${{ runner.temp }}/**/dist_node.exe
+          if-no-files-found: ignore
+
+  acceptance:
+    name: acceptance ${{ strategy.job-index }}/${{ strategy.job-total }}
+    needs: compiler
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.acceptance_shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha }}
+      - uses: ./.github/actions/setup-ubuntu-dns
+        if: runner.os == 'Linux'
+      - uses: ./.github/actions/setup-native-suites
+        with:
+          cache-shared-key: native-tests
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compiler-${{ inputs.runner }}
+      - name: Install compiler
+        run: |
+          zstd -dc compiler.tar.zst | tar -xf -
+          rm compiler.tar.zst
+      - name: Run native acceptance partition
+        run: >-
+          make SHELL=bash -o hew-native core-acceptance
+          XTASK_BIN=target/debug/xtask
+          CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/${{ strategy.job-total }}"

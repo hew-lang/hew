@@ -889,6 +889,17 @@ pub unsafe extern "C" fn hew_de_f64(r: *mut c_void) -> f64 {
     unsafe { reader(r) }.pull(0.0, Source::read_f64)
 }
 
+/// A number as the nearest `f32`, widened to `f64` so the caller's narrowing
+/// is exact. A finite number past the `f32` range is a `Range` error.
+///
+/// # Safety
+/// `r` is a live reader.
+#[no_mangle]
+pub unsafe extern "C" fn hew_de_f32(r: *mut c_void) -> f64 {
+    // SAFETY: per contract.
+    unsafe { reader(r) }.pull(0.0, Source::read_f32)
+}
+
 /// # Safety
 /// `r` is a live reader.
 #[no_mangle]

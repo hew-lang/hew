@@ -596,3 +596,357 @@ fn a_package_nested_in_a_linked_path_dependency_is_refused() {
         1
     );
 }
+
+/// Write a local package `name` at `dir` with `source` as its library root.
+fn write_local_package(dir: &Path, name: &str, version: &str, dependencies: &str, source: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        dir.join("hew.toml"),
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2026\"\n\n[dependencies]\n{dependencies}"
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join(format!("{name}.hew")), source).unwrap();
+}
+
+fn forwarding_source(dependency: &str) -> String {
+    format!("import {dependency};\n\npub fn answer() -> i64 {{ {dependency}.answer() }}\n")
+}
+
+fn answer_source(answer: i64) -> String {
+    format!("pub fn answer() -> i64 {{ {answer} }}\n")
+}
+
+/// The project `app` in `workspace`, which prints the answer of `dependency`.
+fn answering_app(workspace: &Path, dependency: &str) -> std::path::PathBuf {
+    let app = workspace.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    write_manifest(
+        &app,
+        &format!("{dependency} = {{ path = \"../{dependency}\" }}\n"),
+    );
+    std::fs::write(
+        app.join("main.hew"),
+        format!("import {dependency};\n\nfn main() {{ println({dependency}.answer()); }}\n"),
+    )
+    .unwrap();
+    app
+}
+
+fn hew_in(home: &Path, project: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(hew_binary());
+    command
+        .args(args)
+        .current_dir(project)
+        .env("HOME", home)
+        .env_remove("USERPROFILE");
+    run_bounded_command(command, format!("hew {}", args.join(" ")))
+}
+
+fn assert_runs(home: &Path, project: &Path, args: &[&str], expected: &str) {
+    let output = hew_in(home, project, args);
+    assert!(output.status.success(), "{}", describe_output(&output));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        expected,
+        "{}",
+        describe_output(&output)
+    );
+}
+
+fn assert_refused_as_stale(home: &Path, project: &Path, args: &[&str]) {
+    let output = hew_in(home, project, args);
+    assert!(!output.status.success(), "{}", describe_output(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("locked"),
+        "{}",
+        describe_output(&output)
+    );
+}
+
+#[test]
+fn a_changed_path_below_a_path_dependency_reaches_the_next_build() {
+    require_codegen();
+    let workspace = support::tempdir();
+    let home = workspace.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let app = answering_app(workspace.path(), "foo");
+    write_local_package(
+        &workspace.path().join("foo"),
+        "foo",
+        "1.0.0",
+        "calc = { path = \"../calc_old\" }\n",
+        &forwarding_source("calc"),
+    );
+    for (dir, answer) in [("calc_old", 1), ("calc_new", 2)] {
+        write_local_package(
+            &workspace.path().join(dir),
+            "calc",
+            "1.0.0",
+            "",
+            &answer_source(answer),
+        );
+    }
+    assert_runs(&home, &app, &["run"], "1\n");
+
+    let foo = workspace.path().join("foo/hew.toml");
+    let manifest = std::fs::read_to_string(&foo).unwrap();
+    std::fs::write(&foo, manifest.replace("calc_old", "calc_new")).unwrap();
+    let lock = std::fs::read(app.join("hew.lock")).unwrap();
+    assert_refused_as_stale(&home, &app, &["run", "--locked"]);
+    assert_refused_as_stale(&home, &app, &["check", "--locked"]);
+    assert_refused_as_stale(&home, &app, &["pkg", "install", "--locked"]);
+    assert_eq!(std::fs::read(app.join("hew.lock")).unwrap(), lock);
+
+    assert_runs(&home, &app, &["run"], "2\n");
+    assert_runs(&home, &app, &["run", "--locked"], "2\n");
+}
+
+#[test]
+fn a_change_three_path_packages_down_reaches_the_next_build() {
+    require_codegen();
+    let workspace = support::tempdir();
+    let home = workspace.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let app = answering_app(workspace.path(), "alpha");
+    write_local_package(
+        &workspace.path().join("alpha"),
+        "alpha",
+        "1.0.0",
+        "beta = { path = \"../beta\" }\n",
+        &forwarding_source("beta"),
+    );
+    write_local_package(
+        &workspace.path().join("beta"),
+        "beta",
+        "1.0.0",
+        "gamma = { path = \"../gamma\" }\n",
+        &forwarding_source("gamma"),
+    );
+    let gamma = workspace.path().join("gamma");
+    write_local_package(&gamma, "gamma", "1.0.0", "", &answer_source(1));
+    assert_runs(&home, &app, &["run"], "1\n");
+
+    // A new source in the same package keeps the locked graph.
+    std::fs::write(gamma.join("gamma.hew"), answer_source(2)).unwrap();
+    assert_runs(&home, &app, &["run", "--locked"], "2\n");
+
+    // Another package under the same name and version does not.
+    write_local_package(
+        &workspace.path().join("gamma_next"),
+        "gamma",
+        "1.0.0",
+        "",
+        &answer_source(3),
+    );
+    let beta = workspace.path().join("beta/hew.toml");
+    let manifest = std::fs::read_to_string(&beta).unwrap();
+    std::fs::write(&beta, manifest.replace("../gamma", "../gamma_next")).unwrap();
+    assert_refused_as_stale(&home, &app, &["run", "--locked"]);
+    assert_runs(&home, &app, &["run"], "3\n");
+    assert_runs(&home, &app, &["run", "--locked"], "3\n");
+}
+
+#[test]
+fn a_locked_check_refuses_a_changed_requirement_below_the_root() {
+    let workspace = support::tempdir();
+    let home = workspace.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let app = answering_app(workspace.path(), "middle");
+    let middle = workspace.path().join("middle");
+    write_local_package(
+        &middle,
+        "middle",
+        "1.0.0",
+        "leaf = { path = \"../leaf\", version = \"^1.0\" }\n",
+        &forwarding_source("leaf"),
+    );
+    write_local_package(
+        &workspace.path().join("leaf"),
+        "leaf",
+        "1.0.0",
+        "",
+        &answer_source(1),
+    );
+    let check = hew_in(&home, &app, &["check"]);
+    assert!(check.status.success(), "{}", describe_output(&check));
+
+    let manifest = std::fs::read_to_string(middle.join("hew.toml")).unwrap();
+    std::fs::write(middle.join("hew.toml"), manifest.replace("^1.0", "^2.0")).unwrap();
+    let install = hew_in(&home, &app, &["pkg", "install", "--locked"]);
+    let check = hew_in(&home, &app, &["check", "--locked"]);
+    assert!(!install.status.success(), "{}", describe_output(&install));
+    assert!(!check.status.success(), "{}", describe_output(&check));
+    let reason = |output: &Output| {
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .find(|line| line.contains("leaf"))
+            .map(str::to_string)
+    };
+    assert!(reason(&install).is_some(), "{}", describe_output(&install));
+    assert_eq!(
+        reason(&check),
+        reason(&install),
+        "{}",
+        describe_output(&check)
+    );
+}
+
+/// `hew` with no registry that answers, so a command that needs the network
+/// fails.
+fn hew_without_registry(home: &Path, project: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(hew_binary());
+    command
+        .args(args)
+        .current_dir(project)
+        .env("HOME", home)
+        .env("HEW_REGISTRY", "http://127.0.0.1:9/api/v1")
+        .env_remove("USERPROFILE");
+    run_bounded_command(command, format!("hew {}", args.join(" ")))
+}
+
+fn succeeds_without_registry(home: &Path, project: &Path, args: &[&str]) -> String {
+    let output = hew_without_registry(home, project, args);
+    assert!(
+        output.status.success(),
+        "hew {}\n{}",
+        args.join(" "),
+        describe_output(&output)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Publish `acme.util`, answering 42, to the package cache in `home`, and
+/// install it, with `dependencies` besides, into `workspace/app`, whose
+/// `main` prints `expression`. Returns the app and its installed copy of
+/// `util.hew`, made writable.
+fn app_with_local_publication(
+    workspace: &Path,
+    home: &Path,
+    dependencies: &str,
+    imports: &str,
+    expression: &str,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let util = workspace.join("util");
+    std::fs::create_dir_all(&util).unwrap();
+    std::fs::write(
+        util.join("hew.toml"),
+        "[package]\nname = \"acme.util\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\
+         description = \"Answers\"\nlicense = \"MIT\"\nauthors = [\"Acme\"]\n",
+    )
+    .unwrap();
+    std::fs::write(util.join("util.hew"), answer_source(42)).unwrap();
+    succeeds_without_registry(home, &util, &["pkg", "key", "generate"]);
+    succeeds_without_registry(home, &util, &["pkg", "publish", "--local"]);
+    let app = workspace.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    write_manifest(&app, &format!("\"acme.util\" = \"0.1.0\"\n{dependencies}"));
+    std::fs::write(
+        app.join("main.hew"),
+        format!("import acme.util;\n{imports}\nfn main() {{ println({expression}); }}\n"),
+    )
+    .unwrap();
+    succeeds_without_registry(home, &app, &["pkg", "install", "--offline"]);
+    let copy = app.join(".hew/packages/acme/util/util.hew");
+    let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "the test edits its own installed copy"
+    )]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&copy, permissions).unwrap();
+    (app, copy)
+}
+
+/// A registry package builds from the copy in `.hew/packages`: the package
+/// cache may be cleared, or the project moved, after the install. `--locked`
+/// holds that copy to the checksum in `hew.lock`.
+#[test]
+fn locked_registry_packages_build_from_their_installed_copies() {
+    require_codegen();
+    let workspace = support::tempdir();
+    let home = workspace.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let (app, copy) = app_with_local_publication(workspace.path(), &home, "", "", "util.answer()");
+    let succeeds = |args: &[&str]| succeeds_without_registry(&home, &app, args);
+
+    // An edited copy is installed again from the lock.
+    std::fs::write(&copy, answer_source(7)).unwrap();
+    assert_eq!(succeeds(&["run", "--locked"]), "42\n");
+    std::fs::write(&copy, answer_source(7)).unwrap();
+    assert_eq!(succeeds(&["run"]), "42\n");
+
+    std::fs::remove_dir_all(home.join(".hew/packages")).unwrap();
+    assert_eq!(succeeds(&["run"]), "42\n");
+    assert_eq!(succeeds(&["run", "--offline"]), "42\n");
+    succeeds(&["check", "--locked"]);
+    succeeds(&["build", "--locked", "--offline", "-o", "out"]);
+    // Without the cache an edited copy cannot be replaced, so it is refused,
+    // and the refusal names the copy.
+    std::fs::write(&copy, answer_source(7)).unwrap();
+    for args in [&["run", "--locked", "--offline"][..], &["run"]] {
+        let refused = hew_without_registry(&home, &app, args);
+        assert!(!refused.status.success(), "{}", describe_output(&refused));
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains(
+                "the copy of acme.util@0.1.0 in .hew/packages differs from hew.lock, \
+                 and the package cache cannot replace it"
+            ),
+            "{}",
+            describe_output(&refused)
+        );
+    }
+}
+
+/// An edited copy does not hide a changed graph: a plain build resolves the
+/// graph again and installs every copy, and `--locked` refuses the lock.
+#[test]
+fn a_changed_graph_outranks_an_edited_copy() {
+    require_codegen();
+    let workspace = support::tempdir();
+    let home = workspace.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    for (dir, answer) in [("calc_old", 1), ("calc_new", 2)] {
+        write_local_package(
+            &workspace.path().join(dir),
+            "calc",
+            "1.0.0",
+            "",
+            &answer_source(answer),
+        );
+    }
+    write_local_package(
+        &workspace.path().join("foo"),
+        "foo",
+        "1.0.0",
+        "calc = { path = \"../calc_old\" }\n",
+        &forwarding_source("calc"),
+    );
+    let (app, copy) = app_with_local_publication(
+        workspace.path(),
+        &home,
+        "foo = { path = \"../foo\" }\n",
+        "import foo;\n",
+        "util.answer() + foo.answer()",
+    );
+    assert_eq!(
+        succeeds_without_registry(&home, &app, &["run", "--offline"]),
+        "43\n"
+    );
+    std::fs::write(&copy, answer_source(7)).unwrap();
+    let foo = workspace.path().join("foo/hew.toml");
+    let manifest = std::fs::read_to_string(&foo).unwrap();
+    std::fs::write(&foo, manifest.replace("calc_old", "calc_new")).unwrap();
+    let refused = hew_without_registry(&home, &app, &["run", "--locked", "--offline"]);
+    assert!(!refused.status.success(), "{}", describe_output(&refused));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("does not match the resolved graph"),
+        "{}",
+        describe_output(&refused)
+    );
+    assert_eq!(
+        succeeds_without_registry(&home, &app, &["run", "--offline"]),
+        "44\n"
+    );
+}

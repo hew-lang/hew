@@ -485,13 +485,7 @@ fn bounded_tls_reader_traps_alone_with_its_location() {
 fn bounded_file_reader_traps_alone_with_its_location() {
     require_codegen();
     let dir = tempdir();
-    let cases = repo_root().join("tests/core-acceptance");
-    let source = cases.join("cases/actor-owned-budget-file-reader.hew");
-    std::fs::copy(
-        cases.join("fixtures/actor-owned-budget-file-reader/block.txt"),
-        dir.path().join("block.txt"),
-    )
-    .expect("copy block");
+    let source = repo_root().join("tests/core-acceptance/cases/actor-owned-budget-file-reader.hew");
     for level in ["0", "2"] {
         let output = run(dir.path(), &source, &["--opt-level", level]);
         let stderr = String::from_utf8_lossy(&output.stderr);

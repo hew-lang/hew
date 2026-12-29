@@ -328,7 +328,8 @@ fn role_of(
         unbounded: 0,
         member_max: if role_kind == ROLE_KIND_SET { 4 } else { 0 },
         name: ptr::null(),
-        stop_ns: 0,
+        // No `stop:` clause, as a program without one declares.
+        stop_ns: -1,
         startup_rank: rank,
         dispatch: None,
         backoff_initial_ns: 0,
@@ -669,8 +670,9 @@ enum ParkedEnd {
 /// that still waits on a sibling's stop. Its start no longer has a member
 /// cancellation registered, so a stop reaches it only through the
 /// supervisor's start wake, and its reservation holds the teardown until it
-/// answers. Either end answers the start, stops the built member, which
-/// releases its state once, and lets the teardown finish.
+/// answers. Either end answers the start, stops the built member through
+/// its own stop, which releases its state once, and lets the teardown
+/// finish.
 fn a_start_parked_behind_a_group_restart(end: ParkedEnd) {
     let _rt = crate::runtime_test_guard();
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
@@ -695,6 +697,9 @@ fn a_start_parked_behind_a_group_restart(end: ParkedEnd) {
     assert!(!parked.poll(), "publication waits for the group restart");
     assert_eq!(built(MEMBER), 2, "the parked member was built");
     let built_member = latest(MEMBER);
+    let completion = crate::lifetime::live_actors::pin_actor(built_member)
+        .and_then(|pin| pin.actor().native_completion().cloned())
+        .expect("the built member is live");
     let starts_left = local_handles::pin_current_supervisor(tree.owner)
         .expect("the tree is live")
         .control()
@@ -739,6 +744,11 @@ fn a_start_parked_behind_a_group_restart(end: ParkedEnd) {
     while is_live(built_member) {
         std::thread::yield_now();
     }
+    assert_eq!(
+        completion.cause(),
+        Some(crate::actor_native::EndCause::Stop),
+        "{end:?}: the built member ran its own stop"
+    );
     local_handles::hew_actor_handle_release(sibling_token);
     tree.stop();
     wait_all_released();

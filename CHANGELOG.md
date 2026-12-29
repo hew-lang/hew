@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.15.0-rc2]
+
 ### Changed (breaking)
 
 - Set members started together join their set, and so take their stop order,
@@ -117,8 +119,10 @@
   it arrives while its supervisor is stopping during a member start.
 - A `temporary` nested supervisor that gives up, or whose child's crash hook
   escalates, while its parent is stopping no longer makes the program exit 1.
-  The stopping tree could not rule on the escalation and counted it as
-  unrecovered; it now leaves the role down, as its ruling would have.
+  The stopping tree could not rule on the escalation, or the subtree had
+  already been detached from it, and counted it as unrecovered; it now
+  leaves the role down, as its ruling would have, on native targets and in
+  the playground.
 - A `temporary` nested supervisor that gives up now stops the children it
   still holds and ends when its parent leaves the role down. It used to stay
   until the parent ended, so `stopped(parent.role)` never returned and the

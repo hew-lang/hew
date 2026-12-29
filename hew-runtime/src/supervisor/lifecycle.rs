@@ -791,8 +791,8 @@ pub unsafe extern "C" fn hew_supervisor_start(sup: *mut HewSupervisor) -> c_int 
 
 /// Notify the supervisor that a supervised child ACTOR has stopped or crashed.
 ///
-/// `child_index` is `u32`; child-supervisor escalation uses
-/// [`hew_supervisor_notify_child_supervisor_escalation`].
+/// `child_index` is `u32`; a child supervisor escalates through its own
+/// parent link (`escalate_to_parent`).
 ///
 /// # Safety
 ///
@@ -910,51 +910,6 @@ unsafe fn declared_crash_answer(
             crate::internal::types::ActorEndReason::Crashed,
         ))
         .then_some(false),
-    }
-}
-
-/// Notify the supervisor that a child SUPERVISOR exhausted its restart budget
-/// and escalated.
-///
-/// The sibling of [`hew_supervisor_notify_child_actor_event`], split out so the
-/// two events cannot be confused: `supervisor_index` indexes
-/// `child_supervisors`, a different collection from the one an actor event
-/// indexes. The old single symbol distinguished them by `child_index == -1`,
-/// which silently retagged the meaning of the neighbouring id field.
-///
-/// # Safety
-///
-/// - `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-/// - The supervisor must have been started with [`hew_supervisor_start`].
-pub unsafe extern "C" fn hew_supervisor_notify_child_supervisor_escalation(
-    sup: *mut HewSupervisor,
-    supervisor_index: u32,
-    exit_state: c_int,
-    crash_code: c_int,
-    fault_record: u64,
-) {
-    cabi_guard!(sup.is_null());
-    // SAFETY: the caller retains the supervisor while its current slot is copied.
-    let child_token = unsafe { &(*sup).roster }
-        .lock_or_recover()
-        .child_supervisor_tokens
-        .get(supervisor_index as usize)
-        .copied()
-        .unwrap_or(crate::lifetime::local_handles::HewLocalPidId::INVALID);
-    let declared = crate::lifetime::local_handles::pin_current_supervisor(child_token)
-        .is_some_and(|pin| escalation_is_declared(pin.supervisor()));
-    let event = ChildSupervisorEscalation {
-        supervisor_index,
-        child_token,
-        exit_state,
-        crash_code,
-        fault_record,
-        declared,
-    };
-
-    // SAFETY: the caller retains the parent through event admission.
-    unsafe {
-        admit_child_event(sup, ConstructionEvent::Escalated(event));
     }
 }
 

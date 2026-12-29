@@ -3051,27 +3051,39 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
     notify_restart(sup);
     // SAFETY: callers keep the supervisor allocation live through escalation.
     if unsafe { (*sup).parent.is_null() } {
-        // A token-owned root has no parent to retire it, so it starts its own
-        // teardown, as `stop(sup)` would. Otherwise nothing closes the tree
-        // before process shutdown, and `stopped(sup)` and the final drain
-        // wait on each other. A raw-ABI owner still holds the pointer and
-        // releases it with `hew_supervisor_stop`.
-        // SAFETY: callers keep the allocation live for these scalar reads.
-        let (token_owned, token) = unsafe { ((*sup).token_owned, (*sup).local_pid_id) };
-        if token_owned {
-            let _ = stop_local_supervisor(token);
-            // A failed top-level tree is a failed program (HEW-SPEC-2026
-            // §5.9.2): it asks to stop, as a failed `main` does.
-            if !stop_requested {
-                crate::program_end::request_for_failed_tree();
+        // A supervisor detached from a `temporary` role is stopped by the
+        // parent that detached it, and its give-up was declared: it neither
+        // stops itself nor fails the program.
+        if !escalation_is_declared(sup) {
+            // A token-owned root has no parent to retire it, so it starts its
+            // own teardown, as `stop(sup)` would. Otherwise nothing closes the
+            // tree before process shutdown, and `stopped(sup)` and the final
+            // drain wait on each other. A raw-ABI owner still holds the
+            // pointer and releases it with `hew_supervisor_stop`.
+            // SAFETY: callers keep the allocation live for these scalar reads.
+            let (token_owned, token) = unsafe { ((*sup).token_owned, (*sup).local_pid_id) };
+            if token_owned {
+                let _ = stop_local_supervisor(token);
+                // A failed top-level tree is a failed program (HEW-SPEC-2026
+                // §5.9.2): it asks to stop, as a failed `main` does.
+                if !stop_requested {
+                    crate::program_end::request_for_failed_tree();
+                }
             }
         }
-        return FaultRuling::Unrecovered;
+        return escalation_ruling(sup, false);
     }
-    if escalate_to_parent(sup, record) {
+    escalation_ruling(sup, escalate_to_parent(sup, record))
+}
+
+/// The ruling on `sup`'s escalation, which a parent took when `delivered`.
+/// One that no parent took is accepted when `sup`'s role was declared to stay
+/// down, as that parent's ruling would have been, and is otherwise
+/// unrecovered.
+fn escalation_ruling(sup: *mut HewSupervisor, delivered: bool) -> FaultRuling {
+    if delivered {
         FaultRuling::Escalated
     } else if escalation_is_declared(sup) {
-        // The parent that refused it would have left the role down.
         FaultRuling::Accepted
     } else {
         FaultRuling::Unrecovered

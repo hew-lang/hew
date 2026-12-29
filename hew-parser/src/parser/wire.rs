@@ -13,7 +13,6 @@ pub(crate) struct WireFieldModifiers {
     is_repeated: bool,
     /// The text key a retired `json(..)`/`yaml(..)` modifier named.
     legacy_key: Option<String>,
-    since: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -28,22 +27,6 @@ pub(crate) enum WireFieldParseMode {
 }
 
 impl Parser<'_> {
-    pub(crate) fn parse_wire_since_modifier(&mut self) -> Option<u32> {
-        if let Some(Token::Integer(n_str)) = self.peek() {
-            let version = parse_int_literal(n_str)
-                .ok()
-                .and_then(|(v, _)| u32::try_from(v).ok());
-            if version.is_none() {
-                self.error("invalid version number after 'since'".to_string());
-            }
-            self.advance();
-            version
-        } else {
-            self.error("expected version number after 'since'".to_string());
-            None
-        }
-    }
-
     pub(crate) fn parse_wire_field_modifiers(&mut self) -> WireFieldModifiers {
         let mut modifiers = WireFieldModifiers::default();
 
@@ -67,8 +50,14 @@ impl Parser<'_> {
                             modifiers.is_repeated = true;
                         }
                         "since" => {
-                            self.contextual_keyword_starts.push(word_start);
-                            modifiers.since = self.parse_wire_since_modifier();
+                            if matches!(self.peek(), Some(Token::Integer(_))) {
+                                self.advance();
+                            }
+                            self.error_at_with_hint(
+                                "wire fields have no `since` qualifier".to_string(),
+                                word_start..self.last_token_end,
+                                "remove it; `hew wire check` compares the shapes of two schemas",
+                            );
                         }
                         legacy @ ("json" | "yaml" | "json_name" | "yaml_name") => {
                             let start = self.last_token_end - legacy.len();
@@ -255,17 +244,13 @@ impl Parser<'_> {
 
     pub(crate) fn wire_metadata(attrs: &[Attribute]) -> Option<WireMetadata> {
         let attr = attrs.iter().find(|attr| attr.name == "wire")?;
-        let version = |name: &str| {
-            attr.args.iter().find_map(|arg| match arg {
-                AttributeArg::KeyValue { key, value } if key == name => value.parse().ok(),
-                _ => None,
-            })
-        };
         Some(WireMetadata {
             field_meta: Vec::new(),
             reserved: Vec::new(),
-            version: version("version"),
-            min_version: version("min_version"),
+            version: attr.args.iter().find_map(|arg| match arg {
+                AttributeArg::KeyValue { key, value } if key == "version" => value.parse().ok(),
+                _ => None,
+            }),
         })
     }
 
@@ -399,7 +384,6 @@ impl Parser<'_> {
                 parsed_field.modifiers.is_optional,
                 parsed_field.modifiers.is_deprecated,
                 parsed_field.modifiers.is_repeated,
-                parsed_field.modifiers.since,
             ));
 
             self.expect_member_terminator("field");
@@ -415,7 +399,7 @@ impl Parser<'_> {
         let mut resolved_meta = Vec::new();
 
         for (
-            (field_name, explicit_number, is_optional, is_deprecated, is_repeated, since),
+            (field_name, explicit_number, is_optional, is_deprecated, is_repeated),
             field_number,
         ) in field_meta.into_iter().zip(numbers)
         {
@@ -426,7 +410,6 @@ impl Parser<'_> {
                 is_optional,
                 is_deprecated,
                 is_repeated,
-                since,
             });
         }
 

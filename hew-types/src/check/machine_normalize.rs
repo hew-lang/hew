@@ -1678,7 +1678,6 @@ impl Builder {
             field_meta: Vec::new(),
             reserved: Vec::new(),
             version: source.version,
-            min_version: source.min_version,
         };
         let fields = declaration
             .body
@@ -1703,8 +1702,6 @@ impl Builder {
                 is_optional: false,
                 is_deprecated: false,
                 is_repeated: false,
-                // The generated report fields belong to the initial schema.
-                since: source.version.map(|version| version.min(1)),
             })
             .collect();
         let explicit = declaration

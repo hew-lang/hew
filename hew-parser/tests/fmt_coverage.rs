@@ -898,7 +898,7 @@ fn fmt_types_assoc_and_wire_decls_roundtrip() {
         "#[wire]\ntype Message {\n    id: i32 @1;\n    reserved @2;\n    body: string;\n    labels: Vec<string> repeated;\n}\n",
         "#[wire]\nenum Command {\n    Start @0;\n    Push(i64) @1;\n    Move { x: i32; y: i32; } @2;\n}\n",
         "#[wire]\nenum Command {\n    Start;\n    Fixed @0;\n    reserved @2;\n    Push(i64);\n    Move { x: i32; y: i32; }\n}\n",
-        "#[wire(version = 2, min_version = 1)]\nenum Packet {\n    V1 @0;\n    V2 @1;\n}\n",
+        "#[wire(version = 2)]\nenum Packet {\n    V1 @0;\n    V2 @1;\n}\n",
     ]);
 }
 

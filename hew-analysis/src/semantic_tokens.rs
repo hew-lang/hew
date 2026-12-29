@@ -860,7 +860,7 @@ import std.restart;
 type Slot { private value: i64; }
 
 #[wire]
-type Record { added: string @2 repeated since 3; }
+type Record { added: string @2 repeated; }
 
 actor Counter {
     let n: i64;

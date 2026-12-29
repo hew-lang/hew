@@ -127,7 +127,6 @@
     "region": "Machine region declaration (contextual inside a parallel state).",
     "repeated": "Wire field qualifier",
     "send": "Sendable callable qualifier inside a written function type.",
-    "since": "Wire field version modifier: since N.",
     "stop": "Supervisor child graceful-stop deadline clause",
     "suspends": "Suspending invocation effect inside written function type qualifiers: fn[suspends](...) -> T; an ordinary identifier elsewhere.",
     "unbounded": "Remove the mailbox bound in an actor declaration.",
@@ -185,7 +184,6 @@
       "private",
       "region",
       "send",
-      "since",
       "stop",
       "unbounded",
       "waiters"

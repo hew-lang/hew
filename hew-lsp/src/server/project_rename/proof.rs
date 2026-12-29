@@ -125,6 +125,8 @@ pub(super) struct Target {
     within: Option<std::ops::Range<usize>>,
     /// Calls can label it, from any file.
     parameter: Option<Parameter>,
+    /// An actor's field, which `wired_to` can fill.
+    is_state_field: bool,
     /// A trait and its implementations declare a method together.
     in_trait: bool,
     /// A type satisfies a trait by declaring its methods, so a file can depend
@@ -138,10 +140,12 @@ impl Target {
         let Some(place) = sighting.unexplained else {
             return false;
         };
-        self.within.as_ref().map_or(place.can_name_item(), |item| {
-            let beside = path == self.source && item.contains(&sighting.span.start);
-            place.can_name_local(self.parameter, beside)
-        })
+        self.within
+            .as_ref()
+            .map_or(place.can_name_item(self.is_state_field), |item| {
+                let beside = path == self.source && item.contains(&sighting.span.start);
+                place.can_name_local(self.parameter, beside)
+            })
     }
 
     fn is(&self, referent: Option<&Referent>) -> bool {
@@ -413,7 +417,9 @@ impl Sightings {
             if sighting.spelling == Spelling::OldLabel
                 || edits.touches(path, sighting.span)
                 || !target.map_or(
-                    sighting.unexplained.is_some_and(Place::can_name_item),
+                    sighting
+                        .unexplained
+                        .is_some_and(|place| place.can_name_item(false)),
                     |target| target.admits(path, sighting),
                 )
             {
@@ -657,6 +663,7 @@ fn target(
                 .map_or(0..usize::MAX, |(_, item)| item.clone())
         }),
         parameter: local.then(|| Parameter::at(parsed, span)).flatten(),
+        is_state_field: hew_analysis::identity::is_state_field(parsed, span),
         in_trait,
         is_method: is_method(output, resolution),
         source,

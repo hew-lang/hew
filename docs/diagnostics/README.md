@@ -313,7 +313,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_SUPERVISOR_TEMPORARY_BACKOFF`](E_SUPERVISOR_TEMPORARY_BACKOFF.md)               | A supervisor child that is never restarted declares a restart backoff.                                                    |
 | [`E_SUPERVISOR_UNKNOWN_CHILD_ACTOR`](E_SUPERVISOR_UNKNOWN_CHILD_ACTOR.md)           | A supervisor child names an actor that is not in scope.                                                                   |
 | [`E_SUPERVISOR_WIRED_CYCLE`](E_SUPERVISOR_WIRED_CYCLE.md)                           | Children of a supervisor are wired to each other in a loop.                                                               |
-| [`E_SUPERVISOR_WIRED_TO_TYPE_MISMATCH`](E_SUPERVISOR_WIRED_TO_TYPE_MISMATCH.md)     | A `wired_to:` entry does not match the child's `init` parameters.                                                         |
+| [`E_SUPERVISOR_WIRED_TO_TYPE_MISMATCH`](E_SUPERVISOR_WIRED_TO_TYPE_MISMATCH.md)     | A `wired_to:` entry does not match the child's fields or `init` parameters.                                               |
 | [`E_SUPERVISOR_WIRED_TO_UNKNOWN_SIBLING`](E_SUPERVISOR_WIRED_TO_UNKNOWN_SIBLING.md) | A `wired_to:` entry names a child the supervisor does not declare.                                                        |
 | [`E_SYNTAX`](E_SYNTAX.md)                                                           | The source does not follow Hew's grammar.                                                                                 |
 | [`E_TARGET`](E_TARGET.md)                                                           | The `--target` value is not a supported target.                                                                           |

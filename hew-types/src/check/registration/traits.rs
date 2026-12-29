@@ -849,16 +849,14 @@ impl Checker {
         }
     }
 
-    /// Why a type that holds an `instant` does not meet `bound`, and what to
-    /// write instead. Empty when the `instant` is not the reason.
+    /// Why a type that holds an `instant` does not meet an arithmetic `bound`,
+    /// and what to write instead. Empty when the `instant` is not the reason.
     pub(in crate::check) fn instant_bound_advice(
         &mut self,
         ty: &Ty,
         bound: &TraitRef,
     ) -> (String, Vec<String>) {
-        use crate::check::types::{
-            INSTANT_OPERATOR_HELP, INSTANT_SELECTION_HELP, INSTANT_SELECTION_REASON,
-        };
+        use crate::check::types::INSTANT_OPERATOR_HELP;
         if !ty.contains_instant() {
             return (String::new(), Vec::new());
         }
@@ -874,8 +872,6 @@ impl Checker {
                 );
             }
         }
-        // `Num` holds for no record either, so the record advice would only
-        // lead to another refusal.
         if ty.is_instant() && self.trait_marker(bound.trait_id) == Some(MarkerTrait::Num) {
             return (
                 "; `instant + instant` and the other scalar operations are refused".to_string(),
@@ -885,12 +881,7 @@ impl Checker {
                     .to_string()],
             );
         }
-        if self.bound_needs_i64_impl(ty, bound) {
-            (
-                INSTANT_SELECTION_REASON.to_string(),
-                vec![INSTANT_SELECTION_HELP.to_string()],
-            )
-        } else if ty.is_instant() && self.arithmetic_trait(bound.trait_id) {
+        if ty.is_instant() && self.arithmetic_trait(bound.trait_id) {
             (String::new(), vec![INSTANT_OPERATOR_HELP.to_string()])
         } else {
             (String::new(), Vec::new())

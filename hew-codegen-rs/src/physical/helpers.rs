@@ -72,6 +72,7 @@ pub(super) fn is_signed(ty: &ResolvedTy) -> bool {
             | ResolvedTy::I64
             | ResolvedTy::Isize
             | ResolvedTy::Duration
+            | ResolvedTy::Instant
     )
 }
 
@@ -186,6 +187,33 @@ pub(super) fn emit_float_binary<'ctx>(
         .build_float_compare(predicate, lhs, rhs, "float.compare")
         .llvm_ctx("emit physical float comparison")
         .map(Into::into)
+}
+
+/// The bits a program reads from a float: every NaN gives the positive quiet
+/// NaN with no payload. Which NaN an operation computes depends on the
+/// processor and on constant folding. The choice is made on integers, because
+/// LLVM may rewrite a float `select` between two NaNs.
+pub(super) fn observed_float_bits<'ctx>(
+    ctx: &'ctx Context,
+    builder: &Builder<'ctx>,
+    value: inkwell::values::FloatValue<'ctx>,
+) -> CodegenResult<IntValue<'ctx>> {
+    let (int_ty, nan) = if value.get_type() == ctx.f32_type() {
+        (ctx.i32_type(), 0x7fc0_0000)
+    } else {
+        (ctx.i64_type(), 0x7ff8_0000_0000_0000)
+    };
+    let bits = builder
+        .build_bit_cast(value, int_ty, "float.bits")
+        .llvm_ctx("read float bits")?
+        .into_int_value();
+    let is_nan = builder
+        .build_float_compare(FloatPredicate::UNO, value, value, "float.is_nan")
+        .llvm_ctx("test a float for NaN")?;
+    Ok(builder
+        .build_select(is_nan, int_ty.const_int(nan, false), bits, "float.observed")
+        .llvm_ctx("read every NaN as one value")?
+        .into_int_value())
 }
 
 pub(super) fn emit_entry_success<'ctx>(

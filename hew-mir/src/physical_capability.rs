@@ -381,6 +381,7 @@ fn is_scalar(ty: &ResolvedTy) -> bool {
             | ResolvedTy::F32
             | ResolvedTy::F64
             | ResolvedTy::Duration
+            | ResolvedTy::Instant
     )
 }
 

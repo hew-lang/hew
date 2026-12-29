@@ -2368,12 +2368,14 @@ pub struct ChildSpec {
     pub arg_labels: Vec<FieldLabel>,
     #[serde(default)]
     pub restart: Option<RestartPolicy>,
-    /// Declarative sibling wiring: init-param name → sibling child name, in
-    /// source order. Populated by `wired_to: { key: sibling, ... }` clauses.
-    /// The checker validates that each key matches a sibling name and the ref
-    /// type is compatible.
+    /// Declarative sibling wiring: spawn key → sibling child name, in source
+    /// order. Populated by `wired_to: { key: sibling, ... }` clauses. A key is
+    /// a field or an `init` parameter of this child's actor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wired_to: Option<Vec<(String, String)>>,
+    /// Written wiring key labels, in `wired_to` order.
+    #[serde(skip)]
+    pub wired_labels: Vec<FieldLabel>,
     /// The suffix clauses in the order written. Clauses are order-independent,
     /// so this is layout only: the formatter reprints them in this order.
     #[serde(skip)]

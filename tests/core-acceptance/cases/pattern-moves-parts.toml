@@ -1,0 +1,40 @@
+[[case]]
+id = "pattern-moves-parts"
+intent = "A pattern moves the parts it binds out of a variable nothing reads them from again, and copies a part once when it is read later."
+source = "cases/pattern-moves-parts.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+let record 1 1 1
+let nested 1 2 tag
+match record 1 3
+guard 1
+no guard 4
+empty 0
+has 1 5
+pair 1
+again 6 3
+payload 1 7
+field 1 8 8
+clone 10
+read again 1 110 10
+used whole 2 11
+on a path 2
+path 2
+on a path 2
+clone 13
+loop 0 2 113
+clone 13
+loop 1 2 113
+rebuilt 1 14 17
+before defer 2
+defer 2
+clone 16
+captured 16 116
+field read 2
+owned 1
+"""
+exit = 0

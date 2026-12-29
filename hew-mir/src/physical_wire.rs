@@ -31,6 +31,7 @@ pub(super) fn verify_wire_plan(
                         ResolvedTy::Bool
                             | ResolvedTy::Char
                             | ResolvedTy::Duration
+                            | ResolvedTy::Instant
                             | ResolvedTy::String
                             | ResolvedTy::Bytes
                     )

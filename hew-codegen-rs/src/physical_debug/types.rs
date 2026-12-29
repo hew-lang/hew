@@ -751,6 +751,7 @@ fn scalar(ty: &ResolvedTy, bits: u64) -> Option<Scalar> {
         ResolvedTy::I64 => ("i64", true),
         ResolvedTy::Isize => ("isize", true),
         ResolvedTy::Duration => ("duration", true),
+        ResolvedTy::Instant => ("instant", true),
         ResolvedTy::U8 => ("u8", false),
         ResolvedTy::U16 => ("u16", false),
         ResolvedTy::U32 => ("u32", false),

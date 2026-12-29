@@ -212,7 +212,8 @@ pub fn managed_storage_shape(
         | T::Isize
         | T::Usize
         | T::F64
-        | T::Duration => S::Scalar,
+        | T::Duration
+        | T::Instant => S::Scalar,
         T::String => S::String,
         T::Bytes => S::Bytes,
         T::Pointer { .. } => S::Handle(ManagedHandleKind::Pointer),
@@ -414,7 +415,7 @@ fn slot(
             head: TypeHead::Builtin(BuiltinType::Location),
             ..
         } => return Ok(32),
-        T::I64 | T::U64 | T::Isize | T::Usize | T::F64 | T::Duration
+        T::I64 | T::U64 | T::Isize | T::Usize | T::F64 | T::Duration | T::Instant
         | T::String
         | T::Bytes
         | T::Array(_, _)

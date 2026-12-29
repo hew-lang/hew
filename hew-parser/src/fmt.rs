@@ -3495,10 +3495,13 @@ impl<'a> Formatter<'a> {
             ChildClause::WiredTo => {
                 if let Some(wired_to) = spec.wired_to.as_ref().filter(|w| !w.is_empty()) {
                     self.write(" wired_to: { ");
+                    let mut labels = spec.wired_labels.iter();
                     self.comma_sep(wired_to, |f, (key, sibling)| {
                         f.write(key);
-                        f.write(": ");
-                        f.write(sibling);
+                        if !labels.next().is_some_and(|label| label.shorthand) {
+                            f.write(": ");
+                            f.write(sibling);
+                        }
                     });
                     self.write(" }");
                 }
@@ -8155,7 +8158,7 @@ impl<T> Vec<T> {
     fn child_clauses_reprint_in_source_order() {
         let canonical = "supervisor Gateway {\n    backoff: restart.exponential(initial: 100ms, maximum: 5s);\n\n    child upstream: Client { url: url } restart: permanent backoff: restart.exponential(initial: 1s, maximum: 1m);\n    child cache: Cache restart: transient backoff: restart.immediate() stop: 5s;\n}\n";
         assert_eq!(roundtrip(canonical), canonical);
-        let reordered = "supervisor Gateway {\n    backoff: restart.exponential(initial: 100ms, maximum: 5s);\n\n    child upstream: Client { url: url } backoff: restart.exponential(initial: 1s, maximum: 1m) restart: permanent;\n    child cache: Cache stop: 5s wired_to: { z: upstream, a: upstream } backoff: restart.immediate() restart: transient;\n}\n";
+        let reordered = "supervisor Gateway {\n    backoff: restart.exponential(initial: 100ms, maximum: 5s);\n\n    child upstream: Client { url: url } backoff: restart.exponential(initial: 1s, maximum: 1m) restart: permanent;\n    child cache: Cache stop: 5s wired_to: { z: upstream, upstream, a: a } backoff: restart.immediate() restart: transient;\n}\n";
         assert_eq!(roundtrip(reordered), reordered);
     }
 

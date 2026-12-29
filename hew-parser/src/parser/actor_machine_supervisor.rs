@@ -1627,6 +1627,7 @@ impl Parser<'_> {
                     let mut stop: Option<StopBound> = None;
                     let mut child_backoff: Option<Spanned<Expr>> = None;
                     let mut wired_to: Option<Vec<(String, String)>> = None;
+                    let mut wired_labels = Vec::new();
                     let mut seen_wired_to = false;
                     let mut clause_order = Vec::new();
                     loop {
@@ -1774,12 +1775,15 @@ impl Parser<'_> {
                                 self.expect(&Token::LeftBrace)?;
                                 let mut map: Vec<(String, String)> = Vec::new();
                                 while !self.at_end() && self.peek() != Some(&Token::RightBrace) {
-                                    let key = self.expect_ident()?.to_string();
-                                    let value = if self.eat(&Token::Colon) {
-                                        self.expect_ident()?.to_string()
-                                    } else {
+                                    let (key, span) = self.expect_ident_spanned()?;
+                                    let key = key.to_string();
+                                    let shorthand = !self.eat(&Token::Colon);
+                                    let value = if shorthand {
                                         key.clone()
+                                    } else {
+                                        self.expect_ident()?.to_string()
                                     };
+                                    wired_labels.push(FieldLabel { span, shorthand });
                                     let repeated = map.iter().any(|(seen, _)| *seen == key);
                                     map.push((key.clone(), value));
                                     if repeated {
@@ -1840,6 +1844,7 @@ impl Parser<'_> {
                         arg_labels,
                         restart,
                         wired_to,
+                        wired_labels,
                         clause_order,
                         kind,
                         max,

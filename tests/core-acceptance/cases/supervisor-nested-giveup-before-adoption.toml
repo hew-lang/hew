@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-nested-giveup-before-adoption"
+intent = "A nested supervisor that gives up before its parent has adopted it escalates to that parent, which restarts it; the program does not end."
+source = "cases/supervisor-nested-giveup-before-adoption.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = "every subtree came back\n"
+exit = 0

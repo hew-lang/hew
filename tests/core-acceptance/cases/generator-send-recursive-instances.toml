@@ -1,0 +1,10 @@
+[[case]]
+id = "generator-send-recursive-instances"
+intent = "Generic recursion over Send types, through one function, two, a closure and a trait method, still sends its generators and runs."
+source = "cases/generator-send-recursive-instances.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+[case.expected]
+stdout = "4\n4\n4\n4\n"
+exit = 0

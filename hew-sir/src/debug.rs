@@ -118,7 +118,7 @@ impl SemDebugFacts {
     #[must_use]
     pub fn primary_site_id(&self, provenance: &crate::Provenance) -> Option<SiteId> {
         match provenance {
-            crate::Provenance::Site(site) => {
+            crate::Provenance::Site(site) | crate::Provenance::Pattern(site) => {
                 self.coverage_sites.contains_key(site).then_some(*site)
             }
             crate::Provenance::Derived(sites) => sites
@@ -140,7 +140,9 @@ impl SemDebugFacts {
     #[must_use]
     pub fn site(&self, provenance: &crate::Provenance) -> Option<SemSourceSite> {
         match provenance {
-            crate::Provenance::Site(site) => self.sites.get(site).copied(),
+            crate::Provenance::Site(site) | crate::Provenance::Pattern(site) => {
+                self.sites.get(site).copied()
+            }
             crate::Provenance::Derived(sites) => {
                 sites.iter().find_map(|site| self.sites.get(site).copied())
             }

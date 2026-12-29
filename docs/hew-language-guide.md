@@ -1112,7 +1112,9 @@ fn main() {
 Use `for (key, value) in m` to iterate paired entries directly, or
 `m.into_iter()` to obtain a `HashMapIter<K, V>` cursor. Both retain the table
 and keep a slot position. Later changes to `m` do not change that cursor.
-Iteration order is unspecified.
+Iteration order is unspecified. It repeats from run to run, unless a map met
+keys chosen to collide: it then rearranges itself in a way nobody outside the
+program can predict.
 
 `HashMap<K, V>` implements the ordinary `IntoIterator` trait with
 `Item = (K, V)` and `IntoIter = HashMapIter<K, V>`, so it also works with
@@ -2167,6 +2169,15 @@ actor Counter {
 
 Reference and assign state fields by bare name — there is no field prefix. State persists across invocations. Keep handler param names distinct from field names (shadowing is an error). Inside an actor body, `self` as a value is the actor's own handle, of type `Self`, which is the actor itself; `self.field` accesses its state.
 
+### Limit an actor's heap with #[max_heap]
+
+`#[max_heap(N)]` on an actor declaration limits the managed values the actor
+owns to `N` bytes: its state, its collections, its temporaries and the values
+held by its tasks, generators and streams. An allocation past the limit faults
+the handler with `HeapExceeded`. A forked call that is still running counts
+against the budget, so an actor that forks calls in a loop should await some of
+them to pace itself.
+
 ### An actor is the type of its handle
 
 ```hew
@@ -2767,7 +2778,10 @@ prints what is holding it open, one line per actor with its handler and what
 it waits on, for example `hew:   Refresher#3 handler refresh: sleeping, wakes
 in 58m, 2 queued`. Ctrl-C starts an orderly stop and, while work remains,
 prints `hew: stopping; finishing 2 actors (no deadline). Signal again to end
-now.` Press it a second time to end the program at once.
+now.` Press it a second time to end the program at once. A program that only
+waits at a prompt, such as `io.read_line()`, ends on the first Ctrl-C: its
+`defer`s, closes and stop hooks run. A program that has called
+`os.wait_for_shutdown()` can still ask a question before it stops.
 
 **Deploying.** A platform ends a service that outlasts its grace period with
 SIGKILL, which skips every stop hook, so the whole stop has to fit inside the
@@ -3140,8 +3154,6 @@ actor Store {
 actor Front {
     let store: Store;
 
-    init(upstream: Store) { self.store = upstream; }
-
     #[on(stop)]
     fn wind() {
         match store.get() {
@@ -3152,7 +3164,7 @@ actor Front {
 }
 
 supervisor Service {
-    child front: Front wired_to: { upstream: store };
+    child front: Front wired_to: { store };
     child store: Store;
 }
 
@@ -3165,6 +3177,10 @@ fn main() {
 // stop front: its store still answers 7
 // stop store
 ```
+
+`wired_to: { store }` gives `front` the supervisor's `store` in its field of
+that name. Write `key: sibling` when the names differ; a key can also be a
+parameter of the child's `init`.
 
 `front` is declared first but starts after `store`, so it stops first. A
 child with a `stop:` clause is terminated when its bound passes; a child
@@ -5502,7 +5518,7 @@ fn main() {
 
 `count_ones`, `count_zeros`, `leading_zeros`, `trailing_zeros`, `swap_bytes`, `reverse_bits`, `rotate_left(n)` and `rotate_right(n)` are implemented at every integer width: `i8`, `i16`, `i32`, `i64`, `isize`, `u8`, `u16`, `u32`, `u64` and `usize`. `swap_bytes` on `i8`/`u8` is the identity (a one-byte value has no other byte to swap with). `wrapping_add`/`sub`/`mul`, `saturating_add`/`sub`/`mul` and `checked_add`/`sub`/`mul` are implemented at every width too; `checked_add`/`sub`/`mul` return `Option<T>` and `saturating_mul` is built from an overflow-checked multiply plus a saturating select (no native saturating-multiply instruction exists).
 
-`f64` also has classification and bit methods: `to_bits() -> u64`, `is_nan()`, `is_finite()`, `is_infinite()`, `is_sign_negative()`, and `abs()` (equivalent to `math.abs`). `math.from_bits(bits)` is the inverse of `.to_bits()`.
+`f64` also has classification and bit methods: `to_bits() -> u64`, `is_nan()`, `is_finite()`, `is_infinite()`, `is_sign_negative()`, and `abs()` (equivalent to `math.abs`). `math.from_bits(bits)` is the inverse of `.to_bits()`. Every NaN reads as one value: `to_bits()` returns `0x7FF8000000000000` for it and `is_sign_negative()` is false.
 
 ### std.iter — lazy iterator combinators
 
@@ -5588,8 +5604,8 @@ strict ordering and may keep private mutable state inferred from its body.
 For descending integer order, use `sort.sort_by(values, |a, b| a > b)`.
 
 Floats retain their ordinary partial ordering and do not satisfy `Ord`.
-`math.total_cmp(a, b)` returns -1, 0 or 1 in IEEE 754 total order: negative zero
-precedes positive zero, and NaN signs and payloads participate in the ordering.
+`math.total_cmp(a, b)` returns -1, 0 or 1 in a total order: negative zero
+precedes positive zero, and NaN follows every other value and equals itself.
 Use the explicit comparator above when sorting floats in this order.
 
 ### std.random — pseudo-random number generation
@@ -6082,10 +6098,10 @@ fn main() {
 ### Floating-point fields use bitwise (total) equality
 
 Structural equality over a float field is **bitwise**, not IEEE numeric. The
-compiler compares the raw bit patterns of the two floats, so:
+compiler compares the bit patterns that `to_bits()` returns, so:
 
-- it is **reflexive**: `x == x` holds for every value, including `NaN`. Two
-  `NaN` values compare _equal_ when their bit patterns are identical.
+- it is **reflexive**: `x == x` holds for every value, including `NaN`. Every
+  `NaN` has the same bits, so any two compare _equal_.
 - `+0.0` and `-0.0` are **distinct** (their bit patterns differ), so a record
   holding `+0.0` is not equal to one holding `-0.0`.
 
@@ -6107,7 +6123,7 @@ fn main() {
     // Structural `==` over a record is bitwise/total.
     let a = Vec2 { x: nan, y: 1.0 };
     let b = Vec2 { x: nan, y: 1.0 };
-    println(a == b); // true   (identical bit patterns, reflexive)
+    println(a == b); // true   (every NaN has the same bits)
     let pz = Vec2 { x: 0.0, y: 0.0 };
     let nz = Vec2 { x: -0.0, y: 0.0 };
     println(pz == nz); // false  (+0.0 and -0.0 differ in bits)
@@ -6958,6 +6974,27 @@ Every call starts. The first success cancels the other producers and
 waits for their cleanup before returning. If every call fails, `Err`
 contains every error in failure order. Empty input returns `.Err([])`.
 A producer fault propagates through the enclosing scope.
+
+To send a second request only when the first is slow, pass `stagger`. The calls
+then start in order, each one that long after the last, or as soon as a running
+call fails. Calls that have not started when one succeeds never run:
+
+```hew
+import std.concurrency;
+
+fn ask(name: string, delay: duration) -> Result<string, string> {
+    sleep(delay);
+    .Ok(name)
+}
+
+fn main() {
+    let calls: Vec<fn[send, suspends]() -> Result<string, string>> = [|| ask("near", 2s), || ask("far", 5ms)];
+    match concurrency.first_ok(calls, stagger: 50ms) {
+        .Ok(name) => println(name), // far
+        .Err(_) => println("no server answered"),
+    }
+}
+```
 
 ### Deadlines for calls and I/O
 

@@ -1,0 +1,27 @@
+[[case]]
+id = "generator-send-late-type-reject"
+intent = "A value whose type is inferred after the yield it is alive at counts with its final type, and one coercion in a generic function is checked for each instance whichever call comes first."
+source = "cases/generator-send-late-type-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 33
+column = 18
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 51
+column = 18
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 62
+column = 14
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 63
+column = 14

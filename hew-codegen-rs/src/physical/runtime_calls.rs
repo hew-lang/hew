@@ -1450,10 +1450,17 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             M::Fmod => Some("fmod"),
             _ => None,
         };
-        let arguments = transfers
+        let mut arguments = transfers
             .iter()
             .map(|transfer| self.load(argument_source(transfer), "math.argument"))
             .collect::<CodegenResult<Vec<_>>>()?;
+        if let (M::Copysign, Some(sign)) = (kind, arguments.get_mut(1)) {
+            let bits = observed_float_bits(self.ctx, &self.builder, sign.into_float_value())?;
+            *sign = self
+                .builder
+                .build_bit_cast(bits, self.ctx.f64_type(), "math.sign")
+                .llvm_ctx("read the sign operand")?;
+        }
         if arguments.is_empty() {
             return Err(CodegenError::FailClosed(
                 "physical math intrinsic lacks its operand".into(),
@@ -1519,34 +1526,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         };
         let arguments: Vec<BasicMetadataValueEnum<'ctx>> =
             arguments.into_iter().map(Into::into).collect();
-        let mut value = self.runtime_call_value(declaration, &arguments, "math.result")?;
-        if matches!(kind, M::MinF64 | M::MaxF64) {
-            // Of two NaNs the second comes back exactly. LLVM leaves which
-            // NaN `minimumnum` returns to the target, and its expansion and
-            // its constant folding disagree.
-            let (
-                BasicMetadataValueEnum::FloatValue(first),
-                BasicMetadataValueEnum::FloatValue(second),
-            ) = (arguments[0], arguments[1])
-            else {
-                return Err(CodegenError::FailClosed(
-                    "float min or max operands are not floats".into(),
-                ));
-            };
-            let first_nan = self
-                .builder
-                .build_float_compare(FloatPredicate::UNO, first, first, "math.first_nan")
-                .llvm_ctx("test the first float operand for NaN")?;
-            value = self
-                .builder
-                .build_select(
-                    first_nan,
-                    second,
-                    value.into_float_value(),
-                    "math.nan_second",
-                )
-                .llvm_ctx("return the second operand after a NaN first")?;
-        }
+        let value = self.runtime_call_value(declaration, &arguments, "math.result")?;
         if failure.is_some() {
             return Err(CodegenError::FailClosed(
                 "infallible math intrinsic carries a failure edge".into(),
@@ -1957,10 +1937,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         // `build_int_z_extend` above).
         let bool_ty = llvm_type(self.ctx, &self.slot_layout(result)?.repr)?.into_int_type();
         let value: BasicValueEnum<'ctx> = match op {
-            FloatMethodOp::ToBits => self
-                .builder
-                .build_bit_cast(receiver, self.ctx.i64_type(), "float_method.to_bits")
-                .llvm_ctx("reinterpret f64 bits as u64")?,
+            FloatMethodOp::ToBits => observed_float_bits(self.ctx, &self.builder, receiver)?.into(),
             FloatMethodOp::IsNan => {
                 let truth = self
                     .builder
@@ -2053,13 +2030,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .into()
             }
             FloatMethodOp::IsSignNegative => {
-                // The raw sign bit, not a value classification: a negative
-                // NaN's sign bit is still set, matching Rust's semantics.
-                let bits = self
-                    .builder
-                    .build_bit_cast(receiver, self.ctx.i64_type(), "float_method.sign_bits")
-                    .llvm_ctx("reinterpret f64 bits as i64 for the sign test")?
-                    .into_int_value();
+                let bits = observed_float_bits(self.ctx, &self.builder, receiver)?;
                 let truth = self
                     .builder
                     .build_int_compare(

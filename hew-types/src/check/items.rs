@@ -895,6 +895,18 @@ impl Checker {
             .cloned()
             .unwrap_or_default();
         for (key, sibling) in bindings {
+            if !self.takes_spawn_key(identity, &key) {
+                let at = child
+                    .wired_to
+                    .iter()
+                    .flatten()
+                    .position(|(written, _)| *written == key)
+                    .and_then(|index| child.wired_labels.get(index))
+                    .map_or(&child.span, |label| &label.span);
+                self.report_error(TypeErrorKind::SupervisorError { subkind: SupervisorErrorKind::WiredToTypeMismatch }, at,
+                format!("E_SUPERVISOR_WIRED_TO_TYPE_MISMATCH: `{identity}` has no spawn field or `init` parameter `{key}`"));
+                continue;
+            }
             let target = &sd.children[sibling];
             let sibling_ty = self
                 .expr_types
@@ -906,13 +918,6 @@ impl Checker {
             } else {
                 sibling_ty
             };
-            if !self
-                .constructor_signature(identity)
-                .is_some_and(|signature| signature.param_names.contains(&key))
-            {
-                self.report_error(TypeErrorKind::SupervisorError { subkind: SupervisorErrorKind::WiredToTypeMismatch }, &child.span,
-                format!("E_SUPERVISOR_WIRED_TO_TYPE_MISMATCH: `{identity}.init` has no parameter `{key}`"));
-            }
             typed_arguments.insert(args.len(), sibling_ty);
             args.push((
                 Ident::new(&key),
@@ -978,6 +983,18 @@ impl Checker {
             }
         }
         handle
+    }
+
+    /// Whether a spawn of `identity` can name `key`. A field `init` sets is
+    /// named here too, because the spawn rules explain that refusal.
+    fn takes_spawn_key(&self, identity: &str, key: &str) -> bool {
+        self.actor_spawn_args
+            .get(identity)
+            .is_some_and(|keys| keys.iter().any(|known| known.name.as_str() == key))
+            || self
+                .actor_deferred_fields
+                .get(identity)
+                .is_some_and(|fields| fields.iter().any(|field| field == key))
     }
 
     /// A restart retains the actual argument values. The declaration must
@@ -1281,7 +1298,7 @@ impl Checker {
     /// written; a `-> Result<T, E>` return is a value the body produces.
     fn check_function_block(&mut self, fd: &FnDecl, block_expected: Option<&Ty>) -> Ty {
         let generator_captures =
-            (fd.is_generator && !self.in_receive_fn).then(|| self.begin_generator_captures());
+            (fd.is_generator && !self.in_receive_fn).then(|| self.begin_generator_captures(true));
         let actual = self.check_block(&fd.body, block_expected);
         if let (Some(previous), Some(declaration)) = (generator_captures, self.checking_declaration)
         {
@@ -3569,9 +3586,7 @@ impl Checker {
     }
 
     /// Refuse an impl for a type that methods cannot be attached to yet: a
-    /// function, unit or trait-object type, or one that is or holds `instant`,
-    /// which is an `i64` once checked and so could not be told from it. Returns
-    /// whether it was refused.
+    /// function, unit or trait-object type. Returns whether it was refused.
     fn refuse_impl_receiver(&mut self, id: &ImplDecl) -> bool {
         let resolved = self.resolve_impl_target(id);
         let target = self.normalize_for_use(&resolved);
@@ -3587,16 +3602,6 @@ impl Checker {
                 format!("type Holder {{ value: {shown}; }}"),
             ),
             Ty::Unit => ("the unit type", "type Marker {}".to_string()),
-            Ty::Named {
-                head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
-                ..
-            } if id.trait_bound.is_some() => {
-                ("`instant`", "type Deadline { at: instant; }".to_string())
-            }
-            _ if target.any_child(&Ty::contains_instant) => (
-                "types that hold `instant`",
-                format!("type Deadline {{ at: {shown}; }}"),
-            ),
             _ => return false,
         };
         let (subject, action) = if id.trait_bound.is_some() {

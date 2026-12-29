@@ -667,6 +667,46 @@ supervisor Shop(seed: Ledger<i64>) {{ {declaration} }}
 }
 
 #[test]
+fn supervisor_wiring_follows_the_spawn_rules_for_fields() {
+    let check = |supervisor: &str| {
+        check_source(&format!(
+            r"
+actor Db {{ receive fn get() -> i64 {{ 1 }} }}
+actor Other {{ receive fn get() -> i64 {{ 1 }} }}
+actor Store {{ let db: Db; receive fn get() -> i64 {{ 1 }} }}
+actor Late {{ let db: Db; init(source: Db) {{ self.db = source; }} }}
+{supervisor}
+"
+        ))
+    };
+    let mismatch = TypeErrorKind::SupervisorError {
+        subkind: SupervisorErrorKind::WiredToTypeMismatch,
+    };
+    for accepted in [
+        "supervisor App { child store: Store wired_to: { db }; child db: Db; }",
+        "supervisor App { child db: Db; children stores: Store wired_to: { db }; }",
+    ] {
+        let output = check(accepted);
+        assert!(output.errors.is_empty(), "{accepted}: {:#?}", output.errors);
+    }
+    for (refused, expected) in [
+        ("supervisor App { child o: Other; child store: Store wired_to: { db: o }; }", &mismatch),
+        ("supervisor App { child o: Other; children stores: Store wired_to: { db: o }; }", &mismatch),
+        ("supervisor App { child db: Db; child store: Store wired_to: { source: db }; }", &mismatch),
+        ("supervisor App { child db: Db; children stores: Store wired_to: { source: db }; }", &mismatch),
+        ("supervisor App(d: Db) { child db: Db; child store: Store { db: d } wired_to: { db }; }", &TypeErrorKind::SpawnArgDuplicate),
+        ("supervisor App { child db: Db; child late: Late wired_to: { db, source: db }; }", &TypeErrorKind::InvalidOperation),
+    ] {
+        let output = check(refused);
+        assert!(
+            output.errors.iter().any(|error| error.kind == *expected),
+            "{refused}: {:#?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
 fn supervisor_wiring_does_not_capture_source_configuration_names() {
     let output = check_source(
         r"

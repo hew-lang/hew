@@ -918,6 +918,7 @@ fn classify_uncached(
         | ResolvedTy::Bool
         | ResolvedTy::Char
         | ResolvedTy::Duration
+        | ResolvedTy::Instant
         | ResolvedTy::Unit
         | ResolvedTy::Never => bits,
         ResolvedTy::String | ResolvedTy::Bytes => cow_retain,

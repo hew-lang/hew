@@ -165,7 +165,7 @@ pub(crate) fn refusals(
                 continue;
             };
             let site = match &block.terminator_provenance {
-                crate::Provenance::Site(site) => Some(*site),
+                crate::Provenance::Site(site) | crate::Provenance::Pattern(site) => Some(*site),
                 crate::Provenance::Derived(sites) => sites.first().copied(),
                 crate::Provenance::Synthesized => None,
             };
@@ -229,7 +229,7 @@ pub(crate) fn seat_overwrite_refusals(
                 continue;
             }
             let site = match &op.provenance {
-                crate::Provenance::Site(site) => Some(*site),
+                crate::Provenance::Site(site) | crate::Provenance::Pattern(site) => Some(*site),
                 crate::Provenance::Derived(sites) => sites.first().copied(),
                 crate::Provenance::Synthesized => None,
             };

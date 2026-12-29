@@ -24,7 +24,9 @@ impl SemModule {
                 let mut sites = BTreeSet::new();
                 let mut add = |provenance: &Provenance| {
                     let ids: &[hew_hir::SiteId] = match provenance {
-                        Provenance::Site(site) => std::slice::from_ref(site),
+                        Provenance::Site(site) | Provenance::Pattern(site) => {
+                            std::slice::from_ref(site)
+                        }
                         Provenance::Derived(sites) => sites,
                         Provenance::Synthesized => &[],
                     };

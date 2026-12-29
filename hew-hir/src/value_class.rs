@@ -432,6 +432,7 @@ fn collect_named_type_components(ty: &ResolvedTy, components: &mut Vec<NamedType
         | ResolvedTy::Bytes
         | ResolvedTy::CancellationToken
         | ResolvedTy::Duration
+        | ResolvedTy::Instant
         | ResolvedTy::Unit
         | ResolvedTy::Never
         // A structural type parameter is abstract, not a named user type, so

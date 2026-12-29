@@ -25,6 +25,8 @@ mod select;
 #[path = "physical_suspend_shape_tests.rs"]
 mod suspend_shape;
 
+use hew_cabi::hash_policy::{hash_bytes, mix, HASH_STATE};
+
 type HashCallback = unsafe extern "C" fn(*const c_void, *mut u64, *mut *mut c_void) -> i32;
 type EqCallback =
     unsafe extern "C" fn(*const c_void, *const c_void, *mut bool, *mut *mut c_void) -> i32;
@@ -231,7 +233,7 @@ fn callbacks<'ctx>(
 }
 
 fn hash<T>(callback: &JitFunction<'_, HashCallback>, value: &T) -> u64 {
-    let mut output = 0xfeedface;
+    let mut output = HASH_STATE;
     let mut fault = std::ptr::dangling_mut::<c_void>();
     // SAFETY: callers select a callback matching T's physical representation.
     let status = unsafe {
@@ -264,7 +266,7 @@ fn equal<T>(callback: &JitFunction<'_, EqCallback>, lhs: &T, rhs: &T) -> bool {
 }
 
 #[test]
-fn scalar_float_keys_have_total_bitwise_equality_and_coherent_hashes() {
+fn scalar_float_keys_separate_signed_zeros_and_share_one_nan() {
     for optimized in [false, true] {
         let physical = physical("fn main() { let values: HashMap<f64, i64> = HashMap.new(); }");
         let ctx = Context::create();
@@ -272,13 +274,16 @@ fn scalar_float_keys_have_total_bitwise_equality_and_coherent_hashes() {
         let engine = engine(&llvm, optimized);
         let (hash_fn, eq_fn) = callbacks(&engine, &physical, &ResolvedTy::F64);
         let nan = f64::from_bits(0x7ff8_0000_0000_0042);
-        let other_nan = f64::from_bits(0x7ff8_0000_0000_0043);
-        for value in [0.0, -0.0, 1.5, f64::INFINITY, nan] {
+        let other_nan = f64::from_bits(0xfff8_0000_0000_0000);
+        for value in [0.0, -0.0, 1.5, f64::INFINITY] {
             assert!(equal(&eq_fn, &value, &value));
             assert_eq!(hash(&hash_fn, &value), value.to_bits());
         }
         assert!(!equal(&eq_fn, &0.0, &-0.0));
-        assert!(!equal(&eq_fn, &nan, &other_nan));
+        assert!(equal(&eq_fn, &nan, &other_nan));
+        for value in [nan, other_nan] {
+            assert_eq!(hash(&hash_fn, &value), 0x7ff8_0000_0000_0000);
+        }
     }
 }
 
@@ -405,7 +410,7 @@ fn counted_strings_and_byte_regions_ignore_owner_identity() {
             len: 0,
         };
         assert!(equal(&bytes_eq, &empty, &empty));
-        assert_eq!(hash(&bytes_hash, &empty), FNV_OFFSET);
+        assert_eq!(hash(&bytes_hash, &empty), hash_bytes(HASH_STATE, &[]));
     }
 }
 
@@ -768,8 +773,7 @@ fn selected_vector_hash_and_equality_walk_live_elements_and_active_fields() {
         assert!(equal(&variant_eq, &[1u64, 3], &[1u64, 99]));
         // The tag is mixed first, then the active arm's payload. Bytes past the
         // one-byte tag and an inactive payload never reach the hash.
-        let mix = |state: u64, value: u64| (state ^ value).wrapping_mul(FNV_PRIME);
-        assert_eq!(hash(&variant_hash, &[0u64, 3]), mix(mix(FNV_OFFSET, 0), 3));
+        assert_eq!(hash(&variant_hash, &[0u64, 3]), mix(mix(HASH_STATE, 0), 3));
         assert_eq!(
             hash(&variant_hash, &[0xaaaa_aaaa_aaaa_aa00u64, 3]),
             hash(&variant_hash, &[0u64, 3])
@@ -778,7 +782,7 @@ fn selected_vector_hash_and_equality_walk_live_elements_and_active_fields() {
             hash(&variant_hash, &[0u64, 3]),
             hash(&variant_hash, &[0u64, 4])
         );
-        assert_eq!(hash(&variant_hash, &[1u64, 3]), mix(FNV_OFFSET, 1));
+        assert_eq!(hash(&variant_hash, &[1u64, 3]), mix(HASH_STATE, 1));
         assert_eq!(
             hash(&variant_hash, &[1u64, 3]),
             hash(&variant_hash, &[1u64, 99])
@@ -817,34 +821,12 @@ fn fieldless_enum_keys_hash_and_compare_by_tag_alone() {
         }
         let engine = engine(&llvm, optimized);
         let (hash_fn, eq_fn) = callbacks(&engine, &physical, &color);
-        let mix = |state: u64, value: u64| (state ^ value).wrapping_mul(FNV_PRIME);
         for tag in 0u8..3 {
-            assert_eq!(hash(&hash_fn, &tag), mix(FNV_OFFSET, u64::from(tag)));
+            assert_eq!(hash(&hash_fn, &tag), mix(HASH_STATE, u64::from(tag)));
             for other in 0u8..3 {
                 assert_eq!(equal(&eq_fn, &tag, &other), tag == other);
             }
         }
-    }
-}
-
-/// A fieldless enum's hash, `(FNV_OFFSET ^ tag) * FNV_PRIME`, is a bijection
-/// on the low `k` bits of the tag for every `k`: xor with a constant is, and
-/// so is multiplication by an odd number modulo `2^k`. Distinct tags below a
-/// power-of-two capacity therefore take distinct home slots, so lookups in a
-/// table at least as large as the enum never collide.
-#[test]
-fn fieldless_enum_tags_take_distinct_home_slots() {
-    use hew_cabi::hash_policy::home_slot;
-    assert_eq!(FNV_PRIME % 2, 1);
-    let mut cap = hew_cabi::hash_policy::INITIAL_CAPACITY;
-    while cap <= 1 << 12 {
-        let mut seen = vec![false; cap];
-        for tag in 0..cap as u64 {
-            let slot = home_slot((FNV_OFFSET ^ tag).wrapping_mul(FNV_PRIME), cap);
-            assert!(!seen[slot], "tag {tag} collides at capacity {cap}");
-            seen[slot] = true;
-        }
-        cap *= 2;
     }
 }
 

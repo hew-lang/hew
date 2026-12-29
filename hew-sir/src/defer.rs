@@ -416,7 +416,7 @@ pub(crate) fn source_refusals(
             let block = &function.blocks[suspension.block.0 as usize];
             let source_span = |provenance: &crate::Provenance, allow_scope_exit: bool| {
                 let site = match provenance {
-                    crate::Provenance::Site(site) => *site,
+                    crate::Provenance::Site(site) | crate::Provenance::Pattern(site) => *site,
                     crate::Provenance::Derived(sites) => *sites.first()?,
                     crate::Provenance::Synthesized => return None,
                 };

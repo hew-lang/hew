@@ -1072,7 +1072,9 @@ impl Checker {
             // An actor is the type of its handle, so an actor handle's
             // canonical key is the actor's own nominal, never a builtin
             // presentation name.
-            if builtin.is_collection() || matches!(builtin, BuiltinType::Generator) {
+            if builtin.is_collection()
+                || matches!(builtin, BuiltinType::Generator | BuiltinType::Instant)
+            {
                 return Some(builtin.canonical_name().to_string());
             }
         }
@@ -1112,7 +1114,9 @@ impl Checker {
             return Self::canonical_primitive_or_builtin_key(&prim);
         }
         if let Some(builtin) = crate::lookup_builtin_type(name) {
-            if builtin.is_collection() || matches!(builtin, BuiltinType::Generator) {
+            if builtin.is_collection()
+                || matches!(builtin, BuiltinType::Generator | BuiltinType::Instant)
+            {
                 return Some(builtin.canonical_name().to_string());
             }
         }

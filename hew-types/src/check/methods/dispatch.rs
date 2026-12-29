@@ -1324,39 +1324,6 @@ impl Checker {
                 },
                 _,
             ) if !trait_method => self.check_weak_method(type_args, method, args, span),
-            // instant receiver methods (`.elapsed()`, `.duration_since()`) are
-            // declared in the `impl instant` block in `std/builtins.hew` with
-            // monomorphic `#[extern_symbol(hew_instant_*)]` annotations, mirroring
-            // the `Ty::Duration` arm below. `instant` is i64-backed at the MIR
-            // boundary, so the receiver lowers as a bare `i64` nanos timestamp.
-            (
-                Ty::Named {
-                    head: crate::TypeHead::Builtin(BuiltinType::Instant),
-                    ..
-                },
-                _,
-            ) => {
-                if let Some(ret_ty) = self.dispatch_monomorphic_extern_symbol_method(
-                    "instant",
-                    &[],
-                    method,
-                    args,
-                    span,
-                    &receiver_ty,
-                ) {
-                    return ret_ty;
-                }
-                for arg in args {
-                    let (expr, sp) = arg.expr();
-                    self.synthesize(expr, sp);
-                }
-                self.report_error(
-                    TypeErrorKind::UndefinedMethod,
-                    span,
-                    format!("no method `{method}` on `instant`"),
-                );
-                Ty::Error
-            }
             // bytes methods are declared in `std/io.hew` with monomorphic
             // `#[extern_symbol]` annotations over the current Vec<i32>-backed
             // bytes ABI.
@@ -1395,6 +1362,33 @@ impl Checker {
                 self.check_primitive_receiver_method_fallback(
                     &Ty::Duration,
                     "`duration`",
+                    method,
+                    args,
+                    span,
+                )
+            }
+            // `instant` methods come from `impl instant` in `std/builtins.hew`,
+            // then from the program's trait impls.
+            (
+                Ty::Named {
+                    head: crate::TypeHead::Builtin(BuiltinType::Instant),
+                    ..
+                },
+                _,
+            ) => {
+                if let Some(ret_ty) = self.dispatch_monomorphic_extern_symbol_method(
+                    "instant",
+                    &[],
+                    method,
+                    args,
+                    span,
+                    &receiver_ty,
+                ) {
+                    return ret_ty;
+                }
+                self.check_primitive_receiver_method_fallback(
+                    &Ty::instant(),
+                    "`instant`",
                     method,
                     args,
                     span,
@@ -1633,15 +1627,7 @@ impl Checker {
             // rows. Scoped to `f64`: `RuntimeValueKind` has no `F32` kind yet.
             (resolved, method)
                 if resolved.materialize_literal_defaults() == Ty::F64
-                    && matches!(
-                        method,
-                        "to_bits"
-                            | "is_nan"
-                            | "is_finite"
-                            | "is_infinite"
-                            | "is_sign_negative"
-                            | "abs"
-                    ) =>
+                    && float_method(method).is_some() =>
             {
                 if receiver_ty.is_numeric_literal() {
                     return self.defer_numeric_method(
@@ -1658,41 +1644,7 @@ impl Checker {
                     self.synthesize(expr, sp);
                 }
                 self.check_arity(args, 0, &format!("`{method}`"), span);
-                let (family, ret_ty) = match method {
-                    "to_bits" => (
-                        crate::runtime_call::RuntimeCallFamily::FloatMethod(FloatMethodOp::ToBits),
-                        Ty::U64,
-                    ),
-                    "is_nan" => (
-                        crate::runtime_call::RuntimeCallFamily::FloatMethod(FloatMethodOp::IsNan),
-                        Ty::Bool,
-                    ),
-                    "is_finite" => (
-                        crate::runtime_call::RuntimeCallFamily::FloatMethod(
-                            FloatMethodOp::IsFinite,
-                        ),
-                        Ty::Bool,
-                    ),
-                    "is_infinite" => (
-                        crate::runtime_call::RuntimeCallFamily::FloatMethod(
-                            FloatMethodOp::IsInfinite,
-                        ),
-                        Ty::Bool,
-                    ),
-                    "is_sign_negative" => (
-                        crate::runtime_call::RuntimeCallFamily::FloatMethod(
-                            FloatMethodOp::IsSignNegative,
-                        ),
-                        Ty::Bool,
-                    ),
-                    "abs" => (
-                        crate::runtime_call::RuntimeCallFamily::MathIntrinsic(
-                            crate::runtime_call::MathIntrinsic::AbsF64,
-                        ),
-                        Ty::F64,
-                    ),
-                    _ => unreachable!("method matched the guard above"),
-                };
+                let (family, ret_ty) = float_method(method).expect("the guard found the method");
                 self.record_runtime_method_family_rewrite(span, family);
                 ret_ty
             }

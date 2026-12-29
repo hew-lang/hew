@@ -1,0 +1,29 @@
+// A staggered `first_ok` starts each operation one interval after the last,
+// or as soon as a running one fails, and never starts what it does not need.
+import std.concurrency;
+
+fn attempt(name: string, start: instant, wait: duration, answer: Result<string, string>) -> Result<string, string> {
+    println(f"  {name} starts at {start.elapsed().millis()}ms");
+    sleep(wait);
+    answer
+}
+
+fn report(title: string, plan: Vec<(string, duration, bool)>) {
+    println(title);
+    let start = instant.now();
+    var calls: Vec<fn[send, suspends]() -> Result<string, string>> = [];
+    for (name, wait, succeeds) in plan {
+        let answer: Result<string, string> = if succeeds { .Ok(name) } else { .Err(name) };
+        calls.push(|| attempt(name, start, wait, answer));
+    }
+    let outcome = concurrency.first_ok(calls, stagger: 100ms);
+    println(f"  {outcome:?} at {start.elapsed().millis()}ms");
+}
+
+fn main() {
+    report("quick answer", [("a", 30ms, true), ("b", 0ms, true)]);
+    report("slow first", [("a", 1s, true), ("b", 20ms, true), ("c", 0ms, true)]);
+    report("fast failures", [("a", 10ms, false), ("b", 5ms, false), ("c", 5ms, true)]);
+    report("failure while others run", [("a", 150ms, false), ("b", 500ms, true), ("c", 10ms, true)]);
+    report("all fail", [("a", 10ms, false), ("b", 10ms, false)]);
+}

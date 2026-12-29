@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-group-restart-new-failure-charged"
+intent = "A crash that widens a pending group restart to a role it had not taken, or a crash of a replacement it started, is a new failure and charges the budget: at intensity 1 the group gives up and its parent restarts it whole."
+source = "cases/supervisor-group-restart-new-failure-charged.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+
+[case.expected]
+stdout = "Widen: d starts 2, winding answers true\nReplace: d starts 2, b answers true\n"
+exit = 0

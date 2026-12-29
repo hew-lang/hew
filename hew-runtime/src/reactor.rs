@@ -896,6 +896,19 @@ pub(crate) fn stdin_slot() -> Arc<Slot> {
     Arc::clone(STDIN_SLOT.get_or_init(|| Arc::new(new_slot(STDIN_HANDLE, IoObject::Stdin))))
 }
 
+/// The forked tasks whose only move is input to a read of standard input.
+pub(crate) fn tasks_waiting_for_stdin() -> Vec<crate::program_end::observer::Owner> {
+    let queued: Vec<_> = STDIN_SLOT.get().map_or_else(Vec::new, |slot| {
+        let state = slot.state.lock_or_recover();
+        state.readers.queue.iter().cloned().collect()
+    });
+    // A task dropped here may take the slot's lock, so it is released first.
+    queued
+        .iter()
+        .filter_map(|operation| crate::async_io::net::parked_stdin_task(operation))
+        .collect()
+}
+
 /// Hand new standard input to its waiter. The Windows reader thread is the
 /// readiness source for its slot; on every platform, `hew_stdin_unread` is
 /// too, waking a reader that found the buffer empty before the input returned.
@@ -994,9 +1007,38 @@ pub(crate) fn drain_is_idle() -> bool {
     WAITERS.load(Ordering::SeqCst) == 0
 }
 
-/// Whether any operation, the process root's included, waits on readiness.
+/// Whether any operation, the process root's included, waits on readiness that
+/// can still hold the program open. A wait for standard input cannot once a
+/// signal asked the program to stop, unless the program waits for shutdown
+/// itself (HEW-SPEC-2026 §5.9.3).
 pub(crate) fn has_waiters() -> bool {
-    !drain_is_idle() || ROOT_WAITERS.load(Ordering::SeqCst) != 0
+    waiter_count() != 0 && !(crate::program_end::signal_releases_stdin() && waits_only_for_stdin())
+}
+
+pub(crate) fn waiter_count() -> usize {
+    WAITERS.load(Ordering::SeqCst) + ROOT_WAITERS.load(Ordering::SeqCst)
+}
+
+/// Whether every waiting operation is a read of standard input that has no
+/// input to take. A reader leaves the queue before it stops counting, and
+/// joins the queue before it counts, so the count is read on both sides.
+fn waits_only_for_stdin() -> bool {
+    let before = waiter_count();
+    let queued = queued_stdin_reads();
+    queued != 0 && before == queued && waiter_count() == queued
+}
+
+/// Reads of standard input that wait for input: none while a woken reader has
+/// yet to look.
+pub(crate) fn queued_stdin_reads() -> usize {
+    STDIN_SLOT.get().map_or(0, |slot| {
+        let state = slot.state.lock_or_recover();
+        if state.readers.front_woken {
+            0
+        } else {
+            state.readers.queue.len()
+        }
+    })
 }
 
 /// The reactor is ticking the process wheel: a timer it collected may still
@@ -1264,11 +1306,6 @@ static LOOP_TURNS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(test)]
 pub(crate) fn loop_turns_for_test() -> usize {
     LOOP_TURNS.load(Ordering::SeqCst)
-}
-
-#[cfg(test)]
-pub(crate) fn waiter_count() -> usize {
-    WAITERS.load(Ordering::SeqCst)
 }
 
 #[cfg(test)]

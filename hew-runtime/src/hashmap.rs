@@ -15,6 +15,7 @@ use core::ptr;
 use std::sync::atomic::{fence, AtomicUsize, Ordering};
 
 use crate::release_walker::{self, HewReleaseCursor, ReleaseItem};
+use hew_cabi::hash_policy::HASH_STATE;
 pub(crate) use hew_cabi::hash_policy::INITIAL_CAPACITY as LAYOUT_INIT_CAP;
 use hew_cabi::map::{HewMapKeyEqThunk, HewMapKeyHashThunk, HewMapKeyLayout, HewValueLayout};
 use hew_cabi::vec::{HewTypeOwnershipKind, HewVec};
@@ -26,19 +27,19 @@ mod zero_sized_tests;
 /// Invoke a borrowed hash callback without reading its result on failure.
 unsafe fn key_hash(
     hash: HewMapKeyHashThunk,
+    state: u64,
     key: *const c_void,
     fault_out: *mut *mut c_void,
 ) -> Result<u64, i32> {
-    let mut out = core::mem::MaybeUninit::uninit();
+    let mut out = state;
     // SAFETY: Caller supplies a writable fault output with no live fault owner.
     unsafe { fault_out.write(ptr::null_mut()) };
     // SAFETY: Key matches the descriptor; both callback outputs are writable.
-    let status = unsafe { hash(key, out.as_mut_ptr(), fault_out) };
+    let status = unsafe { hash(key, &raw mut out, fault_out) };
     if status != 0 {
         return Err(status);
     }
-    // SAFETY: status zero initializes the callback's scalar result.
-    Ok(unsafe { out.assume_init() })
+    Ok(out)
 }
 
 /// Invoke borrowed equality without reading its result on failure.
@@ -128,6 +129,9 @@ pub struct HewLayoutHashMap {
     pub owners: AtomicUsize,
     /// Number of `TOMBSTONE` slots.
     pub tombstones: usize,
+    /// Where the hash of every key in this table starts: the public
+    /// `HASH_STATE`, or this process's secret once keys crowded the table.
+    pub hash_state: u64,
 }
 
 impl HewLayoutHashMap {
@@ -703,6 +707,7 @@ unsafe fn allocate_map(
                 key_layout,
                 val_layout,
                 tombstones: 0,
+                hash_state: HASH_STATE,
             },
         );
     }
@@ -809,6 +814,7 @@ unsafe fn copy_map(
     src: &HewLayoutHashMap,
     entries: *mut u8,
     cap: usize,
+    hash_state: u64,
 ) -> Result<*mut HewLayoutHashMap, i32> {
     crate::observe::record_collection_detach(
         src.len,
@@ -824,6 +830,7 @@ unsafe fn copy_map(
             cap,
             (src.key_offset, src.val_offset, src.stride, entries_align),
         );
+        (*cloned).hash_state = hash_state;
         let output = (*cloned).entries;
         for idx in 0..cap {
             let state = *slot_state(entries, idx, src.stride);
@@ -2045,11 +2052,16 @@ mod review_tests {
             for k in 0_i64..2 {
                 assert!(remove_i64(&mut map, k));
             }
-            // len=8, tombstones=2 -> insert 10 reaches threshold 11; insert 11 doubles to 32.
-            assert!(insert_i64(&mut map, 10, 10));
-            assert!(insert_i64(&mut map, 11, 11));
+            // len=8, tombstones=2 -> the insertion that finds 11 slots used doubles
+            // to 32. A key may reuse a tombstone, so up to three more fit first.
+            let mut next = 10;
+            while (*map).cap == LAYOUT_INIT_CAP {
+                assert!((*map).len + (*map).tombstones <= 11);
+                assert!(insert_i64(&mut map, next, next));
+                next += 1;
+            }
             assert_eq!((*map).cap, LAYOUT_INIT_CAP * 2);
-            assert_eq!(((*map).len, (*map).tombstones), (10, 0));
+            assert_eq!((*map).tombstones, 0);
             assert_slot_counts_exact(map);
 
             hew_hashmap_free_layout(map);

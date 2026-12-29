@@ -1,0 +1,96 @@
+// A record or tuple `match` copies each part once, for the arm that binds it:
+// a part no selected pattern binds is not copied, and the body may write the
+// value it matched on. Each value is read again afterwards, or it would move.
+
+type Item {
+    n: i64;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        println(f"clone {self.n}");
+        Item { n: self.n + 100 }
+    }
+}
+
+enum Slot {
+    Two(Item, Item);
+    Empty;
+}
+
+type Entry {
+    slot: Slot;
+    name: string;
+    n: i64;
+}
+
+fn once() {
+    let pair = (Item { n: 1 }, 1);
+    match pair {
+        (item, _) => println(f"once {item.n}"),
+    }
+    println(f"kept {pair.0.n}");
+}
+
+fn selected(tag: i64) {
+    let pair = (Item { n: 2 }, tag);
+    match pair {
+        (item, 1) => println(f"selected {item.n}"),
+        (_, _) => println("not bound"),
+    }
+    println(f"kept {pair.0.n}");
+}
+
+// Only the payload the pattern binds is copied.
+fn nested() {
+    let entry = Entry { slot: .Two(Item { n: 3 }, Item { n: 4 }), name: "a", n: 1 };
+    match entry {
+        Entry { slot: .Two(_, second), name, n: 1 } => println(f"nested {second.n} {name}"),
+        Entry { slot: .Two(_, _), name, n: _ } => println(f"two {name}"),
+        Entry { slot: .Empty, name, n: _ } => println(f"empty {name}"),
+    }
+    if let .Two(first, second) = entry.slot {
+        println(f"kept {first.n} {second.n}");
+    }
+}
+
+fn counted() {
+    let pair = (Rc.new(5), 1);
+    match pair {
+        (rc, 2) => println(f"two {rc.strong_count()}"),
+        (rc, _) => println(f"counted {rc.strong_count()}"),
+    }
+    println(f"kept {pair.0.strong_count()}");
+}
+
+fn written(start: i64) -> string {
+    let slot = if start > 0 {
+        Slot.Two(Item { n: start }, Item { n: start + 1 })
+    } else {
+        Slot.Empty
+    };
+    var entry = Entry { slot: slot, name: f"n{start}", n: start };
+    match entry {
+        Entry { slot: .Two(first, _), name, n: _ } => {
+            entry.slot = .Empty;
+            entry.name = f"{name} took {first.n}";
+        }
+        Entry { slot: .Empty, name, n: _ } => {
+            entry = Entry { slot: .Empty, name: f"{name} was empty", n: 0 };
+        }
+    }
+    match entry {
+        Entry { slot: .Empty, name, n } => f"{name} {n}",
+        Entry { slot: .Two(_, _), name: _, n: _ } => "still there",
+    }
+}
+
+fn main() {
+    once();
+    selected(1);
+    selected(2);
+    nested();
+    counted();
+    println(written(0));
+    println(written(7));
+}

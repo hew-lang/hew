@@ -12,6 +12,7 @@ use crate::set_last_error;
 
 use super::control::encode_registry_gossip_control;
 use super::handshake::supports_gossip;
+use super::outbox::Bound;
 use super::peer::{active_gossip_peers, authenticated_peer_node_id_for_conn};
 use super::send::claim_send;
 use super::{
@@ -123,7 +124,7 @@ fn send_registry_flush(
 ) {
     let mut sent = 0;
     while let Some(intent) = intents.get(sent) {
-        if send_registry_intent(mgr, conn_id, publication_token, intent) != 0 {
+        if send_registry_intent(mgr, conn_id, publication_token, intent, Bound::Sender) != 0 {
             // Re-park AT FRONT: a concurrent broadcast may have appended newer
             // frames to the entry while this drain ran; the unsent remainder
             // predates them, so it must go back ahead of them (FIFO).
@@ -210,11 +211,16 @@ fn park_pending_registry_flush(
     });
 }
 
+/// Queue one name for `conn_id`. The names published here bound a snapshot, so
+/// it is [`Bound::Sender`] and a large one does not count as a peer that fails
+/// to read. Nothing bounds how often a program changes its names, so a change
+/// is [`Bound::Peer`].
 pub(super) fn send_registry_intent(
     manager: &HewConnMgr,
     conn_id: c_int,
     publication: u64,
     intent: &RegistryGossipIntent,
+    bound: Bound,
 ) -> c_int {
     let Some(claim) = claim_send(manager, conn_id, Some(publication)) else {
         return -1;
@@ -249,12 +255,11 @@ pub(super) fn send_registry_intent(
         let latest = current(&name);
         encode_registry_gossip_control(&name, latest.unwrap_or(fallback_remove), latest.is_some())
     };
-    // The names published here bound these frames, so a large snapshot does not
-    // count as a peer that fails to read. A failed write retires the channel,
-    // and the successor takes a fresh snapshot. Failure to schedule is parked
-    // for retry.
+    // A failed write, like a peer that left too much unread, retires the
+    // channel, and the successor takes a fresh snapshot. Failure to schedule
+    // is parked for retry.
     if claim
-        .submit_admitted(intent.payload.name.len(), prepare, |_, _| {})
+        .submit_bounded(bound, intent.payload.name.len(), prepare)
         .is_ok()
     {
         0
@@ -365,7 +370,7 @@ pub(crate) unsafe fn hew_connmgr_broadcast_registry_gossip_displaced(
             park_pending_registry_flush(mgr_ref, conn_id, token, vec![intent.clone()], 0, false);
             continue;
         }
-        if send_registry_intent(mgr_ref, conn_id, token, &intent) == 0 {
+        if send_registry_intent(mgr_ref, conn_id, token, &intent, Bound::Peer) == 0 {
             success_count += 1;
         } else {
             park_pending_registry_flush(mgr_ref, conn_id, token, vec![intent.clone()], 0, false);

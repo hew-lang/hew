@@ -1,0 +1,11 @@
+[[case]]
+id = "float-one-nan"
+intent = "Every NaN reads as one value through its bits, sign, total order, structural equality, hashing and encoding, whichever operation, processor or optimisation level computed it, and signed zeros stay distinct."
+source = "cases/float-one-nan.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "1 true\n-1 1 nan nan\n"
+exit = 0

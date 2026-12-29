@@ -513,6 +513,7 @@ pub fn primitive_types() -> Vec<ResolvedTy> {
         ResolvedTy::Bytes,
         ResolvedTy::CancellationToken,
         ResolvedTy::Duration,
+        ResolvedTy::Instant,
         ResolvedTy::Unit,
         ResolvedTy::Never,
     ]
@@ -531,7 +532,9 @@ pub fn primitive_layout(
         ResolvedTy::I8 | ResolvedTy::U8 | ResolvedTy::Bool => scalars.integer_layout(8),
         ResolvedTy::I16 | ResolvedTy::U16 => scalars.integer_layout(16),
         ResolvedTy::I32 | ResolvedTy::U32 | ResolvedTy::Char => scalars.integer_layout(32),
-        ResolvedTy::I64 | ResolvedTy::U64 | ResolvedTy::Duration => scalars.integer_layout(64),
+        ResolvedTy::I64 | ResolvedTy::U64 | ResolvedTy::Duration | ResolvedTy::Instant => {
+            scalars.integer_layout(64)
+        }
         ResolvedTy::Isize | ResolvedTy::Usize => scalars.integer_layout(pointer_bits),
         ResolvedTy::F32 => scalars.float_layout(32),
         ResolvedTy::F64 => scalars.float_layout(64),

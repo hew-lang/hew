@@ -11,8 +11,9 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use sha2::{Digest, Sha256};
 
@@ -884,6 +885,19 @@ fn crate_rustc_identity(
         .ok_or_else(|| format!("could not parse `rustc -vV` output:\n{text}"))
 }
 
+/// Run a `rustc` or `cargo` query, one at a time across processes. When the
+/// crate's toolchain is missing, rustup's proxies install it first, and two
+/// installs at once corrupt each other. `hew test` builds packages in parallel.
+fn rustup_output(command: &mut Command) -> io::Result<Output> {
+    rustup_output_locked(command, &crate::paths::hew_home().join("rustup"))
+}
+
+fn rustup_output_locked(command: &mut Command, lock: &Path) -> io::Result<Output> {
+    // A home that can't hold the lock file doesn't stop the build.
+    let _lock = crate::atomic_fs::lock_exclusive(lock).ok();
+    command.output()
+}
+
 /// What the rustc selected for a native crate directory prints for `args`.
 fn rustc_output(
     crate_dir: &Path,
@@ -891,10 +905,7 @@ fn rustc_output(
     args: &[&str],
 ) -> Result<String, String> {
     let command = format!("rustc {}", args.join(" "));
-    let output = Command::new(rustc)
-        .args(args)
-        .current_dir(crate_dir)
-        .output()
+    let output = rustup_output(Command::new(rustc).args(args).current_dir(crate_dir))
         .map_err(|e| format!("failed to run `{command}`: {e}"))?;
     if !output.status.success() {
         return Err(format!(
@@ -963,7 +974,8 @@ pub fn check_crate_shape(root: &Path, manifest: &HewManifest) -> Result<(), Stri
 /// `cargo metadata` for the workspace of `cargo_toml`, without resolving its
 /// dependencies.
 fn cargo_metadata(cargo_toml: &Path) -> Result<serde_json::Value, String> {
-    let out = Command::new("cargo")
+    let mut command = Command::new("cargo");
+    command
         .args([
             "metadata",
             "--no-deps",
@@ -973,8 +985,8 @@ fn cargo_metadata(cargo_toml: &Path) -> Result<serde_json::Value, String> {
             "--manifest-path",
         ])
         .arg(cargo_toml)
-        .current_dir(cargo_toml.parent().unwrap_or_else(|| Path::new(".")))
-        .output()
+        .current_dir(cargo_toml.parent().unwrap_or_else(|| Path::new(".")));
+    let out = rustup_output(&mut command)
         .map_err(|e| format!("E_INVALID_NATIVE: failed to run cargo metadata: {e}"))?;
     if !out.status.success() {
         return Err(format!(
@@ -1763,6 +1775,33 @@ cxxflags = ["-gcodeview-command-line", "-mincremental-linker-compatible"]
             !error.contains("cargo build failed"),
             "must fail before ever invoking cargo: {error}"
         );
+    }
+
+    /// The stand-in for a rustup proxy fails when another one is running, as
+    /// two installs of one toolchain do.
+    #[cfg(unix)]
+    #[test]
+    fn toolchain_queries_from_parallel_builds_run_one_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("home/rustup");
+        let installing = dir.path().join("installing");
+        std::thread::scope(|scope| {
+            let queries: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut query = Command::new("sh");
+                        query
+                            .args(["-c", "mkdir \"$0\" && sleep 0.05 && rmdir \"$0\""])
+                            .arg(&installing);
+                        rustup_output_locked(&mut query, &lock).unwrap()
+                    })
+                })
+                .collect();
+            for query in queries {
+                let output = query.join().unwrap();
+                assert!(output.status.success(), "{output:?}");
+            }
+        });
     }
 
     #[test]

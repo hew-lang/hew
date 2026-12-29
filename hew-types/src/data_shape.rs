@@ -145,6 +145,7 @@ impl TypeFactService {
             | ResolvedTy::Bool
             | ResolvedTy::Char
             | ResolvedTy::Duration
+            | ResolvedTy::Instant
             | ResolvedTy::String
             | ResolvedTy::Bytes
             | ResolvedTy::Unit => None,

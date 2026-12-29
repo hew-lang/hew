@@ -1,0 +1,10 @@
+[[case]]
+id = "generator-capture-take-in-closure"
+intent = "A generator inside a closure or a fork body takes a captured resource or loops over a captured stream, and the outer body runs once."
+source = "cases/generator-capture-take-in-closure.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+[case.expected]
+stdout = "eat 1\nclose 1\n1\neat 2\nclose 2\n2\n2\n"
+exit = 0

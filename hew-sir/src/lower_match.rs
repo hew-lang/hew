@@ -104,8 +104,9 @@ struct MatchPlan {
     /// The whole scrutinee value, absent when the match reads its fields in
     /// place instead of taking the aggregate out of its storage.
     scrutinee: Option<ValueId>,
-    /// Copyable fields are evaluated once, before any guard can mutate the
-    /// source. Affine fields remain in their places until an arm selects them.
+    /// Scalar fields, and copyable ones when an arm has a guard, are read once
+    /// before a guard can change the source. The rest stay in their places
+    /// until an arm selects them.
     field_snapshots: Vec<Option<BlockArg>>,
     scrutinee_ty: ResolvedTy,
     /// The scrutinee is a loan of a value the match did not take: its payloads
@@ -121,6 +122,7 @@ struct MatchPlan {
     /// payload by value takes once selected.
     place: Option<PlaceId>,
     provenance: Provenance,
+    site: hew_hir::SiteId,
     result_ty: ResolvedTy,
     outer_bindings: HashSet<BindingId>,
     outer_loans: usize,
@@ -142,6 +144,11 @@ fn observed_fields(arm: &HirMatchArm) -> BTreeSet<usize> {
                 .map(|predicate| predicate.field_idx as usize),
         )
         .collect()
+}
+
+/// Whether a nested enum pattern binds a name at any depth.
+fn predicate_binds(predicate: &HirPayloadVariantPredicate) -> bool {
+    !predicate.bindings.is_empty() || predicate.nested.iter().any(predicate_binds)
 }
 
 /// Whether every arm is `_`, so the match never looks at its scrutinee.
@@ -217,7 +224,9 @@ impl Builder<'_, '_> {
         Ok((value, place))
     }
 
-    /// Copy each field an arm observes that has a copy, before any arm runs.
+    /// Read each scalar an arm observes before any arm runs. A guard may change
+    /// the source, so a match with one also copies the owning fields that have
+    /// a copy; without one, only the selected arm copies what it binds.
     fn snapshot_match_fields(
         &mut self,
         scrutinee_expr: &HirExpr,
@@ -232,22 +241,21 @@ impl Builder<'_, '_> {
         } = shape
         {
             let observed: BTreeSet<_> = source_arms.iter().flat_map(observed_fields).collect();
+            let guarded = source_arms.iter().any(|arm| arm.guard.is_some());
             for (index, (place, recipe)) in places.iter().zip(recipes).enumerate() {
-                let snapshot =
-                    if observed.contains(&index) && recipe.clone != hew_types::CloneKind::None {
-                        let value = self.emit_typed(
-                            Provenance::Site(scrutinee_expr.site),
-                            &recipe.ty,
-                            SemOpKind::LoadCopy { place: *place },
-                        )?;
-                        Some(BlockArg {
-                            value,
-                            ty: recipe.ty.clone(),
-                            own: recipe.own,
-                        })
-                    } else {
-                        None
-                    };
+                let snapshot = if observed.contains(&index)
+                    && recipe.clone != hew_types::CloneKind::None
+                    && (guarded || recipe.own != OwnKind::Owned)
+                {
+                    let value = self.read_pattern_part(scrutinee_expr.site, *place, recipe)?;
+                    Some(BlockArg {
+                        value,
+                        ty: recipe.ty.clone(),
+                        own: recipe.own,
+                    })
+                } else {
+                    None
+                };
                 field_snapshots.push(snapshot);
             }
         }
@@ -272,6 +280,104 @@ impl Builder<'_, '_> {
             .whole_matches
             .push((scrutinee.site, first..self.ops));
         Ok(value)
+    }
+
+    /// Read an enum with a copy out of the field that holds it. The match takes
+    /// the field's value when nothing reads the field again.
+    fn read_field_scrutinee(
+        &mut self,
+        scrutinee: &HirExpr,
+        shape: &MatchShape,
+    ) -> Result<Option<ValueId>, SirLoweringError> {
+        let names_field = matches!(
+            scrutinee.kind,
+            HirExprKind::FieldAccess { .. } | HirExprKind::TupleIndex { .. }
+        );
+        let ty = self.ty(&scrutinee.ty);
+        if !names_field
+            || !matches!(shape, MatchShape::Variant { .. })
+            || is_initial_value_type(&ty)
+            || self.has_no_copy(&ty)
+        {
+            return Ok(None);
+        }
+        let Some(place) = self.expression_projection(scrutinee)? else {
+            return Ok(None);
+        };
+        self.emit_typed(
+            Provenance::Pattern(scrutinee.site),
+            &ty,
+            SemOpKind::LoadCopy { place },
+        )
+        .map(Some)
+    }
+
+    /// Whether a match that is not its scrutinee's last read can test the enum
+    /// where it is and copy only the payloads the selected arm binds. A copy no
+    /// program can observe stays whole, a guard may change the variable while
+    /// its arm still reads it, and a binding arm names the whole value.
+    fn may_loan_scrutinee(
+        &mut self,
+        scrutinee: &HirExpr,
+        shape: &MatchShape,
+        arms: &[HirMatchArm],
+    ) -> bool {
+        let ty = self.ty(&scrutinee.ty);
+        let named = matches!(
+            scrutinee.kind,
+            HirExprKind::BindingRef {
+                resolved: ResolvedRef::Binding(_),
+                ..
+            } | HirExprKind::FieldAccess { .. }
+                | HirExprKind::TupleIndex { .. }
+        );
+        named
+            && matches!(shape, MatchShape::Variant { .. })
+            && !is_initial_value_type(&ty)
+            && !self.has_no_copy(&ty)
+            && !self.copies_silently(&ty)
+            && !arms.iter().any(|arm| {
+                arm.guard.is_some() || matches!(arm.predicate, HirMatchArmPredicate::Binding { .. })
+            })
+    }
+
+    /// Read an enum whole when that read moves it, and through a loan when the
+    /// match is not its last read or another owner keeps it. Which it is, is
+    /// known once the body is lowered; see [`Self::read_generic_scrutinee`].
+    fn read_loanable_scrutinee(
+        &mut self,
+        scrutinee: &HirExpr,
+        shape: &MatchShape,
+        ty: &ResolvedTy,
+        kept: bool,
+        place_loans: &mut Vec<ValueId>,
+    ) -> Result<(ValueId, Option<PlaceId>), SirLoweringError> {
+        let loaned = self
+            .service
+            .loaned_matches
+            .contains(&(self.callable.id, scrutinee.site));
+        if kept || loaned {
+            return self.borrow_scrutinee_place(scrutinee, ty, place_loans);
+        }
+        let first = self.ops;
+        let value = if let Some(value) = self.read_field_scrutinee(scrutinee, shape)? {
+            value
+        } else {
+            lower_initial_value_transfer(self, scrutinee, "match scrutinee", shape.read())?
+        };
+        self.service
+            .whole_matches
+            .push((scrutinee.site, first..self.ops));
+        Ok((value, None))
+    }
+
+    /// Whether the scrutinee is a field another owner keeps: of a borrowed
+    /// `self`, a closure's captures, an actor's state or a resource.
+    fn reads_kept_field(&mut self, scrutinee: &HirExpr) -> Result<bool, SirLoweringError> {
+        let field = self
+            .resolve_binding_place(scrutinee)?
+            .is_some_and(|place| !place.projections.is_empty());
+        Ok(field && self.expression_projection(scrutinee)?.is_none())
     }
 
     /// A predicate-only match over a borrowed aggregate never transfers a
@@ -316,7 +422,7 @@ impl Builder<'_, '_> {
         let borrowed_predicate_only =
             self.only_tests_borrowed_aggregate(scrutinee_expr, &shape, source_arms)?;
 
-        let lent =
+        let mut lent =
             self.match_lends_aggregate(scrutinee_expr, &shape, &scrutinee_ty, source_arms)?;
         // A scrutinee that is itself a borrowed read holds a loan on the
         // collection it read. The match is what reads that loan, so it is the
@@ -358,6 +464,18 @@ impl Builder<'_, '_> {
                 .value;
             self.current_span = outer;
             (Some(value), None)
+        } else if self.may_loan_scrutinee(scrutinee_expr, &shape, source_arms) {
+            lent = self.reads_kept_field(scrutinee_expr)?;
+            let (value, place) = self.read_loanable_scrutinee(
+                scrutinee_expr,
+                &shape,
+                &scrutinee_ty,
+                lent,
+                &mut place_loans,
+            )?;
+            (Some(value), place)
+        } else if let Some(value) = self.read_field_scrutinee(scrutinee_expr, &shape)? {
+            (Some(value), None)
         } else {
             let read = if borrowed_predicate_only {
                 OwnedBindingUse::Probe
@@ -384,6 +502,7 @@ impl Builder<'_, '_> {
             field_snapshots,
             scrutinee_ty,
             provenance: Provenance::Site(scrutinee_expr.site),
+            site: scrutinee_expr.site,
             result_ty: self.ty(&whole.ty),
             outer_bindings: self.bindings.keys().copied().collect(),
             outer_loans: self.argument_receiver_loans.len(),
@@ -943,19 +1062,33 @@ impl Builder<'_, '_> {
             .iter()
             .map(|binding| binding.field_idx as usize)
             .collect();
-        // A nested enum is taken out of its field only when the arm binds a
-        // payload of it by value; one the arm only tests stays in its field
-        // and is read through a loan.
+        // A nested enum is read whole when the arm binds a payload with no
+        // copy, when no program can observe a copy of the whole, or when the
+        // read moves it. Any other stays in its field, and the arm copies just
+        // the payloads it binds. Which read moves is known once the body is
+        // lowered, so a body whose read copies is lowered again.
+        let mut whole = BTreeSet::new();
+        let loaned = self
+            .service
+            .loaned_matches
+            .contains(&(self.callable.id, arm.body.site));
         let mut tested = BTreeSet::new();
         for predicate in &arm.payload_variant_predicates {
             let index = predicate.field_idx as usize;
-            if self.predicate_binds_owner(predicate) {
+            let silent = recipes
+                .get(index)
+                .is_some_and(|recipe| self.copies_silently(&recipe.ty));
+            if self.predicate_binds_owner(predicate) || (predicate_binds(predicate) && silent) {
+                selected.insert(index);
+            } else if predicate_binds(predicate) && !loaned {
+                whole.insert(index);
                 selected.insert(index);
             } else {
                 tested.insert(index);
             }
         }
         let mut owned: Vec<Option<BlockArg>> = vec![None; recipes.len()];
+        let loans = self.argument_receiver_loans.len();
         let tested: Vec<usize> = tested.difference(&selected).copied().collect();
         for index in tested {
             let (Some(place), Some(recipe)) = (places.get(index), recipes.get(index)) else {
@@ -981,26 +1114,18 @@ impl Builder<'_, '_> {
             let (Some(place), Some(recipe)) = (places.get(index), recipes.get(index)) else {
                 return Err(format!("match arm selects missing aggregate field {index}").into());
             };
+            // Nothing can reject the arm any more, so it takes the snapshot.
             let value = if let Some(snapshot) = &plan.field_snapshots[index] {
-                if snapshot.own == OwnKind::None {
-                    snapshot.value
-                } else {
-                    self.emit_typed(
-                        plan.provenance.clone(),
-                        &recipe.ty,
-                        SemOpKind::CopyValue {
-                            source: Operand {
-                                value: snapshot.value,
-                            },
-                        },
-                    )?
-                }
+                snapshot.value
             } else {
-                self.emit_typed(
-                    plan.provenance.clone(),
-                    &recipe.ty,
-                    SemOpKind::LoadTake { place: *place },
-                )?
+                let first = self.ops;
+                let value = self.read_pattern_part(plan.site, *place, recipe)?;
+                if whole.contains(&index) {
+                    self.service
+                        .whole_matches
+                        .push((arm.body.site, first..self.ops));
+                }
+                value
             };
             owned[index] = Some(BlockArg {
                 value,
@@ -1023,7 +1148,23 @@ impl Builder<'_, '_> {
                 })?;
             self.redeclare_binding(binding.binding, BindingTarget::Value(field.value))?;
         }
-        self.transfer_selected_payloads(&owned, &arm.payload_variant_predicates)
+        self.transfer_selected_payloads(&owned, &arm.payload_variant_predicates)?;
+        // The body runs with the fields free, so it may write them.
+        if self.copy_loaned_bindings(plan, &plan.outer_bindings)? {
+            self.end_loans_since(loans)?;
+        }
+        Ok(())
+    }
+
+    /// Whether copying a whole `ty` value, instead of the parts a pattern
+    /// binds, makes no difference a program can see.
+    fn copies_silently(&self, ty: &ResolvedTy) -> bool {
+        let facts = self.service.checked_facts.rows();
+        let shapes = (
+            self.service.aggregate_shapes.as_slice(),
+            self.service.variant_shapes.as_slice(),
+        );
+        !self.has_no_copy(ty) && crate::optimize::copies_silently(facts, shapes, ty)
     }
 
     /// Take a borrowed scrutinee's place for the selected arm when the arm
@@ -1318,6 +1459,7 @@ impl Builder<'_, '_> {
                     | ResolvedTy::Char
                     | ResolvedTy::String
                     | ResolvedTy::Duration
+                    | ResolvedTy::Instant
                     | ResolvedTy::Unit
             )
         {

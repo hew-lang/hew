@@ -1456,9 +1456,11 @@ else
 NEXTEST_PLAN_SELECTION = --profile ci --binaries-metadata "$(NEXTEST_BINARIES)"
 NEXTEST_SHARD_TEST_ARGS = -o test-artifacts NEXTEST_USE_BINARIES=1
 endif
+# CI sets NEXTEST_LIST_RUNNER to a command that explains a listing that hangs.
+NEXTEST_LIST_RUNNER ?=
 nextest-plan-inventory:
 	@mkdir -p "$(CARGO_TARGET_ROOT)"
-	@$(TEST_RUN_ENV) cargo nextest list $(NEXTEST_PLAN_SELECTION) --filterset '$(NEXTEST_PLAN)' --message-format json > "$(NEXTEST_PLAN_INVENTORY)"
+	@$(TEST_RUN_ENV) $(NEXTEST_LIST_RUNNER) cargo nextest list $(NEXTEST_PLAN_SELECTION) --filterset '$(NEXTEST_PLAN)' --message-format json > "$(NEXTEST_PLAN_INVENTORY)"
 
 # The strict form requires every test to pass, as release qualification does.
 .PHONY: test-weighted-strict
@@ -1968,6 +1970,7 @@ test-architecture-contracts: ## Test: verify architecture contract checker count
 
 test-commit-msg-lint: ## Test: verify commit-message style and public-hygiene lint
 	$(PYTHON) scripts/tests/test_check_commit_msg.py
+	$(PYTHON) scripts/tests/test_pre_push_base.py
 
 # These Hew-compiler-free behaviour tests have their own CI result. Source lint
 # still validates the real ABI/symbol inputs; these prove checker failures.

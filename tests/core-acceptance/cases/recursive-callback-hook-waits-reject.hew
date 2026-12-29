@@ -1,0 +1,69 @@
+// The same wrapping recursions, where some callback really waits: the seed,
+// the wrapper, or one of two recursive calls. Each hook stays refused.
+type Seed {
+    n: i64;
+}
+
+type Wrapper {
+    n: i64;
+}
+
+type Branch {
+    n: i64;
+}
+
+fn fold(n: i64, consume k: fn(i64) -> i64) -> i64 {
+    if n == 0 { k(0) } else { fold(n - 1, move |acc: i64| k(acc + n)) }
+}
+
+fn slow_fold(n: i64, consume k: fn(i64) -> i64) -> i64 {
+    if n == 0 {
+        k(0)
+    } else {
+        slow_fold(n - 1, move |acc: i64| {
+            sleep(1ms);
+            k(acc + n)
+        })
+    }
+}
+
+fn pick(n: i64, consume k: fn() -> i64) -> i64 {
+    if n == 0 {
+        k()
+    } else if n == 1 {
+        pick(0, move || k() + 1)
+    } else {
+        pick(n - 1, || {
+            sleep(1ms);
+            0
+        })
+    }
+}
+
+impl Display for Seed {
+    fn fmt(self) -> string {
+        let n = fold(self.n, |a: i64| {
+            sleep(1ms);
+            a
+        });
+        f"{n}"
+    }
+}
+
+impl Display for Wrapper {
+    fn fmt(self) -> string {
+        f"{slow_fold(self.n, |a: i64| a)}"
+    }
+}
+
+impl Display for Branch {
+    fn fmt(self) -> string {
+        f"{pick(self.n, || 1)}"
+    }
+}
+
+fn main() {
+    println(Seed { n: 2 });
+    println(Wrapper { n: 2 });
+    println(Branch { n: 2 });
+}

@@ -30,7 +30,7 @@ impl ResolvedTy {
     ///
     /// Primitives: `"bool"`, `"i8"`, `"i16"`, `"i32"`, `"i64"`, `"u8"`,
     /// `"u16"`, `"u32"`, `"u64"`, `"f32"`, `"f64"`, `"char"`, `"string"`,
-    /// `"bytes"`, `"duration"`, `"unit"`, `"never"`.
+    /// `"bytes"`, `"duration"`, `"instant"`, `"unit"`, `"never"`.
     ///
     /// Composites: `"(a,b)"` (tuple), `"[t;n]"` (array), `"[t]"` (slice),
     /// `"Name"` (bare named), `"Name<a,b>"` (generic named),
@@ -124,6 +124,7 @@ impl ResolvedTy {
             ResolvedTy::Bytes => "bytes".into(),
             ResolvedTy::CancellationToken => "CancellationToken".into(),
             ResolvedTy::Duration => "duration".into(),
+            ResolvedTy::Instant => "instant".into(),
             ResolvedTy::Unit => "unit".into(),
             ResolvedTy::Never => "never".into(),
             ResolvedTy::Tuple(elems) => {
@@ -239,6 +240,7 @@ impl ResolvedTy {
                 | ResolvedTy::String
                 | ResolvedTy::Bytes
                 | ResolvedTy::Duration
+                | ResolvedTy::Instant
                 | ResolvedTy::Unit
         )
     }

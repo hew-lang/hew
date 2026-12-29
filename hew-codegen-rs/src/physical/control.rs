@@ -1,6 +1,7 @@
 //! Terminators, checked arithmetic, calls, edges, defer and fault propagation.
 
 use super::*;
+use hew_cabi::hash_policy::HASH_STATE;
 
 impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     pub(super) fn emit_terminator(
@@ -804,7 +805,13 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             // cloning an owner or adapting the selected user method here.
             arguments.push(self.slots[source.0 as usize].into());
         }
-        arguments.push(self.slots[result.0 as usize].into());
+        let output = self.slots[result.0 as usize];
+        if capability == ValueCapability::Hash {
+            self.builder
+                .build_store(output, self.ctx.i64_type().const_int(HASH_STATE, false))
+                .llvm_ctx("start a called hash")?;
+        }
+        arguments.push(output.into());
         arguments.push(self.active_fault.into());
         self.builder
             .build_store(

@@ -411,6 +411,16 @@ pub fn is_constructor_parameter(parsed: &ParseResult, span: OffsetSpan) -> bool 
     })
 }
 
+/// Whether an actor's state field is declared at `span`.
+#[must_use]
+pub fn is_state_field(parsed: &ParseResult, span: OffsetSpan) -> bool {
+    parsed.program.items.iter().any(|(item, _)| {
+        matches!(item, Item::Actor(decl) if decl.fields.iter().any(|field| {
+            field.name_span.start == span.start && field.name_span.end == span.end
+        }))
+    })
+}
+
 /// Whether an argument label is a shorthand (`spawn Feed { start }`), which
 /// also uses a binding of the same name.
 fn labels_a_binding(output: &TypeCheckOutput, label: &SpanKey) -> bool {

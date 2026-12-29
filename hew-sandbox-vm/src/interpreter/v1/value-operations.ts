@@ -30,11 +30,12 @@ import { ShimFault } from "./shims.js";
 import { actorIdentical } from "./actor-identity.js";
 import { integerType } from "./scalar-types.js";
 import {
-  FNV_OFFSET,
-  FNV_PRIME,
+  HASH_STATE,
+  hashBytes,
   INITIAL_CAPACITY,
   homeSlot,
   insertionRehashCapacity,
+  mix,
   nextSlot,
 } from "./hash-policy.generated.js";
 
@@ -99,15 +100,6 @@ const tuple = (...fields: VmValue[]): VmValue => ({
   typeId: "",
   fields,
 });
-const mix = (state: bigint, value: bigint) =>
-  BigInt.asUintN(64, (state ^ value) * FNV_PRIME);
-
-function bytesHash(bytes: Iterable<number>): bigint {
-  let state = FNV_OFFSET;
-  for (const byte of bytes) state = mix(state, BigInt(byte));
-  return state;
-}
-
 function orderingResult(
   capability: "Less" | "LessEqual" | "Greater" | "GreaterEqual",
   comparison: number,
@@ -166,6 +158,9 @@ function bits(value: VmValue, ty: string): bigint {
     case "string":
       return BigInt(value.value.codePointAt(0) ?? 0);
     case "f64": {
+      // Every NaN reads as one value; JavaScript may keep a NaN's own bits.
+      if (Number.isNaN(value.value))
+        return ty === "f32" ? 0x7fc00000n : 0x7ff8000000000000n;
       const view = new DataView(new ArrayBuffer(8));
       if (ty === "f32") {
         view.setFloat32(0, value.value, true);
@@ -189,11 +184,7 @@ export function selectedValue(
   return walk(pkg, valueStep(pkg, id, args));
 }
 
-function* valueStep(
-  pkg: PackageV1,
-  id: number,
-  args: VmValue[],
-): ValueStep {
+function* valueStep(pkg: PackageV1, id: number, args: VmValue[]): ValueStep {
   const plan = pkg.value_capabilities[id];
   if (!plan) throw new Error(`selected value plan ${id} is missing`);
   if (plan.callable != null)
@@ -212,7 +203,7 @@ function* valueStep(
   if (plan.ty === "string") {
     if (left.kind !== "string")
       throw new Error("string capability has no string");
-    if (hash) return integer(bytesHash(new TextEncoder().encode(left.value)));
+    if (hash) return integer(hashBytes(new TextEncoder().encode(left.value)));
     if (right?.kind !== "string") return boolean(false);
     if (equality) return boolean(left.value === right.value);
     return orderingResult(ordering!, compareUtf8(left.value, right.value));
@@ -221,7 +212,7 @@ function* valueStep(
     if (left.kind !== "vector")
       throw new Error("bytes capability has no bytes");
     const bytes = vectorItems(left).map((value) => Number(bits(value, "u8")));
-    if (hash) return integer(bytesHash(bytes));
+    if (hash) return integer(hashBytes(bytes));
     if (equality)
       return boolean(
         right?.kind === "vector" &&
@@ -243,7 +234,7 @@ function* valueStep(
   let others: VmValue[] = [];
   let selections: ValueComponentCapabilities[];
   // A vector hash starts from its length and an enum hash from its tag, each
-  // mixed into the FNV offset before the components, exactly as native does.
+  // mixed into the starting state before the components, exactly as native does.
   let hashPrefix: bigint | undefined;
   if (left.kind === "record") {
     fields = left.fields;
@@ -291,7 +282,7 @@ function* valueStep(
     return scalarOrdering(left, right, plan.ty, ordering!);
   }
   let state =
-    hashPrefix === undefined ? FNV_OFFSET : mix(FNV_OFFSET, hashPrefix);
+    hashPrefix === undefined ? HASH_STATE : mix(HASH_STATE, hashPrefix);
   for (const [at, field] of fields.entries()) {
     const selection = selections[at];
     if (!selection)
@@ -306,18 +297,30 @@ function* valueStep(
         throw new Error("Less returned a non-boolean value");
       if (less.value)
         return boolean(ordering === "Less" || ordering === "LessEqual");
-      const greater = yield { kind: "component", id: selected.greater, args: pair };
+      const greater = yield {
+        kind: "component",
+        id: selected.greater,
+        args: pair,
+      };
       if (greater.kind !== "bool")
         throw new Error("Greater returned a non-boolean value");
       if (greater.value)
         return boolean(ordering === "Greater" || ordering === "GreaterEqual");
-      const comparable = yield { kind: "component", id: selected.less_equal, args: pair };
+      const comparable = yield {
+        kind: "component",
+        id: selected.less_equal,
+        args: pair,
+      };
       if (comparable.kind !== "bool")
         throw new Error("LessEqual returned a non-boolean value");
       if (!comparable.value) return boolean(false);
       continue;
     }
-    const result = yield { kind: "component", id: selection.selected, args: hash ? [field] : [field, others[at]!] };
+    const result = yield {
+      kind: "component",
+      id: selection.selected,
+      args: hash ? [field] : [field, others[at]!],
+    };
     if (hash) {
       if (result.kind !== "i64")
         throw new Error("Hash returned a non-integer value");
@@ -448,7 +451,11 @@ function* probe(
   do {
     const entry = table.entries.get(slot);
     if (entry) {
-      const equal = yield { kind: "component", id: callbacks[1]!, args: [entry.key, key] };
+      const equal = yield {
+        kind: "component",
+        id: callbacks[1]!,
+        args: [entry.key, key],
+      };
       if (equal.kind !== "bool")
         throw new Error("Eq returned a non-boolean value");
       if (equal.value) return { slot, found: true };

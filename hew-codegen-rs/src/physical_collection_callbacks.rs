@@ -211,6 +211,19 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
                 );
             }
             let output = self.scratch(output_ty.into(), "collection.probe.output")?;
+            if capability == ValueCapability::Hash {
+                let state_fn = runtime_abi::declare(
+                    self.values.ctx,
+                    self.values.llvm,
+                    "hew_hashmap_probe_hash_state",
+                )?;
+                let state =
+                    self.call_value(state_fn, &[probe.into()], "collection.probe.hash.state")?;
+                self.values
+                    .builder
+                    .build_store(output, state)
+                    .llvm_ctx("start a requested key hash")?;
+            }
             arguments.push(output.into());
             arguments.push(self.fault.into());
             self.values

@@ -163,6 +163,12 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             self.parameter(1)?
         };
         let result = self.scratch(ctx.i64_type().into(), "walk.result")?;
+        let start = self
+            .hash_start()?
+            .unwrap_or_else(|| ctx.i64_type().const_zero());
+        self.builder
+            .build_store(result, start)
+            .llvm_ctx("start a recursive operation")?;
         let status = self
             .call(
                 runtime_abi::declare(ctx, &self.parent.llvm, "hew_value_walk")?,
@@ -326,6 +332,7 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
         ty: &ResolvedTy,
         lhs: PointerValue<'ctx>,
         rhs: Option<PointerValue<'ctx>>,
+        start: Option<IntValue<'ctx>>,
     ) -> CodegenResult<Option<IntValue<'ctx>>> {
         let Some(walk) = &self.walk else {
             return Ok(None);
@@ -357,6 +364,7 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
                     step.as_global_value().as_pointer_value().into(),
                     lhs.into(),
                     rhs.unwrap_or(null).into(),
+                    start.unwrap_or_else(|| ctx.i64_type().const_zero()).into(),
                 ],
                 "",
             )
@@ -485,7 +493,8 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
 
         self.builder.position_at_end(hash);
         let queried = request("hew_hashmap_probe_left", &[probe.into()])?.into_pointer_value();
-        let hashed = self.component_as(ValueCapability::Hash, key, queried, None)?;
+        let start = request("hew_hashmap_probe_hash_state", &[probe.into()])?.into_int_value();
+        let hashed = self.component_as(ValueCapability::Hash, key, queried, None, Some(start))?;
         let probe = self.handle(probe_slot)?;
         tell(
             "hew_hashmap_probe_submit_hash",
@@ -497,7 +506,7 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
         let probe = self.handle(probe_slot)?;
         let stored = request("hew_hashmap_probe_left", &[probe.into()])?.into_pointer_value();
         let queried = request("hew_hashmap_probe_right", &[probe.into()])?.into_pointer_value();
-        let same = self.component_as(ValueCapability::Eq, key, stored, Some(queried))?;
+        let same = self.component_as(ValueCapability::Eq, key, stored, Some(queried), None)?;
         let probe = self.handle(probe_slot)?;
         tell(
             "hew_hashmap_probe_submit_eq",

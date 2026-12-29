@@ -3697,34 +3697,11 @@ pub(super) struct TraitImplArgs {
     pub(super) bounds: ParamBounds,
 }
 
-/// Why an impl for `i64` cannot serve an `instant`.
-pub(super) const INSTANT_SELECTION_REASON: &str =
-    "; impl selection treats `instant` and `i64` as the same type";
-pub(super) const INSTANT_SELECTION_HELP: &str =
-    "use a record that holds the `instant`, such as `type Deadline { at: instant; }`";
-
-/// What to write instead of an impl for a type that holds an `instant`.
-pub(super) const INSTANT_IMPL_HELP: &str =
-    "an impl for a type that holds an `instant` is not supported yet; use a record that holds \
-     the value, such as `type Deadline { at: instant; }`, and write the impl for the record";
-
 /// What to write when an operator trait refuses an `instant`: its operators mix
 /// types, and those traits return the type of their operands.
 pub(super) const INSTANT_OPERATOR_HELP: &str =
     "write the operator where the type is `instant`: `instant - instant` gives a `duration`, \
      and `instant + duration` and `instant - duration` give an `instant`";
-
-/// `ty` with each `instant` as the `i64` it is once checked. Two impls whose
-/// trait arguments differ only there cannot be told apart at a call.
-pub(super) fn lowered_instant(ty: &Ty) -> Ty {
-    match ty {
-        Ty::Named {
-            head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
-            ..
-        } => Ty::I64,
-        _ => ty.map_children_pub(&lowered_instant),
-    }
-}
 
 impl TraitImplArgs {
     pub(super) fn overlaps(&self, other: &Self) -> bool {
@@ -3739,7 +3716,7 @@ impl TraitImplArgs {
                 .map(|parameter| (parameter, Ty::Var(TypeVar::fresh())))
                 .collect();
             std::iter::once(head.target.clone())
-                .chain(head.args.iter().map(lowered_instant))
+                .chain(head.args.iter().cloned())
                 .map(|ty| ty.substitute_type_params_parallel(&parameters))
                 .collect::<Vec<_>>()
         };
@@ -4602,6 +4579,13 @@ pub struct Checker {
     /// Erased generator slots whose exact sources settle at the end of checking.
     pub(super) generator_frame_sources:
         HashMap<super::effects::EffectBody, Vec<(usize, IndirectCallCandidates)>>,
+    /// The values alive at each generator's suspensions, for diagnostics.
+    /// Refusals of a closure for a generator it captures, by error span,
+    /// with the generator's type. The frame that explains each one is known
+    /// once every body is checked.
+    pub(super) refused_generator_captures: Vec<(Span, Ty)>,
+    pub(super) generator_alive_values:
+        HashMap<super::effects::EffectBody, Vec<super::generator_send::HeldValue>>,
     /// What the generator body being checked can hold at its suspensions.
     pub(super) generator_frame: Option<super::generator_send::GeneratorFrameScan>,
     pub(super) select_sources: HashMap<SpanKey, Vec<CheckedSelectSource>>,
@@ -5449,6 +5433,8 @@ impl Checker {
             closure_capture_facts: HashMap::new(),
             generator_capture_facts: HashMap::new(),
             generator_frame_sources: HashMap::new(),
+            generator_alive_values: HashMap::new(),
+            refused_generator_captures: Vec::new(),
             generator_frame: None,
             select_sources: HashMap::new(),
             task_lifetimes: super::task_lifetimes::TaskLifetimes::default(),

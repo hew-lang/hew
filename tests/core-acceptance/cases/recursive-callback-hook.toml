@@ -1,0 +1,10 @@
+[[case]]
+id = "recursive-callback-hook"
+intent = "A recursion that wraps its callback at each call runs from a Display hook and a #[nowait] function when no callback waits."
+source = "cases/recursive-callback-hook.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+[case.expected]
+stdout = "4\n10\n4\n"
+exit = 0

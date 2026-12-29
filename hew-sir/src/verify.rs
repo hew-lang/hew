@@ -3827,7 +3827,7 @@ fn is_initial_scalar(ty: &ResolvedTy) -> bool {
         || ty.is_float()
         || matches!(
             ty,
-            ResolvedTy::Bool | ResolvedTy::Char | ResolvedTy::Duration
+            ResolvedTy::Bool | ResolvedTy::Char | ResolvedTy::Duration | ResolvedTy::Instant
         )
 }
 
@@ -4727,7 +4727,7 @@ fn verify_operation_shape(
                 ));
             }
             if let Some(from) = types.get(&value.value) {
-                if !from.can_explicitly_numeric_cast_to(to) {
+                if !from.can_lower_cast_to(to) {
                     diagnostics.push(diag(
                         function,
                         SirDiagnosticKind::InvalidCast {
@@ -4786,7 +4786,10 @@ fn verify_operation_shape(
                         && (lhs_ty.is_numeric()
                             || matches!(
                                 lhs_ty,
-                                ResolvedTy::Bool | ResolvedTy::Char | ResolvedTy::Duration
+                                ResolvedTy::Bool
+                                    | ResolvedTy::Char
+                                    | ResolvedTy::Duration
+                                    | ResolvedTy::Instant
                             ))
                 }
                 hew_parser::ast::BinaryOp::Less
@@ -6868,13 +6871,13 @@ fn verify_terminator_shape(
                         if input.decision == crate::BoundaryDecision::Copy
                         && types.get(&input.operand.value) == Some(&ResolvedTy::Duration))
                 }
-                // A deadline, not a span: `instant` is `i64` here.
+                // A deadline, not a span.
                 crate::SuspendKind::SleepUntil => {
                     resumes.len() == 1
                         && matches!(result, crate::CallResult::Unit)
                         && matches!(inputs.as_slice(), [input]
                         if input.decision == crate::BoundaryDecision::Copy
-                        && types.get(&input.operand.value) == Some(&ResolvedTy::I64))
+                        && types.get(&input.operand.value) == Some(&ResolvedTy::Instant))
                 }
                 crate::SuspendKind::Await => {
                     resumes.len() == usize::from(!matches!(result, crate::CallResult::Never))
@@ -7184,7 +7187,7 @@ fn user_request_site(
                     continue;
                 }
                 let site = match &block.terminator_provenance {
-                    crate::Provenance::Site(site) => Some(*site),
+                    crate::Provenance::Site(site) | crate::Provenance::Pattern(site) => Some(*site),
                     crate::Provenance::Derived(sites) => sites.first().copied(),
                     crate::Provenance::Synthesized => None,
                 };

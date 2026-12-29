@@ -510,6 +510,8 @@ interface SupervisorInstance {
   /// While a group restart is still stopping its siblings, adds another
   /// crash's roles and faults to it, as natively.
   joinRestart: ((child: number, debts: number[]) => void) | null;
+  /// The roles a group restart still stopping its siblings has taken.
+  groupRoles: Set<number> | null;
   constructor: FrameContext | null;
   /// Crashes queued behind a busy restart, with the incarnation that crashed.
   pendingRestarts: Array<{
@@ -532,6 +534,9 @@ interface SupervisorInstance {
   /// The fault whose ruling answers this subtree once it stops by
   /// escalating, or by a parent's group restart that brings it back.
   handedTo?: number;
+  /// Its parent's ruling took the subtree out of its slot to stop it, so a
+  /// crash in it names its role from here down (matching native).
+  detached?: boolean;
   /// A stop of this top-level supervisor waiting for the restart it met.
   stopHeld?: boolean;
   /// The program's end cancelled the restart construction under way.
@@ -651,6 +656,8 @@ interface TaskEntry {
   callable?: VmValue;
   managedLease?: ManagedLease;
   taken?: boolean;
+  /// The open scope that lists this child until it settles.
+  group?: TaskGroup;
   id: string;
   done: boolean;
   finishing: boolean;
@@ -670,6 +677,12 @@ interface TaskEntry {
 interface TaskGroup {
   expiresAt?: number;
   tasks: TaskEntry[];
+  /// The frame whose scope this is, which releases discarded results.
+  owner: Activation;
+  /// Discarded results still being released, which the join waits for.
+  settling: number;
+  /// Faults from results released before the scope closed.
+  cleanupFault: Fault | null;
   changed: Array<() => void>;
   deadline: Fault | null;
   joining: boolean;
@@ -941,10 +954,16 @@ class ExecutorV1 {
   private readonly monitorByRef = new Map<bigint, string>();
   private readonly roleObservationIds = new Map<string, bigint>();
   private nextRoleObservationId = 0n;
-  /// The unrecovered faults, each with the supervised role that raised it.
+  /// The unrecovered faults, each with the supervised role that raised it,
+  /// and whether a ruling has settled it.
   private readonly faultDebts = new Map<
     number,
-    { path: string | null; fault: Fault; chain: SupervisorInstance[] }
+    {
+      path: string | null;
+      fault: Fault;
+      chain: SupervisorInstance[];
+      settled?: boolean;
+    }
   >();
   /// Faults waiting on the fault that answers their subtree: joined -> into.
   private readonly joinedFaults = new Map<number, number>();
@@ -2564,6 +2583,9 @@ class ExecutorV1 {
       case "task_scope.enter": {
         const group: TaskGroup = {
           tasks: [],
+          owner: act,
+          settling: 0,
+          cleanupFault: null,
           changed: [],
           deadline: null,
           joining: false,
@@ -2604,6 +2626,9 @@ class ExecutorV1 {
           },
           () => {
             act.scopes.delete(op.scope);
+            // A join reports the faults it collected; anything after it is
+            // reported with the scope's own exit.
+            if (group) act.fault = combineFaults(act.fault, group.cleanupFault);
             act.context.actor?.budget?.changed();
             for (const task of group?.tasks ?? []) task.scopeAlive = false;
             for (const task of group?.tasks ?? []) this.releaseTaskState(task);
@@ -2701,6 +2726,7 @@ class ExecutorV1 {
           act.managedTypes.get(op.dst),
           true,
         );
+        task.group = group;
         group.tasks.push(task);
         let consumedBox: ManagedLease | undefined;
         let releaseReturn = () => {};
@@ -2719,6 +2745,7 @@ class ExecutorV1 {
               fault = closeFault ?? fault;
             this.settleTask(task, value, fault);
             releaseReturn();
+            this.releaseUnheld(task);
             if (fault && !(fault.kind === "panic" && fault.cancelled)) {
               for (const sibling of group.tasks)
                 if (!sibling.done) sibling.cancel();
@@ -5239,6 +5266,7 @@ class ExecutorV1 {
             task.handles.delete(handle);
             this.managed.retire(handle);
             task.budget?.changed();
+            this.releaseUnheld(task);
             this.releaseTaskState(task);
           },
         );
@@ -5285,20 +5313,38 @@ class ExecutorV1 {
         const mode = term.detail.mode;
         if (mode !== "wait")
           for (const task of group.tasks) if (!task.done) task.cancel();
+        let collected = false;
         const ready = () => {
-          if (group.tasks.some((task) => !task.done)) {
+          if (group.settling || group.tasks.some((task) => !task.done)) {
             this.parkInTurn(act, "join", [], []);
             return;
           }
+          // The join owns every result nobody took. It closes them before it
+          // reports, so a `close` that fails reaches the scope's own fault.
+          if (!collected) {
+            collected = true;
+            for (const task of [...group.tasks])
+              if (task.done && !task.taken && !task.fault && !task.close)
+                this.releaseResult(group, task, () => {});
+            if (group.settling) {
+              this.parkInTurn(act, "join", [], []);
+              return;
+            }
+          }
+          const cleanup = group.cleanupFault;
+          group.cleanupFault = null;
           const failure =
             group.deadline ??
             group.tasks.find(
               (task) =>
                 task.fault &&
                 !(task.fault.kind === "panic" && task.fault.cancelled),
-            )?.fault;
+            )?.fault ??
+            null;
           if (cancellation) {
-            cancel(combineFaults(cancellation, failure ?? null)!);
+            cancel(
+              combineFaults(combineFaults(cancellation, failure), cleanup)!,
+            );
             return;
           }
           if (mode === "propagate_fault") {
@@ -5306,8 +5352,9 @@ class ExecutorV1 {
             // cancellation alone must yield to a descendant's cleanup fault.
             if (act.fault?.kind === "panic" && act.fault.cancelled && failure)
               act.fault = combineFaults(act.fault, failure);
+            act.fault = combineFaults(act.fault, cleanup);
             wake(UNIT);
-          } else wake(UNIT, failure ?? null);
+          } else wake(UNIT, combineFaults(failure, cleanup));
         };
         // Cancellation requests descendant cleanup; it cannot bypass the
         // join barrier and let the parent retire their captured resources.
@@ -6760,6 +6807,7 @@ class ExecutorV1 {
               );
               return;
             }
+            if (owned && task) this.releaseUnheld(task);
             if (task?.close) {
               task.close(next);
               return;
@@ -6919,6 +6967,56 @@ class ExecutorV1 {
         });
     }
     return task;
+  }
+
+  /// Release a finished child that no handle holds and that has no fault for
+  /// its scope to report: its discarded result closes now and it leaves its
+  /// scope. A join already owns every child it found; it waits for a close
+  /// still running and reports a close that fails.
+  private releaseUnheld(task: TaskEntry): void {
+    const group = task.group;
+    if (
+      !group ||
+      group.joining ||
+      !task.done ||
+      task.handles.size ||
+      task.fault ||
+      task.managedType == null
+    )
+      return;
+    task.group = undefined;
+    const index = group.tasks.indexOf(task);
+    if (index >= 0) group.tasks.splice(index, 1);
+    task.scopeAlive = false;
+    this.releaseResult(group, task, () => this.releaseTaskState(task));
+  }
+
+  /// Close a finished child's untaken result for its scope, which reports a
+  /// `close` that fails and waits for one still running.
+  private releaseResult(
+    group: TaskGroup,
+    task: TaskEntry,
+    released: () => void,
+  ): void {
+    const result = task.value;
+    task.value = UNIT;
+    task.taken = true;
+    task.managedResult = undefined;
+    task.managedReply = undefined;
+    group.settling += 1;
+    this.closeValueAsync(
+      result,
+      null,
+      (fault) => {
+        group.cleanupFault = combineFaults(group.cleanupFault, fault);
+        released();
+        group.settling -= 1;
+        if (group.settling === 0)
+          for (const changed of [...group.changed]) changed();
+      },
+      group.owner.context.actor,
+      group.owner.rcOwner,
+    );
   }
 
   private releaseTaskState(task: TaskEntry): void {
@@ -8062,6 +8160,7 @@ class ExecutorV1 {
         task.handles.delete(args[0]!);
         this.managed.retire(args[0]!);
         task.budget?.changed();
+        this.releaseUnheld(task);
         this.releaseTaskState(task);
         return;
       }
@@ -8328,6 +8427,7 @@ class ExecutorV1 {
           constructor: null,
           pendingRestarts: [],
           joinRestart: null,
+          groupRoles: null,
           spent: new Set(),
           crashedIncarnations: new Map(),
           completed: false,
@@ -9860,7 +9960,7 @@ class ExecutorV1 {
       for (
         let owner: SupervisorInstance | undefined = actor.supervisor.owner;
         owner;
-        owner = owner.supervisor?.owner
+        owner = owner.detached ? undefined : owner.supervisor?.owner
       )
         path = `${this.supervisorLabel(owner)}/${path}`;
       text += `hew:   supervised as ${path}\n`;
@@ -10494,6 +10594,8 @@ class ExecutorV1 {
   private budgetAllows(owner: SupervisorInstance, child: number): boolean {
     const backoff = owner.book[child]!.declaration.backoff;
     if ((!!backoff && backoff.initial > 0n) || owner.supervisor) return true;
+    // A crash of a role a group restart has taken joins it uncharged.
+    if (owner.joinRestart && owner.groupRoles?.has(child)) return true;
     return this.recentRestarts(owner).length < owner.maxRestarts;
   }
 
@@ -10707,23 +10809,25 @@ class ExecutorV1 {
   private settleFault(debt: number): void {
     // A crash under a subtree an ancestor's restart took over, which its own
     // supervisor can no longer rule on, joins the fault that restart answers
-    // and settles with it (matching native).
-    const into = this.faultDebts
-      .get(debt)
-      ?.chain.map((owner) => owner.handedTo)
-      .find(
-        (handed) =>
-          handed !== undefined &&
-          handed !== debt &&
-          this.faultDebts.has(handed),
-      );
-    if (into !== undefined) {
+    // and settles with it, or takes its answer when that fault has already
+    // been settled (matching native).
+    const owed = this.faultDebts.get(debt);
+    const into = owed?.chain
+      .map((owner) => owner.handedTo)
+      .find((handed) => handed !== undefined && handed !== debt);
+    if (into !== undefined && !this.faultDebts.has(into)) {
+      this.recoverFault(debt);
+      return;
+    }
+    if (into !== undefined && !this.faultDebts.get(into)!.settled) {
       for (const [joined, target] of this.joinedFaults)
         if (target === debt) this.joinedFaults.set(joined, into);
       this.joinedFaults.set(debt, into);
       return;
     }
-    const recovered = !this.faultDebts.has(debt);
+    // Unrecovered, as the answer it took was, when it took one.
+    if (owed) owed.settled = true;
+    const recovered = !owed;
     for (const [joined, target] of [...this.joinedFaults]) {
       if (target !== debt) continue;
       this.joinedFaults.delete(joined);
@@ -11403,6 +11507,7 @@ class ExecutorV1 {
     child: number,
     debts: number[],
     delayElapsed = false,
+    charged = false,
   ): void {
     const state = owner.book[child];
     const declared = state?.declaration.spec.restart === "temporary";
@@ -11427,6 +11532,13 @@ class ExecutorV1 {
     const backoff = owner.book[child]!.declaration.backoff;
     const delayed =
       !!backoff && backoff.initial > 0n && debts.length > 0 && !delayElapsed;
+    if (owner.joinRestart && owner.groupRoles?.has(child)) {
+      // A role the group has taken, still stopping its roles, comes back
+      // with the group: its crash joins the group, so no delay restarts it
+      // and the budget is not charged again (spec 5.3, 5.4).
+      owner.joinRestart(child, debts);
+      return;
+    }
     if (owner.restarting && !delayed) {
       // A crash while a group restart still stops its siblings joins it; a
       // later one waits for it. A crash under a restart delay waits out its
@@ -11434,7 +11546,8 @@ class ExecutorV1 {
       if (owner.joinRestart) {
         // A crash the group's budget cannot take gives up: the supervisor's
         // stop takes over the sibling stop under way.
-        if (this.chargeRestart(owner)) owner.joinRestart(child, debts);
+        if (charged || this.chargeRestart(owner))
+          owner.joinRestart(child, debts);
         else {
           this.reportGiveup(owner, child);
           this.escalateSupervisor(owner, debts);
@@ -11471,7 +11584,7 @@ class ExecutorV1 {
       this.rule(owner, child, { kind: "ruled", outcome: "BackoffDelay" });
       return;
     }
-    if (!this.chargeRestart(owner)) {
+    if (!charged && !this.chargeRestart(owner)) {
       this.reportGiveup(owner, child);
       this.escalateSupervisor(owner, debts);
       return;
@@ -11484,6 +11597,16 @@ class ExecutorV1 {
       for (const index of this.restartGroup(owner, failed)) {
         if (affected.has(index)) continue;
         affected.add(index);
+        // The group answers the crash of every role it takes whose restart
+        // waits out a delay: that timer neither restarts the role nor
+        // charges the budget, even while the group still stops the siblings
+        // before it (spec 5.4).
+        const armed = owner.restartTimers.get(index);
+        if (armed) {
+          armed.cancel();
+          owner.restartTimers.delete(index);
+          for (const debt of armed.debts) this.recoverFault(debt);
+        }
         // A temporary role, or one whose requested stop keeps it down, stops
         // with the group and does not start again (spec 5.2).
         if (
@@ -11500,6 +11623,7 @@ class ExecutorV1 {
       }
     };
     include(child);
+    owner.groupRoles = affected;
     owner.joinRestart = (joined, joinedDebts) => {
       include(joined);
       failures.push({ child: joined, debts: joinedDebts });
@@ -11525,6 +11649,7 @@ class ExecutorV1 {
         : undefined;
       if (index === undefined) {
         owner.joinRestart = null;
+        owner.groupRoles = null;
         starting = this.supervisorStartupOrder(owner).filter(
           (candidate) => affected.has(candidate) && !owner.spent.has(candidate),
         );
@@ -11532,24 +11657,17 @@ class ExecutorV1 {
         return;
       }
       stopped.add(index);
-      // The group's return answers a crash waiting out its restart delay:
-      // its timer neither restarts the role nor charges the budget.
-      const armed = owner.restartTimers.get(index);
-      if (armed) {
-        armed.cancel();
-        owner.restartTimers.delete(index);
-        for (const debt of armed.debts) this.recoverFault(debt);
-      }
       const child = owner.children.get(index) ?? null;
       if (child?.kind === "actor")
         this.actorFor(child).stopOrigin ??= { group, supervisor: owner };
       else if (child?.kind === "supervisor") {
         const nested = this.supervisorFor(child);
         nested.groupStop ??= group;
-        // A subtree the group brings back is the group's to answer.
+        nested.detached = true;
+        // A subtree the group stops is the group's to answer, whether it
+        // brings the subtree back or leaves it down (matching native).
         const first = failures[0]?.debts[0];
-        if (!owner.spent.has(index) && first !== undefined)
-          nested.handedTo ??= first;
+        if (first !== undefined) nested.handedTo ??= first;
       }
       this.stopChild(child, () => {
         if (child) this.rule(owner, index, { kind: "vacated", target: child });
@@ -11684,24 +11802,78 @@ class ExecutorV1 {
 
   private escalateSupervisor(owner: SupervisorInstance, debts: number[]): void {
     // A supervisor already stopping escalates nothing more: its own stop, or
-    // the escalation it made, answers what fails below it.
+    // the escalation it made, answers what fails below it. A `temporary`
+    // role was declared to stay down, so its give-up is ruled as the program
+    // declared (matching native).
     if (!owner.alive) {
-      for (const debt of debts) this.settleFault(debt);
+      const role = owner.supervisor;
+      const declared =
+        !!role &&
+        role.owner.book[role.child]!.declaration.spec.restart === "temporary";
+      for (const debt of debts)
+        if (declared) this.recoverFault(debt);
+        else this.settleFault(debt);
       return;
     }
     const parent = owner.supervisor;
+    let charged = false;
+    let gaveUp = false;
     // From here the subtree is the parent's to rule on.
-    if (parent && debts.length > 0) owner.handedTo ??= debts[0];
+    if (parent && debts.length > 0) {
+      owner.handedTo ??= debts[0];
+      const state = parent.owner.book[parent.child]!;
+      const restarts =
+        !parent.owner.spent.has(parent.child) &&
+        restartPolicyRestarts(state.declaration.spec.restart, "Crashed");
+      const backoff = state.declaration.backoff;
+      // The parent charges its budget as it rules on the escalation, and
+      // gives up there when the budget is spent (matching native). A restart
+      // behind a delay, or one joining a group under way, charges later.
+      if (
+        restarts &&
+        !(backoff && backoff.initial > 0n) &&
+        parent.owner.alive &&
+        !parent.owner.restarting &&
+        !this.ended &&
+        !declinedByRequest(state)
+      ) {
+        charged = this.chargeRestart(parent.owner);
+        gaveUp = !charged;
+      }
+      const returns =
+        restarts &&
+        (charged || (!gaveUp && this.budgetAllows(parent.owner, parent.child)));
+      // A parent that restarts the subtree, or leaves a temporary one down,
+      // takes it out of its slot before stopping it (matching native).
+      if (
+        !declinedByRequest(state) &&
+        (returns || state.declaration.spec.restart === "temporary")
+      )
+        owner.detached = true;
+      // Giving up is the nested role's own fault, not a requested stop: its
+      // restart kind rules it as a crash (matching native).
+      this.rule(parent.owner, parent.child, {
+        kind: "faulted",
+        target: { kind: "supervisor", id: owner.id },
+        debt: debts[0]!,
+        returns,
+      });
+    }
     if (parent) parent.owner.recovering.add(parent.child);
     owner.closed.push(() => {
-      if (parent) this.restartChild(parent.owner, parent.child, debts);
-      else for (const debt of debts) this.settleFault(debt);
+      if (!parent) for (const debt of debts) this.settleFault(debt);
+      else if (!gaveUp)
+        this.restartChild(parent.owner, parent.child, debts, false, charged);
     });
     // A tree whose owner already asked it to stop failed its recovery because
     // of that stop, so it does not fail the program.
     const stopRequested = !owner.alive;
     if (!owner.completed) owner.endReason = "Crashed";
     this.stopSupervisor(owner);
+    if (parent && gaveUp) {
+      this.reportGiveup(parent.owner, parent.child);
+      this.escalateSupervisor(parent.owner, debts);
+    }
     // A failed top-level tree requests the program's shutdown (§5.9.2).
     if (!parent && !stopRequested) this.requestShutdown(null, 0n);
   }

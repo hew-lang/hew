@@ -19,8 +19,7 @@ jobs:
     name: Report main's result
     if: >-
       ${{ github.event_name == 'workflow_run'
-      && github.event.workflow_run.event == 'push'
-      && github.event.workflow_run.conclusion != 'cancelled' }}
+      && github.event.workflow_run.event == 'push' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency: main-status
@@ -39,6 +38,14 @@ jobs:
           TESTED: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
+          jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion | IN("failure", "timed_out", "cancelled"))
+              | "- [\(.name)](\(.html_url)) (\(.conclusion))"')
+          # A job that runs out of time leaves its run cancelled. So does a newer
+          # merge, but the run it replaces never started a job.
+          if [[ "$RESULT" == cancelled && -z "$jobs" ]]; then
+            exit
+          fi
           title="CI is failing on main"
           number=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
             --jq "map(select(.title == \"$title\")) | first | .number // empty")
@@ -53,9 +60,8 @@ jobs:
           {
             echo "CI failed at $TESTED: $RUN_URL"
             echo
-            echo "Failed jobs:"
-            gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
-              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "- [\(.name)](\(.html_url))"'
+            echo "Failed jobs (one that ran out of time shows as cancelled):"
+            echo "$jobs"
             if [[ -n "$green" ]]; then
               echo
               echo "Merged since main last passed at $green:"

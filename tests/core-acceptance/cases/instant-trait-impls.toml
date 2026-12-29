@@ -1,0 +1,11 @@
+[[case]]
+id = "instant-trait-impls"
+intent = "Impls for instant, for types that hold one and for i64 are told apart in direct, generic, associated-type and dyn calls"
+source = "cases/instant-trait-impls.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "driver", "wasi", "vm"]
+timeout_seconds = 15
+
+[case.expected]
+stdout = "instant\ninstant\nduration\nnumber\ninstants\nnumbers\ninstant and number\n5ms\nfrom an instant\nfrom a number\ninstant\ntrue\ntrue\ntrue\nlater\ninstant\n5ms\n7ms\ntrue\n"
+exit = 0

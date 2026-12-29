@@ -2904,6 +2904,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_bytes_hash( u64, *const u8, u32, u32) -> u64",
+        "wasm32-wasip1": "fn hew_bytes_hash( u64, *const u8, u32, u32) -> u64"
+      },
+      "symbol": "hew_bytes_hash"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable",
+      "extent": "length-or-count",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_bytes_index( *mut u8, u32, u32, i64, ) -> u8",
         "wasm32-wasip1": "fn hew_bytes_index( *mut u8, u32, u32, i64, ) -> u8"
       },
@@ -9375,6 +9390,21 @@
         "wasm32-wasip1": "fn hew_hashmap_probe_get_clone_checked( *mut HewLayoutMapProbe, *mut c_void, *mut i32, ) -> bool"
       },
       "symbol": "hew_hashmap_probe_get_clone_checked"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_hashmap_probe_hash_state( *const HewLayoutMapProbe) -> u64",
+        "wasm32-wasip1": "fn hew_hashmap_probe_hash_state( *const HewLayoutMapProbe) -> u64"
+      },
+      "symbol": "hew_hashmap_probe_hash_state"
     },
     {
       "availability": [
@@ -20441,10 +20471,10 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_string_hash_fnv1a( *const HewString) -> u64",
-        "wasm32-wasip1": "fn hew_string_hash_fnv1a( *const HewString) -> u64"
+        "native": "fn hew_string_hash( u64, *const HewString) -> u64",
+        "wasm32-wasip1": "fn hew_string_hash( u64, *const HewString) -> u64"
       },
-      "symbol": "hew_string_hash_fnv1a"
+      "symbol": "hew_string_hash"
     },
     {
       "availability": [
@@ -22938,8 +22968,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_value_walk_enter( *mut HewValueWalk, HewValueStep, *const c_void, *const c_void, )",
-        "wasm32-wasip1": "fn hew_value_walk_enter( *mut HewValueWalk, HewValueStep, *const c_void, *const c_void, )"
+        "native": "fn hew_value_walk_enter( *mut HewValueWalk, HewValueStep, *const c_void, *const c_void, u64, )",
+        "wasm32-wasip1": "fn hew_value_walk_enter( *mut HewValueWalk, HewValueStep, *const c_void, *const c_void, u64, )"
       },
       "symbol": "hew_value_walk_enter"
     },

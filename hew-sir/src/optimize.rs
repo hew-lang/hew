@@ -410,6 +410,8 @@ type Proposer<'a> =
 
 /// Transfer a field's contents at its last read instead of copying them.
 ///
+/// Two reads qualify: one whose copy no program can observe, and a pattern's
+/// read of a part it binds, which takes the part when nothing reads it again.
 /// The rest of the record stays where it is, so this only applies while the
 /// verifier can account for the hole: until the field or the whole local is
 /// written again or the local ends. A body it refuses keeps those copies.
@@ -417,22 +419,25 @@ pub(crate) fn transfer_module_dead_field_reads(module: &mut SemModule) {
     let (checks, functions) = crate::verify::BodyChecks::split(module);
     let mut silent = checks.silent_types();
     for function in functions {
-        // A moved field is released before the record that held it, so this
-        // must not be observable.
+        let patterns = pattern_reads(function);
+        // Any other moved field is released before the record that held it, so
+        // that must not be observable.
         let copied: BTreeSet<_> = function
             .blocks
             .iter()
             .flat_map(crate::SemBlock::operations)
             .filter_map(|operation| match operation.kind {
-                SemOpKind::LoadCopy { place } => Some(place),
+                SemOpKind::LoadCopy { place } => Some((operation.id, place)),
                 _ => None,
             })
-            .filter(|place| {
+            .filter(|(operation, place)| {
                 let place = &function.places[place.0 as usize];
-                matches!(place.origin, crate::PlaceOrigin::Aggregate { .. })
-                    && copy_transfers(checks.facts, &place.ty)
-                    && silent.contains(&place.ty)
+                patterns.contains(operation)
+                    || (matches!(place.origin, crate::PlaceOrigin::Aggregate { .. })
+                        && copy_transfers(checks.facts, &place.ty)
+                        && silent.contains(&place.ty))
             })
+            .map(|(operation, _)| operation)
             .collect();
         if copied.is_empty() {
             continue;
@@ -446,23 +451,75 @@ pub(crate) fn transfer_module_dead_field_reads(module: &mut SemModule) {
                 checks.resources,
             )
             .ok()?;
-            let roots = transferable_roots(function, &plan, checks.facts);
             let mut proposed = function.clone();
             let transferred =
-                transfer_dead_reads(&mut proposed, &plan, &roots, &|place, operation| {
-                    let part = plan.projection(place).is_some_and(|found| {
-                        !found.path.is_empty()
-                            && matches!(found.root, crate::OwnerRoot::Local(root)
-                                if roots.contains(&root))
-                    });
-                    (part
-                        && copied.contains(&place)
-                        && only.is_none_or(|only| only.contains(&operation)))
-                    .then_some(place)
+                transfer_dead_fields(&mut proposed, &plan, checks.facts, &|operation| {
+                    copied.contains(&operation) && only.is_none_or(|only| only.contains(&operation))
                 });
             (!transferred.is_empty()).then_some((proposed, transferred))
         });
     }
+}
+
+/// The reads a pattern makes of the parts it binds.
+fn pattern_reads(function: &SemFunction) -> BTreeSet<crate::OpId> {
+    function
+        .blocks
+        .iter()
+        .flat_map(crate::SemBlock::operations)
+        .filter(|operation| {
+            matches!(operation.kind, SemOpKind::LoadCopy { .. })
+                && matches!(operation.provenance, crate::Provenance::Pattern(_))
+        })
+        .map(|operation| operation.id)
+        .collect()
+}
+
+/// Transfer the eligible field reads whose field nothing needs afterwards. A
+/// pattern may take a part of a record whose other parts have no copy.
+fn transfer_dead_fields(
+    function: &mut SemFunction,
+    plan: &crate::PlacePlan,
+    facts: &TypeFactTable,
+    eligible: &dyn Fn(crate::OpId) -> bool,
+) -> Vec<crate::OpId> {
+    let patterns = pattern_reads(function);
+    let copying = transferable_roots(function, plan, facts);
+    let roots = if patterns.is_empty() {
+        copying.clone()
+    } else {
+        unborrowed_roots(function, plan)
+    };
+    transfer_dead_reads(function, plan, &roots, &|place, operation| {
+        let part = plan.projection(place).is_some_and(|found| {
+            !found.path.is_empty()
+                && matches!(found.root, crate::OwnerRoot::Local(root)
+                    if copying.contains(&root)
+                        || (roots.contains(&root) && patterns.contains(&operation)))
+        });
+        (part && eligible(operation)).then_some(place)
+    })
+}
+
+/// The reads of [`pattern_reads`] that this body can turn into moves.
+pub(crate) fn dead_pattern_reads(
+    defs: &hew_types::DefTable,
+    function: &SemFunction,
+    shapes: Shapes<'_>,
+    facts: &TypeFactTable,
+) -> Vec<crate::OpId> {
+    let patterns = pattern_reads(function);
+    if patterns.is_empty() {
+        return Vec::new();
+    }
+    let Ok(plan) =
+        crate::projection::place_plan_for_body(defs, function, shapes.0, facts, &BTreeMap::new())
+    else {
+        return Vec::new();
+    };
+    transfer_dead_fields(&mut function.clone(), &plan, facts, &|operation| {
+        patterns.contains(&operation)
+    })
 }
 
 /// Let a match consume the enum it tests when no arm that keeps it has an
@@ -996,6 +1053,17 @@ fn copy_transfers(facts: &TypeFactTable, ty: &hew_types::ResolvedTy) -> bool {
         })
 }
 
+/// Whether a copy of `ty` runs no authored `Clone` and makes no holder a
+/// program can count.
+pub(crate) fn copies_silently(
+    facts: &TypeFactTable,
+    shapes: Shapes<'_>,
+    ty: &hew_types::ResolvedTy,
+) -> bool {
+    crate::ownership::holders_are_silent(class_of(facts, ty))
+        && !copy_runs_authored_clone(facts, shapes, ty)
+}
+
 fn class_of(facts: &TypeFactTable, ty: &hew_types::ResolvedTy) -> hew_types::ValueClass {
     facts
         .get(&hew_types::TypeInstanceKey(ty.clone()))
@@ -1152,6 +1220,13 @@ fn transferable_roots(
     plan: &crate::PlacePlan,
     facts: &TypeFactTable,
 ) -> BTreeSet<crate::PlaceId> {
+    let mut roots = unborrowed_roots(function, plan);
+    roots.retain(|root| copy_transfers(facts, &function.places[root.0 as usize].ty));
+    roots
+}
+
+/// Whole local roots that no open loan reads.
+fn unborrowed_roots(function: &SemFunction, plan: &crate::PlacePlan) -> BTreeSet<crate::PlaceId> {
     // A loan of any leaf reads the root's contents, so the root's eligibility
     // follows the loan's root rather than the borrowed place itself.
     let local_root = |place: crate::PlaceId| match plan.projection(place).map(|found| found.root) {
@@ -1192,7 +1267,6 @@ fn transferable_roots(
             // liveness sees nothing; leave those roots to their copies.
             !open_borrows.contains(&place.id)
         })
-        .filter(|place| copy_transfers(facts, &place.ty))
         .map(|place| place.id)
         .collect()
 }

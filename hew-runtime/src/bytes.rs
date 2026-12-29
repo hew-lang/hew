@@ -22,6 +22,7 @@
 
 use crate::internal::types::HEW_TRAP_INDEX_OUT_OF_BOUNDS;
 use crate::trap_code::{fmt_decimal_i64, fmt_decimal_u64, runtime_bounds_trap};
+use hew_cabi::hash_policy::hash_bytes;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Size of the header preceding the data region, in bytes.
@@ -1140,6 +1141,22 @@ pub unsafe extern "C" fn hew_bytes_eq(
     // SAFETY: b_ptr + b_off is valid for b_len bytes per caller contract.
     let b_slice = unsafe { std::slice::from_raw_parts(b_ptr.add(b_off as usize), b_len as usize) };
     a_slice == b_slice
+}
+
+/// Hash a byte region, starting from `state`.
+///
+/// # Safety
+///
+/// If `len > 0`, `ptr + offset` must be valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn hew_bytes_hash(state: u64, ptr: *const u8, offset: u32, len: u32) -> u64 {
+    let bytes = if len == 0 || ptr.is_null() {
+        &[]
+    } else {
+        // SAFETY: the caller vouches for a nonempty region.
+        unsafe { std::slice::from_raw_parts(ptr.add(offset as usize), len as usize) }
+    };
+    hash_bytes(state, bytes)
 }
 
 /// Convert a `Bytes` value to a managed UTF-8 string (lossy).

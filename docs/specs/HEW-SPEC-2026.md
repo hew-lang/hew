@@ -2849,11 +2849,10 @@ match.
 Traits define shared behaviour that types can implement. Hew has built-in marker traits and supports user-defined traits.
 
 An explicit trait impl must belong to the package defining the trait or the
-outer receiver type. An impl for a function type, `()`, `dyn Trait`, or a type that is or holds an `instant` is not supported yet and
-is refused with `E_IMPL_RECEIVER`; a named record holding the value can have
-one. A local type argument does not
-make a foreign receiver local: `Vec<Local>` still belongs to the standard
-library. Package identity is the canonical `hew.toml` anchor, independent of
+outer receiver type. An impl for a function type, `()` or `dyn Trait` is not
+supported yet and is refused with `E_IMPL_RECEIVER`; a named record holding the
+value can have one. A local type argument does not make a foreign receiver
+local: `Vec<Local>` still belongs to the standard library. Package identity is the canonical `hew.toml` anchor, independent of
 module depth or import aliases; sources without a manifest share the
 compilation package. The authenticated standard library is a distinct package.
 Explicit replacements of implicit prelude impls retain their existing override
@@ -2864,10 +2863,8 @@ The checker freshens their generic parameters and compares both receiver and
 trait arguments by unification. Bounds do not establish disjointness. Thus
 `impl<T> Render for Wrapped<T>` conflicts with `impl Render for Wrapped<i64>`,
 while `impl Render for Wrapped<i64>` and `impl Render for Wrapped<string>` are
-permitted. Trait arguments that differ only in `instant` and `i64` overlap,
-because impl selection treats the two as the same type. An impl for `i64` does
-not serve an `instant`: a bound that only such an impl could meet is refused
-with `E_TRAIT_BOUND`. Hew has no specialization or declaration-order tie
+permitted. `instant`, `duration` and `i64` are three types: an impl for one
+does not serve another, so a trait may be implemented for each. Hew has no specialization or declaration-order tie
 breaker.
 An inherent impl's receiver must name a type: `impl<T> T` is refused with
 `E_BLANKET_IMPL`.
@@ -3039,10 +3036,13 @@ by negating the reverse strict comparison.
   `HashSet` elements. A record hashes its fields in declaration order. An enum
   hashes its variant's tag first, then that variant's payload fields in order,
   so equal values hash equally and `.Some(1)` and `.Ok(1)` stay distinct keys.
-  An enum without payloads hashes by its tag alone, which gives each variant
-  its own slot in any table with at least as many slots as variants. A
-  recursive (indirect) enum is neither `Eq` nor `Hash`. An explicit `impl Hash`
-  on a record or enum replaces the derived hash and must agree with its `Eq`.
+  An enum without payloads hashes by its tag alone. A recursive (indirect) enum
+  is neither `Eq` nor `Hash`. An explicit `impl Hash` on a record or enum
+  replaces the derived hash and must agree with its `Eq`.
+- Keys chosen to collide do not slow a `HashMap` or `HashSet` down: one that
+  they crowd rearranges its entries by a hash that starts from a secret of the
+  process. Distinct keys to which an authored `Hash` gives the same number still
+  collide.
 - Derived comparison and hashing accept values nested to any depth, and so does
   `{:?}`. An authored `eq`, `hash` or `Display` that calls itself for its own
   nested values recurses like any other function, and uses stack for each level.
@@ -3672,11 +3672,27 @@ fn eval(e: Expr) -> i64 {
   is never read again, so `strong_count()` counts both and `Weak.upgrade()`
   still finds the payload. A last use that hands the value over moves it
   instead: an argument for a `consume` parameter, a value pushed or inserted
-  into a collection, a message, a return, a `match` on its enum variant, or
-  an assignment back to the same variable as in `x = f(x)`. A tuple, record,
-  nested-payload or `let` pattern copies the parts it binds, and the
-  variable keeps its value until its scope ends. A value whose copy runs an
-  authored `Clone` moves at its last use without running it (§3.7)
+  into a collection, a message, a return, or an assignment back to the same
+  variable as in `x = f(x)`. A value whose copy runs an authored `Clone` moves
+  at its last use without running it (§3.7)
+- A pattern moves what it takes apart when nothing reads it again, whether it
+  stands in a `match`, an `if let`, a `let` or a nested pattern, so
+  `let Entry { rc } = entry;` and `match entry { Entry { rc } => .. }` leave
+  one holder. The variable keeps every part it still needs:
+  - A tuple or record pattern takes each part it binds. A part that is read
+    again, on any path or in a later turn of a loop, is copied once instead,
+    for the selected arm only. Parts the pattern does not bind stay in the
+    variable until its scope ends.
+  - An enum pattern takes the whole enum, because an enum cannot be left half
+    empty. Payloads the pattern does not bind are released when the arm ends.
+    An enum that is read again stays where it is instead, and the selected arm
+    copies only the payloads it binds, so testing for a variant copies nothing.
+  - A guard may change the variable, so a `match` with one reads what its arms
+    use before the guards run: the parts they test or bind of a tuple or
+    record, and the whole of an enum. An arm that names the whole enum also
+    copies all of it.
+  - A field read such as `let rc = entry.rc;` takes nothing apart: it copies,
+    and `entry` keeps its own `rc`.
 
 ```hew
 fn main() {
@@ -4754,7 +4770,7 @@ helper. The same closure is refused wherever else a `Send` value is required:
 as a message argument, an actor field or a `T: Send` type argument.
 
 ```hew,ignore
-fn first_ok<T: Send, E: Send>(consume calls: Vec<fn[send, suspends]() -> Result<T, E>>) -> Result<T, Vec<E>> {
+fn first_ok<T: Send, E: Send>(consume calls: Vec<fn[send, suspends]() -> Result<T, E>>, stagger: duration = 0s) -> Result<T, Vec<E>> {
     // forks each call; accepted because every element is `fn[send]`
 }
 ```
@@ -6601,8 +6617,14 @@ is rejected (§3.7.8). Actor state is not shared mutable capture storage.
 
 An unbound `fork` gives up direct access to the result, but its parent still
 drains the child. It is not detached work, and discarding its handle does not
-suppress a structured fault. When the child's result is a Result, a bare
-`fork` statement is `E_RESULT_DROPPED`: await the task, or write
+suppress a structured fault. A child leaves its scope once it has finished
+and its handle is gone, whether or not the scope forks again: an awaited
+child leaves when its await ends, and a discarded child releases its result
+as it finishes. A `close` that fails there is reported when the scope exits.
+A child that failed stays until the scope reports its fault, and a discarded
+result whose release can suspend is released at the scope's exit. When the
+child's result is a Result, a bare `fork` statement is `E_RESULT_DROPPED`:
+await the task, or write
 `let _ = fork call();` to record a deliberate discard. A forked actor call
 whose handler declares no failure is exempt, because the runtime reports an
 actor that crashes.
@@ -7285,6 +7307,11 @@ operations gives `Err([])`. A producer fault propagates through the enclosing
 scope. The callables cross into concurrent tasks, so each must be `Send`,
 which is inferred from its captures (§3.8.6).
 
+`first_ok(calls, stagger: d)` with a positive `d` starts the operations in
+order instead: each starts `d` after the one before it, or as soon as an
+operation that is running fails. A first success also ends the operations that
+have not started, which then never run.
+
 Cancellation does not retract work already dispatched to another actor or
 undo an external effect. It waits for producers and consuming cleanup to stop;
 it is not a transaction rollback.
@@ -7438,12 +7465,51 @@ Each yielded owning value transfers to the consumer. The producer retains
 its other captures and any state needed for its next resume; an affine value
 cannot be used again after its owner transfers.
 
-**Sendability (normative).** A generator's inferred type is `Send` exactly
-when its captures and everything its frame holds across a `yield` are
-`Send`. Only inference or a generic parameter preserves that guarantee.
-Binding a generator, returning it from a helper, pulling an item or placing
-it in a `Vec` or `Option` preserves the inferred producer. A generator that
-captures an `Rc` stays local.
+**Sendability (normative).** A generator's inferred type is `Send` only if
+its captures and every value alive at a `yield` are `Send`. These values are
+alive at a `yield`:
+
+- each parameter of a `gen fn`;
+- each binding whose scope contains the `yield`, whether a `let`, a `var`, a
+  pattern or a loop variable introduced it;
+- the iterator of each `for` loop around the `yield`;
+- each value a `defer` registered in an enclosing block evaluated, and each
+  value a statement of an enclosing task scope evaluated;
+- each temporary of a statement that has not finished, including the
+  statements that contain the `yield`. A temporary given to a `consume`
+  parameter, a constructor or a collection stops counting when that call or
+  constructor finishes; one that a call only borrows counts until its
+  statement ends.
+
+A binding counts even when its value was moved away earlier in the same
+scope: another path can reach the `yield` with the value in place, and a
+later assignment can store one. A `_`-prefixed name can be bound again in
+the same scope; its first value counts too, since it stays in the frame until
+the scope ends. The value a `yield` produces leaves the
+frame, as in `yield Rc.new(1);`, but a binding it is read from counts like
+any other, and so do the temporaries that built it, until the statement ends.
+
+A value that is not `Send` stays out of the frame when its scope ends before
+the `yield`, in an inner block or in a helper function:
+
+```hew
+gen fn counts() -> i64 {
+    let n = {
+        let shared = Rc.new(7);
+        shared.get()
+    };
+    yield n;
+}
+```
+
+Only inference or a generic parameter preserves the guarantee. Binding a
+generator, returning it from a helper, pulling an item or placing it in a
+`Vec` or `Option` preserves the inferred producer. A generator that captures
+an `Rc` stays local. A generic function that builds a generator is checked
+for every instance the program builds, including instances a recursive call
+builds and the impl methods a coercion to `dyn Trait` puts in the object's
+table; when those instances cannot all be listed, the generator is not
+`Send`.
 
 Like a plain `fn()` (§3.8.6), a written `Generator<Y, R>` type is local-only.
 A non-generic parameter, a record field or an actor reply declared with
@@ -7640,8 +7706,9 @@ fn main() {
     holds at once. A start beyond it is refused with `StartError.Full`.
     Without the clause the set has no count limit; the supervisor's memory
     is its bound.
-  - `wired_to: { <param>: <sibling>, ... }` (optional) — passes a sibling
-    child's handle to this child's init param.
+  - `wired_to: { <key>: <sibling>, ... }` (optional) — passes a sibling
+    child's handle to a field or `init` parameter of this child. A key written
+    alone names a sibling of the same name.
 - Child actor types must be declared before the supervisor.
 
 Each supervisor field and each child clause may appear only once.
@@ -7653,12 +7720,12 @@ a zero maximum refuses all starts. The compiler checks constant bounds.
 An invalid computed restart budget, window or set size fails construction
 before any child starts.
 
-**Sibling wiring (normative).** A `wired_to` key names an actor init
-parameter; its value names a sibling declared in the same supervisor.
+**Sibling wiring (normative).** A `wired_to` key is a spawn key
+of the child's actor, a state field or an `init` parameter; its value names a sibling declared in the same supervisor.
 Explicit keys, wired keys and defaults together bind the ordinary actor
 construction arguments. A key cannot be supplied twice, including once
 explicitly and once through wiring. The sibling's complete instantiated role
-type must match the parameter type. Unknown names, self-wiring and dependency
+type must match the key's type. Unknown names, self-wiring and dependency
 cycles are compile-time errors.
 
 Children start after their wired prerequisites, with declaration order breaking
@@ -7896,7 +7963,10 @@ a `children` set carries its declaration's policy. Under `one_for_all` and
 `rest_for_one`, the crashing child's policy delays the group restart. A
 group restart that replaces a role whose own delayed restart is still pending
 recovers that role's fault and cancels the pending restart, so the group is
-restarted and the budget charged once. A
+restarted and the budget charged once. Likewise a crash of a role the group
+has taken, while it still stops its roles, joins the group with no charge of
+its own; a crash that widens the group to a role it had not taken, or of a
+replacement it started, is a new failure and is charged. A
 `temporary` child never restarts, so a `backoff:` clause on it is a compile
 error; a `transient` child's applies to its restarts after `Terminated` or
 `Crashed`. A child inheriting the supervisor's policy is unaffected by its
@@ -7982,6 +8052,8 @@ budget is also exhausted, the
 escalation propagates further up the tree. A crash below a supervisor that
 has escalated, or that a parent's group restart is stopping, is the parent's
 restart to answer: it settles with the failure that restart answers (§5.8).
+A fault in a stop hook while that subtree stops is not such a crash: it
+counts toward the exit status on its own (§5.10.3 rule 4).
 
 A stop requested of a child supervisor is not a failure, also when it
 arrives while that supervisor is restarting one of its own children: a
@@ -8585,6 +8657,16 @@ bodies and actor streams keep their ordinary outcomes whether they start
 before or after Close. A stream reaches EOF when its source ends. Caller
 cancellation and an expired shutdown deadline can still cancel the operation.
 
+A wait for standard input does not hold a program open after a termination
+signal (§5.9.6). Once nothing else can move the program, the runtime cancels
+`main`, if it waits, and every parked handler turn: deferred actions and
+closes run, and Stop follows. This is not a stall: it writes no report and
+leaves the exit status alone. Other work still finishes first, and input that
+arrives while it does is read as usual. A program that has called
+`os.wait_for_shutdown()` takes its own steps at the stop, such as asking
+whether to save, so its reads of standard input still wait. So does a read
+after a `shutdown()` that the program itself requested.
+
 New root work is refused: `process.start`, `process.run` and
 `process.run_argv` report `ProcessError.LaunchFailed`. New root
 `net.connect`, `net.connect_timeout` and `net.listen` calls report
@@ -8827,8 +8909,9 @@ ordinary request, and the next one ends the process at once. A first signal
 that arrives while Stop is running prints no `stopping` line, since no work
 remains, and changes only how the process ends (below). At a terminal, a
 program with work in flight therefore needs a second Ctrl-C to end at once; the
-first starts an orderly stop and prints the `stopping` line (§5.9.5). `hew run`
-behaves the same way as the executable it runs.
+first starts an orderly stop and prints the `stopping` line (§5.9.5). A program
+that only waits at a prompt has no work in flight: one Ctrl-C ends it, after
+its cleanup (§5.9.3). `hew run` behaves the same way as the executable it runs.
 
 When a requested shutdown completes, SIGTERM ends the process with the final
 exit status (§5.8). A shutdown that a SIGINT requested runs Stop and then ends
@@ -10668,6 +10751,13 @@ gives `2.0`. The `duration % duration` overload is defined in §12.3. A literal 
 value must fit its scrutinee's settled type, including a field or variant
 payload.
 
+A program reads every NaN as one value, the positive quiet NaN with no payload
+(`0x7FF8000000000000` as an `f64`). This holds wherever a value's bits or sign
+show: `to_bits()`, `is_sign_negative()`, the sign argument of `math.copysign`,
+structural equality and hashing of a float inside another value, and encoding.
+Which NaN an operation computed is therefore never visible, on any target or at
+any optimization level. A NaN passed to a C function keeps the bits it has.
+
 ```hew
 type Cell<T> {
     value: T;
@@ -10937,7 +11027,8 @@ exactly, in its largest unit, as `999ns`, `1.5us`, `10ms`, `1.156299313s`,
 `instant.now()` (no import required). `instant + duration` and
 `instant - duration` produce an `instant`, `instant - instant` produces a
 `duration`, and `.elapsed()` and `.duration_since(earlier)` return the
-`duration` since an earlier stamp.
+`duration` since an earlier stamp. An `instant` is its own type, distinct from
+`i64`; it implements `Display`, printing its nanoseconds.
 
 **`timestamp`:** a wall-clock value represented by signed `i64` Unix seconds
 and a normalized `u32` nanosecond fraction less than one billion. Read the

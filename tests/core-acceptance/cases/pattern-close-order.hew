@@ -1,0 +1,108 @@
+// When a `close` runs after a pattern takes a value apart: a bound part closes
+// with its name, an unbound part of a tuple or record stays in the variable,
+// and an unbound payload of an enum closes when the arm ends.
+
+#[resource]
+type File {
+    id: i64;
+}
+
+impl File {
+    fn close(consume self) {
+        println(f"  close {self.id}");
+    }
+}
+
+type Both {
+    a: File;
+    b: File;
+}
+
+type Shared {
+    a: Rc<File>;
+    b: Rc<File>;
+}
+
+type Mixed {
+    file: File;
+    rc: Rc<File>;
+}
+
+enum Slot {
+    Two(Rc<File>, Rc<File>);
+    Empty;
+}
+
+fn shared(id: i64) -> Rc<File> {
+    Rc.new(File { id: id })
+}
+
+fn resources() {
+    let s = Both { a: File { id: 1 }, b: File { id: 2 } };
+    {
+        let Both { a, b: _ } = s;
+        println(f"resources {a.id}");
+    };
+    println("after resources");
+}
+
+fn shared_let() {
+    let s = Shared { a: shared(3), b: shared(4) };
+    {
+        let Shared { a, b: _ } = s;
+        println(f"shared let {a.strong_count()}");
+    };
+    println("after shared let");
+}
+
+fn shared_match() {
+    let s = (shared(5), shared(6));
+    match s {
+        (a, _) => println(f"shared match {a.strong_count()}"),
+    }
+    println("after shared match");
+}
+
+fn mixed() {
+    let s = Mixed { file: File { id: 7 }, rc: shared(8) };
+    {
+        let Mixed { file: _, rc } = s;
+        println(f"mixed {rc.strong_count()}");
+    };
+    println(f"after mixed {s.file.id}");
+}
+
+fn payload() {
+    let s = Slot.Two(shared(9), shared(10));
+    match s {
+        .Two(a, _) => println(f"payload {a.strong_count()}"),
+        .Empty => println("empty"),
+    }
+    println("after payload");
+}
+
+fn kept() {
+    let s = (shared(11), 1);
+    {
+        let (a, _) = s;
+        println(f"kept {a.strong_count()}");
+    };
+    println(f"after kept {s.0.strong_count()}");
+}
+
+fn faulted(values: Vec<i64>) {
+    let s = (shared(12), shared(13));
+    let (a, _) = s;
+    println(f"faulted {a.strong_count()}");
+    println(values[4]);
+}
+
+fn main() {
+    resources();
+    shared_let();
+    shared_match();
+    mixed();
+    payload();
+    kept();
+    faulted([1]);
+}

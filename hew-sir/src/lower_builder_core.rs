@@ -1165,7 +1165,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             super::ValueSite::Argument(_, _) => return None,
         };
         match provenance {
-            Provenance::Site(site) => Some(*site),
+            Provenance::Site(site) | Provenance::Pattern(site) => Some(*site),
             Provenance::Derived(sites) => sites.first().copied(),
             Provenance::Synthesized => None,
         }

@@ -1,6 +1,6 @@
 // A record or tuple `match` copies each part once, for the arm that binds it:
 // a part no selected pattern binds is not copied, and the body may write the
-// value it matched on.
+// value it matched on. Each value is read again afterwards, or it would move.
 
 type Item {
     n: i64;
@@ -38,6 +38,7 @@ fn selected(tag: i64) {
         (item, 1) => println(f"selected {item.n}"),
         (_, _) => println("not bound"),
     }
+    println(f"kept {pair.0.n}");
 }
 
 // Only the payload the pattern binds is copied.
@@ -48,6 +49,9 @@ fn nested() {
         Entry { slot: .Two(_, _), name, n: _ } => println(f"two {name}"),
         Entry { slot: .Empty, name, n: _ } => println(f"empty {name}"),
     }
+    if let .Two(first, second) = entry.slot {
+        println(f"kept {first.n} {second.n}");
+    }
 }
 
 fn counted() {
@@ -56,6 +60,7 @@ fn counted() {
         (rc, 2) => println(f"two {rc.strong_count()}"),
         (rc, _) => println(f"counted {rc.strong_count()}"),
     }
+    println(f"kept {pair.0.strong_count()}");
 }
 
 fn written(start: i64) -> string {

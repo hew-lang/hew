@@ -168,6 +168,9 @@ pub enum CallableInstance {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Provenance {
     Site(SiteId),
+    /// A pattern's read of one part it binds, from the value the site names.
+    /// The part moves out of a variable that nothing reads it from again.
+    Pattern(SiteId),
     Synthesized,
     Derived(Vec<SiteId>),
 }

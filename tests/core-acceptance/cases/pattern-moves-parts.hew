@@ -1,0 +1,184 @@
+// A pattern takes the parts it binds out of a variable nothing reads them from
+// again, so no `Clone` runs and no holder is added. A part read again is copied
+// once, and a part no pattern binds stays where it is.
+
+type Item {
+    n: i64;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        println(f"clone {self.n}");
+        Item { n: self.n + 100 }
+    }
+}
+
+type Part {
+    rc: Rc<i64>;
+    item: Item;
+    n: i64;
+}
+
+enum Slot {
+    Has(Part);
+    Pair(Rc<i64>, Item);
+    Empty;
+}
+
+type Holder {
+    slot: Slot;
+    n: i64;
+}
+
+fn part(n: i64) -> Part {
+    Part { rc: Rc.new(n), item: Item { n: n }, n: n }
+}
+
+fn let_record() {
+    let s = part(1);
+    let Part { rc, item, n } = s;
+    println(f"let record {rc.strong_count()} {item.n} {n}");
+}
+
+fn let_nested() {
+    let s = (part(2), "tag");
+    let (Part { rc, item, n: _ }, _) = s;
+    println(f"let nested {rc.strong_count()} {item.n} {s.1}");
+}
+
+fn match_record() {
+    let s = part(3);
+    match s {
+        Part { rc, item, n: 3 } => println(f"match record {rc.strong_count()} {item.n}"),
+        Part { rc: _, item: _, n } => println(f"other {n}"),
+    }
+}
+
+fn match_guarded(k: i64) {
+    let s = part(4);
+    match s {
+        Part { rc, item: _, n } if n == k => println(f"guard {rc.strong_count()}"),
+        Part { rc: _, item, n: _ } => println(f"no guard {item.n}"),
+    }
+}
+
+fn match_nested(k: i64) {
+    let slot = if k == 0 {
+        Slot.Empty
+    } else if k == 1 {
+        Slot.Has(part(5))
+    } else {
+        Slot.Pair(Rc.new(6), Item { n: 6 })
+    };
+    let s = Holder { slot: slot, n: k };
+    match s {
+        Holder { slot: .Has(p), n: _ } => println(f"has {p.rc.strong_count()} {p.item.n}"),
+        Holder { slot: .Pair(rc, _), n: 2 } => println(f"pair {rc.strong_count()}"),
+        Holder { slot: .Pair(_, item), n: _ } => println(f"again {item.n} {s.n}"),
+        Holder { slot: .Empty, n } => println(f"empty {n}"),
+    }
+}
+
+fn match_payload() {
+    let s = Slot.Has(part(7));
+    match s {
+        .Has(Part { rc, item, n: _ }) => println(f"payload {rc.strong_count()} {item.n}"),
+        _ => println("other"),
+    }
+}
+
+fn match_field() {
+    let s = Holder { slot: .Pair(Rc.new(8), Item { n: 8 }), n: 8 };
+    if let .Pair(rc, item) = s.slot {
+        println(f"field {rc.strong_count()} {item.n} {s.n}");
+    }
+}
+
+fn read_again() {
+    let s = part(10);
+    let Part { rc, item, n: _ } = s;
+    println(f"read again {rc.strong_count()} {item.n} {s.item.n}");
+}
+
+fn used_whole() {
+    let s = part(11);
+    let Part { rc, item: _, n: _ } = s;
+    let t = s;
+    println(f"used whole {rc.strong_count()} {t.n}");
+}
+
+fn read_on_a_path(again: bool) {
+    let s = part(12);
+    let Part { rc, item: _, n: _ } = s;
+    println(f"on a path {rc.strong_count()}");
+    if again {
+        println(f"path {s.rc.strong_count()}");
+    }
+}
+
+fn looped() {
+    let s = part(13);
+    for turn in 0..2 {
+        let Part { rc, item, n: _ } = s;
+        println(f"loop {turn} {rc.strong_count()} {item.n}");
+    }
+}
+
+fn rebuilt() {
+    var s = part(14);
+    for _ in 0..3 {
+        let Part { rc, item, n } = s;
+        s = Part { rc: rc, item: item, n: n + 1 };
+    }
+    println(f"rebuilt {s.rc.strong_count()} {s.item.n} {s.n}");
+}
+
+fn deferred() {
+    let s = part(15);
+    defer {
+        println(f"defer {s.rc.strong_count()}");
+    }
+    let Part { rc, item: _, n: _ } = s;
+    println(f"before defer {rc.strong_count()}");
+}
+
+fn captured() {
+    let s = (Item { n: 16 }, 1);
+    let read = || s.0.n;
+    let (item, _) = s;
+    println(f"captured {item.n} {read()}");
+}
+
+fn field_read() {
+    let s = part(17);
+    let rc = s.rc;
+    println(f"field read {rc.strong_count()}");
+}
+
+fn owned(consume s: Part) -> i64 {
+    let Part { rc, item: _, n: _ } = s;
+    rc.strong_count()
+}
+
+fn main() {
+    let_record();
+    let_nested();
+    match_record();
+    match_guarded(4);
+    match_guarded(0);
+    for k in 0..4 {
+        match_nested(k);
+    }
+    match_payload();
+    match_field();
+    read_again();
+    used_whole();
+    read_on_a_path(true);
+    read_on_a_path(false);
+    looped();
+    rebuilt();
+    deferred();
+    captured();
+    field_read();
+    println(f"owned {owned(part(18))}");
+}

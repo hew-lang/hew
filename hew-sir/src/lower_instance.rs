@@ -1397,8 +1397,8 @@ impl<'a> InstanceService<'a> {
         }
     }
 
-    /// Mark the generic matches of `function` whose whole read copies rather
-    /// than moves. Returns whether there is one, so the body must be lowered
+    /// Mark the matches of `function` whose whole read copies rather than
+    /// moves. Returns whether there is one, so the body must be lowered
     /// again with those scrutinees on loan.
     fn loan_copied_matches(&mut self, function: &SemFunction) -> bool {
         if self.whole_matches.is_empty() {
@@ -1411,6 +1411,12 @@ impl<'a> InstanceService<'a> {
         let facts = self.checked_facts.rows();
         let mut moved =
             crate::optimize::dead_local_reads(&self.module.defs, function, shapes, facts);
+        moved.extend(crate::optimize::dead_pattern_reads(
+            &self.module.defs,
+            function,
+            shapes,
+            facts,
+        ));
         moved.extend(crate::optimize::matched_local_reads(
             &self.module.defs,
             function,

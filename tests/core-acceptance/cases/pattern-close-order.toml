@@ -1,0 +1,38 @@
+[[case]]
+id = "pattern-close-order"
+intent = "A bound part closes with its name, an unbound tuple or record part with the variable, and an unbound enum payload at the end of the arm."
+source = "cases/pattern-close-order.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+resources 1
+  close 1
+after resources
+  close 2
+shared let 1
+  close 3
+after shared let
+  close 4
+shared match 1
+  close 5
+after shared match
+  close 6
+mixed 1
+  close 8
+after mixed 7
+  close 7
+payload 1
+  close 10
+  close 9
+after payload
+kept 2
+after kept 1
+  close 11
+faulted 1
+  close 12
+  close 13
+"""
+exit = 1

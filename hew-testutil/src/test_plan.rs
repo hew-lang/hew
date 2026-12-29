@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// A group of CI jobs that a change can select.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -231,7 +231,7 @@ const RULES: &[Rule] = &[
         &[Corpus, Docs, Playground],
         Tests::Filter("rdeps(hew-types) | rdeps(hew-observe) | package(hew-live)"),
     ),
-    // Proofs run in formal-verification.yml. Runtime tests share its models.
+    // Runtime tests share the proofs' models.
     rule("proofs/", &[], Tests::Filter("package(hew-runtime)")),
     // `hew explain` embeds these pages and a test runs their examples.
     rule(
@@ -313,6 +313,7 @@ const RULES: &[Rule] = &[
     rule(".github/workflows/ci-upkeep.yml", &[], Tests::None),
     rule(".github/workflows/coverage.yml", &[], Tests::None),
     rule(".github/workflows/formal-", &[], Tests::None),
+    rule(".github/workflows/runtime-proofs.yml", &[], Tests::None),
     rule(".github/workflows/freebsd", &[], Tests::None),
     rule(".github/workflows/native-suites.yml", &[], Tests::None),
     rule(".github/workflows/nightly-", &[], Tests::None),
@@ -328,6 +329,9 @@ pub struct Plan {
     filters: BTreeSet<String>,
     /// Paths that selected the full plan because no rule names them.
     unknown: Vec<String>,
+    /// The change touches code that a runtime proof verifies. The full plan
+    /// leaves the proofs to the nightly run.
+    runtime_proofs: bool,
 }
 
 impl Plan {
@@ -339,6 +343,7 @@ impl Plan {
             lanes: Lane::ALL.into(),
             filters: BTreeSet::new(),
             unknown: Vec::new(),
+            runtime_proofs: false,
         }
     }
 
@@ -349,13 +354,17 @@ impl Plan {
             lanes: BTreeSet::new(),
             filters: BTreeSet::new(),
             unknown: Vec::new(),
+            runtime_proofs: false,
         };
+        let proven = proven_sources();
         for path in paths {
+            plan.runtime_proofs |= is_proven(path, &proven);
             plan.add(path);
         }
         if !plan.unknown.is_empty() {
             plan = Self {
                 unknown: plan.unknown,
+                runtime_proofs: plan.runtime_proofs,
                 ..Self::full()
             };
         }
@@ -428,6 +437,12 @@ impl Plan {
         self.lanes.contains(&lane)
     }
 
+    /// Whether to run the runtime proofs and their mutation controls.
+    #[must_use]
+    pub fn runs_runtime_proofs(&self) -> bool {
+        self.runtime_proofs
+    }
+
     /// The nextest filterset, `None` when no workspace test is needed.
     #[must_use]
     pub fn nextest(&self) -> Option<String> {
@@ -456,6 +471,84 @@ impl Plan {
 /// here may contain `$`, because Make would expand it.
 const NODE_HOST: &str = r"test(/^wasi_manifest_shard_\d+::host_/)";
 
+/// Everything `proofs/runtime_protocols/run_shard.py` checks, apart from the
+/// runtime files that the proofs include by path.
+const PROOF_INPUTS: &[&str] = &[
+    "proofs/runtime_protocols/",
+    "proofs/ready_gate/",
+    "proofs/request_deadline/",
+    "proofs/linear_cleanup/",
+    "hew-cabi/src/",
+    ".github/workflows/runtime-proofs.yml",
+];
+
+fn is_proven(path: &str, proven: &BTreeSet<PathBuf>) -> bool {
+    let prose = Path::new(path).extension().is_some_and(|ext| ext == "md");
+    !prose
+        && (PROOF_INPUTS.iter().any(|prefix| path.starts_with(prefix))
+            || proven.contains(Path::new(path)))
+}
+
+/// The runtime files that the proofs verify: those the proof hosts name in a
+/// `#[path]`, with every module those files declare.
+fn proven_sources() -> BTreeSet<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root");
+    let mut proven = BTreeSet::new();
+    let mut pending: Vec<_> = std::fs::read_dir(root.join("proofs/runtime_protocols/src"))
+        .expect("read the proof hosts")
+        .map(|entry| entry.expect("read a proof host").path())
+        .filter(|path| path.is_file())
+        .map(|path| path.strip_prefix(root).expect("below the root").to_owned())
+        .collect();
+    while let Some(file) = pending.pop() {
+        let Ok(source) = std::fs::read_to_string(root.join(&file)) else {
+            continue;
+        };
+        let directory = file.parent().expect("a file has a directory");
+        let children = file.with_extension("");
+        for line in source.lines().map(str::trim) {
+            let quoted = line
+                .strip_prefix("#[path = \"")
+                .and_then(|rest| rest.strip_suffix("\"]"));
+            let declared = line
+                .strip_suffix(';')
+                .and_then(|line| line.rsplit_once("mod "))
+                .map(|(_, name)| name);
+            let named = quoted.map(|path| normalize(&directory.join(path)));
+            let nested = declared.into_iter().flat_map(|name| {
+                [
+                    children.join(format!("{name}.rs")),
+                    children.join(name).join("mod.rs"),
+                ]
+            });
+            for path in named.into_iter().chain(nested) {
+                if path.starts_with("hew-runtime")
+                    && root.join(&path).is_file()
+                    && proven.insert(path.clone())
+                {
+                    pending.push(path);
+                }
+            }
+        }
+    }
+    proven
+}
+
+/// Resolve each `..` in a repository-relative path.
+fn normalize(path: &Path) -> PathBuf {
+    let mut resolved = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            resolved.pop();
+        } else {
+            resolved.push(part);
+        }
+    }
+    resolved
+}
+
 /// `CRATE/tests/NAME.rs` as `(CRATE, NAME)`.
 fn integration_test(path: &str) -> Option<(&str, &str)> {
     let mut parts = path.split('/');
@@ -481,6 +574,7 @@ impl fmt::Display for Plan {
         let compiler = test_programs || self.lanes.iter().any(|lane| lane.needs_compiler());
         writeln!(f, "test_programs={test_programs}")?;
         writeln!(f, "compiler={compiler}")?;
+        writeln!(f, "runtime_proofs={}", self.runtime_proofs)?;
         writeln!(f, "nextest={}", nextest.unwrap_or_default())
     }
 }
@@ -493,6 +587,35 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("workspace root")
+    }
+
+    #[test]
+    fn a_change_to_proven_code_runs_the_runtime_proofs() {
+        for path in [
+            // Included by a proof host, and declared by a file that is.
+            "hew-runtime/src/read_slot.rs",
+            "hew-runtime/src/vec/bounds.rs",
+            "hew-runtime/src/timer_index.rs",
+            "hew-cabi/src/mem.rs",
+            "proofs/runtime_protocols/src/vector.rs",
+        ] {
+            assert!(Plan::for_paths([path]).runs_runtime_proofs(), "{path}");
+        }
+        for path in [
+            "hew-runtime/src/string.rs",
+            "hew-sir/src/lower.rs",
+            "proofs/runtime_protocols/README.md",
+            "proofs/supervision/Supervision.tla",
+        ] {
+            assert!(!Plan::for_paths([path]).runs_runtime_proofs(), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_runtime_proofs_survive_a_path_that_runs_everything_else() {
+        let plan = Plan::for_paths(["a/path/nothing/names", "hew-runtime/src/semaphore.rs"]);
+        assert!(plan.is_full() && plan.runs_runtime_proofs());
+        assert!(!Plan::full().runs_runtime_proofs());
     }
 
     #[test]

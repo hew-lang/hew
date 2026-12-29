@@ -2745,16 +2745,8 @@ impl Checker {
                 }
                 // `unwrap` said nothing about why the value had to be there;
                 // point at the surfaces that do.
-                let unwrap = method == "unwrap"
-                    && matches!(
-                        resolved,
-                        Ty::Named {
-                            head: crate::TypeHead::Builtin(
-                                BuiltinType::Option | BuiltinType::Result
-                            ),
-                            ..
-                        }
-                    );
+                let is_result = resolved.as_result().is_some();
+                let unwrap = method == "unwrap" && (is_result || resolved.as_option().is_some());
                 let (spellings, help) = if unwrap {
                     (
                         Vec::new(),
@@ -2762,8 +2754,11 @@ impl Checker {
                             "use `.expect(\"reason\")` to state why the value must be there"
                                 .to_string(),
                             "use `?` to propagate the failure to the caller".to_string(),
-                            "use `??` to supply a default".to_string(),
-                            "use `handle` to recover".to_string(),
+                            if is_result {
+                                crate::check::advice::RESULT_RECOVERY.to_string()
+                            } else {
+                                "use `??` to supply a default".to_string()
+                            },
                         ],
                     )
                 } else {
@@ -2861,11 +2856,14 @@ impl Checker {
                         },
                     );
                     let prepared_depth = self.prepared_inputs.len();
-                    if application.consumes_receiver {
-                        *receiver_transfer_recorded = true;
-                        self.record_value_transfer(&receiver.0, &receiver.1);
-                    } else if !args.is_empty() {
-                        self.prepare_argument_loan(&receiver.0, &receiver.1);
+                    // A consumed receiver moves once the arguments are
+                    // evaluated, so they may still read it (§12.11).
+                    if !args.is_empty() {
+                        if application.consumes_receiver {
+                            self.prepare_moved_argument(&receiver.0, &receiver.1);
+                        } else {
+                            self.prepare_argument_loan(&receiver.0, &receiver.1);
+                        }
                     }
                     let applied_sig = self.apply_instantiated_call_signature_with_assoc(
                         &application,
@@ -2882,6 +2880,10 @@ impl Checker {
                         None,
                     );
                     self.settle_prepared_inputs(prepared_depth);
+                    if application.consumes_receiver {
+                        *receiver_transfer_recorded = true;
+                        self.record_value_transfer(&receiver.0, &receiver.1);
+                    }
                     applied_sig.return_type
                 } else {
                     for arg in args {

@@ -5,7 +5,9 @@
 //! occurrence, and declaration identity comes from the checker rather than
 //! from a rendered name.
 
-use hew_parser::ast::{Item, RecordKind, Symbol, TraitItem, TypeBodyItem};
+use std::collections::BTreeSet;
+
+use hew_parser::ast::{FnDecl, Item, Param, RecordKind, Symbol, TraitItem, TypeBodyItem};
 use hew_parser::ParseResult;
 use hew_types::check::scope::{Binding, Resolution};
 use hew_types::check::{FnSig, SpanKey};
@@ -77,6 +79,13 @@ pub fn focus_file(output: &mut TypeCheckOutput, file: u32) {
         .map(|(mut key, resolution)| {
             swap(&mut key);
             (key, resolution)
+        })
+        .collect();
+    output.argument_labels = std::mem::take(&mut output.argument_labels)
+        .into_iter()
+        .map(|(mut key, parameter)| {
+            swap(&mut key);
+            (key, parameter)
         })
         .collect();
     output.shorthand_field_labels = std::mem::take(&mut output.shorthand_field_labels)
@@ -180,8 +189,10 @@ pub fn is_identifier_span(source: &str, span: OffsetSpan) -> bool {
     let Some(text) = source.get(span.start..span.end) else {
         return false;
     };
-    matches!(hew_lexer::lex_fragment(text).as_slice(), [(hew_lexer::Token::Identifier(_), token)]
-        if token.start == 0 && token.end == text.len())
+    matches!(hew_lexer::lex_fragment(text).as_slice(), [(word, token)]
+        if hew_parser::parser::Parser::is_ident_token(word)
+            && token.start == 0
+            && token.end == text.len())
 }
 
 /// Whether two resolutions name one declaration. A bare call of an actor's
@@ -286,6 +297,148 @@ pub fn is_shorthand_label(output: &TypeCheckOutput, module_idx: u32, span: Offse
     })
 }
 
+/// The declaration that an argument label's callee names, and the name of the
+/// parameter the label fills.
+#[must_use]
+pub fn argument_label_at(
+    output: &TypeCheckOutput,
+    module_idx: u32,
+    offset: usize,
+) -> Option<(OffsetSpan, DeclarationTarget, &str)> {
+    let (key, (callee, name)) = output.argument_labels.iter().find(|(key, _)| {
+        key.module_idx == module_idx && key.start <= offset && offset <= key.end
+    })?;
+    let target = declaration_target(output, Resolution::Member(*callee))?;
+    Some((span_of(key), target, name))
+}
+
+/// Locate a parameter's name in the source of the callable `target` selects.
+#[must_use]
+pub fn parameter_name_span(
+    parsed: &ParseResult,
+    target: &DeclarationTarget,
+    name: &str,
+) -> Option<OffsetSpan> {
+    let within = target.occurrence.span();
+    let ordinal = target.occurrence.ordinal() as usize;
+    let (item, _) = parsed
+        .program
+        .items
+        .iter()
+        .find(|(_, span)| span.start <= within.start && within.end <= span.end)?;
+    let method = |methods: &'_ [FnDecl]| {
+        methods
+            .iter()
+            .position(|method| method.fn_span == within)
+            .unwrap_or(ordinal)
+    };
+    let params: &[Param] = match (target.occurrence.kind(), item) {
+        (DeclarationKind::Function, Item::Function(decl)) => &decl.params,
+        (DeclarationKind::ExternFunction, Item::ExternBlock(block)) => {
+            &block.functions.get(ordinal)?.params
+        }
+        (DeclarationKind::ImplMethod, Item::Impl(decl)) => {
+            &decl.methods.get(method(&decl.methods))?.params
+        }
+        (DeclarationKind::ActorMethod, Item::Actor(decl)) => {
+            &decl.methods.get(method(&decl.methods))?.params
+        }
+        (DeclarationKind::ActorInit, Item::Actor(decl)) => &decl.init.as_ref()?.params,
+        (DeclarationKind::SupervisorBootstrap, Item::Supervisor(decl)) => &decl.params,
+        (DeclarationKind::ActorReceive, Item::Actor(decl)) => {
+            &decl.receive_fns.get(ordinal)?.params
+        }
+        (DeclarationKind::TraitMethod, Item::Trait(decl)) => {
+            &decl
+                .items
+                .iter()
+                .filter_map(|part| match part {
+                    TraitItem::Method(method) => Some(method),
+                    TraitItem::AssociatedType { .. } => None,
+                })
+                .nth(ordinal)?
+                .params
+        }
+        _ => return None,
+    };
+    params
+        .iter()
+        .find(|param| param.name.name.as_str() == name)
+        .map(|param| OffsetSpan {
+            start: param.name_span.start,
+            end: param.name_span.end,
+        })
+}
+
+/// Whether `span` is the name of a parameter that a call can label.
+#[must_use]
+pub fn is_callable_parameter(parsed: &ParseResult, span: OffsetSpan) -> bool {
+    let declares = |params: &[Param]| {
+        params
+            .iter()
+            .any(|param| param.name_span.start == span.start && param.name_span.end == span.end)
+    };
+    parsed.program.items.iter().any(|(item, _)| match item {
+        Item::Function(decl) => declares(&decl.params),
+        Item::ExternBlock(block) => block.functions.iter().any(|decl| declares(&decl.params)),
+        Item::Impl(decl) => decl.methods.iter().any(|method| declares(&method.params)),
+        Item::Actor(decl) => {
+            decl.methods.iter().any(|method| declares(&method.params))
+                || decl.receive_fns.iter().any(|decl| declares(&decl.params))
+                || decl.init.iter().any(|init| declares(&init.params))
+        }
+        Item::Supervisor(decl) => declares(&decl.params),
+        Item::Trait(decl) => decl
+            .items
+            .iter()
+            .any(|part| matches!(part, TraitItem::Method(method) if declares(&method.params))),
+        _ => false,
+    })
+}
+
+/// Whether `span` names a parameter that constructs an actor or a supervisor.
+#[must_use]
+pub fn is_constructor_parameter(parsed: &ParseResult, span: OffsetSpan) -> bool {
+    let declares = |params: &[Param]| {
+        params
+            .iter()
+            .any(|param| param.name_span.start == span.start && param.name_span.end == span.end)
+    };
+    parsed.program.items.iter().any(|(item, _)| match item {
+        Item::Actor(decl) => decl.init.iter().any(|init| declares(&init.params)),
+        Item::Supervisor(decl) => declares(&decl.params),
+        _ => false,
+    })
+}
+
+/// Whether an argument label is a shorthand (`spawn Feed { start }`), which
+/// also uses a binding of the same name.
+fn labels_a_binding(output: &TypeCheckOutput, label: &SpanKey) -> bool {
+    matches!(output.resolutions.get(label), Some(Resolution::Local(_)))
+}
+
+/// The argument labels in this file that name a parameter declared at one of
+/// `declarations` in the same file.
+#[must_use]
+pub fn argument_label_spans(
+    output: &TypeCheckOutput,
+    parsed: &ParseResult,
+    declarations: &[OffsetSpan],
+) -> Vec<OffsetSpan> {
+    output
+        .argument_labels
+        .iter()
+        .filter(|(key, _)| key.module_idx == 0 && !labels_a_binding(output, key))
+        .filter(|(_, (callee, name))| {
+            declaration_target(output, Resolution::Member(*callee))
+                .filter(|target| target.occurrence.module() == output.viewed_source())
+                .and_then(|target| parameter_name_span(parsed, &target, name))
+                .is_some_and(|parameter| declarations.contains(&parameter))
+        })
+        .map(|(key, _)| span_of(key))
+        .collect()
+}
+
 /// Map a field declaration token to the same nominal/index identity used by
 /// checked projections and initializer labels. Field declarations are not
 /// expressions, so the checker need not duplicate these source tokens in its
@@ -297,8 +450,12 @@ pub fn field_declaration_at(
     parsed: &ParseResult,
     offset: usize,
 ) -> Option<(OffsetSpan, Resolution)> {
+    let (word, _) = crate::util::simple_word_at_offset(source, offset)?;
     for (owner, definition) in &output.type_defs {
-        for index in 0..definition.field_order.len() {
+        for (index, name) in definition.field_order.iter().enumerate() {
+            if *name != word {
+                continue;
+            }
             let resolution = Resolution::Field(*owner, u32::try_from(index).ok()?);
             let Some(target) = declaration_target(output, resolution) else {
                 continue;
@@ -328,30 +485,92 @@ pub fn declaration_at(
     if let Some(field) = field_declaration_at(output, source, parsed, offset) {
         return Some(field);
     }
-    output.defs.ids().find_map(|id| {
-        let resolution = match Binding::of_item(&output.defs, id) {
-            Some(Binding::Type(owner) | Binding::Actor(owner)) => Resolution::Nominal(owner),
-            Some(
-                Binding::Fn(id) | Binding::Const(id) | Binding::Trait(id) | Binding::Predicate(id),
-            ) => Resolution::Def(id),
-            None if matches!(
-                output.defs.kind(id),
-                DeclarationKind::ActorReceive
-                    | DeclarationKind::ActorMethod
-                    | DeclarationKind::ImplMethod
-                    | DeclarationKind::TraitMethod
-            ) =>
-            {
-                Resolution::Member(id)
-            }
-            Some(Binding::Module(_) | Binding::Builtin(_)) | None => return None,
-        };
+    let (word, _) = crate::util::simple_word_at_offset(source, offset)?;
+    let named = |id: &DefId| output.defs.name(*id).as_str() == word;
+    let declared = |id: DefId, resolution: Resolution| {
         let target = declaration_target(output, resolution)?;
         if target.occurrence.module() != output.defs.root_module() {
             return None;
         }
         let span = declaration_name_span(source, parsed, &target)?;
-        (span.start <= offset && offset <= span.end).then_some((span, resolution))
+        (output.defs.site(id).is_some() && span.start <= offset && offset <= span.end)
+            .then_some((span, resolution))
+    };
+    output
+        .defs
+        .ids()
+        .filter(named)
+        .find_map(|id| {
+            let resolution = match Binding::of_item(&output.defs, id) {
+                Some(Binding::Type(owner) | Binding::Actor(owner)) => Resolution::Nominal(owner),
+                Some(
+                    Binding::Fn(id)
+                    | Binding::Const(id)
+                    | Binding::Trait(id)
+                    | Binding::Predicate(id),
+                ) => Resolution::Def(id),
+                None if matches!(
+                    output.defs.kind(id),
+                    DeclarationKind::ActorReceive
+                        | DeclarationKind::ActorMethod
+                        | DeclarationKind::ImplMethod
+                        | DeclarationKind::TraitMethod
+                ) =>
+                {
+                    Resolution::Member(id)
+                }
+                Some(Binding::Module(_) | Binding::Builtin(_)) | None => return None,
+            };
+            declared(id, resolution)
+        })
+        // A handler's message variant is written where the handler is, so the
+        // handler comes first.
+        .or_else(|| {
+            output.defs.ids().filter(named).find_map(|id| {
+                if !matches!(
+                    output.defs.kind(id),
+                    DeclarationKind::Variant | DeclarationKind::MachineState
+                ) {
+                    return None;
+                }
+                let owner = hew_types::NominalId::of_declaration(output.defs.owner(id)?);
+                let head = hew_types::TypeHead::of_declaration(&output.defs, owner);
+                declared(
+                    id,
+                    Resolution::Variant(head, output.defs.site(id)?.ordinal()),
+                )
+            })
+        })
+}
+
+/// The methods of the type that declares `method`.
+#[must_use]
+pub fn sibling_methods(output: &TypeCheckOutput, method: DefId) -> Option<BTreeSet<String>> {
+    let owner = output.defs.owner(method)?;
+    let mut names: BTreeSet<String> = output
+        .defs
+        .members_of_kind(owner, DeclarationKind::ImplMethod)
+        .map(|id| output.defs.name(id).to_string())
+        .collect();
+    if let Some(definition) = output
+        .type_defs
+        .get(&hew_types::NominalId::of_declaration(owner))
+    {
+        names.extend(definition.methods.keys().cloned());
+    }
+    Some(names)
+}
+
+/// Whether a type with these `methods` declares every method of the trait that
+/// `slot` belongs to: such a type satisfies the trait without an `impl`, and a
+/// call through the trait can reach the type's method.
+#[must_use]
+pub fn can_fill_slot(output: &TypeCheckOutput, methods: &BTreeSet<String>, slot: DefId) -> bool {
+    output.defs.owner(slot).is_some_and(|owner| {
+        output
+            .defs
+            .members_of_kind(owner, DeclarationKind::TraitMethod)
+            .all(|id| methods.contains(output.defs.name(id).as_str()))
     })
 }
 

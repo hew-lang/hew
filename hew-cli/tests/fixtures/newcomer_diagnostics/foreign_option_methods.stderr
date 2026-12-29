@@ -12,7 +12,6 @@ hew-cli/tests/fixtures/newcomer_diagnostics/foreign_option_methods.hew:6:13: err
   = help: use `.expect("reason")` to state why the value must be there
   = help: use `?` to propagate the failure to the caller
   = help: use `??` to supply a default
-  = help: use `handle` to recover
 hew-cli/tests/fixtures/newcomer_diagnostics/foreign_option_methods.hew:7:13: error[E_BINARY_OPERAND_TYPES]: cannot apply `+` to `Option<i64>` and `i64`
  7 |     println(o + 1);
    |             ^

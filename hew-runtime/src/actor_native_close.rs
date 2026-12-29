@@ -326,6 +326,16 @@ impl NativeActorCompletion {
         self.is_finished() || self.is_left()
     }
 
+    /// This end's phase, and whether a stall left it behind.
+    #[cfg(feature = "stall-dump")]
+    pub(crate) fn describe(&self) -> String {
+        format!(
+            "phase={} left={}",
+            self.phase.load(Ordering::Acquire),
+            self.left.load(Ordering::Acquire)
+        )
+    }
+
     /// A stall leaves the incarnation behind: release every waiter for its
     /// end. Its cleanup is not taken from it, so it is never freed.
     pub(crate) fn leave(&self) {
@@ -578,6 +588,11 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
     // before `stopped` can return, so no observer then reaches it.
     // SAFETY: terminal cleanup is complete and the caller retains the actor.
     unsafe { crate::actor::retire_terminal_runtime_actor(actor) };
+    #[cfg(test)]
+    crate::supervisor::order_hooks::hit(
+        crate::supervisor::order_hooks::Point::ActorEnd,
+        usize::try_from(actor_id).unwrap_or(usize::MAX),
+    );
     completion.finish(result);
 }
 

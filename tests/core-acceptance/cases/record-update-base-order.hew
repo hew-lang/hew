@@ -1,0 +1,39 @@
+// A record literal's `..base` is evaluated before its fields, wherever it is
+// written; the fields follow left to right.
+
+type Q {
+    a: i64;
+    b: i64;
+    c: i64;
+}
+
+fn say(label: string, n: i64) -> i64 {
+    println(label);
+    n
+}
+
+fn base(label: string) -> Q {
+    println(label);
+    Q { a: 0, b: 0, c: 30 }
+}
+
+fn main() {
+    let first = Q { ..base("first base"), b: say("first b", 1), a: say("first a", 2) };
+    println(f"{first.a} {first.b} {first.c}");
+    let middle = Q { b: say("middle b", 1), ..base("middle base"), a: say("middle a", 2) };
+    println(f"{middle.a} {middle.b} {middle.c}");
+    let last = Q { b: say("last b", 1), a: say("last a", 2), ..base("last base") };
+    println(f"{last.a} {last.b} {last.c}");
+    var q = Q { a: 1, b: 2, c: 3 };
+    let read_first = Q { ..q, a: {
+        q.b = 99;
+        7
+    } };
+    println(f"{read_first.a} {read_first.b} {read_first.c} {q.b}");
+    var p = Q { a: 1, b: 2, c: 3 };
+    let read_last = Q { a: {
+        p.b = 99;
+        7
+    }, ..p };
+    println(f"{read_last.a} {read_last.b} {read_last.c} {p.b}");
+}

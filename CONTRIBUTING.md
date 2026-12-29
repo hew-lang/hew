@@ -64,10 +64,24 @@ in the existing formatting scripts.
 
 #### Pre-push gate
 
-The pre-push hook runs `cargo fmt --all -- --check`, the tracked shell-script
-lint, and `actionlint`. It is intentionally fast: its job is to catch local
-format/script errors and malformed workflows before they reach review, not to
-duplicate the full CI suite.
+The pre-push hook, which `make pre-push` also runs, checks what a push can
+rule out in a minute or two:
+
+- the message of every commit since `origin/main`, and the title of an open
+  pull request;
+- `cargo fmt`, the shell-script lint and `actionlint`;
+- Clippy on the crates whose Rust code changed, with their tests;
+- the runtime fuzz seeds, when the code that encodes them changed.
+
+It then names the other hew-lang repositories that use what the change
+touches. Run `make preflight` in each before you push the change. The crate
+and repository rules are in `hew-testutil/src/push_plan.rs`.
+
+`scripts/dev-setup.sh` installs the hooks; elsewhere run `make install-hooks`
+once per clone. It works beside a global `core.hooksPath` dispatcher and
+leaves that setting alone. The hook does not run tests or lint the crates that
+depend on a changed one: `make test-affected` does the first and `make lint`
+the second.
 
 Use `make preflight` at a broad integration boundary. During implementation,
 run checks that exercise the changed behaviour and `make lint` before pushing
@@ -76,7 +90,8 @@ subset does not establish that the full compiler or CI is green.
 
 If formatting fails, run `cargo fmt --all`; if a script or workflow check
 fails, run `make shell-script-lint` or `make actionlint` for the focused
-diagnostic. There is no environment-based exemption and no `--no-verify`
+diagnostic. If the seeds are stale after an intended wire change, run
+`HEW_FUZZ_WRITE_SEEDS=1 make fuzz-seeds-check` and commit them. There is no environment-based exemption and no `--no-verify`
 bypass.
 
 ## Build System

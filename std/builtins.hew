@@ -538,7 +538,7 @@ impl Error for LookupError {}
 /// Error returned when `Node.publish` cannot bind a name.
 #[open]
 pub enum PublishError {
-    /// The name is empty or contains a NUL character.
+    /// The name is empty, holds a NUL or is a `.Cluster` name over 1,024 bytes.
     InvalidName;
     /// The actor has ended, so the name would answer nothing.
     Dead;
@@ -547,7 +547,7 @@ pub enum PublishError {
 impl Display for PublishError {
     fn fmt(self) -> string {
         match self {
-            PublishError.InvalidName => "InvalidName: an actor name must be non-empty and contain no NUL",
+            PublishError.InvalidName => "InvalidName: an actor name must be non-empty, contain no NUL and, for cluster visibility, be at most 1,024 bytes",
             PublishError.Dead => "Dead: the actor has ended",
         }
     }
@@ -1199,13 +1199,11 @@ pub type HashMapIter<K: Hash + Eq, V> {
 impl<K: Hash + Eq + Clone, V: Clone> Iterator for HashMapIter<K, V> {
     type Item = (K, V);
     fn next(var self) -> Option<(K, V)> {
-        match self.entries.cursor_next(self.idx) {
-            .Some((slot, key, value)) => {
-                self.idx = slot;
-                .Some((key, value))
-            }
-            .None => .None,
-        }
+        let .Some((slot, key, value)) = self.entries.cursor_next(self.idx) else {
+            return .None;
+        };
+        self.idx = slot;
+        .Some((key, value))
     }
 }
 

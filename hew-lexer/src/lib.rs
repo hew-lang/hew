@@ -61,6 +61,47 @@ pub fn lex_fragment(source: &str) -> Vec<(Token<'_>, Span)> {
     collect_tokens(Token::lexer(source))
 }
 
+/// Lex a source file as [`lex`] does, with the tokens of every f-string's
+/// interpolations in place of the f-string. The literal text of an f-string
+/// names nothing, so a search for the uses of a name reads these tokens.
+#[must_use]
+pub fn lex_with_interpolations(source: &str) -> Vec<(Token<'_>, Span)> {
+    fn expand<'s>(tokens: Vec<(Token<'s>, Span)>, base: usize, out: &mut Vec<(Token<'s>, Span)>) {
+        for (token, span) in tokens {
+            let start = base + span.start;
+            let Token::InterpolatedString(raw) = token else {
+                out.push((
+                    token,
+                    Span {
+                        start,
+                        end: base + span.end,
+                    },
+                ));
+                continue;
+            };
+            let bytes = raw.as_bytes();
+            let mut at = "f\"".len();
+            while at < bytes.len() {
+                match bytes[at] {
+                    b'\\' if bytes[at..].starts_with(b"\\u{") => {
+                        at = interpolation_end(bytes, at + 3) + 1;
+                    }
+                    b'\\' => at += 2,
+                    b'{' => {
+                        let end = interpolation_end(bytes, at + 1);
+                        expand(lex_fragment(&raw[at + 1..end]), start + at + 1, out);
+                        at = end + 1;
+                    }
+                    _ => at += 1,
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    expand(lex(source), 0, &mut out);
+    out
+}
+
 fn collect_tokens<'src>(lexer: logos::Lexer<'src, Token<'src>>) -> Vec<(Token<'src>, Span)> {
     lexer
         .spanned()
@@ -1334,6 +1375,22 @@ mod tests {
     /// Helper: collect just the token variants from a source string.
     fn tokens(src: &str) -> Vec<Token<'_>> {
         lex(src).into_iter().map(|(t, _)| t).collect()
+    }
+
+    #[test]
+    fn interpolations_are_lexed_at_their_own_offsets() {
+        let source = r#"g(f"é \u{abc} a {x.y:?} \{no} {h(f"{deep}")}", z)"#;
+        let names: Vec<_> = lex_with_interpolations(source)
+            .into_iter()
+            .filter_map(|(token, span)| match token {
+                Token::Identifier(name) => {
+                    assert_eq!(&source[span.start..span.end], name);
+                    Some(name)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, ["g", "x", "y", "h", "deep", "z"]);
     }
 
     #[test]

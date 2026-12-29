@@ -534,12 +534,14 @@ impl LowerCtx<'_> {
         self.release_place_operands(hoisted);
         let mut destructure = Vec::new();
         if !matches!(pattern.0, Pattern::Identifier(_) | Pattern::Wildcard) {
-            let value = self.synthetic_binding_ref(
+            // The pattern takes the element apart: nothing else names it.
+            let mut value = self.synthetic_binding_ref(
                 &element_binding.name,
                 element_binding.id,
                 element_ty.clone(),
                 pattern_span,
             );
+            value.intent = IntentKind::Consume;
             self.lower_pattern_value_into_stmts(
                 pattern,
                 value,
@@ -863,11 +865,12 @@ impl LowerCtx<'_> {
         };
         let mut body_prelude = Vec::new();
         if let Some(destructure_pattern) = &destructure_pattern {
+            // The pattern takes the item apart: nothing else names it.
             let elem_ref = self.make_binding_ref(
                 var_name.clone(),
                 loop_binding.id,
                 elem_ty.clone(),
-                IntentKind::Read,
+                IntentKind::Consume,
                 pattern.1.clone(),
             );
             self.lower_pattern_value_into_stmts(

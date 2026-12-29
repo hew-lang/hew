@@ -114,15 +114,15 @@ installed without installing it). `.\install.ps1 -Help` lists all of them.
 
 ## Package Managers
 
-| Platform                 | Command                                                                                                                       |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| macOS / Linux (Homebrew) | `brew install hew-lang/hew/hew` (newest release, rc included) or `brew install hew-lang/hew/hew-stable` (final releases only) |
-| FreeBSD (script)         | `fetch -o - https://hew.sh/install \| sh`                                                                                     |
-| Arch Linux (AUR)         | `yay -S hew-bin`                                                                                                              |
-| Debian / Ubuntu          | `.deb` packages on the [releases page](https://github.com/hew-lang/hew/releases)                                              |
-| Fedora / RHEL / openSUSE | See `rpm/hew.spec`                                                                                                            |
-| Alpine Linux             | See `alpine/APKBUILD`                                                                                                         |
-| Docker                   | `docker run --rm -v $(pwd):/work ghcr.io/hew-lang/hew build /work/main.hew`                                                   |
+| Platform                 | Command                                                                                |
+| ------------------------ | -------------------------------------------------------------------------------------- |
+| macOS / Linux (Homebrew) | `brew install hew-lang/hew/hew`, or `hew-lang/hew/hew-next` for release candidates too |
+| FreeBSD (script)         | `fetch -o - https://hew.sh/install \| sh`                                              |
+| Arch Linux (AUR)         | `yay -S hew-bin`                                                                       |
+| Debian / Ubuntu          | `.deb` packages on the [releases page](https://github.com/hew-lang/hew/releases)       |
+| Fedora / RHEL / openSUSE | See `rpm/hew.spec`                                                                     |
+| Alpine Linux             | See `alpine/APKBUILD`                                                                  |
+| Docker                   | `docker run --rm -v $(pwd):/work ghcr.io/hew-lang/hew build /work/main.hew`            |
 
 ## Docker Usage
 
@@ -136,6 +136,9 @@ docker run --rm -v $(pwd):/work ghcr.io/hew-lang/hew run /work/main.hew
 # Interactive shell with hew available
 docker run --rm -it --entrypoint sh -v $(pwd):/work ghcr.io/hew-lang/hew
 ```
+
+The image runs as uid 1000. If the mounted folder belongs to another uid, add
+`-u "$(id -u):$(id -g)"` so that Hew can write to it.
 
 To build a local image from a Linux release archive in `dist/`:
 
@@ -159,8 +162,8 @@ The image is tagged `hew:local-<version>` and uses the release Dockerfile.
 
 The Homebrew formula lives in the `homebrew-hew` tap repo, not here — the
 release workflow's `homebrew` job triggers that repo's own
-`update-formula.yml`, which updates `Formula/hew.rb` and
-`Formula/hew-stable.rb`.
+`update-formula.yml`. A release candidate updates `Formula/hew-next.rb`; a
+final release also updates `Formula/hew.rb` and `Formula/hew-stable.rb`.
 
 ## Package templates
 

@@ -105,12 +105,15 @@ pub(super) unsafe fn restart_children_for_strategy(
         // SAFETY: no roster reference crosses cancellation/escalation.
         return unsafe { group_restart_ruling(sup, false, record) };
     }
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::Take, sup as usize);
     // SAFETY: the caller keeps `sup` live; the guard ends with this statement.
     let pending = unsafe { &(*sup).roster }
         .lock_or_recover()
         .pending_group_restart
         .take();
     let mut group = pending.unwrap_or_else(|| PendingGroupRestart::new(sup));
+    group.readiness.clear();
     group.failures.push((failed, record));
     // SAFETY: the caller keeps `sup` live through the stops and spawns.
     let Some((restarted, mut failures)) = (unsafe { advance_group_restart(sup, strategy, group) })
@@ -304,6 +307,11 @@ unsafe fn stop_group_roles(
 
 /// Put a pending group restart back in the roster to wait.
 ///
+/// A signal that arrived while this pass held the group found none to
+/// resume and was spent. Each take clears the group's readiness and every
+/// wake sets it, so a wake since the take, or a stop that can now go
+/// further, sends the signal again once the group is back.
+///
 /// A stop that cancels the supervisor settles the records of the group it
 /// finds in the roster. While a dispatch holds the group, that stop finds
 /// none, so a dispatch returning the group after the cancellation settles
@@ -314,8 +322,17 @@ unsafe fn stop_group_roles(
 ///
 /// # Safety
 /// `sup` is live.
-unsafe fn return_group_restart(sup: *mut HewSupervisor, mut group: PendingGroupRestart) {
-    let abandoned = {
+pub(super) unsafe fn return_group_restart(sup: *mut HewSupervisor, mut group: PendingGroupRestart) {
+    stall_note!(
+        "{} returns its group: stopping={} stops_can_advance={} ready={}",
+        lifecycle::supervisor_label(sup),
+        group.stopping.len(),
+        group.stops_can_advance(),
+        group.readiness.is_ready()
+    );
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::GroupReturning, sup as usize);
+    let (abandoned, look_again) = {
         // SAFETY: the caller keeps `sup` live; the guard ends with this block.
         let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
         // SAFETY: as above.
@@ -324,11 +341,16 @@ unsafe fn return_group_restart(sup: *mut HewSupervisor, mut group: PendingGroupR
         } else {
             Vec::new()
         };
+        let look_again = group.readiness.is_ready() || group.stops_can_advance();
         roster.pending_group_restart = Some(group);
-        abandoned
+        (abandoned, look_again)
     };
     for (_, record) in abandoned {
         crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
+    }
+    if look_again {
+        // SAFETY: the caller keeps `sup` live; the direct id is immutable.
+        signal_group_restart(unsafe { (*sup).local_pid_id });
     }
 }
 
@@ -339,6 +361,8 @@ unsafe fn advance_native_construction(
     mut group: PendingGroupRestart,
 ) -> GroupStep {
     let complete = loop {
+        #[cfg(test)]
+        order_hooks::hit(order_hooks::Point::Constructing, sup as usize);
         group.readiness.clear();
         let restarting = crate::exit_status::restarting(
             group.failures.iter().map(|(_, record)| *record).collect(),
@@ -390,6 +414,8 @@ unsafe fn advance_native_construction(
         wake_restart_waiters(sup);
         return GroupStep::Done(None);
     }
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::Built, sup as usize);
     let overtaken = group
         .construction
         .take()
@@ -733,16 +759,21 @@ fn stop_detached_nested_supervisor(
     // Admission closes only once runtime cleanup has joined every worker, so
     // a supervisor turn that reaches here is always admitted.
     let Some(teardown) = crate::lifetime::local_handles::begin_current_supervisor_teardown() else {
+        stall_note!("a nested stop found teardown admission closed");
         return;
     };
     // SAFETY: pointer and token are one entry detached under the roster lock.
-    if unsafe { claim_nested_supervisor_for_detach(child, token) } {
+    let claimed = unsafe { claim_nested_supervisor_for_detach(child, token) };
+    stall_note!("a nested stop claimed its supervisor: {claimed}");
+    if claimed {
         // The claim makes this path the unique owner, so the allocation stays
         // live until the deferred stop reclaims it.
         request_supervisor_shutdown(child);
         // SAFETY: the claim above is the unique teardown authority.
         unsafe { finish_claimed_supervisor(child, false, teardown) };
     }
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::NestedStopBegun, parent as usize);
 }
 
 /// Spawn every role of a group restart; whether all of them came back.
@@ -1509,9 +1540,22 @@ pub(crate) unsafe fn dispatch_group_restart(sup: *mut HewSupervisor) {
         .lock_or_recover()
         .pending_group_restart
         .take();
+    stall_note!(
+        "{} looks at its group: {}",
+        lifecycle::supervisor_label(sup),
+        pending.as_ref().map_or_else(
+            || String::from("none"),
+            |group| format!(
+                "stopping={} construction={}",
+                group.stopping.len(),
+                group.construction.is_some()
+            )
+        )
+    );
     let Some(mut group) = pending else {
         return;
     };
+    group.readiness.clear();
     if !group.advance_stops() {
         // SAFETY: the dispatch keeps `sup` live for this roster update.
         unsafe { return_group_restart(sup, group) };

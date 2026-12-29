@@ -1,0 +1,107 @@
+// A field read last moves out of its record only when its copy runs no
+// authored `Clone`. The record's release then skips the moved field.
+
+type Tag {
+    label: string;
+}
+
+impl Clone for Tag {
+    fn clone(self) -> Tag {
+        println(f"clone {self.label}");
+        Tag { label: self.label + "'" }
+    }
+}
+
+type Inner {
+    b: string;
+    d: string;
+}
+
+type Outer {
+    a: Inner;
+    c: string;
+    items: Vec<string>;
+    tag: Tag;
+}
+
+fn make(label: string) -> Outer {
+    Outer {
+        a: Inner { b: label + ".b", d: label + ".d" },
+        c: label + ".c",
+        items: [label + ".i"],
+        tag: Tag { label: label + ".t" },
+    }
+}
+
+fn joined(items: Vec<string>, c: string) -> string {
+    f"{items[0]} {c}"
+}
+
+fn keep(c: string, consume r: Outer) -> string {
+    f"{c} {r.c}"
+}
+
+fn nested_then_whole() -> string {
+    let r = make("one");
+    let b = r.a.b;
+    let a = r.a;
+    f"{b} {a.d}"
+}
+
+fn whole_then_nested() -> string {
+    let r = make("two");
+    let a = r.a;
+    let b = r.a.b;
+    f"{a.d} {b}"
+}
+
+fn sibling_loan() -> string {
+    let r = make("three");
+    joined(r.items, r.c)
+}
+
+fn root_moved_after() -> string {
+    let r = make("four");
+    keep(r.c, r)
+}
+
+fn one_branch(flag: bool) -> string {
+    let r = make("five");
+    if flag {
+        let c = r.c;
+        c
+    } else {
+        "none"
+    }
+}
+
+fn in_loop() -> string {
+    var out = "";
+    for i in 0..3 {
+        let r = make(f"six{i}");
+        let c = r.c;
+        out = out + c;
+    }
+    let kept = make("seven");
+    for _ in 0..2 {
+        out = out + kept.c;
+    }
+    out
+}
+
+fn authored_field() -> string {
+    let r = make("eight");
+    let t = r.tag;
+    t.label
+}
+
+fn main() {
+    println(nested_then_whole());
+    println(whole_then_nested());
+    println(sibling_loan());
+    println(root_moved_after());
+    println(one_branch(true));
+    println(one_branch(false));
+    println(in_loop());
+    println(authored_field());
+}

@@ -31,6 +31,11 @@ sim-transport = []
 # OpenTelemetry OTLP/HTTP trace exporter on its own background thread.
 otel = ["dep:reqwest"]
 
+# Supervisor and edge-waiter state written after a stall report, for the
+# nightly stress run. Never in `default` or `full`: a shipped runtime holds
+# none of it.
+stall-dump = []
+
 # Deterministic clone-failure injection for the TCP stream-bridge consumed-
 # connection ownership tests (#2650). Lets a test force `tcp_clone_stream`'s
 # first and/or second clone to fail *with a live table entry* (the valid-
@@ -195,6 +200,7 @@ harness = false
 # The `sim-transport` integration test that consumes proptest is itself
 # native-only, so this scoping costs no test coverage on wasm.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+hew-testutil = { path = "../hew-testutil" }
 h2 = "0.4"
 # Only the native profiler and OTel integration tests use an HTTP client.
 reqwest.workspace = true

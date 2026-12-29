@@ -617,6 +617,19 @@ async fn connection_attempt<T>(future: impl std::future::Future<Output = T>) -> 
     }
 }
 
+/// Write `data`, giving up once the peer accepts nothing for
+/// [`WRITE_STALL_LIMIT`](crate::transport::WRITE_STALL_LIMIT).
+async fn write_mesh(send: &mut SendStream, mut data: &[u8]) -> Result<(), String> {
+    while !data.is_empty() {
+        let written = tokio::time::timeout(crate::transport::write_stall_limit(), send.write(data))
+            .await
+            .map_err(|_| "the peer stopped reading".to_owned())?
+            .map_err(|error| error.to_string())?;
+        data = &data[written..];
+    }
+    Ok(())
+}
+
 fn framed_send_mesh(rt: &Runtime, send: &mut SendStream, data: &[u8]) -> c_int {
     if data.len() > MAX_FRAME_SIZE {
         set_last_error(
@@ -629,11 +642,10 @@ fn framed_send_mesh(rt: &Runtime, send: &mut SendStream, data: &[u8]) -> c_int {
 
     let result = rt
         .block_on(connection_attempt(async {
-            send.write_all(&header).await?;
-            send.write_all(data).await?;
-            Ok::<_, quinn::WriteError>(())
+            write_mesh(send, &header).await?;
+            write_mesh(send, data).await
         }))
-        .and_then(|result| result.map_err(|error| error.to_string()));
+        .and_then(std::convert::identity);
 
     match result {
         Ok(()) => c_int::try_from(data.len()).unwrap_or(-1),
@@ -2213,8 +2225,9 @@ mod tests {
     /// A peer that opened the control stream and then went silent leaves a
     /// reader blocked with no deadline. Node stop's sweep must wake it while
     /// the connection's slot stays owned until its owner closes it.
-    #[test]
-    fn transport_cancel_wakes_blocked_reader_and_keeps_its_slot() {
+    /// Two transports with one connection between them, on which `b` has sent
+    /// a first frame.
+    fn connected_mesh_pair() -> ((*mut HewTransport, c_int), (*mut HewTransport, c_int)) {
         let (tls_a, spki_a) = MeshTls::self_signed(vec!["cancel-a".into()]).expect("tls a");
         let (tls_b, spki_b) = MeshTls::self_signed(vec!["cancel-b".into()]).expect("tls b");
         // SAFETY: each constructor returns an owned transport destroyed below.
@@ -2256,6 +2269,30 @@ mod tests {
             );
             (a_conn, b_conn)
         };
+        ((a, a_conn), (b, b_conn))
+    }
+
+    /// The peer keeps its connection alive and reads nothing more.
+    #[test]
+    fn a_mesh_write_ends_once_its_peer_accepts_nothing() {
+        let ((a, a_conn), (b, b_conn)) = connected_mesh_pair();
+        crate::transport::TEST_WRITE_STALL_LIMIT.set(Duration::from_millis(50));
+        let frame = vec![0u8; MAX_FRAME_SIZE];
+        // SAFETY: both transports are live; each handle is closed once.
+        unsafe {
+            let send = (*(*b).ops).send.unwrap();
+            // The first frames can fit in the stream's window.
+            while send((*b).r#impl, b_conn, frame.as_ptr().cast(), frame.len()) > 0 {}
+            ((*(*a).ops).close_conn.unwrap())((*a).r#impl, a_conn);
+            ((*(*b).ops).close_conn.unwrap())((*b).r#impl, b_conn);
+            hew_transport_quic_mesh_free(a);
+            hew_transport_quic_mesh_free(b);
+        }
+    }
+
+    #[test]
+    fn transport_cancel_wakes_blocked_reader_and_keeps_its_slot() {
+        let ((a, a_conn), (b, b_conn)) = connected_mesh_pair();
 
         let a_addr = a as usize;
         let (done_tx, done_rx) = std::sync::mpsc::channel();

@@ -1,0 +1,13 @@
+[[case]]
+id = "wire-payload-packages-collide-reject"
+intent = "A service reaching two dependency packages' types that share the declaration name `Event` is refused, since neither can be renamed in place."
+source = "fixtures/wire-payload-packages/collide.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_WIRE_SERVICE_CONTRACT"
+line = 19
+column = 23

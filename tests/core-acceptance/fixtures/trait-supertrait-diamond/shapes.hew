@@ -1,0 +1,8 @@
+// Traits a sibling module extends: `Named` is reached by two paths.
+pub trait Named {
+    fn name(self) -> string;
+}
+
+pub trait Sized2: Named {
+    fn area(self) -> i64;
+}

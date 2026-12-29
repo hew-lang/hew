@@ -28,7 +28,6 @@
 mod support;
 
 use std::fs;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -358,17 +357,8 @@ fn publish_unreachable_registry_fails() {
     generate_signing_key(home.path());
     write_publishable_manifest(project.path());
 
-    // Bind, record the port, then drop the listener so the port is refusing
-    // connections without a live server.
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    let port = listener.local_addr().expect("local_addr").port();
-    drop(listener);
-
-    write_named_registry_config(
-        home.path(),
-        "testreg",
-        &format!("http://127.0.0.1:{port}/api/v1"),
-    );
+    // Nothing listens on port 1.
+    write_named_registry_config(home.path(), "testreg", "http://127.0.0.1:1/api/v1");
     write_named_registry_token(home.path(), "testreg", "tok_fake");
 
     let output = run_publish(project.path(), home.path(), &["--registry", "testreg"]);

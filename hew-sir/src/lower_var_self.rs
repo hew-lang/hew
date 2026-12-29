@@ -104,10 +104,45 @@ impl Builder<'_, '_> {
             .clone();
         signature.params.remove(0);
         signature.return_ty = output;
-        let arguments =
-            self.lower_user_arguments(args, evaluation_order, &signature.params, loans)?;
-        self.resolve_mutable_place(receiver)?;
-        let value = self.lower_place_read(receiver, loans, true)?.value;
+        let provenance = Provenance::Site(receiver.site);
+        let value = if matches!(
+            self.projection_chain(receiver)?.0.kind,
+            HirExprKind::Index { .. } | HirExprKind::BorrowedIndex { .. }
+        ) {
+            // As for a mutable `dyn` call: evaluate each index once, acquire
+            // the element after the arguments, and keep its exclusive loan
+            // until the invocation hands it back, finishes or loses.
+            let path = self.resolve_writable_path(receiver)?;
+            let mut arguments =
+                self.lower_user_arguments(args, evaluation_order, &signature.params, loans)?;
+            let (owner, writeback) =
+                self.acquire_indexed_receiver(path, &mut arguments, loans, &provenance)?;
+            let loan = self.emit_typed(
+                provenance,
+                &ty,
+                SemOpKind::BeginBorrow {
+                    owner: Operand { value: owner },
+                },
+            )?;
+            self.indexed_receiver_loans.insert(loan, (owner, writeback));
+            loans.push(loan);
+            (loan, arguments)
+        } else {
+            let mut arguments =
+                self.lower_user_arguments(args, evaluation_order, &signature.params, loans)?;
+            let place = self.resolve_mutable_place(receiver)?;
+            // An argument that borrows the receiver is copied first, as in
+            // an ordinary call: `b.append(b)` passes the old `b`.
+            if let Some(selected) = self.owned_projection(&place)? {
+                let root = self.place_borrow_root(selected)?;
+                self.snapshot_arguments_rooted_at(root, &mut arguments, loans, &provenance)?;
+            }
+            (
+                self.lower_place_read(receiver, loans, true)?.value,
+                arguments,
+            )
+        };
+        let (value, arguments) = value;
         self.service
             .record_checked_call(self.callable.id, expr.site, callee.id);
         self.emit_prepared_call(
@@ -438,6 +473,10 @@ impl Builder<'_, '_> {
             if staged {
                 // Machine transitions alone keep their old value on failure.
                 self.slot_recovery.push((value, writeback.clone()));
+                // A bit-copy receiver is already a value of its own.
+                if !owns_receiver {
+                    return Ok((value, ReceiverSeat::Element(writeback)));
+                }
                 let copy = self.emit_typed(
                     provenance.clone(),
                     receiver_ty,

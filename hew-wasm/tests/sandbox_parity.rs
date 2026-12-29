@@ -623,6 +623,8 @@ struct CaseEnvironment {
     vm_step_budget: Option<std::num::NonZeroU32>,
     #[serde(default)]
     vm_live: bool,
+    #[serde(default = "default_timeout_seconds")]
+    timeout_seconds: u64,
     #[serde(default)]
     argv: Vec<String>,
     #[serde(default)]
@@ -633,6 +635,31 @@ struct CaseEnvironment {
     workers: Vec<u32>,
     #[serde(default)]
     deterministic: Option<String>,
+}
+
+#[cfg(unix)]
+fn default_timeout_seconds() -> u64 {
+    RunLimits::DEFAULT.native_timeout.as_secs()
+}
+
+/// How a parity row runs: the sandbox's step budget and clock, and how long
+/// the native program may take. A manifest case gets its own
+/// `timeout_seconds`, the allowance every other engine gives it.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct RunLimits {
+    step_budget: Option<std::num::NonZeroU32>,
+    live: bool,
+    native_timeout: std::time::Duration,
+}
+
+#[cfg(unix)]
+impl RunLimits {
+    const DEFAULT: Self = Self {
+        step_budget: None,
+        live: false,
+        native_timeout: std::time::Duration::from_mins(2),
+    };
 }
 
 /// The environment a case's native run uses beside the sandbox: its
@@ -894,8 +921,7 @@ fn language_cohort_semaphore_waits_match_native() {
 #[cfg(unix)]
 struct VmCase {
     parity: ParityCase,
-    step_budget: Option<std::num::NonZeroU32>,
-    live: bool,
+    limits: RunLimits,
     environment: BTreeMap<String, String>,
     argv: Vec<String>,
     stdout: String,
@@ -1101,8 +1127,11 @@ fn vm_cases() -> Vec<VmCase> {
                 source_rel: leak(&format!("tests/core-acceptance/{source}")),
             },
             environment: native_environment(&environment),
-            step_budget: environment.vm_step_budget,
-            live: environment.vm_live,
+            limits: RunLimits {
+                step_budget: environment.vm_step_budget,
+                live: environment.vm_live,
+                native_timeout: std::time::Duration::from_secs(environment.timeout_seconds),
+            },
             argv: environment.argv,
             stdout: match expected.get("stdout_file") {
                 Some(file) => {
@@ -1181,7 +1210,7 @@ fn assert_vm_shard(shard: u64, shards: u64) {
     let mut ran = 0;
     let mut extended = 0;
     for case in vm_cases() {
-        let assignment = if case.step_budget.is_some() {
+        let assignment = if case.limits.step_budget.is_some() {
             let index = extended;
             extended += 1;
             index
@@ -1204,8 +1233,7 @@ fn assert_vm_shard(shard: u64, shards: u64) {
                 vm_case_inputs(&case.parity),
                 &case.environment,
                 &case.argv,
-                case.step_budget,
-                case.live,
+                case.limits,
             );
             assert_exit_code_parity(&case.parity, &native, &sandbox);
             assert_stdout_parity(&case.parity, &native, &sandbox);
@@ -2008,7 +2036,7 @@ fn case_outputs_with_inputs(
     inputs: hew_compile::SourceSet,
 ) -> (Output, Output) {
     let environment = fixture_environment(&repo_root().join(case.source_rel));
-    case_outputs_in(case, stdin, inputs, &environment, &[], None, false)
+    case_outputs_in(case, stdin, inputs, &environment, &[], RunLimits::DEFAULT)
 }
 
 #[cfg(unix)]
@@ -2018,12 +2046,17 @@ fn case_outputs_in(
     inputs: hew_compile::SourceSet,
     environment: &BTreeMap<String, String>,
     arguments: &[String],
-    step_budget: Option<std::num::NonZeroU32>,
-    live: bool,
+    limits: RunLimits,
 ) -> (Output, Output) {
     let repo_root = repo_root();
     let source_path = repo_root.join(case.source_rel);
-    let native = run_native(&source_path, stdin, environment, arguments);
+    let native = run_native_within(
+        &source_path,
+        stdin,
+        environment,
+        arguments,
+        limits.native_timeout,
+    );
     let source = std::fs::read_to_string(&source_path).unwrap_or_else(|err| {
         panic!(
             "failed to read parity source {} for {}: {err}",
@@ -2059,8 +2092,8 @@ fn case_outputs_in(
         &stdin_path,
         environment,
         arguments,
-        step_budget,
-        live,
+        limits.step_budget,
+        limits.live,
     );
     (native, sandbox)
 }
@@ -2336,6 +2369,23 @@ fn run_native(
     environment: &BTreeMap<String, String>,
     arguments: &[String],
 ) -> Output {
+    run_native_within(
+        source_path,
+        stdin,
+        environment,
+        arguments,
+        RunLimits::DEFAULT.native_timeout,
+    )
+}
+
+#[cfg(unix)]
+fn run_native_within(
+    source_path: &Path,
+    stdin: &str,
+    environment: &BTreeMap<String, String>,
+    arguments: &[String],
+    timeout: std::time::Duration,
+) -> Output {
     let output_dir = tempfile::tempdir().expect("native parity output directory");
     // Compare execution output on both paths. The sandbox API returns frontend
     // warnings as diagnostics, so native compiler warnings are separate too.
@@ -2367,7 +2417,7 @@ fn run_native(
             .env("NO_COLOR", "1")
             .envs(environment),
         "native parity program",
-        std::time::Duration::from_mins(2),
+        timeout,
         stdin.as_bytes(),
     )
     .unwrap_or_else(|err| panic!("failed to execute native parity program: {err}"))
@@ -2717,8 +2767,7 @@ fn restart_window_boundary_matches_native_deterministic_clock() {
             hew_compile::SourceSet::in_memory(),
             &env,
             &[],
-            None,
-            false,
+            RunLimits::DEFAULT,
         );
         assert_exit_code_parity(&case, &native, &sandbox);
         assert_stdout_parity(&case, &native, &sandbox);

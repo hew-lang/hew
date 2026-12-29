@@ -81,6 +81,7 @@ enum Segment {
 type Route<T> {
     method: string;
     segments: Vec<Segment>;
+    literal: bool;
     value: T;
 }
 
@@ -117,7 +118,17 @@ impl<T: Clone> Router<T> {
                 return error .DuplicateRoute(method, pattern);
             }
         }
-        self.routes.push(Route { method: method, segments: segments, value: value });
+        var literal = true;
+        for i in 1..segments.len() {
+            match segments[i] {
+                .Parameter(_) => {
+                    literal = false;
+                    break;
+                }
+                .Literal(_) => {}
+            }
+        }
+        self.routes.push(Route { method: method, segments: segments, literal: literal, value: value });
     }
 
     /// Resolve an origin-form target such as `/users/42?view=full`.
@@ -131,34 +142,50 @@ impl<T: Clone> Router<T> {
         var best: Option<i64> = .None;
         for i in 0..self.routes.len() {
             let candidate = self.routes[i];
+            if candidate.segments.len() != path.len() {
+                continue;
+            }
+            let can_beat = match best {
+                .None => true,
+                .Some(index) => more_specific(candidate.segments, self.routes[index].segments),
+            };
+            if !can_beat {
+                continue;
+            }
             if path_matches(candidate.segments, path) {
-                let replace = match best {
-                    .None => true,
-                    .Some(index) => more_specific(candidate.segments, self.routes[index].segments),
-                };
-                if replace {
-                    best = .Some(i);
+                best = .Some(i);
+                if candidate.literal {
+                    break;
                 }
             }
         }
+        let matched_idx = self.select_method_index(best, method)?;
+        let route = self.routes[matched_idx];
+        var parameters: Vec<(string, string)> = Vec.new();
+        for j in 1..route.segments.len() {
+            match route.segments[j] {
+                .Parameter(name) => parameters.push((name, path[j])),
+                .Literal(_) => {}
+            }
+        }
+        RouteMatch { value: route.value, parameters: parameters }
+    }
+
+    fn select_method_index(self, best: Option<i64>, method: string) -> i64 fails RouteError {
         let index = match best {
             .Some(index) => index,
             .None => return error .NotFound,
         };
         let selected = self.routes[index];
+        if selected.method == method {
+            return index;
+        }
         var allowed: Vec<string> = Vec.new();
         for i in 0..self.routes.len() {
             let route = self.routes[i];
             if same_shape(route.segments, selected.segments) {
                 if route.method == method {
-                    var parameters: Vec<(string, string)> = Vec.new();
-                    for j in 0..route.segments.len() {
-                        match route.segments[j] {
-                            .Parameter(name) => parameters.push((name, path[j])),
-                            .Literal(_) => {}
-                        }
-                    }
-                    return RouteMatch { value: route.value, parameters: parameters };
+                    return i;
                 }
                 allowed.push(route.method);
             }
@@ -236,33 +263,30 @@ fn request_segments(target: string) -> Vec<string> fails RouteError {
     if !target.starts_with("/") || target.contains("#") {
         return error .InvalidPath("expected an absolute path without a fragment");
     }
-    let path = match target.find("?") {
-        .Some(index) => target[0..index],
-        .None => target,
+    var segments = match target.find("?") {
+        .Some(index) => target[0..index].split("/"),
+        .None => target.split("/"),
     };
-    let raw = path.split("/");
-    var segments: Vec<string> = Vec.new();
-    for i in 0..raw.len() {
-        let part = raw[i];
-        if part.contains(" ") || has_control(part) {
+    for i in 1..segments.len() {
+        let part = segments[i];
+        if has_space_or_control(part) {
             return error .InvalidPath("unescaped whitespace or control character");
         }
-        let decoded = url.decode(part) handle error {
-            return error .InvalidEncoding(error);
-        };
-        if has_control(decoded) {
-            return error .InvalidPath("decoded control character");
+        if part.contains("%") {
+            let decoded = url.decode(part) handle error {
+                return error .InvalidEncoding(error);
+            };
+            if has_control(decoded) {
+                return error .InvalidPath("decoded control character");
+            }
+            segments[i] = decoded;
         }
-        segments.push(decoded);
     }
     segments
 }
 
 fn path_matches(pattern: Vec<Segment>, path: Vec<string>) -> bool {
-    if pattern.len() != path.len() {
-        return false;
-    }
-    for i in 0..pattern.len() {
+    for i in 1..pattern.len() {
         match pattern[i] {
             .Literal(text) => if text != path[i] {
                 return false;
@@ -279,7 +303,7 @@ fn same_shape(left: Vec<Segment>, right: Vec<Segment>) -> bool {
     if left.len() != right.len() {
         return false;
     }
-    for i in 0..left.len() {
+    for i in 1..left.len() {
         match left[i] {
             .Literal(text) => match right[i] {
                 .Literal(other) => if text != other {
@@ -297,7 +321,7 @@ fn same_shape(left: Vec<Segment>, right: Vec<Segment>) -> bool {
 }
 
 fn more_specific(left: Vec<Segment>, right: Vec<Segment>) -> bool {
-    for i in 0..left.len() {
+    for i in 1..left.len() {
         match left[i] {
             .Literal(_) => match right[i] {
                 .Parameter(_) => return true,
@@ -342,6 +366,16 @@ fn valid_method(method: string) -> bool {
         }
     }
     true
+}
+
+fn has_space_or_control(text: string) -> bool {
+    for i in 0..text.len() {
+        let ch = text[i];
+        if ch <= ' ' || ch == '\x7F' {
+            return true;
+        }
+    }
+    false
 }
 
 fn has_control(text: string) -> bool {

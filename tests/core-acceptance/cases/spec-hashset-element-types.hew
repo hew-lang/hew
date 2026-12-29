@@ -1,5 +1,5 @@
 // A HashSet element is any Hash + Eq type: scalars, strings, bytes, and
-// tuples, vectors and records of them (HEW-SPEC-2026 §3.6, §3.10).
+// tuples, vectors and records of them (HEW-SPEC-2026 §3.6, HEW-STD-SPEC §3.2).
 
 type Key {
     name: string;

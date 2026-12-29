@@ -531,7 +531,7 @@ enum Decoded<T> {
 }
 
 trait Codec<T> {
-    fn decode(self, buf: bytes) -> Result<Decoded<T>, CodecError>;
+    fn decode(var self, buf: bytes) -> Result<Decoded<T>, CodecError>;
     fn encode(self, item: T) -> bytes;
 }
 ```
@@ -541,19 +541,23 @@ trait Codec<T> {
 unchanged unless the codec discarded a malformed record); `encode` returns one
 item's frame. The shape follows value semantics: a `var` parameter is the
 callee's own copy, so a codec hands the remaining bytes back instead of
-advancing the caller's buffer in place. `std.stream` ships `Lines`
-(`Codec<string>`), whose line holds at most 1 MiB (1,048,576 bytes) before its
-newline and is otherwise `FrameTooLarge { declared: 1048577, max: 1048576 }`
+advancing the caller's buffer in place. `decode` takes `var self`, so a codec
+may remember how much of the kept bytes it has already searched: the next call
+receives the bytes it handed back with new ones after them. The shipped codecs
+do, so a frame costs time in proportion to its length however many pieces it
+arrives in. `std.stream` ships `Lines` (`Codec<string>`), where a line from
+`Lines.new(max)` holds at most `max` bytes before its newline (1 MiB, 1,048,576
+bytes, by default) and is otherwise `FrameTooLarge { declared: max + 1, max }`
 whether or not the newline has arrived, and three `Codec<bytes>` framings:
 `FixedWidth.new(width)`, records of exactly `width` bytes; `LengthPrefixed {
 width, order, max }`, a 1-, 2- or 4-byte length in either byte order whose
 declared length above `max` is `FrameTooLarge { declared, max }` (a
 length-prefixed stream cannot resynchronize; `CodecError` also distinguishes
-`InvalidConfig(string)`, `UnexpectedEof`, and `Malformed(string)`), and `Slip {
-max }` (RFC 1055), which skips an empty, malformed or oversized record to the
+`InvalidConfig(string)`, `UnexpectedEof`, and `Malformed(string)`), and
+`Slip.new(max)` (RFC 1055), which skips an empty, malformed or oversized record to the
 next END and never errors. Because `encode` returns `bytes`, an item past a
 codec's bound panics and names the codec. The `lines()` convenience retains its
-existing line-normalization and EOF behaviour; `frames(Lines {})` delivers
+existing line-normalization and EOF behaviour; `frames(Lines.new())` delivers
 typed codec errors. On a file, socket or child stream, a line that is not UTF-8
 is the stream's one `Err`, and the lines after it are not read (§4.2). On a
 `Stream<bytes>`, whose items cannot carry an error, `lines()` faults on such a
@@ -597,8 +601,8 @@ import std.stream;
 
 fn main() {
     let (output, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(2).expect("pipe");
-    let sender: Sink<string> = output.framed(stream.Lines {});
-    let frames: Stream<Result<string, stream.CodecError>> = input.frames(stream.Lines {});
+    let sender: Sink<string> = output.framed(stream.Lines.new());
+    let frames: Stream<Result<string, stream.CodecError>> = input.frames(stream.Lines.new());
     sender.send("hello").expect("send");
     sender.close();
     assert(frames.recv().expect("frame").expect("decode") == "hello");

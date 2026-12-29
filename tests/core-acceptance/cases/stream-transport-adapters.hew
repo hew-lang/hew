@@ -24,7 +24,7 @@ fn main() {
     assert(chunks.recv() == .Some(.Ok(b"a\n")));
     assert(chunks.recv() == .Some(.Err(.TimedOut(9))));
     assert(chunks.recv().is_none());
-    let frames: Stream<Result<string, stream.CodecError>> = scripted(true).frames(stream.Lines {});
+    let frames: Stream<Result<string, stream.CodecError>> = scripted(true).frames(stream.Lines.new());
     assert(frames.recv() == .Some(.Ok("a")));
     assert(frames.recv() == .Some(.Err(.Io(.TimedOut(9)))));
     assert(frames.recv().is_none());

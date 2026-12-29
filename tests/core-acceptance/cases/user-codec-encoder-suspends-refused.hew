@@ -4,7 +4,7 @@ type ByteCodec {
 }
 
 impl stream.Codec<i64> for ByteCodec {
-    fn decode(self, buf: bytes) -> Result<stream.Decoded<i64>, stream.CodecError> {
+    fn decode(var self, buf: bytes) -> Result<stream.Decoded<i64>, stream.CodecError> {
         sleep(1ms);
         .Ok(stream.Decoded.Incomplete(buf))
     }

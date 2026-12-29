@@ -93,6 +93,7 @@ fn remove_drops_stored_k_and_v_exactly_once_each() {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(k_drop_count as HewValueDropThunk),
         },
@@ -106,6 +107,7 @@ fn remove_drops_stored_k_and_v_exactly_once_each() {
         size: size_of::<i64>(),
         align: align_of::<i64>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         drop_fn: Some(v_drop_count as HewValueDropThunk),
         clone_fn: None,
     };
@@ -168,6 +170,7 @@ fn remove_missing_key_invokes_no_drops() {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(k_drop_count as HewValueDropThunk),
         },
@@ -181,6 +184,7 @@ fn remove_missing_key_invokes_no_drops() {
         size: size_of::<i64>(),
         align: align_of::<i64>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         drop_fn: Some(v_drop_count as HewValueDropThunk),
         clone_fn: None,
     };

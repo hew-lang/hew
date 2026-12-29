@@ -221,6 +221,7 @@ pub mod layout_intrinsics {
         size: std::mem::size_of::<*const HewString>(),
         align: std::mem::align_of::<*const HewString>(),
         ownership_kind: HewTypeOwnershipKind::String,
+        release_flags: 0,
         drop_fn: Some(string_drop),
         clone_fn: Some(string_clone),
     };

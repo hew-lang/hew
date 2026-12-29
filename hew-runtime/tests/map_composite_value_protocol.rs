@@ -150,6 +150,7 @@ const RECORD_LAYOUT: HewValueLayout = HewValueLayout {
     size: size_of::<Record>(),
     align: align_of::<Record>(),
     ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+    release_flags: 0,
     clone_fn: Some(clone_record),
     drop_fn: Some(drop_record),
 };
@@ -167,6 +168,7 @@ const PAIR_LAYOUT: HewValueLayout = HewValueLayout {
     size: size_of::<Pair>(),
     align: align_of::<Pair>(),
     ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+    release_flags: 0,
     clone_fn: Some(clone_pair),
     drop_fn: Some(drop_pair),
 };
@@ -463,6 +465,7 @@ fn zero_sized_value_callbacks_follow_logical_owners() {
         size: 0,
         align: 1,
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         clone_fn: Some(clone_zero),
         drop_fn: Some(drop_zero),
     };
@@ -555,6 +558,7 @@ fn aligned_zero_sized_vector_preserves_callback_alignment() {
         size: size_of::<AlignedUnit>(),
         align: align_of::<AlignedUnit>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         clone_fn: Some(clone_aligned_zero),
         drop_fn: Some(drop_aligned_zero),
     };

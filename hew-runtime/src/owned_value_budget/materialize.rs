@@ -494,6 +494,7 @@ mod tests {
             size: size_of::<*mut c_void>(),
             align: align_of::<*mut c_void>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
             release_start: None,

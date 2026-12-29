@@ -99,6 +99,7 @@ const _: () = assert!(
 ///     size_t                  size;
 ///     size_t                  align;
 ///     HewTypeOwnershipKind    ownership_kind;
+///     uint8_t                 release_flags;
 ///     /* padding to pointer alignment */
 ///     HewValueCloneThunk       clone_fn;  /* NULL for plain or release-only values */
 ///     HewValueDropThunk        drop_fn;   /* synchronous cleanup, or NULL with release_start */
@@ -116,6 +117,10 @@ pub struct HewValueLayout {
     pub align: usize,
     /// Ownership discipline of the value type.
     pub ownership_kind: HewTypeOwnershipKind,
+    /// Compiler-computed release capability bits. `0` always fails safe to the
+    /// cursor release path; bit `DIRECT_DROP` (`0x01`) certifies that releasing
+    /// this value runs no user code, raises no fault, and never suspends.
+    pub release_flags: u8,
     /// Semantic clone thunk invoked when creating an independent value. `None`
     /// is valid for Plain values and release-only descriptors; copy operations reject a
     /// missing thunk when semantic cloning is required.
@@ -135,6 +140,20 @@ pub struct HewValueLayout {
     pub managed: *const crate::managed::HewManagedValueDescriptor,
 }
 
+impl HewValueLayout {
+    /// Bit in [`Self::release_flags`] certifying that releasing this value
+    /// runs no user code, raises no fault, and never suspends, so a displaced
+    /// element may drop directly via `drop_fn` without boxing a release cursor.
+    pub const DIRECT_DROP: u8 = 0x01;
+
+    /// Whether a displaced value of this layout may drop directly via `drop_fn`.
+    #[inline]
+    #[must_use]
+    pub const fn can_direct_drop(&self) -> bool {
+        (self.release_flags & Self::DIRECT_DROP) != 0 && self.release_start.is_none()
+    }
+}
+
 // SAFETY: descriptors and their code-owner slots are immutable after host
 // publication. Their callbacks must support every thread using the value.
 unsafe impl Send for HewValueLayout {}
@@ -146,6 +165,7 @@ const _: () = {
     assert!(core::mem::offset_of!(HewValueLayout, size) == 0);
     assert!(core::mem::offset_of!(HewValueLayout, align) == 8);
     assert!(core::mem::offset_of!(HewValueLayout, ownership_kind) == 16);
+    assert!(core::mem::offset_of!(HewValueLayout, release_flags) == 17);
     assert!(core::mem::offset_of!(HewValueLayout, clone_fn) == 24);
     assert!(core::mem::offset_of!(HewValueLayout, drop_fn) == 32);
     assert!(core::mem::offset_of!(HewValueLayout, release_start) == 40);
@@ -159,6 +179,7 @@ const _: () = {
     assert!(core::mem::offset_of!(HewValueLayout, size) == 0);
     assert!(core::mem::offset_of!(HewValueLayout, align) == 4);
     assert!(core::mem::offset_of!(HewValueLayout, ownership_kind) == 8);
+    assert!(core::mem::offset_of!(HewValueLayout, release_flags) == 9);
     assert!(core::mem::offset_of!(HewValueLayout, clone_fn) == 12);
     assert!(core::mem::offset_of!(HewValueLayout, drop_fn) == 16);
     assert!(core::mem::offset_of!(HewValueLayout, release_start) == 20);

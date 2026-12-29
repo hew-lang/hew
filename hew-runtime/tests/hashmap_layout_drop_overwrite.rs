@@ -101,6 +101,7 @@ fn overwrite_drops_old_v_once_and_never_drops_stored_k() {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(k_drop_count as HewValueDropThunk),
         },
@@ -114,6 +115,7 @@ fn overwrite_drops_old_v_once_and_never_drops_stored_k() {
         size: size_of::<i64>(),
         align: align_of::<i64>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         drop_fn: Some(v_drop_count as HewValueDropThunk),
         clone_fn: None,
     };
@@ -184,6 +186,7 @@ fn plain_v_overwrite_does_not_invoke_drop() {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -197,6 +200,7 @@ fn plain_v_overwrite_does_not_invoke_drop() {
         size: size_of::<i64>(),
         align: align_of::<i64>(),
         ownership_kind: HewTypeOwnershipKind::Plain,
+        release_flags: 0,
         drop_fn: None,
         clone_fn: None,
     };

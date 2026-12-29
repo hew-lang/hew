@@ -2008,6 +2008,7 @@ mod tests {
             size: size_of::<u64>(),
             align: align_of::<u64>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(blocking_elem_drop),
         }
@@ -2183,6 +2184,7 @@ mod tests {
             size: size_of::<OwnedElem>(),
             align: align_of::<OwnedElem>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: Some(owned_elem_clone),
             drop_fn: Some(owned_elem_drop),
         }

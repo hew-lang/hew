@@ -717,6 +717,10 @@ pub(super) fn value_descriptor_value<'ctx>(
                 runtime_abi::value_layout::OWNERSHIP_KIND,
                 ctx.i8_type().const_int(ownership as u64, false).into(),
             ),
+            (
+                runtime_abi::value_layout::RELEASE_FLAGS,
+                ctx.i8_type().const_zero().into(),
+            ),
             (runtime_abi::value_layout::CLONE_FN, clone.into()),
             (runtime_abi::value_layout::DROP_FN, drop.into()),
             (

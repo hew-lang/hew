@@ -454,6 +454,7 @@ pub unsafe extern "C" fn hew_vec_new_with_elem_size(elem_size: i64) -> *mut HewV
             size: elem_size,
             align: 1,
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
             release_start: None,
@@ -606,6 +607,7 @@ pub unsafe extern "C" fn hew_vec_new_with_layout(layout: *const HewTypeLayout) -
             size: descriptor.size,
             align: descriptor.align,
             ownership_kind: descriptor.ownership_kind,
+            release_flags: 0,
             clone_fn: (descriptor.ownership_kind == HewTypeOwnershipKind::String)
                 .then_some(vec_string_clone_inplace),
             drop_fn: (descriptor.ownership_kind == HewTypeOwnershipKind::String)
@@ -3043,6 +3045,7 @@ mod vec_owned_tests {
             size: 0,
             align: 1,
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         };
@@ -3098,6 +3101,7 @@ mod vec_owned_tests {
             size: size_of::<(i64, i64)>(),
             align: align_of::<(i64, i64)>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         };
@@ -3241,6 +3245,7 @@ mod vec_owned_tests {
             size: core::mem::size_of::<OwnedElem>(),
             align: core::mem::align_of::<OwnedElem>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: Some(clone_thunk),
             drop_fn: Some(drop_thunk),
         }
@@ -3369,6 +3374,7 @@ mod vec_owned_tests {
                 } else {
                     HewTypeOwnershipKind::LayoutManaged
                 },
+                release_flags: 0,
                 clone_fn: if release_only {
                     None
                 } else {
@@ -3506,6 +3512,7 @@ mod vec_owned_tests {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
             release_start: None,
@@ -3564,6 +3571,7 @@ mod vec_owned_tests {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
             release_start: None,
@@ -3595,6 +3603,7 @@ mod vec_owned_tests {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
             release_start: None,
@@ -3922,6 +3931,7 @@ mod vec_owned_tests {
             size: core::mem::size_of::<OwnedElem>(),
             align: core::mem::align_of::<OwnedElem>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(drop_thunk),
         };
@@ -4049,6 +4059,7 @@ mod vec_owned_tests {
                 size: core::mem::size_of::<*mut i64>(),
                 align: core::mem::align_of::<*mut i64>(),
                 ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+                release_flags: 0,
                 clone_fn: None,
                 drop_fn: Some(drop_ptr_checks_live_slot),
             };
@@ -4078,6 +4089,7 @@ mod vec_owned_tests {
             size: 0,
             align: 1,
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(noop_drop),
             release_start: None,
@@ -4195,6 +4207,7 @@ mod vec_owned_tests {
             size: size_of::<OwnedElem>(),
             align: align_of::<OwnedElem>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
             release_start: Some(start_cleanup),

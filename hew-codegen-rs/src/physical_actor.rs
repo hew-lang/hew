@@ -1091,6 +1091,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                             .const_int(HewTypeOwnershipKind::LayoutManaged as u64, false)
                             .into(),
                     ),
+                    (
+                        runtime_abi::value_layout::RELEASE_FLAGS,
+                        self.ctx.i8_type().const_zero().into(),
+                    ),
                     (runtime_abi::value_layout::CLONE_FN, ptr.const_null().into()),
                     (
                         runtime_abi::value_layout::DROP_FN,
@@ -1409,6 +1413,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                             .i8_type()
                             .const_int(HewTypeOwnershipKind::LayoutManaged as u64, false)
                             .into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::RELEASE_FLAGS,
+                        self.ctx.i8_type().const_zero().into(),
                     ),
                     (runtime_abi::value_layout::CLONE_FN, ptr.const_null().into()),
                     (

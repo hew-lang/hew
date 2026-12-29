@@ -1965,12 +1965,14 @@ mod tests {
         let zst_drop_val = HewValueLayout {
             drop_fn: Some(drop_counted_val),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             ..hew_layout_val_unit
         };
         let zst_clone_val = HewValueLayout {
             clone_fn: Some(copy_i64_key),
             drop_fn: Some(drop_counted_val),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             ..hew_layout_val_unit
         };
 
@@ -2038,6 +2040,7 @@ mod tests {
         let zst_drop_val = HewValueLayout {
             drop_fn: Some(drop_counted_val),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             ..hew_layout_val_unit
         };
         let counted_key_layout = HewMapKeyLayout {
@@ -2045,6 +2048,7 @@ mod tests {
                 clone_fn: Some(copy_i64_key),
                 drop_fn: Some(drop_counted_key),
                 ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+                release_flags: 0,
                 ..hew_layout_key_i64.value
             },
             hash_fn: Some(dummy_hash),

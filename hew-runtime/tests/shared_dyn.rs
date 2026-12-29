@@ -43,6 +43,7 @@ fn with_shared_pair(
         size: 64,
         align: 64,
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         clone_fn: Some(count_clone),
         drop_fn: Some(drop_value),
         release_start: None,

@@ -35,6 +35,7 @@ static VALUE_LAYOUT: HewValueLayout = HewValueLayout {
     size: 0,
     align: 1,
     ownership_kind: HewTypeOwnershipKind::Plain,
+    release_flags: 0,
     drop_fn: None,
     clone_fn: None,
 };

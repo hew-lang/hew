@@ -63,6 +63,7 @@ const fn const_header() -> HewVec {
             size: 0,
             align: 1,
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -107,6 +108,7 @@ unsafe fn fill(header: *mut HewVec, word: usize, extent: usize, string: bool) {
             size: word,
             align: word,
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -349,6 +351,7 @@ fn plain_layout() -> HewValueLayout {
         size: 4,
         align: 4,
         ownership_kind: HewTypeOwnershipKind::Plain,
+        release_flags: 0,
         clone_fn: None,
         drop_fn: None,
     }
@@ -927,6 +930,7 @@ fn element_layout() -> HewValueLayout {
         size: size_of::<Element>(),
         align: align_of::<Element>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         clone_fn: Some(clone_element),
         drop_fn: Some(drop_element),
     }

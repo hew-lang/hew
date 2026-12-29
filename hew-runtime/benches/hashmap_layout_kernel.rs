@@ -144,6 +144,7 @@ fn string_descriptors() -> (HewMapKeyLayout, HewValueLayout) {
             size: size_of::<*mut c_char>(),
             align: align_of::<*mut c_char>(),
             ownership_kind: HewTypeOwnershipKind::String,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(cstring_slot_drop as HewValueDropThunk),
         },
@@ -157,6 +158,7 @@ fn string_descriptors() -> (HewMapKeyLayout, HewValueLayout) {
         size: size_of::<*mut c_char>(),
         align: align_of::<*mut c_char>(),
         ownership_kind: HewTypeOwnershipKind::String,
+        release_flags: 0,
         drop_fn: Some(cstring_slot_drop as HewValueDropThunk),
         clone_fn: None,
     };
@@ -224,6 +226,7 @@ fn i64_plain_descriptors() -> (HewMapKeyLayout, HewValueLayout) {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -237,6 +240,7 @@ fn i64_plain_descriptors() -> (HewMapKeyLayout, HewValueLayout) {
         size: size_of::<i64>(),
         align: align_of::<i64>(),
         ownership_kind: HewTypeOwnershipKind::Plain,
+        release_flags: 0,
         drop_fn: None,
         clone_fn: None,
     };

@@ -587,6 +587,7 @@ impl HewReleaseCursor {
                     size,
                     align: 1,
                     ownership_kind: hew_cabi::value::HewTypeOwnershipKind::LayoutManaged,
+                    release_flags: 0,
                     clone_fn: None,
                     drop_fn: None,
 
@@ -1457,6 +1458,7 @@ mod tests {
         size: size_of::<i64>(),
         align: align_of::<i64>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         clone_fn: None,
         drop_fn: None,
 
@@ -1667,6 +1669,7 @@ mod tests {
             size: size_of::<*mut c_void>(),
             align: align_of::<*mut c_void>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(drop_string),
             release_start: None,
@@ -1681,6 +1684,7 @@ mod tests {
             size: size_of::<*mut c_void>(),
             align: align_of::<*mut c_void>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
             release_start: None,

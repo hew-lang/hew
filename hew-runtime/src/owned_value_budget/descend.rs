@@ -257,6 +257,7 @@ mod tests {
         size: size_of::<Link>(),
         align: align_of::<Link>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         clone_fn: None,
         drop_fn: None,
         release_start: None,

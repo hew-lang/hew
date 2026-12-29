@@ -1353,6 +1353,34 @@ fn lsp_untitled_local_rename_preserves_fresh_buffers_without_project_roots() {
     );
 }
 
+/// A declaration in an unsaved buffer is found through the checker's name for
+/// that buffer, which must be the one the rename plan uses.
+#[test]
+fn lsp_untitled_declaration_rename_changes_its_uses() {
+    let uri = "untitled:Untitled-1";
+    let source = "type Endpoint { port: i64; }\nfn show(e: Endpoint) { println(e.port); }\nfn main() {\n    let port = 5432;\n    show(Endpoint { port });\n}\n";
+    let mut session = RenameSession::new(None, &[]);
+    assert_clean(&session.open_uri(uri, source, 1));
+    for (at, new_name) in [("port", "p2"), ("Endpoint", "Peer"), ("show", "print_port")] {
+        let text = session.buffers[uri].0.clone();
+        let response = session.request(
+            "textDocument/rename",
+            json!({"textDocument":{"uri":uri},"position":position_of(&text, at),"newName":new_name}),
+        );
+        assert_eq!(
+            session.apply(&response),
+            [uri.to_string()].into_iter().collect(),
+            "{response}"
+        );
+        let text = session.buffers[uri].0.clone();
+        session.change_uri_without_waiting(uri, &text, 2);
+    }
+    assert_eq!(
+        session.buffers[uri].0,
+        "type Peer { p2: i64; }\nfn print_port(e: Peer) { println(e.p2); }\nfn main() {\n    let port = 5432;\n    print_port(Peer { p2: port });\n}\n"
+    );
+}
+
 #[test]
 fn lsp_directory_module_external_function_rename_keeps_import_roles_and_file_ranges() {
     let project = TestProject::new("rename-directory-imports");

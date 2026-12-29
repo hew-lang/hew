@@ -2579,6 +2579,9 @@ fn local_publication_installs_locks_and_builds_retained_native_source() {
     assert!(hew_pkg::native::build(&package, &manifest, &toolchain)
         .unwrap_err()
         .contains("missing verified source provenance"));
+    // A build in progress keeps its library open, and Windows does not move a
+    // folder that holds an open file.
+    drop(native);
     let output = hew_command(&mock, app.path(), home.path(), &["install", "--locked"]);
     assert!(output.status.success(), "{output:?}");
     assert_a_reinstalled_copy_builds_afresh(&package, &manifest, &toolchain);

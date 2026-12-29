@@ -1,0 +1,39 @@
+[[case]]
+id = "match-enum-read-again"
+intent = "A match on an enum that is read again copies only the payloads its arm binds, in a local, a field, a borrowed self, a capture and actor state."
+source = "cases/match-enum-read-again.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+local pair
+local 2
+local last 1 1
+field 2
+clone 4
+field item 104
+clone 4
+field true 104
+loop 1 2
+loop 2 2
+clone 7
+turn 0 107
+clone 7
+turn 1 107
+clone 8
+guard
+still a pair
+clone 8
+no guard 108
+still a pair
+captured 2 2
+clone 21
+method true 121 2
+clone 20
+emptied 120 false
+clone 30
+actor Ok(true) Ok(2) Ok(130) Ok(false)
+"""
+exit = 0

@@ -7,7 +7,7 @@
 )]
 use super::*;
 use crate::failure_snapshot::FailureSnapshot;
-use crate::lifetime::local_handles::{self, HewLocalPidId, SupervisorPin};
+use crate::lifetime::local_handles::{self, HeldSupervisorPin, HewLocalPidId, SupervisorPin};
 use crate::wake::{HewWaker, OwnedWaker};
 
 /// The generated config owns the exact keys until the adapter transfers
@@ -76,7 +76,7 @@ pub struct HewMemberStart {
     spawn: HewNativeChildSpawnFn,
     config: Option<MemberConfig>,
     waker: Option<Arc<OwnedWaker>>,
-    reservation: Option<SupervisorPin>,
+    reservation: Option<HeldSupervisorPin>,
     invocation: Option<Box<native::NativeInvocation>>,
     /// The actor `init` returned, held undispatched until publication.
     built: Option<HewLocalPidId>,
@@ -259,7 +259,7 @@ impl HewMemberStart {
         }
         entry.reserved += 1;
         drop(roster);
-        self.reservation = Some(pin);
+        self.reservation = Some(pin.hold());
         Ok(())
     }
 

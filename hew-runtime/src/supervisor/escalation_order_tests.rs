@@ -12,9 +12,10 @@
 //! one that comes after that restart has built its replacements starts its
 //! own, and `after` and `last` are replaced twice.
 //!
-//! A last test has a pin on `Branch` held across the teardown that the
-//! escalation's restart begins, as the stall check holds one while it reads
-//! the supervisors of an armed restart.
+//! The last tests have a pin on `Branch` held across the teardown that the
+//! escalation's restart begins: for one call, as the stall check holds one
+//! while it reads the supervisors of an armed restart, and past the call, as
+//! a set member's start holds its reservation.
 
 use std::sync::atomic::AtomicUsize;
 
@@ -525,8 +526,36 @@ fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
     }
 }
 
+/// How the pin on `Branch` is held across its teardown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PinHold {
+    /// For one runtime call, as the stall check holds it.
+    Call,
+    /// Past the call that took it, as a set member's start holds its
+    /// reservation while `init` runs.
+    PastTheCall,
+}
+
 #[test]
-fn a_pin_held_across_the_nested_teardown_leaves_the_program_moving() {
+fn a_pin_held_for_a_call_across_the_nested_teardown_leaves_the_program_moving() {
+    assert!(
+        pin_held_across_the_nested_teardown(PinHold::Call),
+        "a teardown waiting for a pin its call releases is not a stall"
+    );
+}
+
+#[test]
+fn a_pin_held_past_its_call_across_the_nested_teardown_can_stall_the_program() {
+    assert!(
+        !pin_held_across_the_nested_teardown(PinHold::PastTheCall),
+        "only program work releases a pin held past its call"
+    );
+}
+
+/// Run the escalation with a pin on `Branch` held across the teardown that
+/// the escalation's restart begins, and report whether the program can still
+/// progress once every worker sleeps on that teardown.
+fn pin_held_across_the_nested_teardown(hold: PinHold) -> bool {
     let _rt = crate::runtime_test_guard();
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
     crate::exit_status::reset_process_exit_status();
@@ -540,21 +569,22 @@ fn a_pin_held_across_the_nested_teardown_leaves_the_program_moving() {
         role_of(ROLE_KIND_ACTOR, 3, spawn_counter::<LAST>),
     ];
     // SAFETY: this test owns the tree until it stops it.
-    unsafe {
+    let moving = unsafe {
         let rest_token = spawn_supervisor(STRATEGY_REST_FOR_ONE, 5, &roles, waker.descriptor());
         let rest = local_handles::pin_current_supervisor(rest_token)
             .expect("the root is live")
             .supervisor();
         // The stall check pins each supervisor on an armed restart's chain to
-        // read its group restart. This one holds its pin on `Branch` while
-        // the teardown below closes `Branch`'s handles.
-        let observer =
-            local_handles::pin_current_supervisor(latest(BRANCH)).expect("Branch is live");
-        let branch = local_handles::current_supervisor_control_for_raw(
-            latest(BRANCH),
-            observer.supervisor(),
-        )
-        .expect("Branch has a control");
+        // read its group restart. This pin on `Branch` stays held while the
+        // teardown below closes `Branch`'s handles.
+        let pin = local_handles::pin_current_supervisor(latest(BRANCH)).expect("Branch is live");
+        let branch =
+            local_handles::current_supervisor_control_for_raw(latest(BRANCH), pin.supervisor())
+                .expect("Branch has a control");
+        let (call, past_the_call) = match hold {
+            PinHold::Call => (Some(pin), None),
+            PinHold::PastTheCall => (None, Some(pin.hold())),
+        };
 
         // `leaf` crashes twice: `Branch` gives up and escalates, and the
         // restart `Rest` begins stops `last` and `after`, then `Branch`,
@@ -572,7 +602,7 @@ fn a_pin_held_across_the_nested_teardown_leaves_the_program_moving() {
         // Every worker sleeps and the restart waits on `Branch`'s teardown,
         // which waits on the pin. Dropping it is what moves the program next.
         let moving = crate::shutdown::can_progress();
-        drop(observer);
+        drop((call, past_the_call));
 
         wait_for("rebuilt tree", || {
             built(BRANCH) == 2 && built(LEAF) == 3 && is_idle(rest) && group_stops(rest).is_none()
@@ -580,12 +610,13 @@ fn a_pin_held_across_the_nested_teardown_leaves_the_program_moving() {
         assert_eq!(built(BEFORE), 1, "rest_for_one keeps the earlier sibling");
         assert_eq!((built(AFTER), built(LAST)), (2, 2));
         hew_supervisor_stop(rest);
-        assert!(moving, "a teardown waiting for a held pin is not a stall");
-    }
+        moving
+    };
     crate::supervisor::lifecycle::tests::wait_for_published_stops();
     let all_built = built(BEFORE) + built(LEAF) + built(AFTER) + built(LAST);
     wait_for("released counters", || {
         RELEASED.load(Ordering::Acquire) == all_built
     });
     crate::exit_status::reset_process_exit_status();
+    moving
 }

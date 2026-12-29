@@ -2090,8 +2090,12 @@ impl Checker {
                 .map(|(_, _, witness)| witness)
                 .expect("suspending instance");
             let subject = match &obligation.body {
-                EffectBody::Declaration(id) => format!("function `{}`", self.defs.path(*id)),
-                EffectBody::Generator(id) => format!("generator `{}`", self.defs.path(*id)),
+                EffectBody::Declaration(id) => {
+                    format!("function `{}`", self.defs.callable_diagnostic_path(*id))
+                }
+                EffectBody::Generator(id) => {
+                    format!("generator `{}`", self.defs.callable_diagnostic_path(*id))
+                }
                 EffectBody::GeneratorBlock(_) => "generator block".to_string(),
                 EffectBody::Closure(_) => "closure".to_string(),
             };

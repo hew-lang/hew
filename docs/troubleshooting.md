@@ -300,16 +300,12 @@ What to check:
 - An `added required field` error means older writers cannot supply the field.
   Use an `optional` field of type `Option<T>` with a fresh tag.
 - Reserve the tag when deleting an optional field. Adding or removing required
-  <<<<<<< HEAD
-  fields, changing field presence, extending a closed enum and setting
-  `min_version` above the baseline version all fail compatibility checks.
-- # For `ActorError.Refused("incompatible service contract")` or `ServiceError.Incompatible`, check the operation
   fields, changing field presence and extending a closed enum all fail
   compatibility checks.
-- For `ActorError.Refused` or `ServiceError.Incompatible`, check the operation
-  > > > > > > > origin/main
-  > > > > > > > and member named by the diagnostic, including any nested variant payload.
-  > > > > > > > Both nodes must support structural service contracts.
+- For `ActorError.Refused("incompatible service contract")` or
+  `ServiceError.Incompatible`, check the operation and member named by the
+  diagnostic, including any nested variant payload. Both nodes must support
+  structural service contracts.
 - Use the last released or otherwise agreed baseline schema, not another
   in-progress branch snapshot.
 

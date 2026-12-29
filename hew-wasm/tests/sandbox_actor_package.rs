@@ -2330,7 +2330,7 @@ fn actor_interceptor_preserves_turns_and_refuses_without_a_crash() {
     ));
     assert_eq!(
         stdout(&trace),
-        "task\necho\nbefore\nafter\nhello\ntask\nblocked\nrefused\ntask\ncount\nbefore\nafter\n"
+        "task\necho\nbefore\nafter\nhello\ntask\nblocked\nrefused: blocked by guard\ntask\ncount\nbefore\nafter\n"
     );
     let refusal = trace["events"]
         .as_array()

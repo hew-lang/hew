@@ -94,6 +94,16 @@
   as `////`, which it returned whole, and `path.join` keeps the drive when the
   second path starts with three or more separators. Only two separators before a
   name start a server path, and they may be `/`, `\` or one of each.
+- A scope that forks, such as `main` or a long-running handler, no longer
+  keeps every finished child until it exits. Each `fork`, awaited or
+  discarded, held its task and result, about 600 bytes, so a service that
+  forked actor calls grew without bound, and an actor with `#[max_heap]`
+  failed with `HeapExceeded` once finished forks filled its budget. A child
+  now leaves its scope as soon as it has finished and its handle is gone,
+  even while the scope forks nothing more.
+- In the sandbox VM, a `close` that fails on a discarded `fork` result fails
+  its scope, as it does natively, and reaches the scope's `handle failure`.
+  The VM lost the fault.
 - A set member that ends on its first turn, for example one whose `init`
   queues its own work, still reports its start. `spawn sup.set { ... }`
   returned `.Err(.Stopping(..))` for it, so a caller using `retry()` ran the

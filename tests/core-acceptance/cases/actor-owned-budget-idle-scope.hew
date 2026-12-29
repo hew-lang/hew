@@ -1,0 +1,100 @@
+// A handler that forks a burst and then only waits holds none of the burst
+// once its children finish: their discarded results stop charging the actor's
+// heap without another fork, so a large value fits afterwards. A handle kept
+// across the burst still takes its result, and a child that fails after the
+// burst still reaches its scope's failure handler, or fails its handler. The
+// case runs on deterministic engines, where the order in which a child
+// reports to the counter and then finishes is fixed.
+actor Counter {
+    var n: i64 = 0;
+    receive fn bump() { n += 1; }
+    receive fn count() -> i64 { n }
+}
+
+fn label(counter: Counter, x: i64) -> string {
+    let text = f"item {x} " + "-".repeat(100);
+    let _ = counter.bump();
+    text
+}
+
+fn twice(x: i64) -> i64 { x * 2 }
+
+fn check(x: i64) -> i64 {
+    if x > 0 {
+        panic("a child failed after the burst");
+    }
+    x
+}
+
+#[max_heap(8192)]
+actor Forker {
+    receive fn run(counter: Counter, rounds: i64, fail: i64) -> i64 {
+        let kept = fork twice(21);
+        var i: i64 = 0;
+        while i < rounds {
+            let _ = fork label(counter, i);
+            i += 1;
+        }
+        // Wait for the burst to finish without forking again.
+        var seen: i64 = 0;
+        while seen < rounds {
+            // Pacing only: the loop ends on the count, not on the clock.
+            sleep(1ms);
+            seen = match counter.count() {
+                .Ok(n) => n,
+                .Err(_) => rounds,
+            };
+        }
+        let big = "x".repeat(6000);
+        let _ = fork check(fail);
+        big.len() + await kept
+    }
+
+    receive fn guarded(counter: Counter, rounds: i64) -> string {
+        scope {
+            var i: i64 = 0;
+            while i < rounds {
+                let _ = fork label(counter, i);
+                i += 1;
+            }
+            var seen: i64 = 0;
+            while seen < rounds {
+                // Pacing only: the loop ends on the count, not on the clock.
+            sleep(1ms);
+                seen = match counter.count() {
+                    .Ok(n) => n,
+                    .Err(_) => rounds,
+                };
+            }
+                let big = "x".repeat(6000);
+            let _ = fork check(big.len());
+            "the failing child was lost"
+        } handle failure {
+            match failure {
+                .Fault { message } => message,
+                .Deadline { message } => message,
+            }
+        }
+    }
+}
+
+fn main() -> i64 {
+    let first = spawn Counter;
+    let forker = spawn Forker;
+    match forker.run(first, 40, 0) {
+        .Ok(total) => println(total),
+        .Err(_) => println("the idle burst failed"),
+    }
+    let second = spawn Counter;
+    match forker.guarded(second, 40) {
+        .Ok(message) => println(message),
+        .Err(_) => println("the guarded burst failed"),
+    }
+    let third = spawn Counter;
+    let failing = spawn Forker;
+    match failing.run(third, 40, 1) {
+        .Ok(_) => println("the failing child was lost"),
+        .Err(_) => println("the failing child failed its handler"),
+    }
+    0
+}

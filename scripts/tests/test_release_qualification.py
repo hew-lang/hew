@@ -552,6 +552,38 @@ class CandidateGuards(unittest.TestCase):
         )
         self.assertNotEqual(self.tagging().returncode, 0)
 
+    def push_ref(self, name: str, sha: str) -> None:
+        subprocess.run(
+            ["git", "--git-dir", str(self.remote), "update-ref", name, sha],
+            env=self.env,
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+
+    def fix_branch_tagging(self) -> subprocess.CompletedProcess[str]:
+        return self.tagging(release_base="v1.2.3-fixes")
+
+    def test_tagging_from_a_fix_branch_accepts_the_release_branch_tip(self) -> None:
+        self.push_ref("refs/heads/v1.2.3-fixes", self.base)
+        self.push_ref("refs/heads/release/v1.2.3", self.candidate)
+        result = self.fix_branch_tagging()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_tagging_from_a_fix_branch_needs_the_release_branch(self) -> None:
+        self.push_ref("refs/heads/v1.2.3-fixes", self.base)
+        self.assertNotEqual(self.fix_branch_tagging().returncode, 0)
+
+    def test_tagging_from_a_fix_branch_rejects_a_moved_release_branch(self) -> None:
+        self.push_ref("refs/heads/v1.2.3-fixes", self.base)
+        self.push_ref("refs/heads/release/v1.2.3", self.unmerged_main)
+        self.assertNotEqual(self.fix_branch_tagging().returncode, 0)
+
+    def test_tagging_from_a_fix_branch_rejects_a_candidate_behind_it(self) -> None:
+        self.push_ref("refs/heads/v1.2.3-fixes", self.unmerged_main)
+        self.push_ref("refs/heads/release/v1.2.3", self.candidate)
+        self.assertNotEqual(self.fix_branch_tagging().returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

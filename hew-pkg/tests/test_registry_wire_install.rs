@@ -820,6 +820,7 @@ impl Profile {
 }
 
 /// Let the test change a file that an install left read-only.
+#[cfg(target_os = "linux")]
 fn writable(path: &Path) {
     let mut permissions = fs::metadata(path).unwrap().permissions();
     #[expect(

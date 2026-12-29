@@ -410,11 +410,19 @@ thread_local! {
 /// # Safety
 /// `state` came from `hew_stackful_wait_begin` and is live.
 #[no_mangle]
+#[cfg_attr(
+    all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64")),
+    unsafe(naked)
+)]
 pub unsafe extern "C" fn hew_stackful_wait(state: *mut HewCoroState) {
+    super::with_caller!(wait, state)
+}
+
+unsafe extern "C" fn wait(state: *mut HewCoroState, frame: usize, returns_to: usize) {
     crate::actor::AdoptionHold::release_for_wait();
     // SAFETY: as above.
     let signal = unsafe { signal_of(state) };
-    if crate::fiber::can_park() && super::may_park_here() {
+    if crate::fiber::can_park() && super::may_park_here(super::Caller { frame, returns_to }) {
         if signal.begin_park() {
             park(&signal);
         }

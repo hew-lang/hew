@@ -155,6 +155,7 @@ struct TurnLocals {
     cleanup_scopes: crate::cont::ParkedCleanupScopes,
     ask_error: i32,
     activations: u64,
+    turn_code: TurnCodeCall,
     rare: Option<Box<TurnLocalsRare>>,
 }
 
@@ -211,6 +212,7 @@ impl TurnLocals {
             cleanup_scopes: crate::cont::take_cleanup_scopes_for_park(),
             ask_error: crate::actor::take_ask_error_for_park(),
             activations: crate::activation::take_for_park(),
+            turn_code: TURN_CODE.take(),
             rare,
         }
     }
@@ -264,6 +266,7 @@ impl TurnLocals {
         crate::release_walker::restore_release_sinks_after_park(release_sinks);
         crate::actor::AdoptionHold::restore_after_park(adopting);
         crate::activation::restore_after_park(self.activations);
+        TURN_CODE.set(self.turn_code);
     }
 }
 
@@ -310,17 +313,210 @@ thread_local! {
     });
 }
 
+/// The generated code that called into the runtime.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "only a turn that can park reads it")
+)]
+pub(crate) struct Caller {
+    /// Its frame pointer. Generated functions always keep one.
+    frame: usize,
+    /// Where the runtime call returns to.
+    returns_to: usize,
+}
+
+/// Define a runtime function's body as `$inner`, passing it the function's own
+/// first argument and its [`Caller`]. The caller's frame pointer is known only
+/// on entry, before compiled Rust may use its register for something else.
+#[cfg(all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64")))]
+macro_rules! with_caller {
+    ($inner:path, $argument:ident) => {{
+        #[cfg(target_arch = "x86_64")]
+        std::arch::naked_asm!(
+            "mov rsi, rbp",
+            "mov rdx, qword ptr [rsp]",
+            "jmp {}",
+            sym $inner
+        );
+        #[cfg(target_arch = "aarch64")]
+        std::arch::naked_asm!("mov x1, x29", "mov x2, x30", "b {}", sym $inner);
+    }};
+}
+#[cfg(not(all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64"))))]
+macro_rules! with_caller {
+    ($inner:path, $argument:ident) => {
+        // SAFETY: forwarded from the caller.
+        unsafe { $inner($argument, 0, 0) }
+    };
+}
+use with_caller;
+
+/// The innermost open [`TurnCode`] of this thread's turn.
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "only a turn that can park reads it")
+)]
+struct TurnCodeCall {
+    /// An address in the frame that holds it, or zero without one.
+    holder: usize,
+    /// Where generated code returns to that frame, once a full frame walk
+    /// found that a turn may park above it. Zero until then.
+    parks_above: usize,
+    /// Whether no generated code lies beneath the holder.
+    at_base: bool,
+}
+
+/// Return addresses a thread remembers: a dispatch has one for messages and
+/// one for lifecycle hooks.
+#[cfg(unix)]
+const BASE_RETURNS: usize = 2;
+
+thread_local! {
+    static TURN_CODE: Cell<TurnCodeCall> = const {
+        Cell::new(TurnCodeCall { holder: 0, parks_above: 0, at_base: false })
+    };
+    /// Where generated code returns to a holder that was at the base of its
+    /// turn, as full frame walks on this thread found them.
+    #[cfg(unix)]
+    static RETURNS_TO_BASE: Cell<[usize; BASE_RETURNS]> = const { Cell::new([0; BASE_RETURNS]) };
+}
+
+/// Held by the turn machinery while it runs a turn's generated code, so that
+/// a park need not walk the whole stack each time.
+///
+/// The function that opens it calls the generated code itself. A run of
+/// generated frames that returns there therefore belongs to the innermost
+/// holder: any other call from that function would have opened its own. What
+/// lies beneath the holder cannot change before it returns, so one walk
+/// answers for every park of the call. With a [`TurnBase`] nothing generated
+/// lies beneath it at all, and one walk that finds the return address answers
+/// for every later call.
+///
+/// [`TurnBase`]: crate::fiber::TurnBase
+pub(crate) struct TurnCode {
+    outer: TurnCodeCall,
+    _thread_bound: std::marker::PhantomData<*mut ()>,
+}
+
+impl TurnCode {
+    #[expect(
+        clippy::inline_always,
+        reason = "the recorded address must lie in the caller's frame"
+    )]
+    #[inline(always)]
+    pub(crate) fn open(base: Option<&crate::fiber::TurnBase>) -> Self {
+        Self {
+            outer: TURN_CODE.replace(TurnCodeCall {
+                holder: stack_pointer(),
+                parks_above: 0,
+                at_base: base.is_some(),
+            }),
+            _thread_bound: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for TurnCode {
+    fn drop(&mut self) {
+        TURN_CODE.set(self.outer);
+    }
+}
+
+/// Follow the frame pointers of an unbroken run of generated frames from
+/// `caller`, and return where the outermost one returns to. Each step reads a
+/// record that a generated function wrote, never one of other code. Records
+/// outside `stack`, or out of order, end the walk without an answer.
+#[cfg(unix)]
+fn end_of_generated_frames(
+    caller: Caller,
+    stack: std::ops::Range<usize>,
+    generated: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    const WORD: usize = std::mem::size_of::<usize>();
+    let Caller {
+        mut frame,
+        mut returns_to,
+    } = caller;
+    let mut low = stack.start;
+    while generated(returns_to) {
+        if !frame.is_multiple_of(WORD) || frame < low || frame.checked_add(2 * WORD)? > stack.end {
+            return None;
+        }
+        low = frame + 2 * WORD;
+        // SAFETY: both words lie on this thread's stack above its stack
+        // pointer.
+        (frame, returns_to) =
+            unsafe { (*(frame as *const usize), *((frame + WORD) as *const usize)) };
+    }
+    // A zero return address is the end of a stack, never a place in a holder.
+    (low != stack.start && returns_to != 0).then_some(returns_to)
+}
+
 /// Whether every frame between this poll and the base of the turn's stack is
 /// generated code, apart from the turn machinery beneath all of it and the
 /// runtime calls that vouch for themselves with a [`ParkThrough`]: no other
 /// runtime or foreign frame sits between two generated frames, as it would
 /// for an arbitrary callback.
+///
+/// Walking the whole stack answers this. What an earlier walk found about the
+/// open [`TurnCode`] usually answers it from the generated frames alone.
+#[cfg(unix)]
+fn only_generated_frames_above_the_turn(caller: Caller) -> bool {
+    let returns_to = end_of_generated_frames(
+        caller,
+        stack_pointer()..crate::signal::stack::current().high,
+        |pc| crate::symtab_abi::generated_at(pc.wrapping_sub(1)),
+    );
+    let call = TURN_CODE.get();
+    if returns_to.is_some_and(|returns_to| {
+        returns_to == call.parks_above
+            || call.at_base && RETURNS_TO_BASE.get().contains(&returns_to)
+    }) {
+        debug_assert!(
+            walk_the_turn(call.holder).may_park,
+            "a park the full walk refuses"
+        );
+        return true;
+    }
+    let walk = walk_the_turn(call.holder);
+    if let Some(parks_above) = walk
+        .returns_to_holder
+        .filter(|held| walk.may_park && returns_to == Some(*held))
+    {
+        TURN_CODE.set(TurnCodeCall {
+            parks_above,
+            ..call
+        });
+        if call.at_base {
+            let [recent, _] = RETURNS_TO_BASE.get();
+            RETURNS_TO_BASE.set([parks_above, recent]);
+        }
+    }
+    walk.may_park
+}
+
+/// What a walk of the whole stack found.
+#[cfg(unix)]
+struct Walk {
+    /// The answer to [`only_generated_frames_above_the_turn`].
+    may_park: bool,
+    /// Where the generated frames return to, if they are one unbroken run that
+    /// the holder of the open [`TurnCode`] called.
+    returns_to_holder: Option<usize>,
+}
+
 #[cfg(unix)]
 #[inline(never)]
-fn only_generated_frames_above_the_turn() -> bool {
+fn walk_the_turn(holder: usize) -> Walk {
+    const REFUSED: Walk = Walk {
+        may_park: false,
+        returns_to_holder: None,
+    };
     FRAME_WALK.with(|walk| {
         let Ok(mut walk) = walk.try_borrow_mut() else {
-            return false;
+            return REFUSED;
         };
         let FrameWalk {
             pcs,
@@ -332,10 +528,14 @@ fn only_generated_frames_above_the_turn() -> bool {
             // before the first generated frame.
             let count = crate::signal::capture_current_frames(2, pcs, cfas);
             if count < pcs.len() {
-                return frames_above_the_turn_may_park(&pcs[..count], &cfas[..count], generated);
+                let (pcs, cfas) = (&pcs[..count], &cfas[..count]);
+                return Walk {
+                    may_park: frames_above_the_turn_may_park(pcs, cfas, generated),
+                    returns_to_holder: returns_to_holder(generated, pcs, cfas, cfa_shift(), holder),
+                };
             }
             if pcs.len() >= PARK_FRAME_MAX {
-                return false;
+                return REFUSED;
             }
             let len = (pcs.len() * 16).min(PARK_FRAME_MAX);
             pcs.resize(len, 0);
@@ -364,8 +564,27 @@ fn frames_above_the_turn_may_park(
     })
 }
 
+/// Where an unbroken run of generated frames returns to, if `holder` lies in
+/// that frame. Generated frames separated by a [`ParkThrough`] call are not one
+/// run: that call ends before the turn does.
+#[cfg(any(unix, test))]
+fn returns_to_holder(
+    generated: &[bool],
+    pcs: &[usize],
+    cfas: &[usize],
+    shift: Option<usize>,
+    holder: usize,
+) -> Option<usize> {
+    let shift = shift?;
+    let first = generated.iter().position(|generated| *generated)?;
+    let after = generated.iter().rposition(|generated| *generated)? + 1;
+    let unbroken = generated[first..after].iter().all(|generated| *generated);
+    let held = (*cfas.get(after + shift - 1)?..*cfas.get(after + shift)?).contains(&holder);
+    (unbroken && held).then(|| pcs[after])
+}
+
 #[cfg(not(unix))]
-fn only_generated_frames_above_the_turn() -> bool {
+fn only_generated_frames_above_the_turn(_caller: Caller) -> bool {
     false
 }
 
@@ -544,8 +763,8 @@ impl Drop for ParkThrough {
 /// Whether the running turn's stack may be switched away from here: outside
 /// the runtime's thread-bound critical sections, and with only generated
 /// code and vouching runtime calls above the turn.
-fn may_park_here() -> bool {
-    outside_critical_sections() && only_generated_frames_above_the_turn()
+fn may_park_here(caller: Caller) -> bool {
+    outside_critical_sections() && only_generated_frames_above_the_turn(caller)
 }
 
 /// Run a turn, or resume one, with this thread's turn state set aside. The
@@ -578,8 +797,8 @@ fn other_work_waits() -> bool {
 
 /// Park the running turn if it may. Returns whether it parked (and has since
 /// been resumed).
-fn park_turn() -> bool {
-    if !crate::fiber::can_yield() || !may_park_here() {
+fn park_turn(caller: Caller) -> bool {
+    if !crate::fiber::can_yield() || !may_park_here(caller) {
         return false;
     }
     crate::turn_wait::mark_yielded(true);
@@ -601,7 +820,16 @@ fn park_turn() -> bool {
 /// a published resumable invocation in that state is live.
 #[cold]
 #[no_mangle]
+#[cfg_attr(
+    all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64")),
+    unsafe(naked)
+)]
 pub unsafe extern "C" fn hew_stackful_poll(budget: u32) -> i32 {
+    with_caller!(poll, budget)
+}
+
+#[cold]
+unsafe extern "C" fn poll(budget: u32, frame: usize, returns_to: usize) -> i32 {
     // SAFETY: this thread's own slot.
     let slots = unsafe { &mut *slots() };
     slots.budget = i32::try_from(budget).unwrap_or(i32::MAX);
@@ -620,7 +848,7 @@ pub unsafe extern "C" fn hew_stackful_poll(budget: u32) -> i32 {
     if code != 0 {
         return code;
     }
-    if other_work_waits() && park_turn() {
+    if other_work_waits() && park_turn(Caller { frame, returns_to }) {
         // Cancellation can arrive while the turn is parked; observe it
         // immediately on resume (HEW-SPEC-2026 §9), matching coroutine
         // safepoints.
@@ -677,7 +905,67 @@ unsafe fn cancellation(state: *mut HewCoroState) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{frames_may_park, Span};
+    use super::{frames_may_park, returns_to_holder, Span};
+
+    #[cfg(unix)]
+    #[test]
+    fn a_frame_pointer_walk_stops_at_the_first_other_frame() {
+        use super::{end_of_generated_frames, Caller};
+        // Addresses below 100 are generated code. Three frames, the outermost
+        // called from 100, whose own record must not be read.
+        let mut stack = [0_usize; 8];
+        let at = |word: usize| stack.as_ptr() as usize + word * size_of::<usize>();
+        let records = [(0, at(2), 11), (2, at(5), 12), (5, 1, 100)];
+        let (start, end) = (at(0), at(8));
+        for (word, next, returns_to) in records {
+            stack[word] = next;
+            stack[word + 1] = returns_to;
+        }
+        let walk = |frame, returns_to, stack| {
+            end_of_generated_frames(Caller { frame, returns_to }, stack, |pc| {
+                (1..100).contains(&pc)
+            })
+        };
+        assert_eq!(walk(start, 10, start..end), Some(100));
+        // The caller itself is not generated code.
+        assert_eq!(walk(start, 200, start..end), None);
+        // A record outside the stack, and a frame pointer into its middle.
+        assert_eq!(walk(start, 10, start..end - 16), None);
+        assert_eq!(walk(start + 1, 10, start..end), None);
+        // The end of the stack returns nowhere.
+        stack[6] = 0;
+        std::hint::black_box(&mut stack);
+        assert_eq!(walk(start, 10, start..end), None);
+        // A chain that turns back.
+        stack[2] = start;
+        std::hint::black_box(&mut stack);
+        assert_eq!(walk(start, 10, start..end), None);
+    }
+
+    #[test]
+    fn only_an_unbroken_run_that_the_holder_called_is_remembered() {
+        const PCS: [usize; 6] = [10, 11, 12, 13, 14, 15];
+        let held = |generated: &[bool], holder| {
+            returns_to_holder(generated, &PCS, &CFAS[..6], Some(0), holder)
+        };
+        let run = [false, true, true, false, false, false];
+        // Frame 3 owns the addresses from frame 2's CFA up to its own.
+        assert_eq!(held(&run, 300), Some(13));
+        assert_eq!(held(&run, 399), Some(13));
+        // The holder is further out: another function called the run.
+        assert_eq!(held(&run, 400), None);
+        assert_eq!(held(&run, 0), None);
+        // A runtime call splits the generated frames.
+        let split = [false, true, false, true, false, false];
+        assert_eq!(held(&split, 450), None);
+        assert_eq!(held(&[false; 6], 300), None);
+        assert_eq!(returns_to_holder(&run, &PCS, &CFAS[..6], None, 300), None);
+        // Reported one entry later.
+        assert_eq!(
+            returns_to_holder(&run, &PCS, &CFAS[..6], Some(1), 400),
+            Some(13)
+        );
+    }
 
     #[cfg(unix)]
     #[test]

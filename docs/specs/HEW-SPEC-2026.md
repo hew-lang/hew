@@ -8657,6 +8657,14 @@ bodies and actor streams keep their ordinary outcomes whether they start
 before or after Close. A stream reaches EOF when its source ends. Caller
 cancellation and an expired shutdown deadline can still cancel the operation.
 
+A wait for standard input does not hold a program open after a termination
+signal (§5.9.6). Once nothing else can move the program, the runtime cancels
+`main`, if it waits, and every parked handler turn: deferred actions and
+closes run, and Stop follows. This is not a stall: it writes no report and
+leaves the exit status alone. Other work still finishes first, and input that
+arrives while it does is read as usual. After a `shutdown()` that the program
+itself requested, a read of standard input still waits for its input.
+
 New root work is refused: `process.start`, `process.run` and
 `process.run_argv` report `ProcessError.LaunchFailed`. New root
 `net.connect`, `net.connect_timeout` and `net.listen` calls report
@@ -8899,8 +8907,9 @@ ordinary request, and the next one ends the process at once. A first signal
 that arrives while Stop is running prints no `stopping` line, since no work
 remains, and changes only how the process ends (below). At a terminal, a
 program with work in flight therefore needs a second Ctrl-C to end at once; the
-first starts an orderly stop and prints the `stopping` line (§5.9.5). `hew run`
-behaves the same way as the executable it runs.
+first starts an orderly stop and prints the `stopping` line (§5.9.5). A program
+that only waits at a prompt has no work in flight: one Ctrl-C ends it, after
+its cleanup (§5.9.3). `hew run` behaves the same way as the executable it runs.
 
 When a requested shutdown completes, SIGTERM ends the process with the final
 exit status (§5.8). A shutdown that a SIGINT requested runs Stop and then ends

@@ -1,0 +1,93 @@
+// One SIGINT or SIGTERM ends a program that only waits for standard input,
+// whether `main`, a task it joins or a handler reads it: the waiting work is
+// cancelled, so its deferred actions, closes and stop hooks run. The harness
+// runs itself as each child and keeps the child's stdin open throughout.
+import std.io;
+import std.os;
+import std.process;
+
+#[resource]
+type Lock {
+    name: string;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"released {self.name}");
+    }
+}
+
+actor Reader {
+    receive fn hold() {
+        defer {
+            println("turn unwound");
+        }
+        println("ready");
+        let _ = io.read_line();
+        println("not reached");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("reader stopped");
+    }
+}
+
+fn prompt() {
+    let lock = Lock { name: "db" };
+    defer {
+        println("deferred");
+    }
+    println("ready");
+    let _ = io.read_line();
+    println(f"not reached {lock.name}");
+}
+
+fn joined() {
+    scope {
+        let line = fork prompt();
+        await line;
+    }
+}
+
+fn handler() {
+    let reader = spawn Reader;
+    let _ = mailbox(reader).hold();
+}
+
+fn check(role: string, signal: string) {
+    let command = process.Command {
+        program: os.args()[0],
+        args: [role],
+        stdin: .Piped,
+        stdout: .Piped,
+        stderr: .Null,
+    };
+    let child = process.start(command).expect("start child");
+    let input = child.stdin().expect("child stdin");
+    let out = child.stdout().expect("child stdout").lines();
+    println(f"{role} {signal}: {out.recv().expect("a line").expect("read stdout")}");
+    let _ = process.run(f"kill -{signal} {child.id()}").expect("signal child");
+    for item in out {
+        println(f"  {item.expect("read stdout")}");
+    }
+    println(f"  {child.wait().expect("wait")}");
+    input.finish();
+}
+
+fn main() {
+    let roles = os.args_tail();
+    if roles.is_empty() {
+        for signal in ["INT", "TERM"] {
+            check("prompt", signal);
+            check("joined", signal);
+            check("handler", signal);
+        }
+        return;
+    }
+    match roles[0] {
+        "prompt" => prompt(),
+        "joined" => joined(),
+        _ => handler(),
+    }
+}

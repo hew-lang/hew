@@ -2778,7 +2778,9 @@ prints what is holding it open, one line per actor with its handler and what
 it waits on, for example `hew:   Refresher#3 handler refresh: sleeping, wakes
 in 58m, 2 queued`. Ctrl-C starts an orderly stop and, while work remains,
 prints `hew: stopping; finishing 2 actors (no deadline). Signal again to end
-now.` Press it a second time to end the program at once.
+now.` Press it a second time to end the program at once. A program that only
+waits at a prompt, such as `io.read_line()`, ends on the first Ctrl-C: its
+`defer`s, closes and stop hooks run.
 
 **Deploying.** A platform ends a service that outlasts its grace period with
 SIGKILL, which skips every stop hook, so the whole stop has to fit inside the

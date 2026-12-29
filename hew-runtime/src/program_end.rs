@@ -540,10 +540,41 @@ pub(crate) fn reset() {
             },
         )
     };
+    SIGNAL_REQUESTED.store(false, Ordering::SeqCst);
     observer::reset();
     if let Some(handle) = previous.deadline_timer {
         remove_deadline_timer(handle);
     }
+}
+
+/// A termination signal with no subscriber asked the program to stop.
+static SIGNAL_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a termination signal asked the program to stop. Whoever sent it is
+/// not about to type a line, so a wait for standard input then holds nothing
+/// open: once only such waits remain, they are cancelled.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn signal_requested() -> bool {
+    SIGNAL_REQUESTED.load(Ordering::SeqCst)
+}
+
+/// Whether reads of standard input are what a signalled program waits on.
+#[cfg(not(target_arch = "wasm32"))]
+fn stdin_released() -> bool {
+    signal_requested() && crate::reactor::queued_stdin_reads() != 0
+}
+
+#[cfg(target_arch = "wasm32")]
+fn stdin_released() -> bool {
+    false
+}
+
+/// Whether `next`, the earliest timer, is the shutdown deadline of a program
+/// that waits for standard input after a signal: no timer comes due before
+/// the cut, so there is nothing to wait for.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_moot_deadline(next: crate::timer_deadline::Deadline) -> bool {
+    next.saturated_nanos() == PROGRAM.due_at_ns.load(Ordering::SeqCst) && stdin_released()
 }
 
 /// Whether a request was made.
@@ -819,6 +850,9 @@ pub(crate) fn request_for_failed_tree() {
 }
 
 pub(crate) fn request(origin: Origin, within: Option<Duration>) {
+    if origin == Origin::Signal {
+        SIGNAL_REQUESTED.store(true, Ordering::SeqCst);
+    }
     let now = now_ns();
     let (first, replaced) = {
         let mut state = lock();
@@ -883,6 +917,11 @@ fn announce_signal_stop() {
     };
     let work = census();
     if main.is_none() && work.is_empty() {
+        return;
+    }
+    // A program that only waits at a prompt ends now.
+    #[cfg(not(target_arch = "wasm32"))]
+    if main == Some(SUSPENDED) && work.is_empty() && crate::shutdown::only_stdin_holds() {
         return;
     }
     let finishing = if work.is_empty() {
@@ -1230,6 +1269,9 @@ pub(crate) enum Recovery {
 /// 3. Leave behind every cut end whose cleanup still waits: its waiters wake
 ///    and the stop goes on to the next actor, but it is never freed.
 ///
+/// After a termination signal, a program left waiting only for standard input
+/// takes the same steps with no report and no failure: the signal ended it.
+///
 /// `stuck` is read again under the ladder's lock: a rung that another idle
 /// point took since the caller looked may already have let the program move.
 pub(crate) fn recover_stall(stuck: impl Fn() -> bool) -> Recovery {
@@ -1242,7 +1284,9 @@ pub(crate) fn recover_stall(stuck: impl Fn() -> bool) -> Recovery {
         return Recovery::Changed;
     }
     end_running_stage();
-    write_stall_report();
+    if !stdin_released() {
+        write_stall_report();
+    }
     if main {
         cancel_main();
     }

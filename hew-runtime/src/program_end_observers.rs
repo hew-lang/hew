@@ -169,9 +169,15 @@ pub(crate) fn observer_only_turn(actor: &crate::actor::HewActor) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn passive_tasks() -> usize {
+    let stdin_readers = if super::signal_requested() {
+        crate::reactor::tasks_waiting_for_stdin()
+    } else {
+        Vec::new()
+    };
     let graph = observers();
     let mut passive = graph.passive();
     graph.add_parked_tasks(&mut passive);
+    passive.extend(stdin_readers);
     passive
         .iter()
         .filter(|owner| matches!(owner, Owner::Task(_)))

@@ -33,7 +33,7 @@ pub(crate) mod file_wasi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod library;
 #[cfg(not(target_arch = "wasm32"))]
-mod net;
+pub(crate) mod net;
 pub(crate) mod offload;
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod open;

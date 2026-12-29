@@ -1,0 +1,146 @@
+// A one-for-all restart takes `a` live and waits on `winding`'s stop hook,
+// which crashes `a`. `a`'s crash hook rules that crash as it would outside
+// the group (spec 5.3). Restart joins the group, which charges its budget
+// once, so `intensity: 1` holds for a group with no parent to take over.
+// GiveUp leaves `a` down while the group brings the others back. Escalate
+// gives the group up once, and Root restarts it.
+import std.failure;
+
+actor Tally {
+    var starts: i64 = 0;
+    var winds: i64 = 0;
+    receive fn started() { starts += 1; }
+    receive fn total() -> i64 { starts }
+    receive fn wind() -> i64 {
+        winds += 1;
+        winds
+    }
+}
+
+actor Hooked {
+    let tally: Tally;
+    var choice: i64;
+    init(pick: i64) {
+        choice = pick;
+    }
+    #[on(start)]
+    fn start() { mailbox(tally).started().expect("tally"); }
+    receive fn fail() { panic("fault"); }
+    receive fn read() -> i64 { 7 }
+    #[on(crash)]
+    fn crashed(info: failure.CrashInfo) -> failure.CrashAction {
+        match choice {
+            0 => failure.CrashAction.Restart,
+            1 => failure.CrashAction.GiveUp,
+            _ => failure.CrashAction.Escalate,
+        }
+    }
+}
+
+actor Worker {
+    let tally: Tally;
+    #[on(start)]
+    fn start() { mailbox(tally).started().expect("tally"); }
+    receive fn fail() { panic("fault"); }
+    receive fn read() -> i64 { 7 }
+}
+
+actor Winding {
+    let tally: Tally;
+    let a: Hooked;
+    init(peer: Hooked) {
+        self.a = peer;
+    }
+    #[on(start)]
+    fn start() { mailbox(tally).started().expect("tally"); }
+    #[on(stop)]
+    fn wind() {
+        if tally.wind().expect("tally") == 1 {
+            // `a` crashes, and its hook answers, while the group still
+            // waits on this hook.
+            let _ = a.fail();
+            stopped(a);
+        }
+    }
+    receive fn read() -> i64 { 7 }
+}
+
+supervisor RestartGroup(tally: Tally) {
+    strategy: one_for_all;
+    intensity: 1 within 60s;
+    child a: Hooked { tally: tally, pick: 0 };
+    child x: Worker { tally: tally };
+    child winding: Winding { tally: tally } wired_to: { peer: a } stop: 10s;
+}
+
+supervisor GiveUpGroup(tally: Tally) {
+    strategy: one_for_all;
+    intensity: 1 within 60s;
+    child a: Hooked { tally: tally, pick: 1 };
+    child x: Worker { tally: tally };
+    child winding: Winding { tally: tally } wired_to: { peer: a } stop: 10s;
+}
+
+supervisor EscalateGroup(tally: Tally) {
+    strategy: one_for_all;
+    intensity: 1 within 60s;
+    child a: Hooked { tally: tally, pick: 2 };
+    child x: Worker { tally: tally };
+    child winding: Winding { tally: tally } wired_to: { peer: a } stop: 10s;
+}
+
+supervisor Root(give_up_tally: Tally, escalate_tally: Tally) {
+    intensity: 10 within 60s;
+    child give_up: GiveUpGroup { tally: give_up_tally };
+    child escalate: EscalateGroup { tally: escalate_tally };
+}
+
+fn answer(value: Result<i64, ActorError>) -> string {
+    match value {
+        .Ok(_) => "running",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    let restart_tally = spawn Tally;
+    let give_up_tally = spawn Tally;
+    let escalate_tally = spawn Tally;
+    let restart = spawn RestartGroup { tally: restart_tally };
+    let root = spawn Root {
+        give_up_tally: give_up_tally,
+        escalate_tally: escalate_tally,
+    };
+
+    let _ = restart.x.fail();
+    restarted(restart.x);
+    restarted(restart.a);
+    restarted(restart.winding);
+    let restart_starts = restart_tally.total().expect("tally");
+    println(f"Restart: a {answer(restart.a.read())}, x {answer(restart.x.read())}, winding {answer(restart.winding.read())}, starts {restart_starts}");
+
+    let _ = root.give_up.x.fail();
+    restarted(root.give_up.x);
+    restarted(root.give_up.winding);
+    let give_up_starts = give_up_tally.total().expect("tally");
+    println(f"GiveUp: a {answer(root.give_up.a.read())}, x {answer(root.give_up.x.read())}, winding {answer(root.give_up.winding.read())}, starts {give_up_starts}");
+
+    let _ = root.escalate.x.fail();
+    restarted(root.escalate.x);
+    restarted(root.escalate.a);
+    restarted(root.escalate.winding);
+    let escalate_starts = escalate_tally.total().expect("tally");
+    println(f"Escalate: a {answer(root.escalate.a.read())}, x {answer(root.escalate.x.read())}, winding {answer(root.escalate.winding.read())}, starts {escalate_starts}");
+
+    stop(restart);
+    stopped(restart);
+    stop(root);
+    stopped(root);
+    stop(restart_tally);
+    stopped(restart_tally);
+    stop(give_up_tally);
+    stopped(give_up_tally);
+    stop(escalate_tally);
+    stopped(escalate_tally);
+}

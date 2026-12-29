@@ -1,6 +1,8 @@
 // A supervisor that gives up while its group restart still stops a sibling
 // takes that stop over: the sibling's running turn and stop hook finish
-// before the supervisor stops the children the restart had not reached.
+// before the supervisor stops the children the restart had not reached. The
+// `rest_for_one` restart takes `trigger` and the roles after it; `first`
+// then crashes outside it, a new failure that the budget cannot take.
 import std.stream;
 
 actor Hooked {
@@ -27,7 +29,7 @@ actor Hooked {
 }
 
 supervisor Tree {
-    strategy: one_for_all;
+    strategy: rest_for_one;
     intensity: 1 within 60s;
 
     child first: Hooked { name: "first" };
@@ -39,17 +41,18 @@ supervisor Tree {
 fn main() {
     let tree = spawn Tree;
     let trigger = tree.trigger.instance().expect("first incarnation");
-    let second = tree.second.instance().expect("second incarnation");
+    let first = tree.first.instance().expect("first incarnation");
     let (started, signal): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("signal");
     let (release, gate): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("release");
     mailbox(tree.slow).hold(started, gate).expect("start held turn");
     signal.recv().expect("held turn started");
-    // The first crash starts the group restart. Keep the sibling in
-    // its turn until both original incarnations have ended.
+    // The first crash starts the group restart, and reaches the supervisor
+    // before `trigger` has ended, so ahead of the second. Keep the sibling
+    // in its turn until both original incarnations have ended.
     mailbox(trigger).fail().expect("first failure");
-    mailbox(second).fail().expect("second failure");
     stopped(trigger);
-    stopped(second);
+    mailbox(first).fail().expect("second failure");
+    stopped(first);
     release.send(()).expect("finish the held turn");
     stopped(tree);
     println("the tree gave up");

@@ -102,17 +102,42 @@ pub(super) unsafe fn restart_children_for_strategy(
 ) -> FaultRuling {
     // SAFETY: the caller keeps `sup` live through this snapshot.
     if unsafe { restart_roles_for_strategy(sup, strategy, failed) }.is_empty() {
+        // SAFETY: the caller keeps `sup` live; the guard ends with this block.
+        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+        if roster.pending_group_restart.is_none() {
+            // No group takes the roles the charge published.
+            roster.taking = None;
+        }
+        drop(roster);
         // SAFETY: no roster reference crosses cancellation/escalation.
         return unsafe { group_restart_ruling(sup, false, record) };
     }
     #[cfg(test)]
     order_hooks::hit(order_hooks::Point::Take, sup as usize);
-    // SAFETY: the caller keeps `sup` live; the guard ends with this statement.
-    let pending = unsafe { &(*sup).roster }
-        .lock_or_recover()
-        .pending_group_restart
-        .take();
-    let mut group = pending.unwrap_or_else(|| PendingGroupRestart::new(sup));
+    let mut group = {
+        // The take publishes the roles this failure adds, under the lock a
+        // crash ruled meanwhile reads them by (spec 5.3).
+        // SAFETY: the caller keeps `sup` live; the guard ends with this block.
+        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+        let pending = roster.pending_group_restart.take();
+        let group = pending.unwrap_or_else(|| match roster.taking.take() {
+            Some(shared) => PendingGroupRestart::sharing(sup, shared),
+            None => PendingGroupRestart::new(sup),
+        });
+        if group.construction.is_none() {
+            let chosen =
+                super::restart_policy::choose_roles(&strategy_roles(&roster), strategy, failed);
+            let mut taken = group.shared.roles.lock_or_recover();
+            for role in chosen {
+                if !taken.contains(&role) {
+                    taken.push(role);
+                }
+            }
+            drop(taken);
+            roster.taking = Some(Arc::clone(&group.shared));
+        }
+        group
+    };
     group.readiness.clear();
     group.failures.push((failed, record));
     // SAFETY: the caller keeps `sup` live through the stops and spawns.
@@ -189,7 +214,7 @@ unsafe fn advance_group_restart(
         if group.construction.is_none() {
             // SAFETY: forwarded from this function's contract.
             match unsafe { stop_group_roles(sup, strategy, group) } {
-                GroupStep::Again(stopped) => group = stopped,
+                GroupStep::Again(stopped) => group = *stopped,
                 GroupStep::Done(outcome) => return outcome,
             }
         }
@@ -197,7 +222,7 @@ unsafe fn advance_group_restart(
         match unsafe { advance_native_construction(sup, strategy, group) } {
             // A replacement faulted in its `init`: the group stops and starts
             // the roles that crash restarts.
-            GroupStep::Again(retried) => group = retried,
+            GroupStep::Again(retried) => group = *retried,
             GroupStep::Done(outcome) => return outcome,
         }
     }
@@ -205,7 +230,7 @@ unsafe fn advance_group_restart(
 
 /// One step of a group restart: it goes on with the group, or it is over.
 enum GroupStep {
-    Again(PendingGroupRestart),
+    Again(Box<PendingGroupRestart>),
     /// As [`advance_group_restart`] returns.
     Done(Option<(bool, Vec<(RestartChildRole, FaultRecord)>)>),
 }
@@ -237,21 +262,43 @@ unsafe fn stop_group_roles(
         // supervisor gives up; its own stop takes over the siblings still
         // stopping and finishes them within their bounds.
         let failures = std::mem::take(&mut group.failures);
-        if !group.advance_stops() {
-            // SAFETY: the caller keeps `sup` live for this roster update.
-            unsafe { &(*sup).roster }
-                .lock_or_recover()
-                .pending_group_restart = Some(group);
+        let finished = group.advance_stops();
+        // SAFETY: the caller keeps `sup` live for this roster update.
+        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+        roster.taking = None;
+        if !finished {
+            roster.pending_group_restart = Some(group);
         }
         return GroupStep::Done(Some((false, failures)));
     }
     roles.sort_unstable_by_key(|role| role.identity());
-    let joined = {
-        let mut taken = group.shared.roles.lock_or_recover();
-        let joined = *taken != roles;
-        taken.clone_from(&roles);
-        joined
+    let (joined, newly_taken) = {
+        // The roles are published to a crash ruled while this dispatch holds
+        // the group under the lock that rules it.
+        // SAFETY: the caller keeps `sup` live; the guards end with this block.
+        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+        let newly_taken: Vec<_> = roles
+            .iter()
+            .filter(|role| !group.passed.contains(role))
+            .map(|role| role.identity())
+            .collect();
+        let joined = group.passed != roles;
+        group.passed.clone_from(&roles);
+        group.shared.roles.lock_or_recover().clone_from(&roles);
+        roster.taking = Some(Arc::clone(&group.shared));
+        (joined, newly_taken)
     };
+    // The group answers the crash of every role it takes whose restart is
+    // waiting out a delay, fired or not: that restart neither brings the
+    // role back nor charges the budget, even while the group still stops the
+    // siblings before it (spec 5.4). A later crash of a role it took joins
+    // the group and arms no delay (`taken_role`), so only a role this pass
+    // takes can owe one.
+    // SAFETY: the caller keeps `sup` live.
+    let timers = unsafe { &(*sup).restart_timers };
+    for identity in newly_taken {
+        timers.absorb_role(identity);
+    }
     if joined {
         // A wait parked before a joined end added its role re-checks it.
         group.shared.wake_waits();
@@ -287,15 +334,20 @@ unsafe fn stop_group_roles(
                 .collect()
         };
         roles.retain(|role| eligible.contains(role));
-        // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
-        if !unsafe { &(*sup).roster }
-            .lock_or_recover()
-            .declarations
-            .is_empty()
-        {
+        // Every incarnation the group took has ended, so from here a crash
+        // in a role is a replacement's: a new failure, charged.
+        let declared = {
+            // SAFETY: the caller keeps `sup` live; the guard ends with this block.
+            let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+            roster.taking = None;
+            !roster.declarations.is_empty()
+        };
+        #[cfg(test)]
+        order_hooks::hit(order_hooks::Point::Rebuild, sup as usize);
+        if declared {
             // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
             group.construction = Some(unsafe { native::NativeReconstruction::new(sup, &roles) });
-            return GroupStep::Again(group);
+            return GroupStep::Again(Box::new(group));
         }
         // SAFETY: the caller keeps `sup` live through the spawns.
         let restarted = unsafe { restart_group(sup, &roles) };
@@ -394,7 +446,7 @@ unsafe fn advance_native_construction(
                 group.construction.take();
                 // SAFETY: as above.
                 unsafe { flush_construction_events(sup, (*sup).self_actor) };
-                return GroupStep::Again(group);
+                return GroupStep::Again(Box::new(group));
             }
             FaultedReplacement::GiveUp => break false,
         }
@@ -625,8 +677,6 @@ unsafe fn stop_group_role(
 ) -> bool {
     match role {
         RestartChildRole::Actor(identity) => {
-            // SAFETY: the caller keeps `sup` live.
-            unsafe { &(*sup).restart_timers }.absorb_role(identity);
             let Some((child, stop_ns, taken_over)) = take_child_slot_by_identity(sup, identity)
             else {
                 // Resume behind the crash even when its ruling leaves the
@@ -866,9 +916,17 @@ pub(crate) unsafe fn restart_with_budget_and_strategy(
             // Dynamic removal retired the spec: no entry left to restart.
             return FaultRuling::Unrecovered;
         };
+        if let Some(role) = taken_in(s, failed_identity) {
+            // The crash joins the group restart that took the role, which
+            // charged the budget once already (spec 5.3, 5.4).
+            drop(guard);
+            // SAFETY: the dispatch retains the supervisor.
+            return unsafe { restart_children_for_strategy(sup, strategy, role, record) };
+        }
         let recent = restart_within_window(window_ns, &s.restart_times);
         if recent < max_restarts {
             record_restart(&mut s.restart_times, max_restarts);
+            publish_charged_roles(sup, s, strategy, RestartChildRole::Actor(failed_identity));
         }
         (failed_index, recent)
     };
@@ -1033,11 +1091,18 @@ pub(crate) unsafe fn restart_child_supervisor_with_budget(
         let s = &mut *guard;
         debug_assert_eq!(s.child_supervisors.len(), s.child_supervisor_tokens.len());
         debug_assert_eq!(s.child_supervisors.len(), s.child_supervisor_specs.len());
-        let restartable = s
+        let spec = s
             .child_supervisor_specs
             .get(failed_index)
-            .and_then(Option::as_ref)
-            .is_some();
+            .and_then(Option::as_ref);
+        let restartable = spec.is_some();
+        if let Some(role) = spec.and_then(|spec| taken_in(s, spec.identity)) {
+            // The escalation joins the group restart that took the subtree,
+            // which charged the budget once already (spec 5.3, 5.4).
+            drop(guard);
+            // SAFETY: the caller keeps `sup` live through the join.
+            return unsafe { restart_children_for_strategy(sup, strategy, role, record) };
+        }
         let recent = if restartable {
             restart_within_window(window_ns, &s.restart_times)
         } else {
@@ -1045,6 +1110,13 @@ pub(crate) unsafe fn restart_child_supervisor_with_budget(
         };
         if restartable && recent < max_restarts {
             record_restart(&mut s.restart_times, max_restarts);
+            if let Some(identity) = spec.map(|spec| spec.identity) {
+                let failed = RestartChildRole::Supervisor {
+                    index: failed_index,
+                    identity,
+                };
+                publish_charged_roles(sup, s, strategy, failed);
+            }
         }
         (restartable, recent, max_restarts, sup_actor_id, strategy)
     };
@@ -1172,6 +1244,18 @@ unsafe fn arm_backoff_restart(
     record: FaultRecord,
     sup_actor_id: u64,
 ) -> FaultRuling {
+    // A role a pending group restart has taken, still live when it crashed,
+    // comes back with the group: its crash joins the group, so no delay
+    // restarts the role or charges the budget again (spec 5.3, 5.4).
+    if let Some(role) = taken_role(sup, spec_identity) {
+        rule_spec(
+            sup,
+            spec_identity,
+            role_book::Event::Ruled(role_book::Outcome::Restart),
+        );
+        // SAFETY: the caller keeps `sup` live through the join.
+        return unsafe { restart_children_for_strategy(sup, (*sup).strategy, role, record) };
+    }
     crate::tracing::record_supervisor_event(
         sup_actor_id,
         crate::tracing::SPAN_SUPERVISOR_BACKOFF,
@@ -1195,6 +1279,54 @@ unsafe fn arm_backoff_restart(
         mark_child_spec_spent(sup, spec_identity);
         FaultRuling::Unrecovered
     }
+}
+
+/// The role with `identity`, if the group restart still stopping its roles
+/// has taken it, as the roster's published set says whether or not a dispatch
+/// holds the group. A crash of such a role joins the group and charges
+/// nothing more (spec 5.3, 5.4). A crash of a replacement
+/// the group has started is a new failure, and a crash of a role the group
+/// had not taken widens it and is charged.
+fn taken_role(sup: *mut HewSupervisor, identity: u64) -> Option<RestartChildRole> {
+    // SAFETY: the caller keeps `sup` live; the guard ends with this function.
+    taken_in(&unsafe { &(*sup).roster }.lock_or_recover(), identity)
+}
+
+/// Publish the roles a charged restart of `failed` takes, under the lock
+/// that charged it, so a sibling's crash ruled before the group exists still
+/// finds its role taken. A group already pending publishes its own at the
+/// take.
+fn publish_charged_roles(
+    sup: *mut HewSupervisor,
+    roster: &mut super::SupervisorRoster,
+    strategy: c_int,
+    failed: RestartChildRole,
+) {
+    if roster.pending_group_restart.is_some() || roster.taking.is_some() {
+        return;
+    }
+    let chosen = super::restart_policy::choose_roles(&strategy_roles(roster), strategy, failed);
+    if !chosen.is_empty() {
+        // SAFETY: the caller keeps `sup` live; its direct id is immutable.
+        let supervisor = unsafe { (*sup).local_pid_id };
+        roster.taking = Some(super::GroupStop::new(supervisor, chosen));
+    }
+}
+
+/// [`taken_role`] under a roster guard the caller holds.
+pub(super) fn taken_in(
+    roster: &super::SupervisorRoster,
+    identity: u64,
+) -> Option<RestartChildRole> {
+    let found = roster
+        .taking
+        .as_ref()?
+        .roles
+        .lock_or_recover()
+        .iter()
+        .copied()
+        .find(|role| role.identity() == identity);
+    found
 }
 
 /// Decide whether this supervisor recovers a child failure.

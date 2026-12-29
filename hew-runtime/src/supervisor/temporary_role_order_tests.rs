@@ -14,10 +14,10 @@ use crate::fault::HewFault;
 use crate::lifetime::local_handles::{self, HewLocalPidId};
 
 /// The message that crashes the leaf.
-const FAIL: i32 = 1;
+pub(super) const FAIL: i32 = 1;
 
 /// The leaf's incarnations, the latest last.
-static LEAVES: Mutex<Vec<HewLocalPidId>> = Mutex::new(Vec::new());
+pub(super) static LEAVES: Mutex<Vec<HewLocalPidId>> = Mutex::new(Vec::new());
 
 unsafe extern "C-unwind" fn leaf_dispatch(
     _ctx: *mut crate::execution_context::HewExecutionContext,
@@ -40,7 +40,7 @@ unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
 }
 
 /// The leaf's constructor: it builds a published native actor at once.
-unsafe extern "C-unwind" fn spawn_leaf(
+pub(super) unsafe extern "C-unwind" fn spawn_leaf(
     owner: HewLocalPidId,
     _config: *const c_void,
     result: *mut HewLocalPidId,
@@ -96,7 +96,7 @@ unsafe extern "C-unwind" fn spawn_leaf(
     ptr::null_mut()
 }
 
-fn role_of(
+pub(super) fn role_of(
     role_kind: c_int,
     restart_policy: c_int,
     spawn: HewNativeChildSpawnFn,
@@ -117,11 +117,12 @@ fn role_of(
     }
 }
 
-/// Build a `one_for_one` supervisor and wait for its children to start.
+/// Build a supervisor and wait for its children to start.
 ///
 /// # Safety
 /// `waker` obeys its retained descriptor contract.
-unsafe fn spawn_supervisor(
+pub(super) unsafe fn spawn_supervisor(
+    strategy: c_int,
     max_restarts: i64,
     children: &[HewNativeChildSpec],
     waker: *const crate::wake::HewWaker,
@@ -130,7 +131,7 @@ unsafe fn spawn_supervisor(
     // transferred.
     unsafe {
         let op = hew_supervisor_native_spawn_new(
-            STRATEGY_ONE_FOR_ONE,
+            strategy,
             max_restarts,
             60_000_000_000,
             ptr::null_mut(),
@@ -166,7 +167,12 @@ unsafe extern "C-unwind" fn spawn_inner(
     // SAFETY: the invocation lends its output slot and state, and transfers
     // one owner handle; its state's waker outlives this synchronous build.
     unsafe {
-        *result = spawn_supervisor(0, &leaf, coro_state::hew_coro_state_waker(state));
+        *result = spawn_supervisor(
+            STRATEGY_ONE_FOR_ONE,
+            0,
+            &leaf,
+            coro_state::hew_coro_state_waker(state),
+        );
         local_handles::hew_actor_handle_release(owner);
         coro_state::hew_coro_state_finish(state, 0);
     }
@@ -197,7 +203,7 @@ fn a_temporary_role_that_gives_up_while_root_stops(held: Held) {
     )];
     // SAFETY: this test owns the tree until its stop, and reads `Inner` only
     // while `Root`'s held teardown keeps it live.
-    let root = unsafe { spawn_supervisor(5, &roles, waker.descriptor()) };
+    let root = unsafe { spawn_supervisor(STRATEGY_ONE_FOR_ONE, 5, &roles, waker.descriptor()) };
     let who = local_handles::pin_current_supervisor(root)
         .expect("the root is live")
         .supervisor();

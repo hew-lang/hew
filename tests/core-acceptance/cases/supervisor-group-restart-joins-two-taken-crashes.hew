@@ -1,0 +1,87 @@
+import std.restart;
+
+// A one_for_all group takes `a` and `b` while it waits on `winding`'s stop
+// hook. That hook crashes both at once, so one crash can be ruled while the
+// group's dispatch answers the other. Both join the group: with
+// `intensity: 1` the one group restart is the only charge, so the
+// supervisor keeps running and every role comes back. The exact orders,
+// a crash ruled at the take and while a pass holds the group, are forced in
+// hew-runtime's `supervisor::taken_role_order_tests`.
+actor Tally {
+    var starts: i64 = 0;
+    receive fn started() { starts += 1; }
+    var winds: i64 = 0;
+    receive fn total() -> i64 { starts }
+    receive fn wind() -> i64 {
+        winds += 1;
+        winds
+    }
+}
+
+actor Worker {
+    let tally: Tally;
+    #[on(start)]
+    fn start() { mailbox(tally).started().expect("tally"); }
+    receive fn fail() { panic("fault"); }
+    receive fn read() -> i64 { 7 }
+}
+
+actor Winding {
+    let tally: Tally;
+    let a: Worker;
+    let b: Worker;
+    init(t: Tally, peer: Worker, other: Worker) {
+        self.tally = t;
+        self.a = peer;
+        self.b = other;
+    }
+    #[on(start)]
+    fn start() { mailbox(tally).started().expect("tally"); }
+    #[on(stop)]
+    fn wind() {
+        if tally.wind().expect("tally") == 1 {
+            // Both crashes reach the supervisor before this hook returns.
+            let _ = mailbox(a).fail();
+            let _ = mailbox(b).fail();
+            stopped(a);
+            stopped(b);
+        }
+    }
+    receive fn read() -> i64 { 7 }
+}
+
+supervisor Group(tally: Tally) {
+    strategy: one_for_all;
+    intensity: 1 within 60s;
+    child a: Worker { tally: tally };
+    child b: Worker { tally: tally };
+    child quick: Worker { tally: tally };
+    child winding: Winding { t: tally } wired_to: { peer: a, other: b } stop: 10s;
+}
+
+fn answer(value: Result<i64, ActorError>) -> string {
+    match value {
+        .Ok(_) => "running",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let group = spawn Group { tally: tally };
+    let _ = group.quick.fail();
+    restarted(group.quick);
+    restarted(group.a);
+    restarted(group.b);
+    println(f"a: {answer(group.a.read())}");
+    println(f"b: {answer(group.b.read())}");
+    println(f"quick: {answer(group.quick.read())}");
+    println(f"winding: {answer(group.winding.read())}");
+    let starts = tally.total().expect("tally");
+    println(f"starts: {starts}");
+    stop(group);
+    stopped(group);
+    stop(tally);
+    stopped(tally);
+}

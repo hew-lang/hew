@@ -1,0 +1,22 @@
+[[case]]
+id = "inherent-method-meets-bound-send-reject"
+intent = "A type's own generic method that meets a trait bound is checked for Send in the instances only the bound call builds, directly, through a second bound, and beside a declared impl that replaces the trait's default."
+source = "cases/inherent-method-meets-bound-send-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 17
+column = 9
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 32
+column = 9
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 48
+column = 9

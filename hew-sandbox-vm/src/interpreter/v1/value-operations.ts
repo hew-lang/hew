@@ -166,6 +166,9 @@ function bits(value: VmValue, ty: string): bigint {
     case "string":
       return BigInt(value.value.codePointAt(0) ?? 0);
     case "f64": {
+      // Every NaN reads as one value; JavaScript may keep a NaN's own bits.
+      if (Number.isNaN(value.value))
+        return ty === "f32" ? 0x7fc00000n : 0x7ff8000000000000n;
       const view = new DataView(new ArrayBuffer(8));
       if (ty === "f32") {
         view.setFloat32(0, value.value, true);
@@ -189,11 +192,7 @@ export function selectedValue(
   return walk(pkg, valueStep(pkg, id, args));
 }
 
-function* valueStep(
-  pkg: PackageV1,
-  id: number,
-  args: VmValue[],
-): ValueStep {
+function* valueStep(pkg: PackageV1, id: number, args: VmValue[]): ValueStep {
   const plan = pkg.value_capabilities[id];
   if (!plan) throw new Error(`selected value plan ${id} is missing`);
   if (plan.callable != null)
@@ -306,18 +305,30 @@ function* valueStep(
         throw new Error("Less returned a non-boolean value");
       if (less.value)
         return boolean(ordering === "Less" || ordering === "LessEqual");
-      const greater = yield { kind: "component", id: selected.greater, args: pair };
+      const greater = yield {
+        kind: "component",
+        id: selected.greater,
+        args: pair,
+      };
       if (greater.kind !== "bool")
         throw new Error("Greater returned a non-boolean value");
       if (greater.value)
         return boolean(ordering === "Greater" || ordering === "GreaterEqual");
-      const comparable = yield { kind: "component", id: selected.less_equal, args: pair };
+      const comparable = yield {
+        kind: "component",
+        id: selected.less_equal,
+        args: pair,
+      };
       if (comparable.kind !== "bool")
         throw new Error("LessEqual returned a non-boolean value");
       if (!comparable.value) return boolean(false);
       continue;
     }
-    const result = yield { kind: "component", id: selection.selected, args: hash ? [field] : [field, others[at]!] };
+    const result = yield {
+      kind: "component",
+      id: selection.selected,
+      args: hash ? [field] : [field, others[at]!],
+    };
     if (hash) {
       if (result.kind !== "i64")
         throw new Error("Hash returned a non-integer value");
@@ -448,7 +459,11 @@ function* probe(
   do {
     const entry = table.entries.get(slot);
     if (entry) {
-      const equal = yield { kind: "component", id: callbacks[1]!, args: [entry.key, key] };
+      const equal = yield {
+        kind: "component",
+        id: callbacks[1]!,
+        args: [entry.key, key],
+      };
       if (equal.kind !== "bool")
         throw new Error("Eq returned a non-boolean value");
       if (equal.value) return { slot, found: true };

@@ -30,6 +30,15 @@ The [2026 specification](docs/specs/HEW-SPEC-2026.md) and the
 [language guide](docs/hew-language-guide.md) describe the current language.
 Old spellings and layouts quoted below are history, not current guidance.
 
+## Unreleased
+
+### Source changes
+
+- `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. The compiler
+  accepted it and did nothing with it. Remove it, and say in the type's doc
+  comment what to use instead. The `deprecated` modifier on a wire field is
+  unchanged.
+
 ## Hew 0.15.0
 
 Most programs need the changes under **Source changes** only: each entry

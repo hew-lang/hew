@@ -27,7 +27,10 @@ An explicit prerelease bound compares the full version, so
 SemVer prerelease selection.
 
 The [language specification](specs/HEW-SPEC-2026.md#editions-and-release-alignment)
-owns the version and edition contract. Contributor release guidance lives in
+owns the version and edition contract. The
+[standard library](specs/HEW-STD-SPEC.md) is versioned by the Hew release that
+ships it, and the [cluster mesh](specs/HEW-DIST-SPEC.md) by its protocol
+version. Contributor release guidance lives in
 the [versioning policy](internal/versioning.md) and
 [release runbook](release-runbook.md).
 

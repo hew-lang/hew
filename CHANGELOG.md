@@ -231,9 +231,9 @@
   socket, file, regex pattern, URL, child process, signing key, stream pair,
   `Publication<A>` lease or a package's own FFI type, also inside a closure.
   Spawning one used to fail with a bare `HeapExceeded` in the spawning code.
-  A TCP read in such an actor takes at most what the actor can hold, so a
-  reader that keeps one chunk live at a time drains any stream on a small
-  budget.
+  A read in such an actor, from TCP, TLS, QUIC, a pipe or a file stream,
+  takes at most what the actor can hold, so a reader that keeps one chunk
+  live at a time drains any stream on a small budget.
 - `{:?}` renders a fixed array as `[1, 2, 3]`, on its own and inside records,
   enum payloads, tuples, collections and other arrays. A record holding one
   passed the checker and then failed to compile with `E_PHYSICAL_LOWERING`.
@@ -348,6 +348,12 @@
 - `hew-wasm-run --stdin -` gives a program the command's own standard input, and
   a wrong option prints the usage instead of a stack trace.
 - `hew new` no longer warns when git is not installed.
+
+### Known issues
+
+- A `#[max_heap]` actor that takes a TLS or WebSocket connection in active
+  mode traps with `HeapExceeded` if the peer sends faster than its handler
+  drains the messages. For an untrusted peer, pull data with `read` instead.
 
 ## [0.15.0-rc1] - 2026-12-27
 

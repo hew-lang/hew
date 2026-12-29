@@ -120,8 +120,11 @@ pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
             hook();
         }
     }
-    // A pending group restart will never run. Its stopped incarnations stay
-    // with the roster until teardown frees them; its records settle now.
+    // Cancellation comes from a `terminate`, a shutdown, a give-up or a held
+    // stop once its restart has settled; a stop held behind a group restart
+    // is not cancelled until then (spec 5.3). A group restart still pending
+    // here will never run. Its stopped incarnations stay with the roster
+    // until teardown frees them; its records settle now.
     let (records, construction_events, starts) = {
         // SAFETY: callers keep `sup` live; no roster reference is held here.
         let mut roster = unsafe { &(*sup).roster }.lock_or_recover();

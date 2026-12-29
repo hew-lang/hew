@@ -3,7 +3,11 @@ import test from "node:test";
 import { RuntimeObservation } from "../dist/interpreter/v1/observe.js";
 import { resolveRuntime } from "../dist/interpreter/v1/shims.js";
 import { collectionOperation } from "../dist/interpreter/v1/value-operations.js";
-import { INITIAL_CAPACITY } from "../dist/interpreter/v1/hash-policy.generated.js";
+import {
+  FNV_OFFSET,
+  INITIAL_CAPACITY,
+  homeSlot,
+} from "../dist/interpreter/v1/hash-policy.generated.js";
 import {
   HeapExceeded,
   ManagedBudget,
@@ -62,6 +66,20 @@ function elementWork(budget) {
   };
   return { counts, watch };
 }
+
+// hew-cabi's tests expect the same slots, so that a compiled program visits a
+// map in the same order.
+test("home slots match the native runtime", () => {
+  const slots = [0n, 1n, FNV_OFFSET, -1n].map((hash) =>
+    [16, 4096].map((capacity) => homeSlot(hash, capacity)),
+  );
+  assert.deepEqual(slots, [
+    [2, 1598],
+    [5, 1273],
+    [9, 1941],
+    [14, 3018],
+  ]);
+});
 
 test("mixed-end drains use linear element work for unique and shared storage", (t) => {
   for (const size of [1024, 4096]) {
@@ -426,21 +444,23 @@ for (const n of [32, 128]) {
     const copy = cloneValue(source);
     assert.equal(visited, 0);
     assert.equal(copy.storage, source.storage);
+    const forward = [];
     let position = int(0);
     for (let i = 0; i < n; i++) {
       const row = collection("Set", "CursorNext", [copy, position]);
       assert.equal(row.tag, 0);
       const [next, key] = row.payload[0].fields;
-      assert.equal(key.value, BigInt(i));
+      forward.push(key.value);
       position = next;
     }
     assert.equal(collection("Set", "CursorNext", [copy, position]).tag, 1);
     assert.equal(visited, n);
+    assert.equal(new Set(forward).size, n);
     position = int(-1);
     for (let i = n - 1; i >= 0; i--) {
       const row = collection("Set", "CursorNext", [copy, position]);
       const [next, key] = row.payload[0].fields;
-      assert.equal(key.value, BigInt(i));
+      assert.equal(key.value, forward[i]);
       position = next;
     }
     assert.equal(collection("Set", "CursorNext", [copy, position]).tag, 1);
@@ -525,7 +545,9 @@ for (const n of [32, 128]) {
     for (let i = 0; i < n; i++)
       collection("Map", "Insert", [table, int(i), vector([int(i)])]);
     assert.equal(table.storage, original);
-    const first = original.entries.get(0).value;
+    const [slot, { key: firstKey, value: first }] = [...original.entries].sort(
+      ([left], [right]) => left - right,
+    )[0];
     const inner = vectorStorage(first);
     let visits = 0;
     const watch = (entries) => {
@@ -547,7 +569,7 @@ for (const n of [32, 128]) {
     assert.equal(inner.owners, 2);
     const detached = writer.storage;
     assert.notEqual(detached, original);
-    const child = detached.entries.get(0).value;
+    const child = detached.entries.get(slot).value;
     assert.equal(vectorStorage(child), inner);
     watch(detached.entries);
     collection("Map", "Insert", [writer, int(n + 1), vector([])]);
@@ -557,11 +579,11 @@ for (const n of [32, 128]) {
     assert.equal(inner.owners, 1);
     const row = collection("Map", "CursorNext", [cursor, int(0)]);
     const [next, key, read] = row.payload[0].fields;
-    assert.equal(next.value, 1n);
-    assert.equal(key.value, 0n);
+    assert.equal(next.value, BigInt(slot + 1));
+    assert.equal(key.value, firstKey.value);
     assert.equal(vectorStorage(read), inner);
     assert.equal(inner.owners, 2);
-    assert.equal(vectorElement(read, 0).value, 0n);
+    assert.equal(vectorElement(read, 0).value, firstKey.value);
     assert.equal(vectorElement(child, 0).value, 42n);
     assert.deepEqual(releaseMap(cursor), []);
     releaseVector(read);
@@ -610,7 +632,10 @@ test("a failed open leaves the shared backing and its owners intact", () => {
   );
   assert.equal(map.storage, copy.storage);
   assert.deepEqual(releaseMap(map), []);
-  assert.deepEqual(releaseMap(copy), [{ slot: 1, key: int(1), value: int(2) }]);
+  assert.deepEqual(
+    releaseMap(copy).map(({ key, value }) => [key, value]),
+    [[int(1), int(2)]],
+  );
 });
 
 test("map extraction waits for the probe and refill makes no callbacks", () => {

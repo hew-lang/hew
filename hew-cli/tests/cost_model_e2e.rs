@@ -1071,17 +1071,15 @@ fn row1_bind_pass_return_capture_and_for_iterate_are_o1() {
                 assert_eq!(m.copied_bytes, 0, "row1/{label}/{tag} bytes: {m:?}");
                 assert_eq!(m.string_copied_bytes, 0, "row1/{label}/{tag} str: {m:?}");
             }
-            // Single pass over the hash table: at most 2 * N slots (load factor >= 0.5),
-            // scaling linearly 4x from N to 4N (catching double-traversal regressions).
-            assert!(
-                small.traversed_slots >= SMALL_N && small.traversed_slots <= 2 * SMALL_N,
-                "row1/{label} N single-pass slot bound exceeded: {small:?}"
-            );
-            assert_eq!(
-                large.traversed_slots,
-                4 * small.traversed_slots,
-                "row1/{label} slot traversal must scale linearly (N={small:?}, 4N={large:?})"
-            );
+            // One pass over the hash table ends at its last entry, so it
+            // visits at least N and at most 2 * N slots. A second pass would
+            // exceed that.
+            for (tag, m, n) in [("N", small, SMALL_N), ("4N", large, LARGE_N)] {
+                assert!(
+                    (n..=2 * n).contains(&m.traversed_slots),
+                    "row1/{label}/{tag} must visit the table once: {m:?}"
+                );
+            }
         } else {
             assert_zero_detach_copy_and_traversal(&format!("row1/{label}/N"), small);
             assert_zero_detach_copy_and_traversal(&format!("row1/{label}/4N"), large);

@@ -36,26 +36,21 @@ pub const fn insertion_plan(cap: usize, len: usize, tombstones: usize) -> Option
     }
 }
 
-/// Grow when an insertion would reach the 75% load threshold (tombstone-free
-/// compatibility wrapper around [`insertion_plan`]).
-#[must_use]
-pub const fn insertion_capacity(cap: usize, len: usize) -> Option<usize> {
-    match insertion_plan(cap, len, 0) {
-        Some(InsertionPlan::Keep) => Some(cap),
-        Some(InsertionPlan::Rehash(new_cap)) => Some(new_cap),
-        None => None,
-    }
-}
-
 /// Return the initial slot for a hash in a power-of-two table.
+///
+/// The hashes of ordinary keys can agree in all their low bits, so every bit
+/// of the hash takes part. So does the capacity: filling a table in the slot
+/// order of a larger one would otherwise pile the entries up at one end.
 #[must_use]
 #[expect(clippy::cast_possible_truncation, reason = "mask fits in usize")]
 pub const fn home_slot(hash: u64, cap: usize) -> usize {
-    (hash & (cap as u64 - 1)) as usize
+    let bits = (hash ^ cap as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let bits = (bits ^ (bits >> 32)).wrapping_mul(0x9fb2_1c65_1e98_df25);
+    ((bits ^ (bits >> 32)) & (cap as u64 - 1)) as usize
 }
 
 /// Advance a linear probe, wrapping at the end of a power-of-two table.
 #[must_use]
 pub const fn next_slot(slot: usize, cap: usize) -> usize {
-    home_slot((slot + 1) as u64, cap)
+    (slot + 1) & (cap - 1)
 }

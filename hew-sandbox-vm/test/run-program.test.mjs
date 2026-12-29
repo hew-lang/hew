@@ -1793,7 +1793,7 @@ test("map and set histories match native slot order and roll back callback fault
   assert.equal(result.exit_code, 0, JSON.stringify(result));
   assert.equal(
     result.stdout,
-    "3 20 7 11\ncallback 1 failed\ncallback 2 failed\nresize committed\n1: 17037\n7: 64894\n42: 65388\n111: 53557\n",
+    "20 11 3 7\ncallback 1 failed\ncallback 2 failed\nresize committed\n1: 48647\n7: 2452\n42: 44728\n111: 28288\n",
   );
 });
 

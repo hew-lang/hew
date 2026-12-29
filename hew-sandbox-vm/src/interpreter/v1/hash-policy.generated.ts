@@ -20,12 +20,20 @@ export function insertionRehashCapacity(
   return null;
 }
 
-/** Return the initial slot for a hash in a power-of-two table. */
+/**
+ * Return the initial slot for a hash in a power-of-two table. Every bit of the
+ * hash and the capacity take part, exactly as they do natively.
+ */
 export function homeSlot(hash: bigint, cap: number): number {
-  return Number(hash & (BigInt(cap) - 1n));
+  let bits = BigInt.asUintN(
+    64,
+    (BigInt.asUintN(64, hash) ^ BigInt(cap)) * 0x9e3779b97f4a7c15n,
+  );
+  bits = BigInt.asUintN(64, (bits ^ (bits >> 32n)) * 0x9fb21c651e98df25n);
+  return Number((bits ^ (bits >> 32n)) & (BigInt(cap) - 1n));
 }
 
 /** Advance a linear probe, wrapping at the end of a power-of-two table. */
 export function nextSlot(slot: number, cap: number): number {
-  return homeSlot(BigInt(slot + 1), cap);
+  return (slot + 1) % cap;
 }

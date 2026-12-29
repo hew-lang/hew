@@ -10,6 +10,10 @@ GROWTH = 2
 PROBE_STEP = 1
 FNV_OFFSET = 0xCBF29CE484222325
 FNV_PRIME = 0x100000001B3
+# Odd multipliers with well-spread bits: 2^64 divided by the golden ratio, and
+# the multiplier of the rrmxmx mixer.
+SLOT_SPREAD = (0x9E3779B97F4A7C15, 0x9FB21C651E98DF25)
+SLOT_FOLD = 32
 
 # Capacities are powers of two, so division by four and two are exact on both hosts.
 REHASH_LIMIT_RUST = "len.saturating_add(tombstones) >= cap - cap / 4 - 1"
@@ -61,28 +65,23 @@ pub const fn insertion_plan(cap: usize, len: usize, tombstones: usize) -> Option
     }}
 }}
 
-/// Grow when an insertion would reach the 75% load threshold (tombstone-free
-/// compatibility wrapper around [`insertion_plan`]).
-#[must_use]
-pub const fn insertion_capacity(cap: usize, len: usize) -> Option<usize> {{
-    match insertion_plan(cap, len, 0) {{
-        Some(InsertionPlan::Keep) => Some(cap),
-        Some(InsertionPlan::Rehash(new_cap)) => Some(new_cap),
-        None => None,
-    }}
-}}
-
 /// Return the initial slot for a hash in a power-of-two table.
+///
+/// The hashes of ordinary keys can agree in all their low bits, so every bit
+/// of the hash takes part. So does the capacity: filling a table in the slot
+/// order of a larger one would otherwise pile the entries up at one end.
 #[must_use]
 #[expect(clippy::cast_possible_truncation, reason = "mask fits in usize")]
 pub const fn home_slot(hash: u64, cap: usize) -> usize {{
-    (hash & (cap as u64 - 1)) as usize
+    let bits = (hash ^ cap as u64).wrapping_mul({rust_hex(SLOT_SPREAD[0])});
+    let bits = (bits ^ (bits >> {SLOT_FOLD})).wrapping_mul({rust_hex(SLOT_SPREAD[1])});
+    ((bits ^ (bits >> {SLOT_FOLD})) & (cap as u64 - 1)) as usize
 }}
 
 /// Advance a linear probe, wrapping at the end of a power-of-two table.
 #[must_use]
 pub const fn next_slot(slot: usize, cap: usize) -> usize {{
-    home_slot((slot + {PROBE_STEP}) as u64, cap)
+    (slot + {PROBE_STEP}) & (cap - 1)
 }}
 """
 
@@ -110,14 +109,22 @@ export function insertionRehashCapacity(
   return null;
 }}
 
-/** Return the initial slot for a hash in a power-of-two table. */
+/**
+ * Return the initial slot for a hash in a power-of-two table. Every bit of the
+ * hash and the capacity take part, exactly as they do natively.
+ */
 export function homeSlot(hash: bigint, cap: number): number {{
-  return Number(hash & (BigInt(cap) - 1n));
+  let bits = BigInt.asUintN(
+    64,
+    (BigInt.asUintN(64, hash) ^ BigInt(cap)) * {SLOT_SPREAD[0]:#x}n,
+  );
+  bits = BigInt.asUintN(64, (bits ^ (bits >> {SLOT_FOLD}n)) * {SLOT_SPREAD[1]:#x}n);
+  return Number((bits ^ (bits >> {SLOT_FOLD}n)) & (BigInt(cap) - 1n));
 }}
 
 /** Advance a linear probe, wrapping at the end of a power-of-two table. */
 export function nextSlot(slot: number, cap: number): number {{
-  return homeSlot(BigInt(slot + {PROBE_STEP}), cap);
+  return (slot + {PROBE_STEP}) % cap;
 }}
 """
 

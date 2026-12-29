@@ -236,6 +236,14 @@ struct ImportWaiter {
     pending: Weak<PendingReply>,
 }
 
+/// The latest session seen of a node.
+#[derive(Default)]
+struct PeerSession {
+    incarnation: u32,
+    /// It left the cluster and has not published since.
+    left: bool,
+}
+
 struct ServiceState {
     closed: bool,
     /// The connection manager that owns these exports. It is used only under
@@ -249,7 +257,7 @@ struct ServiceState {
     pending: HashMap<(NodeSessionIdentity, u64), Arc<AtomicBool>>,
     exports: HashMap<u64, ExportRecord>,
     retractions: VecDeque<Retraction>,
-    latest_peer_session: HashMap<crate::node_identity::NodeId, u32>,
+    latest_peer_session: HashMap<crate::node_identity::NodeId, PeerSession>,
     lookup_releases: HashMap<NodeSessionIdentity, SessionLookupReleases>,
     offers: VecDeque<QueuedOffer>,
     imported: VecDeque<ServiceOfferPayload>,
@@ -407,10 +415,29 @@ impl ServiceState {
         );
     }
 
-    fn is_superseded_session(&self, peer: NodeSessionIdentity) -> bool {
+    /// Whether `peer` is over, so nothing sent to it can arrive.
+    fn session_over(&self, peer: NodeSessionIdentity) -> bool {
         self.latest_peer_session
             .get(&peer.node_id)
-            .is_some_and(|&incarnation| peer.session_incarnation < incarnation)
+            .is_some_and(|latest| {
+                peer.session_incarnation < latest.incarnation
+                    || latest.left && peer.session_incarnation == latest.incarnation
+            })
+    }
+
+    /// Record that `peer` published here or left, and drop the releases owed
+    /// to sessions that are now over.
+    fn note_peer_session(&mut self, peer: NodeSessionIdentity, left: bool) {
+        let latest = self.latest_peer_session.entry(peer.node_id).or_default();
+        if peer.session_incarnation >= latest.incarnation {
+            *latest = PeerSession {
+                incarnation: peer.session_incarnation,
+                left,
+            };
+        }
+        let mut releases = std::mem::take(&mut self.lookup_releases);
+        releases.retain(|issuer, _| !self.session_over(*issuer));
+        self.lookup_releases = releases;
     }
 
     /// Send a lookup release and return `true` if it was handed to a live
@@ -453,7 +480,7 @@ impl ServiceState {
                     if result.is_err() {
                         if let Some(owner) = owner.upgrade() {
                             let mut state = owner.state.lock_or_recover();
-                            if !state.closed && !state.is_superseded_session(issuer) {
+                            if !state.closed && !state.session_over(issuer) {
                                 state
                                     .lookup_releases
                                     .entry(issuer)
@@ -478,9 +505,10 @@ impl ServiceState {
             .is_some_and(|claim| claim.peer_session() == peer)
     }
 
-    /// Free what is held for `peer`, a session that will not return, and for
-    /// any earlier session of that node. Releases owed to it as an issuer
-    /// stay: a peer that retires this node later still counts those grants.
+    /// Free what is held for `peer`, a session that ended, and for any earlier
+    /// session of that node. Releases owed to it as an issuer stay: a peer
+    /// that retires this node later still counts those grants, and may return
+    /// before it does.
     fn forget_session(&mut self, peer: NodeSessionIdentity) {
         let kept = |session: NodeSessionIdentity| {
             session.node_id != peer.node_id
@@ -562,7 +590,7 @@ impl ServiceState {
     }
 
     fn replay_peer_session(&mut self, owner: &Arc<ServiceExports>, peer: NodeSessionIdentity) {
-        if self.is_superseded_session(peer) {
+        if self.session_over(peer) {
             return;
         }
         for retraction in self.retractions.iter().filter(|r| r.recipient == peer) {
@@ -696,13 +724,7 @@ impl ServiceExports {
         let mut failed = Vec::new();
         {
             let mut state = self.state.lock_or_recover();
-            state
-                .latest_peer_session
-                .entry(peer.node_id)
-                .and_modify(|incarnation| {
-                    *incarnation = (*incarnation).max(peer.session_incarnation);
-                })
-                .or_insert(peer.session_incarnation);
+            state.note_peer_session(peer, false);
             state
                 .pending
                 .retain(|(session, _), _| !superseded_by(*session, peer));
@@ -716,9 +738,6 @@ impl ServiceExports {
             state
                 .retractions
                 .retain(|retraction| !superseded_by(retraction.recipient, peer));
-            state
-                .lookup_releases
-                .retain(|issuer, _| !superseded_by(*issuer, peer));
             state
                 .offers
                 .retain(|queued| !superseded_by(issuer_session(&queued.offer), peer));
@@ -779,11 +798,17 @@ impl ServiceExports {
         }
     }
 
-    /// `peer` left the cluster: free every grant, offer and history entry held
-    /// for its session, after failing the waits on it.
+    /// `peer` left the cluster: free every grant, offer, release and history
+    /// entry held for its session, after failing the waits on it. A handle
+    /// from it that is dropped later owes no release.
     pub(crate) fn end_session(&self, peer: NodeSessionIdentity) {
         self.retire_session(peer);
-        self.state.lock_or_recover().forget_session(peer);
+        let mut state = self.state.lock_or_recover();
+        if state.closed {
+            return;
+        }
+        state.forget_session(peer);
+        state.note_peer_session(peer, true);
     }
 
     /// Membership retired the buried `peer`. A session that has published a
@@ -1008,7 +1033,7 @@ impl ServiceExports {
         acquired: bool,
     ) {
         let mut state = self.state.lock_or_recover();
-        if state.closed || state.is_superseded_session(issuer) {
+        if state.closed || state.session_over(issuer) {
             return;
         }
         if state.try_send_lookup_release(self, issuer, request, acquired) {

@@ -517,6 +517,23 @@ impl SupervisorTeardown {
         }
     }
 
+    /// Whether the teardown waits for the handle pins of a supervisor it
+    /// closed, its own or a nested one's. A pin never outlives the runtime
+    /// call that took it, and the release that drains a closed supervisor
+    /// raises an edge, so the wait ends without anything else moving. The
+    /// holder may be a thread no turn counts, such as the process thread
+    /// reading an armed restart's supervisors for a stall.
+    fn awaits_pins(&self) -> bool {
+        match &self.stage {
+            Stage::Pins(_) => true,
+            Stage::Nested {
+                teardown: Some(nested),
+                ..
+            } => nested.awaits_pins(),
+            _ => false,
+        }
+    }
+
     /// Whether what the teardown waits for has ended, so a poll goes further.
     pub(crate) fn can_advance(&self) -> bool {
         match &self.stage {
@@ -958,6 +975,9 @@ impl SupervisorTeardown {
 pub(crate) struct TeardownTask {
     ready: crate::wake::scheduled::ReadyState,
     stop: Mutex<Option<SupervisorTeardown>>,
+    /// Whether its last look found it waiting for handle pins to drain; see
+    /// [`SupervisorTeardown::awaits_pins`].
+    awaits_pins: AtomicBool,
 }
 
 impl TeardownTask {
@@ -968,6 +988,7 @@ impl TeardownTask {
         let task = Arc::new(Self {
             ready: crate::wake::scheduled::ReadyState::queued(),
             stop: Mutex::new(Some(stop)),
+            awaits_pins: AtomicBool::new(false),
         });
         #[cfg(feature = "stall-dump")]
         {
@@ -1038,6 +1059,10 @@ impl crate::wake::scheduled::ReadyWork for TeardownTask {
                 if matches!(outcome, None | Some(TeardownPoll::Done(_))) {
                     *guard = None;
                 }
+                self.awaits_pins.store(
+                    guard.as_ref().is_some_and(SupervisorTeardown::awaits_pins),
+                    Ordering::SeqCst,
+                );
                 outcome
             };
             match outcome {
@@ -1076,6 +1101,10 @@ impl crate::program_end::EdgeWaiter for TeardownTask {
         if self.ready.notify() {
             self.schedule();
         }
+    }
+
+    fn ends_by_itself(&self) -> bool {
+        self.awaits_pins.load(Ordering::SeqCst)
     }
 
     #[cfg(feature = "stall-dump")]

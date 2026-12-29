@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. It was
+  accepted and had no effect. The `deprecated` wire field modifier is unchanged.
+
 ### Changed
 
 - Taking a collection out of a record field or an enum payload, changing it and

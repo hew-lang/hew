@@ -1,0 +1,16 @@
+[[case]]
+id = "supervisor-restart-init-self-start-ended"
+intent = "A replacement init waiting on a member start of its own supervisor is cancelled when a terminate or the program's shutdown request cuts the restart; every actor and start is released once and the unrecovered crash exits 1."
+source = "cases/supervisor-restart-init-self-start-ended.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "terminate cut the waiting restart\nshutdown asked during the replacement's init\n"
+exit = 1
+reports = ""

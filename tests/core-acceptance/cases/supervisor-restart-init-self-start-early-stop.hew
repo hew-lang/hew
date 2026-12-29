@@ -1,0 +1,65 @@
+// A declared child's replacement init starts a member of its own
+// supervisor directly. A stop that arrives before that start waits answers
+// it Stopping, so the init finishes, the restart settles and the held stop
+// then ends the supervisor.
+import std.stream;
+
+actor Job {
+    receive fn hi() -> i64 { 1 }
+}
+
+actor Helper {
+    let entered: Sink<i64>;
+    let release: Stream<i64>;
+    var office: Option<Office> = Option.None;
+    receive fn attach(o: Office) {
+        office = Option.Some(o);
+    }
+    receive fn office_for_hire() -> Option<Office> {
+        match office {
+            .Some(o) => {
+                entered.send(1).expect("announce");
+                let _ = release.recv();
+                Option.Some(o)
+            }
+            .None => Option.None,
+        }
+    }
+}
+
+actor Boss {
+    init(hr: Helper) {
+        if let .Some(o) = hr.office_for_hire().expect("office") {
+            match spawn o.jobs {} {
+                .Ok(_) => println("self-start: started"),
+                .Err(.Stopping(_)) => println("self-start: stopping"),
+                .Err(_) => println("self-start: other"),
+            }
+        }
+    }
+    receive fn hi() -> i64 { 2 }
+    receive fn boom() { panic("boss"); }
+}
+
+supervisor Office(helper: Helper) {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child boss: Boss { hr: helper };
+    children jobs: Job;
+}
+
+fn main() {
+    let (entered, hiring): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (go, release): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let helper = spawn Helper { entered, release };
+    let office = spawn Office { helper };
+    helper.attach(office).expect("attach");
+    println(f"boss: {office.boss.hi().expect("boss")}");
+    let _ = office.boss.boom();
+    hiring.recv().expect("the replacement's init is hiring");
+    stop(office);
+    println("stop asked");
+    go.send(1).expect("release the hire");
+    stopped(office);
+    println("office stopped");
+}

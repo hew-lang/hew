@@ -1,0 +1,61 @@
+// A member's init may start other members of its own supervisor, in another
+// set or its own, and may wait on the supervisor's ruling for a sibling.
+actor Leaf {
+    receive fn hi() -> i64 { 1 }
+}
+
+actor Parent {
+    let leaf: Leaf;
+    init(s: Tree) {
+        leaf = spawn s.leaves {}.expect("leaf from init");
+    }
+    receive fn hi() -> i64 { leaf.hi().expect("leaf hi") + 1 }
+}
+
+actor Nest {
+    let depth: i64;
+    init(s: Tree, d: i64) {
+        depth = d;
+        if d > 0 {
+            let _ = spawn s.nests { s, d: d - 1 }.expect("inner nest");
+        }
+    }
+    receive fn hi() -> i64 { depth }
+}
+
+actor Fragile {
+    receive fn hi() -> i64 { 7 }
+    receive fn boom() { panic("fragile"); }
+}
+
+actor Asker {
+    let seen: i64;
+    init(s: Tree) {
+        let _ = s.fragile.boom();
+        restarted(s.fragile);
+        seen = s.fragile.hi().expect("fragile after restart");
+    }
+    receive fn get() -> i64 { seen }
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child fragile: Fragile;
+    children leaves: Leaf;
+    children parents: Parent;
+    children nests: Nest max: 4;
+    children askers: Asker;
+}
+
+fn main() {
+    let s = spawn Tree;
+    let p = spawn s.parents { s }.expect("parent");
+    println(f"other set from init: {p.hi().expect("parent hi")} leaves={s.leaves.len()}");
+    let n = spawn s.nests { s, d: 2 }.expect("nest");
+    println(f"own set from init: depth={n.hi().expect("nest hi")} nests={s.nests.len()}");
+    let a = spawn s.askers { s }.expect("asker");
+    println(f"ruling from init: {a.get().expect("asker get")}");
+    stop(s);
+    stopped(s);
+}

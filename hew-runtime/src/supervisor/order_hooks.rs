@@ -39,6 +39,9 @@ pub(crate) enum Point {
     TeardownDone,
     /// This actor's cleanup is over and its end is about to be published.
     ActorEnd,
+    /// A set member's `init` returned; its start is about to ask for
+    /// publication.
+    MemberBuilt,
     /// This supervisor's teardown took a nested role's slot and has not yet
     /// claimed the nested supervisor's teardown.
     NestedSlotTaken,

@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-restart-init-self-start-stall"
+intent = "A declared child's replacement whose init starts a member of its own supervisor directly is reported as a stall, with the supervisor idle: the start cannot join the set until the restart ends, so the program names the wait and exits 1."
+source = "cases/supervisor-restart-init-self-start-stall.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+
+[case.expected]
+stdout = "boss: 2\nmain returns during the replacement's init\n"
+exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   Office#3/boss: restart pending\n"

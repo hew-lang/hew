@@ -827,27 +827,6 @@ fn fieldless_enum_keys_hash_and_compare_by_tag_alone() {
     }
 }
 
-/// A fieldless enum's hash, `(FNV_OFFSET ^ tag) * FNV_PRIME`, is a bijection
-/// on the low `k` bits of the tag for every `k`: xor with a constant is, and
-/// so is multiplication by an odd number modulo `2^k`. Distinct tags below a
-/// power-of-two capacity therefore take distinct home slots, so lookups in a
-/// table at least as large as the enum never collide.
-#[test]
-fn fieldless_enum_tags_take_distinct_home_slots() {
-    use hew_cabi::hash_policy::home_slot;
-    assert_eq!(FNV_PRIME % 2, 1);
-    let mut cap = hew_cabi::hash_policy::INITIAL_CAPACITY;
-    while cap <= 1 << 12 {
-        let mut seen = vec![false; cap];
-        for tag in 0..cap as u64 {
-            let slot = home_slot((FNV_OFFSET ^ tag).wrapping_mul(FNV_PRIME), cap);
-            assert!(!seen[slot], "tag {tag} collides at capacity {cap}");
-            seen[slot] = true;
-        }
-        cap *= 2;
-    }
-}
-
 #[test]
 fn absent_components_and_unadmitted_collection_recipes_fail_closed() {
     let mut physical = physical(

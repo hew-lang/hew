@@ -1252,9 +1252,7 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
     /// Equality, ordering and hashing of a variant start from its tag. A hash
     /// mixes the tag widened to 64 bits into the FNV offset, then the active
     /// variant's payload fields in order. For a fieldless enum that is one
-    /// xor and one multiply: the odd FNV prime makes it a bijection on every
-    /// power-of-two width, so distinct tags take distinct home slots in any
-    /// table with at least as many slots as the enum has variants.
+    /// xor and one multiply, so distinct tags never share a hash.
     fn variant(
         &self,
         id: PhysicalVariantId,

@@ -1264,22 +1264,22 @@
     {
       "model": "flat_one_for_one",
       "property": "EndAppliesHeldStops",
-      "kind": "property"
+      "kind": "action"
     },
     {
       "model": "flat_one_for_all",
       "property": "EndAppliesHeldStops",
-      "kind": "property"
+      "kind": "action"
     },
     {
       "model": "flat_rest_for_one",
       "property": "EndAppliesHeldStops",
-      "kind": "property"
+      "kind": "action"
     },
     {
       "model": "nested_stop",
       "property": "EndAppliesHeldStops",
-      "kind": "property"
+      "kind": "action"
     },
     {
       "model": "flat_one_for_one",
@@ -1304,23 +1304,23 @@
     {
       "model": "live_end",
       "property": "EndAppliesHeldStops",
-      "kind": "property"
+      "kind": "action"
     },
     {
       "model": "live_nested_end",
       "property": "EndAppliesHeldStops",
-      "kind": "property"
+      "kind": "action"
     },
     {
       "model": "flat_rest_for_one",
       "property": "EndAppliesHeldStops",
-      "kind": "property",
+      "kind": "action",
       "mutation": "end_skips_held_stops"
     },
     {
       "model": "nested_stop",
       "property": "EndAppliesHeldStops",
-      "kind": "property",
+      "kind": "action",
       "mutation": "end_skips_held_stops"
     },
     {

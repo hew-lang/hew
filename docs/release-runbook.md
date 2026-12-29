@@ -272,6 +272,7 @@ exact candidate commit. Preserve a completed check's evidence while its inputs r
 - [ ] The Miri gap has been assessed where changed unsafe contracts need that
       evidence; retain applicable prior decisions otherwise
 - [ ] FreeBSD nightly is green or has a known-issue note (check [Actions → FreeBSD CI](https://github.com/hew-lang/hew/actions/workflows/freebsd.yml))
+- [ ] `make changes` has moved every entry out of `changes/`
 - [ ] CHANGELOG.md has either a populated `[Unreleased]` section or the dated
       `[X.Y.Z]` section for the intended release
 - [ ] Curated GitHub release notes are drafted at `docs/releases/vX.Y.Z.md`
@@ -290,15 +291,17 @@ exact candidate commit. Preserve a completed check's evidence while its inputs r
 Once a minor release has a published candidate, `main` moves on to the next
 minor and the release finishes on its own branch.
 
-1. Fold first. One pull request to `main` moves the `[Unreleased]` entries in
-   `CHANGELOG.md` under the next candidate's heading (for example
-   `## [0.15.0-rc2]`) and leaves an empty `[Unreleased]` for the next minor.
-   `BREAKING.md` entries already go straight into `## Hew X.Y.0`.
+1. Fold first. One pull request to `main` runs `make changes`, then moves the
+   `[Unreleased]` entries in `CHANGELOG.md` under the next candidate's heading
+   (for example `## [0.15.0-rc2]`) and the `## Unreleased` entries in
+   `BREAKING.md` into `## Hew X.Y.0`. It leaves `changes/` and `[Unreleased]`
+   empty for the next minor.
 2. Cut `vX.Y.Z-fixes` from that commit. Don't name it `release/**` or
    `release-*`: every push to those runs the release gate, the release dry run
    and complete CI.
-3. Fixes for the release open against `vX.Y.Z-fixes`, and their changelog
-   entries go under the candidate's heading. The branch has no protection, so
+3. Fixes for the release open against `vX.Y.Z-fixes`, and their entries go
+   straight into `CHANGELOG.md` under the candidate's heading and into
+   `BREAKING.md`, not into `changes/`. The branch has no protection, so
    merge only with a clean review and green complete CI on the exact head,
    through `gh api -X PUT repos/hew-lang/hew/pulls/N/merge -f sha=<head>
 -f merge_method=squash`. Don't arm auto-merge there. After each merge, run
@@ -353,7 +356,7 @@ for `stable` symbols, and compare `WIRE_VERSION` in
 
 1. **In the PR:** describe the changed behaviour and migration. Use `#[non_exhaustive]` when an enum is designed for future extension; adding it to an existing exhaustive enum is itself a change that needs migration instructions.
 2. **In-tree callers:** update all tests, examples, probes, and docs in the same PR — never carry forward compatibility aliases. The break is immediate and clean.
-3. **CHANGELOG entry:** in the `[Unreleased]` section, add a `### Changed (breaking)` entry listing the affected module paths, the old shape, and the new shape with a one-line migration note. Example:
+3. **CHANGELOG entry:** in `changes/<topic>.md`, add a `### Changed (breaking)` entry listing the affected module paths, the old shape, and the new shape with a one-line migration note. Example:
 
    ```
    ### Changed (breaking)
@@ -362,8 +365,8 @@ for `stable` symbols, and compare `WIRE_VERSION` in
      The iterator still yields `char` values.
    ```
 
-4. **BREAKING.md entry:** add the change to the `## Unreleased` section at the
-   top of `BREAKING.md`, creating it if needed, under **Source changes**,
+4. **BREAKING.md entry:** add the change to `changes/<topic>.breaking.md`,
+   in the format of [changes/README.md](../changes/README.md), under **Source changes**,
    **Behaviour changes** or **Native, ABI and wire changes**. Write what the
    reader's code or script does differently and the exact change that
    migrates it, with a short example where one helps. `BREAKING.md` is the
@@ -388,6 +391,10 @@ for `stable` symbols, and compare `WIRE_VERSION` in
 # docs/syntax-data.json and generated editor/baseline files together (leave
 # CARGO_BUILD_TARGET unset so xtask-tool builds for the host target).
 scripts/bump-version.sh X.Y.Z
+
+# Move the entries in changes/ into CHANGELOG.md and BREAKING.md, and read
+# the result as one document: merge entries that describe the same change.
+make changes
 
 # Keep a fresh [Unreleased] heading and stamp its completed entries under the
 # dated [X.Y.Z] heading. Create docs/releases/vX.Y.Z.md at the same time.

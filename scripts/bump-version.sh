@@ -96,4 +96,4 @@ python3 scripts/version-locks.py --update
 "${MAKE:-make}" baselines # syntax data, fixtures and manifests that embed the version
 
 echo "bumped $old -> $new; development builds derive -dev metadata from Git"
-echo "before tagging a release, add docs/releases/v$new.md, its changelog entry and its BREAKING.md section"
+echo "before tagging a release, run make changes, then add docs/releases/v$new.md, its changelog entry and its BREAKING.md section"

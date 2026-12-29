@@ -2,11 +2,10 @@
 
 ## [Unreleased]
 
-### Fixed
+### Changed (breaking)
 
-- Comparing, hashing or printing with `{:?}` a value nested very deeply, such
-  as a chain of 300,000 records that each hold the next in a vector, no longer
-  overflows the stack.
+- `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. It was
+  accepted and had no effect. The `deprecated` wire field modifier is unchanged.
 
 ## [0.15.0-rc2]
 

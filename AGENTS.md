@@ -72,8 +72,9 @@ Runtime and libraries: `hew-runtime` (actor runtime, also built for WASI),
 (the browser playground), `hew-wasm-host` (runs compiled side modules in
 browsers and Node), `xtask`.
 
-Specifications live in `docs/specs/` (the language is
-`HEW-SPEC-2026.md`), the guide in `docs/hew-language-guide.md`, and
+Specifications live in `docs/specs/` (the core language is
+`HEW-SPEC-2026.md`, the standard library `HEW-STD-SPEC.md` and the cluster mesh
+`HEW-DIST-SPEC.md`), the guide in `docs/hew-language-guide.md`, and
 generated diagnostics documentation in `docs/diagnostics/`.
 
 ## Inner loop
@@ -119,6 +120,26 @@ Regenerate checked-in outputs with their Make targets rather than by hand:
 `make observe-protocol-generate`, `make node-protocol`,
 `make sandbox-bytecode`. Each has a `-check` counterpart that CI runs.
 
+## Waiting
+
+Wait for the event, not in a `sleep` loop: a loop reads the same state again
+and again, and it notices late. Start one command that ends when the work does,
+in the background if your tools report its exit:
+
+```sh
+gh run watch RUN_ID --exit-status           # a workflow run
+gh pr checks NUMBER --watch --fail-fast     # a pull request's checks
+tail --pid=PID -f /dev/null                 # a process someone else started
+```
+
+To test a fix for one macOS or Windows failure, run that test alone, on the
+branch, instead of the whole nightly:
+
+```sh
+gh workflow run nightly-macos-windows.yml --ref BRANCH \
+  -f platform=windows -f tests='test(=name)'   # or -f acceptance-case=ID
+```
+
 ## Changes that carry obligations
 
 - **Syntax:** update `tree-sitter-hew` in the same PR and bump
@@ -130,10 +151,13 @@ Regenerate checked-in outputs with their Make targets rather than by hand:
 - **New runtime exports:** classify them in
   `scripts/runtime-export-classification.toml`.
 - **Breaking changes:** anything that can stop an existing program, package,
-  build, C embedder or peer from working gets an entry under `## Unreleased`
-  in [BREAKING.md](BREAKING.md) (Source, Behaviour, or Native/ABI/wire) and a
-  line under `### Changed (breaking)` in [CHANGELOG.md](CHANGELOG.md).
+  build, C embedder or peer from working gets a migration entry in
+  `changes/<topic>.breaking.md` (Source, Behaviour, or Native/ABI/wire) and a
+  line under `### Changed (breaking)` in `changes/<topic>.md`.
   Adding a variant to a public enum counts.
+- **Changelog:** a change a Hew user can see gets an entry in
+  `changes/<topic>.md`, not in CHANGELOG.md or BREAKING.md directly, except
+  on a release's fix branch. See [changes/README.md](changes/README.md).
 - **Diagnostics:** wording is user-facing; update the spec and guide where
   they quote it, and keep `make spec-tables-check` passing.
 - **Toolchain pins:** edit `llvm-version.env`, `rust-toolchain.toml` or

@@ -23,6 +23,7 @@ use crate::set_last_error;
 use crate::actor::{self, HewActor, HEW_MSG_BUDGET};
 use crate::actor_native::wait_graph::DispatchKind;
 use crate::execution_context::HewExecutionContext;
+use crate::fiber::TurnBase;
 use crate::internal::types::{HewActorState, HewDispatchFn, HewSysDispatchFn};
 use crate::lifetime::live_actors::ActorIncarnation;
 use crate::mailbox::{self, hew_mailbox_has_messages, hew_msg_node_free, HewMailbox};
@@ -552,7 +553,7 @@ impl Drop for DeliveryGuard<'_> {
     clippy::too_many_lines,
     reason = "actor activation state machine with multiple CAS transitions"
 )]
-pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
+pub(crate) fn activate_queued_actor(actor: *mut HewActor, base: Option<&TurnBase>) {
     if actor.is_null() {
         return;
     }
@@ -1033,30 +1034,39 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     (*envelope_ptr).ingress_drop = None;
                     crate::cow_envelope::release_slots_at_dispatch(envelope_ptr);
                 }
-                let dispatch_result = catch_unwind(AssertUnwindSafe(|| match dispatch {
-                    DispatchTarget::User(user_dispatch) =>
-                    // SAFETY: `user_dispatch` is the actor's registered
-                    // application trampoline; the arguments come from a
-                    // exclusively owned payload envelope.
-                    unsafe {
-                        user_dispatch(
-                            ec_ptr,
-                            a.state,
-                            msg_type,
-                            dispatch_data,
-                            dispatch_size,
-                            // Both admitted adapters own their argument fields.
-                            0,
-                        )
-                    },
-                    DispatchTarget::Sys(sys_dispatch, kind) =>
-                    // SAFETY: `sys_dispatch` is the actor's registered
-                    // system entry point and `kind` decoded from the system
-                    // queue. A lifecycle hook that suspended returns its
-                    // continuation, parked below like a handler's.
-                    unsafe {
-                        sys_dispatch(ec_ptr, a.state, kind.as_i32(), dispatch_data, dispatch_size)
-                    },
+                let dispatch_result = catch_unwind(AssertUnwindSafe(|| {
+                    let _turn_code = crate::turn_poll::TurnCode::open(base);
+                    match dispatch {
+                        DispatchTarget::User(user_dispatch) =>
+                        // SAFETY: `user_dispatch` is the actor's registered
+                        // application trampoline; the arguments come from a
+                        // exclusively owned payload envelope.
+                        unsafe {
+                            user_dispatch(
+                                ec_ptr,
+                                a.state,
+                                msg_type,
+                                dispatch_data,
+                                dispatch_size,
+                                // Both admitted adapters own their argument fields.
+                                0,
+                            )
+                        },
+                        DispatchTarget::Sys(sys_dispatch, kind) =>
+                        // SAFETY: `sys_dispatch` is the actor's registered
+                        // system entry point and `kind` decoded from the system
+                        // queue. A lifecycle hook that suspended returns its
+                        // continuation, parked below like a handler's.
+                        unsafe {
+                            sys_dispatch(
+                                ec_ptr,
+                                a.state,
+                                kind.as_i32(),
+                                dispatch_data,
+                                dispatch_size,
+                            )
+                        },
+                    }
                 }));
 
                 // SAFETY: `execution_context.lock_seat` was initialized from the
@@ -1447,7 +1457,7 @@ pub(crate) fn activate_actor_for_test(actor: *mut HewActor) {
     // SAFETY: test caller guarantees a live actor for the call.
     let mut entry = unsafe { SchedulerQueueEntry::retain(actor) };
     entry.disarm();
-    activate_queued_actor(actor);
+    activate_queued_actor(actor, None);
 }
 #[cfg(test)]
 pub(crate) unsafe fn release_scheduler_queue_ref_for_test(actor: *mut HewActor) {

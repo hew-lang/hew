@@ -5,12 +5,12 @@ use std::io::Cursor;
 
 use serde::de::DeserializeSeed;
 
-use crate::value::{Value, ValueSeed};
+use crate::value::{Node, Value, ValueSeed};
 use crate::{DecodeError, Format};
 
 /// A whole document as one value, through [`ValueSeed`], so the serde-based
 /// parsers that only take `DeserializeOwned` share its duplicate and depth rules.
-struct Document(Value);
+struct Document(Node);
 
 impl<'de> serde::Deserialize<'de> for Document {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -18,9 +18,9 @@ impl<'de> serde::Deserialize<'de> for Document {
     }
 }
 
-pub(crate) fn parse(format: Format, input: &[u8]) -> Result<Value, DecodeError> {
+pub(crate) fn parse(format: Format, input: &[u8]) -> Result<Node, DecodeError> {
     match format {
-        Format::Json => crate::json::parse(input),
+        Format::Json => crate::json::parse_bytes(input),
         Format::Yaml => parse_yaml(utf8(input)?),
         Format::Toml => parse_toml(utf8(input)?),
         Format::Cbor => parse_binary(input, |cursor| {
@@ -56,7 +56,7 @@ fn utf8(input: &[u8]) -> Result<&str, DecodeError> {
 fn parse_binary(
     input: &[u8],
     read: impl FnOnce(&mut Cursor<&[u8]>) -> Result<Document, (Option<usize>, String)>,
-) -> Result<Value, DecodeError> {
+) -> Result<Node, DecodeError> {
     let mut cursor = Cursor::new(input);
     let document = read(&mut cursor).map_err(|(offset, reason)| {
         let offset = offset.unwrap_or_else(|| position(&cursor));
@@ -77,7 +77,7 @@ fn position(cursor: &Cursor<&[u8]>) -> usize {
     usize::try_from(cursor.position()).unwrap_or(usize::MAX)
 }
 
-fn parse_yaml(text: &str) -> Result<Value, DecodeError> {
+fn parse_yaml(text: &str) -> Result<Node, DecodeError> {
     let value = crate::yaml_value::decode::<Document>(text)
         .map(|document| document.0)
         .map_err(|e| {
@@ -101,16 +101,16 @@ fn parse_yaml(text: &str) -> Result<Value, DecodeError> {
     Ok(value)
 }
 
-fn yaml_canonical_depth_fits(value: &Value, depth: usize) -> bool {
+fn yaml_canonical_depth_fits(value: &Node, depth: usize) -> bool {
     match value {
-        Value::Seq(items) => {
+        Node::Seq(items) => {
             depth < crate::MAX_DEPTH
                 && items
                     .iter()
                     .all(|item| yaml_canonical_depth_fits(item, depth + 1))
         }
-        Value::Map(entries) => {
-            let containers = if entries.iter().all(|(key, _)| matches!(key, Value::Str(_))) {
+        Node::Map(entries) => {
+            let containers = if entries.iter().all(|(key, _)| matches!(key, Node::Str(_))) {
                 1
             } else {
                 2
@@ -126,7 +126,7 @@ fn yaml_canonical_depth_fits(value: &Value, depth: usize) -> bool {
     }
 }
 
-fn parse_toml(text: &str) -> Result<Value, DecodeError> {
+fn parse_toml(text: &str) -> Result<Node, DecodeError> {
     toml::from_str::<Document>(text)
         .map(|document| document.0)
         .map_err(|e| {

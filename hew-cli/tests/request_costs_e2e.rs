@@ -285,11 +285,11 @@ fn json_transform_stays_within_its_budget() {
                 "json_typed",
                 268,
                 RoundBudget {
-                    allocations: 63,
+                    allocations: 31,
                     string_bytes: 0,
-                    string_retains: 9,
+                    string_retains: 0,
                     slots: 0,
-                    retains: 1,
+                    retains: 0,
                     detaches: 0,
                 },
             ),
@@ -310,7 +310,7 @@ fn json_transform_stays_within_its_budget() {
     assert_sites(
         "json_transform",
         &SiteBudget {
-            copies: 4,
+            copies: 1,
             detaches: 18,
         },
     );
@@ -373,9 +373,9 @@ fn frame_relay_stays_within_its_budget() {
             "frame_relay",
             862,
             RoundBudget {
-                allocations: 195,
+                allocations: 121,
                 string_bytes: 0,
-                string_retains: 23,
+                string_retains: 15,
                 slots: 0,
                 retains: 7,
                 detaches: 0,

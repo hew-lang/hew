@@ -2839,7 +2839,7 @@ mod tests {
         elapse_delays(root);
         run_ready();
         assert!(pending(), "the group still waits on its sibling");
-        crate::activation::activate_queued_actor(held);
+        crate::activation::activate_queued_actor(held, None);
         run_ready();
         let back = child(0);
         assert!(

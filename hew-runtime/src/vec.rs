@@ -4313,7 +4313,7 @@ mod vec_owned_tests {
         let run_next = |expected| {
             let next = scheduler.take_global_with_queue_ref().expect("queued wake");
             assert_eq!(next, expected);
-            crate::activation::activate_queued_actor(next);
+            crate::activation::activate_queued_actor(next, None);
         };
         let _guard = reset_counters();
         RESUMABLE_TEST_POLLS.store(0, Ordering::SeqCst);

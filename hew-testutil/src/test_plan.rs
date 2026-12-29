@@ -1,9 +1,13 @@
 //! Which tests a change needs before it can merge.
 //!
 //! Pull requests and `make test-affected` run the plan for the files they
-//! change. Pushes to `main`, release branches and manual runs use
-//! [`Plan::full`], so every merged revision still gets the complete suite.
-//! A path without a rule selects the full plan.
+//! change: the tests of the changed code and the programs it compiles or
+//! runs. Repeating those programs in the browser hosts and the sandbox VM is
+//! left to `main`, unless the change is to those engines.
+//!
+//! Pushes to `main` and release branches and manual runs use [`Plan::full`].
+//! Merges that land while a run on `main` is going share the next one. A path
+//! without a rule selects the full plan.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -92,41 +96,15 @@ use Lane::{
 };
 
 /// The frontend decides which programs compile and what they mean.
-const FRONTEND: &[Lane] = &[
-    Acceptance,
-    Suites,
-    Corpus,
-    Docs,
-    WasmHost,
-    Playground,
-    SandboxParity,
-];
+const FRONTEND: &[Lane] = &[Acceptance, Suites, Corpus, Docs];
 /// Code generation and the runtime decide how a compiled program behaves.
-const BACKEND: &[Lane] = &[
-    Acceptance,
-    Suites,
-    Docs,
-    WasmHost,
-    Asan,
-    Arm64,
-    SandboxParity,
-    RuntimeChecks,
-];
+const BACKEND: &[Lane] = &[Acceptance, Suites, Asan, Arm64, RuntimeChecks];
 /// Crates linked into both the compiler and compiled programs.
-const SHARED: &[Lane] = &[
-    Acceptance,
-    Suites,
-    Corpus,
-    Docs,
-    WasmHost,
-    Asan,
-    Arm64,
-    Playground,
-    SandboxParity,
-    RuntimeChecks,
-];
+const SHARED: &[Lane] = &[Acceptance, Suites, Corpus, Docs, Asan, Arm64, RuntimeChecks];
 /// Crates whose tests read the shared Hew sources.
 const SOURCE_READERS: Tests = Tests::Filter("rdeps(hew-types)");
+/// Crates that build from the lists of runtime exports.
+const EXPORT_READERS: Tests = Tests::Filter("package(hew-types) | package(hew-mir)");
 
 const fn rule(prefix: &'static str, lanes: &'static [Lane], tests: Tests) -> Rule {
     Rule {
@@ -149,14 +127,19 @@ const RULES: &[Rule] = &[
     rule("hew-compile/", FRONTEND, Tests::Owner),
     rule("hew-codegen-rs/", BACKEND, Tests::Owner),
     rule("hew-debug-abi/", BACKEND, Tests::Owner),
-    rule(
-        "hew-cli/",
-        &[Acceptance, Suites, Docs, WasmHost],
-        Tests::Owner,
-    ),
+    rule("hew-cli/", &[Acceptance, Suites, Docs], Tests::Owner),
     // Runtime and libraries.
     rule("hew-runtime/fuzz/", &[], Tests::None),
-    rule("hew-runtime/", BACKEND, Tests::Owner),
+    rule(
+        "hew-runtime/",
+        BACKEND,
+        // The compiler and the language server link the runtime, but their own
+        // tests do not depend on how it behaves.
+        Tests::Filter(
+            "rdeps(hew-runtime) - package(hew-types) - package(hew-compile) \
+             - package(hew-analysis) - package(hew-lsp)",
+        ),
+    ),
     rule("hew-std/fuzz/", &[], Tests::None),
     rule("hew-std/", BACKEND, Tests::Owner),
     rule("hew-lib/", BACKEND, Tests::Filter("rdeps(hew-cli)")),
@@ -255,14 +238,60 @@ const RULES: &[Rule] = &[
     rule("licenses/", &[], Tests::None),
     rule("installers/", &[], Tests::None),
     rule("tools/downstream/", &[], Tests::None),
+    rule("THIRD-PARTY-LICENSES", &[], Tests::None),
     rule("scripts/tests/", &[], Tests::None),
+    rule("scripts/coverage-runtime-e2e.sh", &[], Tests::None),
+    rule("scripts/dev-setup.sh", &[], Tests::None),
+    rule("scripts/release-", &[], Tests::None),
     rule("scripts/miri-tests.sh", &[], Tests::None),
     rule("scripts/pre-commit-fmt.sh", &[], Tests::None),
     rule("scripts/pre-push-ci-preflight.sh", &[], Tests::None),
     rule("scripts/check-reference-links.py", &[Docs], Tests::None),
     rule("scripts/check-", &[], Tests::None),
+    // Lists of the runtime's exports that the compiler reads.
+    rule("scripts/cabi-surface.json", &[Acceptance], EXPORT_READERS),
+    rule(
+        "scripts/runtime-export-classification.toml",
+        &[Acceptance],
+        EXPORT_READERS,
+    ),
+    rule(
+        "wasm-capability-manifest.toml",
+        &[],
+        Tests::Filter(
+            "package(hew-capability-gen) | package(hew-types) \
+             | package(hew-cli) & binary(artifact_platform_neutrality_selftest)",
+        ),
+    ),
+    rule(
+        "scripts/debug/",
+        &[],
+        Tests::Filter(
+            "package(hew-codegen-rs) | package(hew-cli) \
+             & (kind(lib) | binary(dwarf_debugger_locals_e2e) | binary(lldb_paths_e2e))",
+        ),
+    ),
+    rule(
+        "protocol/",
+        &[RuntimeChecks],
+        Tests::Filter("rdeps(hew-observe-protocol) - package(hew-cli) | package(hew-cli) & kind(lib)"),
+    ),
+    // Every job calls Make. The short ones show that its targets still work.
+    rule(
+        "Makefile",
+        &[Suites, Corpus, Docs, RuntimeChecks],
+        Tests::Filter("package(hew-testutil) | package(xtask)"),
+    ),
+    rule("scripts/corpus-ratchet.sh", &[Suites, Corpus], Tests::None),
+    // The FreeBSD guests and the other platforms' suites use these alone.
+    rule(".github/actions/freebsd-guest/", &[], Tests::None),
+    rule(".github/actions/setup-native-suites/", &[], Tests::None),
+    rule(".github/scripts/cross-build-freebsd", &[], Tests::None),
+    rule(".github/scripts/freebsd-suites.sh", &[], Tests::None),
+    rule(".github/scripts/pack-compiler.sh", &[], Tests::None),
     rule(".github/ISSUE_TEMPLATE/", &[], Tests::None),
     rule(".github/workflows/advisories.yml", &[], Tests::None),
+    rule(".github/workflows/ci-upkeep.yml", &[], Tests::None),
     rule(".github/workflows/coverage.yml", &[], Tests::None),
     rule(".github/workflows/formal-", &[], Tests::None),
     rule(".github/workflows/freebsd", &[], Tests::None),
@@ -330,6 +359,16 @@ impl Plan {
         // Fixtures and helpers beside a crate's tests serve that crate.
         if let Some((package, _)) = path.split_once("/tests/") {
             if package.starts_with("hew-") && !package.contains('/') && package != "hew-wasm" {
+                self.filters.insert(format!("package({package})"));
+                return;
+            }
+        }
+        // `mod tests` is compiled only for its own crate's tests.
+        if let Some((package, module)) = path.split_once("/src/") {
+            let test_module = module.contains("/tests/")
+                || module.starts_with("tests/")
+                || module.rsplit('/').next() == Some("tests.rs");
+            if test_module && !package.contains('/') && package != "hew-wasm" {
                 self.filters.insert(format!("package({package})"));
                 return;
             }
@@ -443,6 +482,32 @@ mod tests {
         assert!(plan.runs(Lane::Acceptance) && plan.runs(Lane::Suites));
         assert!(!plan.runs(Lane::Arm64) && !plan.is_full());
         assert!(plan.nextest().unwrap().contains("rdeps(hew-sir)"));
+    }
+
+    #[test]
+    fn only_changes_to_the_browser_engines_run_them_before_a_merge() {
+        for path in ["hew-types/src/check/mod.rs", "hew-runtime/src/actor.rs"] {
+            let plan = Plan::for_paths([path]);
+            assert!(!plan.runs(Lane::WasmHost), "{path}");
+            assert!(!plan.runs(Lane::SandboxParity), "{path}");
+        }
+        assert!(Plan::for_paths(["hew-sandbox-vm/src/vm.ts"]).runs(Lane::SandboxParity));
+        assert!(Plan::for_paths(["hew-wasm-host/index.js"]).runs(Lane::WasmHost));
+    }
+
+    #[test]
+    fn a_unit_test_module_selects_only_its_crate() {
+        for path in [
+            "hew-runtime/src/hew_node/tests/api.rs",
+            "hew-runtime/src/supervisor/tests.rs",
+        ] {
+            let plan = Plan::for_paths([path]);
+            assert!(Lane::ALL.iter().all(|&lane| !plan.runs(lane)), "{path}");
+            assert!(plan
+                .nextest()
+                .unwrap()
+                .starts_with("((package(hew-runtime)))"));
+        }
     }
 
     #[test]

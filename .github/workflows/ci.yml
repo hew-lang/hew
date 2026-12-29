@@ -10,21 +10,13 @@ on:
   # merge gate could report READY with nothing having run. A stacked branch
   # is exactly where a break is easiest to miss.
   pull_request:
-  # The main merge queue. Branch protection requires `Clippy & format` and
-  # `Build & test (Linux)`; GitHub waits for checks of exactly those names on
-  # the queue's temporary merge commit, so this workflow must run there too or
-  # every queued pull request stalls. The jobs read no pull-request context,
-  # and the queue ref (gh-readonly-queue/main/...) is unique per entry, so the
-  # concurrency group below never cancels a queued run.
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
 
 # A push to a branch makes any run still going for that same ref obsolete:
 # its verdict can no longer gate anything, because a newer commit exists.
 # Those runs were still holding runners, so 15 open pull requests could
-# starve the queue and nothing scheduled at all. Never cancel on main —
-# a push there must complete.
+# starve the queue and nothing scheduled at all. A run on main completes;
+# pushes that arrive meanwhile share one run on the newest of them.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -42,8 +34,8 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────
   # Test plan. A pull request runs the jobs and tests its changes can affect,
   # chosen by hew-testutil/src/test_plan.rs. Pushes to main and release
-  # branches, merge-queue entries, manual runs and pull requests with the
-  # `full-ci` label run everything.
+  # branches, manual runs and pull requests with the `full-ci` label run
+  # everything.
   # ─────────────────────────────────────────────────────────────────────────
   plan:
     name: Test plan

@@ -238,7 +238,8 @@ pub fn fma(a: f64, b: f64, c: f64) -> f64 {
 #[intrinsic("math.trunc")]
 pub fn trunc(x: f64) -> f64 {}
 
-/// Return a value with the magnitude of `x` and the sign of `y`.
+/// Return a value with the magnitude of `x` and the sign of `y`. A NaN `y`
+/// counts as positive.
 #[intrinsic("math.copysign")]
 pub fn copysign(x: f64, y: f64) -> f64 {
     0.0
@@ -255,6 +256,7 @@ pub fn powi(x: f64, n: i32) -> f64 {
 }
 
 /// Reinterpret the bits of `bits` as an `f64` (the inverse of `x.to_bits()`).
+/// Any NaN pattern gives NaN, which `to_bits` reads as `0x7FF8000000000000`.
 ///
 /// Spelled as a module function rather than the static call `f64.from_bits`:
 /// the checker does not admit a bare builtin type name as a call receiver
@@ -264,9 +266,9 @@ pub fn from_bits(bits: u64) -> f64 {
     0.0
 }
 
-/// Compare two floats in IEEE 754 total order, returning -1, 0 or 1.
-/// Negative zero precedes positive zero. NaN signs and payloads participate
-/// in the ordering, without changing ordinary floating-point comparisons.
+/// Compare two floats in a total order, returning -1, 0 or 1. Negative zero
+/// precedes positive zero, and NaN follows every other value and equals
+/// itself, without changing ordinary floating-point comparisons.
 pub fn total_cmp(a: f64, b: f64) -> i64 {
     let left = a.to_bits();
     let right = b.to_bits();

@@ -1,0 +1,55 @@
+// Every NaN reads as one value, whichever operation, processor or
+// optimisation level made it. `negative` has its sign bit set on x86-64 and
+// `constant` is folded at compile time.
+import std.encoding.cbor;
+import std.math;
+import std.sort;
+
+#[wire]
+type Sample {
+    value: f64 @1;
+}
+
+type Point {
+    x: f64;
+    narrow: f32;
+}
+
+fn computed(zero: string) -> f64 {
+    let value = zero.to_float().expect("a float");
+    value / value
+}
+
+fn main() {
+    let constant = 0.0 / 0.0;
+    let divided = computed("0.0");
+    let negative = math.from_bits(0xFFF8000000000000);
+    let payload = math.from_bits(0x7FF8000000000042);
+    let nans = [constant, divided, negative, payload, math.sqrt(-1.0), -divided];
+    for nan in nans {
+        assert(nan.is_nan());
+        assert(nan.to_bits() == 0x7FF8000000000000);
+        assert(!nan.is_sign_negative());
+        assert(math.copysign(2.0, nan) == 2.0);
+        assert(math.total_cmp(nan, 1.0 / 0.0) == 1);
+        for other in nans {
+            assert(math.total_cmp(nan, other) == 0);
+            assert(Point { x: nan, narrow: nan as f32 } == Point { x: other, narrow: other as f32 });
+            assert([other].contains(nan));
+            assert(nan != other);
+        }
+    }
+    var seen: HashSet<f64> = HashSet.new();
+    for nan in nans {
+        let _ = seen.insert(nan);
+    }
+    println(f"{seen.len()} {seen.contains(constant)}");
+
+    // Signed zeros stay distinct, and other bits are untouched.
+    assert((-0.0).is_sign_negative() && math.copysign(2.0, -0.0) == -2.0);
+    assert(Point { x: 0.0, narrow: 1.0 as f32 } != Point { x: -0.0, narrow: 1.0 as f32 });
+    assert(math.from_bits(1).to_bits() == 1);
+    let sorted = sort.sort_by([negative, 1.0, divided, -1.0], |a, b| math.total_cmp(a, b) < 0);
+    println(f"{sorted[0]} {sorted[1]} {sorted[2]} {sorted[3]}");
+    assert(cbor.encode(Sample { value: negative }) == cbor.encode(Sample { value: constant }));
+}

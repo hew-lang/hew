@@ -879,10 +879,18 @@ fn a_stop_after_a_restarts_self_start_waits_leaves_it_waiting() {
     spin_until("the replacement's self-start waits", || {
         SELF_START_WAITS.load(Ordering::Acquire) > 0
     });
-    assert!(
-        !crate::exit_status::has_waking_armed_restarts(),
-        "before the stop, the pending restart waits on the program"
-    );
+    // The init's first poll counts before its turn ends and marks the
+    // restart as waiting in that turn.
+    spin_until("the pending restart waits on the program", || {
+        group_waits_on_program(tree.sup) && !crate::exit_status::has_waking_armed_restarts()
+    });
+    let woken_before = SELF_START
+        .lock_or_recover()
+        .as_ref()
+        .expect("the self-start exists")
+        .ready
+        .is_pending();
+    assert!(!woken_before, "nothing has woken the waiting self-start");
 
     hew_supervisor_stop_native(tree.owner);
     // SAFETY: the tree is live until it is terminated below.
@@ -892,12 +900,15 @@ fn a_stop_after_a_restarts_self_start_waits_leaves_it_waiting() {
     assert_eq!(
         SELF_START_WAITS.load(Ordering::Acquire),
         1,
-        "the stop does not wake the waiting self-start"
+        "the stop does not resume the waiting init"
     );
-    assert!(
-        SELF_START.lock_or_recover().is_some(),
-        "the self-start still waits"
-    );
+    let woken = SELF_START
+        .lock_or_recover()
+        .as_ref()
+        .expect("the self-start still waits")
+        .ready
+        .is_pending();
+    assert!(!woken, "the stop does not wake the waiting self-start");
     assert!(
         group_waits_on_program(tree.sup),
         "the supervisor's restart waits on the program"

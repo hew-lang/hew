@@ -2824,6 +2824,13 @@ impl RealSchedulerForTest {
 #[cfg(test)]
 impl Drop for RealSchedulerForTest {
     fn drop(&mut self) {
+        // A failed assertion can leave actors whose teardown never settles,
+        // and the shutdown below would wait on them for ever. The panic
+        // message is already printed; end the test process so the failure
+        // is reported as one.
+        if std::thread::panicking() {
+            std::process::abort();
+        }
         hew_sched_shutdown();
         hew_runtime_cleanup();
     }

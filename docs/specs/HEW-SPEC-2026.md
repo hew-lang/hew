@@ -3674,9 +3674,12 @@ fn eval(e: Expr) -> i64 {
   instead: an argument for a `consume` parameter, a value pushed or inserted
   into a collection, a message, a return, a `match` on its enum variant, or
   an assignment back to the same variable as in `x = f(x)`. A tuple, record,
-  nested-payload or `let` pattern copies the parts it binds, and the
-  variable keeps its value until its scope ends. A value whose copy runs an
-  authored `Clone` moves at its last use without running it (§3.7)
+  nested-payload or `let` pattern copies the parts it binds, once each, and the
+  variable keeps its value until its scope ends. A `match` copies only for the
+  arm it selects, except that when an arm has a guard, the parts the arms test
+  or bind are copied before the guards run, since a guard may change the
+  variable. A value whose copy runs an authored `Clone` moves at its last use
+  without running it (§3.7)
 
 ```hew
 fn main() {

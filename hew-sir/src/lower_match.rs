@@ -104,8 +104,9 @@ struct MatchPlan {
     /// The whole scrutinee value, absent when the match reads its fields in
     /// place instead of taking the aggregate out of its storage.
     scrutinee: Option<ValueId>,
-    /// Copyable fields are evaluated once, before any guard can mutate the
-    /// source. Affine fields remain in their places until an arm selects them.
+    /// Scalar fields, and copyable ones when an arm has a guard, are read once
+    /// before a guard can change the source. The rest stay in their places
+    /// until an arm selects them.
     field_snapshots: Vec<Option<BlockArg>>,
     scrutinee_ty: ResolvedTy,
     /// The scrutinee is a loan of a value the match did not take: its payloads
@@ -142,6 +143,11 @@ fn observed_fields(arm: &HirMatchArm) -> BTreeSet<usize> {
                 .map(|predicate| predicate.field_idx as usize),
         )
         .collect()
+}
+
+/// Whether a nested enum pattern binds a name at any depth.
+fn predicate_binds(predicate: &HirPayloadVariantPredicate) -> bool {
+    !predicate.bindings.is_empty() || predicate.nested.iter().any(predicate_binds)
 }
 
 /// Whether every arm is `_`, so the match never looks at its scrutinee.
@@ -217,7 +223,9 @@ impl Builder<'_, '_> {
         Ok((value, place))
     }
 
-    /// Copy each field an arm observes that has a copy, before any arm runs.
+    /// Read each scalar an arm observes before any arm runs. A guard may change
+    /// the source, so a match with one also copies the owning fields that have
+    /// a copy; without one, only the selected arm copies what it binds.
     fn snapshot_match_fields(
         &mut self,
         scrutinee_expr: &HirExpr,
@@ -232,22 +240,25 @@ impl Builder<'_, '_> {
         } = shape
         {
             let observed: BTreeSet<_> = source_arms.iter().flat_map(observed_fields).collect();
+            let guarded = source_arms.iter().any(|arm| arm.guard.is_some());
             for (index, (place, recipe)) in places.iter().zip(recipes).enumerate() {
-                let snapshot =
-                    if observed.contains(&index) && recipe.clone != hew_types::CloneKind::None {
-                        let value = self.emit_typed(
-                            Provenance::Site(scrutinee_expr.site),
-                            &recipe.ty,
-                            SemOpKind::LoadCopy { place: *place },
-                        )?;
-                        Some(BlockArg {
-                            value,
-                            ty: recipe.ty.clone(),
-                            own: recipe.own,
-                        })
-                    } else {
-                        None
-                    };
+                let snapshot = if observed.contains(&index)
+                    && recipe.clone != hew_types::CloneKind::None
+                    && (guarded || recipe.own != OwnKind::Owned)
+                {
+                    let value = self.emit_typed(
+                        Provenance::Site(scrutinee_expr.site),
+                        &recipe.ty,
+                        SemOpKind::LoadCopy { place: *place },
+                    )?;
+                    Some(BlockArg {
+                        value,
+                        ty: recipe.ty.clone(),
+                        own: recipe.own,
+                    })
+                } else {
+                    None
+                };
                 field_snapshots.push(snapshot);
             }
         }
@@ -943,19 +954,26 @@ impl Builder<'_, '_> {
             .iter()
             .map(|binding| binding.field_idx as usize)
             .collect();
-        // A nested enum is taken out of its field only when the arm binds a
-        // payload of it by value; one the arm only tests stays in its field
-        // and is read through a loan.
+        // A nested enum is read whole when the arm binds a payload with no
+        // copy, or when a copy of the whole is one no program can observe, so
+        // that a last read can move it. Any other stays in its field, and the
+        // arm copies just the payloads it binds.
         let mut tested = BTreeSet::new();
         for predicate in &arm.payload_variant_predicates {
             let index = predicate.field_idx as usize;
-            if self.predicate_binds_owner(predicate) {
+            if self.predicate_binds_owner(predicate)
+                || (predicate_binds(predicate)
+                    && recipes
+                        .get(index)
+                        .is_some_and(|recipe| self.copies_silently(&recipe.ty)))
+            {
                 selected.insert(index);
             } else {
                 tested.insert(index);
             }
         }
         let mut owned: Vec<Option<BlockArg>> = vec![None; recipes.len()];
+        let loans = self.argument_receiver_loans.len();
         let tested: Vec<usize> = tested.difference(&selected).copied().collect();
         for index in tested {
             let (Some(place), Some(recipe)) = (places.get(index), recipes.get(index)) else {
@@ -981,25 +999,18 @@ impl Builder<'_, '_> {
             let (Some(place), Some(recipe)) = (places.get(index), recipes.get(index)) else {
                 return Err(format!("match arm selects missing aggregate field {index}").into());
             };
+            // Nothing can reject the arm any more, so it takes the snapshot.
             let value = if let Some(snapshot) = &plan.field_snapshots[index] {
-                if snapshot.own == OwnKind::None {
-                    snapshot.value
-                } else {
-                    self.emit_typed(
-                        plan.provenance.clone(),
-                        &recipe.ty,
-                        SemOpKind::CopyValue {
-                            source: Operand {
-                                value: snapshot.value,
-                            },
-                        },
-                    )?
-                }
+                snapshot.value
             } else {
                 self.emit_typed(
                     plan.provenance.clone(),
                     &recipe.ty,
-                    SemOpKind::LoadTake { place: *place },
+                    if recipe.clone == hew_types::CloneKind::None {
+                        SemOpKind::LoadTake { place: *place }
+                    } else {
+                        SemOpKind::LoadCopy { place: *place }
+                    },
                 )?
             };
             owned[index] = Some(BlockArg {
@@ -1023,7 +1034,23 @@ impl Builder<'_, '_> {
                 })?;
             self.redeclare_binding(binding.binding, BindingTarget::Value(field.value))?;
         }
-        self.transfer_selected_payloads(&owned, &arm.payload_variant_predicates)
+        self.transfer_selected_payloads(&owned, &arm.payload_variant_predicates)?;
+        // The body runs with the fields free, so it may write them.
+        if self.copy_loaned_bindings(plan, &plan.outer_bindings)? {
+            self.end_loans_since(loans)?;
+        }
+        Ok(())
+    }
+
+    /// Whether copying a whole `ty` value, instead of the parts a pattern
+    /// binds, makes no difference a program can see.
+    fn copies_silently(&self, ty: &ResolvedTy) -> bool {
+        let facts = self.service.checked_facts.rows();
+        let shapes = (
+            self.service.aggregate_shapes.as_slice(),
+            self.service.variant_shapes.as_slice(),
+        );
+        !self.has_no_copy(ty) && crate::optimize::copies_silently(facts, shapes, ty)
     }
 
     /// Take a borrowed scrutinee's place for the selected arm when the arm

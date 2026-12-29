@@ -2989,10 +2989,14 @@ member joins the set between the supervisor's turns; one whose `init`
 returns during a group restart joins the rebuilt group afterwards. A
 declared child's `init` is different: the supervisor builds declared
 children one at a time, so a member start that such an `init` waits for
-cannot join until the `init` returns. The supervisor then waits, idle,
-until it is terminated or the program shuts down; a `stop` waits for the
-restart, so it waits too. If nothing ends it, the program cannot finish and
-reports a stall at its end.
+cannot join until the `init` returns. The supervisor then waits, idle. A
+`stop` that arrives before the start begins to wait answers it `Stopping`,
+and the `init` finishes; one that arrives later waits with the restart.
+Terminating the supervisor, or shutting the program down, cancels the
+`init`. If nothing ends the wait, the program cannot finish and reports a
+stall at its end, when the `init` waits on the start itself or through
+another actor; a start awaited through a forked task waits the same way but
+may not be reported.
 
 Set members default to `temporary`. A temporary handle names one incarnation.
 A `permanent` or `transient` handle follows replacements, so all its keys must

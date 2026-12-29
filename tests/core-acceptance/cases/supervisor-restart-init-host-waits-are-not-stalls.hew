@@ -2,7 +2,7 @@
 // work that does arrive is not a stall: file work, a blocking foreign call,
 // a socket, and a call to an actor that is itself in a blocking foreign
 // call. Each restart finishes, both while main waits for it and after main
-// has returned. std.net and #[offload] calls are native-only (see
+// has returned. std.net is native-only (the `tcp-networking` row of
 // wasm-capability-manifest.toml), so this case has no WASI or VM rows.
 import std.fs;
 import std.net;

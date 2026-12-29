@@ -1,0 +1,15 @@
+[[case]]
+id = "supervisor-restart-init-self-start-early-stop"
+intent = "A stop of a supervisor whose replacement init is about to start a member of that supervisor answers the start Stopping when it arrives first; the init finishes, the restart settles, the held stop ends the supervisor and every actor is released once."
+source = "cases/supervisor-restart-init-self-start-early-stop.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "boss: 2\nstop asked\nself-start: stopping\noffice stopped\n"
+exit = 0

@@ -8312,10 +8312,15 @@ is their start order in the set, which their stop reverses (§5.9.4).
 Initial construction and a restart's construction stay serialized, so a
 member start that the `init` of a declared child or initial member waits
 on, directly or through another actor, cannot join until that `init`
-returns, and neither can finish. The supervisor waits without running
-until a `terminate` or a shutdown request cuts the construction and cancels
-that `init`; a held stop (§5.3) waits with it. The program's end reports
-such a wait as a stall (§5.9.5).
+returns, and neither can finish. The supervisor waits without running.
+A stop requested before the start begins to wait answers it `Stopping`: the
+`init` finishes, the restart settles and the held stop (§5.3) then applies.
+A stop requested once the start waits is held behind the restart and waits
+with it. A `terminate` or a shutdown request cuts the construction and
+cancels that `init`. The program's end reports a start that the `init`
+awaits directly or through another actor as a stall (§5.9.5); one awaited
+through a task the `init` forked waits the same way, but may not be
+reported.
 
 ```hew,ignore
 actor Job {

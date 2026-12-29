@@ -9,7 +9,21 @@ on:
   schedule:
     # Offset from nightly-sanitizers (06:00) and weekly coverage (Sun 07:00).
     - cron: "0 8 * * *"
+  # A dispatch can run one platform, or only the tests or acceptance case
+  # named, each on a single runner.
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to run
+        type: choice
+        options: [both, macos, windows]
+        default: both
+      tests:
+        description: "Run only these workspace tests (nextest filterset, such as test(=name))"
+        type: string
+      acceptance-case:
+        description: Run only this native acceptance case (its ID)
+        type: string
   # A change to this workflow proves itself before it merges.
   pull_request:
     paths:
@@ -32,6 +46,7 @@ jobs:
   # rather than sharing one archive.
   test-macos:
     name: Tests (macOS arm64, ${{ matrix.shard }}/${{ strategy.job-total }})
+    if: ${{ inputs.platform != 'windows' && (inputs.tests || !inputs.acceptance-case) }}
     # macos-15 is required because macos-14's lldb predates
     # `DW_TAG_variant_part` support.
     runs-on: macos-15
@@ -41,8 +56,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: ${{ fromJSON(inputs.tests && '[1]' || '[1, 2, 3]') }}
     env:
+      NEXTEST_PLAN: ${{ inputs.tests || 'all()' }}
       NEXTEST_SHARD_BUILD: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -108,13 +124,15 @@ jobs:
 
   test-windows:
     name: Tests (Windows, ${{ matrix.shard }}/${{ strategy.job-total }})
+    if: ${{ inputs.platform != 'macos' && (inputs.tests || !inputs.acceptance-case) }}
     runs-on: windows-2022
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(inputs.tests && '[1]' || '[1, 2, 3, 4]') }}
     env:
+      NEXTEST_PLAN: ${{ inputs.tests || 'all()' }}
       NEXTEST_SHARD_BUILD: "1"
       # aws-lc-sys needs NASM for its Windows MSVC bootstrap. The prebuilt
       # assembly path matches release-gate.yml's Windows gate.
@@ -188,12 +206,13 @@ jobs:
   # of the cases, and acceptance-summary totals them.
   acceptance-macos:
     name: Native acceptance (macOS arm64, ${{ matrix.shard }}/${{ strategy.job-total }})
+    if: ${{ inputs.platform != 'windows' && (inputs.acceptance-case || !inputs.tests) }}
     runs-on: macos-15
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: ${{ fromJSON(inputs.acceptance-case && '[1]' || '[1, 2, 3]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -213,10 +232,12 @@ jobs:
         run: echo "MACOSX_DEPLOYMENT_TARGET=13.0" >> "$GITHUB_ENV"
 
       - name: Native acceptance partition
+        env:
+          ACCEPTANCE_CASE: ${{ inputs.acceptance-case }}
         run: |
           set -o pipefail
           make core-acceptance \
-            CORE_ACCEPTANCE_ARGS="--partition ${{ strategy.job-index }}/${{ strategy.job-total }}" \
+            CORE_ACCEPTANCE_ARGS="--partition ${{ strategy.job-index }}/${{ strategy.job-total }}${ACCEPTANCE_CASE:+ --case $ACCEPTANCE_CASE}" \
             2>&1 | tee "$RUNNER_TEMP/core-acceptance-${{ runner.os }}-${{ matrix.shard }}of${{ strategy.job-total }}.log"
 
       - name: Upload acceptance log
@@ -229,12 +250,13 @@ jobs:
 
   acceptance-windows:
     name: Native acceptance (Windows, ${{ matrix.shard }}/${{ strategy.job-total }})
+    if: ${{ inputs.platform != 'macos' && (inputs.acceptance-case || !inputs.tests) }}
     runs-on: windows-2022
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: ${{ fromJSON(inputs.acceptance-case && '[1]' || '[1, 2, 3]') }}
     env:
       AWS_LC_SYS_PREBUILT_NASM: "1"
     steps:
@@ -260,11 +282,13 @@ jobs:
         uses: ./.github/actions/setup-llvm
 
       - name: Native acceptance partition
+        env:
+          ACCEPTANCE_CASE: ${{ inputs.acceptance-case }}
         shell: bash
         run: |
           set -o pipefail
           make SHELL=bash core-acceptance \
-            CORE_ACCEPTANCE_ARGS="--partition ${{ strategy.job-index }}/${{ strategy.job-total }}" \
+            CORE_ACCEPTANCE_ARGS="--partition ${{ strategy.job-index }}/${{ strategy.job-total }}${ACCEPTANCE_CASE:+ --case $ACCEPTANCE_CASE}" \
             2>&1 | tee "$RUNNER_TEMP/core-acceptance-${{ runner.os }}-${{ matrix.shard }}of${{ strategy.job-total }}.log"
 
       - name: Upload acceptance log
@@ -280,7 +304,7 @@ jobs:
   acceptance-summary:
     name: Native acceptance summary
     needs: [acceptance-macos, acceptance-windows]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (inputs.acceptance-case || !inputs.tests) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -315,6 +339,7 @@ jobs:
   # Linux Clippy runs in ci.yml (`make lint-rust`).
   clippy-native:
     name: Clippy (${{ matrix.name }})
+    if: ${{ !inputs.tests && !inputs.acceptance-case && (inputs.platform || 'both') == 'both' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:

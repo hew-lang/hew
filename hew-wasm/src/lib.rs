@@ -174,7 +174,9 @@ pub fn format_source(source: &str) -> Result<String, JsValue> {
 /// Returns a JavaScript error if the keyword list cannot be serialized.
 #[wasm_bindgen]
 pub fn get_keywords() -> Result<String, JsValue> {
-    export_json("get_keywords", || Ok(hew_lexer::ALL_KEYWORDS))
+    export_json("get_keywords", || {
+        Ok(hew_lexer::current_keywords().collect::<Vec<_>>())
+    })
 }
 
 /// Get hover information for a position in the source.
@@ -1411,10 +1413,12 @@ mod tests {
     }
 
     #[test]
-    fn keywords_non_empty() {
+    fn keywords_leave_out_retired_ones() {
         let result = ok(get_keywords());
         let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
-        assert!(parsed.as_array().unwrap().len() > 10);
+        let keywords = parsed.as_array().unwrap();
+        assert!(keywords.len() > 10);
+        assert!(!keywords.iter().any(|keyword| keyword == "race"));
     }
 
     #[test]

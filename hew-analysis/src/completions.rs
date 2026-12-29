@@ -15,9 +15,6 @@ use crate::method_lookup::{
 use crate::visible_from_root;
 use crate::{CompletionItem, CompletionKind};
 
-/// All language keywords, sourced from the lexer.
-const KEYWORDS: &[&str] = hew_lexer::ALL_KEYWORDS;
-
 /// Build completion items at the given byte offset.
 #[must_use]
 pub fn complete(
@@ -50,11 +47,9 @@ pub fn complete(
         return items;
     }
 
-    let mut items: Vec<CompletionItem> = KEYWORDS
-        .iter()
-        .filter(|&&keyword| keyword != "race")
+    let mut items: Vec<CompletionItem> = hew_lexer::current_keywords()
         .map(|kw| CompletionItem {
-            label: (*kw).to_string(),
+            label: kw.to_string(),
             kind: CompletionKind::Keyword,
             detail: None,
             documentation: None,
@@ -1633,10 +1628,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn general_completion_omits_the_retired_race_keyword() {
+    fn general_completion_omits_retired_keywords() {
         let items = complete("", &hew_parser::parse(""), None, 0);
         assert!(items.iter().any(|item| item.label == "fn"));
-        assert!(!items.iter().any(|item| item.label == "race"));
+        for retired in ["race", "simple_one_for_one"] {
+            assert!(!items.iter().any(|item| item.label == retired), "{retired}");
+        }
     }
 
     /// Every snippet, with its placeholders at their defaults, is source the

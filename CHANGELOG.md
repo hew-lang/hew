@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.15.0-rc2]
+
 ### Changed (breaking)
 
 - `frames(stream.Lines {})` refuses a line longer than 1 MiB as

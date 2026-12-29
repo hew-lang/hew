@@ -363,6 +363,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         failure_snapshot::hew_failure_snapshot_trap,
         failure_snapshot::hew_failure_snapshot_stage,
         failure_snapshot::hew_failure_snapshot_message,
+        failure_snapshot::hew_failure_refusal_reason,
         failure_snapshot::hew_failure_snapshot_has_site,
         failure_snapshot::hew_failure_snapshot_site_file,
         failure_snapshot::hew_failure_snapshot_site_line,

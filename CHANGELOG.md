@@ -6,6 +6,9 @@
 
 - `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. It was
   accepted and had no effect. The `deprecated` wire field modifier is unchanged.
+- `ActorError.Refused` carries the reason given to `call.refuse`, for calls,
+  streams and callers on other nodes. Write `.Refused(reason)` or
+  `.Refused(_)` where a program matches it.
 
 ## [0.15.0-rc2]
 

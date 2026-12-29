@@ -1122,6 +1122,7 @@ non-declarable = [
   "hew_dyn_shared_retain",
   "hew_failure_drop_unaccounted",
   "hew_failure_free_unaccounted_trace",
+  "hew_failure_refusal_reason",
   "hew_failure_snapshot_frame_count",
   "hew_failure_snapshot_frame_file",
   "hew_failure_snapshot_frame_function",

@@ -60,7 +60,7 @@ fn main() {
             ActorError.MessageTooLarge => println("encode failed"),
             ActorError.ConnectionDropped => println("connection dropped"),
             ActorError.Partition => println("partition"),
-            ActorError.Refused => println("refused"),
+            ActorError.Refused(_) => println("refused"),
             _ => panic("unexpected actor error"),
         }
     }

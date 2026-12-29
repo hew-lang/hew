@@ -303,7 +303,7 @@ What to check:
 - Reserve the tag when deleting an optional field. Adding or removing required
   fields, changing field presence, extending a closed enum and setting
   `min_version` above the baseline version all fail compatibility checks.
-- For `ActorError.Refused` or `ServiceError.Incompatible`, check the operation
+- For `ActorError.Refused("incompatible service contract")` or `ServiceError.Incompatible`, check the operation
   and member named by the diagnostic, including any nested variant payload.
   Both nodes must support structural service contracts.
 - Use the last released or otherwise agreed baseline schema, not another

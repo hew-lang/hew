@@ -9,6 +9,7 @@ use crate::actor_native::wait_graph::remote::{Escape, FORWARDED_LIMIT};
 use crate::connection;
 use crate::envelope::encode_envelope_frame_from_raw_parts;
 use crate::envelope::{EnvelopeMessage, WaitProbe};
+use crate::failure_snapshot::FailureSnapshot;
 use crate::node_identity::Location;
 use crate::request_deadline::RequestDeadline;
 use crate::routing;
@@ -327,7 +328,7 @@ pub struct HewRemoteCall {
     pub(super) dispatch: *const c_void,
     pub(super) msg_type: i32,
     pub(super) reply_size: usize,
-    pub(crate) failure: Option<Arc<crate::failure_snapshot::FailureSnapshot>>,
+    pub(crate) failure: Option<Arc<FailureSnapshot>>,
     /// The request of a call whose connection has no room for it yet.
     pub(super) blocked: Option<Box<Request>>,
 }
@@ -661,12 +662,17 @@ pub unsafe extern "C" fn hew_remote_call_take(
     else {
         return AskError::ConnectionDropped as i32;
     };
-    if reply.status == ReplyStatus::Failed && reply.ask_error == AskError::HandlerTrapped {
-        operation.failure =
-            crate::failure_snapshot::FailureSnapshot::decode_wire(&reply.data).map(Arc::new);
-    }
+    operation.failure = reply_failure(&reply);
     // SAFETY: the ready operation and output retain the declared reply layout.
     unsafe { write_remote_reply(operation, &reply, output) }
+}
+
+/// What a failed reply says about its failure.
+fn reply_failure(reply: &ReplyOutcome) -> Option<Arc<FailureSnapshot>> {
+    if reply.status != ReplyStatus::Failed {
+        return None;
+    }
+    FailureSnapshot::decode_rejection(reply.ask_error, &reply.data).map(Arc::new)
 }
 
 unsafe fn write_remote_reply(
@@ -734,10 +740,7 @@ pub(crate) unsafe fn take_imported_request(
     else {
         return RequestOutcome::Completed(AskError::ConnectionDropped as i32);
     };
-    if reply.status == ReplyStatus::Failed && reply.ask_error == AskError::HandlerTrapped {
-        operation.failure =
-            crate::failure_snapshot::FailureSnapshot::decode_wire(&reply.data).map(Arc::new);
-    }
+    operation.failure = reply_failure(&reply);
     match reply.status {
         ReplyStatus::Refused => RequestOutcome::Refused(reply.ask_error),
         ReplyStatus::Failed => RequestOutcome::Completed(reply.ask_error as i32),

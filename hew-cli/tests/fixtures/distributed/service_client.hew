@@ -245,7 +245,7 @@ fn main() {
             .Err(error) => {
                 assert(f"{error}".contains("incompatible service contract"));
                 match error {
-                    .Refused => {}
+                    .Refused(_) => {}
                     _ => panic("expected typed refusal for Open"),
                 }
             }
@@ -253,7 +253,7 @@ fn main() {
         }
     } else if scenario == "Closed" {
         match peer.receive_service<ClosedProbe>() {
-            .Err(ActorError.Refused) => {}
+            .Err(ActorError.Refused(_)) => {}
             _ => panic("expected typed refusal for Closed"),
         }
         match service.receive_from<ClosedProbe>(server.node_id()) {
@@ -262,28 +262,28 @@ fn main() {
         }
     } else if scenario == "Presence" {
         match peer.receive_service<PresenceProbe>() {
-            .Err(ActorError.Refused) => {}
+            .Err(ActorError.Refused(_)) => {}
             _ => panic("expected typed refusal for Presence"),
         }
     } else if scenario == "Failure" {
         match peer.receive_service<FailureProbe>() {
-            .Err(ActorError.Refused) => {}
+            .Err(ActorError.Refused(_)) => {}
             _ => panic("expected typed refusal for Failure"),
         }
     } else if scenario == "Specialized" {
         match peer.receive_service<SpecializedProbe<string>>() {
-            .Err(ActorError.Refused) => {}
+            .Err(ActorError.Refused(_)) => {}
             _ => panic("expected typed refusal for Specialized"),
         }
     } else if scenario == "request" {
         match peer.receive_service<RequestProbe>() {
-            .Err(ActorError.Refused) => {}
+            .Err(ActorError.Refused(_)) => {}
             .Ok(_) => panic("admitted incompatible request"),
             .Err(error) => panic(f"unexpected request refusal: {error}"),
         }
     } else if scenario == "reply" {
         match peer.receive_service<ReplyProbe>() {
-            .Err(ActorError.Refused) => {}
+            .Err(ActorError.Refused(_)) => {}
             .Ok(_) => panic("admitted incompatible reply"),
             .Err(error) => panic(f"unexpected reply refusal: {error}"),
         }

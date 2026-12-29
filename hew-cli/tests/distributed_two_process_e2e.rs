@@ -1612,6 +1612,7 @@ fn interceptor_delivery_preserves_remote_admission_and_trap_stages() {
         "PASS interceptor_delivery binding limit",
         "PASS interceptor_delivery typed metadata",
         "PASS interceptor_delivery acknowledged backpressure retry",
+        "PASS interceptor_delivery refusal reason",
         "PASS interceptor_delivery before inside after",
     ] {
         assert!(stdout.lines().any(|line| line == expected), "{stdout}");

@@ -371,6 +371,12 @@ Optional feature bit `9` (lookup, `HEW_FEATURE_LOOKUP`) says that the node
 answers `CTRL_LOOKUP_REQUEST` and `CTRL_LOOKUP_RELEASE` (§7). A node sends a
 lookup request only to a peer whose record sets the bit.
 
+Optional feature bit `10` (refusal reasons) lets a refused call's reply carry the
+interceptor's reason (core specification §2.1.4) as UTF-8 text after its reason
+code, at most 4,096 bytes. A node sends the text only when the peer's record sets
+the bit. It does not change the schema hash, and a peer without it receives the
+code alone and reports an empty reason.
+
 ### 4.1 One connection per peer
 
 Two nodes can dial each other at once. Both ends MUST keep the same connection
@@ -422,8 +428,9 @@ step costs the initiator half a round trip and the responder a round trip.
 The records are bound into the channel transcript, so feature bits cannot be
 altered without failing the handshake. Feature bit `1` advertises gossip, bit
 `2` is reserved, bit `3` is retired and is not reused, bits `4` (responder
-commit) and `8` (structural contracts) are required, and bits `5`–`7` and `9`
-are optional (service sessions, terminal fault, wait probes, lookup).
+commit) and `8` (structural contracts) are required, and bits `5`–`7`, `9` and
+`10` are optional (service sessions, terminal fault, wait probes, lookup,
+refusal reasons).
 
 ## 5. Wire framing and schema
 
@@ -752,8 +759,8 @@ fn offer(peer: net.PeerSession, store: Store, done: Stream<i64>) {
 The recipient's cancellable
 `peer.receive_service<A>()` waits for an offer and returns an ordinary actor
 value `A` inside `Result<A, ActorError<Never, Never>>`. An incompatible offer for the requested service fails
-promptly with `ActorError.Refused` (`ServiceError.Incompatible` through
-`std.net.service`). A receive waits past unrelated
+promptly with `ActorError.Refused("incompatible service contract")`
+(`ServiceError.Incompatible` through `std.net.service`). A receive waits past unrelated
 services under ordinary scope cancellation and deadlines. An exact match
 takes priority among queued offers and among pending receives. Unmatched
 offers stay queued and can be received in a different order from publication.

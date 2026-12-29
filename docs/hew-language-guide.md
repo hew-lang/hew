@@ -2328,6 +2328,33 @@ Both actor and supervisor interceptors may wait only through `call.proceed()`.
 A helper or callback that waits also triggers `E_INTERCEPT_WAIT`. Keep the
 policy in actor state, or move work that needs a reply into a receive handler.
 Use `call.refuse(reason)` to finish the delivery without running the handler.
+The caller receives the reason, on this node or another:
+
+```hew
+actor Store {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        if call.handler_name() == "erase" {
+            call.refuse("read-only store")
+        } else {
+            call.proceed()
+        }
+    }
+
+    receive fn erase(key: string) {
+        println(f"erased {key}");
+    }
+}
+
+fn main() {
+    let store = spawn Store;
+    match store.erase("notes") {
+        .Ok(_) => println("erased"),
+        .Err(.Refused(reason)) => println(f"refused: {reason}"),
+        .Err(error) => println(f"{error}"),
+    }
+}
+```
 
 A one-way send written directly in an interceptor uses immediate admission
 when the receiver's declaration never waits for room or when you specify
@@ -7100,7 +7127,7 @@ granting a handle.
 An incompatible lookup returns `LookupError.TypeMismatch` before an
 interceptor or handler runs. For session offers, the receiving peer gives
 priority to an identical contract, followed by the earliest compatible one.
-A mismatch returns `ActorError.Refused` or `ServiceError.Incompatible`.
+A mismatch returns `ActorError.Refused(_)` or `ServiceError.Incompatible`.
 
 The compiler checks the encoded contract used for remote access.
 The descriptor may list up to 256 operations and must fit in 65,408 bytes so the complete offer fits in 64 KiB.

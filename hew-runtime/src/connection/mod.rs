@@ -128,6 +128,8 @@ const HEW_FEATURE_SUPPORTS_WAIT_PROBES: u32 = 1 << 7;
 pub(crate) const HEW_FEATURE_STRUCTURAL_CONTRACTS: u32 = 1 << 8;
 // The peer can acquire and release named grants directly.
 pub(crate) const HEW_FEATURE_LOOKUP: u32 = 1 << 9;
+// The peer reads the reason text after a refused call's status.
+const HEW_FEATURE_REFUSAL_REASONS: u32 = 1 << 10;
 const MAX_REGISTRY_GOSSIP_FLUSH_EVENTS: usize = 64;
 
 /// Ceiling on retry ATTEMPTS for a parked registry-gossip flush (finding:

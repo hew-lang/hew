@@ -1,0 +1,87 @@
+// The reason given to `call.refuse` reaches every kind of caller.
+
+actor Door {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let reason: Option<string> = match call.request {
+            .enter { name } => match name {
+                "guest" => .None,
+                "long" => .Some("é".repeat(5000)),
+                "" => .Some(""),
+                _ => .Some(f"no entry for {name}"),
+            }
+            _ => .None,
+        };
+        if let .Some(text) = reason {
+            return call.refuse(text);
+        }
+        call.proceed()
+    }
+
+    receive fn enter(name: string) -> i64 {
+        name.len()
+    }
+
+    receive gen fn watch(name: string) -> string {
+        yield name;
+    }
+}
+
+supervisor House {
+    child door: Door;
+
+    #[intercept]
+    fn lock<A>(call: Call<A>) -> Outcome<A> {
+        if call.handler_name() == "watch" {
+            return call.refuse("no visitors");
+        }
+        call.proceed()
+    }
+}
+
+fn show(result: Result<i64, ActorError>) {
+    match result {
+        .Ok(length) => println(f"entered: {length}"),
+        .Err(.Refused(reason)) => println(f"refused: '{reason}'"),
+        .Err(error) => println(f"unexpected: {error}"),
+    }
+}
+
+fn main() {
+    let door = spawn Door;
+    show(door.enter("guest"));
+    show(door.enter("bird"));
+    show(door.enter(""));
+    match door.enter("long") {
+        .Err(.Refused(reason)) => println(f"long: {reason.starts_with("éé")} {reason.ends_with("[truncated]")}"),
+        _ => panic("expected a refusal"),
+    }
+    match door.enter("cat") {
+        .Err(error) => println(f"{error}"),
+        _ => panic("expected a refusal"),
+    }
+    scope {
+        let first = fork door.enter("fork one");
+        let second = fork door.enter("fork two");
+        show(await second);
+        show(await first);
+    };
+    select {
+        entered from door.enter("select") => show(entered),
+        after 60s => panic("timed out"),
+    };
+    // One refusal's reason does not outlive its delivery.
+    show(door.enter("guest"));
+    stop(door);
+    stopped(door);
+    let house = spawn House;
+    show(house.door.enter("fox"));
+    let watched = house.door.watch("street");
+    match watched.recv() {
+        .Some(.Err(.Refused(reason))) => println(f"stream: {reason}"),
+        _ => panic("expected a refused stream"),
+    }
+    assert(watched.recv().is_none());
+    stop(house);
+    stopped(house);
+}

@@ -133,8 +133,8 @@
 //! One `#[intercept]` method can inspect each receive delivery around the
 //! handler. It consumes its `Call<Self>` exactly once with `proceed()` or
 //! `refuse(reason)` and returns the resulting `Outcome<Self>`. Supervisor
-//! interceptors wrap child interceptors from the outside in. Refusal is an
-//! actor error for completion calls and does not crash the actor.
+//! interceptors wrap child interceptors from the outside in. Refusal does not
+//! crash the actor: a completion call returns `ActorError.Refused(reason)`.
 //!
 //! Interceptors cover receive handlers, stream starts, and periodic ticks.
 //! Lifecycle hooks, system messages, replies, and stream items bypass them.

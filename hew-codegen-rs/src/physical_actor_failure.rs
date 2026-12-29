@@ -21,6 +21,66 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         call_value(self.builder, function, &args, "failure.field")
     }
 
+    /// The reason a call was refused, charged to the caller. A caller without
+    /// the budget for it gets an empty reason.
+    pub(in crate::physical) fn emit_refusal_reason(
+        &self,
+        snapshot: PointerValue<'ctx>,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let reason =
+            self.failure_call("hew_failure_refusal_reason", pointer.into(), snapshot, None)?;
+        let slot = self.entry_scratch(pointer.into(), "refusal.reason")?;
+        self.builder
+            .build_store(slot, reason)
+            .llvm_ctx("store the refusal reason")?;
+        let descriptor = super::super::managed::ensure_value_layout(
+            self.ctx,
+            self.target_data,
+            self.llvm,
+            self.module,
+            &ResolvedTy::String,
+        )?;
+        let adopt = get_or_declare_external(
+            self.llvm,
+            "hew_failure_try_adopt",
+            self.ctx.bool_type().fn_type(&[pointer.into(); 2], false),
+        )?;
+        let accepted = call_value(
+            self.builder,
+            adopt,
+            &[descriptor.into(), slot.into()],
+            "refusal.adopted",
+        )?
+        .into_int_value();
+        let unaccounted = self
+            .ctx
+            .append_basic_block(self.value, "refusal.unaccounted");
+        let finished = self.ctx.append_basic_block(self.value, "refusal.finished");
+        self.builder
+            .build_conditional_branch(accepted, finished, unaccounted)
+            .llvm_ctx("charge the refusal reason")?;
+        self.builder.position_at_end(unaccounted);
+        let drop = get_or_declare_external(
+            self.llvm,
+            "hew_failure_drop_unaccounted",
+            self.ctx.void_type().fn_type(&[pointer.into(); 2], false),
+        )?;
+        self.builder
+            .build_call(drop, &[descriptor.into(), slot.into()], "")
+            .llvm_ctx("discard the unaccounted reason")?;
+        self.builder
+            .build_store(slot, pointer.const_null())
+            .llvm_ctx("leave the reason empty")?;
+        self.builder
+            .build_unconditional_branch(finished)
+            .llvm_ctx("finish the refusal reason")?;
+        self.builder.position_at_end(finished);
+        self.builder
+            .build_load(pointer, slot, "refusal.value")
+            .llvm_ctx("read the refusal reason")
+    }
+
     pub(in crate::physical) fn option_tags(
         &self,
         ty: &ResolvedTy,

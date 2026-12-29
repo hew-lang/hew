@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1392u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1393u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1392] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1393] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -2644,6 +2644,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1392] = {
      "{\"native\": \"fn hew_failure_free_unaccounted_trace( *mut HewVec)\", "
      "\"wasm32-wasip1\": \"fn hew_failure_free_unaccounted_trace( *mut "
      "HewVec)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_failure_refusal_reason",
+     "{\"native\": \"fn hew_failure_refusal_reason( *const c_void, ) -> *mut "
+     "hew_cabi::string::HewString\", \"wasm32-wasip1\": \"fn "
+     "hew_failure_refusal_reason( *const c_void, ) -> *mut "
+     "hew_cabi::string::HewString\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_failure_snapshot_frame_count",

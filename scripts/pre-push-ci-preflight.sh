@@ -16,15 +16,19 @@ say() { echo "pre-push: $*" >&2; }
 # Git writes "<local ref> <local sha> <remote ref> <remote sha>" for each ref;
 # a deleted ref has an all-zero local sha.
 head=""
+branch=""
 refs=0
 pushed=""
 if [ ! -t 0 ]; then
     pushed="$(cat)"
-    while read -r _ local_sha _; do
+    while read -r _ local_sha remote_ref _; do
         [ -n "$local_sha" ] || continue
         refs=$((refs + 1))
         case "$local_sha" in
-        *[!0]*) head="$local_sha" ;;
+        *[!0]*)
+            head="$local_sha"
+            branch="${remote_ref#refs/heads/}"
+            ;;
         esac
     done <<<"$pushed"
 fi
@@ -32,6 +36,7 @@ if [ "$refs" -gt 0 ] && [ -z "$head" ]; then
     exit 0
 fi
 head="${head:-HEAD}"
+branch="${branch:-$(git symbolic-ref --short -q HEAD || true)}"
 
 # The installed hook is the main checkout's copy, whichever worktree or branch
 # is pushed. Hand over to the branch's own copy, which matches its tools.
@@ -48,22 +53,35 @@ if ! base="$(git merge-base origin/main "$head" 2>/dev/null)"; then
     say "no origin/main to compare with; run \`git fetch origin main\` and re-push."
     exit 1
 fi
-# Work for a release starts from its fix or release branch, not from main.
-# Compare with the closest of them, as the pull request will: the one with the
-# fewest commits to the pushed head, and main on a tie.
+# Check what the pull request adds. Its base is the branch it targets, which
+# for a release's work is a fix or release branch rather than main.
+pr_base=""
+title=""
+if [ -n "$branch" ] && command -v gh >/dev/null 2>&1; then
+    pr="$(gh api "repos/{owner}/{repo}/pulls?head={owner}:$branch&state=open" \
+        --jq '.[0] | select(.) | "\(.base.ref)\t\(.title)"' 2>/dev/null)" || pr=""
+    pr_base="${pr%%$'\t'*}"
+    title="${pr#*$'\t'}"
+fi
 base_ref=origin/main
-best="$(git rev-list --count "$base..$head")"
-for ref in $(git for-each-ref --format='%(refname:short)' \
-    'refs/remotes/origin/v*-fixes' 'refs/remotes/origin/release/*'); do
-    candidate="$(git merge-base "$ref" "$head" 2>/dev/null)" || continue
-    count="$(git rev-list --count "$candidate..$head")"
-    if [ "$count" -lt "$best" ]; then
+if [ -n "$pr_base" ] && git rev-parse -q --verify "origin/$pr_base^{commit}" >/dev/null; then
+    base_ref="origin/$pr_base"
+    base="$(git merge-base "$base_ref" "$head")"
+elif [ -z "$pr_base" ]; then
+    # No pull request yet: main, unless the push is work built on a fix or
+    # release branch, holding nothing from main that the branch lacks. Of
+    # those, the one the head forked from last.
+    for ref in $(git for-each-ref --format='%(refname:short)' \
+        'refs/remotes/origin/v*-fixes' 'refs/remotes/origin/release/*'); do
+        git merge-base --is-ancestor "$base" "$ref" || continue
+        candidate="$(git merge-base "$ref" "$head" 2>/dev/null)" || continue
+        [ "$candidate" != "$base" ] || continue
+        git merge-base --is-ancestor "$base" "$candidate" || continue
         base="$candidate"
         base_ref="$ref"
-        best="$count"
-    fi
-done
-say "commit messages since $base_ref ($(git rev-parse --short "$base")): $best to check"
+    done
+fi
+say "commit messages since $base_ref ($(git rev-parse --short "$base")): $(git rev-list --count "$base..$head") to check"
 python3 scripts/check-commit-msg.py --range "$base..$head"
 
 plan="$(git diff --no-renames --name-only "$base" "$head" |
@@ -110,12 +128,7 @@ for index in "${!pids[@]}"; do
 done
 [ "$failed" -eq 0 ] || exit 1
 
-# CI also checks the pull request's title, which becomes the commit on main.
-title=""
-if command -v gh >/dev/null 2>&1; then
-    title="$(gh api 'repos/{owner}/{repo}/pulls?head={owner}:{branch}&state=open' \
-        --jq '.[0].title // empty' 2>/dev/null)" || title=""
-fi
+# CI also checks the pull request's title, which becomes the squash commit.
 if [ -n "$title" ]; then
     python3 scripts/check-commit-msg.py --title "$title"
 else

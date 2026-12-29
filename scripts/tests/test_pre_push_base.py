@@ -28,10 +28,18 @@ class PrePushBaseTests(unittest.TestCase):
         stubs.mkdir()
         # The preflight's later checks need the workspace; these runs only
         # concern the commit messages, so the tools they call succeed quietly.
-        for tool, code in (("cargo", 0), ("make", 0), ("gh", 1)):
+        for tool in ("cargo", "make"):
             stub = stubs / tool
-            stub.write_text(f"#!/bin/sh\nexit {code}\n")
+            stub.write_text("#!/bin/sh\nexit 0\n")
             stub.chmod(0o755)
+        # `gh` answers the open pull request's base and title, when there is one.
+        self.pull_request = Path(temp.name) / "pull-request"
+        gh = stubs / "gh"
+        gh.write_text(
+            f'#!/bin/sh\n[ -f "{self.pull_request}" ] || exit 1\ncat "{self.pull_request}"\n'
+        )
+        gh.chmod(0o755)
+        self.serial = 0
         self.env = os.environ | {
             "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
             "GIT_CONFIG_GLOBAL": os.devnull,
@@ -62,11 +70,18 @@ class PrePushBaseTests(unittest.TestCase):
         ).stdout.strip()
 
     def commit(self, message: str) -> str:
+        # Distinct dates keep two branches' identical commits apart.
+        self.serial += 1
+        stamp = f"@{1_700_000_000 + self.serial} +0000"
+        self.env["GIT_AUTHOR_DATE"] = self.env["GIT_COMMITTER_DATE"] = stamp
         self.git("commit", "-q", "--allow-empty", "-m", message)
         return self.git("rev-parse", "HEAD")
 
     def publish(self, branch: str) -> None:
         self.git("update-ref", f"refs/remotes/origin/{branch}", "HEAD")
+
+    def open_pull_request(self, base: str) -> None:
+        self.pull_request.write_text(f"{base}\tdocs: note a step\n")
 
     def push(self) -> subprocess.CompletedProcess[str]:
         head = self.git("rev-parse", "HEAD")
@@ -114,6 +129,43 @@ class PrePushBaseTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(bad[:10], result.stderr)
         self.assertIn("since origin/main (", result.stderr)
+
+    def test_a_pull_request_into_main_from_a_fix_tip_checks_the_fix_commits(
+        self,
+    ) -> None:
+        self.fix_branch_with_published_bad_commit()
+        self.git("switch", "-q", "main")
+        self.commit(GOOD)
+        self.publish("main")
+        self.git("switch", "-q", "work")
+        self.open_pull_request("main")
+        result = self.push()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("since origin/main (", result.stderr)
+
+    def test_a_branch_from_main_merging_a_fix_branch_checks_its_commits(
+        self,
+    ) -> None:
+        self.fix_branch_with_published_bad_commit()
+        self.commit(GOOD)
+        self.publish("v0.15.0-fixes")
+        self.git("switch", "-q", "main")
+        self.commit(GOOD)
+        self.publish("main")
+        self.git("switch", "-q", "-c", "back", "main")
+        self.git("merge", "-q", "--no-ff", "-m", GOOD, "v0.15.0-fixes")
+        self.commit(GOOD)
+        result = self.push()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("since origin/main (", result.stderr)
+
+    def test_a_pull_request_into_a_fix_branch_uses_its_base(self) -> None:
+        self.fix_branch_with_published_bad_commit()
+        self.commit(GOOD)
+        self.open_pull_request("v0.15.0-fixes")
+        result = self.push()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("since origin/v0.15.0-fixes (", result.stderr)
 
     def test_main_wins_a_tie(self) -> None:
         self.publish("main")

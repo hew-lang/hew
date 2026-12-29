@@ -305,9 +305,9 @@ minor and the release finishes on its own branch.
 -f merge_method=squash`. Don't arm auto-merge there. After each merge, run
    `gh workflow run ci.yml --ref vX.Y.Z-fixes` and treat a failure as a red
    `main`: fix or revert it first.
-   The pre-push check compares a branch with the closest of `main`, the fix
-   branches and the release branches, so a fix checks only the commits its
-   pull request adds.
+   The pre-push check compares a branch with its open pull request's base,
+   or before there is one, with the fix or release branch it was built on,
+   so a fix checks only the commits its pull request adds.
 4. Bring the fixes back to `main` with a pull request from `vX.Y.Z-fixes`,
    merged with a merge commit, never squashed, whenever it is convenient and
    once more at the final. Nothing comes from `main` into the branch, except a

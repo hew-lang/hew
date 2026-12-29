@@ -27,7 +27,9 @@ if [ ! -t 0 ]; then
         case "$local_sha" in
         *[!0]*)
             head="$local_sha"
-            branch="${remote_ref#refs/heads/}"
+            case "$remote_ref" in
+            refs/heads/*) branch="${remote_ref#refs/heads/}" ;;
+            esac
             ;;
         esac
     done <<<"$pushed"
@@ -58,7 +60,9 @@ fi
 pr_base=""
 title=""
 if [ -n "$branch" ] && command -v gh >/dev/null 2>&1; then
-    pr="$(gh api "repos/{owner}/{repo}/pulls?head={owner}:$branch&state=open" \
+    # A branch name may hold `&` or `#`, so it goes into the query encoded.
+    encoded="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$branch")"
+    pr="$(gh api "repos/{owner}/{repo}/pulls?head={owner}:$encoded&state=open" \
         --jq '.[0] | select(.) | "\(.base.ref)\t\(.title)"' 2>/dev/null)" || pr=""
     pr_base="${pr%%$'\t'*}"
     title="${pr#*$'\t'}"

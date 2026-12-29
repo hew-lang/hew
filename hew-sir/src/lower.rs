@@ -2283,6 +2283,8 @@ struct LoopScope {
     header: BlockId,
     exit: BlockId,
     carried: Vec<BindingId>,
+    /// `var` bindings that still read a caller's loan as the loop starts.
+    borrowed: Vec<BindingId>,
     preserved: BTreeSet<ValueId>,
     scope_floor: usize,
     /// Loans held outside the loop, such as an enclosing match's scrutinee.

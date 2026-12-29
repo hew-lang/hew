@@ -1,9 +1,8 @@
 ### Source changes
 
-- `ActorError.Refused` carries the reason a call was refused. `.Refused =>` in a
-  `match` no longer compiles. Write `.Refused(reason)`, or `.Refused(_)` when the
-  reason does not matter. Code that builds the error passes a string:
-  `ActorError.Refused("denied")`.
+- `ActorError.Refused` carries the reason a call was refused. Code that builds
+  the error passes a string: `ActorError.Refused("denied")`. A `match` on
+  `.Refused` still compiles; write `.Refused(reason)` to read the reason.
 
 ### Behaviour changes
 

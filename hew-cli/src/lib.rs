@@ -3537,8 +3537,19 @@ fn cmd_version(args: args::VersionArgs) {
 
 /// `hew env`: print the resolved package-manager environment, one
 /// `NAME=value` line per variable, `(default)` appended when the variable
-/// itself is unset and a compiled-in default is in effect.
-fn cmd_env() {
+/// itself is unset and a compiled-in default is in effect. With
+/// `--link-args`, print the host's runtime link arguments instead.
+fn cmd_env(args: args::EnvArgs) {
+    if args.link_args {
+        match link::host_link_args() {
+            Ok(link_args) => println!("{}", link_args.join(" ")),
+            Err(error) => {
+                eprintln!("hew: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let hew_home = hew_pkg::config::hew_home();
     let hew_home_set = std::env::var("HEW_HOME").is_ok();
     println!(

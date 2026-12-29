@@ -867,7 +867,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_process_signalled", Some(Abi::Scalar("pb", "")), None),
     ("hew_process_start", Some(Abi::Scalar("ppiiip", "")), None),
     ("hew_process_start_shell", Some(Abi::Scalar("pp", "")), None),
-    ("hew_process_start_with_options", Some(Abi::Scalar("ppiiibppbpp", "")), None),
+    ("hew_process_start_with_options", Some(Abi::Scalar("ppiiibppbpbp", "")), None),
     ("hew_process_status", Some(Abi::Scalar("pl", "")), None),
     ("hew_process_take_pipe", Some(Abi::Scalar("pip", "")), None),
     ("hew_process_wait_error", Some(Abi::Scalar("pi", "")), None),

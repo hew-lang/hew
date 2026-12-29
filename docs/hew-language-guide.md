@@ -5516,7 +5516,7 @@ fn main() {
 }
 ```
 
-`std.iter` builds lazy adapters (`map`, `filter`, `take`, `skip`) over any `Iterator`; terminal helpers (`fold`, `count`, `collect`, `any`, `all`, `sum`, `product`) drive an adapter chain to completion. Drive a `Vec<T>` through the lazy surface via `v.iter()` (takes an independent snapshot, keeping `v` live) or `v.into_iter()` (accepts ownership, copying an ordinary `v` if it is reused).
+`std.iter` builds lazy adapters (`map`, `filter`, `take`, `skip`) over any `Iterator`; terminal helpers (`fold`, `count`, `collect`, `any`, `all`, `sum`, `product`) drive an adapter chain to completion. Drive a `Vec<T>` through the lazy surface via `v.iter()` (takes an independent snapshot, keeping `v` live) or `v.into_iter()` (accepts ownership, copying an ordinary `v` if it is reused). A range becomes an iterator the same way: `iter.sum((1..=100).into_iter())`.
 
 A `VecIter` holds the vector and its own positions at both ends. Creating
 a cursor takes constant time. A step from either end moves the element when

@@ -37,6 +37,9 @@ pub struct HewProcess {
 struct ChildState {
     child: std::process::Child,
     status: Option<ExitStatus>,
+    /// The child leads a process group that ends with it.
+    #[cfg(unix)]
+    group: bool,
     #[cfg(windows)]
     output: [Option<std::fs::File>; 2],
 }
@@ -64,6 +67,78 @@ fn terminating_signal(status: ExitStatus) -> Option<i32> {
 fn status_number(status: ExitStatus) -> i64 {
     terminating_signal(status)
         .map_or_else(|| i64::from(status.code().unwrap_or_default()), i64::from)
+}
+
+impl ChildState {
+    #[cfg(not(unix))]
+    fn try_reap(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    #[cfg(not(unix))]
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.child.kill()
+    }
+
+    /// Reap the child if it has exited. The rest of its group is killed first:
+    /// until the reap, the child's ID still names the group.
+    #[cfg(unix)]
+    fn try_reap(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        if self.group {
+            if !self.exited()? {
+                return Ok(None);
+            }
+            // Fails when the exited child was the only member.
+            let _ = self.signal(libc::SIGKILL);
+        }
+        self.child.try_wait()
+    }
+
+    #[cfg(unix)]
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.signal(libc::SIGKILL)
+    }
+
+    /// Whether the unreaped child has exited, leaving it unreaped.
+    #[cfg(unix)]
+    fn exited(&self) -> std::io::Result<bool> {
+        // SAFETY: all-zero is a valid `siginfo_t`, and its zero `si_pid` is
+        // what `waitid` leaves when no child has changed state.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        #[allow(trivial_numeric_casts, reason = "FreeBSD's `id_t` is wider than `u32`")]
+        let id = self.child.id() as libc::id_t;
+        // SAFETY: `info` is writable, and the ID names this unreaped child.
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                id,
+                &raw mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if result != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: a successful `waitid` initialized `info`.
+        Ok(unsafe { info.si_pid() } != 0)
+    }
+
+    /// Signal the unreaped child, and its group if it leads one.
+    #[cfg(unix)]
+    fn signal(&self, signal: libc::c_int) -> std::io::Result<()> {
+        let pid = libc::pid_t::try_from(self.child.id())
+            .map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
+        // SAFETY: the child is unreaped, so its ID still names it and its group.
+        if unsafe { libc::kill(if self.group { -pid } else { pid }, signal) } == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        // macOS refuses to signal a group whose only member has exited.
+        if self.group && self.exited()? {
+            return Ok(());
+        }
+        Err(error)
+    }
 }
 
 /// Copy and validate a managed command or argument at the OS boundary.
@@ -96,7 +171,7 @@ impl HewProcess {
     fn poll(&self) -> std::io::Result<Option<ExitStatus>> {
         let mut state = self.state.lock_or_recover();
         if state.status.is_none() {
-            state.status = state.child.try_wait()?;
+            state.status = state.try_reap()?;
         }
         Ok(state.status)
     }
@@ -108,7 +183,7 @@ impl HewProcess {
         if state.status.is_some() {
             return;
         }
-        let kill_error = state.child.kill().err();
+        let kill_error = state.kill().err();
         match state.child.wait() {
             Ok(status) => state.status = Some(status),
             Err(wait_error) => crate::set_last_error(match kill_error {
@@ -233,7 +308,7 @@ pub unsafe extern "C" fn hew_process_start(
     };
     let mut command = Command::new(&program);
     command.args(args);
-    spawn_child(command, &program, stdin, stdout, stderr, CONTEXT)
+    spawn_child(command, &program, stdin, stdout, stderr, false, CONTEXT)
 }
 
 /// Start a child with per-child environment and working-directory options.
@@ -241,7 +316,9 @@ pub unsafe extern "C" fn hew_process_start(
 /// `inherit` preserves the parent's environment when true; otherwise the child
 /// starts with an empty environment. Parallel `names` and `values` vectors apply
 /// bindings in order (last wins, using the host's name comparison). `has_cwd`
-/// distinguishes inheritance from an explicit `cwd`. No parent state changes.
+/// distinguishes inheritance from an explicit `cwd`. `group` starts the child
+/// as the leader of a new process group, which ends with it; Windows refuses
+/// it. No parent state changes.
 /// Validation diagnostics never include environment values.
 ///
 /// Returns the same owned handle as [`hew_process_start`], or null with a
@@ -263,6 +340,7 @@ pub unsafe extern "C" fn hew_process_start_with_options(
     values: *mut HewVec,
     has_cwd: bool,
     cwd: *const HewString,
+    group: bool,
 ) -> *mut HewProcess {
     const CONTEXT: &str = "hew_process_start_with_options";
     crate::file_io::clear_file_io_error();
@@ -309,7 +387,16 @@ pub unsafe extern "C" fn hew_process_start_with_options(
         }
         command.current_dir(cwd);
     }
-    spawn_child(command, &program, stdin, stdout, stderr, CONTEXT)
+    #[cfg(unix)]
+    if group {
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    }
+    #[cfg(not(unix))]
+    if group {
+        crate::set_last_error(format!("{CONTEXT}: this system has no process groups"));
+        return std::ptr::null_mut();
+    }
+    spawn_child(command, &program, stdin, stdout, stderr, group, CONTEXT)
 }
 
 /// Start a captured shell command without waiting for it to finish.
@@ -330,7 +417,7 @@ pub unsafe extern "C" fn hew_process_start_shell(command: *const HewString) -> *
     let Some(command) = (unsafe { process_input(command, CONTEXT) }) else {
         return std::ptr::null_mut();
     };
-    spawn_child(shell_command(&command), &command, 1, 2, 2, CONTEXT)
+    spawn_child(shell_command(&command), &command, 1, 2, 2, false, CONTEXT)
 }
 
 fn spawn_child(
@@ -339,6 +426,11 @@ fn spawn_child(
     stdin: i32,
     stdout: i32,
     stderr: i32,
+    #[cfg_attr(
+        not(unix),
+        expect(unused_variables, reason = "refused before the spawn")
+    )]
+    group: bool,
     context: &str,
 ) -> *mut HewProcess {
     #[cfg(windows)]
@@ -397,6 +489,8 @@ fn spawn_child(
                 state: std::sync::Mutex::new(ChildState {
                     child,
                     status: None,
+                    #[cfg(unix)]
+                    group,
                     #[cfg(windows)]
                     output,
                 }),
@@ -658,18 +752,7 @@ pub unsafe extern "C" fn hew_process_signal(proc: *mut HewProcess, force: bool) 
         return 0;
     }
     #[cfg(unix)]
-    let result = {
-        let Ok(pid) = libc::pid_t::try_from(state.child.id()) else {
-            return libc::EINVAL;
-        };
-        let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
-        // SAFETY: the child is unreaped, so its ID still names it.
-        if unsafe { libc::kill(pid, signal) } == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
-        }
-    };
+    let result = state.signal(if force { libc::SIGKILL } else { libc::SIGTERM });
     #[cfg(not(unix))]
     let result = {
         let _ = force;
@@ -802,6 +885,7 @@ mod tests {
                 values,
                 cwd.is_some(),
                 directory.as_ptr(),
+                false,
             );
             for vector in [args, names, values] {
                 crate::vec::hew_vec_free(vector);
@@ -844,6 +928,7 @@ mod tests {
                 std::ptr::null_mut(),
                 false,
                 std::ptr::null(),
+                false,
             )
             .is_null());
             assert!(read_last_error().contains("lengths differ"));

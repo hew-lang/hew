@@ -174,7 +174,13 @@ runtime it would silently take over the runtime's own copy.
 Objects built with `--emit-obj --export-c` are linked by you, so you choose
 the runtime. Link with `libhew.a` for a self-contained library, or with
 `libhew.so.<version>` to share one runtime among several Hew-built
-libraries in a process.
+libraries in a process. `hew env --link-args` prints the path of the static
+runtime and the system libraries it uses:
+
+```sh
+hew build shipping.hew --emit-obj -o shipping.o
+cc checkout.c shipping.o $(hew env --link-args) -o checkout
+```
 
 ## Design notes
 

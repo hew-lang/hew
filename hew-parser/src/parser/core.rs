@@ -318,8 +318,47 @@ impl<'src> Parser<'src> {
         }
     }
 
-    pub(crate) fn expect_arm_separator(&mut self, body_is_block: bool) {
-        if body_is_block {
+    /// Report an arm written `pattern => x += 1` and skip the assignment, so
+    /// the arms after it still parse.
+    fn refuse_assignment_arm(&mut self, body_start: usize) -> bool {
+        use crate::diagnostic::{Applicability, DiagnosticFix, TextEdit};
+        let operator = self.peek_span();
+        if !self.eat(&Token::Equal) && self.parse_compound_assign_op().is_none() {
+            return false;
+        }
+        let fixes = self
+            .parse_expr()
+            .map(|(_, value)| {
+                let mut fix = DiagnosticFix::replace(
+                    "Put the assignment in braces",
+                    body_start..body_start,
+                    "{ ",
+                    Applicability::MachineApplicable,
+                );
+                fix.edits.push(TextEdit {
+                    span: (value.end..value.end).into(),
+                    new_text: "; }".to_string(),
+                });
+                fix
+            })
+            .into_iter()
+            .collect();
+        self.push_error(ParseError {
+            fixes,
+            message: "an assignment is a statement, not the value of an arm".to_string(),
+            span: operator,
+            hint: Some("put it in braces, as in `{ total += 1; }`".to_string()),
+            severity: Severity::Error,
+            kind: ParseDiagnosticKind::Other,
+        });
+        true
+    }
+
+    /// `body_start` is where the arm's body begins.
+    pub(crate) fn expect_arm_separator(&mut self, body_is_block: bool, body_start: usize) {
+        if !body_is_block && self.refuse_assignment_arm(body_start) {
+            self.eat(&Token::Comma);
+        } else if body_is_block {
             self.eat(&Token::Comma);
             self.refuse_mark_after_body();
         } else if self.peek() == Some(&Token::RightBrace) || self.eat(&Token::Comma) {

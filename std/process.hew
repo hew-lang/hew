@@ -559,6 +559,23 @@ pub fn inherited_options() -> SpawnOptions {
 /// and any environment variables added by the child follow the host's rules;
 /// clearing inheritance is not a sandbox.
 pub fn start_with_options(command: Command, options: SpawnOptions) -> Result<Child, ProcessError> {
+    launch(command, options, false)
+}
+
+/// Launch as `start_with_options` does, in a new process group, so that the
+/// child ends together with every process it started.
+///
+/// `terminate` and `kill` reach the whole group. When the child itself exits,
+/// waiting for it or releasing it kills the rest of the group; a process that
+/// moved to a group of its own is not reached. Ctrl-C in a terminal goes to
+/// this program alone, and a child that reads the terminal is suspended.
+///
+/// Windows has no process groups, so this returns `LaunchFailed` there.
+pub fn start_group(command: Command, options: SpawnOptions) -> Result<Child, ProcessError> {
+    launch(command, options, true)
+}
+
+fn launch(command: Command, options: SpawnOptions, group: bool) -> Result<Child, ProcessError> {
     let (inherit, bindings) = match options.environment {
         Environment.Inherit(bindings) => (true, bindings),
         Environment.Clear(bindings) => (false, bindings),
@@ -586,11 +603,11 @@ pub fn start_with_options(command: Command, options: SpawnOptions) -> Result<Chi
     };
     unsafe {
         hew_clear_error();
-        let handle = hew_process_start_with_options(command.program, command.args, stdio_mode(command.stdin), stdio_mode(command.stdout), stdio_mode(command.stderr), inherit, names, values, has_cwd, cwd);
+        let handle = hew_process_start_with_options(command.program, command.args, stdio_mode(command.stdin), stdio_mode(command.stdout), stdio_mode(command.stderr), inherit, names, values, has_cwd, cwd, group);
         if hew_process_is_valid(handle) {
             .Ok(Child { handle })
         } else {
-            let error = last_process_error(f"process.start_with_options: could not launch {command.program}");
+            let error = last_process_error(f"process: could not launch {command.program}");
             hew_process_drop(handle);
             .Err(error)
         }
@@ -620,7 +637,7 @@ extern "C" {
     #[runtime_capability(ambient)]
     fn hew_process_start(program: string, args: Vec<string>, stdin: i32, stdout: i32, stderr: i32) -> ChildHandle;
     #[runtime_capability(ambient)]
-    fn hew_process_start_with_options(program: string, args: Vec<string>, stdin: i32, stdout: i32, stderr: i32, inherit: bool, names: Vec<string>, values: Vec<string>, has_cwd: bool, cwd: string) -> ChildHandle;
+    fn hew_process_start_with_options(program: string, args: Vec<string>, stdin: i32, stdout: i32, stderr: i32, inherit: bool, names: Vec<string>, values: Vec<string>, has_cwd: bool, cwd: string, group: bool) -> ChildHandle;
     #[runtime_capability(resource_operation)]
     fn hew_process_is_valid(child: ChildHandle) -> bool;
     #[runtime_capability(resource_operation)]

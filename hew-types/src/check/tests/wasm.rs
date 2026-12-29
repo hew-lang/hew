@@ -375,6 +375,11 @@ fn main() {
                 "Process execution operations",
             ),
             (
+                "std.process",
+                "process.start_group(process.command(\"true\", Vec.new()), process.inherited_options())",
+                "Process execution operations",
+            ),
+            (
                 "std.net.smtp",
                 "smtp.connect(\"127.0.0.1\", 25, \"\", \"\")",
                 "std.net.smtp operations",

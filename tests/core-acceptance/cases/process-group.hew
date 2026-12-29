@@ -1,0 +1,28 @@
+import std.process;
+import std.stream;
+
+// Each shell leaves a `sleep` holding the output pipe open. Reading to the end
+// therefore finishes only once the whole group has gone.
+fn shell(script: string) -> process.Child fails process.ProcessError {
+    let command = process.Command { program: "sh", args: ["-c", script], stdin: .Null, stdout: .Piped, stderr: .Inherit };
+    process.start_group(command, process.inherited_options())?
+}
+
+fn main() fails process.ProcessError {
+    let killed = shell("sleep 1000 & echo ready; wait")?;
+    var output = killed.stdout()?;
+    output.next().expect("output").expect("read");
+    killed.kill()?;
+    println(f"killed group closed its output: {output.next().is_none()}");
+    println(f"{killed.wait()?:?}");
+    let exits = shell("sleep 1000 & echo ready; exit 3")?;
+    var left = exits.stdout()?;
+    left.next().expect("output").expect("read");
+    println(f"{exits.wait()?:?}");
+    println(f"group ended with its leader: {left.next().is_none()}");
+    let released = shell("sleep 1000 & echo ready; wait")?;
+    var last = released.stdout()?;
+    last.next().expect("output").expect("read");
+    released.close();
+    println(f"release ended the group: {last.next().is_none()}");
+}

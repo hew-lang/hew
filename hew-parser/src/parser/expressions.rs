@@ -1711,7 +1711,7 @@ impl Parser<'_> {
                         } else {
                             self.parse_expr()?
                         };
-                        self.expect_arm_separator(body_looks_like_block);
+                        self.expect_arm_separator(body_looks_like_block, body.1.start);
                         timeout = Some(Box::new(TimeoutClause {
                             duration: Box::new(duration),
                             body: Box::new(body),

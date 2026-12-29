@@ -1,0 +1,167 @@
+// A generic function hands a generator whose frame holds `T` to a task, a
+// select arm or an actor. Each instance of the function decides whether
+// that generator is Send; these instances hold Send types only.
+actor Sink {
+    receive fn run(job: fn[send, once]() -> i64) -> i64 {
+        job()
+    }
+}
+
+gen fn hold<T>(x: T) -> i64 {
+    let _k = x;
+    yield 1;
+}
+
+fn fork_call<T>(x: T) -> i64 {
+    let g = hold(x);
+    let t = fork {
+        var s: i64 = 0;
+        for v in g { s += v; }
+        s
+    };
+    await t
+}
+
+fn fork_block<T>(x: T) -> i64 {
+    let g = gen { let _k = x; yield 2; };
+    let t = fork {
+        var s: i64 = 0;
+        for v in g { s += v; }
+        s
+    };
+    await t
+}
+
+fn fork_tuple<T>(x: T) -> i64 {
+    let pair = (hold(x), 3);
+    let t = fork {
+        let (g, n) = pair;
+        var s: i64 = n;
+        for v in g { s += v; }
+        s
+    };
+    await t
+}
+
+fn fork_in_closure<T>(x: T) -> i64 {
+    let g = hold(x);
+    let go = move || {
+        let t = fork {
+            var s: i64 = 4;
+            for v in g { s += v; }
+            s
+        };
+        await t
+    };
+    go()
+}
+
+fn ship<T>(sink: Sink, x: T) -> i64 {
+    let g = hold(x);
+    let sent = sink.run(move || {
+        var s: i64 = 5;
+        for v in g { s += v; }
+        s
+    });
+    match sent {
+        .Ok(v) => v,
+        .Err(_) => 0,
+    }
+}
+
+fn lambda_actor<T>(x: T) -> i64 {
+    let g = hold(x);
+    let a = actor move |n: i64| -> i64 {
+        match g.next() {
+            .Some(v) => v + n,
+            .None => n,
+        }
+    };
+    match a(6) {
+        .Ok(v) => v,
+        .Err(_) => 0,
+    }
+}
+
+actor Keep {
+    let g: Generator<i64, ()>;
+    receive fn total() -> i64 {
+        12
+    }
+}
+
+actor Eat {
+    receive fn take(g: Generator<i64, ()>) -> i64 {
+        var s: i64 = 12;
+        for v in g { s += v; }
+        s
+    }
+}
+
+fn sum<G: Iterator<Item = i64>>(consume g: G) -> i64 {
+    var s: i64 = 10;
+    for v in g { s += v; }
+    s
+}
+
+fn in_scope<T>(x: T) -> i64 {
+    let g = hold(x);
+    scope {
+        let t = fork {
+            var s: i64 = 8;
+            for v in g { s += v; }
+            s
+        };
+        await t
+    }
+}
+
+fn nested_generator<T>(x: T) -> i64 {
+    let inner = hold(x);
+    let outer = gen { for v in inner { yield v; } };
+    let t = fork {
+        var s: i64 = 9;
+        for v in outer { s += v; }
+        s
+    };
+    await t
+}
+
+fn selected<T>(x: T) -> i64 {
+    let g = hold(x);
+    select {
+        v from sum(g) => v,
+        after 5s => 0,
+    }
+}
+
+fn actor_field<T>(x: T) -> i64 {
+    let keep = spawn Keep { g: hold(x) };
+    match keep.total() {
+        .Ok(v) => v,
+        .Err(_) => 0,
+    }
+}
+
+fn actor_message<T>(eat: Eat, x: T) -> i64 {
+    match eat.take(hold(x)) {
+        .Ok(v) => v,
+        .Err(_) => 0,
+    }
+}
+
+fn main() {
+    println(fork_call(5));
+    println(fork_block("text"));
+    println(fork_tuple(1.5));
+    println(fork_in_closure(true));
+    let sink = spawn Sink;
+    println(ship(sink, 7));
+    println(lambda_actor(8));
+    println(in_scope(9));
+    println(nested_generator(10));
+    println(selected(11));
+    println(actor_field(12));
+    let eat = spawn Eat;
+    println(actor_message(eat, 13));
+}

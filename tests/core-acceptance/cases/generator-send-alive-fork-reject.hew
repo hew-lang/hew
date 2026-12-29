@@ -1,0 +1,291 @@
+// Each generator keeps a value that is not Send alive at a `yield`, and
+// a `fork` task needs it to be Send.
+#[resource]
+type Local {
+    r: Rc<i64>;
+}
+
+impl Local {
+    fn close(consume self) {}
+}
+
+trait Peek {
+    fn peek(self) -> i64;
+}
+
+impl Peek for Local {
+    fn peek(self) -> i64 {
+        self.r.get()
+    }
+}
+
+fn local(n: i64) -> Local {
+    Local { r: Rc.new(n) }
+}
+
+fn locals() -> Vec<Local> {
+    var all: Vec<Local> = Vec.new();
+    all.push(local(1));
+    all
+}
+
+fn eat(consume l: Local) -> i64 {
+    l.r.get()
+}
+
+fn eat_dyn(consume d: dyn Peek) -> i64 {
+    d.peek()
+}
+
+fn look(l: Local) -> i64 {
+    l.r.get()
+}
+
+fn maybe(l: Local) -> Option<i64> {
+    if l.r.get() > 100 { .Some(1) } else { .None }
+}
+
+fn some_local() -> Option<Local> {
+    .Some(local(1))
+}
+
+fn both(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn flag() -> bool {
+    true
+}
+
+
+// Moved before the loop and stored again after the yield.
+gen fn loop_store() -> i64 {
+    var l = local(1);
+    let _n = eat(l);
+    for i in 0..3 {
+        yield i;
+        l = local(i);
+    }
+}
+
+// Moved, then stored again on one branch.
+gen fn branch_store() -> i64 {
+    var l = local(1);
+    let _n = eat(l);
+    if flag() {
+        l = local(2);
+    }
+    yield 1;
+}
+
+// Moved on one branch only.
+gen fn branch_move() -> i64 {
+    let l = local(1);
+    if !flag() {
+        let _n = eat(l);
+    }
+    yield 1;
+}
+
+// Moved in one match arm only.
+gen fn match_move() -> i64 {
+    let l = local(1);
+    match flag() {
+        false => {
+            let _n = eat(l);
+        }
+        true => {}
+    }
+    yield 1;
+}
+
+// Moved on the path that returns early.
+gen fn early_return() -> i64 {
+    let l = local(1);
+    if !flag() {
+        let _n = eat(l);
+        return;
+    }
+    yield 1;
+}
+
+// A temporary of the statement the yield is inside.
+gen fn operand_temp() -> i64 {
+    let n = look(local(1)) + {
+        yield 1;
+        2
+    };
+    yield n;
+}
+
+// A temporary of an argument of an outer call.
+gen fn nested_call_temp() -> i64 {
+    let n = both(look(local(1)), {
+        yield 1;
+        2
+    });
+    yield n;
+}
+
+// A temporary on the left of `??`.
+gen fn coalesce_temp() -> i64 {
+    let n = maybe(local(1)) ?? {
+        yield 1;
+        2
+    };
+    yield n;
+}
+
+// A temporary of a match scrutinee.
+gen fn match_temp() -> i64 {
+    let n = match look(local(3)) {
+        3 => {
+            yield 1;
+            2
+        }
+        _ => 3,
+    };
+    yield n;
+}
+
+// A temporary of the yielded value.
+gen fn yield_temp() -> i64 {
+    yield look(local(1));
+    yield 2;
+}
+
+// A value a deferred body reads.
+gen fn defer_owner() -> i64 {
+    let l = local(1);
+    defer {
+        let _n = look(l);
+    }
+    yield 1;
+}
+
+// A closure that owns the value, called on one branch.
+gen fn closure_owner() -> i64 {
+    let l = local(1);
+    let c = move || eat(l);
+    if !flag() {
+        let _n = c();
+    }
+    yield 1;
+}
+
+// A trait object that owns the value, moved on one branch.
+gen fn dyn_owner() -> i64 {
+    let d: dyn Peek = local(1);
+    if !flag() {
+        let _n = eat_dyn(d);
+    }
+    yield 1;
+}
+
+// A pattern binding moved on one branch.
+gen fn pattern_binding() -> i64 {
+    if let .Some(l) = some_local() {
+        if !flag() {
+            let _n = eat(l);
+        }
+        yield 1;
+    }
+}
+
+// The iterator of the loop around the yield.
+gen fn loop_cursor() -> i64 {
+    for l in locals() {
+        yield look(l);
+    }
+}
+
+// A parameter moved on one branch only.
+gen fn parameter(consume l: Local) -> i64 {
+    if !flag() {
+        let _n = eat(l);
+    }
+    yield 1;
+}
+
+fn main() {
+    let g_loop_store = loop_store();
+    let t_loop_store = fork {
+        for _v in g_loop_store {}
+    };
+    let _ = await t_loop_store;
+    let g_branch_store = branch_store();
+    let t_branch_store = fork {
+        for _v in g_branch_store {}
+    };
+    let _ = await t_branch_store;
+    let g_branch_move = branch_move();
+    let t_branch_move = fork {
+        for _v in g_branch_move {}
+    };
+    let _ = await t_branch_move;
+    let g_match_move = match_move();
+    let t_match_move = fork {
+        for _v in g_match_move {}
+    };
+    let _ = await t_match_move;
+    let g_early_return = early_return();
+    let t_early_return = fork {
+        for _v in g_early_return {}
+    };
+    let _ = await t_early_return;
+    let g_operand_temp = operand_temp();
+    let t_operand_temp = fork {
+        for _v in g_operand_temp {}
+    };
+    let _ = await t_operand_temp;
+    let g_nested_call_temp = nested_call_temp();
+    let t_nested_call_temp = fork {
+        for _v in g_nested_call_temp {}
+    };
+    let _ = await t_nested_call_temp;
+    let g_coalesce_temp = coalesce_temp();
+    let t_coalesce_temp = fork {
+        for _v in g_coalesce_temp {}
+    };
+    let _ = await t_coalesce_temp;
+    let g_match_temp = match_temp();
+    let t_match_temp = fork {
+        for _v in g_match_temp {}
+    };
+    let _ = await t_match_temp;
+    let g_yield_temp = yield_temp();
+    let t_yield_temp = fork {
+        for _v in g_yield_temp {}
+    };
+    let _ = await t_yield_temp;
+    let g_defer_owner = defer_owner();
+    let t_defer_owner = fork {
+        for _v in g_defer_owner {}
+    };
+    let _ = await t_defer_owner;
+    let g_closure_owner = closure_owner();
+    let t_closure_owner = fork {
+        for _v in g_closure_owner {}
+    };
+    let _ = await t_closure_owner;
+    let g_dyn_owner = dyn_owner();
+    let t_dyn_owner = fork {
+        for _v in g_dyn_owner {}
+    };
+    let _ = await t_dyn_owner;
+    let g_pattern_binding = pattern_binding();
+    let t_pattern_binding = fork {
+        for _v in g_pattern_binding {}
+    };
+    let _ = await t_pattern_binding;
+    let g_loop_cursor = loop_cursor();
+    let t_loop_cursor = fork {
+        for _v in g_loop_cursor {}
+    };
+    let _ = await t_loop_cursor;
+    let g_parameter = parameter(local(1));
+    let t_parameter = fork {
+        for _v in g_parameter {}
+    };
+    let _ = await t_parameter;
+}

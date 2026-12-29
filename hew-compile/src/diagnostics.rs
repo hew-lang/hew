@@ -265,10 +265,13 @@ impl FrontendDiagnostic {
         let note_sources = diagnostic
             .notes
             .iter()
-            .map(|(_, _, source_module)| {
-                source_module
-                    .as_deref()
-                    .and_then(|module| module_source_map.source(module))
+            .map(|(_, _, source_module)| match source_module.as_deref() {
+                Some(hew_types::error::ROOT_NOTE_SOURCE) => Some((
+                    Arc::clone(&module_source_map.root_source),
+                    module_source_map.root_filename.clone(),
+                )),
+                Some(module) => module_source_map.source(module),
+                None => None,
             })
             .collect();
         Self {

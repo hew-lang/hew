@@ -1,0 +1,24 @@
+// The closure gives its capture to the generator, so a second call has
+// nothing left to give.
+#[resource]
+type R {
+    n: i64;
+}
+
+impl R {
+    fn close(consume self) {}
+}
+
+fn eat(consume r: R) -> i64 {
+    r.n
+}
+
+fn main() {
+    let r = R { n: 1 };
+    let f = move || {
+        let g = gen { yield eat(r); };
+        for x in g { println(x); }
+    };
+    f();
+    f();
+}

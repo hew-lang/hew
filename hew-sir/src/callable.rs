@@ -282,7 +282,7 @@ pub fn verify_callable_coercion(
     if source_caps.call > target_caps.call || (!source_caps.clone && target_caps.clone) {
         return Err("callable coercion invents an invocation or Clone capability".into());
     }
-    if target_caps.send && !source_caps.send {
+    if target_caps.send && !source_caps.send && !instance_captures_are_send(source, facts) {
         return Err("callable coercion invents Send".into());
     }
     if source_caps.wait == hew_types::CallableWait::Suspends
@@ -315,6 +315,23 @@ pub fn verify_callable_coercion(
         return Err(CoercionRefusal::linear_erasure(source, target));
     }
     Ok(())
+}
+
+/// Whether every capture of the closure `source` is `Send` in this instance.
+///
+/// A closure in a generic function that captures a generator whose frame
+/// holds a type parameter is written without `send`: the checker proves it
+/// for each instance of the function, and the facts of the instantiated
+/// captures carry that proof here.
+fn instance_captures_are_send(source: &ResolvedTy, facts: &TypeFactTable) -> bool {
+    let ResolvedTy::Closure { captures, .. } = source.callable_body() else {
+        return false;
+    };
+    captures.iter().all(|capture| {
+        facts
+            .get(&TypeInstanceKey(capture.clone()))
+            .is_some_and(|row| row.send == hew_types::SendFact::Known(true))
+    })
 }
 
 /// Verify a generator view that retains its producer and exact output owners.
@@ -711,6 +728,100 @@ mod tests {
         }
         assert!(verify_callable_coercion(&source, &wrong_result, service.rows()).is_err());
     }
+    /// A closure written without `send` over `captures`, and the same
+    /// closure as a `send` callable.
+    fn local_closure_and_send_target(captures: Vec<ResolvedTy>) -> (ResolvedTy, ResolvedTy) {
+        let capabilities = CallableCapabilities {
+            send: false,
+            wait: hew_types::CallableWait::Omitted,
+            call: CallableCallMode::Once,
+            clone: false,
+        };
+        let source = ResolvedTy::Closure {
+            params: vec![],
+            ret: Box::new(ResolvedTy::I64),
+            captures,
+            capabilities,
+        };
+        let target = ResolvedTy::Function {
+            params: vec![],
+            ret: Box::new(ResolvedTy::I64),
+            capabilities: CallableCapabilities {
+                send: true,
+                ..capabilities
+            },
+        };
+        (source, target)
+    }
+
+    fn generator_of_i64() -> ResolvedTy {
+        ResolvedTy::Generator {
+            yields: Box::new(ResolvedTy::I64),
+            returns: Box::new(ResolvedTy::Unit),
+            producers: Vec::new(),
+        }
+    }
+
+    /// The fact rows for a coercion of a closure over `captures`, with each
+    /// capture's `Send` set as the checker proved it for the instance.
+    fn rows_with_capture_send(
+        source: &ResolvedTy,
+        target: &ResolvedTy,
+        captures: &[(ResolvedTy, bool)],
+    ) -> TypeFactTable {
+        let mut service = TypeFactService::new(TypeFactContext::default(), TypeFactTable::new());
+        service.require(source).unwrap();
+        service.require(target).unwrap();
+        let mut rows = service.rows().clone();
+        for (capture, send) in captures {
+            rows.get_mut(&TypeInstanceKey(capture.clone()))
+                .expect("a closure's captures have rows")
+                .send = hew_types::SendFact::Known(*send);
+        }
+        rows
+    }
+
+    #[test]
+    fn a_closure_over_a_local_capture_is_not_coerced_to_send() {
+        let rc = ResolvedTy::named_builtin(hew_types::BuiltinType::Rc, vec![ResolvedTy::I64]);
+        let (source, target) = local_closure_and_send_target(vec![rc.clone()]);
+        let rows = rows_with_capture_send(&source, &target, &[(rc, false)]);
+        assert!(verify_callable_coercion(&source, &target, &rows).is_err());
+    }
+
+    #[test]
+    fn a_closure_over_a_capture_with_no_facts_is_not_coerced_to_send() {
+        let generator = generator_of_i64();
+        let (source, target) = local_closure_and_send_target(vec![generator.clone()]);
+        let mut rows = rows_with_capture_send(&source, &target, &[(generator.clone(), true)]);
+        rows.remove(&TypeInstanceKey(generator));
+        assert!(verify_callable_coercion(&source, &target, &rows).is_err());
+    }
+
+    #[test]
+    fn a_closure_over_a_send_generator_is_coerced_to_send() {
+        let generator = generator_of_i64();
+        let (source, target) = local_closure_and_send_target(vec![generator.clone()]);
+        let rows = rows_with_capture_send(&source, &target, &[(generator, true)]);
+        assert!(verify_callable_coercion(&source, &target, &rows).is_ok());
+    }
+
+    #[test]
+    fn a_closure_over_a_send_closure_of_a_generator_is_coerced_to_send() {
+        let generator = generator_of_i64();
+        let (inner, _) = local_closure_and_send_target(vec![generator.clone()]);
+        let (source, target) = local_closure_and_send_target(vec![inner.clone()]);
+        let rows = rows_with_capture_send(
+            &source,
+            &target,
+            &[(generator, true), (inner.clone(), true)],
+        );
+        assert!(verify_callable_coercion(&source, &target, &rows).is_ok());
+        // The inner closure's own row decides, not its captures' rows.
+        let rows = rows_with_capture_send(&source, &target, &[(inner, false)]);
+        assert!(verify_callable_coercion(&source, &target, &rows).is_err());
+    }
+
     fn counter_body(module: &SemModule) -> crate::SemFunction {
         use crate::{
             BlockArg, BlockId, BoundaryDecision, BoundaryOperand, Operand, PlaceDecl, PlaceId,

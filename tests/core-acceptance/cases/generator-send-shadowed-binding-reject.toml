@@ -1,0 +1,17 @@
+[[case]]
+id = "generator-send-shadowed-binding-reject"
+intent = "A binding replaced by a later let of the same name is alive at a yield, so a generator holding an Rc that way cannot be sent or forked."
+source = "cases/generator-send-shadowed-binding-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 13
+column = 14
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 16
+column = 13

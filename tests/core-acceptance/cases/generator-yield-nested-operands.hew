@@ -1,0 +1,16 @@
+// Operands still waiting at a `yield` are tracked through nested matches,
+// `if let` and `while let` inside call arguments.
+fn need<T: Send>(consume g: T) -> T { g }
+fn add(a: i64, b: i64, c: i64) -> i64 { a + b + c }
+fn opt(n: i64) -> Option<i64> { if n > 0 { .Some(n) } else { .None } }
+fn pair(n: i64) -> (Option<i64>, i64) { (opt(n), n) }
+gen fn body() -> i64 {
+    let a = add(
+        match opt(1) { .Some(n) => match pair(n) { (.Some(m), _) => { yield m; m } (.None, k) => k }, .None => 0 },
+        if let .Some(n) = opt(2) { yield n; if let (.Some(m), _) = pair(n) { yield m; m } else { 0 } } else { 0 },
+        { var i = 2; var t: i64 = 0; while let .Some(n) = opt(i) { yield n; t += match opt(n) { .Some(_) => { yield 9; 1 } .None => 0 }; i -= 1; } t },
+    );
+    yield a;
+    yield add(match pair(3) { (_, n) => { yield n; n } }, { yield 4; 4 }, match opt(0) { .Some(_) => 1, .None => { yield 5; 5 } });
+}
+fn main() { for v in need(body()) { println(v); } }

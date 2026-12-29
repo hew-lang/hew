@@ -1,0 +1,32 @@
+[[case]]
+id = "generator-send-owner-instances-reject"
+intent = "A coercion or generic call inside a generator function or block, and a default method that erases a value of its impl's type, cannot send a generator holding an Rc in the instance the caller builds."
+source = "cases/generator-send-owner-instances-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 25
+column = 18
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 33
+column = 18
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 41
+column = 18
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 58
+column = 14
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 95
+column = 18

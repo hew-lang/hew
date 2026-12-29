@@ -1,0 +1,43 @@
+// The closure is built over the function's type parameter. The recursive
+// call builds the instance in which it waits.
+trait Value {
+    fn value(self) -> i64;
+}
+
+type Quick {
+    n: i64;
+}
+
+type Slow {
+    n: i64;
+}
+
+impl Value for Quick {
+    fn value(self) -> i64 {
+        self.n
+    }
+}
+
+impl Value for Slow {
+    fn value(self) -> i64 {
+        sleep(5ms);
+        self.n
+    }
+}
+
+#[nowait]
+fn call(f: fn[nowait]() -> i64) -> i64 {
+    f()
+}
+
+fn walk<T: Value>(consume x: T, n: i64) {
+    let c: fn() -> i64 = move || x.value();
+    println(call(c));
+    if n > 0 {
+        walk(Slow { n: 1 }, n - 1);
+    }
+}
+
+fn main() {
+    walk(Quick { n: 1 }, 1);
+}

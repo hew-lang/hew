@@ -1,0 +1,52 @@
+// A generic impl method in a trait object's table is an instance no call
+// names. These instances are all over Send types, so they stay accepted.
+fn need<T: Send>(consume g: T) -> T { g }
+
+type Holder<T> {
+    x: T;
+}
+
+trait Walk {
+    fn walk(self, n: i64) -> i64;
+}
+
+impl<T: Send + Clone> Walk for Holder<T> {
+    fn walk(self, n: i64) -> i64 {
+        let x = self.x.clone();
+        var total: i64 = 0;
+        for v in need(gen { let _k = x; yield 1; }) { total += v; }
+        if n > 0 {
+            let next: dyn Walk = Holder { x: "again" };
+            total += next.walk(n - 1);
+        }
+        total
+    }
+}
+
+fn listed<T: Send + Clone>(x: T, n: i64) -> i64 {
+    var items: Vec<dyn Walk> = Vec.new();
+    items.push(Holder { x: x.clone() });
+    items.push(Holder { x: "listed" });
+    var total: i64 = 0;
+    for item in items { total += item.walk(0); }
+    if n > 0 { total += listed(1.5, n - 1); }
+    total
+}
+
+fn erase<T: Send + Clone>(consume x: T) -> dyn Walk {
+    Holder { x: x }
+}
+
+fn chained<T: Send + Clone>(consume x: T, n: i64) -> i64 {
+    let w = erase(Holder { x: x });
+    var total = w.walk(0);
+    if n > 0 { total += chained("chained", n - 1); }
+    total
+}
+
+fn main() {
+    let w: dyn Walk = Holder { x: 1 };
+    println(w.walk(3));
+    println(listed(1, 2));
+    println(chained(1, 2));
+}

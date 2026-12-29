@@ -1,0 +1,12 @@
+[[case]]
+id = "inherent-method-meets-bound-nowait-reject"
+intent = "A type's own #[nowait] method that meets a trait bound is refused in the waiting instance that only the bound call builds."
+source = "cases/inherent-method-meets-bound-nowait-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOWAIT_SUSPENDS"
+line = 37
+column = 13

@@ -27,6 +27,8 @@ impl TaskRuntime {
 enum ResultValue {
     Scalar(i64),
     Owned,
+    /// An owned result whose release fails.
+    FailingOwned,
     Closing(bool),
     Failure(i32),
 }
@@ -73,7 +75,7 @@ unsafe extern "C" fn invoke(
         } else {
             match env.value {
                 ResultValue::Scalar(value) => output.cast::<i64>().write(value),
-                ResultValue::Owned => output
+                ResultValue::Owned | ResultValue::FailingOwned => output
                     .cast::<*mut c_void>()
                     .write(Box::into_raw(Box::new(Arc::clone(&env.drops))).cast()),
                 ResultValue::Closing(fail) => {
@@ -136,6 +138,17 @@ static OWNED_RESULT: HewValueLayout = HewValueLayout {
     ownership_kind: HewTypeOwnershipKind::LayoutManaged,
     clone_fn: None,
     drop_fn: Some(drop_result),
+};
+unsafe extern "C-unwind" fn drop_failing_result(slot: *mut c_void) {
+    // SAFETY: the failing-result descriptor supplies one Box<Arc<AtomicUsize>> pointer.
+    unsafe {
+        drop_result(slot);
+        crate::fault::hew_fault_trap(213, crate::fault::hew_fault_new(213));
+    }
+}
+static FAILING_RESULT: HewValueLayout = HewValueLayout {
+    drop_fn: Some(drop_failing_result),
+    ..OWNED_RESULT
 };
 const DESCRIPTOR: HewCallableDescriptor = HewCallableDescriptor {
     environment: &raw const ENVIRONMENT,
@@ -458,6 +471,7 @@ unsafe fn spawn(
         let layout = match value {
             ResultValue::Scalar(_) | ResultValue::Failure(_) => &RESULT,
             ResultValue::Owned => &OWNED_RESULT,
+            ResultValue::FailingOwned => &FAILING_RESULT,
             ResultValue::Closing(_) => &CLOSE_RESULT,
         };
         let raw = hew_callable_env_alloc(ptr::from_ref(&DESCRIPTOR));
@@ -490,7 +504,7 @@ unsafe fn spawn(
     clippy::too_many_lines,
     reason = "one task creation, execution and scope-release lifecycle"
 )]
-fn managed_task_starts_after_adoption_and_keeps_result_slot_through_scope() {
+fn managed_task_starts_after_adoption_and_releases_its_result_slot_once_awaited() {
     use hew_cabi::managed::HewManagedValueDescriptor;
     static CALLS: AtomicU64 = AtomicU64::new(0);
     static PLAIN: HewManagedValueDescriptor = HewManagedValueDescriptor {
@@ -587,7 +601,16 @@ fn managed_task_starts_after_adoption_and_keeps_result_slot_through_scope() {
         assert_eq!(value, 42);
         assert!(fault.is_null());
         hew_checked_task_wait_free(wait);
-        assert_eq!(owner.live_bytes(), 8, "scope still retains result storage");
+        // The awaited child leaves its open scope; its worker drops the last
+        // reference, and with it the result slot, once its frame unwinds.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while owner.live_bytes() != 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "an open scope still charges an awaited child's result slot"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         let drain = hew_checked_scope_wait_new(scope, waker.descriptor(), ptr::null());
         assert_eq!(hew_checked_scope_wait_status(drain), READY);
         hew_checked_scope_wait_free(drain);
@@ -1310,4 +1333,392 @@ fn select_timer_arm_and_cancel_visit_constant_entries() {
         );
         assert_eq!(small, ([1, 2, 2], [1, 2, 2]));
     }
+}
+
+// One awaited child of the loop below, charging an 8-byte result slot.
+static LOOP_PLAIN: hew_cabi::managed::HewManagedValueDescriptor =
+    hew_cabi::managed::HewManagedValueDescriptor {
+        slot_bytes: 8,
+        visit: None,
+    };
+static LOOP_TASK: hew_cabi::managed::HewManagedValueDescriptor =
+    hew_cabi::managed::HewManagedValueDescriptor {
+        slot_bytes: 8,
+        visit: Some(hew_managed_visit_task),
+    };
+static LOOP_RESULT: HewValueLayout = HewValueLayout {
+    managed: &raw const LOOP_PLAIN,
+    ..RESULT
+};
+static LOOP_TASK_LAYOUT: HewValueLayout = HewValueLayout {
+    size: size_of::<*mut HewTask>(),
+    align: align_of::<*mut HewTask>(),
+    managed: &raw const LOOP_TASK,
+    ..RESULT
+};
+unsafe extern "C" fn run_loop_child(
+    _: *mut c_void,
+    _: *const *mut c_void,
+    output: *mut c_void,
+    _: *mut *mut c_void,
+    state: *mut c_void,
+) -> *mut c_void {
+    // SAFETY: this fixture has the checked i64 result and invocation ABI.
+    unsafe {
+        output.cast::<i64>().write(7);
+        hew_coro_state_finish(state.cast(), 0);
+    }
+    ptr::null_mut()
+}
+static LOOP_EMPTY: hew_cabi::managed::HewManagedValueDescriptor =
+    hew_cabi::managed::HewManagedValueDescriptor {
+        slot_bytes: 0,
+        visit: None,
+    };
+static LOOP_ENV: HewValueLayout = HewValueLayout {
+    size: 0,
+    align: 1,
+    managed: &raw const LOOP_EMPTY,
+    ..RESULT
+};
+const LOOP_CALLABLE: HewCallableDescriptor = HewCallableDescriptor {
+    environment: &raw const LOOP_ENV,
+    invoke_once: Some(run_loop_child),
+    ..DESCRIPTOR
+};
+
+#[test]
+fn a_scope_forking_in_a_loop_keeps_few_finished_children() {
+    const ROUNDS: usize = 4000;
+    let runtime = TaskRuntime::new();
+    let owner = crate::owned_value_budget::ValueOwner::new(None);
+    let (readiness, waker) = Readiness::new();
+    // SAFETY: every task is awaited and taken before the next spawn; the scope
+    // drains before runtime shutdown.
+    unsafe {
+        let scope = hew_checked_scope_new(ptr::null_mut());
+        (*scope).value_owner = Some(owner.clone());
+        for _ in 0..ROUNDS {
+            let mut callable = HewCallableValue {
+                environment: ptr::null_mut(),
+                descriptor: &LOOP_CALLABLE,
+            };
+            let reservation = owner.reserve_new(16).unwrap();
+            let task = hew_checked_task_spawn(
+                scope,
+                &raw mut callable,
+                &raw const LOOP_RESULT,
+                8,
+                &raw const LOOP_TASK_LAYOUT,
+            );
+            reservation
+                .commit_value(&LOOP_TASK_LAYOUT, (&raw const task).cast())
+                .unwrap();
+            hew_checked_task_start(task);
+            let wait = hew_checked_task_wait_new(task, waker.descriptor());
+            while hew_checked_task_wait_status(wait) == PENDING {
+                readiness.wait();
+            }
+            let mut value = 0_i64;
+            let mut fault = ptr::null_mut();
+            assert_eq!(
+                hew_checked_task_wait_take(
+                    wait,
+                    (&raw mut value).cast(),
+                    &raw mut fault,
+                    ptr::null_mut()
+                ),
+                READY
+            );
+            assert_eq!(value, 7);
+            hew_checked_task_wait_free(wait);
+        }
+        // Each child the scope still holds charges its 8-byte result slot.
+        let retained = owner.live_bytes() / 8;
+        assert!(
+            retained < 100,
+            "an open scope holds {retained} of {ROUNDS} finished, awaited children"
+        );
+        let drain = hew_checked_scope_wait_new(scope, waker.descriptor(), ptr::null());
+        assert_eq!(hew_checked_scope_wait_status(drain), READY);
+        hew_checked_scope_wait_free(drain);
+        hew_checked_scope_close(scope);
+    }
+    drop(runtime);
+    assert_eq!(owner.live_bytes(), 0);
+}
+
+/// The children an open scope still lists.
+unsafe fn listed(scope: *mut HewTaskScope) -> usize {
+    // SAFETY: the caller retains the scope; the lock covers its list.
+    unsafe {
+        let children = (*scope).children.lock_or_recover();
+        let mut count = 0;
+        let mut task = children.head;
+        while !task.is_null() {
+            count += 1;
+            task = (*task).next;
+        }
+        count
+    }
+}
+
+/// Wait, without spawning, until the scope lists `count` children.
+unsafe fn settle_to(scope: *mut HewTaskScope, count: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    // SAFETY: the caller retains the scope.
+    while unsafe { listed(scope) } != count {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "an idle open scope still lists {} children, not {count}",
+            // SAFETY: as above.
+            unsafe { listed(scope) }
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Fork `rounds` children whose handles are dropped at once, as `let _ = fork`.
+/// The returned receiver hears each child start and must outlive the burst.
+unsafe fn burst(
+    scope: *mut HewTaskScope,
+    rounds: usize,
+    value: impl Fn() -> ResultValue,
+    drops: &Arc<std::sync::atomic::AtomicUsize>,
+) -> mpsc::Receiver<()> {
+    let gate = Arc::new((Mutex::new(true), Condvar::new()));
+    let (started, receive) = mpsc::channel();
+    for _ in 0..rounds {
+        // SAFETY: the scope owns each child; the dropped handle gives up its result.
+        unsafe {
+            let task = spawn(
+                scope,
+                started.clone(),
+                Arc::clone(&gate),
+                Arc::clone(drops),
+                value(),
+            );
+            hew_task_free(task);
+        }
+    }
+    receive
+}
+
+#[test]
+fn an_idle_open_scope_releases_a_burst_of_discarded_children() {
+    const ROUNDS: usize = 2000;
+    let _runtime = TaskRuntime::new();
+    let (_readiness, waker) = Readiness::new();
+    // Each task's environment drop adds 1 and each result release adds 10.
+    let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // SAFETY: the scope owns the burst; nothing spawns after it until the drain.
+    unsafe {
+        let scope = hew_checked_scope_new(ptr::null_mut());
+        let _started = burst(scope, ROUNDS, || ResultValue::Owned, &drops);
+        settle_to(scope, 0);
+        assert_eq!(drops.load(Ordering::SeqCst), ROUNDS * 11);
+        let drain = hew_checked_scope_wait_new(scope, waker.descriptor(), ptr::null());
+        assert_eq!(hew_checked_scope_wait_status(drain), READY);
+        hew_checked_scope_wait_free(drain);
+        hew_checked_scope_close(scope);
+    }
+    assert_eq!(drops.load(Ordering::SeqCst), ROUNDS * 11);
+}
+
+#[test]
+fn a_kept_handle_still_takes_its_result_after_a_burst_settles() {
+    let _runtime = TaskRuntime::new();
+    let (readiness, waker) = Readiness::new();
+    let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let gate = Arc::new((Mutex::new(true), Condvar::new()));
+    let (started, _receive) = mpsc::channel();
+    // SAFETY: the kept handle is consumed by its wait before the drain.
+    unsafe {
+        let scope = hew_checked_scope_new(ptr::null_mut());
+        let kept = spawn(
+            scope,
+            started,
+            gate,
+            Arc::clone(&drops),
+            ResultValue::Scalar(42),
+        );
+        let _started = burst(scope, 500, || ResultValue::Scalar(1), &drops);
+        settle_to(scope, 1);
+        let wait = hew_checked_task_wait_new(kept, waker.descriptor());
+        while hew_checked_task_wait_status(wait) == PENDING {
+            readiness.wait();
+        }
+        let mut value = 0_i64;
+        let mut fault = ptr::null_mut();
+        assert_eq!(
+            hew_checked_task_wait_take(
+                wait,
+                (&raw mut value).cast(),
+                &raw mut fault,
+                ptr::null_mut()
+            ),
+            READY
+        );
+        assert_eq!(value, 42);
+        hew_checked_task_wait_free(wait);
+        assert_eq!(listed(scope), 0);
+        let drain = hew_checked_scope_wait_new(scope, waker.descriptor(), ptr::null());
+        assert_eq!(hew_checked_scope_wait_status(drain), READY);
+        hew_checked_scope_wait_free(drain);
+        hew_checked_scope_close(scope);
+    }
+}
+
+#[test]
+fn a_child_that_fails_after_a_burst_settles_is_reported_by_the_drain() {
+    let _runtime = TaskRuntime::new();
+    let (_readiness, waker) = Readiness::new();
+    let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // SAFETY: the drain transfers its joined fault to this test.
+    unsafe {
+        let scope = hew_checked_scope_new(ptr::null_mut());
+        let _started = burst(scope, 500, || ResultValue::Owned, &drops);
+        settle_to(scope, 0);
+        let _failing = burst(scope, 1, || ResultValue::Failure(77), &drops);
+        // The failed child stays listed until its scope reports it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while drops.load(Ordering::SeqCst) != 500 * 11 + 1 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the failing child never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(listed(scope), 1);
+        let drain = hew_checked_scope_wait_new(scope, waker.descriptor(), ptr::null());
+        let mut fault = ptr::null_mut();
+        assert_eq!(hew_checked_scope_wait_join_fault(drain, &raw mut fault), 77);
+        crate::fault::hew_fault_drop(fault);
+        hew_checked_scope_wait_free(drain);
+        hew_checked_scope_close(scope);
+    }
+}
+
+#[test]
+fn a_failed_release_of_a_discarded_result_is_reported_by_the_drain() {
+    let _runtime = TaskRuntime::new();
+    let (_readiness, waker) = Readiness::new();
+    let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // SAFETY: as above.
+    unsafe {
+        let scope = hew_checked_scope_new(ptr::null_mut());
+        let _started = burst(scope, 1, || ResultValue::FailingOwned, &drops);
+        settle_to(scope, 0);
+        assert_eq!(drops.load(Ordering::SeqCst), 11);
+        let drain = hew_checked_scope_wait_new(scope, waker.descriptor(), ptr::null());
+        let mut fault = ptr::null_mut();
+        assert_eq!(
+            hew_checked_scope_wait_join_fault(drain, &raw mut fault),
+            213
+        );
+        crate::fault::hew_fault_drop(fault);
+        hew_checked_scope_wait_free(drain);
+        hew_checked_scope_close(scope);
+    }
+    assert_eq!(drops.load(Ordering::SeqCst), 11);
+}
+
+/// Drive one unstarted child through its executor's finishing steps by hand,
+/// dropping its handle between the decision to settle and the report of its
+/// completion: the last point at which the handle can still go.
+unsafe fn finish_with_handle_dropped_late(
+    scope: *mut HewTaskScope,
+    value: &ResultValue,
+    drops: &Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let gate = Arc::new((Mutex::new(true), Condvar::new()));
+    let (started, _receive) = mpsc::channel();
+    let layout = match value {
+        ResultValue::Scalar(_) => &RESULT,
+        ResultValue::Owned => &OWNED_RESULT,
+        ResultValue::FailingOwned => &FAILING_RESULT,
+        _ => unreachable!("this driver writes plain and owned results only"),
+    };
+    // SAFETY: the task stays unpublished; this driver plays its executor,
+    // holding the executor's reference from start to completion.
+    unsafe {
+        let raw = hew_callable_env_alloc(ptr::from_ref(&DESCRIPTOR));
+        raw.cast::<Environment>().write(Environment {
+            ready: started,
+            gate,
+            drops: Arc::clone(drops),
+            value: ResultValue::Scalar(0),
+        });
+        let mut callable = HewCallableValue {
+            environment: raw,
+            descriptor: ptr::from_ref(&DESCRIPTOR),
+        };
+        let task = hew_checked_task_spawn(
+            scope,
+            &raw mut callable,
+            ptr::from_ref(layout),
+            8,
+            ptr::null(),
+        );
+        retain(task);
+        let result = {
+            let mut state = checked(task).lock_or_recover();
+            let mut invocation = state.invocation.take().expect("an unstarted invocation");
+            state.started = true;
+            drop(state);
+            hew_callable_drop(&raw mut invocation.value);
+            checked(task).lock_or_recover().result
+        };
+        match value {
+            ResultValue::Scalar(value) => result.cast::<i64>().write(*value),
+            _ => result
+                .cast::<*mut c_void>()
+                .write(Box::into_raw(Box::new(Arc::clone(drops))).cast()),
+        }
+        let discarded = release_discarded(task, 0, ptr::null_mut());
+        assert!(discarded.is_none(), "the handle is still held here");
+        hew_task_free(task);
+        complete(task, 0, ptr::null_mut(), discarded);
+        release_task_ref(task);
+    }
+}
+
+/// The child leaves its scope at once, releases its result once and leaves
+/// any fault of that release for the drain.
+fn settles_with_handle_dropped_late(value: &ResultValue, released: usize, fault: i32) {
+    let _runtime = TaskRuntime::new();
+    let (_readiness, waker) = Readiness::new();
+    let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // SAFETY: the driver leaves the scope open for this drain.
+    unsafe {
+        let scope = hew_checked_scope_new(ptr::null_mut());
+        finish_with_handle_dropped_late(scope, value, &drops);
+        assert_eq!(listed(scope), 0, "the settled child left its scope");
+        assert_eq!(drops.load(Ordering::SeqCst), released);
+        let drain = hew_checked_scope_wait_new(scope, waker.descriptor(), ptr::null());
+        let mut joined = ptr::null_mut();
+        assert_eq!(
+            hew_checked_scope_wait_join_fault(drain, &raw mut joined),
+            fault
+        );
+        crate::fault::hew_fault_drop(joined);
+        hew_checked_scope_wait_free(drain);
+        hew_checked_scope_close(scope);
+    }
+    assert_eq!(drops.load(Ordering::SeqCst), released, "released once");
+}
+
+#[test]
+fn a_handle_dropped_as_its_child_finishes_settles_a_plain_result() {
+    settles_with_handle_dropped_late(&ResultValue::Scalar(5), 1, 0);
+}
+
+#[test]
+fn a_handle_dropped_as_its_child_finishes_releases_an_owned_result() {
+    settles_with_handle_dropped_late(&ResultValue::Owned, 11, 0);
+}
+
+#[test]
+fn a_handle_dropped_as_its_child_finishes_reports_a_failed_release() {
+    settles_with_handle_dropped_late(&ResultValue::FailingOwned, 11, 213);
 }

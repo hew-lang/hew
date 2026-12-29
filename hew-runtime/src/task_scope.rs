@@ -8,6 +8,8 @@ use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use crate::util::MutexExt;
+
 #[path = "task_scope_checked.rs"]
 pub mod checked;
 
@@ -53,6 +55,7 @@ pub struct HewTask {
     checked: Option<Mutex<checked::CheckedTaskState>>,
     scope: *mut HewTaskScope,
     cancel_token: *mut HewCancellationToken,
+    prev: *mut HewTask,
     next: *mut HewTask,
 }
 
@@ -68,6 +71,7 @@ unsafe fn hew_task_new() -> *mut HewTask {
         checked: None,
         scope: ptr::null_mut(),
         cancel_token: ptr::null_mut(),
+        prev: ptr::null_mut(),
         next: ptr::null_mut(),
     }))
 }
@@ -81,7 +85,7 @@ pub unsafe extern "C-unwind" fn hew_task_free(task: *mut HewTask) {
         // SAFETY: this public entry consumes one semantic task-handle edge.
         unsafe {
             checked::release_account(task);
-            release_task_ref(task);
+            checked::release_holder(task);
         }
     }
 }
@@ -110,13 +114,54 @@ unsafe fn hew_task_scope_spawn(scope: *mut HewTaskScope, task: *mut HewTask) {
     unsafe {
         (*task).scope = scope;
         (*task).cancel_token = hew_cancel_token_new_child((*scope).cancel_token);
-        (*task).next = (*scope).tasks;
-        (*scope).tasks = task;
+        let mut children = (*scope).children.lock_or_recover();
+        (*task).next = children.head;
+        if let Some(head) = children.head.as_mut() {
+            head.prev = task;
+        }
+        children.head = task;
     }
 }
 
-unsafe fn free_scope_tasks(scope: &mut HewTaskScope) {
-    let mut task = scope.tasks;
+/// The children a scope holds until they settle or the scope drains.
+#[derive(Debug)]
+pub(crate) struct ScopeChildren {
+    /// A doubly linked list of the tasks the scope holds a reference to.
+    head: *mut HewTask,
+    /// A drain owns every listed child; settled children stay listed for it.
+    draining: bool,
+    /// Faults from results released before the drain, which reports them.
+    cleanup_fault: *mut crate::fault::HewFault,
+}
+
+// SAFETY: the mutex serializes the list; its tasks are reference-counted.
+unsafe impl Send for ScopeChildren {}
+
+impl ScopeChildren {
+    /// Remove one listed task, transferring the scope's reference to the caller.
+    ///
+    /// # Safety
+    /// `task` is listed in this scope.
+    unsafe fn unlink(&mut self, task: *mut HewTask) {
+        // SAFETY: listed tasks are live and their links belong to this list.
+        unsafe {
+            let (prev, next) = ((*task).prev, (*task).next);
+            if prev.is_null() {
+                self.head = next;
+            } else {
+                (*prev).next = next;
+            }
+            if let Some(next) = next.as_mut() {
+                next.prev = prev;
+            }
+            (*task).prev = ptr::null_mut();
+            (*task).next = ptr::null_mut();
+        }
+    }
+}
+
+unsafe fn free_scope_tasks(children: &mut ScopeChildren) {
+    let mut task = std::mem::replace(&mut children.head, ptr::null_mut());
     while !task.is_null() {
         // SAFETY: the drained scope owns each linked task reference.
         unsafe {
@@ -130,7 +175,9 @@ unsafe fn free_scope_tasks(scope: &mut HewTaskScope) {
 /// Lexical scope lifetime; the checked drain owns result disposal and faults.
 #[derive(Debug)]
 pub struct HewTaskScope {
-    tasks: *mut HewTask,
+    /// Finished children leave this list from their worker or their last
+    /// handle, so the list is shared with those threads.
+    children: Mutex<ScopeChildren>,
     pub(crate) cancel_token: *mut HewCancellationToken,
     checked_deadline: *mut crate::coro_sleep::HewCoroSleep,
     pub(crate) actor_turn: crate::lifetime::live_actors::ActorIncarnation,
@@ -146,6 +193,12 @@ impl Drop for HewTaskScope {
         // SAFETY: a completed checked drain leaves only the scope-owned timer/token.
         unsafe {
             crate::coro_sleep::hew_coro_sleep_free(self.checked_deadline);
+            crate::fault::hew_fault_drop(
+                self.children
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .cleanup_fault,
+            );
             hew_cancel_token_release(self.cancel_token);
         }
     }

@@ -53,8 +53,7 @@ pub unsafe extern "C" fn hew_supervisor_add_child_supervisor(
     // Set parent back-pointer on the child supervisor.
     // SAFETY: caller guarantees child is valid.
     unsafe {
-        (*child).parent = parent;
-        (*child).index_in_parent = idx;
+        adopt_nested_edge(child, parent, idx, p.nested_is_temporary(idx));
         // Unregister from top-level list (was registered in
         // hew_supervisor_start when parent was still null).
         roots::hew_shutdown_unregister_supervisor(child);
@@ -106,8 +105,7 @@ pub unsafe extern "C" fn hew_supervisor_add_child_supervisor_with_init(
     let idx = unsafe { p.push_nested(&(*parent).book, child, child_token, Some(spec)) };
     // SAFETY: child and parent are valid pointers per caller contract.
     unsafe {
-        (*child).parent = parent;
-        (*child).index_in_parent = idx;
+        adopt_nested_edge(child, parent, idx, p.nested_is_temporary(idx));
         // The child was auto-registered as a top-level supervisor in
         // hew_supervisor_start (parent was null at that point). Now that
         // it has a parent, unregister it so only the true root is stopped.
@@ -652,6 +650,10 @@ pub unsafe extern "C" fn hew_supervisor_remove_child(
         }
         (child, removed_spec)
     };
+    // The role is retired: a restart its delay still owes is not taken, and
+    // its crash stays unrecovered.
+    // SAFETY: the caller keeps `sup` live.
+    unsafe { &(*sup).restart_timers }.cancel_role(removed_spec.identity);
 
     // Stop the extracted actor after releasing the roster lock, within its
     // declaration's `stop:` bound; the runtime frees it once its end has run.

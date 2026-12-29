@@ -6617,8 +6617,14 @@ is rejected (§3.7.8). Actor state is not shared mutable capture storage.
 
 An unbound `fork` gives up direct access to the result, but its parent still
 drains the child. It is not detached work, and discarding its handle does not
-suppress a structured fault. When the child's result is a Result, a bare
-`fork` statement is `E_RESULT_DROPPED`: await the task, or write
+suppress a structured fault. A child leaves its scope once it has finished
+and its handle is gone, whether or not the scope forks again: an awaited
+child leaves when its await ends, and a discarded child releases its result
+as it finishes. A `close` that fails there is reported when the scope exits.
+A child that failed stays until the scope reports its fault, and a discarded
+result whose release can suspend is released at the scope's exit. When the
+child's result is a Result, a bare `fork` statement is `E_RESULT_DROPPED`:
+await the task, or write
 `let _ = fork call();` to record a deliberate discard. A forked actor call
 whose handler declares no failure is exempt, because the runtime reports an
 actor that crashes.
@@ -7956,7 +7962,10 @@ a `children` set carries its declaration's policy. Under `one_for_all` and
 `rest_for_one`, the crashing child's policy delays the group restart. A
 group restart that replaces a role whose own delayed restart is still pending
 recovers that role's fault and cancels the pending restart, so the group is
-restarted and the budget charged once. A
+restarted and the budget charged once. Likewise a crash of a role the group
+has taken, while it still stops its roles, joins the group with no charge of
+its own; a crash that widens the group to a role it had not taken, or of a
+replacement it started, is a new failure and is charged. A
 `temporary` child never restarts, so a `backoff:` clause on it is a compile
 error; a `transient` child's applies to its restarts after `Terminated` or
 `Crashed`. A child inheriting the supervisor's policy is unaffected by its
@@ -8042,6 +8051,8 @@ budget is also exhausted, the
 escalation propagates further up the tree. A crash below a supervisor that
 has escalated, or that a parent's group restart is stopping, is the parent's
 restart to answer: it settles with the failure that restart answers (§5.8).
+A fault in a stop hook while that subtree stops is not such a crash: it
+counts toward the exit status on its own (§5.10.3 rule 4).
 
 A stop requested of a child supervisor is not a failure, also when it
 arrives while that supervisor is restarting one of its own children: a

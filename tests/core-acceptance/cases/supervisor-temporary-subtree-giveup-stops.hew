@@ -1,0 +1,47 @@
+// A `temporary` nested supervisor gives up on a crash. Its parent leaves the
+// role down, and the supervisor that gave up stops the child it still holds
+// and ends, so a wait on it returns (spec 5.2, 5.5).
+import std.failure;
+
+actor Leaf {
+    receive fn fail() {
+        panic("leaf failed");
+    }
+
+    #[on(crash)]
+    fn crashed(info: failure.CrashInfo) -> failure.CrashAction {
+        failure.CrashAction.Escalate
+    }
+}
+
+actor Healthy {
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(stop)]
+    fn stopping() {
+        println("healthy stop hook");
+    }
+}
+
+supervisor Inner {
+    intensity: 10 within 60s;
+    child a: Leaf;
+    child c: Healthy;
+}
+
+supervisor Root {
+    intensity: 10 within 60s;
+    child inner: Inner restart: temporary;
+}
+
+fn main() {
+    let root = spawn Root;
+    let inner = root.inner;
+    let _ = root.inner.a.fail();
+    stopped(inner);
+    println("inner down");
+    stop(root);
+    stopped(root);
+}

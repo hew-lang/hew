@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-group-restart-taken-role-hook-answers"
+intent = "A role a one-for-all restart took live crashes while the group waits, and its crash hook rules the crash: Restart joins the group uncharged, GiveUp leaves the role down, and Escalate gives the group up once so its parent restarts it."
+source = "cases/supervisor-group-restart-taken-role-hook-answers.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+
+[case.expected]
+stdout = "Restart: a running, x running, winding running, starts 6\nGiveUp: a Dead, x running, winding running, starts 5\nEscalate: a running, x running, winding running, starts 6\n"
+exit = 0

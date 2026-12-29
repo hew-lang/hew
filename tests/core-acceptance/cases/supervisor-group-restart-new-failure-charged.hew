@@ -1,0 +1,130 @@
+// A crash the group restart had not taken is a new failure, and charges the
+// budget (spec 5.3, 5.4). Each `rest_for_one` group runs at `intensity: 1`
+// behind a canary `d`, declared first, which only a restart of the whole
+// group by Root brings back.
+//
+// - `Widen`: `b` crashes and the group takes `b` and `winding`. The hook of
+//   `winding` crashes `a`, a role the group had not taken. The crash widens
+//   the group and charges a second restart, so the group gives up and Root
+//   restarts it, `d` included.
+// - `Replace`: `a` crashes and the group takes `a` and `b`. `a`'s
+//   replacement faults in `init`, a new crash of `a` that charges a second
+//   restart, with the same result.
+actor Tally {
+    var starts: i64 = 0;
+    var events: i64 = 0;
+    receive fn started() { starts += 1; }
+    receive fn total() -> i64 { starts }
+    receive fn next() -> i64 {
+        events += 1;
+        events
+    }
+}
+
+actor Worker {
+    let tally: Tally;
+    #[on(start)]
+    fn start() { mailbox(tally).started().expect("tally"); }
+    receive fn fail() { panic("fault"); }
+    receive fn read() -> i64 { 7 }
+}
+
+actor Faulty {
+    let tally: Tally;
+    init(gate: Tally) {
+        // The second incarnation faults in `init`.
+        if gate.next().expect("gate") == 2 {
+            panic("init failed");
+        }
+    }
+    #[on(start)]
+    fn start() { mailbox(tally).started().expect("tally"); }
+    receive fn fail() { panic("fault"); }
+    receive fn read() -> i64 { 7 }
+}
+
+actor Winding {
+    let tally: Tally;
+    let gate: Tally;
+    let a: Worker;
+    init(peer: Worker) {
+        self.a = peer;
+    }
+    #[on(start)]
+    fn start() { mailbox(tally).started().expect("tally"); }
+    #[on(stop)]
+    fn wind() {
+        if gate.next().expect("gate") == 1 {
+            let _ = a.fail();
+            stopped(a);
+        }
+    }
+    receive fn read() -> i64 { 7 }
+}
+
+supervisor Widen(canary: Tally, tally: Tally, gate: Tally) {
+    strategy: rest_for_one;
+    intensity: 1 within 60s;
+    child d: Worker { tally: canary };
+    child a: Worker { tally: tally };
+    child b: Worker { tally: tally };
+    child winding: Winding { tally: tally, gate: gate } wired_to: { peer: a } stop: 10s;
+}
+
+supervisor Replace(canary: Tally, tally: Tally, gate: Tally) {
+    strategy: rest_for_one;
+    intensity: 1 within 60s;
+    child d: Worker { tally: canary };
+    child a: Faulty { tally: tally, gate: gate };
+    child b: Worker { tally: tally };
+}
+
+supervisor Root(widen_canary: Tally, widen_tally: Tally, widen_gate: Tally, replace_canary: Tally, replace_tally: Tally, replace_gate: Tally) {
+    intensity: 10 within 60s;
+    child widen: Widen { canary: widen_canary, tally: widen_tally, gate: widen_gate };
+    child replace: Replace { canary: replace_canary, tally: replace_tally, gate: replace_gate };
+}
+
+fn main() {
+    let widen_canary = spawn Tally;
+    let widen_tally = spawn Tally;
+    let widen_gate = spawn Tally;
+    let replace_canary = spawn Tally;
+    let replace_tally = spawn Tally;
+    let replace_gate = spawn Tally;
+    let root = spawn Root {
+        widen_canary: widen_canary,
+        widen_tally: widen_tally,
+        widen_gate: widen_gate,
+        replace_canary: replace_canary,
+        replace_tally: replace_tally,
+        replace_gate: replace_gate,
+    };
+
+    let _ = root.widen.b.fail();
+    restarted(root.widen.d);
+    restarted(root.widen.winding);
+    let widened = widen_canary.total().expect("tally");
+    println(f"Widen: d starts {widened}, winding answers {root.widen.winding.read().is_ok()}");
+
+    let _ = root.replace.a.fail();
+    restarted(root.replace.d);
+    restarted(root.replace.b);
+    let replaced = replace_canary.total().expect("tally");
+    println(f"Replace: d starts {replaced}, b answers {root.replace.b.read().is_ok()}");
+
+    stop(root);
+    stopped(root);
+    stop(widen_canary);
+    stopped(widen_canary);
+    stop(widen_tally);
+    stopped(widen_tally);
+    stop(widen_gate);
+    stopped(widen_gate);
+    stop(replace_canary);
+    stopped(replace_canary);
+    stop(replace_tally);
+    stopped(replace_tally);
+    stop(replace_gate);
+    stopped(replace_gate);
+}

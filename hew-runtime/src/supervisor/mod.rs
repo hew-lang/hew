@@ -6,7 +6,7 @@
 
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -414,6 +414,12 @@ pub const RESTART_PERMANENT: c_int = 0;
 pub const RESTART_TRANSIENT: c_int = 1;
 pub const RESTART_TEMPORARY: c_int = 2;
 
+/// The restart kind a nested role is booked with: its spec's, or
+/// `temporary` for a subtree registered with no spec to rebuild it from.
+fn nested_policy(spec: Option<&SupervisorChildSpec>) -> c_int {
+    spec.map_or(RESTART_TEMPORARY, |spec| spec.restart_policy)
+}
+
 /// The role a child declared with `policy` holds before its first occupant.
 fn role_state(policy: c_int) -> role_book::RoleState {
     use crate::internal::types::ActorEndReason;
@@ -549,9 +555,10 @@ fn trap_kind_name(code: i32) -> &'static str {
 #[derive(Debug, Clone, Copy)]
 struct DelayedRestartEvent {
     child_identity: u64,
-    /// The crash record this armed timer owns. The restart's EFFECT when the
-    /// timer fires is the ruling that settles it.
-    fault_record: u64,
+    /// The arming the timer fired. The supervisor's timer control owns the
+    /// crash record: the restart takes it only while this arming is still
+    /// the role's, and its ruling settles it.
+    arming: u64,
 }
 
 /// A group restart waiting for the incarnations it stopped to finish their
@@ -572,6 +579,8 @@ struct PendingGroupRestart {
     waker: Arc<crate::wake::OwnedWaker>,
     /// The roles this restart takes, shared with what it stops.
     shared: Arc<GroupStop>,
+    /// The roles as the last pass of the stops found them.
+    passed: Vec<RestartChildRole>,
     /// Whether the group waits on the program's next idle edge for a stop no
     /// completion reports; it waits there once, however often it looks.
     edge_parked: Arc<AtomicBool>,
@@ -579,6 +588,13 @@ struct PendingGroupRestart {
 
 impl PendingGroupRestart {
     fn new(sup: *mut HewSupervisor) -> Self {
+        // SAFETY: the caller keeps `sup` live; the direct id is immutable.
+        let supervisor = unsafe { (*sup).local_pid_id };
+        Self::sharing(sup, GroupStop::new(supervisor, Vec::new()))
+    }
+
+    /// A group restart over the role set its charge already published.
+    fn sharing(sup: *mut HewSupervisor, shared: Arc<GroupStop>) -> Self {
         // SAFETY: the caller keeps `sup` live; the direct id is immutable.
         let supervisor = unsafe { (*sup).local_pid_id };
         let readiness = Arc::new(ConstructionReadiness::default());
@@ -589,10 +605,8 @@ impl PendingGroupRestart {
             delayed: Vec::new(),
             waker: group_restart_waker(supervisor, Arc::clone(&readiness)),
             readiness,
-            shared: Arc::new(GroupStop {
-                supervisor,
-                roles: Mutex::new(Vec::new()),
-            }),
+            shared,
+            passed: Vec::new(),
             edge_parked: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -676,6 +690,16 @@ pub(crate) struct GroupStop {
 }
 
 impl GroupStop {
+    fn new(
+        supervisor: crate::lifetime::local_handles::HewLocalPidId,
+        roles: Vec<RestartChildRole>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            supervisor,
+            roles: Mutex::new(roles),
+        })
+    }
+
     /// Whether this group restart takes the role at `slot` of `sup`.
     fn takes(&self, sup: *mut HewSupervisor, slot: u32, nested: bool) -> bool {
         // SAFETY: the caller's pin retains `sup`; its identity is immutable.
@@ -1187,6 +1211,10 @@ struct ChildSupervisorEscalation {
     /// The escalated crash record. The escalation TRANSFERS ownership; this
     /// parent's ruling — not the send — settles it.
     fault_record: u64,
+    /// Whether the escalating role is `temporary`: the program declared it
+    /// stays down, so a parent that cannot rule on the escalation, because it
+    /// is stopping or the role's stop was requested, accepts it (rule 6).
+    declared: bool,
 }
 
 #[repr(C)]
@@ -1210,9 +1238,23 @@ impl ConstructionEvent {
         FaultRecord::from_raw(match self {
             Self::Actor(event) => event.fault_record,
             Self::Escalated(event) => event.fault_record,
-            Self::Stopped(_) => 0,
-            Self::Delayed(event) => event.fault_record,
+            // The timer control owns a delayed restart's record.
+            Self::Stopped(_) | Self::Delayed(_) => 0,
         })
+    }
+
+    /// Settle the record of an event no supervisor will rule on. A crash the
+    /// program's own policy leaves down is accepted, as its delivery would
+    /// have ruled; any other fault stays unrecovered.
+    fn discard(self) {
+        let ruling = match self {
+            Self::Actor(ChildEvent { declared: true, .. })
+            | Self::Escalated(ChildSupervisorEscalation { declared: true, .. }) => {
+                FaultRuling::Accepted
+            }
+            _ => FaultRuling::Unrecovered,
+        };
+        crate::exit_status::settle_supervised_fault(self.record(), ruling);
     }
 
     /// The caller keeps the parent actor live through mailbox admission.
@@ -1315,10 +1357,7 @@ unsafe fn flush_construction_events(sup: *mut HewSupervisor, target: *mut HewAct
         for event in events {
             // SAFETY: start retains the parent and its initialized dispatch actor.
             if unsafe { (*sup).cancelled.load(Ordering::Acquire) || !event.send(target) } {
-                crate::exit_status::settle_supervised_fault(
-                    event.record(),
-                    FaultRuling::Unrecovered,
-                );
+                event.discard();
             }
         }
     }
@@ -1403,6 +1442,12 @@ pub(crate) struct SupervisorRoster {
     child_supervisor_specs: Vec<Option<SupervisorChildSpec>>,
     retiring_children: Vec<Arc<crate::actor_native::NativeActorCompletion>>,
     pending_group_restart: Option<PendingGroupRestart>,
+    /// The roles of the group restart still stopping them, published apart
+    /// from `pending_group_restart` so a crash ruled while a dispatch holds
+    /// the group still finds its role taken (spec 5.3, 5.4). Set as the group
+    /// records its roles, and cleared, under the same lock, before it starts
+    /// replacements, when it gives up and when the supervisor stops.
+    taking: Option<Arc<GroupStop>>,
     /// Crash-hook answers of incarnations a group restart took while their
     /// hook ran, by actor id: the event that reports the crash, which finds
     /// no slot, rules by them (spec 5.3).
@@ -1444,13 +1489,7 @@ impl SupervisorRoster {
         spec: Option<SupervisorChildSpec>,
     ) -> usize {
         let index = self.child_supervisors.len();
-        book.declare(
-            true,
-            role_state(
-                spec.as_ref()
-                    .map_or(RESTART_TEMPORARY, |spec| spec.restart_policy),
-            ),
-        );
+        book.declare(true, role_state(nested_policy(spec.as_ref())));
         self.child_supervisors.push(ptr::null_mut());
         self.child_supervisor_tokens
             .push(crate::lifetime::local_handles::HewLocalPidId::INVALID);
@@ -1462,6 +1501,14 @@ impl SupervisorRoster {
             let _ = unsafe { self.publish_nested(book, index, child, token) };
         }
         index
+    }
+
+    /// Whether nested role `index` is booked `temporary`, as one with no
+    /// spec to rebuild it from is.
+    fn nested_is_temporary(&self, index: usize) -> bool {
+        self.child_supervisor_specs
+            .get(index)
+            .is_some_and(|spec| nested_policy(spec.as_ref()) == RESTART_TEMPORARY)
     }
 
     /// Publish `child` as the current incarnation of nested role `index`.
@@ -1553,6 +1600,10 @@ pub struct HewSupervisor {
     parent: *mut HewSupervisor,
     /// Index of this supervisor in parent's `child_supervisors` vec.
     index_in_parent: usize,
+    /// Whether the role this supervisor holds in its parent is `temporary`,
+    /// recorded when the parent adopts it so that a ruling made while the
+    /// parent detaches or tears down the subtree never reads the parent.
+    holds_temporary_role: AtomicBool,
 
     /// Completed restart cycles for Rust test observers and
     /// `hew_supervisor_get_child_wait`. Native role observers use retained
@@ -1570,20 +1621,34 @@ impl HewSupervisor {
     pub(crate) fn self_actor(&self) -> *mut HewActor {
         self.self_actor
     }
+
+    pub(crate) fn token(&self) -> crate::lifetime::local_handles::HewLocalPidId {
+        self.local_pid_id
+    }
 }
 
 #[derive(Default)]
 struct RestartTimerState {
     cancelled: bool,
-    /// The armed restarts: each record, and the wheel entry that fires it.
+    /// Every restart armed and not yet taken: waiting on the wheel, or fired
+    /// with its restart on the way to the supervisor.
     armed: Vec<ArmedRestart>,
+    /// The arming the next restart takes. Each arming names one restart, so
+    /// a restart a later ruling overtook finds nothing to take.
+    next_arming: u64,
 }
 
-/// One armed restart's record and wheel entry. The entry's pointer values are
-/// only passed back to the wheel's generation-checked removal; they are never
-/// dereferenced.
+/// One armed restart: the crash record it owns, and the wheel entry that
+/// fires it. The entry's pointer values are only passed back to the wheel's
+/// generation-checked removal; they are never dereferenced.
 struct ArmedRestart {
-    record: Arc<RestartTimerRecord>,
+    record: FaultRecord,
+    /// The spec identity of the role the restart brings back.
+    identity: u64,
+    arming: u64,
+    /// The timer fired: its restart is in the supervisor's mailbox or
+    /// construction buffer, or on the way there.
+    fired: bool,
     wheel: usize,
     entry: usize,
     generation: u64,
@@ -1593,9 +1658,10 @@ struct ArmedRestart {
 ///
 /// A timer carries the supervisor's token, not its address, and pins it when
 /// it fires, so nothing a timer holds outlives the supervisor and teardown
-/// never waits for one. Each armed record is settled exactly once: by the
-/// restart the timer sends, or by the cancellation or group restart that
-/// claims it first.
+/// never waits for one. The control alone owns each armed crash record until
+/// one owner takes it under its lock: the restart the timer sends, or the
+/// stop, group restart, retirement or cancellation that overtakes it. A
+/// restart that was overtaken finds nothing to take.
 pub(crate) struct RestartTimerControl {
     state: Mutex<RestartTimerState>,
 }
@@ -1610,17 +1676,14 @@ impl RestartTimerControl {
     /// Cancel the armed restart of the role whose spec has `identity`: its
     /// crash stays unrecovered.
     fn cancel_role(&self, identity: u64) {
-        self.settle_where(
-            |record| record.identity == identity,
-            FaultRuling::Unrecovered,
-        );
+        self.settle_where(|armed| armed.identity == identity, FaultRuling::Unrecovered);
     }
 
     /// A group restart takes the role whose spec has `identity` over, and its
     /// return answers the armed crash: the timer neither restarts the role nor
-    /// charges the budget.
+    /// charges the budget, even once it has fired (spec 5.4).
     pub(super) fn absorb_role(&self, identity: u64) {
-        self.settle_where(|record| record.identity == identity, FaultRuling::Handled);
+        self.settle_where(|armed| armed.identity == identity, FaultRuling::Handled);
     }
 
     /// Cancel every armed restart: no timer sends one after this returns, and
@@ -1630,100 +1693,135 @@ impl RestartTimerControl {
         self.settle_where(|_| true, FaultRuling::Unrecovered);
     }
 
-    /// Claim and settle the armed records `matches` selects, and remove their
-    /// wheel entries. Each record is claimed under the lock and settled after
-    /// it, since a settlement may end a role whose stop takes a roster.
-    fn settle_where(&self, matches: impl Fn(&RestartTimerRecord) -> bool, ruling: FaultRuling) {
+    /// Take the restarts `matches` selects under the lock, settle their
+    /// records after it, since a settlement may end a role whose stop takes a
+    /// roster, and remove the wheel entries of those that had not fired.
+    fn settle_where(&self, matches: impl Fn(&ArmedRestart) -> bool, ruling: FaultRuling) {
         let mut state = self.state.lock_or_recover();
         let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.armed)
             .into_iter()
-            .partition(|armed| matches(&armed.record));
+            .partition(matches);
         state.armed = kept;
         drop(state);
         for armed in taken {
-            if armed.record.claim(RESTART_TIMER_RECORD_ARMED) {
-                crate::exit_status::settle_supervised_fault(armed.record.record, ruling);
-            }
-            // SAFETY: the wheel lives for the process; the entry and generation
-            // came from its schedule handle. The returned pointer is the boxed
-            // payload only when removal won the race with firing.
-            let data = unsafe {
-                hew_timer_wheel_remove(
-                    armed.wheel as *mut HewTimerWheel,
-                    armed.entry as *mut HewTimerEntry,
-                    armed.generation,
-                )
-            };
-            if !data.is_null() {
-                // SAFETY: removal transferred the unique wheel-owned Box.
-                drop(unsafe { Box::from_raw(data.cast::<RestartWheelTimer>()) });
+            crate::exit_status::settle_supervised_fault(armed.record, ruling);
+            if !armed.fired {
+                armed.remove_from_wheel();
             }
         }
     }
 
-    /// Take `record`'s entry as its timer fires: true when the restart is
-    /// still armed, so the firing timer owes its ruling.
-    fn fire(&self, record: &Arc<RestartTimerRecord>) -> bool {
+    /// Mark the restart `arming` fired: true when it is still armed, so its
+    /// timer sends it.
+    fn fire(&self, arming: u64) -> bool {
         let mut state = self.state.lock_or_recover();
+        if state.cancelled {
+            return false;
+        }
         state
             .armed
-            .retain(|armed| !Arc::ptr_eq(&armed.record, record));
-        !state.cancelled && record.fire()
+            .iter_mut()
+            .find(|armed| armed.arming == arming)
+            .is_some_and(|armed| !std::mem::replace(&mut armed.fired, true))
+    }
+
+    /// Take the fired restart `arming` of the role whose spec has `identity`,
+    /// with the crash record it owns; `None` when something overtook it and
+    /// settled that record.
+    fn take(&self, identity: u64, arming: u64) -> Option<FaultRecord> {
+        let mut state = self.state.lock_or_recover();
+        let position = state.armed.iter().position(|armed| {
+            armed.arming == arming && armed.identity == identity && armed.fired
+        })?;
+        Some(state.armed.swap_remove(position).record)
     }
 
     #[cfg(target_arch = "wasm32")]
     fn has_armed(&self) -> bool {
-        !self.state.lock_or_recover().armed.is_empty()
+        self.state
+            .lock_or_recover()
+            .armed
+            .iter()
+            .any(|armed| !armed.fired)
     }
 
     #[cfg(test)]
     fn armed_for_test(&self) -> usize {
         self.state.lock_or_recover().armed.len()
     }
-}
 
-const RESTART_TIMER_RECORD_ARMED: u8 = 0;
-const RESTART_TIMER_RECORD_FIRED: u8 = 1;
-const RESTART_TIMER_RECORD_SETTLED: u8 = 2;
-
-struct RestartTimerRecord {
-    record: FaultRecord,
-    /// The spec identity of the role the restart brings back.
-    identity: u64,
-    state: AtomicU8,
-}
-
-impl RestartTimerRecord {
-    fn new(record: FaultRecord, identity: u64) -> Self {
-        Self {
-            record,
-            identity,
-            state: AtomicU8::new(RESTART_TIMER_RECORD_ARMED),
+    /// Fire every armed restart now, as the wheel does when its delay passes.
+    #[cfg(test)]
+    fn elapse_for_test(&self) {
+        let unfired: Vec<_> = self
+            .state
+            .lock_or_recover()
+            .armed
+            .iter()
+            .filter(|armed| !armed.fired)
+            .map(|armed| (armed.wheel, armed.entry, armed.generation))
+            .collect();
+        for (wheel, entry, generation) in unfired {
+            // SAFETY: as in `ArmedRestart::remove_from_wheel`; removal hands
+            // back the Box the wheel would pass to the callback.
+            let data = unsafe {
+                hew_timer_wheel_remove(
+                    wheel as *mut HewTimerWheel,
+                    entry as *mut HewTimerEntry,
+                    generation,
+                )
+            };
+            assert!(!data.is_null(), "the timer had not fired");
+            // SAFETY: the removed Box is passed to the callback the wheel runs.
+            unsafe { restart_wheel_elapsed(data) };
         }
     }
 
-    fn fire(&self) -> bool {
-        self.state
-            .compare_exchange(
-                RESTART_TIMER_RECORD_ARMED,
-                RESTART_TIMER_RECORD_FIRED,
-                Ordering::AcqRel,
-                Ordering::Acquire,
+    /// Fire the one armed restart as far as its timer's claim, and return
+    /// the rest of the firing: the send of the restart it now owes.
+    #[cfg(test)]
+    fn fire_unsent_for_test(&self) -> impl FnOnce() {
+        let (wheel, entry, generation) = {
+            let state = self.state.lock_or_recover();
+            assert_eq!(state.armed.len(), 1, "one armed restart");
+            let armed = &state.armed[0];
+            (armed.wheel, armed.entry, armed.generation)
+        };
+        // SAFETY: as in `elapse_for_test`.
+        let data = unsafe {
+            hew_timer_wheel_remove(
+                wheel as *mut HewTimerWheel,
+                entry as *mut HewTimerEntry,
+                generation,
             )
-            .is_ok()
+        };
+        assert!(!data.is_null(), "the timer had not fired");
+        // SAFETY: removal transferred the unique wheel-owned Box.
+        let timer = unsafe { Box::from_raw(data.cast::<RestartWheelTimer>()) };
+        assert!(
+            timer.control.fire(timer.arming),
+            "the restart was still armed"
+        );
+        move || send_fired_restart(&timer)
     }
+}
 
-    /// Move the record from `expected` to settled; true when this call did,
-    /// and so owes its settlement.
-    fn claim(&self, expected: u8) -> bool {
-        self.state
-            .compare_exchange(
-                expected,
-                RESTART_TIMER_RECORD_SETTLED,
-                Ordering::AcqRel,
-                Ordering::Acquire,
+impl ArmedRestart {
+    fn remove_from_wheel(&self) {
+        // SAFETY: the wheel lives for the process; the entry and generation
+        // came from its schedule handle. The returned pointer is the boxed
+        // payload only when removal won the race with firing.
+        let data = unsafe {
+            hew_timer_wheel_remove(
+                self.wheel as *mut HewTimerWheel,
+                self.entry as *mut HewTimerEntry,
+                self.generation,
             )
-            .is_ok()
+        };
+        if !data.is_null() {
+            // SAFETY: removal transferred the unique wheel-owned Box.
+            drop(unsafe { Box::from_raw(data.cast::<RestartWheelTimer>()) });
+        }
     }
 }
 
@@ -2056,12 +2154,6 @@ impl RestartBackoff {
         self.published = false;
     }
 
-    /// Whether a replacement was published after the pending delay was armed,
-    /// as a group restart of this role's siblings does.
-    const fn replaced_since_armed(&self) -> bool {
-        self.published
-    }
-
     fn published(&mut self) {
         if self.selected() {
             self.next_restart_time_ns = monotonic_time_ns();
@@ -2364,6 +2456,7 @@ fn escalate_to_parent(sup: *mut HewSupervisor, record: FaultRecord) -> bool {
         // SAFETY: the child remains live throughout escalation.
         child_token: unsafe { (*sup).local_pid_id },
         fault_record: record.as_raw(),
+        declared: escalation_is_declared(sup),
         exit_state: HewActorState::Crashed as c_int,
         // Child-supervisor escalation: no single trap code applies to the
         // subtree-restart-budget exhaustion that triggered this escalation.
@@ -2538,12 +2631,13 @@ fn apply_restart_backoff(spec: &mut InternalChildSpec) {
 
 struct RestartWheelTimer {
     control: Arc<RestartTimerControl>,
-    record: Arc<RestartTimerRecord>,
+    identity: u64,
+    arming: u64,
     supervisor: crate::lifetime::local_handles::HewLocalPidId,
 }
 
-/// Send the delayed restart to `sup`; false when it no longer takes one.
-fn send_delayed_restart(sup: *mut HewSupervisor, child_identity: u64, record: FaultRecord) -> bool {
+/// Send the fired restart `arming` to `sup`; false when it no longer takes one.
+fn send_delayed_restart(sup: *mut HewSupervisor, child_identity: u64, arming: u64) -> bool {
     // SAFETY: the caller's supervisor pin keeps `sup` live.
     unsafe {
         let self_actor = (*sup).self_actor;
@@ -2555,7 +2649,7 @@ fn send_delayed_restart(sup: *mut HewSupervisor, child_identity: u64, record: Fa
         }
         let event = DelayedRestartEvent {
             child_identity,
-            fault_record: record.as_raw(),
+            arming,
         };
         actor::send_system_message(
             self_actor,
@@ -2566,22 +2660,32 @@ fn send_delayed_restart(sup: *mut HewSupervisor, child_identity: u64, record: Fa
     }
 }
 
+/// Send a restart its timer marked fired. A refused send attempts no
+/// restart: the crash stays unrecovered, unless something overtook the
+/// restart first and settled it.
+fn send_fired_restart(timer: &RestartWheelTimer) {
+    let sent = crate::lifetime::local_handles::pin_current_supervisor(timer.supervisor)
+        .is_some_and(|pin| send_delayed_restart(pin.supervisor(), timer.identity, timer.arming));
+    if !sent {
+        if let Some(record) = timer.control.take(timer.identity, timer.arming) {
+            crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
+        }
+    }
+}
+
 unsafe extern "C" fn restart_wheel_elapsed(data: *mut c_void) {
     // SAFETY: the wheel owns exactly one Box while linked or collected for
     // firing; cancellation reclaims it only by removing a linked entry.
     let timer = unsafe { Box::from_raw(data.cast::<RestartWheelTimer>()) };
-    if !timer.control.fire(&timer.record) {
-        return;
-    }
-    let record = timer.record.record;
-    let sent = crate::lifetime::local_handles::pin_current_supervisor(timer.supervisor)
-        .is_some_and(|pin| send_delayed_restart(pin.supervisor(), timer.record.identity, record));
-    if !sent && timer.record.claim(RESTART_TIMER_RECORD_FIRED) {
-        crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
+    if timer.control.fire(timer.arming) {
+        send_fired_restart(&timer);
     }
 }
 
-/// Arm a delayed restart on `wheel`, transferring `record` to the timer.
+/// Arm a delayed restart on `wheel`, transferring `record` to the timer. A
+/// role is armed only while it has no restart armed: the role must have come
+/// back, through the restart a stop, a group or the take settled, to crash
+/// again.
 fn arm_restart_timer(
     control: &Arc<RestartTimerControl>,
     wheel: *mut HewTimerWheel,
@@ -2593,46 +2697,57 @@ fn arm_restart_timer(
     if wheel.is_null() {
         return false;
     }
-    let armed = Arc::new(RestartTimerRecord::new(record, child_identity));
-    let data = Box::into_raw(Box::new(RestartWheelTimer {
-        control: Arc::clone(control),
-        record: Arc::clone(&armed),
-        supervisor,
-    }));
     // The entry is recorded under the lock, so a timer that fires at once
     // finds it, and a cancellation cannot pass between the arm and the record.
     let mut state = control.state.lock_or_recover();
-    let handle = if state.cancelled {
-        None
-    } else {
-        let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX - 1);
-        // SAFETY: the process wheel outlives this timer; `data` stays owned by
-        // the wheel until firing or generation-checked removal.
-        let handle = unsafe {
-            hew_timer_wheel_schedule_handle(wheel, delay_ms, restart_wheel_elapsed, data.cast())
-        };
-        (!handle.entry.is_null()).then_some(handle)
+    if state.cancelled {
+        return false;
+    }
+    let arming = state.next_arming;
+    state.next_arming += 1;
+    let data = Box::into_raw(Box::new(RestartWheelTimer {
+        control: Arc::clone(control),
+        identity: child_identity,
+        arming,
+        supervisor,
+    }));
+    let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX - 1);
+    // SAFETY: the process wheel outlives this timer; `data` stays owned by
+    // the wheel until firing or generation-checked removal.
+    let handle = unsafe {
+        hew_timer_wheel_schedule_handle(wheel, delay_ms, restart_wheel_elapsed, data.cast())
     };
-    let Some(handle) = handle else {
+    if handle.entry.is_null() {
         drop(state);
         // SAFETY: no wheel entry took ownership.
         drop(unsafe { Box::from_raw(data) });
         return false;
-    };
+    }
+    debug_assert!(
+        !state
+            .armed
+            .iter()
+            .any(|armed| armed.identity == child_identity),
+        "role {child_identity} is armed twice"
+    );
     state.armed.push(ArmedRestart {
-        record: armed,
+        record,
+        identity: child_identity,
+        arming,
+        fired: false,
         wheel: wheel as usize,
         entry: handle.entry as usize,
         generation: handle.generation,
     });
+    drop(state);
     true
 }
 
 /// Arm a delayed restart on the process wheel, transferring `record` to the
-/// timer. A refused arm means no restart will be attempted, so the caller
-/// settles the record `Unrecovered`. An armed timer transfers its ruling to
-/// `DelayedRestart` when it fires, or settles `Unrecovered` when cancellation
-/// or a refused send prevents that dispatch.
+/// supervisor's timer control. A refused arm means no restart will be
+/// attempted, so the caller settles the record `Unrecovered`. Once armed, the
+/// record is settled by whichever takes the restart first: the
+/// `DelayedRestart` its timer sends, or what overtakes it.
 fn schedule_delayed_restart(
     sup: *mut HewSupervisor,
     child_identity: u64,
@@ -2835,7 +2950,12 @@ pub(super) unsafe fn cancel_armed_restart(sup: *mut HewSupervisor, slot: Slot) {
         // A member may have retired since the request was ruled.
         owner.book.read(|roles| {
             roles.get(slot)?;
-            Some(roster.child_specs.get(slot.index as usize)?.identity)
+            if slot.nested {
+                let spec = roster.child_supervisor_specs.get(slot.index as usize)?;
+                Some(spec.as_ref()?.identity)
+            } else {
+                Some(roster.child_specs.get(slot.index as usize)?.identity)
+            }
         })
     };
     if let Some(identity) = identity {
@@ -2845,22 +2965,32 @@ pub(super) unsafe fn cancel_armed_restart(sup: *mut HewSupervisor, slot: Slot) {
     }
 }
 
-/// Write `event` to the actor role whose spec has `identity`, if it is still
-/// declared.
+/// Write `event` to the actor or nested supervisor role whose spec has
+/// `identity`, if it is still declared. A request the role held for this
+/// ruling is applied with it: a stop that met the crash before its restart
+/// delay was armed cancels that restart.
 pub(super) fn rule_spec(sup: *mut HewSupervisor, identity: u64, event: role_book::Event) {
     // SAFETY: callers keep `sup` live; roster then book.
     let roster = unsafe { &(*sup).roster }.lock_or_recover();
-    if let Some(index) = roster
+    let slot = roster
         .child_specs
         .iter()
         .position(|candidate| candidate.identity == identity)
-    {
-        // SAFETY: as above.
-        unsafe { &(*sup).book }.write(
-            role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX)),
-            event,
-        );
-    }
+        .map(|index| role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX)))
+        .or_else(|| {
+            roster
+                .child_supervisor_specs
+                .iter()
+                .position(|spec| spec.as_ref().is_some_and(|spec| spec.identity == identity))
+                .map(|index| role_book::Slot::nested(u32::try_from(index).unwrap_or(u32::MAX)))
+        });
+    let Some(slot) = slot else {
+        return;
+    };
+    // SAFETY: as above.
+    let effects = unsafe { &(*sup).book }.write(slot, event);
+    drop(roster);
+    role::apply_effects(sup, slot, effects);
 }
 
 /// Attach admission to the same end the role observes before exposing the actor.
@@ -3000,27 +3130,72 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
     notify_restart(sup);
     // SAFETY: callers keep the supervisor allocation live through escalation.
     if unsafe { (*sup).parent.is_null() } {
-        // A token-owned root has no parent to retire it, so it starts its own
-        // teardown, as `stop(sup)` would. Otherwise nothing closes the tree
-        // before process shutdown, and `stopped(sup)` and the final drain
-        // wait on each other. A raw-ABI owner still holds the pointer and
-        // releases it with `hew_supervisor_stop`.
-        // SAFETY: callers keep the allocation live for these scalar reads.
-        let (token_owned, token) = unsafe { ((*sup).token_owned, (*sup).local_pid_id) };
-        if token_owned {
-            let _ = stop_local_supervisor(token);
-            // A failed top-level tree is a failed program (HEW-SPEC-2026
-            // §5.9.2): it asks to stop, as a failed `main` does.
-            if !stop_requested {
-                crate::program_end::request_for_failed_tree();
+        // A supervisor detached from a `temporary` role is stopped by the
+        // parent that detached it, and its give-up was declared: it neither
+        // stops itself nor fails the program.
+        if !escalation_is_declared(sup) {
+            // A token-owned root has no parent to retire it, so it starts its
+            // own teardown, as `stop(sup)` would. Otherwise nothing closes the
+            // tree before process shutdown, and `stopped(sup)` and the final
+            // drain wait on each other. A raw-ABI owner still holds the
+            // pointer and releases it with `hew_supervisor_stop`.
+            // SAFETY: callers keep the allocation live for these scalar reads.
+            let (token_owned, token) = unsafe { ((*sup).token_owned, (*sup).local_pid_id) };
+            if token_owned {
+                let _ = stop_local_supervisor(token);
+                // A failed top-level tree is a failed program (HEW-SPEC-2026
+                // §5.9.2): it asks to stop, as a failed `main` does.
+                if !stop_requested {
+                    crate::program_end::request_for_failed_tree();
+                }
             }
         }
-        return FaultRuling::Unrecovered;
+        return escalation_ruling(sup, false);
     }
-    if escalate_to_parent(sup, record) {
+    escalation_ruling(sup, escalate_to_parent(sup, record))
+}
+
+/// The ruling on `sup`'s escalation, which a parent took when `delivered`.
+/// One that no parent took is accepted when `sup`'s role was declared to stay
+/// down, as that parent's ruling would have been, and is otherwise
+/// unrecovered.
+fn escalation_ruling(sup: *mut HewSupervisor, delivered: bool) -> FaultRuling {
+    if delivered {
         FaultRuling::Escalated
+    } else if escalation_is_declared(sup) {
+        FaultRuling::Accepted
     } else {
         FaultRuling::Unrecovered
+    }
+}
+
+/// Whether `sup` holds a `temporary` role, which the program declared never
+/// comes back. Recorded at adoption, so it holds after a detach too.
+pub(super) fn escalation_is_declared(sup: *mut HewSupervisor) -> bool {
+    // SAFETY: callers keep `sup` live; the flag is its own atomic field.
+    unsafe { (*sup).holds_temporary_role.load(Ordering::Acquire) }
+}
+
+/// Make `parent` the owner of `child`'s role `index`, and record whether that
+/// role is `temporary`.
+///
+/// # Safety
+///
+/// Both are live, and the caller holds `parent`'s roster, from which it read
+/// `temporary`, so no other adoption of `child` races this one.
+pub(super) unsafe fn adopt_nested_edge(
+    child: *mut HewSupervisor,
+    parent: *mut HewSupervisor,
+    index: usize,
+    temporary: bool,
+) {
+    // SAFETY: forwarded from this function's contract.
+    unsafe {
+        (*child)
+            .holds_temporary_role
+            .store(temporary, Ordering::Release);
+        (*child).parent = parent;
+        (*child).index_in_parent = index;
     }
 }
 
@@ -3068,6 +3243,10 @@ pub(crate) mod order_hooks;
 mod restart;
 mod role;
 mod role_book;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod taken_role_order_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod temporary_role_order_tests;
 pub(crate) use role_book::{Event, Occupant, RoleBook, RoleView, Slot, TreeEnd};
 pub(crate) mod roots;
 mod teardown;

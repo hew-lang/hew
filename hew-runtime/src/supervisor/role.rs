@@ -429,7 +429,7 @@ pub(crate) fn current_actor_role_identity(
 /// settled.
 pub(crate) fn apply_effects(sup: *mut HewSupervisor, slot: Slot, effects: role_book::Effects) {
     end_held(effects.end);
-    if effects.cancel_restart && !slot.nested {
+    if effects.cancel_restart {
         // SAFETY: callers keep `sup` live.
         unsafe { cancel_armed_restart(sup, slot) };
     }
@@ -662,8 +662,10 @@ unsafe fn budget_allows(
             (*sup).window_ns,
         )
     };
+    // A crash of a role a group restart has taken joins it uncharged.
     spec.backoff.selected()
         || has_parent
+        || super::restart::taken_in(roster, spec.identity).is_some()
         || (max_restarts > 0
             && restart_within_window(window_ns, &roster.restart_times) < max_restarts)
 }

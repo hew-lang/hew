@@ -1,0 +1,32 @@
+// A discarded result that its child releases while the scope is still open
+// keeps the fault of a `close` that fails: the scope reports it at its exit,
+// here failing `main`, after later forks have come and gone.
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        if self.id == 13 {
+            panic("close 13 failed");
+        }
+    }
+}
+
+fn ticket(id: i64) -> Ticket { Ticket { id: id } }
+
+fn one(x: i64) -> i64 { x }
+
+fn main() {
+    scope {
+        let _ = fork ticket(13);
+        var i = 0;
+        while i < 50 {
+            let task = fork one(i);
+            let _ = await task;
+            i += 1;
+        }
+    };
+    println("the close fault was lost");
+}

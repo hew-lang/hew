@@ -1,0 +1,54 @@
+// A `close` that fails on a discarded result reaches its scope's failure
+// handler, whether the child released the result while the scope was open
+// or the scope's exit released it.
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        if self.id == 13 {
+            panic("close 13 failed");
+        }
+    }
+}
+
+fn ticket(id: i64) -> Ticket { Ticket { id: id } }
+
+fn one(x: i64) -> i64 { x }
+
+fn at_exit() -> string {
+    scope {
+        let _ = fork ticket(13);
+        "the close fault was lost"
+    } handle failure {
+        match failure {
+            .Fault { message } => f"handled: {message}",
+            .Deadline { message } => f"deadline: {message}",
+        }
+    }
+}
+
+fn while_open() -> string {
+    scope {
+        let _ = fork ticket(13);
+        var i = 0;
+        while i < 50 {
+            let task = fork one(i);
+            let _ = await task;
+            i += 1;
+        }
+        "the close fault was lost"
+    } handle failure {
+        match failure {
+            .Fault { message } => f"handled: {message}",
+            .Deadline { message } => f"deadline: {message}",
+        }
+    }
+}
+
+fn main() {
+    println(at_exit());
+    println(while_open());
+}

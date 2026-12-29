@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-children-parked-start-stop-or-cancel"
-intent = "A member whose init returned while a group restart still stops a sibling waits to join its set; a stop of the supervisor or the cancellation of its caller then answers the start, and the built member stops and closes its seat once."
+intent = "A member whose init returned while a group restart still stops a sibling waits to join its set; a stop of the supervisor or the cancellation of its caller then answers the start, and the built member runs its stop hook and closes its seat once."
 source = "cases/supervisor-children-parked-start-stop-or-cancel.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
@@ -11,5 +11,5 @@ workers = [1, 4, 8]
 HEW_ACTOR_LEAK_CHECK = "1"
 
 [case.expected]
-stdout = "close seat 1\nstopping\nclose seat 2\ncancelled\n"
+stdout = "job 1 runs its stop\nclose seat 1\nstopping\njob 2 runs its stop\nclose seat 2\ncancelled\n"
 exit = 0

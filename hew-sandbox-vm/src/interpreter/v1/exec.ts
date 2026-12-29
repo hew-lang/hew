@@ -10213,15 +10213,17 @@ class ExecutorV1 {
       owner.pendingStarts.delete(adopt);
       const value = built!;
       if (cancel || stopping()) {
-        this.stopChild(
+        // The built member runs its own stop, within its declaration's
+        // bound, as natively.
+        this.stopUnadopted(
           value,
+          declaration.stopBound ?? declaration.spec.stop_ns ?? null,
           () =>
             fail({
               kind: "panic",
               message: "supervised start cancelled",
               cancelled: true,
             }),
-          true,
         );
         return;
       }
@@ -11749,6 +11751,32 @@ class ExecutorV1 {
       nested.closed.push(done);
     } else throw new Error("supervisor child is neither actor nor supervisor");
     this.requestEnd(value, force ? "terminate" : "stop");
+  }
+
+  /// Stop an actor built for a set that never joined it: its stop hooks
+  /// run, and a positive `stopNs` cuts them when it passes; zero ends it at
+  /// once.
+  private stopUnadopted(
+    value: VmValue,
+    stopNs: number | null,
+    done: () => void,
+  ): void {
+    const end = (cause: EndCause) => {
+      if (value.kind === "actor") this.beginEnd(this.actorFor(value), cause);
+      else this.stopSupervisor(this.supervisorFor(value), cause !== "stop");
+    };
+    const subject =
+      value.kind === "actor" ? this.actorFor(value) : this.supervisorFor(value);
+    if (subject.completed) {
+      done();
+      return;
+    }
+    subject.closed.push(done);
+    end(stopNs === 0 ? "bound" : "stop");
+    if (stopNs === null || stopNs <= 0 || subject.completed) return;
+    subject.closed.push(
+      this.scheduler.after(BigInt(stopNs), () => end("bound")),
+    );
   }
 
   private childStopBudget(

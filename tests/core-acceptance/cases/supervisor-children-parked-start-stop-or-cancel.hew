@@ -1,7 +1,7 @@
 // A member whose init returned waits to join its set behind a group restart
 // that is still stopping a sibling. A stop of the supervisor, or the
 // cancellation of the code waiting for the start, then answers the start;
-// the built member stops and its seat closes once.
+// the built member runs its own stop and its seat closes once.
 import std.stream;
 
 #[resource]
@@ -36,6 +36,10 @@ actor Job {
     init(s: Seat, gate: Gate) {
         seat = s;
         let _ = gate.block();
+    }
+    #[on(stop)]
+    fn stopping() {
+        println(f"job {seat.number} runs its stop");
     }
 }
 

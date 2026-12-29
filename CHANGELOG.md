@@ -86,6 +86,9 @@
   now waits idle and is reported as a stall at the program's end. The
   supervisor kept rerunning its turn, using the processor, and the program
   never ended.
+- In the playground, a member built while its supervisor stops runs its own
+  stop hooks within its declaration's `stop:` bound, as natively. It ended
+  without them.
 - A set member that ends on its first turn, for example one whose `init`
   queues its own work, still reports its start. `spawn sup.set { ... }`
   returned `.Err(.Stopping(..))` for it, so a caller using `retry()` ran the

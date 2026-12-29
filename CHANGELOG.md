@@ -16,9 +16,6 @@
   quarter less time and half the heap allocations, and an idle actor uses about
   1 kB less memory. The locks in an actor's mailbox, cleanup and fault records
   no longer allocate.
-
-### Changed
-
 - Taking a collection out of a record field or an enum payload, changing it and
   building the value again no longer copies the collection when nothing else
   holds it, so a loop over such an update is no longer quadratic.

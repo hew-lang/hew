@@ -491,6 +491,10 @@ fn rebuilding_a_value_changes_its_parts_in_place() {
             ("nested", 16, budget(5)),
             ("enum_parameter", 16, budget(4)),
             ("matched_local", 16, budget(4)),
+            ("field_store", 16, budget(4)),
+            ("destructured", 16, budget(4)),
+            ("numbered_arm", 16, budget(4)),
+            ("matched_generic", 16, budget(4)),
         ],
     );
 }

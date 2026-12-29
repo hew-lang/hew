@@ -71,9 +71,11 @@ fn the_last_read_of_a_field_moves_it() {
     for body in [
         "var lines = log.lines; lines.push(1); log = Log { lines: lines, last: 1 };",
         "var lines = log.lines; lines.push(1); log.lines = lines;",
+        "var lines = log.lines; lines.push(1); log.lines = lines; keep(log);",
     ] {
         let source = format!(
-            "fn work(n: i64) -> i64 {{
+            "fn keep(log: Log) -> i64 {{ log.last }}
+            fn work(n: i64) -> i64 {{
                 var log = Log {{ lines: [], last: n }};
                 for _ in 0..n {{ {body} }}
                 log.last
@@ -169,9 +171,11 @@ fn a_parameter_that_is_only_read_stays_borrowed() {
 fn a_parameter_that_every_caller_keeps_stays_borrowed() {
     let work = "fn work(log: Log) -> i64 { var lines = log.lines; lines.push(1); lines.len() }";
     let twice = "fn twice(log: Log) -> i64 { work(log) }";
+    let again = "fn again(var log: Log) -> i64 { work(log) }";
     for (main, expected) in [
         ("work(log)", SemParamPassing::Consume),
         ("twice(log)", SemParamPassing::Consume),
+        ("again(log)", SemParamPassing::Consume),
         (
             "{ var n = 0; for i in 0..3 { n += work(made(i)); } n }",
             SemParamPassing::Consume,
@@ -180,6 +184,7 @@ fn a_parameter_that_every_caller_keeps_stays_borrowed() {
         ("work(log) + log.lines.len()", SemParamPassing::Borrow),
         ("work(log) + log.last", SemParamPassing::Borrow),
         ("twice(log) + log.lines.len()", SemParamPassing::Borrow),
+        ("again(log) + log.lines.len()", SemParamPassing::Borrow),
         (
             "{ var n = 0; for _ in 0..3 { n += work(log); } n }",
             SemParamPassing::Borrow,
@@ -190,7 +195,7 @@ fn a_parameter_that_every_caller_keeps_stays_borrowed() {
         ),
     ] {
         let source = format!(
-            "{work} {twice}
+            "{work} {twice} {again}
             fn made(n: i64) -> Log {{ Log {{ lines: [n], last: n }} }}
             fn run() -> i64 {{ let log = Log {{ lines: [], last: 0 }}; {main} }}
             fn main() {{ println(run()); }}"

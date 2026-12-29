@@ -141,6 +141,65 @@ fn locals() {
     println(f"{total} {held.is_none()}");
 }
 
+enum Measure {
+    Sized(i64, bool);
+    Many(Vec<i64>);
+}
+
+fn measured(measure: Measure) -> string {
+    match measure {
+        .Sized(size, exact) => f"sized {size} {exact}",
+        .Many(items) => f"many {items.len()}",
+    }
+}
+
+// The arm that keeps the value has numbers in it, which must survive.
+fn numbers_kept() {
+    var measure: Measure = .Many([1]);
+    let first = measure;
+    var seen: Vec<Measure> = [];
+    for i in 0..5 {
+        match measure {
+            .Many(items) => {
+                var more = items;
+                more.push(i);
+                measure = if more.len() > 3 { .Sized(i + 40, true) } else { .Many(more) };
+            }
+            _ => {
+                seen.push(measure);
+            }
+        }
+    }
+    println(f"{measured(first)}; {measured(measure)}; {seen.map(measured).join("; ")}");
+}
+
+fn stored_back(var log: Log, line: string) -> Log {
+    var lines = log.lines;
+    lines.push(line);
+    log.lines = lines;
+    log
+}
+
+fn piled<T>(line: T, times: i64) -> i64 {
+    var held: Option<Vec<T>> = .Some([]);
+    let kept = held;
+    for _ in 0..times {
+        if let .Some(lines) = held {
+            var more = lines;
+            more.push(line);
+            held = .Some(more);
+        }
+    }
+    let before = match kept {
+        .Some(lines) => lines.len(),
+        .None => -1,
+    };
+    match held {
+        .Some(lines) => lines.len() * 10 + before,
+        .None => -1,
+    }
+}
+
 type Tag {
     id: i64;
 }
@@ -258,6 +317,10 @@ fn main() {
     println(deferred());
     println(f"{branches(true)} {branches(false)}");
     locals();
+    numbers_kept();
+    let stored = stored_back(start, "s");
+    println(f"{text(start)} {text(stored)} {text(stored_back(stored, "t"))} {text(stored)}");
+    println(f"{piled(7, 3)} {piled("w", 4)}");
     var tuple = (["p"], 1);
     let kept = tuple;
     var items = tuple.0;

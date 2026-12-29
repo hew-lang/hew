@@ -20,6 +20,11 @@ enum Stage {
     Closed(Vec<i64>);
 }
 
+enum Step {
+    Count(i64);
+    Open(Vec<i64>);
+}
+
 fn added(log: Log, line: i64) -> Log {
     var lines = log.lines;
     lines.push(line);
@@ -95,6 +100,69 @@ fn enum_parameter() -> i64 {
     }
 }
 
+fn stored_back(var log: Log, line: i64) -> Log {
+    var lines = log.lines;
+    lines.push(line);
+    log.lines = lines;
+    log
+}
+
+fn field_store() -> i64 {
+    var log = Log { lines: [], last: 0 };
+    for i in 0..STEPS {
+        log = stored_back(log, i);
+    }
+    log.lines.len()
+}
+
+fn destructured() -> i64 {
+    var log = Log { lines: [], last: 0 };
+    for i in 0..STEPS {
+        let Log { lines, last } = log;
+        var more = lines;
+        more.push(last);
+        log = Log { lines: more, last: i };
+    }
+    log.lines.len()
+}
+
+fn numbered_arm() -> i64 {
+    var step: Step = .Open([]);
+    for i in 0..STEPS {
+        match step {
+            .Open(lines) => {
+                var more = lines;
+                more.push(i);
+                step = .Open(more);
+            }
+            _ => {}
+        }
+    }
+    match step {
+        .Open(lines) => lines.len(),
+        .Count(count) => count,
+    }
+}
+
+fn generic_match<T>(line: T) -> i64 {
+    var held: Option<Vec<T>> = .Some([]);
+    for _ in 0..STEPS {
+        if let .Some(lines) = held {
+            var more = lines;
+            more.push(line);
+            held = .Some(more);
+        }
+    }
+    match held {
+        .Some(lines) => lines.len(),
+        .None => 0,
+    }
+}
+
+fn matched_generic() -> i64 {
+    generic_match(7)
+}
+
 fn matched_local() -> i64 {
     var held: Option<Vec<i64>> = .Some([]);
     for i in 0..STEPS {
@@ -118,6 +186,10 @@ actor Driver {
         sample("nested", nested);
         sample("enum_parameter", enum_parameter);
         sample("matched_local", matched_local);
+        sample("field_store", field_store);
+        sample("destructured", destructured);
+        sample("numbered_arm", numbered_arm);
+        sample("matched_generic", matched_generic);
     }
 }
 

@@ -465,9 +465,10 @@ pub(crate) fn transfer_module_dead_field_reads(module: &mut SemModule) {
     }
 }
 
-/// Let a match consume the enum it tests when only its empty arms keep it.
+/// Let a match consume the enum it tests when no arm that keeps it has an
+/// owned payload.
 ///
-/// An arm without an owned payload can rebuild the value from its tag, so the
+/// An arm without an owned payload can build the value again, so the
 /// arms that do carry one receive the original contents instead of a copy.
 /// A match the verifier refuses keeps its copy.
 pub(crate) fn transfer_module_matched_locals(module: &mut SemModule) {
@@ -547,46 +548,12 @@ fn transfer_matched_locals(
                 return None;
             };
             for &index in &local.rebuilt {
-                let arm = &mut arms[index];
-                let value = ValueId(next_value);
-                let target = crate::Edge {
-                    target: BlockId(next_block),
-                    args: Vec::new(),
-                };
-                added.push(crate::SemBlock {
-                    id: target.target,
-                    args: Vec::new(),
-                    ops: vec![
-                        crate::SemOp {
-                            id: crate::OpId(next_op),
-                            results: vec![crate::ValueDef {
-                                id: value,
-                                ty: ty.clone(),
-                                own: crate::OwnKind::Owned,
-                            }],
-                            kind: SemOpKind::VariantMake {
-                                shape: *shape,
-                                variant: arm.variant,
-                                fields: Vec::new(),
-                            },
-                            provenance: crate::Provenance::Synthesized,
-                        },
-                        crate::SemOp {
-                            id: crate::OpId(next_op + 1),
-                            results: Vec::new(),
-                            kind: SemOpKind::StoreInit {
-                                place: local.place,
-                                value: crate::Operand { value },
-                            },
-                            provenance: crate::Provenance::Synthesized,
-                        },
-                    ],
-                    terminator: SemTerminator::Goto(std::mem::replace(&mut arm.target, target)),
-                    terminator_provenance: provenance.clone(),
-                });
-                next_value += 1;
-                next_op += 2;
-                next_block += 1;
+                added.push(rebuild_arm(
+                    (*shape, &mut arms[index]),
+                    (local.place, ty),
+                    &provenance,
+                    (&mut next_value, &mut next_op, &mut next_block),
+                ));
             }
         }
     }
@@ -595,6 +562,73 @@ fn transfer_matched_locals(
     compact_unreachable(&mut proposed, &reachable);
     let transferred = matched.iter().map(|local| local.operation).collect();
     Some((proposed, transferred))
+}
+
+/// Route one arm through a block that builds the matched value again and stores
+/// it back in its local.
+fn rebuild_arm(
+    (shape, arm): (crate::VariantShapeId, &mut crate::SemVariantArm),
+    (place, ty): (crate::PlaceId, &hew_types::ResolvedTy),
+    provenance: &crate::Provenance,
+    (next_value, next_op, next_block): (&mut u32, &mut u32, &mut u32),
+) -> crate::SemBlock {
+    // A payload is only defined on its arm's edge, so the new block takes it as
+    // arguments and passes it on.
+    let mut args = Vec::new();
+    let mut target = crate::Edge {
+        target: BlockId(*next_block),
+        args: Vec::new(),
+    };
+    *next_block += 1;
+    for field in &arm.fields {
+        let received = ValueId(*next_value);
+        *next_value += 1;
+        args.push(crate::BlockArg {
+            value: received,
+            ty: field.ty.clone(),
+            own: field.own,
+        });
+        target.args.push(crate::Operand { value: field.id });
+        for arg in &mut arm.target.args {
+            if arg.value == field.id {
+                arg.value = received;
+            }
+        }
+    }
+    let fields = args.iter().map(|arg| crate::Operand { value: arg.value });
+    let value = ValueId(*next_value);
+    *next_value += 1;
+    let make = crate::SemOp {
+        id: crate::OpId(*next_op),
+        results: vec![crate::ValueDef {
+            id: value,
+            ty: ty.clone(),
+            own: crate::OwnKind::Owned,
+        }],
+        kind: SemOpKind::VariantMake {
+            shape,
+            variant: arm.variant,
+            fields: fields.collect(),
+        },
+        provenance: crate::Provenance::Synthesized,
+    };
+    let store = crate::SemOp {
+        id: crate::OpId(*next_op + 1),
+        results: Vec::new(),
+        kind: SemOpKind::StoreInit {
+            place,
+            value: crate::Operand { value },
+        },
+        provenance: crate::Provenance::Synthesized,
+    };
+    *next_op += 2;
+    crate::SemBlock {
+        id: target.target,
+        args,
+        ops: vec![make, store],
+        terminator: SemTerminator::Goto(std::mem::replace(&mut arm.target, target)),
+        terminator_provenance: provenance.clone(),
+    }
 }
 
 /// Find the matches whose payload arms are finished with the local they test.
@@ -660,7 +694,14 @@ fn matched_locals(
             .enumerate()
             .filter_map(|(index, arm)| match kept(arm) {
                 Some(false) => None,
-                Some(true) if arm.fields.is_empty() => Some(Some(index)),
+                Some(true)
+                    if arm
+                        .fields
+                        .iter()
+                        .all(|field| field.own == crate::OwnKind::None) =>
+                {
+                    Some(Some(index))
+                }
                 _ => Some(None),
             })
             .collect();
@@ -688,6 +729,30 @@ pub(crate) fn dead_local_reads(
     // Only a record's own `close` body needs its release recipe here, and a
     // resource never transfers.
     transfer_dead_local_reads(defs, &mut function.clone(), shapes, facts, &BTreeMap::new())
+}
+
+/// The copying reads that a match on a local can turn into moves by building
+/// the value again in the arms that keep it.
+pub(crate) fn matched_local_reads(
+    defs: &hew_types::DefTable,
+    function: &SemFunction,
+    shapes: Shapes<'_>,
+    facts: &TypeFactTable,
+    clone_impls: &BTreeMap<hew_types::ResolvedTy, CallableId>,
+) -> Vec<crate::OpId> {
+    let Ok(plan) =
+        crate::projection::place_plan_for_body(defs, function, shapes.0, facts, &BTreeMap::new())
+    else {
+        return Vec::new();
+    };
+    let roots = transferable_roots(function, &plan, facts);
+    let mut silent = crate::element_loans::SilentTypes::new(facts, shapes.0, shapes.1, clone_impls);
+    matched_locals(function, &plan, &roots)
+        .into_iter()
+        .flatten()
+        .filter(|local| silent.contains(&function.places[local.place.0 as usize].ty))
+        .map(|local| local.operation)
+        .collect()
 }
 
 /// Rewrite one body's dead-after copying reads and report the operations moved.
@@ -761,7 +826,7 @@ fn transfer_dead_reads(
     };
     let flow = PlaceFlow::new(function, plan, roots);
     let live = flow.live_out_sets(function, &defers);
-    let dead = |operation: &crate::SemOp, place: crate::PlaceId, after: &BTreeSet<Need>| {
+    let dead = |operation: &crate::SemOp, place: crate::PlaceId, after: &Needs| {
         eligible(place, operation.id).is_some_and(|ends| flow.dead(ends, after))
     };
 
@@ -1117,13 +1182,31 @@ fn transferable_roots(
         .collect()
 }
 
-/// Something after this point needs what a place holds now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Need {
-    /// The place, with everything inside it, is read.
-    Contents(crate::PlaceId),
-    /// The place is written, so whatever contains it must still be there.
-    Container(crate::PlaceId),
+/// What something after this point needs of the places as they are now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Needs {
+    /// Places read with everything inside them, except the parts that are
+    /// written again first.
+    read: BTreeMap<crate::PlaceId, BTreeSet<crate::PlaceId>>,
+    /// Places written, so whatever contains them must still be there.
+    written: BTreeSet<crate::PlaceId>,
+}
+
+impl Needs {
+    fn read(&mut self, place: crate::PlaceId) {
+        self.read.insert(place, BTreeSet::new());
+    }
+
+    /// Add what another path needs. A part is only excepted when both except it.
+    fn join(&mut self, other: &Self) {
+        for (place, replaced) in &other.read {
+            self.read
+                .entry(*place)
+                .and_modify(|known| known.retain(|part| replaced.contains(part)))
+                .or_insert_with(|| replaced.clone());
+        }
+        self.written.extend(&other.written);
+    }
 }
 
 /// Backward liveness of the contents of transferable local roots.
@@ -1181,17 +1264,21 @@ impl<'a> PlaceFlow<'a> {
     }
 
     /// Whether nothing later needs the contents of `place`.
-    fn dead(&self, place: crate::PlaceId, live: &BTreeSet<Need>) -> bool {
-        !live.iter().any(|need| match *need {
-            Need::Contents(read) => self.contains(place, read) || self.contains(read, place),
-            Need::Container(written) => {
-                self.contains(place, written) && !self.contains(written, place)
-            }
-        })
+    fn dead(&self, place: crate::PlaceId, live: &Needs) -> bool {
+        let read = live.read.iter().any(|(&read, replaced)| {
+            self.contains(place, read)
+                || (self.contains(read, place)
+                    && !replaced.iter().any(|part| self.contains(*part, place)))
+        });
+        let written = live
+            .written
+            .iter()
+            .any(|&written| self.contains(place, written) && !self.contains(written, place));
+        !read && !written
     }
 
     /// Update the needs backwards across one operation.
-    fn step(&self, kind: &SemOpKind, live: &mut BTreeSet<Need>) {
+    fn step(&self, kind: &SemOpKind, live: &mut Needs) {
         // A store or a lifetime end replaces the contents without reading
         // them; every other mention needs them.
         match kind {
@@ -1201,24 +1288,28 @@ impl<'a> PlaceFlow<'a> {
             | SemOpKind::EndLifetime { place }
                 if self.paths.contains_key(place) =>
             {
-                live.retain(|need| match *need {
-                    Need::Contents(inner) | Need::Container(inner) => !self.contains(*place, inner),
-                });
+                live.read.retain(|read, _| !self.contains(*place, *read));
+                live.written.retain(|inner| !self.contains(*place, *inner));
+                for (read, replaced) in &mut live.read {
+                    if self.contains(*read, *place) {
+                        replaced.insert(*place);
+                    }
+                }
                 if !self.roots.contains(place) {
-                    live.insert(Need::Container(*place));
+                    live.written.insert(*place);
                 }
                 return;
             }
             SemOpKind::EndBorrow { borrow } => {
                 if let Some(place) = self.borrowed.get(&borrow.value) {
-                    live.insert(Need::Contents(*place));
+                    live.read(*place);
                 }
             }
             _ => {}
         }
         kind.visit_places(|place| {
             if self.paths.contains_key(&place) {
-                live.insert(Need::Contents(place));
+                live.read(place);
             }
         });
     }
@@ -1228,11 +1319,11 @@ impl<'a> PlaceFlow<'a> {
         &self,
         function: &SemFunction,
         defers: &crate::defer::Plan,
-    ) -> BTreeMap<BlockId, BTreeSet<Need>> {
+    ) -> BTreeMap<BlockId, Needs> {
         let cfg = build_cfg_index(function);
         let order: Vec<BlockId> = cfg.rpo().iter().rev().copied().collect();
-        let mut live_in: BTreeMap<BlockId, BTreeSet<Need>> = BTreeMap::new();
-        let mut live_out: BTreeMap<BlockId, BTreeSet<Need>> = BTreeMap::new();
+        let mut live_in: BTreeMap<BlockId, Needs> = BTreeMap::new();
+        let mut live_out: BTreeMap<BlockId, Needs> = BTreeMap::new();
         let blocks: BTreeMap<BlockId, &crate::SemBlock> = function
             .blocks
             .iter()
@@ -1245,11 +1336,11 @@ impl<'a> PlaceFlow<'a> {
                 let Some(block) = blocks.get(&id) else {
                     continue;
                 };
-                let mut out = BTreeSet::new();
+                let mut out = Needs::default();
                 for edge in cfg.successors_of(id) {
                     if let Some(target) = cfg.edge_target(*edge) {
                         if let Some(entry) = live_in.get(&target) {
-                            out.extend(entry.iter().copied());
+                            out.join(entry);
                         }
                     }
                 }
@@ -1258,13 +1349,11 @@ impl<'a> PlaceFlow<'a> {
                 } = block.terminator
                 {
                     if let Some(registration) = defers.registrations.get(&defer) {
-                        out.extend(
-                            registration
-                                .dependencies
-                                .iter()
-                                .filter(|place| self.paths.contains_key(place))
-                                .map(|place| Need::Contents(*place)),
-                        );
+                        for place in &registration.dependencies {
+                            if self.paths.contains_key(place) {
+                                out.read(*place);
+                            }
+                        }
                     }
                 }
                 let mut state = out.clone();

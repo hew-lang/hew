@@ -234,14 +234,20 @@ impl Uses {
         function: &SemFunction,
         borrowed: &HashSet<Slot>,
         rewritten: &HashSet<Slot>,
+        implicit: usize,
     ) {
-        let params: HashMap<_, _> = function
-            .params
-            .iter()
-            .enumerate()
-            .map(|(index, param)| (param.value, (function.callable, index)))
-            .filter(|(_, slot)| borrowed.contains(slot))
-            .collect();
+        let mut params = HashMap::new();
+        // A `var` parameter that stays borrowed is read through its own local.
+        let mut private = HashMap::new();
+        for (index, param) in function.params.iter().enumerate() {
+            let slot = (function.callable, index);
+            if borrowed.contains(&slot) {
+                params.insert(param.value, slot);
+                if let BindingTarget::Place(place) = function.bindings[index - implicit].target {
+                    private.insert(place, slot);
+                }
+            }
+        }
         let mut uses = None;
         for block in &function.blocks {
             let calls = block
@@ -271,7 +277,7 @@ impl Uses {
                     let contents = uses.contents(value);
                     let source = match contents.owner {
                         Owner::Value(value) => params.get(&value),
-                        Owner::Place(_) => None,
+                        Owner::Place(place) => private.get(&place),
                     };
                     if source.is_none() && !uses.owns(contents.owner)
                         || !uses.finished(&contents, block, after)
@@ -338,7 +344,12 @@ impl Uses {
     /// Without such a caller each call would copy the part anyway, and owning
     /// would add a retain for every other part. A recursive component without
     /// an owning use remains borrowed.
-    fn owned(mut self, functions: &[SemFunction], borrowed: &HashSet<Slot>) -> HashSet<Slot> {
+    fn owned(
+        mut self,
+        functions: &[SemFunction],
+        borrowed: &HashSet<Slot>,
+        implicit: &dyn Fn(CallableId) -> usize,
+    ) -> HashSet<Slot> {
         let reaching = std::mem::take(&mut self.content_forwards);
         let forwards = |keep: &dyn Fn(CallableId, ValueId, Slot) -> bool| {
             let mut edges: HashMap<Slot, Vec<Slot>> = HashMap::new();
@@ -354,7 +365,7 @@ impl Uses {
         let every = forwards(&|_, _, _| true);
         let candidates = reached(self.rewritten.iter().copied(), &every);
         for function in functions {
-            self.collect_given(function, borrowed, &candidates);
+            self.collect_given(function, borrowed, &candidates, implicit(function.callable));
         }
         // A body that needs its value after the call has to copy it there.
         let last =
@@ -527,6 +538,7 @@ impl<'a> InstanceService<'a> {
             &self.clone_impls,
         );
         let mut authored_copies = HashSet::new();
+        let implicit = |callable| usize::from(self.actor_sources.contains_key(&callable));
         for function in &self.functions {
             let header = &self.table.callables[function.callable.0 as usize];
             for op in function.blocks.iter().flat_map(crate::SemBlock::operations) {
@@ -568,11 +580,7 @@ impl<'a> InstanceService<'a> {
             }
             graph.collect_rewrites(function, &held, &|ty| self.copyable_value(ty));
             if !params.is_empty() {
-                graph.collect(
-                    function,
-                    params,
-                    usize::from(self.actor_sources.contains_key(&function.callable)),
-                );
+                graph.collect(function, params, implicit(function.callable));
             }
         }
         let mut plan = Plan {
@@ -580,7 +588,7 @@ impl<'a> InstanceService<'a> {
             authored_copies,
             ..Plan::default()
         };
-        for (id, index) in graph.owned(&self.functions, &borrowed) {
+        for (id, index) in graph.owned(&self.functions, &borrowed, &implicit) {
             let callable = &self.table.callables[id.0 as usize];
             let args = match &callable.instance {
                 CallableInstance::Generic(key) => key.type_args.clone(),

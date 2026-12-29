@@ -1385,12 +1385,20 @@ impl<'a> InstanceService<'a> {
         if self.whole_matches.is_empty() {
             return false;
         }
-        let moved = crate::optimize::dead_local_reads(
+        let shapes = (
+            self.aggregate_shapes.as_slice(),
+            self.variant_shapes.as_slice(),
+        );
+        let facts = self.checked_facts.rows();
+        let mut moved =
+            crate::optimize::dead_local_reads(&self.module.defs, function, shapes, facts);
+        moved.extend(crate::optimize::matched_local_reads(
             &self.module.defs,
             function,
-            (&self.aggregate_shapes, &self.variant_shapes),
-            self.checked_facts.rows(),
-        );
+            shapes,
+            facts,
+            &self.clone_impls,
+        ));
         let copied: HashSet<_> = function
             .blocks
             .iter()

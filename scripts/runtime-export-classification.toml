@@ -2366,6 +2366,22 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
+[[ownership.contracts]]
+symbol = "hew_string_pad_left"
+result = "fresh"
+params = ["borrow", "borrow", "borrow"]
+release-symbol = "hew_string_drop"
+discharge-depth = "shallow"
+result-retention = "transferred"
+
+[[ownership.contracts]]
+symbol = "hew_string_pad_right"
+result = "fresh"
+params = ["borrow", "borrow", "borrow"]
+release-symbol = "hew_string_drop"
+discharge-depth = "shallow"
+result-retention = "transferred"
+
 # Retains an unchanged exact/immortal input (shared-refcount) or allocates a fresh
 # replaced string; one hew_string_drop independently balances the returned share.
 [[ownership.contracts]]

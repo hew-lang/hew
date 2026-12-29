@@ -885,24 +885,6 @@ const HANDWRITTEN_STD_IO_EXTERN_SIGNATURES: &[CanonicalStdlibExternSignature] = 
     CanonicalStdlibExternSignature {
         receiver: CanonicalExternTy::String,
         has_receiver: true,
-        name: "pad_left",
-        symbol: "hew_string_pad_left",
-        family: RuntimeCallFamily::StringPadLeft,
-        params: &[CanonicalExternTy::I64, CanonicalExternTy::Char],
-        result: CanonicalExternTy::String,
-    },
-    CanonicalStdlibExternSignature {
-        receiver: CanonicalExternTy::String,
-        has_receiver: true,
-        name: "pad_right",
-        symbol: "hew_string_pad_right",
-        family: RuntimeCallFamily::StringPadRight,
-        params: &[CanonicalExternTy::I64, CanonicalExternTy::Char],
-        result: CanonicalExternTy::String,
-    },
-    CanonicalStdlibExternSignature {
-        receiver: CanonicalExternTy::String,
-        has_receiver: true,
         name: "split",
         symbol: "hew_string_split",
         family: RuntimeCallFamily::StringSplit,
@@ -1028,6 +1010,8 @@ impl RuntimeCallFamily {
                 | Self::DequePushBack
                 | Self::ProtoSetString
                 | Self::ProtoSetVarint
+                | Self::StringPadLeft
+                | Self::StringPadRight
                 | Self::FileRead(_)
                 | Self::StreamClose
                 | Self::Tcp(_)

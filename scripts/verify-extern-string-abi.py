@@ -19,6 +19,8 @@ constructors append a result layout and status pointer, and in-place mutations
 append a status pointer. Their ordinary arguments keep the managed carriers.
 A growth that a heap budget can refuse, such as a protobuf string field, is
 realized by its `_checked` export, which takes the same arguments.
+Padding is realized by `hew_string_pad_checked`, which takes the side as a
+flag and appends a status pointer.
 """
 
 from __future__ import annotations
@@ -40,6 +42,8 @@ ADAPTED = {
     "hew_tcp_connect": "hew_async_tcp_connect",
     "hew_tcp_connect_timeout": "hew_async_tcp_connect_timeout",
     "hew_stdin_read_line": "hew_async_stdin_read_line / hew_async_io_take_bytes",
+    "hew_string_pad_left": "hew_string_pad_checked",
+    "hew_string_pad_right": "hew_string_pad_checked",
 }
 
 EXTERN_BLOCK = re.compile(r'extern\s+"C"\s*\{')

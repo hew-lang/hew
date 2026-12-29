@@ -1,0 +1,13 @@
+[[case]]
+id = "unlink-after-crash"
+intent = "Once unlink returns, that link cannot crash or notify the caller: after the target crashed, before it crashes, after a late link, and through a role that has restarted; other links and a new link are unaffected."
+source = "cases/unlink-after-crash.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4]
+
+[case.expected]
+stdout = "an unlinked crash never arrives\n"
+# The crashed targets are unrecovered faults (spec 5.8).
+exit = 1

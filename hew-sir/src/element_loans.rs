@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hew_types::runtime_call::ArrayValueOp;
+use hew_types::runtime_call::{ArrayValueOp, MapValueOp};
 use hew_types::{ResolvedTy, RuntimeCallFamily, RuntimeResultEffect, TypeInstanceKey, VecValueOp};
 
 use crate::ownership::TypeFactTable;
@@ -118,8 +118,12 @@ impl Pass<'_> {
         if sites.is_empty() {
             return;
         }
-        let moved =
-            crate::optimize::dead_local_reads(self.defs, function, self.aggregates, self.facts);
+        let moved = crate::optimize::dead_local_reads(
+            self.defs,
+            function,
+            (self.aggregates, self.variants),
+            self.facts,
+        );
         let mut attempts = MAX_ATTEMPTS;
         self.lend_sites(function, &sites, &moved, &mut attempts);
     }
@@ -193,8 +197,12 @@ impl Pass<'_> {
                     .collect(),
             );
         }
-        let still =
-            crate::optimize::dead_local_reads(self.defs, function, self.aggregates, self.facts);
+        let still = crate::optimize::dead_local_reads(
+            self.defs,
+            function,
+            (self.aggregates, self.variants),
+            self.facts,
+        );
         let mut lost = Conflicts::new();
         for block in &function.blocks {
             for op in block.operations() {
@@ -242,7 +250,9 @@ impl Pass<'_> {
     }
 
     /// Whether a program cannot tell how many owners a value has or when one
-    /// is released: it reaches no shared handle, resource or authored copy.
+    /// is released, and how many times an authored `Clone` runs: it reaches
+    /// no shared handle, resource or authored copy. Lowering lends an element
+    /// with an authored `Clone` where the source reads it in place.
     fn is_silent(&mut self, ty: &ResolvedTy) -> bool {
         if let Some(&known) = self.silent.get(ty) {
             return known;
@@ -254,12 +264,7 @@ impl Pass<'_> {
             && self
                 .facts
                 .get(&TypeInstanceKey(ty.clone()))
-                .is_some_and(|row| {
-                    matches!(
-                        row.class,
-                        hew_types::ValueClass::BitCopy | hew_types::ValueClass::CowValue
-                    )
-                })
+                .is_some_and(|row| crate::ownership::holders_are_silent(row.class))
             && crate::derived_capability_components(ty, self.aggregates, self.variants)
                 .is_ok_and(|parts| parts.iter().all(|part| self.is_silent(part)));
         if !silent {
@@ -279,6 +284,9 @@ fn lending_family(family: RuntimeCallFamily) -> Option<RuntimeCallFamily> {
         }
         RuntimeCallFamily::Array(ArrayValueOp::Index) => {
             Some(RuntimeCallFamily::Array(ArrayValueOp::IndexBorrow))
+        }
+        RuntimeCallFamily::Map(MapValueOp::Index) => {
+            Some(RuntimeCallFamily::Map(MapValueOp::IndexBorrow))
         }
         _ => None,
     }

@@ -528,7 +528,7 @@ enum LockMode {
 }
 
 #[derive(Debug)]
-struct FileLock {
+pub(crate) struct FileLock {
     file: Option<File>,
 }
 
@@ -544,6 +544,12 @@ impl Drop for FileLock {
     fn drop(&mut self) {
         self.unlock();
     }
+}
+
+/// Wait for sole use of `target` among cooperating processes.
+pub(crate) fn lock_exclusive(target: &Path) -> io::Result<FileLock> {
+    Ok(lock_slot(target, LockMode::Exclusive, false)?
+        .expect("a blocking lock acquisition always returns a guard"))
 }
 
 fn lock_slot(target: &Path, mode: LockMode, nonblocking: bool) -> io::Result<Option<FileLock>> {

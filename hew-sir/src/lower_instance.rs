@@ -338,6 +338,13 @@ impl<'a> InstanceService<'a> {
                     source: source_args.get(index).unwrap_or(value).clone(),
                 })
                 .collect(),
+            ResolvedTy::Array(element, _) => vec![crate::StructuralType {
+                value: (**element).clone(),
+                source: match &source {
+                    ResolvedTy::Array(declared, _) => (**declared).clone(),
+                    _ => (**element).clone(),
+                },
+            }],
             ResolvedTy::Named {
                 args,
                 head:
@@ -1381,7 +1388,7 @@ impl<'a> InstanceService<'a> {
         let moved = crate::optimize::dead_local_reads(
             &self.module.defs,
             function,
-            &self.aggregate_shapes,
+            (&self.aggregate_shapes, &self.variant_shapes),
             self.checked_facts.rows(),
         );
         let copied: HashSet<_> = function

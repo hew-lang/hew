@@ -366,12 +366,20 @@ pub(crate) fn can_progress() -> bool {
         || turns_moved() != opening
 }
 
-/// Grows whenever an actor is scheduled and whenever a turn parks or ends.
+/// Grows whenever an actor is scheduled, whenever a turn parks or ends, and
+/// whenever parked work takes what it waits on further.
+///
+/// A turn's end and a waiter's move are counted with `Release`, after the
+/// state they changed was published, and read here with `Acquire`. A waiter
+/// whose stamp holds the new count therefore looked at the new state, on a
+/// weakly ordered CPU too; a stamp that holds the old count is stale at the
+/// next idle point, which wakes the waiter to look again.
 pub(crate) fn turns_moved() -> u64 {
     scheduler::TASKS_SPAWNED
         .load(Ordering::Relaxed)
-        .wrapping_add(crate::activation::ACTIVATIONS_COMPLETED.load(Ordering::Relaxed))
+        .wrapping_add(crate::activation::ACTIVATIONS_COMPLETED.load(Ordering::Acquire))
         .wrapping_add(crate::observe::coroutine_snapshot().suspends_total)
+        .wrapping_add(crate::program_end::WAITER_MOVES.load(Ordering::Acquire))
 }
 
 fn has_wake_source() -> bool {

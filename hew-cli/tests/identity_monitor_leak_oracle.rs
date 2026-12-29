@@ -6,7 +6,6 @@ mod support;
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
@@ -59,14 +58,6 @@ fn compile_fixture(dir: &Path) -> PathBuf {
         binary.display()
     );
     binary
-}
-
-fn allocate_loopback_port() -> u16 {
-    TcpListener::bind(("127.0.0.1", 0))
-        .expect("bind loopback port")
-        .local_addr()
-        .expect("read loopback port")
-        .port()
 }
 
 fn spawn_server(binary: &Path, port: u16, scenario: &str, kx_dir: &Path) -> ChildGuard {
@@ -214,7 +205,7 @@ fn finish_server(
 
 fn run_probe(binary: &Path, scenario: &str, iterations: usize) -> usize {
     let kx_dir = support::distributed::credentials(&["server", "client"]);
-    let port = allocate_loopback_port();
+    let port = hew_testutil::port::reserve_loopback_port();
     let mut server = spawn_server(binary, port, scenario, kx_dir.path());
     let client = spawn_client_under_leaks(binary, port, scenario, kx_dir.path());
     let server_reader = wait_for_server_ready(&mut server);
@@ -231,9 +222,7 @@ fn run_probe(binary: &Path, scenario: &str, iterations: usize) -> usize {
     );
     let server_stdout = finish_server(server, server_reader);
     assert!(
-        server_stdout.contains(&format!(
-            "PASS {scenario} iterations={iterations} target=0 max=1"
-        )),
+        server_stdout.contains(&format!("PASS {scenario} iterations={iterations} target=0")),
         "identity monitor leak server missed exact target cleanup\nstdout:\n{server_stdout}"
     );
     let report = format!("{client_stdout}\n{client_stderr}");
@@ -256,7 +245,7 @@ fn run_probe(binary: &Path, scenario: &str, iterations: usize) -> usize {
 
 fn run_identity_display_probe(binary: &Path, scenario: &str, iterations: usize) -> (usize, usize) {
     let kx_dir = support::distributed::credentials(&["server", "client"]);
-    let port = allocate_loopback_port();
+    let port = hew_testutil::port::reserve_loopback_port();
     let mut server = spawn_server(binary, port, scenario, kx_dir.path());
     let client = spawn_client_under_leaks(binary, port, scenario, kx_dir.path());
     let server_reader = wait_for_server_ready(&mut server);

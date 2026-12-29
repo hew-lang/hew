@@ -733,6 +733,26 @@ fn hew_new_scaffolds_and_inits_git() {
     );
 }
 
+/// A machine without git, such as the container image, gets the project
+/// without a repository and without a warning.
+#[test]
+fn hew_new_without_git_says_nothing_about_it() {
+    let dir = tempfile::tempdir().expect("temp dir outside the checkout");
+    let output = Command::new(hew_binary())
+        .args(["new", "svc"])
+        .env("PATH", dir.path())
+        .current_dir(dir.path())
+        .output()
+        .expect("run hew new");
+    assert!(output.status.success(), "{}", describe_output(&output));
+    assert!(dir.path().join("svc/hew.toml").exists());
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("git"),
+        "{}",
+        describe_output(&output)
+    );
+}
+
 /// Negative control for the test above: `hew new` inside an existing
 /// repository must not nest a second `.git` (matching `cargo new`).
 #[test]

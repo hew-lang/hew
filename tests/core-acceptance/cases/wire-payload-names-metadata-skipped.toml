@@ -1,0 +1,7 @@
+[[case]]
+id = "wire-payload-names-metadata-skipped"
+intent = "A metadata key's schema leaves out a `#[serial(skip)]` field, so its type may share a name with another payload type."
+source = "fixtures/wire-payload-names/metadata-skipped.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"

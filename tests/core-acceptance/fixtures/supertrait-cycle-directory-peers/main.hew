@@ -1,0 +1,5 @@
+// A supertrait cycle and a recursive alias declared in peer files of one
+// directory module are each reported in the file that declares them.
+import probe.shapes;
+
+fn main() {}

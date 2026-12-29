@@ -1,0 +1,17 @@
+[[case]]
+id = "debug-display-builtins"
+intent = "`{:?}` renders a `Vec`, fixed array, `Option` or tuple of a builtin that prints through `Display`, such as `duration`, element by element through that `Display`."
+source = "cases/debug-display-builtins.hew"
+suites = ["acceptance"]
+kind = "run"
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+[1s, 250ms]
+[2s, 3ms]
+Some(5s)
+(7ms, [8s])
+"""
+exit = 0

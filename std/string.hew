@@ -82,13 +82,23 @@ impl string {
     }
 }
 
-/// Parse a string as a float, failing on text that is not a float literal.
+/// Parse a decimal number as the nearest `f64`, failing with
+/// `NumberError.Invalid` on text that is not one.
+///
+/// The text is an optional `+` or `-`, digits with at most one `.` and at
+/// least one digit, then an optional exponent: `e` or `E`, an optional sign
+/// and at least one digit. `"42"`, `"-.5"`, `"5."` and `"6.02e+23"` parse;
+/// `""`, `"."`, `"1e"`, `" 1"`, `"inf"` and `"nan"` do not. The result is
+/// correctly rounded, a magnitude past the `f64` range is an infinity and
+/// one below it is zero, keeping the sign.
 impl string {
     pub fn to_float(self) -> f64 fails NumberError {
         if !is_valid_float_literal(self) {
             return error .Invalid(self);
         }
-        parse_valid_float_literal(self)
+        unsafe {
+            hew_string_parse_float(self)
+        }
     }
 }
 
@@ -126,21 +136,6 @@ fn float_parse_start(s: string, slen: i64) -> i64 {
         return -1;
     }
     start
-}
-
-fn parse_valid_float_literal(s: string) -> f64 {
-    let slen = s.len();
-    let start = float_parse_start(s, slen);
-    let first = s[0];
-    let negative = first == '-';
-    let exponent_index = find_exponent_index(s, start, slen);
-    let significand_end = if exponent_index < 0 { slen } else { exponent_index };
-    var value = parse_float_significand(s, start, significand_end);
-    if exponent_index >= 0 {
-        let exponent = parse_float_exponent(s, exponent_index + 1, slen);
-        value = apply_float_exponent(value, exponent);
-    }
-    if negative { -value } else { value }
 }
 
 /// Return the numeric value of a decimal digit, or `-1` if not a digit.
@@ -221,76 +216,6 @@ fn is_valid_float_exponent(s: string, start: i64, end: i64) -> bool {
         }
     }
     true
-}
-
-fn parse_float_significand(s: string, start: i64, end: i64) -> f64 {
-    var whole = 0.0;
-    var fraction = 0.0;
-    var fraction_scale = 1.0;
-    var saw_decimal = false;
-    for i in start..end {
-        let ch = s[i];
-        let is_decimal = ch == '.';
-        if is_decimal {
-            saw_decimal = true;
-            continue;
-        }
-        let value = digit_value(ch);
-        let digit = digit_to_float(value);
-        if saw_decimal {
-            fraction = fraction * 10.0 + digit;
-            fraction_scale = fraction_scale * 10.0;
-        } else {
-            whole = whole * 10.0 + digit;
-        }
-    }
-    whole + fraction / fraction_scale
-}
-
-fn parse_float_exponent(s: string, start: i64, end: i64) -> i64 {
-    var index = start;
-    var negative = false;
-    let first = s[start];
-    let has_negative_sign = first == '-';
-    let has_positive_sign = first == '+';
-    if has_negative_sign {
-        negative = true;
-        index = start + 1;
-    } else if has_positive_sign {
-        index = start + 1;
-    }
-    var exponent = 0;
-    for i in index..end {
-        let digit = s[i];
-        let value = digit_value(digit);
-        exponent = exponent * 10 + value;
-    }
-    if negative { 0 - exponent } else { exponent }
-}
-
-fn apply_float_exponent(value: f64, exponent: i64) -> f64 {
-    var scale = 1.0;
-    let exp_abs = if exponent < 0 { 0 - exponent } else { exponent };
-    for i in 0..exp_abs {
-        scale = scale * 10.0;
-    }
-    if exponent < 0 { value / scale } else { value * scale }
-}
-
-fn digit_to_float(digit: i64) -> f64 {
-    match digit {
-        0 => 0.0,
-        1 => 1.0,
-        2 => 2.0,
-        3 => 3.0,
-        4 => 4.0,
-        5 => 5.0,
-        6 => 6.0,
-        7 => 7.0,
-        8 => 8.0,
-        9 => 9.0,
-        _ => 0.0,
-    }
 }
 
 /// Pad a string on the left to reach the given width.
@@ -569,4 +494,10 @@ impl string {
 pub trait ToString {
     /// Convert this value to its string representation.
     fn to_str(self) -> string;
+}
+
+// ── FFI bindings ──────────────────────────────────────────────────────
+extern "C" {
+    // Text that `is_valid_float_literal` accepted, as the nearest `f64`.
+    fn hew_string_parse_float(text: string) -> f64;
 }

@@ -19,7 +19,7 @@ use std::path::PathBuf;
 
 pub use server::query;
 use server::HewLanguageServer;
-use tower_lsp_server::{LspService, Server};
+use tower_lsp_server::{ClientSocket, LspService, Server};
 
 /// Options for `hew lsp`, sharing package discovery with `hew check`.
 #[derive(Debug, clap::Args)]
@@ -37,6 +37,20 @@ fn package_path(value: &str) -> Result<PathBuf, String> {
     }
 }
 
+fn service(extra_pkg_paths: Vec<PathBuf>) -> (LspService<HewLanguageServer>, ClientSocket) {
+    LspService::build(move |client| {
+        HewLanguageServer::new_with_options(client, extra_pkg_paths.clone())
+    })
+    .custom_method("hew/analysisContext", HewLanguageServer::analysis_context)
+    .custom_method(
+        "window/workDoneProgress/cancel",
+        HewLanguageServer::cancel_progress,
+    )
+    .custom_method("hew/tests", HewLanguageServer::tests)
+    .custom_method("hew/expandMacro", HewLanguageServer::expand_macro)
+    .finish()
+}
+
 /// Serve the Language Server Protocol over stdin/stdout until client shutdown.
 ///
 /// # Errors
@@ -47,13 +61,7 @@ pub fn run(options: &Options) -> std::io::Result<()> {
         .enable_all()
         .build()?;
     runtime.block_on(async move {
-        let (service, socket) = LspService::build(move |client| {
-            HewLanguageServer::new_with_options(client, extra_pkg_paths.clone())
-        })
-        .custom_method("hew/analysisContext", HewLanguageServer::analysis_context)
-        .custom_method("hew/tests", HewLanguageServer::tests)
-        .custom_method("hew/expandMacro", HewLanguageServer::expand_macro)
-        .finish();
+        let (service, socket) = service(extra_pkg_paths);
 
         Server::new(tokio::io::stdin(), tokio::io::stdout(), socket)
             .serve(service)

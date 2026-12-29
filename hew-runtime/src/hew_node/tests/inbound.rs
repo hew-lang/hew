@@ -388,6 +388,75 @@ fn node_stop_drains_inbound_ask_active() {
     crate::registry::hew_registry_clear();
 }
 
+/// `Node.shutdown()` drains accepted requests, so the reply of one that
+/// finishes during the drain reaches its caller.
+#[test]
+fn api_shutdown_sends_the_reply_of_a_request_that_finishes_while_it_drains() {
+    let _guard = crate::runtime_test_guard();
+    let (client, _, mut server, port) = start_authorized_tcp_pair(355, 356);
+    let address = CString::new(format!("127.0.0.1:{port}")).unwrap();
+    connect_started_nodes(&client, &server, &address);
+    // SAFETY: both nodes are live; shutdown takes over the server's allocation.
+    let (client_manager, server_manager, client_id, server_id) = unsafe {
+        (*server.as_ptr()).api_owned = true;
+        (
+            &*(*client.as_ptr()).conn_mgr,
+            (*server.as_ptr()).conn_mgr,
+            (*client.as_ptr()).auth.node_identity().unwrap(),
+            (*server.as_ptr()).auth.node_identity().unwrap(),
+        )
+    };
+    with_current_node(|current| *current = server.as_ptr() as usize);
+    server.0 = ptr::null_mut();
+    let asked = connection::claim_send_by_identity(client_manager, server_id, None).unwrap();
+    let (request, reply) = reply_table().register_with_waker(
+        ConnectionKey::new(client_manager, asked.connection_id()),
+        None,
+        PendingReplyKind::Ask(asked.publication_token),
+    );
+    drop(asked);
+    // SAFETY: the server's manager lives until the drain below completes.
+    let (publication, active, closed) = unsafe {
+        (
+            connection::claim_send_by_identity(&*server_manager, client_id, None)
+                .unwrap()
+                .publication_token,
+            connection::hew_connmgr_inbound_ask_active(server_manager).unwrap(),
+            connection::hew_connmgr_inbound_spawn_closed_flag(server_manager).unwrap(),
+        )
+    };
+
+    active.fetch_add(1, Ordering::SeqCst);
+    // SAFETY: the API owns the current node installed above.
+    let shutdown = thread::spawn(|| unsafe { hew_node_api_shutdown() });
+    poll_until(|_| {
+        thread::yield_now();
+        closed.load(Ordering::SeqCst)
+    });
+    send_reply_envelope(
+        355,
+        request,
+        publication,
+        b"finished",
+        server_manager,
+        &AtomicBool::new(false),
+    );
+    active.fetch_sub(1, Ordering::SeqCst);
+
+    assert_eq!(shutdown.join().unwrap(), 0);
+    let outcome = reply
+        .cond
+        .wait_while(reply.outcome.lock().unwrap(), |outcome| outcome.is_none())
+        .unwrap()
+        .take()
+        .unwrap();
+    assert_eq!(outcome.status, ReplyStatus::Success);
+    assert_eq!(outcome.data, b"finished");
+    with_current_node_read(|current| assert_eq!(*current, 0));
+    // SAFETY: the client is still live.
+    unsafe { assert_eq!(hew_node_stop(client.as_ptr()), 0) };
+}
+
 #[test]
 fn node_stop_waits_to_free_connmgr_until_inbound_ask_error_worker_drains() {
     struct HookResetGuard;
@@ -840,6 +909,13 @@ fn assert_metadata_refusal(
     manager: &connection::HewConnMgr,
     route: impl Fn(crate::call_metadata::DeliveryContext),
 ) {
+    // An admitted request would stay active, because no worker serves it.
+    let refused = || {
+        poll_until(|_| {
+            thread::yield_now();
+            manager.inbound_ask_active.load(Ordering::Acquire) == 0
+        });
+    };
     crate::call_metadata::register_i64_fixture(1, 2);
     let mut mismatch = crate::call_metadata::fixture(7);
     mismatch.metadata =
@@ -850,7 +926,7 @@ fn assert_metadata_refusal(
         }])
         .unwrap();
     route(mismatch);
-    assert_eq!(manager.inbound_ask_active.load(Ordering::Acquire), 0);
+    refused();
     // Well-formed CBOR text, with the right declaration and fingerprint,
     // still cannot be decoded as the registered integer.
     let mut wrong_value = crate::call_metadata::fixture(7);
@@ -862,11 +938,7 @@ fn assert_metadata_refusal(
         }])
         .unwrap();
     route(wrong_value);
-    assert_eq!(
-        manager.inbound_ask_active.load(Ordering::Acquire),
-        0,
-        "a malformed metadata value reached inbound admission"
-    );
+    refused();
 }
 
 #[test]
@@ -1683,6 +1755,205 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
     }
 }
 
+/// A close that overtakes the setup a returned session sends again must not
+/// leave the peer with a watcher that nothing retracts.
+#[test]
+fn a_closed_monitor_is_not_registered_again_when_its_session_returns() {
+    close_overtakes_repeated_setup(false);
+}
+
+#[test]
+fn a_closed_link_is_not_registered_again_when_its_session_returns() {
+    close_overtakes_repeated_setup(true);
+}
+
+fn close_overtakes_repeated_setup(link: bool) {
+    use crate::lifetime::local_handles::{
+        hew_actor_handle_release, register_current_imported_actor,
+    };
+    let _guard = crate::runtime_test_guard();
+    let _scheduler = init_real_scheduler();
+    let (client, _, server, port) = start_authorized_tcp_pair(375, 376);
+    crate::pid::hew_pid_set_local_node(376);
+    let target = spawn_remote_test_actor(noop_dispatch);
+    inbound_test_codec(noop_dispatch, 0);
+    crate::pid::hew_pid_set_local_node(375);
+    let watcher = spawn_remote_test_actor(noop_dispatch);
+    let address = CString::new(format!("127.0.0.1:{port}")).unwrap();
+    // SAFETY: both nodes and actor allocations remain live through the monitor.
+    unsafe {
+        connect_started_nodes(&client, &server, &address);
+        let client_manager = &*(*client.as_ptr()).conn_mgr;
+        let server_manager = &*(*server.as_ptr()).conn_mgr;
+        let client_identity = (*client.as_ptr()).auth.node_identity().unwrap();
+        let claim =
+            connection::claim_send_by_identity(server_manager, client_identity, None).unwrap();
+        let location = connection::local_location_for_actor(server_manager, (*target).id).unwrap();
+        let (export, offer) = server_manager
+            .service_exports
+            .export(
+                claim.peer_session(),
+                1,
+                location,
+                super::service_contract("tests.Counter.handle"),
+            )
+            .unwrap();
+        drop(claim);
+        let token = register_current_imported_actor(service_api::ImportedService::from_offer(
+            Arc::downgrade(&client_manager.service_exports),
+            offer,
+        ))
+        .unwrap();
+        let (readiness, waker) = crate::wake::blocking::Readiness::new();
+        let mut context = crate::execution_context::HewExecutionContext {
+            actor: watcher,
+            actor_id: (*watcher).id,
+            ..Default::default()
+        };
+        let previous = crate::execution_context::set_current_context(&raw mut context);
+        let monitor = crate::actor_observe::hew_native_actor_observe_new(
+            token,
+            u8::from(link),
+            waker.descriptor(),
+        );
+        await_observation_setup(monitor, &readiness);
+        let mut monitor_id = 0;
+        assert_eq!(
+            crate::actor_observe::hew_native_actor_observe_take(monitor, &raw mut monitor_id),
+            0
+        );
+        crate::actor_observe::hew_native_actor_observe_free(monitor);
+
+        let rt = crate::runtime::rt_current();
+        let monitors = &rt.monitors;
+        // A link's peer watches this end in turn.
+        assert_eq!(monitors.remote_watcher_count(), 1 + usize::from(link));
+        let to_server =
+            connection::claim_send_by_identity(client_manager, location.node(), None).unwrap();
+        let (connection, publication) = (to_server.connection_id(), to_server.publication_token);
+        drop(to_server);
+        // Stand the monitor on an earlier publication of the session that
+        // dropped and is held, then resume it onto the live one.
+        let (node, session, dropped) = (location.node(), location.incarnation(), !publication);
+        monitors.hold_owner(node, session, publication);
+        assert_eq!(monitors.resume_held_owner(node, session, dropped).len(), 1);
+        monitors.hold_owner(node, session, dropped);
+        let resumed = monitors.resume_held_owner(node, session, publication);
+        assert_eq!(resumed.len(), 1);
+        if link {
+            crate::link::hew_native_actor_unlink(token);
+        } else {
+            crate::monitor::hew_actor_demonitor(monitor_id);
+        }
+        let _ = crate::execution_context::set_current_context(previous);
+        wait_for("the peer to drop the closed observation", || {
+            monitors.remote_watcher_count() == 0
+        });
+        for observation in resumed {
+            monitor_link::resume_observation(
+                (*client.as_ptr()).conn_mgr,
+                connection,
+                publication,
+                observation,
+            );
+        }
+        wait_for("the repeated setup to settle", || {
+            reply_table().pending.lock_or_recover().is_empty()
+        });
+        assert_eq!(monitors.remote_watcher_count(), 0);
+
+        drop(export);
+        hew_actor_handle_release(token);
+        crate::actor::hew_actor_free(watcher);
+        crate::actor::hew_actor_free(target);
+        assert_eq!(hew_node_stop(server.as_ptr()), 0);
+        assert_eq!(hew_node_stop(client.as_ptr()), 0);
+    }
+}
+
+#[test]
+fn linking_to_an_unreachable_peer_crashes_the_linker_unless_it_unlinks() {
+    use crate::lifetime::local_handles::{
+        hew_actor_handle_release, register_current_imported_actor,
+    };
+    const LINK: u8 = 1;
+    const LINK_UNLESS_PARTITIONED: u8 = 2;
+    let _guard = crate::runtime_test_guard();
+    // The two nodes trust each other but never connect.
+    let (client, _, server, _) = start_authorized_tcp_pair(373, 374);
+    crate::pid::hew_pid_set_local_node(373);
+    let linker = spawn_remote_test_actor(noop_dispatch);
+    // SAFETY: this test owns both nodes and the actor, which no worker runs.
+    unsafe {
+        let manager = &*(*client.as_ptr()).conn_mgr;
+        let peer = (*server.as_ptr()).auth.node_identity().unwrap();
+        let target = Location::direct(peer, 7, 1).unwrap();
+        let service = service_api::ImportedService::from_offer(
+            Arc::downgrade(&manager.service_exports),
+            crate::envelope::ServiceOfferPayload {
+                request_id: 1,
+                grant_id: 1,
+                target,
+                recipient: service_api::local_session(manager).unwrap(),
+                contract: super::service_contract("tests.Counter.handle"),
+            },
+        );
+        let token = register_current_imported_actor(service).unwrap();
+        let (_readiness, waker) = crate::wake::blocking::Readiness::new();
+        let mut context = crate::execution_context::HewExecutionContext {
+            actor: linker,
+            actor_id: (*linker).id,
+            ..Default::default()
+        };
+        let previous = crate::execution_context::set_current_context(&raw mut context);
+        (*linker).actor_state.store(
+            crate::internal::types::HewActorState::Running as i32,
+            Ordering::Release,
+        );
+        let mailbox = (*linker).mailbox.cast::<crate::mailbox::HewMailbox>();
+        for (kind, unlink, sent, crashes) in [
+            (LINK, false, true, true),
+            (LINK, true, true, false),
+            (LINK_UNLESS_PARTITIONED, false, false, false),
+        ] {
+            let link =
+                crate::actor_observe::hew_native_actor_observe_new(token, kind, waker.descriptor());
+            assert_eq!(crate::actor_observe::hew_native_actor_observe_poll(link), 0);
+            let mut unused = 0;
+            assert_eq!(
+                crate::actor_observe::hew_native_actor_observe_take(link, &raw mut unused),
+                0
+            );
+            crate::actor_observe::hew_native_actor_observe_free(link);
+            if unlink {
+                crate::link::hew_native_actor_unlink(token);
+            }
+            let exit = crate::mailbox::hew_mailbox_try_recv_sys(mailbox);
+            assert_eq!(!exit.is_null(), sent);
+            if sent {
+                crate::mailbox::hew_msg_node_free(exit);
+            }
+            assert_eq!(
+                crate::link::claim_exit(
+                    (*linker).id,
+                    crate::monitor::HewNotificationTarget::remote(target)
+                ),
+                crashes,
+                "kind {kind}, unlinked {unlink}"
+            );
+        }
+        let _ = crate::execution_context::set_current_context(previous);
+        (*linker).actor_state.store(
+            crate::internal::types::HewActorState::Idle as i32,
+            Ordering::Release,
+        );
+        hew_actor_handle_release(token);
+        crate::actor::hew_actor_free(linker);
+        assert_eq!(hew_node_stop(server.as_ptr()), 0);
+        assert_eq!(hew_node_stop(client.as_ptr()), 0);
+    }
+}
+
 #[test]
 fn silent_inbound_handshake_does_not_stall_other_admissions() {
     use std::io::Read;
@@ -1891,11 +2162,17 @@ fn spawn_dial(
 
 /// How far a scripted crossing has got.
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag marks an independent event of the script"
+)]
 struct CrossingProgress {
     /// The higher node's own dial has returned.
     higher_dial_settled: bool,
     /// The lower node's dial is waiting for the higher node's commit.
     lower_awaiting_commit: bool,
+    /// The lower node has begun to admit the higher node's dial.
+    lower_admitting: bool,
     /// A scripted wait gave up instead of seeing its condition.
     timed_out: bool,
 }
@@ -2161,6 +2438,52 @@ fn opposite_admission_orders_keep_one_connection() {
     crate::registry::hew_registry_clear();
 }
 
+/// Block until `mgr` publishes the connection to `peer` that `origin` opened.
+/// Returns whether it did within five seconds.
+fn await_published(
+    mgr: &connection::HewConnMgr,
+    peer: crate::node_identity::NodeId,
+    origin: ConnectionOrigin,
+) -> bool {
+    let (claims, changed) = &mgr.claims;
+    let (_claims, timeout) = changed
+        .wait_timeout_while(claims.lock_or_recover(), Duration::from_secs(5), |claims| {
+            !claims
+                .get(&peer)
+                .is_some_and(|claim| claim.state == ClaimState::Published && claim.origin == origin)
+        })
+        .unwrap();
+    !timeout.timed_out()
+}
+
+/// Dials cross only when the lower node begins to admit the higher dial
+/// before it publishes its own; otherwise the higher dial is a later redial,
+/// which replaces the lower one. Hold both admissions of `lower` to that order.
+fn admit_before_publishing(
+    lower: &connection::HewConnMgr,
+    higher: crate::node_identity::NodeId,
+    progress: &Progress,
+) -> connection::admission_script::Hook {
+    let progress = Arc::clone(progress);
+    let mgr = std::ptr::from_ref(lower) as usize;
+    Arc::new(move |point, origin| {
+        if point != connection::admission_script::Point::Authenticated {
+            return;
+        }
+        if origin == ConnectionOrigin::Dialled {
+            await_progress(&progress, |state| state.lower_admitting);
+            return;
+        }
+        progress.0.lock_or_recover().lower_admitting = true;
+        progress.1.notify_all();
+        // SAFETY: the manager outlives its admissions.
+        let mgr = unsafe { &*(mgr as *const connection::HewConnMgr) };
+        if !await_published(mgr, higher, ConnectionOrigin::Dialled) {
+            progress.0.lock_or_recover().timed_out = true;
+        }
+    })
+}
+
 /// A dial that yields to the peer's crossing dial is closed, and its transport
 /// id can name another connection before reconnect is armed. Reconnect goes to
 /// the connection the dial yielded to, never to the id's next holder.
@@ -2177,11 +2500,14 @@ fn yielded_dial_arms_reconnect_on_the_kept_connection() {
             } else {
                 ((&b, port_b), (&a, port_a))
             };
+        let lower_mgr = (*lower.as_ptr()).conn_mgr;
         let higher_mgr = (*higher.as_ptr()).conn_mgr;
-        let lower_identity = (*lower.as_ptr())
-            .auth
-            .node_identity()
-            .expect("lower identity");
+        let [lower_identity, higher_identity] = [lower, higher].map(|node| {
+            (*node.as_ptr())
+                .auth
+                .node_identity()
+                .expect("node identity")
+        });
         let reissued = Arc::new(Mutex::new(None));
         let progress: Progress = Arc::default();
         let higher_hook: connection::admission_script::Hook = {
@@ -2196,20 +2522,7 @@ fn yielded_dial_arms_reconnect_on_the_kept_connection() {
                     // Hold the higher node's own dial until the lower node's
                     // dial has published here, so the higher dial yields.
                     (Point::Authenticated, ConnectionOrigin::Dialled) => {
-                        let (claims, changed) = &mgr.claims;
-                        let (_claims, timeout) = changed
-                            .wait_timeout_while(
-                                claims.lock_or_recover(),
-                                Duration::from_secs(5),
-                                |claims| {
-                                    !claims.get(&lower_identity).is_some_and(|claim| {
-                                        claim.state == ClaimState::Published
-                                            && claim.origin == ConnectionOrigin::Accepted
-                                    })
-                                },
-                            )
-                            .unwrap();
-                        if timeout.timed_out() {
+                        if !await_published(mgr, lower_identity, ConnectionOrigin::Accepted) {
                             progress.0.lock_or_recover().timed_out = true;
                         }
                     }
@@ -2221,8 +2534,11 @@ fn yielded_dial_arms_reconnect_on_the_kept_connection() {
                 }
             })
         };
-        let script =
-            connection::admission_script::install(&[(higher_mgr.cast_const(), higher_hook)]);
+        let lower_hook = admit_before_publishing(&*lower_mgr, higher_identity, &progress);
+        let script = connection::admission_script::install(&[
+            (lower_mgr.cast_const(), lower_hook),
+            (higher_mgr.cast_const(), higher_hook),
+        ]);
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let lower_dial = spawn_dial(lower, higher_port, &barrier, None);
         let higher_dial = spawn_dial(higher, lower_port, &barrier, None);
@@ -2231,7 +2547,7 @@ fn yielded_dial_arms_reconnect_on_the_kept_connection() {
         drop(script);
         assert!(
             !progress.0.lock_or_recover().timed_out,
-            "the lower dial published before the higher dial went on"
+            "the scripted crossing ran in order"
         );
         let reissued = reissued
             .lock_or_recover()

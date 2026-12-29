@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-quick-initial-child"
+intent = "A supervisor starts when a declared child, a counted member, a nested supervisor's child or a restarted child ends on its first turn."
+source = "cases/supervisor-quick-initial-child.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = "quick children ran 300 times\nrestarted child ran 4 times\n"
+exit = 0

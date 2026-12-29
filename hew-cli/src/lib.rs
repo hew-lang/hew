@@ -1166,6 +1166,7 @@ fn compile_build_binary_with_hew_lib(
     hew_lib: Option<&Path>,
 ) -> Result<Vec<PathBuf>, DiagChannel> {
     let wall_started = std::time::Instant::now();
+    let intermediates = intermediate_dir(output_path)?;
     let lower_started = std::time::Instant::now();
     let (physical, inputs, sources) =
         lower_program_to_physical(input, target, options, &mut |_, _| ())?;
@@ -1173,7 +1174,6 @@ fn compile_build_binary_with_hew_lib(
         refuse_native_for_wasm(&inputs)?;
     }
     measure_compile_phase("physical lowering", lower_started.elapsed());
-    let emit_dir = output_path.parent().unwrap_or_else(|| Path::new("."));
     let module_name = output_path
         .file_stem()
         .and_then(|name| name.to_str())
@@ -1186,7 +1186,7 @@ fn compile_build_binary_with_hew_lib(
     let artefacts = emit_module_for_target(
         &physical,
         module_name,
-        emit_dir,
+        intermediates.path(),
         target,
         target.is_wasm_freestanding(),
         debug,
@@ -1196,13 +1196,9 @@ fn compile_build_binary_with_hew_lib(
         Some(sources.root()),
         emission,
     )?;
+    publish_llvm(&artefacts, output_path)?;
     if target.is_wasm() {
         link_wasm_module_for_target(&artefacts, output_path, target, options.link.runtime)?;
-        // The object is an intermediate here exactly as on the native path:
-        // `hew build` names a module, not an emit directory.
-        if let Some(object) = &artefacts.wasm_obj_path {
-            remove_intermediate_object(object)?;
-        }
         measure_compile_phase("total", wall_started.elapsed());
         return Ok(depfile::prerequisites(&inputs, &[]));
     }
@@ -1217,7 +1213,6 @@ fn compile_build_binary_with_hew_lib(
         hew_lib,
         &options.link,
     )?;
-    remove_intermediate_object(&objects[0])?;
     measure_compile_phase("total", wall_started.elapsed());
     Ok(depfile::prerequisites(&inputs, &native.dependencies))
 }
@@ -1231,16 +1226,94 @@ fn measure_compile_phase(phase: &str, elapsed: std::time::Duration) {
     }
 }
 
-fn remove_intermediate_object(path: &Path) -> Result<(), DiagChannel> {
-    std::fs::remove_file(path).map_err(|error| {
+/// A directory of its own beside `output` for the intermediate files of one
+/// build, removed when the build ends or is interrupted. No two builds share
+/// one, whatever outputs they name, so neither can link or delete the other's
+/// objects. It sits beside `output` so that a requested artefact moves out of
+/// it by a rename on the same file system.
+pub(crate) struct Intermediates {
+    dir: Option<tempfile::TempDir>,
+    /// The output's directories that this build created, deepest first. A
+    /// build that publishes nothing leaves them empty, and they go with it.
+    created: Vec<PathBuf>,
+    _interrupts: Option<process::BuildInterrupts>,
+}
+
+impl Intermediates {
+    pub(crate) fn path(&self) -> &Path {
+        self.dir
+            .as_ref()
+            .expect("the directory lives until drop")
+            .path()
+    }
+}
+
+impl Drop for Intermediates {
+    fn drop(&mut self) {
+        // Removed before the interrupt watch ends.
+        drop(self.dir.take());
+        for dir in &self.created {
+            if std::fs::remove_dir(dir).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+pub(crate) fn intermediate_dir(output: &Path) -> Result<Intermediates, DiagChannel> {
+    let parent = match output.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let cannot = |action: &str, error: std::io::Error| {
         failure::report_channel(&Failure::new(
             Kind::File,
             format!(
-                "cannot remove intermediate object {}: {error}",
-                path.display()
+                "cannot {action} a build directory in {}: {error}",
+                parent.display()
             ),
         ))
+    };
+    let created = parent
+        .ancestors()
+        .take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists())
+        .map(Path::to_path_buf)
+        .collect::<Vec<_>>();
+    std::fs::create_dir_all(parent).map_err(|error| cannot("prepare", error))?;
+    // A build inside a watched directory, as `hew run` makes, goes with it.
+    let armed = (!process::build_interrupts_watched()).then(process::BuildInterrupts::arm);
+    let dir = tempfile::Builder::new()
+        .prefix(".hew-build-")
+        .tempdir_in(parent)
+        .map_err(|error| cannot("create", error))?;
+    let interrupts = armed.map(|armed| armed.watch(dir.path()));
+    Ok(Intermediates {
+        dir: Some(dir),
+        created,
+        _interrupts: interrupts,
     })
+}
+
+/// Move an artefact the build was asked for from its intermediate directory
+/// to `destination`.
+pub(crate) fn publish_artefact(produced: &Path, destination: &Path) -> Result<(), DiagChannel> {
+    std::fs::rename(produced, destination).map_err(|error| {
+        failure::report_channel(&Failure::new(
+            Kind::File,
+            format!("cannot write {}: {error}", destination.display()),
+        ))
+    })
+}
+
+/// Publish the `--emit-llvm` text beside `output`, named after it.
+fn publish_llvm(
+    artefacts: &hew_codegen_rs::EmitArtefacts,
+    output: &Path,
+) -> Result<(), DiagChannel> {
+    match &artefacts.ll_path {
+        Some(ll) => publish_artefact(ll, &output.with_extension("ll")),
+        None => Ok(()),
+    }
 }
 
 /// Emit a single relocatable object for `hew build --emit-obj`, skipping the
@@ -1282,10 +1355,7 @@ fn emit_obj_only(
         return Ok((final_path, Vec::new()));
     }
     let (pipeline, inputs, sources) = lower_file_to_physical_for_target(input, target, options)?;
-    let out_dir = match final_path.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir,
-        _ => Path::new("."),
-    };
+    let intermediates = intermediate_dir(&final_path)?;
     let stem = final_path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1301,7 +1371,7 @@ fn emit_obj_only(
     let artefacts = emit_module_for_target(
         &pipeline,
         stem,
-        out_dir,
+        intermediates.path(),
         target,
         false,
         debug,
@@ -1315,8 +1385,8 @@ fn emit_obj_only(
         },
     )?;
     let produced = match emit_target {
-        CompileEmitTarget::Native => artefacts.native_obj_path,
-        CompileEmitTarget::Wasm => artefacts.wasm_obj_path,
+        CompileEmitTarget::Native => artefacts.native_obj_path.as_deref(),
+        CompileEmitTarget::Wasm => artefacts.wasm_obj_path.as_deref(),
     }
     .ok_or_else(|| {
         emit_semantic_error(
@@ -1326,16 +1396,8 @@ fn emit_obj_only(
         )
     })?;
 
-    // Codegen writes `<out_dir>/<stem>.o` (or `.wasm.o`); rename to the
-    // requested/target-driven object path when it differs.
-    if produced != final_path {
-        std::fs::rename(&produced, &final_path).map_err(|e| {
-            failure::report_channel(&Failure::new(
-                Kind::File,
-                format!("cannot move object to {}: {e}", final_path.display()),
-            ))
-        })?;
-    }
+    publish_artefact(produced, &final_path)?;
+    publish_llvm(&artefacts, &final_path)?;
     // An object is not linked, so no package's native code is built.
     Ok((final_path, depfile::prerequisites(&inputs, &[])))
 }
@@ -3438,6 +3500,8 @@ fn cmd_new(a: &args::NewArgs) {
             "hew new: warning: git init exited {} (skipping)",
             status.code().unwrap_or(-1)
         ),
+        // Hew needs no git, and the container image has none.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => eprintln!("hew new: warning: could not run git init: {e}"),
     }
 }
@@ -3646,5 +3710,25 @@ mod json_diagnostic_flush_tests {
         let outer_json = outer.finish_json();
         assert!(outer_json.contains("E_OUTER"), "{outer_json}");
         assert!(!diagnostic_json::json_output_active());
+    }
+}
+
+#[cfg(test)]
+mod intermediate_dir_tests {
+    /// Concurrent builds of one output never meet in one directory.
+    #[test]
+    fn builds_of_one_output_get_their_own_directories() {
+        let parent = tempfile::tempdir().unwrap();
+        let output = parent.path().join("target").join("program");
+        let first = super::intermediate_dir(&output).unwrap();
+        let second = super::intermediate_dir(&output).unwrap();
+        assert_ne!(first.path(), second.path());
+        for dir in [&first, &second] {
+            assert_eq!(dir.path().parent(), output.parent());
+        }
+        let first_path = first.path().to_path_buf();
+        drop(first);
+        assert!(!first_path.exists());
+        assert!(second.path().is_dir());
     }
 }

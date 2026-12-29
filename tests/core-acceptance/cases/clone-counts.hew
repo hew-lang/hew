@@ -1,0 +1,208 @@
+// Where an authored `Clone` runs. Each line names a shape; a `clone` line
+// above it shows the `Clone` that ran for it, and its absence that none did.
+
+type Token {
+    id: i64;
+}
+
+impl Clone for Token {
+    fn clone(self) -> Token {
+        println(f"clone {self.id}");
+        Token { id: self.id + 100 }
+    }
+}
+
+impl Token {
+    fn read_with(self, n: i64) -> i64 {
+        self.id + n
+    }
+
+    fn same(self) -> Token {
+        self
+    }
+
+    fn spend(consume self, n: i64) -> i64 {
+        self.id + n
+    }
+}
+
+impl Eq for Token {
+    fn eq(self, other: Token) -> bool {
+        self.id == other.id
+    }
+}
+
+type Pair {
+    token: Token;
+    n: i64;
+}
+
+impl Pair {
+    fn token_of(self) -> Token {
+        self.token
+    }
+}
+
+trait Spender {
+    fn label(self) -> i64;
+    fn spend_with(consume self, n: i64) -> i64;
+}
+
+impl Spender for Token {
+    fn label(self) -> i64 {
+        self.id
+    }
+
+    fn spend_with(consume self, n: i64) -> i64 {
+        self.id + n
+    }
+}
+
+actor Sink {
+    var total: i64 = 0;
+    receive fn take(token: Token) -> i64 {
+        total += token.id;
+        total
+    }
+}
+
+fn read_with(t: Token, n: i64) -> i64 {
+    t.id + n
+}
+
+fn inspect(t: Token, text: string) -> string {
+    println(f"inspect {t.id}");
+    text
+}
+
+fn write_then(t: Token, n: i64) -> i64 {
+    t.id + n
+}
+
+fn eat(consume t: Token, n: i64) -> i64 {
+    t.id + n
+}
+
+fn pick(n: i64, t: Token) -> Token {
+    println(f"pick {n}");
+    t
+}
+
+fn sum(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn one() -> i64 {
+    1
+}
+
+fn make_token(id: i64) -> Token {
+    Token { id: id }
+}
+
+fn first_of(tokens: Vec<Token>) -> Token {
+    tokens[0]
+}
+
+fn generic_spend<T: Spender>(consume value: T) -> i64 {
+    value.spend_with(value.label())
+}
+
+fn main() {
+    // A borrowing call copies no argument for a later argument that cannot
+    // change it.
+    let t = Token { id: 10 };
+    println(f"literal {read_with(t, 1)}");
+    println(f"call {read_with(t, one())}");
+    let text = "text";
+    println(f"moved later {inspect(t, text)}");
+    println(f"receiver {t.read_with(one())}");
+    println(f"compare {t == make_token(10)}");
+    let add = |token: Token, n: i64| token.id + n;
+    println(f"closure {add(t, one())}");
+    println(f"kept {t.id}");
+
+    // A later argument that changes the first one reads the old value. `w`
+    // is overwritten before it is read again, so the old value moves.
+    var w = Token { id: 20 };
+    println(f"written {write_then(w, {
+        w = Token { id: 30 };
+        1
+    })}");
+    println(f"after write {w.id}");
+    // One that changes a field keeps the old value apart, so it copies.
+    var v = Token { id: 40 };
+    println(f"field written {write_then(v, {
+        v.id = 50;
+        1
+    })}");
+    println(f"after field write {v.id}");
+
+    // A consumed argument moves after the arguments that read it.
+    let d = Token { id: 60 };
+    println(f"consume reads {eat(d, d.id)}");
+    let s = Token { id: 70 };
+    println(f"receiver consumed {s.spend(s.id)}");
+    println(f"generic consumed {generic_spend(Token { id: 80 })}");
+
+    // A field read or a borrowing method lends the element.
+    let tokens = [Token { id: 1 }, Token { id: 2 }];
+    var by_name: HashMap<string, Token> = HashMap.new();
+    by_name.insert("k", Token { id: 3 });
+    let pairs = [Pair { token: Token { id: 4 }, n: 5 }];
+    println(f"element field {tokens[0].id}");
+    println(f"map value field {by_name["k"].id}");
+    println(f"nested field {pairs[0].token.id}");
+    println(f"element method {tokens[1].read_with(0)}");
+
+    // A read that keeps its value copies it once, while the source lives.
+    var store: Vec<Token> = Vec.new();
+    let kept = tokens[0];
+    println(f"element bound {kept.id}");
+    store.push(kept);
+    println(f"element bound then kept {store[0].id}");
+    store.push(tokens[1]);
+    println(f"element pushed {store[1].id}");
+    println(f"element returned {first_of(tokens).id}");
+    store.push(pairs[0].token);
+    println(f"field pushed {store[2].id}");
+    let sink = spawn Sink;
+    println(f"element sent {sink.take(tokens[0]).expect("sink")}");
+    println(f"method returns self {tokens[1].same().id}");
+    println(f"method returns field {pairs[0].token_of().id}");
+    println(f"field read then kept {pick(tokens[0].id, tokens[0]).id}");
+    for _ in 0..1 {
+        println(f"loop field read {tokens[1].id}");
+        store.push(tokens[1]);
+    }
+    println(f"loop kept {store[3].id}");
+
+    // A later argument that changes the map does not change what an earlier
+    // argument read from it.
+    println(f"map read then changed {sum(by_name["k"].id, {
+        by_name.insert("k", Token { id: 9 });
+        0
+    })}");
+    println(f"map changed during read {by_name["k"].read_with({
+        by_name.insert("k", Token { id: 8 });
+        0
+    })}");
+    println(f"map after change {by_name["k"].id}");
+
+    // A loop pattern copies an item at most once, and not at all when the
+    // loop consumes the collection.
+    for (token, n) in [(Token { id: 11 }, 12)] {
+        println(f"consumed tuple pattern {token.id} {n}");
+    }
+    for Pair { token, n } in pairs {
+        println(f"kept record pattern {token.id} {n}");
+    }
+    let spent = [Pair { token: Token { id: 6 }, n: 7 }];
+    for Pair { token, n } in spent {
+        println(f"consumed record pattern {token.id} {n}");
+    }
+    for (name, token) in by_name {
+        println(f"map pattern {name} {token.id}");
+    }
+    println(f"end {tokens.len() + by_name.len() + pairs.len() + store.len()}");
+}

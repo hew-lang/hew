@@ -871,11 +871,7 @@ fn parallel_csv_test_compilation_uses_compiler_stack_budget() {
 fn serial_tests_do_not_overlap() {
     require_codegen();
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = hew_testutil::port::reserve_loopback_port();
     let source = format!(
         "import std.net;\n\n\
          fn hold_port() {{\n\

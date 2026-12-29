@@ -140,6 +140,7 @@ struct TurnLocalsRare {
     >,
     spans: Vec<Span>,
     release_sinks: crate::release_walker::ParkedReleaseSinks,
+    adopting: Vec<std::sync::Arc<crate::actor::AdoptionHold>>,
 }
 
 /// The thread-local state of a turn, carried across a park.
@@ -179,6 +180,7 @@ impl TurnLocals {
         let parse_errors = crate::parse_error_slot::take_for_park();
         let spans = SPANS.with(|spans| std::mem::take(&mut *spans.borrow_mut()));
         let release_sinks = crate::release_walker::take_release_sinks_for_park();
+        let adopting = crate::actor::AdoptionHold::take_for_park();
         let rare = if !dispatch.swaps.is_empty()
             || last_error.is_some()
             || !stream_error.0.is_empty()
@@ -186,6 +188,7 @@ impl TurnLocals {
             || !parse_errors.is_empty()
             || !spans.is_empty()
             || !release_sinks.is_empty()
+            || !adopting.is_empty()
         {
             Some(Box::new(TurnLocalsRare {
                 dispatch_swaps: dispatch.swaps,
@@ -194,6 +197,7 @@ impl TurnLocals {
                 parse_errors,
                 spans,
                 release_sinks,
+                adopting,
             }))
         } else {
             None
@@ -216,25 +220,34 @@ impl TurnLocals {
     fn restore(self) {
         // SAFETY: this thread's own slot.
         unsafe { *slots() = self.poll };
-        let (dispatch_swaps, last_error, stream_error, parse_errors, spans, release_sinks) =
-            match self.rare {
-                Some(rare) => (
-                    rare.dispatch_swaps,
-                    rare.last_error,
-                    rare.stream_error,
-                    rare.parse_errors,
-                    rare.spans,
-                    rare.release_sinks,
-                ),
-                None => (
-                    Vec::new(),
-                    None,
-                    (crate::stream_error::LastStreamError::empty(), 0),
-                    std::collections::HashMap::new(),
-                    Vec::new(),
-                    Vec::new(),
-                ),
-            };
+        let (
+            dispatch_swaps,
+            last_error,
+            stream_error,
+            parse_errors,
+            spans,
+            release_sinks,
+            adopting,
+        ) = match self.rare {
+            Some(rare) => (
+                rare.dispatch_swaps,
+                rare.last_error,
+                rare.stream_error,
+                rare.parse_errors,
+                rare.spans,
+                rare.release_sinks,
+                rare.adopting,
+            ),
+            None => (
+                Vec::new(),
+                None,
+                (crate::stream_error::LastStreamError::empty(), 0),
+                std::collections::HashMap::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ),
+        };
         crate::execution_context::restore_after_park(crate::execution_context::ParkedDispatch {
             context: self.dispatch_context,
             swaps: dispatch_swaps,
@@ -249,6 +262,7 @@ impl TurnLocals {
         crate::parse_error_slot::restore_after_park(parse_errors);
         SPANS.with(|slot| *slot.borrow_mut() = spans);
         crate::release_walker::restore_release_sinks_after_park(release_sinks);
+        crate::actor::AdoptionHold::restore_after_park(adopting);
         crate::activation::restore_after_park(self.activations);
     }
 }

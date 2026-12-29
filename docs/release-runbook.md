@@ -131,7 +131,8 @@ published Hew release; nothing here pushes into them.
   `@hew-lang/tree-sitter-hew` to npmjs by trusted publishing behind its `npm`
   environment.
 - **homebrew-hew**: driven by `publish-homebrew` above; `update-formula.yml`
-  downloads the release archives and commits the formulae.
+  downloads the release archives and commits the formulae: `hew-next` for a
+  candidate, and `hew` and `hew-stable` too for a final release.
 - **playground-client and playground-sandbox**: publish their package archives
   as immutable GitHub Release assets, with checksum sidecars. The sandbox
   wrapper pins its compiler and VM dependencies; publish a matching wrapper
@@ -285,6 +286,41 @@ commit. Preserve a completed check's evidence while its inputs remain unchanged.
       `docs/syntax-data.json`, the intended changelog record, and
       `docs/releases/vX.Y.Z.md` all name the candidate that will be tagged
 
+## Fix branches: main stays open during a release
+
+Once a minor release has a published candidate, `main` moves on to the next
+minor and the release finishes on its own branch.
+
+1. Fold first. One pull request to `main` moves the `[Unreleased]` entries in
+   `CHANGELOG.md` under the next candidate's heading (for example
+   `## [0.15.0-rc2]`) and leaves an empty `[Unreleased]` for the next minor.
+   `BREAKING.md` entries already go straight into `## Hew X.Y.0`.
+2. Cut `vX.Y.Z-fixes` from that commit. Don't name it `release/**` or
+   `release-*`: every push to those runs the release gate, the release dry run
+   and complete CI.
+3. Fixes for the release open against `vX.Y.Z-fixes`, and their changelog
+   entries go under the candidate's heading. The branch has no protection, so
+   merge only with a clean review and green complete CI on the exact head,
+   through `gh api -X PUT repos/hew-lang/hew/pulls/N/merge -f sha=<head>
+-f merge_method=squash`. Don't arm auto-merge there. After each merge, run
+   `gh workflow run ci.yml --ref vX.Y.Z-fixes` and treat a failure as a red
+   `main`: fix or revert it first.
+4. Bring the fixes back to `main` with a pull request from `vX.Y.Z-fixes`,
+   merged with a merge commit, never squashed, whenever it is convenient and
+   once more at the final. Nothing comes from `main` into the branch, except a
+   named fix taken by cherry-pick. `main` itself only has to be green when a
+   release is cut from it.
+5. Nightlies on `main` no longer cover the candidate. Run them on the
+   candidate commit:
+
+   ```bash
+   for wf in nightly-sanitizers nightly-macos-windows nightly-extras freebsd formal-verification; do
+     gh workflow run "$wf.yml" --ref vX.Y.Z-fixes
+   done
+   ```
+
+6. Each candidate is cut from the branch as `release/vX.Y.Z-rcN` (Phase 3).
+
 ## Phase 1 — Assemble the candidate
 
 ```bash
@@ -404,31 +440,30 @@ printf 'Record candidate %s: %s\n' "$release_tag" "$release_sha"
 Record the full `release_sha` with the qualification evidence before merging.
 If the candidate changes, record its new SHA and qualify that candidate again.
 
-This triggers two workflows. `.github/workflows/release.yml` runs the
+This triggers three workflows. `.github/workflows/release.yml` runs the
 complete release DAG as a dry run (every archive, package, image, npm tarball
 and the docs site, publishing nothing), so tag-time packaging fails here
-rather than on the tag. `.github/workflows/release-gate.yml` checks the
-release identity and `make release-checks`, then runs:
+rather than on the tag. It also links a consumer against each release library
+and tests each packaged SDK. `.github/workflows/ci.yml` runs its complete
+suite, which qualifies Linux x86-64. `.github/workflows/release-gate.yml`
+checks the release identity and `make release-checks`, then runs:
 
-| Target / job    | Build scope                       | Test scope                                                        |
-| --------------- | --------------------------------- | ----------------------------------------------------------------- |
-| Linux x86_64    | hew-cli, hew-lib, WASM runtime    | Rust workspace, codegen E2E (native + WASM), release-lib consumer |
-| Linux aarch64   | hew-cli, hew-lib, WASM runtime    | Rust workspace, codegen E2E (native + WASM), release-lib consumer |
-| macOS arm64     | hew-cli, hew-lib                  | Rust workspace, codegen E2E (native), release-lib consumer        |
-| Windows x86_64  | hew-cli, hew-lib                  | Rust workspace, C ABI, debugger and release-library consumer      |
-| Windows native  | hew-cli, hew-lib, xtask           | Full O0 and O2 acceptance on a separate Windows x86_64 runner     |
-| FreeBSD x86_64  | hew-cli, hew-lib                  | Rust workspace, C ABI, acceptance, Hew suites, release-lib link   |
-| FreeBSD aarch64 | hew-cli, hew-lib (`release-lib`)  | Emulated compile+run smoke test                                   |
-| Sanitizers      | Rust runtime (ASan, Linux x86_64) | `make asan` (runs under `platforms=all`)                          |
+| Target / job    | Build scope                             | Test scope                                                       |
+| --------------- | --------------------------------------- | ---------------------------------------------------------------- |
+| Linux aarch64   | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                      |
+| macOS arm64     | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                      |
+| Windows x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance, installer, debugger |
+| FreeBSD x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, acceptance, Hew suites                    |
+| FreeBSD aarch64 | hew-cli, hew-lib (cross, `release-lib`) | Emulated compile+run smoke test                                  |
+| Sanitizers      | Rust runtime (ASan, Linux x86_64)       | `make asan` (runs under `platforms=all`)                         |
 
-Linux x86-64 runs two suites in parallel. The workspace runner builds and
-checks the release binaries, runs Rust and C ABI tests and exercises the
-browser compiler and VM. The programs runner executes native acceptance,
-documentation examples, compiled Hew tests and the MQTT client. Both must
-pass for the Linux x86-64 result to succeed.
-
+Linux aarch64, macOS and Windows run `native-suites.yml`: one job builds the
+compiler, another the test programs, and every partition runs those files.
 FreeBSD x86-64 runs the partitions of `freebsd-suites.yml`, the same ones the
-nightly FreeBSD workflow runs, each in its own guest. Every partition must pass.
+nightly FreeBSD workflow runs, each in its own guest. Every partition of a
+platform must pass. The suites use the compiler that `ci.yml` uses, optimized
+with its debug assertions and overflow checks kept
+(`.github/ci-compiler.toml`); the dry run's tests use the compiler that ships.
 
 Ordinary toolchains carry `hew`, with language-server and Observe entry points at
 `hew lsp` and `hew observe`. Every archive with a shared runtime, so all but
@@ -643,15 +678,20 @@ git merge-base --is-ancestor "$release_sha" origin/main
 1. Confirm the recorded candidate satisfies the platform policy and required
    checks, including applicable sanitizer evidence, packaging proof, required secrets and
    branch protection. Preserve actual nonblocking failure results and useful follow-up context.
-2. For the two runs started by the release branch push, set `gate_run`
-   to the Release Gate run ID and `dry_run` to the Release run ID. Check both
-   against the recorded commit in the same command that signs it. The check
-   requires both Linux jobs, identity and dependencies, an executed ASan
-   step and assembled release assets. It prints the secondary platform
-   results for the assessment in step 1.
+2. For the three runs started by the release branch push, set `gate_run`
+   to the Release Gate run ID, `dry_run` to the Release run ID and `ci_run`
+   to the CI run ID. Check them against the recorded commit in the same
+   command that signs it. The check requires Linux aarch64, identity and
+   dependencies, an executed ASan step and assembled release assets. For
+   Linux x86-64 it requires a complete CI run: a push of that commit with
+   every job successful, none skipped, and no Linux row in
+   `tests/expected-failures.tsv`. It prints the secondary platform results
+   for the assessment in step 1. Its last line is `qualified`, or
+   `not qualified:` and what is missing, whatever the other platforms are
+   still running.
 
    ```bash
-   python3 scripts/check-release-qualification.py "$release_sha" "$gate_run" "$dry_run" &&
+   python3 scripts/check-release-qualification.py "$release_sha" "$gate_run" "$dry_run" "$ci_run" &&
      git tag -s "$release_tag" "$release_sha" -m "Hew $release_tag" &&
      git push origin "$release_tag"
    ```
@@ -705,7 +745,8 @@ macOS release notes:
 <asset> --repo hew-lang/hew` passes for a downloaded archive
 - [ ] Download and smoke-test at least one platform archive
 - [ ] `docker run --rm ghcr.io/hew-lang/hew:<version> version` reports the tag
-- [ ] Homebrew formula updated: `brew install hew-lang/hew/hew`
+- [ ] Homebrew formula updated: `brew install hew-lang/hew/hew`, or
+      `hew-lang/hew/hew-next` for a candidate
 - [ ] The GitHub Release contains
       `hew-v<version>-reference-docs.tar.gz`, and docs.hew.sh shows that stable
       release after its publishing pipeline consumes the archive
@@ -763,8 +804,8 @@ cause keyword-highlighting gaps that are invisible from this repo's CI.
 | Codegen E2E (native)                  | ci.yml + release-gate.yml                                               | Yes                                                       |
 | Codegen E2E (WASM)                    | ci.yml + release-gate.yml                                               | Browser-required scope in 0.6; standalone advisory        |
 | Native↔sandbox-VM parity              | ci.yml (Linux, `make sandbox-parity`)                                   | Yes for PRs                                               |
-| Smoke test (compile+run)              | release-gate.yml                                                        | Yes                                                       |
-| Release-library consumer link+run     | release-gate.yml (except FreeBSD aarch64) + release.yml (every lane)    | Yes                                                       |
+| Smoke test (compile+run)              | release.yml (packaged SDKs) + release-gate.yml (FreeBSD aarch64)        | Yes                                                       |
+| Release-library consumer link+run     | release.yml (every lane)                                                | Yes                                                       |
 | Packaged archive smoke (Linux/macOS)  | release.yml (Unix matrix)                                               | Linux required; macOS follows platform policy             |
 | Packaged archive smoke (Windows zip)  | release.yml (Windows job)                                               | Platform policy                                           |
 | FreeBSD packaged archive smoke        | release.yml (FreeBSD VM, x86_64 only)                                   | Platform policy                                           |
@@ -772,8 +813,8 @@ cause keyword-highlighting gaps that are invisible from this repo's CI.
 | Docker image clean-room install test  | release.yml (`docker-image`, the image that ships)                      | Required when shipped; unavailable outputs recorded       |
 | Release identity + `release-checks`   | release-gate.yml + release.yml (`validate`)                             | Yes                                                       |
 | Full release DAG dry run              | release.yml on `release/**` pushes                                      | Yes for release branches                                  |
-| macOS build + tests                   | ci.yml + release-gate.yml                                               | Platform policy                                           |
-| Windows build + tests                 | ci.yml + release-gate.yml                                               | Platform policy                                           |
+| macOS build + tests                   | release-gate.yml + nightly-macos-windows.yml                            | Platform policy                                           |
+| Windows build + tests                 | release-gate.yml + nightly-macos-windows.yml                            | Platform policy                                           |
 | FreeBSD x86_64 build + tests          | release-gate.yml, freebsd.yml (nightly)                                 | Platform policy                                           |
 | FreeBSD aarch64 compiler + smoke      | release-gate.yml                                                        | Platform policy                                           |
 | Rust runtime ASan (`make asan`)       | release-gate.yml (`gate-sanitizers`) + nightly-sanitizers.yml           | Select for affected contracts; an executed gate must pass |
@@ -829,20 +870,19 @@ that missing evidence or establish safety sign-off.
   paths remain outside its model; review the toolchain and scope of any new
   results before using them as release evidence.
 
-- **Windows codegen**: release-gate and tag workflows provision LLVM, build
-  the release compiler and `hew.lib`, and execute a Rust-staticlib consumer
-  through `hew build --link-lib`. Ordinary PR CI remains the faster workspace
-  path; the release workflows are the platform artifact authority.
+- **Windows codegen**: `release.yml` provisions LLVM, builds the release
+  compiler and `hew.lib`, and executes a Rust-staticlib consumer through
+  `hew build --link-lib`, both on the release branch and on the tag.
 - **Release-gate sandbox parity**: native↔sandbox-VM parity is enforced per PR
-  on Linux by `ci.yml` with `make sandbox-parity`. The release gate does not
-  rerun that Node/npm-backed harness across its platform matrix; rerun
-  `make sandbox-parity` locally before tagging when cutting a release candidate.
+  on Linux by `ci.yml` with `make sandbox-parity`, and by its complete run on
+  the release commit. No other platform runs that Node/npm-backed harness.
 - **linux-aarch64**: The pre-tag release gate builds and tests on a native
   Ubuntu 24.04 arm runner; the tag workflow additionally runs packaged-archive
   and clean-room smoke checks.
 - **FreeBSD**: x86_64 has a full pre-tag build/test lane. The aarch64 gate
-  builds an optimized compiler and runtime with the non-LTO `release-lib` profile
-  and compiles and runs a program under emulation. The tag workflow builds the
+  cross-builds an optimized compiler and runtime on FreeBSD x86_64 with the
+  non-LTO `release-lib` profile, then compiles and runs a program with them
+  under aarch64 emulation. The tag workflow builds the
   x86_64 SDK archive and cross-built aarch64 libraries. Track a native aarch64
   SDK archive as a separate distribution gap. Apply the platform policy to gate
   failures. The x86_64 nightly provides early regression evidence.

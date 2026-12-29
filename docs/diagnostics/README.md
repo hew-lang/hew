@@ -183,7 +183,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_META_DUPLICATE`](E_META_DUPLICATE.md)                                           | A metadata scope binds the same key twice.                                                                                |
 | [`E_META_KEY`](E_META_KEY.md)                                                       | Metadata requires a constant declared with `MetaKey.new()`.                                                               |
 | [`E_META_PARENS`](E_META_PARENS.md)                                                 | `with` requires parentheses around the metadata bindings.                                                                 |
-| [`E_META_SCHEMA`](E_META_SCHEMA.md)                                                 | A metadata key needs a value type that is `Send` and wire-encodable.                                                      |
+| [`E_META_SCHEMA`](E_META_SCHEMA.md)                                                 | A metadata key needs a value type that is `Send`, wire-encodable and free of two payload types with one name.             |
 | [`E_MISSING_ASSOC_TYPE_BINDING`](E_MISSING_ASSOC_TYPE_BINDING.md)                   | A `dyn Trait` type leaves out an associated type the trait declares.                                                      |
 | [`E_MISSING_CODEGEN_TRIPLE`](E_MISSING_CODEGEN_TRIPLE.md)                           | The selected target has no code generator configuration.                                                                  |
 | [`E_MISSING_FIELD`](E_MISSING_FIELD.md)                                             | A record or struct-variant literal leaves out a field its type declares.                                                  |
@@ -294,6 +294,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_SPAWN_LAMBDA_SYNTAX_REMOVED`](E_SPAWN_LAMBDA_SYNTAX_REMOVED.md)                 | A lambda actor used the removed `spawn (...) => ...` form.                                                                |
 | [`E_SPAWN_PAREN_ARGS`](E_SPAWN_PAREN_ARGS.md)                                       | `spawn` passed an actor's state in parentheses.                                                                           |
 | [`E_STRING_INDEX_ASSIGN`](E_STRING_INDEX_ASSIGN.md)                                 | A string was changed by assigning to an index or range.                                                                   |
+| [`E_SUPERTRAIT_CYCLE`](E_SUPERTRAIT_CYCLE.md)                                       | A trait is, directly or through others, its own supertrait.                                                               |
 | [`E_SUPERVISOR_BACKOFF_TYPE`](E_SUPERVISOR_BACKOFF_TYPE.md)                         | A supervisor's `backoff:` clause is not a restart backoff policy.                                                         |
 | [`E_SUPERVISOR_CHILD_NOT_SUPERVISABLE`](E_SUPERVISOR_CHILD_NOT_SUPERVISABLE.md)     | A supervisor child names a type that is neither an actor nor a supervisor.                                                |
 | [`E_SUPERVISOR_CYCLE`](E_SUPERVISOR_CYCLE.md)                                       | Supervisors supervise each other in a loop.                                                                               |
@@ -355,7 +356,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_VISIBILITY_PRIVATE`](E_VISIBILITY_PRIVATE.md)                                   | A declaration that is private to its module was used from another module.                                                 |
 | [`E_WILDCARD_VALUE`](E_WILDCARD_VALUE.md)                                           | `_` was used as a value.                                                                                                  |
 | [`E_WIRE_OPTIONAL_REQUIRES_OPTION`](E_WIRE_OPTIONAL_REQUIRES_OPTION.md)             | A `#[wire]` field is marked `optional` but its type is not an `Option`.                                                   |
-| [`E_WIRE_SERVICE_CONTRACT`](E_WIRE_SERVICE_CONTRACT.md)                             | A service contract cannot be encoded within the size of a peer offer.                                                     |
+| [`E_WIRE_SERVICE_CONTRACT`](E_WIRE_SERVICE_CONTRACT.md)                             | A service contract names two payload types alike or does not fit a peer offer.                                            |
 | [`E_WORKSPACE_CYCLE`](E_WORKSPACE_CYCLE.md)                                         | Workspace members depend on each other in a loop.                                                                         |
 | [`E_WORKSPACE_MANIFEST`](E_WORKSPACE_MANIFEST.md)                                   | A `hew.toml` declares both `[package]` and `[workspace]`.                                                                 |
 | [`E_WORKSPACE_MEMBER`](E_WORKSPACE_MEMBER.md)                                       | A workspace member is not a valid package directory.                                                                      |

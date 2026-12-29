@@ -1,0 +1,37 @@
+[[case]]
+id = "debug-unrenderable-field"
+intent = "`{:?}` on a value holding a callable, directly, inside a fixed array, inside nested instances of one generic record or reached only at the third nesting level, is refused at the checker with the part named."
+source = "cases/debug-unrenderable-field.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 19
+column = 16
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 21
+column = 16
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 23
+column = 16
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 25
+column = 16
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 60
+column = 8

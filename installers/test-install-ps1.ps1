@@ -418,6 +418,33 @@ finally {
     Remove-Item -LiteralPath $selectionRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-Write-Host "Windows installer transaction and release-selection tests passed"
+$environmentKeyPath = "Software\hew-installer-test-$([System.Guid]::NewGuid().ToString('N'))"
+$environmentKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($environmentKeyPath)
+try {
+    $raw = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+    $bin = Join-Path $env:USERPROFILE ".hew\bin"
+    foreach ($case in @(
+        @("ExpandString", "%USERPROFILE%\tools;C:\bin;", "%USERPROFILE%\tools;C:\bin;$bin"),
+        @("String", "C:\bin", "C:\bin;$bin")
+    )) {
+        $environmentKey.SetValue("Path", $case[1], $case[0])
+        Assert-Equal $true (Add-PathEntry -Key $environmentKey -Entry $bin) "$($case[0]) PATH gains Hew"
+        Assert-Equal $case[2] $environmentKey.GetValue("Path", "", $raw) "$($case[0]) PATH keeps its entries"
+        Assert-Equal $case[0] $environmentKey.GetValueKind("Path").ToString() "$($case[0]) PATH keeps its kind"
+        Assert-Equal $false (Add-PathEntry -Key $environmentKey -Entry $bin) "$($case[0]) PATH is unchanged by a second run"
+        Assert-Equal $case[2] $environmentKey.GetValue("Path", "", $raw) "$($case[0]) PATH after a second run"
+    }
+    $environmentKey.SetValue("Path", "%USERPROFILE%\.hew\bin\", "ExpandString")
+    Assert-Equal $false (Add-PathEntry -Key $environmentKey -Entry $bin) "an unexpanded entry already names Hew"
+    $environmentKey.DeleteValue("Path")
+    Assert-Equal $true (Add-PathEntry -Key $environmentKey -Entry $bin) "a missing PATH gains Hew"
+    Assert-Equal $bin $environmentKey.GetValue("Path", "", $raw) "a missing PATH holds only Hew"
+}
+finally {
+    $environmentKey.Dispose()
+    [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($environmentKeyPath)
+}
+
+Write-Host "Windows installer transaction, PATH and release-selection tests passed"
 # The final negative test intentionally leaves a nonzero native exit status.
 exit 0

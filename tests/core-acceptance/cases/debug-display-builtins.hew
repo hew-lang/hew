@@ -1,0 +1,12 @@
+// A container of a builtin that prints through `Display` renders each element
+// through it under `{:?}`.
+fn main() {
+    let d: Vec<duration> = [1s, 250ms];
+    println(f"{d:?}");
+    let a: [duration; 2] = [2s, 3ms];
+    println(f"{a:?}");
+    let o: Option<duration> = .Some(5s);
+    println(f"{o:?}");
+    let t: (duration, [duration; 1]) = (7ms, [8s]);
+    println(f"{t:?}");
+}

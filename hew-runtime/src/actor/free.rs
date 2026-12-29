@@ -77,8 +77,10 @@ pub(crate) unsafe fn scrub_actor_relationships_after_pin_drain(actor: *mut HewAc
     {
         // SAFETY: the caller guarantees the allocation remains valid.
         let actor_id = unsafe { (*actor).id };
-        crate::link::remove_all_links_for_actor(actor_id, actor);
+        // A remote link taken from the monitor registry leaves its exit pending
+        // in the link table, so the registry goes first.
         crate::monitor::remove_all_monitors_for_actor(actor_id, actor);
+        crate::link::remove_all_links_for_actor(actor_id, actor);
     }
 }
 

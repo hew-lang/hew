@@ -18,7 +18,7 @@ use hew_types::runtime_call::{ArrayValueOp, MapValueOp};
 use hew_types::{ResolvedTy, RuntimeCallFamily, RuntimeResultEffect, TypeInstanceKey, VecValueOp};
 
 use crate::ownership::TypeFactTable;
-use crate::verify::CallableContext;
+use crate::verify::BodyChecks;
 use crate::{
     AggregateShapeRef, BindingTarget, BlockId, BoundaryDecision, CallResult, CallableId, OpId,
     Operand, OwnKind, PlaceId, PlaceOrigin, SemAggregateShape, SemBlock, SemFunction, SemModule,
@@ -29,45 +29,11 @@ use crate::{
 ///
 /// The module must already pass [`crate::verify_module`], and the caller
 /// verifies it again after the last pass.
-pub fn lend_module_elements(module: &mut SemModule) {
-    let SemModule {
-        defs,
-        type_facts,
-        aggregate_shapes,
-        variant_shapes,
-        resources,
-        callables,
-        closures,
-        callable_specializations,
-        actors,
-        supervisors,
-        vtables,
-        offloads,
-        release_effects,
-        clone_impls,
-        functions,
-        ..
-    } = module;
-    let context = crate::verify::callable_context(
-        defs,
-        callables,
-        closures,
-        callable_specializations,
-        actors,
-        supervisors,
-        vtables,
-        offloads,
-        release_effects,
-    );
+pub(crate) fn lend_module_elements(module: &mut SemModule) {
+    let (checks, functions) = BodyChecks::split(module);
     let mut pass = Pass {
-        defs,
-        facts: type_facts,
-        aggregates: aggregate_shapes,
-        variants: variant_shapes,
-        resources,
-        clone_impls,
-        context: &context,
-        silent: BTreeMap::new(),
+        checks: &checks,
+        silent: checks.silent_types(),
     };
     for function in functions {
         pass.lend(function);
@@ -76,7 +42,7 @@ pub fn lend_module_elements(module: &mut SemModule) {
 
 /// How many versions of one body are verified. Two or three settle almost any
 /// body, and one that needs more than this keeps the copies that are left.
-const MAX_ATTEMPTS: usize = 16;
+pub(crate) const MAX_ATTEMPTS: usize = 16;
 
 /// Blocks that write, release or move a local while a loan holds it.
 type Conflicts = BTreeSet<(BlockId, PlaceId)>;
@@ -97,14 +63,8 @@ impl Loan {
 }
 
 struct Pass<'a> {
-    defs: &'a hew_types::DefTable,
-    facts: &'a TypeFactTable,
-    aggregates: &'a [SemAggregateShape],
-    variants: &'a [SemVariantShape],
-    resources: &'a BTreeMap<ResolvedTy, crate::ResourceRelease>,
-    clone_impls: &'a BTreeMap<ResolvedTy, CallableId>,
-    context: &'a CallableContext<'a>,
-    silent: BTreeMap<ResolvedTy, bool>,
+    checks: &'a BodyChecks<'a>,
+    silent: SilentTypes<'a>,
 }
 
 impl Pass<'_> {
@@ -119,10 +79,10 @@ impl Pass<'_> {
             return;
         }
         let moved = crate::optimize::dead_local_reads(
-            self.defs,
+            self.checks.defs,
             function,
-            (self.aggregates, self.variants),
-            self.facts,
+            (self.checks.aggregates, self.checks.variants),
+            self.checks.facts,
         );
         let mut attempts = MAX_ATTEMPTS;
         self.lend_sites(function, &sites, &moved, &mut attempts);
@@ -175,15 +135,7 @@ impl Pass<'_> {
     /// A local that moved out at its last use must still do so. A loan held
     /// there would make that use share the whole collection.
     fn conflicts(&self, function: &SemFunction, moved: &[OpId]) -> Option<Conflicts> {
-        let refused = crate::verify::verify_body(
-            self.defs,
-            function,
-            self.context,
-            self.facts,
-            self.aggregates,
-            self.variants,
-            self.resources,
-        );
+        let refused = self.checks.refusals(function);
         if !refused.is_empty() {
             return Some(
                 refused
@@ -198,10 +150,10 @@ impl Pass<'_> {
             );
         }
         let still = crate::optimize::dead_local_reads(
-            self.defs,
+            self.checks.defs,
             function,
-            (self.aggregates, self.variants),
-            self.facts,
+            (self.checks.aggregates, self.checks.variants),
+            self.checks.facts,
         );
         let mut lost = Conflicts::new();
         for block in &function.blocks {
@@ -222,7 +174,7 @@ impl Pass<'_> {
         if !proposal
             .delayed_releases
             .iter()
-            .all(|ty| self.is_silent(ty))
+            .all(|ty| self.silent.contains(ty))
         {
             return None;
         }
@@ -231,7 +183,7 @@ impl Pass<'_> {
             locals: proposal.locals.clone(),
             covered: proposal.blocks.keys().copied().collect(),
         };
-        proposal.apply(function, self.facts);
+        proposal.apply(function, self.checks.facts);
         Some(loan)
     }
 
@@ -246,19 +198,45 @@ impl Pass<'_> {
         };
         lending_family(*family).is_some()
             && result.own == OwnKind::Owned
-            && self.is_silent(&result.ty)
+            && self.silent.contains(&result.ty)
+    }
+}
+
+/// Which types a program cannot observe being copied or released.
+pub(crate) struct SilentTypes<'a> {
+    facts: &'a TypeFactTable,
+    aggregates: &'a [SemAggregateShape],
+    variants: &'a [SemVariantShape],
+    clone_impls: &'a BTreeMap<ResolvedTy, CallableId>,
+    known: BTreeMap<ResolvedTy, bool>,
+}
+
+impl<'a> SilentTypes<'a> {
+    pub(crate) fn new(
+        facts: &'a TypeFactTable,
+        aggregates: &'a [SemAggregateShape],
+        variants: &'a [SemVariantShape],
+        clone_impls: &'a BTreeMap<ResolvedTy, CallableId>,
+    ) -> Self {
+        Self {
+            facts,
+            aggregates,
+            variants,
+            clone_impls,
+            known: BTreeMap::new(),
+        }
     }
 
     /// Whether a program cannot tell how many owners a value has or when one
     /// is released, and how many times an authored `Clone` runs: it reaches
     /// no shared handle, resource or authored copy. Lowering lends an element
     /// with an authored `Clone` where the source reads it in place.
-    fn is_silent(&mut self, ty: &ResolvedTy) -> bool {
-        if let Some(&known) = self.silent.get(ty) {
+    pub(crate) fn contains(&mut self, ty: &ResolvedTy) -> bool {
+        if let Some(&known) = self.known.get(ty) {
             return known;
         }
         // A recursive type is silent when everything else it reaches is.
-        self.silent.insert(ty.clone(), true);
+        self.known.insert(ty.clone(), true);
         let silent = !self.clone_impls.contains_key(ty)
             && !crate::is_actor_reference(ty)
             && self
@@ -266,12 +244,12 @@ impl Pass<'_> {
                 .get(&TypeInstanceKey(ty.clone()))
                 .is_some_and(|row| crate::ownership::holders_are_silent(row.class))
             && crate::derived_capability_components(ty, self.aggregates, self.variants)
-                .is_ok_and(|parts| parts.iter().all(|part| self.is_silent(part)));
+                .is_ok_and(|parts| parts.iter().all(|part| self.contains(part)));
         if !silent {
             // Answers found while this one was assumed may rest on it.
-            self.silent.retain(|_, answer| !*answer);
+            self.known.retain(|_, answer| !*answer);
         }
-        self.silent.insert(ty.clone(), silent);
+        self.known.insert(ty.clone(), silent);
         silent
     }
 }
@@ -1055,7 +1033,7 @@ fn collection_owners(
 }
 
 /// The first value and operation identities the body does not use.
-fn next_identities(function: &SemFunction) -> (u32, u32) {
+pub(crate) fn next_identities(function: &SemFunction) -> (u32, u32) {
     let mut value = 0;
     let mut op = 0;
     for param in &function.params {

@@ -579,6 +579,8 @@ struct PendingGroupRestart {
     waker: Arc<crate::wake::OwnedWaker>,
     /// The roles this restart takes, shared with what it stops.
     shared: Arc<GroupStop>,
+    /// The roles as the last pass of the stops found them.
+    passed: Vec<RestartChildRole>,
     /// Whether the group waits on the program's next idle edge for a stop no
     /// completion reports; it waits there once, however often it looks.
     edge_parked: Arc<AtomicBool>,
@@ -586,6 +588,13 @@ struct PendingGroupRestart {
 
 impl PendingGroupRestart {
     fn new(sup: *mut HewSupervisor) -> Self {
+        // SAFETY: the caller keeps `sup` live; the direct id is immutable.
+        let supervisor = unsafe { (*sup).local_pid_id };
+        Self::sharing(sup, GroupStop::new(supervisor, Vec::new()))
+    }
+
+    /// A group restart over the role set its charge already published.
+    fn sharing(sup: *mut HewSupervisor, shared: Arc<GroupStop>) -> Self {
         // SAFETY: the caller keeps `sup` live; the direct id is immutable.
         let supervisor = unsafe { (*sup).local_pid_id };
         let readiness = Arc::new(ConstructionReadiness::default());
@@ -596,10 +605,8 @@ impl PendingGroupRestart {
             delayed: Vec::new(),
             waker: group_restart_waker(supervisor, Arc::clone(&readiness)),
             readiness,
-            shared: Arc::new(GroupStop {
-                supervisor,
-                roles: Mutex::new(Vec::new()),
-            }),
+            shared,
+            passed: Vec::new(),
             edge_parked: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -683,6 +690,16 @@ pub(crate) struct GroupStop {
 }
 
 impl GroupStop {
+    fn new(
+        supervisor: crate::lifetime::local_handles::HewLocalPidId,
+        roles: Vec<RestartChildRole>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            supervisor,
+            roles: Mutex::new(roles),
+        })
+    }
+
     /// Whether this group restart takes the role at `slot` of `sup`.
     fn takes(&self, sup: *mut HewSupervisor, slot: u32, nested: bool) -> bool {
         // SAFETY: the caller's pin retains `sup`; its identity is immutable.
@@ -1425,6 +1442,12 @@ pub(crate) struct SupervisorRoster {
     child_supervisor_specs: Vec<Option<SupervisorChildSpec>>,
     retiring_children: Vec<Arc<crate::actor_native::NativeActorCompletion>>,
     pending_group_restart: Option<PendingGroupRestart>,
+    /// The roles of the group restart still stopping them, published apart
+    /// from `pending_group_restart` so a crash ruled while a dispatch holds
+    /// the group still finds its role taken (spec 5.3, 5.4). Set as the group
+    /// records its roles, and cleared, under the same lock, before it starts
+    /// replacements, when it gives up and when the supervisor stops.
+    taking: Option<Arc<GroupStop>>,
     /// Crash-hook answers of incarnations a group restart took while their
     /// hook ran, by actor id: the event that reports the crash, which finds
     /// no slot, rules by them (spec 5.3).
@@ -3220,6 +3243,8 @@ pub(crate) mod order_hooks;
 mod restart;
 mod role;
 mod role_book;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod taken_role_order_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod temporary_role_order_tests;
 pub(crate) use role_book::{Event, Occupant, RoleBook, RoleView, Slot, TreeEnd};

@@ -508,6 +508,7 @@ pub(super) fn new_supervisor(
             child_supervisor_specs: Vec::new(),
             retiring_children: Vec::new(),
             pending_group_restart: None,
+            taking: None,
             taken_answers: Vec::new(),
             stop_held: None,
             restart_times: restart_history::RestartHistory::default(),

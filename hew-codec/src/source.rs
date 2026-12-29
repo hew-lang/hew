@@ -6,7 +6,7 @@ use base64::Engine as _;
 
 use crate::formats::parse;
 use crate::table::{Member, Table};
-use crate::value::{duplicate_key, Label, Value};
+use crate::value::{duplicate_key, Label, Node, Text, Value};
 use crate::{DecodeError, Format};
 
 /// Hands a parsed document to a decode walk one pull at a time, tracking the
@@ -22,8 +22,9 @@ use crate::{DecodeError, Format};
 pub struct Source<'t> {
     format: Format,
     reject_unknown_fields: bool,
+    input: Option<Box<str>>,
     stack: Vec<Frame<'t>>,
-    staged: Option<Value>,
+    staged: Option<Node>,
     path: Vec<Segment<'t>>,
 }
 
@@ -36,12 +37,16 @@ enum Segment<'t> {
     Key(Label),
 }
 
-impl fmt::Display for Segment<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Segment<'_> {
+    fn write_to(&self, formatter: &mut fmt::Formatter<'_>, input: &str) -> fmt::Result {
         match self {
             Self::Member(name) => write!(formatter, ".{name}"),
             Self::Index(index) => write!(formatter, "[{index}]"),
-            Self::Key(label) => write!(formatter, "[{label}]"),
+            Self::Key(label) => {
+                formatter.write_str("[")?;
+                label.write_to(formatter, input)?;
+                formatter.write_str("]")
+            }
         }
     }
 }
@@ -49,21 +54,21 @@ impl fmt::Display for Segment<'_> {
 #[derive(Debug)]
 enum Frame<'t> {
     Seq {
-        items: std::vec::IntoIter<Value>,
+        items: std::vec::IntoIter<Node>,
         index: usize,
         open: bool,
         /// The element last staged, for [`Source::duplicate`].
         label: Label,
     },
     Map {
-        entries: std::vec::IntoIter<(Value, Value)>,
+        entries: std::vec::IntoIter<(Node, Node)>,
         state: MapState,
         /// The key last staged, for its value's path and [`Source::duplicate`].
         label: Label,
     },
     Record {
         table: Table<'t>,
-        values: Vec<Option<Value>>,
+        values: Vec<Option<Node>>,
         next: usize,
         open: bool,
     },
@@ -75,7 +80,7 @@ enum Frame<'t> {
 #[derive(Debug)]
 enum MapState {
     Idle,
-    Key(Value),
+    Key(Node),
     Value,
 }
 
@@ -106,7 +111,10 @@ impl<'t> Source<'t> {
     /// `DecodeError::Syntax` when the input is malformed, has a duplicate key,
     /// or nests deeper than [`crate::MAX_DEPTH`].
     pub fn new(format: Format, input: &[u8]) -> Result<Self, DecodeError> {
-        Ok(Self::from_value(format, parse(format, input)?))
+        if format == Format::Json {
+            return Self::json(input);
+        }
+        Ok(Self::from_node(format, parse(format, input)?, None))
     }
 
     /// Parse a complete JSON document without retaining other format parsers.
@@ -114,19 +122,46 @@ impl<'t> Source<'t> {
     /// # Errors
     /// Returns the same structured syntax errors as [`Self::new`].
     pub fn json(input: &[u8]) -> Result<Self, DecodeError> {
-        Ok(Self::from_value(Format::Json, crate::json::parse(input)?))
+        if let Ok(text) = core::str::from_utf8(input) {
+            return Self::json_str(text);
+        }
+        Ok(Self::from_node(
+            Format::Json,
+            crate::json::parse_bytes(input)?,
+            None,
+        ))
+    }
+
+    /// Parse a complete UTF-8 JSON string, keeping unescaped string values
+    /// borrowed as spans into a single owned copy of the input.
+    ///
+    /// # Errors
+    /// Returns the same structured syntax errors as [`Self::json`].
+    pub fn json_str(input: &str) -> Result<Self, DecodeError> {
+        let owned: Box<str> = input.into();
+        let node = crate::json::parse_str(&owned)?;
+        Ok(Self::from_node(Format::Json, node, Some(owned)))
     }
 
     /// Decode an already-parsed document (a dynamic value) as `format` would.
     #[must_use]
     pub fn from_value(format: Format, value: Value) -> Self {
+        Self::from_node(format, value.map_str(&mut Text::Owned), None)
+    }
+
+    fn from_node(format: Format, value: Node, input: Option<Box<str>>) -> Self {
         Self {
             format,
             reject_unknown_fields: false,
+            input,
             stack: Vec::new(),
             staged: Some(value),
             path: Vec::new(),
         }
+    }
+
+    fn input_str(&self) -> &str {
+        self.input.as_deref().unwrap_or("")
     }
 
     /// Require every record key to belong to its checked table, recursively.
@@ -141,14 +176,22 @@ impl<'t> Source<'t> {
     /// `.Variant`; empty at the root.
     #[must_use]
     pub fn path(&self) -> String {
+        struct DisplaySegment<'a>(&'a Segment<'a>, &'a str);
+        impl fmt::Display for DisplaySegment<'_> {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.write_to(formatter, self.1)
+            }
+        }
+        let input = self.input_str();
         let mut path = String::new();
         for segment in &self.path {
-            write!(path, "{segment}").expect("writing to a string cannot fail");
+            write!(path, "{}", DisplaySegment(segment, input))
+                .expect("writing to a string cannot fail");
         }
         path
     }
 
-    fn take(&mut self) -> Value {
+    fn take(&mut self) -> Node {
         self.staged
             .take()
             .expect("hew-codec: a read with no value staged")
@@ -162,7 +205,7 @@ impl<'t> Source<'t> {
         }
     }
 
-    fn mismatch(&self, expected: &str, found: &Value) -> DecodeError {
+    fn mismatch(&self, expected: &str, found: &Node) -> DecodeError {
         self.type_error(expected, found.kind())
     }
 
@@ -206,7 +249,7 @@ impl<'t> Source<'t> {
     /// # Errors
     /// Never; the `Result` keeps every pull uniform.
     pub fn is_null(&mut self) -> Result<bool, DecodeError> {
-        if matches!(self.staged, Some(Value::Null)) {
+        if matches!(self.staged, Some(Node::Null)) {
             self.staged = None;
             self.complete();
             Ok(true)
@@ -221,7 +264,7 @@ impl<'t> Source<'t> {
     /// `Type` for anything but null.
     pub fn read_unit(&mut self) -> Result<(), DecodeError> {
         match self.take() {
-            Value::Null => self.finish_read(()),
+            Node::Null => self.finish_read(()),
             other => Err(self.mismatch("null", &other)),
         }
     }
@@ -230,15 +273,15 @@ impl<'t> Source<'t> {
     /// `Type` when the value is not a boolean.
     pub fn read_bool(&mut self) -> Result<bool, DecodeError> {
         match self.take() {
-            Value::Bool(value) => self.finish_read(value),
+            Node::Bool(value) => self.finish_read(value),
             other => Err(self.mismatch("bool", &other)),
         }
     }
 
     fn read_int(&mut self, min: i128, max: i128) -> Result<i128, DecodeError> {
         match self.take() {
-            Value::Int(value) if (min..=max).contains(&value) => self.finish_read(value),
-            Value::Int(value) => Err(DecodeError::Range {
+            Node::Int(value) if (min..=max).contains(&value) => self.finish_read(value),
+            Node::Int(value) => Err(DecodeError::Range {
                 path: self.path(),
                 value: value.to_string(),
                 target: int_target(min, max),
@@ -310,9 +353,9 @@ impl<'t> Source<'t> {
     fn take_number(&mut self) -> Result<f64, DecodeError> {
         let value = self.take();
         Ok(match &value {
-            Value::Float(number) => *number,
-            Value::Int(number) => *number as f64,
-            Value::Str(text) if self.format == Format::Json => match text.as_str() {
+            Node::Float(number) => *number,
+            Node::Int(number) => *number as f64,
+            Node::Str(text) if self.format == Format::Json => match text.as_str(self.input_str()) {
                 "NaN" => f64::NAN,
                 "Infinity" => f64::INFINITY,
                 "-Infinity" => f64::NEG_INFINITY,
@@ -326,7 +369,24 @@ impl<'t> Source<'t> {
     /// `Type` when the value is not a string.
     pub fn read_str(&mut self) -> Result<String, DecodeError> {
         match self.take() {
-            Value::Str(text) => self.finish_read(text),
+            Node::Str(text) => {
+                let text = text.into_string(self.input_str());
+                self.finish_read(text)
+            }
+            other => Err(self.mismatch("string", &other)),
+        }
+    }
+
+    /// Read a string by borrowing its UTF-8 text without allocating a `String`.
+    ///
+    /// # Errors
+    /// `Type` when the value is not a string.
+    pub fn with_str<R>(&mut self, f: impl FnOnce(&str) -> R) -> Result<R, DecodeError> {
+        match self.take() {
+            Node::Str(text) => {
+                let out = f(text.as_str(self.input_str()));
+                self.finish_read(out)
+            }
             other => Err(self.mismatch("string", &other)),
         }
     }
@@ -337,8 +397,8 @@ impl<'t> Source<'t> {
     /// `Type` for anything else.
     pub fn read_char(&mut self) -> Result<char, DecodeError> {
         let value = self.take();
-        if let Value::Str(text) = &value {
-            let mut chars = text.chars();
+        if let Node::Str(text) = &value {
+            let mut chars = text.as_str(self.input_str()).chars();
             if let (Some(ch), None) = (chars.next(), chars.next()) {
                 return self.finish_read(ch);
             }
@@ -353,9 +413,11 @@ impl<'t> Source<'t> {
     pub fn read_bytes(&mut self) -> Result<Vec<u8>, DecodeError> {
         let value = self.take();
         let bytes = match value {
-            Value::Bytes(bytes) if !self.format.is_text() => bytes,
-            Value::Str(text) if self.format.is_text() => {
-                match base64::engine::general_purpose::STANDARD.decode(text.as_bytes()) {
+            Node::Bytes(bytes) if !self.format.is_text() => bytes,
+            Node::Str(text) if self.format.is_text() => {
+                match base64::engine::general_purpose::STANDARD
+                    .decode(text.as_str(self.input_str()).as_bytes())
+                {
                     Ok(bytes) => bytes,
                     Err(_) => return Err(self.type_error("base64 string", "string")),
                 }
@@ -378,17 +440,19 @@ impl<'t> Source<'t> {
     /// Never.
     pub fn read_any(&mut self) -> Result<Value, DecodeError> {
         let value = self.take();
+        let input = self.input_str();
+        let value = value.map_str(&mut |text| text.into_string(input));
         self.finish_read(value)
     }
 
-    fn open_seq(&mut self) -> Result<Vec<Value>, DecodeError> {
+    fn open_seq(&mut self) -> Result<Vec<Node>, DecodeError> {
         match self.take() {
-            Value::Seq(items) => Ok(items),
+            Node::Seq(items) => Ok(items),
             other => Err(self.mismatch("sequence", &other)),
         }
     }
 
-    fn push_seq(&mut self, items: Vec<Value>) -> usize {
+    fn push_seq(&mut self, items: Vec<Node>) -> usize {
         let len = items.len();
         self.stack.push(Frame::Seq {
             items: items.into_iter(),
@@ -431,12 +495,12 @@ impl<'t> Source<'t> {
     /// repeats.
     pub fn set_begin(&mut self) -> Result<usize, DecodeError> {
         let items = self.open_seq()?;
-        let pairs: Vec<(Value, Value)> =
-            items.into_iter().map(|item| (item, Value::Null)).collect();
-        if let Some(element) = duplicate_key(&pairs) {
+        let pairs: Vec<(Node, Node)> = items.into_iter().map(|item| (item, Node::Null)).collect();
+        let input = self.input_str();
+        if let Some((first, _)) = duplicate_key(&pairs, input) {
             return Err(DecodeError::Duplicate {
                 path: self.path(),
-                key: element.render_key(),
+                key: pairs[first].0.render_key(input),
             });
         }
         Ok(self.push_seq(pairs.into_iter().map(|(item, _)| item).collect()))
@@ -480,12 +544,12 @@ impl<'t> Source<'t> {
     pub fn map_begin(&mut self, string_keys: bool) -> Result<usize, DecodeError> {
         let pairs = self.format.is_text() && !string_keys;
         let entries = match self.take() {
-            Value::Map(entries) if !pairs => entries,
-            Value::Seq(pairs) if self.format.is_text() && !string_keys => {
+            Node::Map(entries) if !pairs => entries,
+            Node::Seq(pairs) if self.format.is_text() && !string_keys => {
                 let mut entries = Vec::with_capacity(pairs.len());
                 for (index, pair) in pairs.into_iter().enumerate() {
                     match pair {
-                        Value::Seq(pair) if pair.len() == 2 => {
+                        Node::Seq(pair) if pair.len() == 2 => {
                             let mut pair = pair.into_iter();
                             if let (Some(key), Some(value)) = (pair.next(), pair.next()) {
                                 entries.push((key, value));
@@ -497,10 +561,11 @@ impl<'t> Source<'t> {
                         }
                     }
                 }
-                if let Some(key) = duplicate_key(&entries) {
+                let input = self.input_str();
+                if let Some((first, _)) = duplicate_key(&entries, input) {
                     return Err(DecodeError::Duplicate {
                         path: self.path(),
-                        key: key.render_key(),
+                        key: entries[first].0.render_key(input),
                     });
                 }
                 entries
@@ -566,17 +631,19 @@ impl<'t> Source<'t> {
             .expect("hew-codec: `duplicate` outside a collection");
         DecodeError::Duplicate {
             path: self.path(),
-            key: label.to_string(),
+            key: label.render(self.input_str()),
         }
     }
 
     /// The key a record field or variant is read under matches `member`.
-    fn is_key(&self, table: &Table<'_>, member: &Member<'_>, key: &Value) -> bool {
+    fn is_key(&self, table: &Table<'_>, member: &Member<'_>, key: &Node) -> bool {
         match key {
-            Value::Int(tag) if table.tagged && !self.format.is_text() => {
+            Node::Int(tag) if table.tagged && !self.format.is_text() => {
                 *tag == i128::from(member.tag)
             }
-            Value::Str(text) if !table.tagged || self.format.is_text() => text == member.key(),
+            Node::Str(text) if !table.tagged || self.format.is_text() => {
+                text.as_str(self.input_str()) == member.key()
+            }
             _ => false,
         }
     }
@@ -585,21 +652,33 @@ impl<'t> Source<'t> {
     /// `Type` when the value is not a map.
     pub fn record_begin(&mut self, table: Table<'t>) -> Result<(), DecodeError> {
         let entries = match self.take() {
-            Value::Map(entries) => entries,
+            Node::Map(entries) => entries,
             other => return Err(self.mismatch("map", &other)),
         };
-        let mut values: Vec<Option<Value>> = vec![None; table.members().len()];
+        let input = self.input_str();
+        let tagged = table.tagged && !self.format.is_text();
+        let mut values: Vec<Option<Node>> = vec![None; table.members().len()];
         for (key, value) in entries {
-            if let Some(index) = table
-                .members()
-                .iter()
-                .position(|member| !member.has(Member::SKIP) && self.is_key(&table, member, &key))
-            {
+            let index = match &key {
+                Node::Int(tag) if tagged => table
+                    .members()
+                    .iter()
+                    .position(|m| !m.has(Member::SKIP) && *tag == i128::from(m.tag)),
+                Node::Str(text) if !tagged => {
+                    let name = text.as_str(input);
+                    table
+                        .members()
+                        .iter()
+                        .position(|m| !m.has(Member::SKIP) && name == m.key())
+                }
+                _ => None,
+            };
+            if let Some(index) = index {
                 values[index] = Some(value);
             } else if self.reject_unknown_fields {
                 return Err(DecodeError::Invalid {
                     path: self.path(),
-                    reason: format!("unknown record field {}", key.render_key()),
+                    reason: format!("unknown record field {}", key.render_key(input)),
                 });
             }
         }
@@ -636,10 +715,10 @@ impl<'t> Source<'t> {
         let segment = Segment::Member(member.key());
         let value = match values[index].take() {
             Some(value) => value,
-            None if member.has(Member::ACCEPT_ABSENT) || member.has(Member::SKIP) => Value::Null,
+            None if member.has(Member::ACCEPT_ABSENT) || member.has(Member::SKIP) => Node::Null,
             None => {
                 return Err(DecodeError::Missing {
-                    path: format!("{}{segment}", self.path()),
+                    path: format!("{}.{}", self.path(), member.key()),
                 })
             }
         };
@@ -658,15 +737,15 @@ impl<'t> Source<'t> {
     pub fn variant(&mut self, table: Table<'t>) -> Result<usize, DecodeError> {
         let value = self.take();
         let (key, payload) = match value {
-            Value::Map(entries) if entries.len() == 1 => {
+            Node::Map(entries) if entries.len() == 1 => {
                 let mut entries = entries.into_iter();
-                let (key, payload) = entries.next().unwrap_or((Value::Null, Value::Null));
+                let (key, payload) = entries.next().unwrap_or((Node::Null, Node::Null));
                 (key, Some(payload))
             }
-            Value::Map(entries) => {
+            Node::Map(entries) => {
                 return Err(self.type_error("map of one entry", format!("map of {}", entries.len())))
             }
-            Value::Str(_) | Value::Int(_) => (value, None),
+            Node::Str(_) | Node::Int(_) => (value, None),
             other => return Err(self.mismatch("variant", &other)),
         };
         let Some(index) = table
@@ -680,22 +759,28 @@ impl<'t> Source<'t> {
             if table.open
                 && table.tagged
                 && !self.format.is_text()
-                && matches!(key, Value::Int(tag) if u64::try_from(tag).is_ok())
+                && matches!(key, Node::Int(tag) if u64::try_from(tag).is_ok())
             {
+                let input = self.input_str();
+                let mut to_owned = |text: Text| text.into_string(input);
                 let unknown = match payload {
-                    Some(value) => Value::Map(vec![(key, value)]),
-                    None => key,
+                    Some(value) => Value::Map(vec![(
+                        key.map_str(&mut to_owned),
+                        value.map_str(&mut to_owned),
+                    )]),
+                    None => key.map_str(&mut to_owned),
                 };
-                self.staged = Some(Value::Bytes(crate::formats::write(Format::Cbor, &unknown)));
+                self.staged = Some(Node::Bytes(crate::formats::write(Format::Cbor, &unknown)));
                 self.path.push(Segment::Member("<unknown>"));
                 self.stack.push(Frame::Variant { payload: true });
                 return Ok(table.members().len());
             }
+            let input = self.input_str();
             return Err(DecodeError::UnknownVariant {
                 path: self.path(),
                 name: match key {
-                    Value::Str(name) => name,
-                    other => other.render_key(),
+                    Node::Str(name) => name.into_string(input),
+                    other => other.render_key(input),
                 },
             });
         };

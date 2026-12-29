@@ -47,7 +47,10 @@ enum Frame<'t> {
 impl<'t> JsonSink<'t> {
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            out: Vec::with_capacity(64),
+            ..Self::default()
+        }
     }
 
     /// Why the document has no reader, once it nests too deep for its format.

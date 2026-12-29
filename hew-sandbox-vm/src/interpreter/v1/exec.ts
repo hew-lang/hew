@@ -10462,6 +10462,8 @@ class ExecutorV1 {
   private budgetAllows(owner: SupervisorInstance, child: number): boolean {
     const backoff = owner.book[child]!.declaration.backoff;
     if ((!!backoff && backoff.initial > 0n) || owner.supervisor) return true;
+    // A crash of a role a group restart has taken joins it uncharged.
+    if (owner.joinRestart && owner.groupRoles?.has(child)) return true;
     return this.recentRestarts(owner).length < owner.maxRestarts;
   }
 
@@ -11390,13 +11392,11 @@ class ExecutorV1 {
     const backoff = owner.book[child]!.declaration.backoff;
     const delayed =
       !!backoff && backoff.initial > 0n && debts.length > 0 && !delayElapsed;
-    if (delayed && owner.restarting && owner.groupRoles?.has(child)) {
-      // A role the group took live comes back with the group, which answers
-      // its crash: no delay restarts it or charges the budget again (spec
-      // 5.3, 5.4).
-      for (const debt of debts) this.recoverFault(debt);
-      owner.recovering.add(child);
-      this.rule(owner, child, { kind: "ruled", outcome: "restart" });
+    if (owner.joinRestart && owner.groupRoles?.has(child)) {
+      // A role the group has taken, still stopping its roles, comes back
+      // with the group: its crash joins the group, so no delay restarts it
+      // and the budget is not charged again (spec 5.3, 5.4).
+      owner.joinRestart(child, debts);
       return;
     }
     if (owner.restarting && !delayed) {

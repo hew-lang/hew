@@ -1,14 +1,25 @@
 import std.restart;
 
 // A one-for-all restart takes `a` live and waits on `winding`'s stop hook.
-// The hook crashes `a` and waits past `a`'s restart delay. The group answers
-// that crash, so no delayed restart brings `a` back ahead of the group or
-// charges the budget again: at `intensity: 1` the supervisor keeps running,
-// every role starts twice and the program exits 0.
+// The hook crashes `a` and waits past the delay `a` would have armed. The
+// crash joins the group, which answers it: no delayed restart brings `a`
+// back ahead of the group, and the budget is charged once, for the group
+// (spec 5.3, 5.4). `a` still follows its own restart kind.
+//
+// - `Delayed`: `a` has a backoff. At `intensity: 1` the supervisor keeps
+//   running and every role starts twice.
+// - `Immediate`: `a` has none. The same holds.
+// - `Temporary`: `a` is temporary, so it stays down while the others come
+//   back. Its crash is ruled as declared.
 actor Tally {
     var starts: i64 = 0;
+    var winds: i64 = 0;
     receive fn started() { starts += 1; }
     receive fn total() -> i64 { starts }
+    receive fn wind() -> i64 {
+        winds += 1;
+        winds
+    }
 }
 
 actor Worker {
@@ -22,7 +33,6 @@ actor Worker {
 actor Winding {
     let tally: Tally;
     let a: Worker;
-    var round: i64 = 0;
     init(peer: Worker) {
         self.a = peer;
     }
@@ -30,11 +40,11 @@ actor Winding {
     fn start() { mailbox(tally).started().expect("tally"); }
     #[on(stop)]
     fn wind() {
-        round += 1;
-        if round == 1 {
+        if tally.wind().expect("tally") == 1 {
             // `a` crashes while the group still waits on this hook. Its
             // crash reaches the supervisor before this hook returns, and
-            // its delay, if it armed one, would pass before the group goes on.
+            // its delay, had it armed one, would pass before the group goes
+            // on.
             let _ = a.fail();
             stopped(a);
             sleep(300ms);
@@ -43,10 +53,26 @@ actor Winding {
     receive fn read() -> i64 { 7 }
 }
 
-supervisor Group(tally: Tally) {
+supervisor Delayed(tally: Tally) {
     strategy: one_for_all;
     intensity: 1 within 60s;
     child a: Worker { tally: tally } restart: transient backoff: restart.exponential(initial: 100ms, maximum: 100ms);
+    child x: Worker { tally: tally };
+    child winding: Winding { tally: tally } wired_to: { peer: a } stop: 10s;
+}
+
+supervisor Immediate(tally: Tally) {
+    strategy: one_for_all;
+    intensity: 1 within 60s;
+    child a: Worker { tally: tally };
+    child x: Worker { tally: tally };
+    child winding: Winding { tally: tally } wired_to: { peer: a } stop: 10s;
+}
+
+supervisor Temporary(tally: Tally) {
+    strategy: one_for_all;
+    intensity: 1 within 60s;
+    child a: Worker { tally: tally } restart: temporary;
     child x: Worker { tally: tally };
     child winding: Winding { tally: tally } wired_to: { peer: a } stop: 10s;
 }
@@ -60,19 +86,41 @@ fn answer(value: Result<i64, ActorError>) -> string {
 }
 
 fn main() {
-    let tally = spawn Tally;
-    let group = spawn Group { tally: tally };
-    let _ = group.x.fail();
-    restarted(group.x);
-    restarted(group.a);
-    restarted(group.winding);
-    println(f"a: {answer(group.a.read())}");
-    println(f"x: {answer(group.x.read())}");
-    println(f"winding: {answer(group.winding.read())}");
-    let starts = tally.total().expect("tally");
-    println(f"starts: {starts}");
-    stop(group);
-    stopped(group);
-    stop(tally);
-    stopped(tally);
+    let delayed_tally = spawn Tally;
+    let delayed = spawn Delayed { tally: delayed_tally };
+    let _ = delayed.x.fail();
+    restarted(delayed.x);
+    restarted(delayed.a);
+    restarted(delayed.winding);
+    let delayed_starts = delayed_tally.total().expect("tally");
+    println(f"delayed: a {answer(delayed.a.read())}, x {answer(delayed.x.read())}, winding {answer(delayed.winding.read())}, starts {delayed_starts}");
+    stop(delayed);
+    stopped(delayed);
+    stop(delayed_tally);
+    stopped(delayed_tally);
+
+    let immediate_tally = spawn Tally;
+    let immediate = spawn Immediate { tally: immediate_tally };
+    let _ = immediate.x.fail();
+    restarted(immediate.x);
+    restarted(immediate.a);
+    restarted(immediate.winding);
+    let immediate_starts = immediate_tally.total().expect("tally");
+    println(f"immediate: a {answer(immediate.a.read())}, x {answer(immediate.x.read())}, winding {answer(immediate.winding.read())}, starts {immediate_starts}");
+    stop(immediate);
+    stopped(immediate);
+    stop(immediate_tally);
+    stopped(immediate_tally);
+
+    let temporary_tally = spawn Tally;
+    let temporary = spawn Temporary { tally: temporary_tally };
+    let _ = temporary.x.fail();
+    restarted(temporary.x);
+    restarted(temporary.winding);
+    let temporary_starts = temporary_tally.total().expect("tally");
+    println(f"temporary: a {answer(temporary.a.read())}, x {answer(temporary.x.read())}, winding {answer(temporary.winding.read())}, starts {temporary_starts}");
+    stop(temporary);
+    stopped(temporary);
+    stop(temporary_tally);
+    stopped(temporary_tally);
 }

@@ -2745,16 +2745,8 @@ impl Checker {
                 }
                 // `unwrap` said nothing about why the value had to be there;
                 // point at the surfaces that do.
-                let unwrap = method == "unwrap"
-                    && matches!(
-                        resolved,
-                        Ty::Named {
-                            head: crate::TypeHead::Builtin(
-                                BuiltinType::Option | BuiltinType::Result
-                            ),
-                            ..
-                        }
-                    );
+                let is_result = resolved.as_result().is_some();
+                let unwrap = method == "unwrap" && (is_result || resolved.as_option().is_some());
                 let (spellings, help) = if unwrap {
                     (
                         Vec::new(),
@@ -2762,8 +2754,11 @@ impl Checker {
                             "use `.expect(\"reason\")` to state why the value must be there"
                                 .to_string(),
                             "use `?` to propagate the failure to the caller".to_string(),
-                            "use `??` to supply a default".to_string(),
-                            "use `handle` to recover".to_string(),
+                            if is_result {
+                                crate::check::advice::RESULT_RECOVERY.to_string()
+                            } else {
+                                "use `??` to supply a default".to_string()
+                            },
                         ],
                     )
                 } else {

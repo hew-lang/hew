@@ -8,6 +8,8 @@
   building the value again no longer copies the collection when nothing else
   holds it, so a loop over such an update is no longer quadratic.
 
+## [0.15.0-rc2]
+
 ### Changed (breaking)
 
 - `frames(stream.Lines {})` refuses a line longer than 1 MiB as
@@ -47,6 +49,8 @@
 - `std.net.http.codec` refuses a `Content-Length` of more than 19 digits,
   leading zeros included, as `TooLarge`. HTTP allows that padding, but a
   client could send 65,000 zeros and make each later read check them again.
+- A node closes a connection whose peer reads nothing for 10 seconds, and limits
+  the unsent data it holds for each peer to 64 MiB.
 - A remote client that the cluster has forgotten after an outage must look its
   actors up again.
 - `--locked` refuses a `hew.lock` whose local packages no longer match their
@@ -68,9 +72,33 @@
   a write stops partway, where it used to return success.
 - A QUIC stream whose send timed out or was cancelled is reset, and later
   sends on it fail.
+- `brew install hew-lang/hew/hew` gives finished releases, and
+  `hew-lang/hew/hew-next` release candidates too. `hew` used to follow
+  candidates.
 
 ### Fixed
 
+- A set member that ends on its first turn, for example one whose `init`
+  queues its own work, still reports its start. `spawn sup.set { ... }`
+  returned `.Err(.Stopping(..))` for it, so a caller using `retry()` ran the
+  job twice, and a bounded set could answer `.Err(.Full(..))` with no member
+  alive. A member now takes its first turn only once its supervisor holds it.
+- A supervisor whose declared `child` or `count:` member stops or crashes on
+  its first turn, for example one whose `init` queues its own work, no longer
+  fails to start. `spawn` of such a supervisor could fail with
+  `UnknownFault (-5)` when a worker ran the child before the supervisor had
+  recorded it, and a restart of such a child could
+  make its supervisor give up. Every supervised child now takes its first turn
+  only once its supervisor holds it.
+- A one-way send to a full `drop_old` or `coalesce` mailbox no longer waits
+  for the receiver's next dequeue after it met a parked call being admitted.
+  A receiver whose next handler called the sender back could wait forever.
+- A stalled program cancels a turn that was resuming when the stall asked
+  and that then waits again. The request found the turn running, woke
+  nobody, and the turn parked for good with its cancellation still pending.
+- A send wakes a parked worker even when the scheduler's record of parked
+  workers is out of date. With spinning off (`HEW_SPIN=0`, or more workers
+  than cores) the work could wait until a busy worker finished its turn.
 - `string.to_float()` returns the correctly rounded `f64` at once for any
   input. A long exponent such as `"1e9999999999999"` used to hang and a
   20-digit one trapped with `IntegerOverflow`; `"0e400"` gave NaN,
@@ -155,6 +183,10 @@
 - `std.net.http.codec` no longer puts a pipelined request in the previous
   body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
   second `Host`.
+- A peer that stops reading no longer delays calls, relayed circuits or failure
+  detection on a node's other connections.
+- `Node.shutdown()` sends the replies of handlers that finish while the node
+  drains.
 - A node frees the actor handles held by a client that shut down, or that the
   cluster has forgotten after a crash. They used to count against the node's
   256 grants until it restarted, so later clients got `LookupError.AtCapacity`.
@@ -242,6 +274,13 @@
 - Reading a field of an element that holds an `Rc`, or calling a borrowing
   method on one, no longer copies the element: `v[0].r.strong_count()` counts
   the holders the program made, not one more.
+- The help for `unwrap`, `unwrap_or` and `??` on a `Result` shows how to recover
+  with `handle`. It used to suggest `??`, which takes only an `Option`.
+- `compileToSandboxBytecode(source)` from `@hew-lang/wasm` works without its
+  second argument, as the README shows. It used to throw a `TypeError`.
+- `hew-wasm-run --stdin -` gives a program the command's own standard input, and
+  a wrong option prints the usage instead of a stack trace.
+- `hew new` no longer warns when git is not installed.
 
 ## [0.15.0-rc1] - 2026-12-27
 

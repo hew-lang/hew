@@ -12,11 +12,49 @@ const compilerPath = resolve(process.env.HEW_PROJECT_COMPILER || 'hew-wasm/pkg/h
 const vmPath = resolve(process.env.HEW_PROJECT_VM || 'hew-sandbox-vm/dist/interpreter/index.js');
 const compiler = await import(pathToFileURL(compilerPath));
 compiler.initSync({module: readFileSync(join(dirname(compilerPath), 'hew_wasm_bg.wasm'))});
-const {runBytecode, bridgesFromWasmModule} = await import(pathToFileURL(vmPath));
+const vm = await import(pathToFileURL(vmPath));
+const {runBytecode, bridgesFromWasmModule} = vm;
 const wasmBridges = bridgesFromWasmModule(compiler);
 const compile = (entry, files) => JSON.parse(compiler.compileProjectToSandboxBytecode(JSON.stringify({entry, files}), 'sandbox-vm-export'));
 const source = (path, source) => ({path, source});
 const manifest = source('user/hew.toml', '[package]\nname = "user"\n');
+
+// The complete `js` examples of a README, without their imports.
+const readmeExamples = path => [...readFileSync(path, 'utf8').matchAll(/^```js\n(.*?)^```$/gms)]
+  .map(([, code]) => code.replace(/^import .*;\n/gm, ''));
+const AsyncFunction = (async () => {}).constructor;
+const runExample = (code, names, returned) =>
+  new AsyncFunction(...Object.keys(names), `${code}\nreturn ${returned};`)(...Object.values(names));
+
+test('the README examples compile and run as written', async () => {
+  const [first, live] = readmeExamples('hew-sandbox-vm/README.md');
+  const hello = 'fn main() { println("hello"); }';
+  const traces = [];
+  const output = await runExample(first, {
+    compileToSandboxBytecode: compiler.compileToSandboxBytecode,
+    runBytecode: async (...args) => traces.push(await runBytecode(...args)),
+    source: hello,
+  }, 'diagnostics');
+  assert.deepEqual(output, []);
+  assert.equal(traces[0].final_state.exit_code, 0);
+
+  const lines = [];
+  const result = await runExample(live, {
+    compiler: {...compiler, default: async () => {}},
+    bridgesFromWasmModule,
+    runForResult: vm.runForResult,
+    console: {log: line => lines.push(line)},
+  }, 'result');
+  assert.equal(result.final_state.exit_code, 0);
+  assert.match(lines[0], /^[0-9a-f]{8}-[0-9a-f]{4}-7/);
+
+  const project = readmeExamples('hew-wasm/README.md').find(code => code.includes('compileProjectToSandboxBytecode'));
+  const compiled = await runExample(project, {
+    compileProjectToSandboxBytecode: compiler.compileProjectToSandboxBytecode,
+  }, 'compiled');
+  assert.deepEqual(compiled.diagnostics, []);
+  assert.ok(compiled.bytecode);
+});
 
 test('import diagnostics use the supplied module and its UTF-8 byte offsets', () => {
   const entry = 'import stock.{balance};\nfn main() { println(balance()); }\n';

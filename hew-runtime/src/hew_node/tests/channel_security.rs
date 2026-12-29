@@ -198,14 +198,14 @@ fn tcp_tls_channel_never_carries_node_traffic_in_the_clear() {
 
     let before = recorded.lock_or_recover().len();
     // SAFETY: node_a is live; the location and marker are valid for the call.
-    let rc = unsafe {
+    let sent = unsafe {
         let mgr = (*node_a.as_ptr()).conn_mgr;
         let conn_id = connection::first_active_connection_for_test(mgr, 731);
         connection::claim_send_to_location(&*mgr, conn_id, location)
             .expect("authenticated target claim")
-            .send(&clear)
+            .queue(clear)
     };
-    assert_eq!(rc, 0, "the send over the TLS channel succeeds");
+    assert!(sent, "the TLS channel accepts the frame");
     poll_until(|_| {
         let crossed = recorded.lock_or_recover().len() >= before + marker.len();
         if !crossed {

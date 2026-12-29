@@ -11,6 +11,7 @@ use std::ffi::c_void;
 use std::ffi::{c_char, CStr};
 
 const TEXT_LIMIT: usize = crate::failure_kinds::FAILURE_TEXT_LIMIT;
+const INCOMPATIBLE_CONTRACT: &str = "incompatible service contract";
 const TRUNCATED: &str = crate::failure_kinds::FAILURE_TRUNCATED_SUFFIX;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -57,6 +58,11 @@ impl FailureSnapshot {
             frames: None,
             frames_omitted: 0,
         }
+    }
+
+    /// The reason an interceptor gave for refusing a delivery.
+    pub(crate) fn refusal(reason: &str) -> Self {
+        Self::without_detail(crate::fault::HEW_FAULT_REFUSED, reason, None)
     }
 }
 
@@ -149,6 +155,28 @@ impl FailureSnapshot {
                             && frame.site.as_ref().is_none_or(valid_location)
                     })
             })
+    }
+
+    /// The bytes after a rejection's reason code: a refusal's own text, or a
+    /// trap's versioned diagnostic.
+    pub(crate) fn encode_rejection(&self) -> Option<Vec<u8>> {
+        if self.code == crate::fault::HEW_FAULT_REFUSED {
+            return Some(self.message.as_ref()?.clone().into_bytes());
+        }
+        self.encode_wire()
+    }
+
+    pub(crate) fn decode_rejection(
+        reason: crate::internal::types::AskError,
+        bytes: &[u8],
+    ) -> Option<Self> {
+        match reason {
+            crate::internal::types::AskError::HandlerTrapped => Self::decode_wire(bytes),
+            crate::internal::types::AskError::Refused if bytes.len() <= TEXT_LIMIT => {
+                std::str::from_utf8(bytes).ok().map(Self::refusal)
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn encode_wire(&self) -> Option<Vec<u8>> {
@@ -340,6 +368,21 @@ pub unsafe extern "C" fn hew_failure_snapshot_message(
         .and_then(|snapshot| snapshot.message.as_deref())
         .unwrap_or("");
     hew_cabi::string::string_try_from_str(message).unwrap_or(std::ptr::null_mut())
+}
+
+/// Copy the reason a call was refused into one managed string owner. A refusal
+/// without a snapshot is a peer whose service contract does not match.
+/// # Safety
+/// `value` is null or a live borrowed failure snapshot.
+#[no_mangle]
+pub unsafe extern "C" fn hew_failure_refusal_reason(
+    value: *const c_void,
+) -> *mut hew_cabi::string::HewString {
+    // SAFETY: the caller retains the null or live snapshot throughout this borrow.
+    let reason = unsafe { snapshot(value) }.map_or(INCOMPATIBLE_CONTRACT, |snapshot| {
+        snapshot.message.as_deref().unwrap_or("")
+    });
+    hew_cabi::string::string_try_from_str(reason).unwrap_or(std::ptr::null_mut())
 }
 
 /// Report whether a source site is available.

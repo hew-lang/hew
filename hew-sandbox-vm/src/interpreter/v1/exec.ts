@@ -421,6 +421,8 @@ interface ActorInstance {
   mailboxDrained: Array<() => void>;
   closingFault: Fault | null;
   crashing: Fault | null;
+  /// Why an interceptor refused the current delivery, until its turn ends.
+  refusal?: VmValue;
   active: FrameContext | null;
   /// The handler whose turn `active` runs, for the end-of-program reports.
   turn: ActorShape["handlers"][number] | null;
@@ -3353,6 +3355,11 @@ class ExecutorV1 {
               message: toJsonValue(message!),
               reason: toJsonValue(reason!),
             });
+            // The interceptor releases its string before the turn ends.
+            if (act.context.actor)
+              act.context.actor.refusal = stringValue(
+                boundedFailureMessage(asString(reason!)),
+              );
             if (!act.context.reply && !act.context.actor?.stream)
               this.trace.writeStderr(
                 `WARN actor.delivery_refused actor=${act.context.actor?.identity ?? 0n} handler=${asString(handler!)} reason=${JSON.stringify(asString(reason!))}\n`,
@@ -7355,6 +7362,12 @@ class ExecutorV1 {
         this.trappedError(errorShape!, fault, budget),
       ]);
     }
+    if (error === "Refused")
+      return this.variant(result, "ResultErr", [
+        this.variant(errorShape, "ActorErrorRefused", [
+          this.refusalReason(errorShape!, value, budget),
+        ]),
+      ]);
     return error
       ? this.variant(result, "ResultErr", [
           this.variant(
@@ -7366,6 +7379,26 @@ class ExecutorV1 {
           ),
         ])
       : this.variant(result, "ResultOk", [value ?? UNIT]);
+  }
+
+  /// A caller without the budget for the reason gets an empty one, as on
+  /// native.
+  private refusalReason(
+    errorShape: number,
+    reason: VmValue | null,
+    budget?: ManagedBudget,
+  ): VmValue {
+    if (!reason) throw new Error("refused delivery lost its reason");
+    const type = this.errorPayloadType(errorShape, "ActorErrorRefused");
+    const value = stringValue(asString(reason));
+    try {
+      this.managed.stampGraph({ value, type });
+      budget?.check([{ value, type }]);
+      return value;
+    } catch (error) {
+      if (!(error instanceof HeapExceeded)) throw error;
+      return stringValue("");
+    }
   }
 
   // Only active incarnations belong to the scheduler. A retained handle can
@@ -9153,6 +9186,7 @@ class ExecutorV1 {
     reason: string,
     fault?: Fault,
     budget?: ManagedBudget,
+    value: VmValue | null = null,
   ): VmValue {
     const row = (this.pkg.managed_types ?? []).find(
       (row) => row.kind === "variant" && row.shape === result,
@@ -9165,7 +9199,7 @@ class ExecutorV1 {
     const error = this.managed.row(type);
     if (error.kind !== "variant")
       throw new Error("actor stream error must be a variant");
-    return this.completion(result, error.shape, null, reason, fault, budget);
+    return this.completion(result, error.shape, value, reason, fault, budget);
   }
 
   private prepareStreamResult(
@@ -9192,6 +9226,7 @@ class ExecutorV1 {
     sink: VmValue,
     handler?: ActorMessage["handler"],
     fault?: Fault,
+    refusal: VmValue | null = null,
   ): void {
     let item: VmValue | undefined;
     if (handler?.streams && fault) {
@@ -9208,7 +9243,13 @@ class ExecutorV1 {
       const stream = this.actorStreams.get(this.pipes.identity(sink));
       const reader = stream?.reader;
       const budget = reader && "layout" in reader ? reader.budget : undefined;
-      item = this.streamResult(handler.result_shape!, reason, fault, budget);
+      item = this.streamResult(
+        handler.result_shape!,
+        reason,
+        fault,
+        budget,
+        refusal,
+      );
     }
     this.pipes.finishStreamResult(sink, item);
   }
@@ -9772,7 +9813,10 @@ class ExecutorV1 {
           failed: (fault) => {
             this.host.observe.completedTurn();
             unwatchStream();
-            if (sink) this.finishStreamResult(sink, message.handler, fault);
+            const refusal = actor.refusal ?? null;
+            actor.refusal = undefined;
+            if (sink)
+              this.finishStreamResult(sink, message.handler, fault, refusal);
             actor.stream = undefined;
             actor.active = null;
             actor.turn = null;
@@ -9783,7 +9827,7 @@ class ExecutorV1 {
               !fault.secondary?.length
             ) {
               actor.crashing = null;
-              message.complete(null, "Refused");
+              message.complete(refusal, "Refused");
               this.dispatchActor(actor);
             } else if (fault.kind === "panic" && fault.cancelled) {
               message.complete(null, "Dead");

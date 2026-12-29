@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "1"
 
 [case.expected]
-stdout = "task\necho\nbefore\nafter\nhello\ntask\nblocked\nrefused\ntask\ncount\nbefore\nafter\n"
+stdout = "task\necho\nbefore\nafter\nhello\ntask\nblocked\nrefused: blocked by guard\ntask\ncount\nbefore\nafter\n"
 exit = 0

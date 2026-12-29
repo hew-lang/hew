@@ -54,7 +54,7 @@ fn ask_error_id(err: ActorError) -> i64 {
         ActorError.MessageTooLarge => 12,
         ActorError.ConnectionDropped => 9,
         ActorError.Partition => 10,
-        ActorError.Refused => 11,
+        ActorError.Refused(_) => 11,
         _ => 0,
     }
 }
@@ -112,7 +112,7 @@ fn test_ask_error_taxonomy_variants() {
     assert(ask_error_id(ActorError.EncodeFailed) == 8);
     assert(ask_error_id(ActorError.ConnectionDropped) == 9);
     assert(ask_error_id(ActorError.Partition) == 10);
-    assert(ask_error_id(ActorError.Refused) == 11);
+    assert(ask_error_id(ActorError.Refused("denied")) == 11);
     assert(ask_error_id(ActorError.MessageTooLarge) == 12);
 }
 

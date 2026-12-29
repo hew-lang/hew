@@ -102,6 +102,11 @@ impl SendClaim {
         super::supports_terminal_fault(self.peer_feature_flags)
     }
 
+    /// Whether the peer reads the reason after a refused call's status.
+    pub(crate) fn refusal_reasons(&self) -> bool {
+        super::supports_refusal_reasons(self.peer_feature_flags)
+    }
+
     /// Whether the peer follows wait-cycle probes after requests.
     pub(crate) fn wait_probes(&self) -> bool {
         super::supports_wait_probes(self.peer_feature_flags)

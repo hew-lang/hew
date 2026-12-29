@@ -26,7 +26,7 @@ fn interceptor_stream_refusal_reaches_the_reader_without_crashing_the_actor() {
     let producer = spawn Producer;
     let denied = producer.blocked("owned refused stream request");
     match denied.recv() {
-        .Some(.Err(.Refused)) => {}
+        .Some(.Err(.Refused(reason))) => assert(reason == "stream denied"),
         _ => panic("expected refusal"),
     }
     assert(denied.recv().is_none());

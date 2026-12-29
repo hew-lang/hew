@@ -633,6 +633,42 @@ fn remote_trap_retains_validated_failure_only_from_its_connection() {
     }
 }
 
+/// A refusal carries its reason to a peer that reads one. An older peer drops
+/// a refusal with a payload and waits out its deadline, so it gets none.
+#[test]
+fn remote_refusal_carries_its_reason_to_a_peer_that_reads_it() {
+    let _guard = crate::runtime_test_guard();
+    let refusal = crate::failure_snapshot::FailureSnapshot::refusal("no entry for évé");
+    let key = ConnectionKey {
+        conn_mgr: 91,
+        conn_id: 14,
+    };
+    for (reads_reasons, expected) in [(true, "no entry for évé"), (false, "")] {
+        let payload = crate::hew_node::inbound::rejection_payload(
+            AskError::Refused,
+            Some(&refusal),
+            reads_reasons,
+        );
+        assert_eq!(payload[1..], *expected.as_bytes());
+        let (id, _readiness, call) = remote_call_for_test(key);
+        let mut invalid = payload.clone();
+        invalid.push(0xFF);
+        let manager = std::ptr::without_provenance(91);
+        assert!(!fail_remote_reply(manager, 14, 0, id, &invalid));
+        assert!(fail_remote_reply(manager, 14, 0, id, &payload));
+        // SAFETY: this test uniquely owns the ready call and releases it once.
+        unsafe {
+            assert_eq!(
+                hew_remote_call_take(call, ptr::null_mut()),
+                AskError::Refused as i32
+            );
+            let failure = (*call).failure.clone().expect("refusal");
+            hew_remote_call_free(call);
+            assert_eq!(failure.message.as_deref(), Some(expected));
+        }
+    }
+}
+
 #[test]
 fn remote_reply_payload_length_mismatch_fails_closed_not_overread() {
     // A peer's reply payload whose length differs from the caller's static

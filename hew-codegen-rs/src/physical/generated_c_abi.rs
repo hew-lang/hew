@@ -440,6 +440,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_exit", Some(Abi::Scalar("lv", "")), Some(Abi::Scalar("lv", ""))),
     ("hew_failure_drop_unaccounted", Some(Abi::Scalar("ppv", "u")), Some(Abi::Scalar("ppv", "u"))),
     ("hew_failure_free_unaccounted_trace", Some(Abi::Scalar("pv", "u")), Some(Abi::Scalar("pv", "u"))),
+    ("hew_failure_refusal_reason", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_failure_snapshot_frame_count", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
     ("hew_failure_snapshot_frame_file", Some(Abi::Scalar("pip", "")), Some(Abi::Scalar("pip", ""))),
     ("hew_failure_snapshot_frame_function", Some(Abi::Scalar("pip", "")), Some(Abi::Scalar("pip", ""))),

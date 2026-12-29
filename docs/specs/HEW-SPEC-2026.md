@@ -1121,11 +1121,15 @@ returns through these layers in reverse order. A member of a `children` set
 layers execute within the receiving actor's turn. Refusal skips all inner
 layers.
 
-A refused completion call returns `Err(ActorError.Refused)` without crashing
-the actor. Its `outcome()` is `CallOutcome.Ran`: the refusing interceptor and
-any outer layers ran, so their effects may have happened (§2.1.1). Mailbox acceptance remains an admission result; a later refusal
-emits an `actor.delivery_refused` event and warning containing the reason.
-A refused stream start delivers one `Err(ActorError.Refused)` followed by
+A refused completion call returns `Err(ActorError.Refused(reason))` without
+crashing the actor. `reason` is the string given to `call.refuse`, shortened to
+4,096 bytes with ` [truncated]` at its end when it is longer. Callers on other
+nodes receive it too, so it should say nothing they may not learn. The error's
+`outcome()` is `CallOutcome.Ran`: the refusing interceptor and any outer layers
+ran, so their effects may have happened (§2.1.1). Mailbox acceptance remains an
+admission result; a later refusal emits an `actor.delivery_refused` event and
+warning containing the reason.
+A refused stream start delivers one `Err(ActorError.Refused(reason))` followed by
 end-of-stream and leaves the producer actor alive. A panic before or
 after `proceed()` follows ordinary actor fault and supervision rules.
 

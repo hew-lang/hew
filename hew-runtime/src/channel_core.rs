@@ -195,6 +195,9 @@ struct Inner {
     actor_stream_bound: bool,
     #[cfg(not(hew_protocol_host))]
     actor_result: Option<actor_result::ActorResult>,
+    /// Why an interceptor refused this stream, until the turn publishes it.
+    #[cfg(not(hew_protocol_host))]
+    actor_refusal: Option<Arc<crate::failure_snapshot::FailureSnapshot>>,
 }
 
 /// Shared in-memory pipe state, held by `Arc` from BOTH the stream backing and
@@ -258,6 +261,8 @@ impl ChannelCore {
                 actor_stream_bound: false,
                 #[cfg(not(hew_protocol_host))]
                 actor_result: None,
+                #[cfg(not(hew_protocol_host))]
+                actor_refusal: None,
             }),
             #[cfg(all(not(target_arch = "wasm32"), not(hew_protocol_host)))]
             delivery: None,

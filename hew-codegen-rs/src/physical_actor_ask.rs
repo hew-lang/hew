@@ -1162,22 +1162,26 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             .llvm_ctx("select the ActorError role")?;
         self.builder.position_at_end(known);
         let trapped = self.ctx.append_basic_block(self.value, "ask.error.trapped");
+        let refused = self.ctx.append_basic_block(self.value, "ask.error.refused");
         let unit = self.ctx.append_basic_block(self.value, "ask.error.unit");
-        let is_trapped = self
-            .builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                status,
-                i32_ty.const_int(
-                    hew_runtime::internal::types::AskError::HandlerTrapped as u64,
-                    false,
-                ),
-                "ask.error.is_trapped",
-            )
-            .llvm_ctx("identify a handler failure")?;
+        let ask_status =
+            |status: hew_runtime::internal::types::AskError| i32_ty.const_int(status as u64, false);
         self.builder
-            .build_conditional_branch(is_trapped, trapped, unit)
-            .llvm_ctx("select trap payload")?;
+            .build_switch(
+                status,
+                unit,
+                &[
+                    (
+                        ask_status(hew_runtime::internal::types::AskError::HandlerTrapped),
+                        trapped,
+                    ),
+                    (
+                        ask_status(hew_runtime::internal::types::AskError::Refused),
+                        refused,
+                    ),
+                ],
+            )
+            .llvm_ctx("select the ask error payload")?;
         self.builder.position_at_end(trapped);
         let trapped_tag = error_glue
             .runtime_tag(hew_mir::RuntimeVariantRole::ActorErrorTrapped)
@@ -1210,6 +1214,15 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         self.builder
             .build_unconditional_branch(done)
             .llvm_ctx("finish trapped ask error")?;
+        self.builder.position_at_end(refused);
+        let refused_tag = error_glue
+            .runtime_tag(hew_mir::RuntimeVariantRole::ActorErrorRefused)
+            .ok_or_else(|| CodegenError::FailClosed("ActorError lacks its refused role".into()))?;
+        let reason = self.emit_refusal_reason(failure)?;
+        self.write_ask_error_payload(out, glue_id, err_tag, error_glue, refused_tag, reason)?;
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish refused ask error")?;
         self.builder.position_at_end(unit);
         let tag = self
             .builder

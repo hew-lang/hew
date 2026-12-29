@@ -28,7 +28,7 @@ fn main() {
     let producer = spawn Producer;
     let blocked = producer.blocked();
     match blocked.recv() {
-        .Some(.Err(.Refused)) => {}
+        .Some(.Err(.Refused(reason))) => assert(reason == "denied"),
         _ => panic("expected interceptor refusal"),
     }
     assert(blocked.recv().is_none());

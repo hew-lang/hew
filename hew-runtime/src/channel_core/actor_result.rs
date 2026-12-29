@@ -98,6 +98,11 @@ impl ChannelCore {
         self.close_sink();
     }
 
+    /// Keep an interceptor's reason until the turn publishes its refusal.
+    pub(crate) fn set_actor_stream_refusal(&self, refusal: Arc<FailureSnapshot>) {
+        self.locked().actor_refusal = Some(refusal);
+    }
+
     /// Body cleanup can release the sink before the adapter knows the final
     /// fault. Publish EOF only after the adapter has settled that fault.
     pub(crate) fn finish_actor_stream_result(&self, fault: Option<&HewFault>) {
@@ -144,6 +149,11 @@ impl ChannelCore {
         let mut inner = self.locked();
         let Some(ActorResult::Pending(write, _)) = inner.actor_result else {
             return;
+        };
+        let snapshot = if status == AskError::Refused {
+            inner.actor_refusal.take()
+        } else {
+            snapshot
         };
         inner.actor_result = Some(ActorResult::Ready(Terminal {
             write,

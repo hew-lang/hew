@@ -238,8 +238,10 @@ pub unsafe extern "C" fn hew_call_caller(out: *mut HewCallerStamp) {
     unsafe { out.write(caller) };
 }
 
-/// Trace each refusal. Only a one-way delivery needs a warning because
-/// completion calls and streams deliver the refusal to their caller.
+/// Record why the current delivery is refused: trace it, and keep the reason
+/// with the reply or stream that will report it. The reason stays unread until
+/// the turn ends in that refusal. A one-way delivery has no caller to tell, so
+/// it logs a warning.
 ///
 /// # Safety
 /// `handler` and `reason` are null or live managed strings borrowed by the call.
@@ -262,19 +264,30 @@ pub unsafe extern "C" fn hew_call_refusal_log(
         )
     };
     crate::tracing::record_delivery_refused(context, message.cast_signed(), reason);
+    let refusal = std::sync::Arc::new(crate::failure_snapshot::FailureSnapshot::refusal(reason));
     // SAFETY: the intercepting turn owns the activation. Its actor retains
     // the checked invocation until the dispatcher finishes this turn.
-    let stream = unsafe {
-        context.actor.as_ref().is_some_and(|actor| {
-            actor
-                .checked_invocation
-                .load(Ordering::Acquire)
-                .cast::<crate::coro_state::HewCoroState>()
-                .as_ref()
-                .is_some_and(|state| state.execution().actor_stream().is_some())
-        })
+    let streamed = unsafe {
+        context
+            .actor
+            .as_ref()
+            .and_then(|actor| {
+                actor
+                    .checked_invocation
+                    .load(Ordering::Acquire)
+                    .cast::<crate::coro_state::HewCoroState>()
+                    .as_ref()
+            })
+            .and_then(|state| state.execution().actor_stream())
+            .map(|stream| stream.core.set_actor_stream_refusal(refusal.clone()))
+            .is_some()
     };
-    if context.reply_channel.is_null() && !stream {
+    if !context.reply_channel.is_null() {
+        // SAFETY: the turn holds the sender reference until it publishes.
+        unsafe {
+            crate::reply_channel::set_refusal(context.reply_channel.cast(), refusal);
+        }
+    } else if !streamed {
         crate::log_core::runtime_warning(&format!(
             "actor.delivery_refused actor={} handler={handler} reason={reason:?}",
             crate::pid::hew_pid_serial(context.actor_id)

@@ -1243,8 +1243,8 @@ fn resolve_remote_failure(
         Ok(reason) => {
             if !detail.is_empty()
                 && (status != ReplyStatus::Failed
-                    || reason != AskError::HandlerTrapped
-                    || crate::failure_snapshot::FailureSnapshot::decode_wire(detail).is_none())
+                    || crate::failure_snapshot::FailureSnapshot::decode_rejection(reason, detail)
+                        .is_none())
             {
                 return false;
             }

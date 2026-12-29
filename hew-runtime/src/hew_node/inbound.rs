@@ -450,11 +450,13 @@ pub(super) fn send_refusal_reply(
     );
 }
 
-/// Report an accepted handler trap with its immutable, wire-safe diagnostic.
-pub(super) fn send_trap_reply(
+/// Report an accepted handler trap with its immutable, wire-safe diagnostic,
+/// or an interceptor's refusal with its reason.
+pub(super) fn send_diagnosed_reply(
     target_node_id: u16,
     request_id: u64,
     publication: u64,
+    reason: AskError,
     failure: Option<&crate::failure_snapshot::FailureSnapshot>,
     conn_mgr: *mut connection::HewConnMgr,
     shutdown_started: &AtomicBool,
@@ -463,12 +465,31 @@ pub(super) fn send_trap_reply(
         target_node_id,
         request_id,
         publication,
-        AskError::HandlerTrapped,
+        reason,
         conn_mgr,
         shutdown_started,
         crate::envelope::EnvelopeMessage::Rejected,
         failure,
     );
+}
+
+/// A rejection's reason code, then its diagnostic. A peer that does not read
+/// refusal reasons would drop the whole reply, so it gets the code alone.
+pub(super) fn rejection_payload(
+    reason: AskError,
+    failure: Option<&crate::failure_snapshot::FailureSnapshot>,
+    refusal_reasons: bool,
+) -> Vec<u8> {
+    let mut payload = vec![
+        AskRejectionReasonCode::encode(reason).unwrap_or(AskRejectionReasonCode::Refused as u8)
+    ];
+    if let Some(detail) = failure
+        .filter(|_| reason != AskError::Refused || refusal_reasons)
+        .and_then(crate::failure_snapshot::FailureSnapshot::encode_rejection)
+    {
+        payload.extend_from_slice(&detail);
+    }
+    payload
 }
 
 #[expect(
@@ -505,14 +526,7 @@ fn send_failure_reply(
             return;
         };
 
-        let mut reason_payload =
-            vec![AskRejectionReasonCode::encode(reason)
-                .unwrap_or(AskRejectionReasonCode::Refused as u8)];
-        if let Some(encoded) =
-            failure.and_then(crate::failure_snapshot::FailureSnapshot::encode_wire)
-        {
-            reason_payload.extend_from_slice(&encoded);
-        }
+        let reason_payload = rejection_payload(reason, failure, send_claim.refusal_reasons());
         // Encode the rejection envelope: request_id identifies the pending ask;
         // explicit rejection status distinguishes it from a successful reply.
         // SAFETY: `reason_payload` is a stack byte array valid for its length.

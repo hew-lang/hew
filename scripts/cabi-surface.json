@@ -7116,6 +7116,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_failure_refusal_reason( *const c_void, ) -> *mut hew_cabi::string::HewString",
+        "wasm32-wasip1": "fn hew_failure_refusal_reason( *const c_void, ) -> *mut hew_cabi::string::HewString"
+      },
+      "symbol": "hew_failure_refusal_reason"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_failure_snapshot_frame_count( *const c_void) -> i32",
         "wasm32-wasip1": "fn hew_failure_snapshot_frame_count( *const c_void) -> i32"
       },

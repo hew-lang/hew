@@ -725,6 +725,19 @@ pub(crate) unsafe fn publish_crash_fallback_with_failure(
     }
 }
 
+/// Keep an interceptor's reason until the turn publishes its refusal. A turn
+/// that ends in a crash instead overwrites it.
+///
+/// # Safety
+/// `ch` is a live channel whose sender has not published.
+pub(crate) unsafe fn set_refusal(
+    ch: *mut HewReplyChannel,
+    refusal: Arc<crate::failure_snapshot::FailureSnapshot>,
+) {
+    // SAFETY: the caller holds the sender reference.
+    unsafe { *(*ch).failure.lock() = Some(refusal) };
+}
+
 /// Borrow the published failure through a retained waiter-side channel.
 pub(crate) unsafe fn published_failure(
     ch: *const HewReplyChannel,

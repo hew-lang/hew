@@ -1,7 +1,8 @@
 //! Node-owned inbound asks driven by ordinary actor-call readiness.
 
 use super::inbound::{
-    send_refusal_reply, send_rejection_reply, send_reply_envelope, send_trap_reply, InboundAskGuard,
+    send_diagnosed_reply, send_refusal_reply, send_rejection_reply, send_reply_envelope,
+    InboundAskGuard,
 };
 use super::{AskError, InboundRequest, SendConnMgr};
 use crate::actor_call_native::{hew_actor_call_free, hew_actor_call_poll, HewActorCall};
@@ -426,14 +427,17 @@ impl PendingCall {
                 self.manager.0,
                 self.shutdown.as_ref(),
             ),
-            Err(AskError::HandlerTrapped) if !refused => send_trap_reply(
-                self.source_node,
-                self.request_id,
-                self.publication,
-                failure.as_deref(),
-                self.manager.0,
-                self.shutdown.as_ref(),
-            ),
+            Err(reason @ (AskError::HandlerTrapped | AskError::Refused)) if !refused => {
+                send_diagnosed_reply(
+                    self.source_node,
+                    self.request_id,
+                    self.publication,
+                    reason,
+                    failure.as_deref(),
+                    self.manager.0,
+                    self.shutdown.as_ref(),
+                );
+            }
             Err(reason) => (if refused {
                 send_refusal_reply
             } else {

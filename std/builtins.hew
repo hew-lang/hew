@@ -640,9 +640,10 @@ pub enum ActorError<E, Req> {
     Rejected(SendFailure<Req>);
     /// The handler ran and returned its declared error.
     Failed(E);
-    /// A peer offered an incompatible service contract, or an interceptor
-    /// refused delivery before the handler ran.
-    Refused;
+    /// An interceptor refused delivery before the handler ran, or a peer
+    /// offered an incompatible service contract. The payload is the reason
+    /// given to `call.refuse`, or names the contract mismatch.
+    Refused(string);
     /// The handler faulted; the result carries its owned diagnostic.
     Trapped(CrashInfo);
     /// The destination actor is gone and will not come back.
@@ -699,7 +700,7 @@ impl<E: Display, Req> Display for ActorError<E, Req> {
         match self {
             ActorError.Rejected(failure) => f"Rejected: {failure.reason}",
             ActorError.Failed(e) => f"Failed: {e}",
-            ActorError.Refused => "Refused: incompatible service contract during acquisition, or interceptor refusal during delivery",
+            ActorError.Refused(reason) => f"Refused: {reason}",
             ActorError.Trapped(_) => "Trapped: the handler faulted before replying",
             ActorError.Dead => "Dead: the destination actor is gone and will not come back",
             ActorError.Restarting => "Restarting: the supervised destination role is restarting",
@@ -738,7 +739,7 @@ impl<E, Req> ActorError<E, Req> {
             .Failed(error) => .Ok(error),
             .Rejected(failure) => .Err(.Rejected(failure)),
             .Trapped(info) => .Err(.Trapped(info)),
-            .Refused => .Err(.Refused),
+            .Refused(reason) => .Err(.Refused(reason)),
             .Dead => .Err(.Dead),
             .TimedOut => .Err(.TimedOut),
             .NodeNotRunning => .Err(.NodeNotRunning),
@@ -759,7 +760,7 @@ impl<E, Req> ActorError<E, Req> {
             ActorError.Restarting => CallOutcome.NotRun,
             ActorError.Full => CallOutcome.NotRun,
             ActorError.NodeNotRunning => CallOutcome.NotRun,
-            ActorError.Refused => CallOutcome.Ran,
+            ActorError.Refused(_) => CallOutcome.Ran,
             ActorError.Failed(_) => CallOutcome.Ran,
             ActorError.Trapped(_) => CallOutcome.Ran,
             ActorError.Dead => CallOutcome.Unknown,

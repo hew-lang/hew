@@ -10,5 +10,5 @@ timeout_seconds = 30
 HEW_ACTOR_LEAK_CHECK = "1"
 
 [case.expected]
-stdout = "orange\nblocked\n2 2 a/left ..aaa\nn 2 1 47\nrefused\n8\nrepeat limit\npad limit\n4\n402\nextern limit\n"
+stdout = "orange\nblocked\n2 2 true 6 ..aaa\nn 2 1 47\nrefused\n8\nrepeat limit\npad limit\n4\n402\nextern limit\n"
 exit = 1

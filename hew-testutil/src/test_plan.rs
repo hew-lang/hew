@@ -2,8 +2,9 @@
 //!
 //! Pull requests and `make test-affected` run the plan for the files they
 //! change: the tests of the changed code and the programs it compiles or
-//! runs. Repeating those programs in the browser hosts and the sandbox VM is
-//! left to `main`, unless the change is to those engines.
+//! runs. Left to `main`, unless the change is to them: the same programs in the
+//! browser hosts and the sandbox VM, and tests of the tools and services that
+//! are built on the compiler and the runtime.
 //!
 //! Pushes to `main` and release branches and manual runs use [`Plan::full`].
 //! Merges that land while a run on `main` is going share the next one. A path
@@ -86,6 +87,9 @@ enum Tests {
     None,
     /// The crate that owns the path and every crate that depends on it.
     Owner,
+    /// [`Tests::Owner`] without these filtersets. Hew sources count as part of
+    /// the type checker, the first crate whose tests read them.
+    OwnerExcept(&'static [&'static str]),
     /// A nextest filterset.
     Filter(&'static str),
 }
@@ -101,12 +105,34 @@ const FRONTEND: &[Lane] = &[Acceptance, Suites, Corpus, Docs];
 const BACKEND: &[Lane] = &[Acceptance, Suites, Asan, Arm64, RuntimeChecks];
 /// Crates linked into both the compiler and compiled programs.
 const SHARED: &[Lane] = &[Acceptance, Suites, Corpus, Docs, Asan, Arm64, RuntimeChecks];
-/// Crates whose tests read the shared Hew sources.
-const SOURCE_READERS: Tests = Tests::Filter("rdeps(hew-types)");
 /// The planner's own tests.
 const PLANNER: Tests = Tests::Filter("package(hew-testutil)");
 /// Crates that build from the lists of runtime exports.
 const EXPORT_READERS: Tests = Tests::Filter("package(hew-types) | package(hew-mir)");
+
+/// Tests of the commands and the editor support around the compiler. In the 67
+/// failed pull request runs of December 20 to 29, 2026, one of these failed
+/// only when the change was also to the tool.
+const TOOLS: &str = "package(hew-lsp) | package(hew-pkg) \
+     | package(hew-cli) & (kind(lib) | kind(bin) | binary(lsp_protocol) | binary(~eval) \
+     | binary(~pkg) | binary(cli_contract_e2e))";
+/// Long-running programs that test the runtime's transports, reloads and
+/// shutdown.
+const SERVICES: &str = "package(hew-live) \
+     | package(hew-cli) & (binary(distributed_two_process_e2e) | binary(cluster_scale_e2e) \
+     | binary(work_share_e2e) | binary(transport_reads) | binary(server_end_e2e) \
+     | binary(shutdown_drain_e2e) | binary(closed_worker) | binary(native_tcp_e2e) \
+     | binary(stdin_wait_e2e) | binary(live_reload) | binary(watch_saves) \
+     | binary(wasi_run_e2e))";
+/// Tests of what the compiler accepts, reports and lowers to.
+const COMPILER_STAGES: &str = "package(hew-types) | package(hew-hir) | package(hew-sir) \
+     | package(hew-mir) | package(hew-compile) | package(hew-analysis) \
+     | binary(error_pages_e2e)";
+/// Checks every refused program twice on all of a runner's cores.
+const REPEATS: &str = "binary(diagnostic_determinism)";
+
+const COMPILER_TESTS: Tests = Tests::OwnerExcept(&[TOOLS, SERVICES, REPEATS]);
+const PROGRAM_TESTS: Tests = Tests::OwnerExcept(&[TOOLS, REPEATS]);
 
 const fn rule(prefix: &'static str, lanes: &'static [Lane], tests: Tests) -> Rule {
     Rule {
@@ -118,35 +144,32 @@ const fn rule(prefix: &'static str, lanes: &'static [Lane], tests: Tests) -> Rul
 
 const RULES: &[Rule] = &[
     // Compiler, in pipeline order.
-    rule("hew-lexer/", FRONTEND, Tests::Owner),
+    rule("hew-lexer/", FRONTEND, COMPILER_TESTS),
     rule("hew-parser/fuzz/", &[], Tests::None),
-    rule("hew-parser/", FRONTEND, Tests::Owner),
-    rule("hew-expand/", FRONTEND, Tests::Owner),
-    rule("hew-types/", FRONTEND, Tests::Owner),
-    rule("hew-hir/", FRONTEND, Tests::Owner),
-    rule("hew-sir/", FRONTEND, Tests::Owner),
-    rule("hew-mir/", FRONTEND, Tests::Owner),
-    rule("hew-compile/", FRONTEND, Tests::Owner),
-    rule("hew-codegen-rs/", BACKEND, Tests::Owner),
-    rule("hew-debug-abi/", BACKEND, Tests::Owner),
+    rule("hew-parser/", FRONTEND, COMPILER_TESTS),
+    rule("hew-expand/", FRONTEND, COMPILER_TESTS),
+    rule("hew-types/", FRONTEND, COMPILER_TESTS),
+    rule("hew-hir/", FRONTEND, COMPILER_TESTS),
+    rule("hew-sir/", FRONTEND, COMPILER_TESTS),
+    rule("hew-mir/", FRONTEND, COMPILER_TESTS),
+    rule("hew-compile/", FRONTEND, COMPILER_TESTS),
+    rule("hew-codegen-rs/", BACKEND, PROGRAM_TESTS),
+    rule("hew-debug-abi/", BACKEND, PROGRAM_TESTS),
     rule("hew-cli/", &[Acceptance, Suites, Docs], Tests::Owner),
     // Runtime and libraries.
     rule("hew-runtime/fuzz/", &[], Tests::None),
     rule(
         "hew-runtime/",
         BACKEND,
-        // The compiler and the language server link the runtime, but their own
-        // tests do not depend on how it behaves.
-        Tests::Filter(
-            "rdeps(hew-runtime) - package(hew-types) - package(hew-compile) \
-             - package(hew-analysis) - package(hew-lsp)",
-        ),
+        // The compiler and the tools link the runtime, but their own tests do
+        // not depend on how it behaves.
+        Tests::OwnerExcept(&[TOOLS, COMPILER_STAGES]),
     ),
     rule("hew-std/fuzz/", &[], Tests::None),
     rule("hew-std/", BACKEND, Tests::Owner),
     rule("hew-lib/", BACKEND, Tests::Filter("rdeps(hew-cli)")),
     rule("hew-native/", BACKEND, Tests::Filter("rdeps(hew-cli)")),
-    rule("std/", FRONTEND, SOURCE_READERS),
+    rule("std/", FRONTEND, PROGRAM_TESTS),
     rule("hew-cabi/", SHARED, Tests::Owner),
     rule("hew-codec/fuzz/", &[], Tests::None),
     rule("hew-codec/", SHARED, Tests::Owner),
@@ -203,6 +226,7 @@ const RULES: &[Rule] = &[
     rule("xtask/", &[Acceptance, Playground], Tests::Owner),
     rule("hew-capability-gen/", &[], Tests::Owner),
     rule("hew-parity-gen/", &[], Tests::Owner),
+    rule("hew-wasm/tests/", &[Playground], Tests::None),
     rule("hew-wasm/", &[Playground, SandboxParity], Tests::None),
     // Recordings that a compiler change regenerates.
     rule("hew-sandbox-vm/fixtures/", &[Playground], Tests::None),
@@ -212,7 +236,7 @@ const RULES: &[Rule] = &[
     rule(
         "tests/hew/",
         &[Suites, Corpus],
-        Tests::Filter("package(hew-cli)"),
+        Tests::Filter("binary(test_runner_e2e) | binary(ladder_class_facts)"),
     ),
     rule(
         "tests/core-acceptance/",
@@ -223,8 +247,8 @@ const RULES: &[Rule] = &[
     rule("tests/host/", &[Acceptance], Tests::Filter("rdeps(hew-cli)")),
     rule("tests/extern-bytes/", &[Acceptance], Tests::None),
     rule("tests/package-install/", &[Acceptance], Tests::None),
-    rule("tests/pkg-import/", &[Acceptance, Corpus], SOURCE_READERS),
-    rule("tests/vertical-slice/", &[Corpus], SOURCE_READERS),
+    rule("tests/pkg-import/", &[Acceptance, Corpus], COMPILER_TESTS),
+    rule("tests/vertical-slice/", &[Corpus], COMPILER_TESTS),
     rule("tests/perf/", &[Corpus], Tests::None),
     rule(
         "examples/",
@@ -267,6 +291,9 @@ const RULES: &[Rule] = &[
     rule("scripts/pre-push-ci-preflight.sh", &[], Tests::None),
     rule("scripts/check-reference-links.py", &[Docs], Tests::None),
     rule("scripts/check-", &[], Tests::None),
+    // The lint job checks what these generate.
+    rule("scripts/gen-", &[], Tests::None),
+    rule("scripts/lib/codegen_cabi.py", &[], Tests::None),
     // Lists of the runtime's exports that the compiler reads.
     rule("scripts/cabi-surface.json", &[Acceptance], EXPORT_READERS),
     rule(
@@ -412,8 +439,12 @@ impl Plan {
         match rule.tests {
             Tests::None => {}
             Tests::Owner => {
-                let package = path.split('/').next().expect("rule prefix names a crate");
-                self.filters.insert(format!("rdeps({package})"));
+                self.filters.insert(format!("rdeps({})", owner(path)));
+            }
+            Tests::OwnerExcept(groups) => {
+                let without = groups.join(" | ");
+                self.filters
+                    .insert(format!("rdeps({}) - ({without})", owner(path)));
             }
             Tests::Filter(filter) => {
                 self.filters.insert(filter.to_owned());
@@ -452,24 +483,53 @@ impl Plan {
         if self.filters.is_empty() {
             return None;
         }
-        let selected: Vec<_> = self
-            .filters
-            .iter()
-            .map(|filter| format!("({filter})"))
-            .collect();
         // Statically linked WASI modules repeat, at both levels, the cases
         // that the browser host runs as side modules. A few shards keep
         // static linking and wasmtime covered; main runs all of them.
         Some(format!(
             "({}) - {NODE_HOST} - test(/^wasi_manifest_shard_\\d*[1-9]::o[02]/)",
-            selected.join(" | ")
+            self.selected()
         ))
+    }
+
+    fn selected(&self) -> String {
+        let filters: Vec<_> = self.filters.iter().map(|f| format!("({f})")).collect();
+        filters.join(" | ")
+    }
+
+    /// The test programs to hand to the test jobs. Nextest cannot choose what
+    /// it archives by test name, so this leaves out the exclusions by test.
+    #[must_use]
+    pub fn archive(&self) -> String {
+        let mut programs = if self.full {
+            "all()".to_owned()
+        } else if self.filters.is_empty() {
+            "none()".to_owned()
+        } else {
+            format!("{} | {LIVE_HOST}", self.selected())
+        };
+        if self.runs(WasmHost) {
+            programs.push_str(" | binary_id(hew-cli::wasi_run_e2e)");
+        }
+        format!("({programs}) - package(hew-wasm)")
+    }
+}
+
+/// The crate whose dependents a path selects.
+fn owner(path: &str) -> &str {
+    match path.split_once('/') {
+        Some(("std" | "tests", _)) | None => "hew-types",
+        Some((package, _)) => package,
     }
 }
 
 /// The side modules under Node, which [`Lane::WasmHost`] runs. No filterset
 /// here may contain `$`, because Make would expand it.
 const NODE_HOST: &str = r"test(/^wasi_manifest_shard_\d+::host_/)";
+
+/// The worker that the tests of `hew eval` and of native sessions start. Nextest
+/// archives a crate's programs only with one of the crate's test programs.
+const LIVE_HOST: &str = "binary_id(hew-live::bin/hew-live-host)";
 
 /// Everything `proofs/runtime_protocols/run_shard.py` checks, apart from the
 /// runtime files that the proofs include by path.
@@ -573,6 +633,7 @@ impl fmt::Display for Plan {
         writeln!(f, "browser_package={browser_package}")?;
         let compiler = test_programs || self.lanes.iter().any(|lane| lane.needs_compiler());
         writeln!(f, "test_programs={test_programs}")?;
+        writeln!(f, "archive={}", self.archive())?;
         writeln!(f, "compiler={compiler}")?;
         writeln!(f, "runtime_proofs={}", self.runtime_proofs)?;
         writeln!(f, "nextest={}", nextest.unwrap_or_default())
@@ -624,6 +685,34 @@ mod tests {
         assert!(plan.runs(Lane::Acceptance) && plan.runs(Lane::Suites));
         assert!(!plan.runs(Lane::Arm64) && !plan.is_full());
         assert!(plan.nextest().unwrap().contains("rdeps(hew-sir)"));
+    }
+
+    #[test]
+    fn tests_of_a_tool_run_for_the_tool_and_not_for_the_compiler() {
+        let tests = |path| Plan::for_paths([path]).nextest().unwrap();
+        for path in ["hew-sir/src/lower.rs", "tests/vertical-slice/accept/a.hew"] {
+            assert!(
+                tests(path).contains(&format!(" - ({TOOLS} | {SERVICES}")),
+                "{path}"
+            );
+        }
+        assert!(tests("std/string.hew").starts_with("((rdeps(hew-types) - ("));
+        assert!(!tests("hew-runtime/src/actor.rs").contains(SERVICES));
+        assert!(tests("hew-cli/src/main.rs").starts_with("((rdeps(hew-cli)))"));
+        assert!(tests("hew-lsp/src/server.rs").contains("package(hew-lsp)"));
+    }
+
+    #[test]
+    fn the_archive_holds_every_selected_program() {
+        assert_eq!(
+            Plan::for_paths(["hew-cli/tests/await_e2e.rs"]).archive(),
+            "((binary_id(hew-cli::await_e2e)) | binary_id(hew-live::bin/hew-live-host)) \
+             - package(hew-wasm)"
+        );
+        assert_eq!(
+            Plan::for_paths(["hew-wasm-host/index.js"]).archive(),
+            "(none() | binary_id(hew-cli::wasi_run_e2e)) - package(hew-wasm)"
+        );
     }
 
     #[test]
@@ -725,8 +814,9 @@ mod tests {
     fn filtersets_pass_through_make_and_the_shell() {
         let everything = Plan::for_paths(RULES.iter().map(|rule| rule.prefix));
         for plan in [everything, Plan::full()] {
-            let filter = plan.nextest().expect("tests");
-            assert!(!filter.contains(['$', '\'', '"', '`', '\n']), "{filter}");
+            for filter in [plan.nextest().expect("tests"), plan.archive()] {
+                assert!(!filter.contains(['$', '\'', '"', '`', '\n']), "{filter}");
+            }
         }
     }
 

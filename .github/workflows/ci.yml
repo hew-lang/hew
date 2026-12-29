@@ -54,6 +54,7 @@ jobs:
       playground: ${{ steps.plan.outputs.playground }}
       sandbox_parity: ${{ steps.plan.outputs.sandbox_parity }}
       nextest: ${{ steps.plan.outputs.nextest }}
+      archive: ${{ steps.plan.outputs.archive }}
       runtime_checks: ${{ steps.plan.outputs.runtime_checks }}
       compiler: ${{ steps.plan.outputs.compiler }}
       test_programs: ${{ steps.plan.outputs.test_programs }}
@@ -713,7 +714,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       CARGO_TARGET_DIR: target
       HOST_TRIPLE: x86_64-unknown-linux-gnu
@@ -850,6 +851,8 @@ jobs:
           cache-shared-key: nextest
           cache-dependencies: "true"
       - name: Build workspace tests
+        env:
+          NEXTEST_ARCHIVE_PROGRAMS: ${{ needs.plan.outputs.archive }}
         run: make nextest-archive NEXTEST_ARCHIVE="$RUNNER_TEMP/nextest.tar.zst"
       - name: Upload workspace tests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1217,10 +1220,14 @@ jobs:
       matrix:
         include:
           - part: suites
-          - part: manifest 1/2
-            manifest_shards: 0 1 2 3
-          - part: manifest 2/2
-            manifest_shards: 4 5 6 7
+          - part: manifest 1/4
+            manifest_shards: 0 1
+          - part: manifest 2/4
+            manifest_shards: 2 3
+          - part: manifest 3/4
+            manifest_shards: 4 5
+          - part: manifest 4/4
+            manifest_shards: 6 7
     env:
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
       CARGO_INCREMENTAL: "0"

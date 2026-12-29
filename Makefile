@@ -1439,9 +1439,11 @@ assemble-release: require-host-cargo-target release-host libhew-cross-release-li
 # ── Tests ───────────────────────────────────────────────────────────────────
 
 .PHONY: nextest-archive nextest-plan-inventory test-weighted
+# The programs that the archive holds, as a nextest filterset without tests.
+NEXTEST_ARCHIVE_PROGRAMS ?= not package(hew-wasm)
 nextest-archive:
 	@mkdir -p "$(CARGO_TARGET_ROOT)"
-	$(TEST_RUN_ENV) cargo nextest archive $(NEXTEST_WORKSPACE_SELECTION_ARGS) --filterset 'not package(hew-wasm)' --archive-file "$(NEXTEST_ARCHIVE)"
+	$(TEST_RUN_ENV) cargo nextest archive $(NEXTEST_WORKSPACE_SELECTION_ARGS) --filterset '$(NEXTEST_ARCHIVE_PROGRAMS)' --archive-file "$(NEXTEST_ARCHIVE)"
 
 # The tests a change needs, as a nextest filterset. The test-plan program in
 # hew-testutil chooses it; the default is every test.

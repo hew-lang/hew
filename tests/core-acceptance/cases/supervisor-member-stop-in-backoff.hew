@@ -1,0 +1,43 @@
+import std.restart;
+
+// `stop(member)` while a set member waits out its restart delay settles at
+// once: the member is gone, its armed restart is cancelled and it does not
+// start again. The virtual clock does not reach the hour. The crash is
+// unrecovered, so the program exits 1.
+actor Worker {
+    let id: i64;
+    init(n: i64) {
+        id = n;
+    }
+    receive fn boom() { panic("fault"); }
+    receive fn get() -> i64 { id }
+
+    #[on(start)]
+    fn started() { println("worker start"); }
+}
+
+supervisor Pool {
+    backoff: restart.exponential(initial: 1h, maximum: 2h);
+    children workers: Worker restart: transient;
+}
+
+fn main() {
+    let pool = spawn Pool;
+    let worker = match spawn pool.workers { n: 7 } {
+        .Ok(worker) => worker,
+        .Err(_) => panic("the member starts"),
+    };
+    let began = instant.now();
+    let _ = worker.boom();
+    stop(worker);
+    restarted(worker);
+    println(f"waited: {began.elapsed() >= 1h}");
+    println(match worker.get() {
+        .Ok(_) => "running",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(_) => "another error",
+    });
+    println(f"members: {pool.workers.len()}");
+    stop(pool);
+    stopped(pool);
+}

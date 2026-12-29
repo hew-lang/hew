@@ -429,7 +429,7 @@ pub(crate) fn current_actor_role_identity(
 /// settled.
 pub(crate) fn apply_effects(sup: *mut HewSupervisor, slot: Slot, effects: role_book::Effects) {
     end_held(effects.end);
-    if effects.cancel_restart && !slot.nested {
+    if effects.cancel_restart {
         // SAFETY: callers keep `sup` live.
         unsafe { cancel_armed_restart(sup, slot) };
     }

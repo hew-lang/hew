@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-temporary-subtree-giveup-stops"
+intent = "A temporary nested supervisor that gives up stops its remaining children and ends when its parent leaves the role down, so a wait on it returns and the declared crash exits 0."
+source = "cases/supervisor-temporary-subtree-giveup-stops.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "healthy stop hook\ninner down\n"
+exit = 0

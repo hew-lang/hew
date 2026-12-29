@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-temporary-subtree-crashes-together"
+intent = "Two escalating crashes under a temporary nested supervisor take one answer: the parent leaves the role down, and the crash the stopped supervisor hears of after that ruling is ruled the same, so the program exits 0."
+source = "cases/supervisor-temporary-subtree-crashes-together.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "inner down\n"
+exit = 0

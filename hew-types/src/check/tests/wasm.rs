@@ -497,7 +497,10 @@ fn main() {
     fn invalid_actor_methods_do_not_request_a_tcp_socket() {
         for name in ["HewActor", "BoxedActor"] {
             let source = format!("fn inspect(value: {name}) {{ value.missing(); }}");
-            for output in [check_native(&source), check_wasm(&source)] {
+            for output in [
+                Box::new(check_native(&source)),
+                Box::new(check_wasm(&source)),
+            ] {
                 assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
                 assert_eq!(output.errors[0].kind, TypeErrorKind::UndefinedMethod);
             }

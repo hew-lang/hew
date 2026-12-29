@@ -1,0 +1,92 @@
+[[case]]
+id = "generator-send-alive-bound-reject"
+intent = "Every value alive at a yield counts for a Send bound: bindings moved on some path, temporaries of the enclosing statement, loop iterators, parameters and deferred owners."
+source = "cases/generator-send-alive-bound-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 218
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 219
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 220
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 221
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 222
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 223
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 224
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 225
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 226
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 227
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 228
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 229
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 230
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 231
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 232
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 233
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 234
+column = 5

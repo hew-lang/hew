@@ -1,0 +1,22 @@
+[[case]]
+id = "recursive-callback-hook-waits-reject"
+intent = "A wrapping recursion whose seed, wrapper or one of two recursive calls waits stays refused in a Display hook."
+source = "cases/recursive-callback-hook-waits-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_RUNTIME_HOOK_SUSPENDS"
+line = 44
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_RUNTIME_HOOK_SUSPENDS"
+line = 54
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_RUNTIME_HOOK_SUSPENDS"
+line = 60
+column = 8

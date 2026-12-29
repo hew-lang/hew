@@ -1,0 +1,10 @@
+[[case]]
+id = "generator-yield-nested-operands"
+intent = "A generator that yields inside nested matches, if-let and while-let within call arguments is Send over Send values and yields in evaluation order."
+source = "cases/generator-yield-nested-operands.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+[case.expected]
+stdout = "1\n2\n2\n2\n9\n1\n9\n5\n3\n4\n5\n12\n"
+exit = 0

@@ -1,0 +1,70 @@
+// Each impl method reaches an Rc only through a trait object's table: by a
+// direct coercion, by a recursive call that builds the object, and by a
+// generic function that erases its own type parameter.
+fn need<T: Send>(consume g: T) -> T { g }
+
+type Holder<T> {
+    x: T;
+}
+
+type Again<T> {
+    x: T;
+}
+
+type Chained<T> {
+    x: T;
+}
+
+trait Walk {
+    fn walk(self, n: i64) -> i64;
+}
+
+impl<T: Clone> Walk for Holder<T> {
+    fn walk(self, n: i64) -> i64 {
+        let x = self.x.clone();
+        var total: i64 = 0;
+        for v in need(gen { let _k = x; yield 1; }) { total += v; }
+        total + n
+    }
+}
+
+impl<T: Clone> Walk for Again<T> {
+    fn walk(self, n: i64) -> i64 {
+        let x = self.x.clone();
+        var total: i64 = 0;
+        for v in need(gen { let _k = x; yield 1; }) { total += v; }
+        if n > 0 {
+            let next: dyn Walk = Again { x: Rc.new(1) };
+            total += next.walk(n - 1);
+        }
+        total
+    }
+}
+
+impl<T: Clone> Walk for Chained<T> {
+    fn walk(self, n: i64) -> i64 {
+        let x = self.x.clone();
+        var total: i64 = 0;
+        for v in need(gen { let _k = x; yield 1; }) { total += v; }
+        total + n
+    }
+}
+
+fn erase<T: Clone>(consume x: T) -> dyn Walk {
+    Chained { x: x }
+}
+
+fn chained<T: Clone>(consume x: T, n: i64) -> i64 {
+    let w = erase(x);
+    var total = w.walk(0);
+    if n > 0 { total += chained(Rc.new(1), n - 1); }
+    total
+}
+
+fn main() {
+    let direct: dyn Walk = Holder { x: Rc.new(1) };
+    println(direct.walk(0));
+    let again: dyn Walk = Again { x: 1 };
+    println(again.walk(2));
+    println(chained(1, 2));
+}

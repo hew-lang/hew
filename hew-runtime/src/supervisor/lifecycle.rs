@@ -6037,15 +6037,24 @@ pub(super) fn supervisor_label(sup: *mut HewSupervisor) -> String {
 }
 
 /// Whether `sup`'s pending group restart waits only on the program's own
-/// work: the siblings it stops, or a replacement's `init`.
+/// work: the siblings it stops, or a replacement's `init`. A replacement
+/// whose `init` waits inside the supervisor's turn holds the restart in that
+/// turn, which the wait it parks on wakes.
 pub(crate) fn group_waits_on_program(sup: *mut HewSupervisor) -> bool {
     // SAFETY: the caller's pin keeps the supervisor live; the roster is held
     // only to read the pending restart.
     let roster = unsafe { &(*sup).roster }.lock_or_recover();
-    roster
+    if roster
         .pending_group_restart
         .as_ref()
         .is_some_and(PendingGroupRestart::waits_on_program)
+    {
+        return true;
+    }
+    let dispatching = roster.dispatching;
+    drop(roster);
+    // SAFETY: the self actor lives as long as its pinned supervisor.
+    dispatching && unsafe { (*sup).self_actor.as_ref() }.is_some_and(crate::turn_wait::turn_waiting)
 }
 
 /// Whether the actor type declared for a child slot is `#[background]`.

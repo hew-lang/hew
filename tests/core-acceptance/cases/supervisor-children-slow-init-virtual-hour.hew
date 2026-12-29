@@ -1,0 +1,35 @@
+// On the virtual clock, one member's init sleeps an hour. Another set's
+// start and a crashed sibling's restart take no virtual time meanwhile.
+actor W {
+    init(ms: i64) { sleep(ms * 1ms); }
+    receive fn hi() -> i64 { 1 }
+    receive fn boom() { panic("w"); }
+}
+
+supervisor S {
+    strategy: one_for_one;
+    intensity: 9 within 60s;
+    child named: W { ms: 0 };
+    children m: W max: 3;
+    children other: W;
+}
+
+fn start(s: S, ms: i64) -> string {
+    match spawn s.m { ms } { .Ok(_) => "slow member started", .Err(_) => "slow member refused" }
+}
+
+fn main() {
+    let s = spawn S;
+    let slow = fork start(s, 3600 * 1000);
+    sleep(1s);
+    let t = instant.now();
+    let o = spawn s.other { ms: 0 }.expect("other");
+    println(f"other set waited {t.elapsed() / 1ms} ms: {o.hi().expect("other hi")}");
+    let u = instant.now();
+    let _ = s.named.boom();
+    restarted(s.named);
+    println(f"sibling restarted after {u.elapsed() / 1ms} ms: {s.named.hi().expect("named hi")}");
+    println(await slow);
+    stop(s);
+    stopped(s);
+}

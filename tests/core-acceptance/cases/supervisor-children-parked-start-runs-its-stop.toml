@@ -1,0 +1,14 @@
+[[case]]
+id = "supervisor-children-parked-start-runs-its-stop"
+intent = "A member built while a group restart still stops a sibling, whose start a supervisor stop or a cancelled caller then answers, runs its own stop hook before its seat closes. Single-threaded engines only: on threads, a program cannot order its stop after the end of the init's publication step, and member_order_tests forces that order natively."
+source = "cases/supervisor-children-parked-start-runs-its-stop.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["driver", "wasi", "vm"]
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "job 1 runs its stop\nclose seat 1\nstopping\njob 2 runs its stop\nclose seat 2\ncancelled\n"
+exit = 0

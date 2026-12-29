@@ -41,7 +41,7 @@ actor Reader {
 fn main() {
     let path = "payload.bin";
     // One KiB, repeated into a 1 MiB file.
-    let block = fs.read_bytes("block.txt").expect("read block");
+    let block = "0123456789abcdef".repeat(64).to_bytes();
     var payload = bytes.new();
     for _ in 0..1024 {
         payload.append(block);

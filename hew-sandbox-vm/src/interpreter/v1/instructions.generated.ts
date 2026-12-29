@@ -367,8 +367,7 @@ export type ManagedProvider =
   | "sink"
   | "json"
   | "yaml"
-  | "toml"
-  | "opaque";
+  | "toml";
 export type ManagedType = {
   id: number;
   /**

@@ -1291,7 +1291,6 @@ non-declarable = [
   "hew_managed_visit_invocation",
   "hew_managed_visit_json",
   "hew_managed_visit_map",
-  "hew_managed_visit_opaque",
   "hew_managed_visit_release_driver_slot",
   "hew_managed_visit_scope_wait",
   "hew_managed_visit_set",

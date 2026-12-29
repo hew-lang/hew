@@ -125,15 +125,13 @@ pub enum ManagedHandleKind {
 }
 
 /// Provider state is not charged by its Rust/JS representation. Its concrete
-/// descriptor must expose retained typed Hew values; an opaque provider without
-/// that description fails closed at a bounded ownership boundary.
+/// descriptor exposes the typed Hew values it retains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManagedProviderKind {
     Task,
     Stream,
     Sink,
     Encoding(BuiltinType),
-    Opaque,
 }
 
 fn managed_actor_call_shape(
@@ -326,49 +324,23 @@ pub fn managed_storage_shape(
     Ok(shape)
 }
 
-/// Standard opaque types whose runtime state retains typed Hew values: a
-/// stream pair's unextracted halves and an unaccepted request's payload. The
-/// account cannot see inside them, so a bounded owner refuses them.
-const RETAINING_OPAQUE: [hew_types::KnownDecl; 2] = [
-    hew_types::KnownDecl::StreamPair,
-    hew_types::KnownDecl::ActorRequestOwner,
-];
-
-/// Whether `ty` is an opaque handle whose runtime state is foreign
-/// bookkeeping, outside every heap budget (spec 2.2). An opaque type is
-/// foreign unless the standard library names it as retaining values, or it
-/// has a type argument that is not an actor: such an argument could name
-/// values the handle keeps. An actor argument names only the handle kind, as
-/// for `Publication<A>` and `Export<A>`, which keep an actor reference and
-/// node bookkeeping.
-fn foreign_opaque(ty: &ResolvedTy) -> bool {
-    match ty {
-        ResolvedTy::Named {
-            head: TypeHead::Nominal(head),
-            args,
-            is_opaque: true,
-        } => {
-            args.iter().all(|arg| {
-                matches!(
-                    arg,
-                    ResolvedTy::Named {
-                        head: TypeHead::Actor(_),
-                        ..
-                    }
-                )
-            }) && !RETAINING_OPAQUE
-                .iter()
-                .any(|known| head.id == known.nominal())
-        }
-        _ => false,
-    }
-}
-
+/// An opaque handle's runtime state is foreign bookkeeping, outside every
+/// heap budget (spec 2.2): Hew code can neither read nor write inside it, and
+/// what it hands back is a fresh value charged when it is received. Its type
+/// arguments are phantom for the same reason. A stream pair's queue holds
+/// byte images, not charged values, and an unaccepted request keeps its
+/// payload's charge on its own envelope until it is released.
 fn managed_structural_shape(
     module: &SemModule,
     ty: &ResolvedTy,
 ) -> Result<ManagedStorageShape, ManagedLayoutError> {
-    if foreign_opaque(ty) {
+    if matches!(
+        ty,
+        ResolvedTy::Named {
+            is_opaque: true,
+            ..
+        }
+    ) {
         Ok(ManagedStorageShape::Handle(ManagedHandleKind::Pointer))
     } else if let Some(shape) = module.variant_shape_for_type(ty) {
         Ok(ManagedStorageShape::Variant {
@@ -388,62 +360,9 @@ fn managed_structural_shape(
         Ok(ManagedStorageShape::Aggregate {
             fields: fields.clone(),
         })
-    } else if matches!(
-        ty,
-        ResolvedTy::Named {
-            is_opaque: true,
-            ..
-        }
-    ) {
-        Ok(ManagedStorageShape::Provider {
-            kind: ManagedProviderKind::Opaque,
-            children: Vec::new(),
-        })
     } else {
         Err(ManagedLayoutError::MissingShape(ty.clone()))
     }
-}
-
-/// The first opaque provider reachable from `ty` whose retained Hew values no
-/// visitor describes. A bounded actor cannot hold one: its account would
-/// refuse the state at spawn without naming why.
-#[must_use]
-pub fn undescribed_opaque(module: &SemModule, ty: &ResolvedTy) -> Option<ResolvedTy> {
-    use ManagedStorageShape as S;
-    let mut pending = vec![ty.clone()];
-    let mut seen = BTreeSet::new();
-    while let Some(ty) = pending.pop() {
-        if !seen.insert(ty.clone()) {
-            continue;
-        }
-        let Ok(shape) = managed_storage_shape(module, &ty) else {
-            continue;
-        };
-        match shape {
-            S::Provider {
-                kind: ManagedProviderKind::Opaque,
-                ..
-            } => return Some(ty),
-            S::Scalar | S::Handle(_) | S::String | S::Bytes | S::Dynamic => {}
-            S::Callable { captures } => pending.extend(captures.into_iter().flatten()),
-            S::Vector { element }
-            | S::Array { element, .. }
-            | S::Slice { element }
-            | S::Set { element } => pending.push(element),
-            S::Map { key, value } => pending.extend([key, value]),
-            S::Aggregate { fields } => pending.extend(fields),
-            S::Variant { cases, .. } => pending.extend(cases.into_iter().flatten()),
-            S::Shared { payload, .. } => pending.push(payload),
-            S::Generator {
-                yielded, returned, ..
-            } => pending.extend([yielded, returned]),
-            S::ActorCall {
-                completion, reply, ..
-            } => pending.extend([completion, reply]),
-            S::Provider { children, .. } => pending.extend(children),
-        }
-    }
-    None
 }
 
 /// Resolve widths from the same exact semantic shapes that own field access
@@ -520,7 +439,7 @@ fn slot(
             ),
             ..
         }
-        // Opaque slots are handles; their providers describe retained payload.
+        // Opaque slots are foreign handles.
         | T::Named { is_opaque: true, .. } => return Ok(managed_callable_carrier().bytes),
         _ => {}
     }
@@ -703,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn children_and_canonical_foreign_handles_have_no_retained_payload() {
+    fn children_have_no_retained_payload() {
         let module = SemModule::default();
         let children = ResolvedTy::Named {
             head: TypeHead::Builtin(BuiltinType::Children),
@@ -715,63 +634,5 @@ mod tests {
             managed_storage_shape(&module, &children).unwrap(),
             ManagedStorageShape::Handle(ManagedHandleKind::Actor)
         );
-        let user = ResolvedTy::Named {
-            head: TypeHead::Nominal(hew_types::NominalHead::new(
-                hew_types::KnownDecl::Timer.nominal(),
-                "user.ffi.Handle",
-            )),
-            args: Vec::new(),
-            is_opaque: true,
-        };
-        for ty in [
-            hew_types::KnownDecl::SemaphoreHandle,
-            hew_types::KnownDecl::DequeHandle,
-            hew_types::KnownDecl::RegexPatternHandle,
-        ]
-        .map(|known| ResolvedTy::Named {
-            head: known.head(),
-            args: Vec::new(),
-            is_opaque: true,
-        })
-        .into_iter()
-        .chain([user])
-        {
-            assert_eq!(
-                managed_storage_shape(&module, &ty).unwrap(),
-                ManagedStorageShape::Handle(ManagedHandleKind::Pointer),
-                "{ty:?}"
-            );
-            assert_eq!(undescribed_opaque(&module, &ty), None);
-        }
-        let pair = ResolvedTy::Named {
-            head: hew_types::KnownDecl::StreamPair.head(),
-            args: Vec::new(),
-            is_opaque: true,
-        };
-        assert_eq!(
-            managed_structural_shape(&module, &pair).unwrap(),
-            ManagedStorageShape::Provider {
-                kind: ManagedProviderKind::Opaque,
-                children: Vec::new()
-            }
-        );
-        let held = ResolvedTy::Tuple(vec![ResolvedTy::String, pair.clone()]);
-        assert_eq!(undescribed_opaque(&module, &held), Some(pair));
-        let generic = |arg: ResolvedTy| ResolvedTy::Named {
-            head: hew_types::KnownDecl::Publication.head(),
-            args: vec![arg],
-            is_opaque: true,
-        };
-        let actor = ResolvedTy::Named {
-            head: TypeHead::Actor(hew_types::NominalHead::new(
-                hew_types::KnownDecl::Timer.nominal(),
-                "user.Worker",
-            )),
-            args: Vec::new(),
-            is_opaque: false,
-        };
-        assert_eq!(undescribed_opaque(&module, &generic(actor)), None);
-        let payload = generic(ResolvedTy::String);
-        assert_eq!(undescribed_opaque(&module, &payload), Some(payload.clone()));
     }
 }

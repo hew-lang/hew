@@ -1193,12 +1193,9 @@ storage is charged by retained capacity, using compiler-defined payload sizes
 that are the same on native and browser execution. Primitive stack locals and
 runtime, allocator and foreign-resource bookkeeping are outside this budget,
 so a bounded actor may hold any `#[opaque]` handle: a socket, file, pattern,
-URL, child process, a `Publication<A>` lease or a package's own FFI type.
-What such a handle returns is an ordinary value and is charged when the actor
-receives it. The standard library's `stream.StreamPair` keeps typed Hew values
-the budget cannot see, and a generic opaque type whose argument is not an
-actor type may keep values of that type; a `#[max_heap]` actor field that can
-hold either is refused at compile time with `E_MAX_HEAP_UNDESCRIBED`. Use host process isolation for a total process
+URL, child process, a `Publication<A>` lease or a package's own FFI type,
+generic or not. What such a handle returns is an ordinary value and is charged
+when the actor receives it. Use host process isolation for a total process
 memory limit.
 
 Aliases within one actor share a backing-storage charge. If several actors

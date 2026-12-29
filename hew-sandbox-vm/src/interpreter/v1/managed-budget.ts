@@ -148,9 +148,6 @@ export class ManagedLayouts {
       undefined,
       undefined,
       (value, type) => {
-        const row = this.row(type);
-        if (row.kind === "provider" && row.provider === "opaque")
-          return { identity: value, bytes: 0n, children: [] };
         if (!this.retained)
           throw new Error("managed provider has no retained-value visitor");
         return this.retained(value, type);

@@ -3,7 +3,6 @@
 /// A source rule enforced by SIR's ownership or effect analysis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SirOwnershipError {
-    BudgetUndescribed,
     CloseReceiver,
     ConsumeBorrowed,
     DeferredSuspend,
@@ -23,7 +22,6 @@ pub enum SirOwnershipError {
 impl SirOwnershipError {
     /// Every SIR ownership refusal variant, in declaration order.
     pub const ALL: &'static [Self] = &[
-        Self::BudgetUndescribed,
         Self::CloseReceiver,
         Self::ConsumeBorrowed,
         Self::DeferredSuspend,
@@ -43,7 +41,6 @@ impl SirOwnershipError {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
-            Self::BudgetUndescribed => "E_MAX_HEAP_UNDESCRIBED",
             Self::CloseReceiver => "E_OWN_CLOSE_RECEIVER",
             Self::ConsumeBorrowed => "E_OWN_CONSUME_BORROWED",
             Self::DeferredSuspend => "E_DEFER_SUSPENDS",
@@ -65,9 +62,6 @@ impl SirOwnershipError {
     #[must_use]
     pub const fn doc_summary(self) -> &'static str {
         match self {
-            Self::BudgetUndescribed => {
-                "A `#[max_heap]` actor field holds an opaque handle that keeps Hew values its heap budget cannot see."
-            }
             Self::CloseReceiver => {
                 "Opaque `close` body can finish without consuming its `consume self` receiver."
             }

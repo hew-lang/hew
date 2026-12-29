@@ -1131,7 +1131,7 @@ const schema19 = {
       type: "string",
     },
     ManagedProvider: {
-      enum: ["task", "stream", "sink", "json", "yaml", "toml", "opaque"],
+      enum: ["task", "stream", "sink", "json", "yaml", "toml"],
       type: "string",
     },
     ManagedType: {
@@ -53804,7 +53804,7 @@ function validate267(
 }
 validate267.evaluated = { dynamicProps: false, dynamicItems: false };
 const schema85 = {
-  enum: ["task", "stream", "sink", "json", "yaml", "toml", "opaque"],
+  enum: ["task", "stream", "sink", "json", "yaml", "toml"],
   type: "string",
 };
 function validate269(
@@ -53845,8 +53845,7 @@ function validate269(
       data === "sink" ||
       data === "json" ||
       data === "yaml" ||
-      data === "toml" ||
-      data === "opaque"
+      data === "toml"
     )
   ) {
     validate269.errors = [

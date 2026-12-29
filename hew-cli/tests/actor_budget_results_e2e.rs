@@ -466,96 +466,76 @@ fn bounded_actor_holds_and_makes_publications() {
     );
 }
 
-/// An opaque handle whose runtime state keeps Hew values the account cannot
-/// see is refused when a bounded actor declares a field of it, naming the
-/// actor, the field and the type, before anything runs. The same actor
-/// without a budget compiles.
+/// A bounded actor holds opaque handles of every shape: a stream pair in a
+/// field, a closure capturing one, a pair made and taken apart in a handler,
+/// and a package's own generic opaque type over a scalar and over a string.
+/// Each is foreign bookkeeping, so the actor spawns and runs at O0 and O2.
 #[test]
-fn bounded_actor_field_of_value_retaining_handle_is_refused_by_name() {
+fn bounded_actor_holds_opaque_handles_of_every_shape() {
     require_codegen();
     let dir = tempdir();
-    let program = |budget: &str| {
-        format!(
-            r#"import std.stream;
-
-extern "C" {{
-    fn hew_stream_channel(capacity: i64) -> stream.StreamPair;
-}}
-
-{budget}
-actor Holder {{
-    let pair: stream.StreamPair;
-
-    receive fn ping() -> i64 {{
-        1
-    }}
-}}
-
-fn main() {{
-    let holder = spawn Holder {{ pair: unsafe {{ hew_stream_channel(4) }} }};
-    println(holder.ping().expect("ping"));
-    stop(holder);
-    stopped(holder);
-}}
-"#
-        )
-    };
-    let bounded = dir.path().join("bounded.hew");
-    std::fs::write(&bounded, program("#[max_heap(4096)]")).expect("write bounded holder");
-    let refused = run(dir.path(), &bounded, &["--opt-level", "0"]);
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        !refused.status.success()
-            && stderr.contains("bounded.hew:9:9: error[E_MAX_HEAP_UNDESCRIBED]")
-            && stderr.contains(
-                "`#[max_heap]` actor `Holder` cannot hold field `pair`: `std.stream.StreamPair`"
-            ),
-        "a bounded actor must refuse the field by name:\n{}",
-        describe_output(&refused)
-    );
-    // A generic opaque type whose argument is not an actor could keep values
-    // of that type, so it is refused the same way.
-    let generic = dir.path().join("generic.hew");
+    let source = dir.path().join("opaque_shapes.hew");
     std::fs::write(
-        &generic,
-        r#"#[opaque]
+        &source,
+        r#"import std.stream;
+
+#[opaque]
 type Cell<T> {}
 
 extern "C" {
-    fn hew_deque_new() -> Cell<string>;
+    fn hew_stream_channel(capacity: i64) -> stream.StreamPair;
+    fn hew_deque_new() -> Cell<i64>;
+    fn hew_read_slot_new() -> Cell<string>;
+}
+
+fn peek(pair: stream.StreamPair) -> i64 {
+    1
 }
 
 #[max_heap(4096)]
 actor Holder {
-    let cell: Cell<string>;
+    let pair: stream.StreamPair;
+    let probe: fn[send]() -> i64;
+    let scalars: Cell<i64>;
+    let texts: Cell<string>;
+    var rounds: i64;
 
-    receive fn ping() -> i64 {
-        1
+    receive fn run(count: i64) -> i64 {
+        for _ in 0..count {
+            let local = unsafe { hew_stream_channel(4) };
+            let input = stream.pair_stream<bytes>(local);
+            let output = stream.pair_sink<bytes>(local);
+            local.close();
+            input.close();
+            output.close();
+            rounds = rounds + probe();
+        }
+        rounds + peek(pair)
     }
 }
 
 fn main() {
-    let holder = spawn Holder { cell: unsafe { hew_deque_new() } };
-    println(holder.ping().expect("ping"));
+    let captured = unsafe { hew_stream_channel(4) };
+    let holder = spawn Holder {
+        pair: unsafe { hew_stream_channel(4) },
+        probe: move || { peek(captured) + 2 },
+        scalars: unsafe { hew_deque_new() },
+        texts: unsafe { hew_read_slot_new() },
+        rounds: 0,
+    };
+    println(holder.run(500).expect("run"));
+    stop(holder);
+    stopped(holder);
 }
 "#,
     )
-    .expect("write generic holder");
-    let refused = run(dir.path(), &generic, &["--opt-level", "0"]);
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        !refused.status.success()
-            && stderr.contains("generic.hew:10:9: error[E_MAX_HEAP_UNDESCRIBED]")
-            && stderr.contains("cannot hold field `cell`: `Cell<string>`"),
-        "a bounded actor must refuse a generic opaque field by name:\n{}",
-        describe_output(&refused)
-    );
-    let unbounded = dir.path().join("unbounded.hew");
-    std::fs::write(&unbounded, program("")).expect("write unbounded holder");
-    let output = run(dir.path(), &unbounded, &["--opt-level", "0"]);
-    assert!(
-        output.status.success() && output.stdout == b"1\n",
-        "without a budget the holder runs:\n{}",
-        describe_output(&output)
-    );
+    .expect("write opaque holder");
+    for level in ["0", "2"] {
+        let output = run(dir.path(), &source, &["--opt-level", level]);
+        assert!(
+            output.status.success() && output.stdout == b"1501\n",
+            "O{level}: a bounded actor holds every opaque shape:\n{}",
+            describe_output(&output)
+        );
+    }
 }

@@ -758,7 +758,6 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_managed_visit_invocation", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
     ("hew_managed_visit_json", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
     ("hew_managed_visit_map", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
-    ("hew_managed_visit_opaque", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
     ("hew_managed_visit_release_driver_slot", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
     ("hew_managed_visit_scope_wait", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
     ("hew_managed_visit_set", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),

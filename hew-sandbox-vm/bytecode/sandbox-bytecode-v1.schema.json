@@ -1381,7 +1381,7 @@
       "type": "string"
     },
     "ManagedProvider": {
-      "enum": ["task", "stream", "sink", "json", "yaml", "toml", "opaque"],
+      "enum": ["task", "stream", "sink", "json", "yaml", "toml"],
       "type": "string"
     },
     "ManagedType": {

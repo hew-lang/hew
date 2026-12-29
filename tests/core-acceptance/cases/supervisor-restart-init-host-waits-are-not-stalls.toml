@@ -1,0 +1,16 @@
+[[case]]
+id = "supervisor-restart-init-host-waits-are-not-stalls"
+intent = "A replacement init that waits inside its restart on file work, a blocking foreign call, a socket or an actor in a blocking foreign call finishes without a stall report, while main waits and after main returns. Native only: std.net and #[offload] have no wasm32 bridge."
+source = "cases/supervisor-restart-init-host-waits-are-not-stalls.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver"]
+workers = [1, 4, 8]
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "every restart finished while main waited\nmain returns during the restarts\n"
+exit = 0
+reports = ""

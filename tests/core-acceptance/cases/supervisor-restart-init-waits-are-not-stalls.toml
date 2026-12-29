@@ -1,10 +1,10 @@
 [[case]]
 id = "supervisor-restart-init-waits-are-not-stalls"
-intent = "A replacement init that waits inside its restart on a sleep, file work, a blocking foreign call, a socket, a waiting actor or a busy supervisor's member start finishes without a stall report, while main waits and after main returns."
+intent = "A replacement init that waits inside its restart on a sleep, a waiting actor or a busy supervisor's member start finishes without a stall report, while main waits and after main returns."
 source = "cases/supervisor-restart-init-waits-are-not-stalls.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 4, 8]
 
 [case.env]

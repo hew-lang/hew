@@ -1,38 +1,24 @@
 //! Retained wake subscriptions to the existing cancellation-token tree.
 
-use super::{hew_cancel_token_release, hew_cancel_token_retain, token_state, HewCancellationToken};
+use super::{hew_cancel_token_release, hew_cancel_token_retain, HewCancellationToken};
 use crate::wake::{HewWaker, OwnedWaker};
-use smallvec::SmallVec;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
-/// Sentinel slot index indicating this observer is not registered in the
-/// corresponding ancestor's observer list.
-const UNLINKED_SLOT: u32 = u32::MAX;
-
-/// Entry in a token's observer list pairing a weak observer handle with its
-/// depth in that observer's ancestry chain so `swap_remove` can update the
-/// moved entry's back-index in O(1).
-#[derive(Debug)]
-pub(super) struct ObserverEntry {
-    pub(super) observer: Weak<HewCancelObserver>,
-    pub(super) depth: usize,
-}
-
-/// One subscription to a token and its ancestors. It retains the leaf token,
-/// which in turn retains every ancestor, and one stable readiness target.
+/// One subscription to a token. A request on the token or an ancestor sweeps
+/// down to it. It retains the token, which in turn retains every ancestor,
+/// and one stable readiness target.
 #[derive(Debug)]
 pub struct HewCancelObserver {
     token: *mut HewCancellationToken,
     waker: OwnedWaker,
-    /// Per-ancestor slot index in `ancestor.observers`, indexed by distance
-    /// from `token` (`0` = `token`, `1` = `token.parent`, ...). Mutated only
-    /// while holding the corresponding ancestor's `observers` mutex.
-    slots: SmallVec<[AtomicU32; 4]>,
+    /// This observer's index in the token's list, read and written only under
+    /// that token's lock.
+    slot: AtomicUsize,
 }
 
 // SAFETY: the observer retains its thread-safe token and readiness descriptor;
-// its fields are immutable or synchronized by each ancestor's `observers` mutex.
+// its slot is synchronized by the token's lock.
 unsafe impl Send for HewCancelObserver {}
 // SAFETY: waking and releasing the retained descriptor obey its shared contract.
 unsafe impl Sync for HewCancelObserver {}
@@ -40,12 +26,6 @@ unsafe impl Sync for HewCancelObserver {}
 impl HewCancelObserver {
     pub(super) fn wake(&self) {
         self.waker.wake();
-    }
-
-    pub(super) fn clear_slot(&self, depth: usize) {
-        if let Some(slot) = self.slots.get(depth) {
-            slot.store(UNLINKED_SLOT, Ordering::Relaxed);
-        }
     }
 }
 
@@ -75,58 +55,30 @@ pub unsafe extern "C" fn hew_cancel_observe(
     let retained = unsafe { OwnedWaker::retain(&*waker) };
     // SAFETY: the caller supplies a live token or null.
     unsafe { hew_cancel_token_retain(token) };
-
-    let mut depth_count = 0usize;
-    let mut probe = token;
-    while !probe.is_null() {
-        depth_count += 1;
-        // SAFETY: the retained leaf keeps its entire parent chain live.
-        probe = unsafe { (*probe).parent };
-    }
-    let mut slots = SmallVec::with_capacity(depth_count);
-    for _ in 0..depth_count {
-        slots.push(AtomicU32::new(UNLINKED_SLOT));
-    }
-
-    let observer = crate::recycle::arc(
+    let observer = Arc::into_raw(crate::recycle::arc(
         &OBSERVERS,
         HewCancelObserver {
             token,
             waker: retained,
-            slots,
+            slot: AtomicUsize::new(0),
         },
-    );
-    let mut current = token;
-    let mut depth = 0usize;
-    let mut cancelled = false;
-    while !current.is_null() {
-        // SAFETY: the retained leaf keeps its entire parent chain live.
-        let ancestor = unsafe { &*current };
-        {
-            let mut observers = ancestor.observers.lock();
-            // The same lock serializes insertion with the cancellation sweep.
-            // Cancellation published before insertion is observed here; a
-            // later publication must sweep the newly installed subscription.
-            if token_state(ancestor).is_requested() {
-                cancelled = true;
-            } else {
-                let index = u32::try_from(observers.len()).unwrap_or(UNLINKED_SLOT);
-                if index != UNLINKED_SLOT {
-                    observer.slots[depth].store(index, Ordering::Relaxed);
-                }
-                observers.push(ObserverEntry {
-                    observer: Arc::downgrade(&observer),
-                    depth,
-                });
-            }
-        }
-        current = ancestor.parent;
-        depth += 1;
+    ));
+    // SAFETY: the subscription retains its token.
+    let requested = unsafe { token.as_ref() }.is_some_and(|token| {
+        let mut below = token.below.lock();
+        // SAFETY: the subscription is live and this lock guards its slot.
+        unsafe { &(*observer).slot }.store(below.observers.len(), Ordering::Relaxed);
+        below.observers.push(observer);
+        // The same lock serializes registration with the cancellation sweep.
+        // A request that has marked this token is observed here; any other
+        // has yet to sweep it and finds the new subscription.
+        token.reached_reason() != 0
+    });
+    if requested {
+        // SAFETY: the caller has not received the subscription yet.
+        unsafe { (*observer).wake() };
     }
-    if cancelled {
-        observer.wake();
-    }
-    Arc::into_raw(observer).cast_mut()
+    observer.cast_mut()
 }
 
 /// Detach a cancellation subscription and release its retained references.
@@ -140,44 +92,21 @@ pub unsafe extern "C" fn hew_cancel_unobserve(observer: *mut HewCancelObserver) 
     if observer.is_null() {
         return;
     }
-    // SAFETY: caller transfers the sole subscription handle. Keeping `observer`
-    // alive until this loop completes guarantees every registered `Weak` for
-    // this observer still upgrades until it is unlinked under the lock.
+    // SAFETY: caller transfers the sole subscription handle, which stays live
+    // until it has left the token's list.
     let observer = unsafe { Arc::from_raw(observer) };
-    let identity = Arc::as_ptr(&observer);
-    let mut current = observer.token;
-    let mut depth = 0usize;
-    while !current.is_null() {
-        // SAFETY: the observer's retained leaf keeps every ancestor live.
-        let ancestor = unsafe { &*current };
-        let mut observers = ancestor.observers.lock();
-        let slot = observer.slots[depth].swap(UNLINKED_SLOT, Ordering::Relaxed);
-        if slot != UNLINKED_SLOT {
-            let index = slot as usize;
-            if index < observers.len() && observers[index].observer.as_ptr() == identity {
-                observers.swap_remove(index);
-                if let Some(moved) = observers.get(index) {
-                    if let Some(moved_obs) = moved.observer.upgrade() {
-                        moved_obs.slots[moved.depth].store(slot, Ordering::Relaxed);
-                    }
-                }
-            } else {
-                // Fallback if index overflowed `u32::MAX` (impossible in practice).
-                observers.retain(|entry| entry.observer.as_ptr() != identity);
-                for (new_idx, entry) in observers.iter().enumerate() {
-                    if let Some(obs) = entry.observer.upgrade() {
-                        obs.slots[entry.depth].store(
-                            u32::try_from(new_idx).unwrap_or(UNLINKED_SLOT),
-                            Ordering::Relaxed,
-                        );
-                    }
-                }
-            }
+    // SAFETY: the subscription retains its token.
+    if let Some(token) = unsafe { observer.token.as_ref() } {
+        let mut below = token.below.lock();
+        let slot = observer.slot.load(Ordering::Relaxed);
+        let removed = below.observers.swap_remove(slot);
+        debug_assert_eq!(removed, Arc::as_ptr(&observer));
+        if let Some(moved) = below.observers.get(slot) {
+            // SAFETY: a registered observer is live under this lock.
+            unsafe { &(**moved).slot }.store(slot, Ordering::Relaxed);
         }
-        current = ancestor.parent;
-        depth += 1;
     }
-    // Unlinked from every ancestor: a unique observer retires its block.
+    // Off the token's list: a unique observer retires its block.
     crate::recycle::release_arc(&OBSERVERS, observer);
 }
 
@@ -190,7 +119,12 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cancel_token::{hew_cancel_token_cancel, hew_cancel_token_new_child};
+    use crate::cancel_token::{
+        ancestry_load, cancel_token_reason, hew_cancel_token_cancel, hew_cancel_token_is_requested,
+        hew_cancel_token_new_child, token_deadline,
+    };
+    use crate::fault::{HEW_FAULT_DEADLINE, HEW_FAULT_RACE_LOST};
+    use crate::request_deadline::RequestDeadline;
     use crate::wake::blocking::Readiness;
 
     #[test]
@@ -205,7 +139,7 @@ mod tests {
             hew_cancel_token_cancel(root, 1);
             assert!(ready.take_ready());
             hew_cancel_unobserve(observer);
-            assert!((*root).observers.lock().is_empty());
+            assert!((*root).below.lock().observers.is_empty());
             hew_cancel_token_release(root);
         }
         assert_eq!(Arc::strong_count(&ready), 2);
@@ -240,7 +174,7 @@ mod tests {
                     drop(waker);
                     assert_eq!(Arc::strong_count(&ready), 1);
                 }
-                assert!((*token).observers.lock().is_empty());
+                assert!((*token).below.lock().observers.is_empty());
                 hew_cancel_token_release(token);
             }
             drop(detached_waker);
@@ -280,51 +214,165 @@ mod tests {
     }
 
     #[test]
-    fn fanout_out_of_order_unobserve_preserves_back_indices_and_wakes_survivors() {
+    fn a_shared_token_detaches_in_any_order_and_wakes_the_rest() {
         const COUNT: usize = 500;
         // SAFETY: this test owns the complete token tree and every observer handle.
         unsafe {
             let root = hew_cancel_token_new_child(std::ptr::null_mut());
-            let mid = hew_cancel_token_new_child(root);
-            let mut entries = Vec::with_capacity(COUNT);
-            for _ in 0..COUNT {
-                let leaf = hew_cancel_token_new_child(mid);
-                let (ready, waker) = Readiness::new();
-                let observer = hew_cancel_observe(leaf, waker.descriptor());
-                entries.push((leaf, ready, waker, observer));
-            }
-            assert_eq!((*root).observers.lock().len(), COUNT);
-            assert_eq!((*mid).observers.lock().len(), COUNT);
-
-            // Detach even indices in reverse order (exercises head, middle, and tail swap_remove).
-            let mut survivors = Vec::with_capacity(COUNT / 2);
-            for (i, (leaf, ready, waker, observer)) in entries.into_iter().enumerate().rev() {
+            let token = hew_cancel_token_new_child(root);
+            let entries: Vec<_> = (0..COUNT)
+                .map(|_| {
+                    let (ready, waker) = Readiness::new();
+                    let observer = hew_cancel_observe(token, waker.descriptor());
+                    (ready, observer)
+                })
+                .collect();
+            // Detach the even ones in reverse: from the end, middle and front.
+            let mut rest = Vec::with_capacity(COUNT / 2);
+            for (i, (ready, observer)) in entries.into_iter().enumerate().rev() {
                 if i % 2 == 0 {
                     hew_cancel_unobserve(observer);
-                    hew_cancel_token_release(leaf);
-                    drop(waker);
                     assert!(!ready.take_ready());
                     assert_eq!(Arc::strong_count(&ready), 1);
                 } else {
-                    survivors.push((leaf, ready, waker, observer));
+                    rest.push((ready, observer));
                 }
             }
-            assert_eq!((*root).observers.lock().len(), COUNT / 2);
-            assert_eq!((*mid).observers.lock().len(), COUNT / 2);
-
+            assert_eq!((*token).below.lock().observers.len(), COUNT / 2);
             hew_cancel_token_cancel(root, 1);
-            assert!((*root).observers.lock().is_empty());
-
-            for (leaf, ready, waker, observer) in survivors {
+            for (ready, observer) in rest {
                 assert!(ready.take_ready());
                 hew_cancel_unobserve(observer);
-                hew_cancel_token_release(leaf);
-                drop(waker);
                 assert_eq!(Arc::strong_count(&ready), 1);
             }
-            assert!((*mid).observers.lock().is_empty());
-            hew_cancel_token_release(mid);
+            assert!((*token).below.lock().observers.is_empty());
+            hew_cancel_token_release(token);
+            assert!((*root).below.lock().first_child.is_null());
             hew_cancel_token_release(root);
+        }
+    }
+
+    #[test]
+    fn children_leave_their_parent_in_any_order() {
+        // SAFETY: this test owns every token.
+        unsafe {
+            let root = hew_cancel_token_new_child(std::ptr::null_mut());
+            let children: [_; 4] = std::array::from_fn(|_| hew_cancel_token_new_child(root));
+            // The middle, then the front and the end of the list.
+            for index in [1, 3, 0] {
+                hew_cancel_token_release(children[index]);
+            }
+            assert_eq!((*root).below.lock().first_child, children[2]);
+            hew_cancel_token_cancel(root, 1);
+            assert_eq!(hew_cancel_token_is_requested(children[2]), 1);
+            hew_cancel_token_release(children[2]);
+            assert!((*root).below.lock().first_child.is_null());
+            hew_cancel_token_release(root);
+        }
+    }
+
+    /// The last release of a child waits for its parent's lock to leave the
+    /// list. A sweep that holds the lock then must not take the child back.
+    #[test]
+    fn a_sweep_passes_over_a_child_that_is_being_released() {
+        // SAFETY: this test owns both tokens; the child stays allocated until
+        // it has left the list, which needs the lock held here.
+        unsafe {
+            let parent = hew_cancel_token_new_child(std::ptr::null_mut());
+            let child = hew_cancel_token_new_child(parent);
+            let below = (*parent).below.lock();
+            let address = child as usize;
+            let release = std::thread::spawn(move || {
+                // SAFETY: the test hands this thread the only reference.
+                hew_cancel_token_release(address as *mut HewCancellationToken);
+            });
+            while (*child).refs.load(Ordering::Acquire) != 0 {
+                std::thread::yield_now();
+            }
+            assert_eq!(below.first_child, child);
+            let mut sweep = crate::cancel_token::Sweep::default();
+            sweep.visit(&below);
+            assert!(sweep.pending.is_empty());
+            drop(below);
+            release.join().unwrap();
+            assert!((*parent).below.lock().first_child.is_null());
+            hew_cancel_token_release(parent);
+        }
+    }
+
+    #[test]
+    fn a_subscriber_is_not_registered_with_its_ancestors() {
+        let (ready, waker) = Readiness::new();
+        // SAFETY: this test owns every token and the observer.
+        unsafe {
+            let root = hew_cancel_token_new_child(std::ptr::null_mut());
+            let mut leaf = root;
+            for _ in 0..1000 {
+                let child = hew_cancel_token_new_child(leaf);
+                hew_cancel_token_release(leaf);
+                leaf = child;
+            }
+            let observer = hew_cancel_observe(leaf, waker.descriptor());
+            assert_eq!(ancestry_load(leaf).1, 1);
+            hew_cancel_token_cancel(root, 1);
+            assert!(ready.take_ready());
+            hew_cancel_unobserve(observer);
+            hew_cancel_token_release(leaf);
+        }
+    }
+
+    #[test]
+    fn each_request_above_a_token_wakes_it_and_the_nearest_reason_wins() {
+        let (ready, waker) = Readiness::new();
+        // SAFETY: this test owns every token and the observer.
+        unsafe {
+            let root = hew_cancel_token_new_child(std::ptr::null_mut());
+            let middle = hew_cancel_token_new_child(root);
+            let leaf = hew_cancel_token_new_child(middle);
+            let observer = hew_cancel_observe(leaf, waker.descriptor());
+            hew_cancel_token_cancel(middle, HEW_FAULT_RACE_LOST);
+            assert!(ready.take_ready());
+            assert_eq!(cancel_token_reason(leaf), HEW_FAULT_RACE_LOST);
+            // A lost race does not hide the enclosing cancellation.
+            hew_cancel_token_cancel(root, 7);
+            assert!(ready.take_ready());
+            assert_eq!(cancel_token_reason(leaf), 7);
+            let late = hew_cancel_token_new_child(leaf);
+            assert_eq!(cancel_token_reason(late), 7);
+            // A nearer boundary's own reason comes first.
+            hew_cancel_token_cancel(leaf, 9);
+            assert!(ready.take_ready());
+            assert_eq!(cancel_token_reason(late), 9);
+            assert_eq!(cancel_token_reason(middle), 7);
+            hew_cancel_token_cancel(leaf, 10);
+            assert!(!ready.take_ready());
+            hew_cancel_unobserve(observer);
+            for token in [late, leaf, middle, root] {
+                hew_cancel_token_release(token);
+            }
+        }
+    }
+
+    #[test]
+    fn a_descendant_poll_publishes_an_ancestors_expiry() {
+        let (ready, waker) = Readiness::new();
+        // SAFETY: this test owns every token and the observer.
+        unsafe {
+            let root = hew_cancel_token_new_child(std::ptr::null_mut());
+            let scope = hew_cancel_token_new_child(root);
+            (*scope).set_deadline(RequestDeadline::from_raw(0));
+            let middle = hew_cancel_token_new_child(scope);
+            let leaf = hew_cancel_token_new_child(middle);
+            let observer = hew_cancel_observe(middle, waker.descriptor());
+            assert_eq!(token_deadline(leaf), RequestDeadline::from_raw(0));
+            assert_eq!(cancel_token_reason(leaf), HEW_FAULT_DEADLINE);
+            assert!(ready.take_ready());
+            assert_eq!(cancel_token_reason(scope), HEW_FAULT_DEADLINE);
+            assert_eq!(cancel_token_reason(root), 0);
+            hew_cancel_unobserve(observer);
+            for token in [leaf, middle, scope, root] {
+                hew_cancel_token_release(token);
+            }
         }
     }
 }

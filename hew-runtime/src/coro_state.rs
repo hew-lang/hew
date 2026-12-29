@@ -91,7 +91,6 @@ pub(crate) struct InvocationContext {
     budget: OnceLock<Arc<AtomicU32>>,
     waker: OwnedWaker,
     token: *mut HewCancellationToken,
-    cancellation: Cancellation,
     observer: *mut HewCancelObserver,
     previous: *mut InvocationContext,
     rare: Option<Box<InvocationRare>>,
@@ -104,29 +103,9 @@ pub(crate) struct InvocationContext {
     pub(crate) release_queue: *mut crate::release_walker::HewReleaseCursor,
 }
 
-/// What a context may do with the token it holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cancellation {
-    /// The context subscribes its waker to the token and may cancel it.
-    Owned,
-    /// The context runs to its end inside the invocation it was made from, on
-    /// that invocation's thread, and shares its token and waker. The
-    /// invocation's own subscription wakes it; only the invocation cancels.
-    Borrowed,
-}
-
 impl InvocationContext {
     pub(crate) fn waker(&self) -> &OwnedWaker {
         &self.waker
-    }
-
-    /// The token this context may cancel. A borrowed context has none: its
-    /// token belongs to the invocation it runs inside.
-    fn cancellation_authority(&self) -> *mut HewCancellationToken {
-        if self.cancellation == Cancellation::Borrowed {
-            std::process::abort();
-        }
-        self.token
     }
 
     pub(crate) fn actor_link_target(&self) -> Option<crate::monitor::HewNotificationTarget> {
@@ -244,11 +223,10 @@ unsafe impl Send for RetainedCancellation {}
 impl RetainedCancellation {
     pub(crate) fn new(state: &HewCoroState) -> Self {
         let execution = state.execution();
-        let token = execution.cancellation_authority();
         // SAFETY: the live invocation retains this token through the increment.
-        unsafe { hew_cancel_token_retain(token) };
+        unsafe { hew_cancel_token_retain(execution.token) };
         Self {
-            token,
+            token: execution.token,
             waker: execution.waker.clone(),
         }
     }
@@ -470,13 +448,12 @@ fn allocate_owned(context: InvocationContext, poll_suppression: u32) -> *mut Hew
 unsafe fn context_with_token(
     waker: *const HewWaker,
     token: *mut HewCancellationToken,
-    cancellation: Cancellation,
     budget: OnceLock<Arc<AtomicU32>>,
     previous: *mut InvocationContext,
 ) -> InvocationContext {
     // SAFETY: the caller keeps the descriptor and transferred token live.
     let waker = unsafe { OwnedWaker::retain(&*waker) };
-    let observer = if token.is_null() || cancellation == Cancellation::Borrowed {
+    let observer = if token.is_null() {
         std::ptr::null_mut()
     } else {
         // SAFETY: the retained descriptor and token stay live in this context.
@@ -495,7 +472,6 @@ unsafe fn context_with_token(
         budget,
         waker,
         token,
-        cancellation,
         observer,
         previous,
         rare: None,
@@ -516,15 +492,7 @@ unsafe fn new_state(
     // SAFETY: the caller keeps the optional parent token live during creation.
     let token = unsafe { hew_cancel_token_new_child(parent_token) };
     // SAFETY: the new context owns token and retains the caller's wake target.
-    let context = unsafe {
-        context_with_token(
-            waker,
-            token,
-            Cancellation::Owned,
-            budget,
-            std::ptr::null_mut(),
-        )
-    };
+    let context = unsafe { context_with_token(waker, token, budget, std::ptr::null_mut()) };
     allocate_owned(context, poll_suppression)
 }
 
@@ -559,13 +527,7 @@ pub(crate) unsafe fn new_sharing_token(
     // SAFETY: the caller keeps both inputs live during construction.
     unsafe {
         hew_cancel_token_retain(token);
-        let context = context_with_token(
-            waker,
-            token,
-            Cancellation::Owned,
-            OnceLock::new(),
-            std::ptr::null_mut(),
-        );
+        let context = context_with_token(waker, token, OnceLock::new(), std::ptr::null_mut());
         allocate_owned(context, 0)
     }
 }
@@ -659,7 +621,6 @@ pub unsafe extern "C" fn hew_coro_state_init_construction(
         context_with_token(
             waker.descriptor(),
             token,
-            Cancellation::Owned,
             OnceLock::from(Arc::clone(execution.shared_budget())),
             std::ptr::null_mut(),
         )
@@ -736,12 +697,11 @@ pub unsafe extern "C" fn hew_coro_state_cleanup_child(
     let Some(parent) = (unsafe { parent.as_ref() }) else {
         return std::ptr::null_mut();
     };
-    // SAFETY: parent retains its descriptor; a root token starts fresh ancestry.
+    // SAFETY: parent retains its descriptor; null starts fresh token ancestry.
     let context = unsafe {
-        inherited_context(
+        owned_child_context(
             parent,
-            hew_cancel_token_new_child(std::ptr::null_mut()),
-            Cancellation::Owned,
+            std::ptr::null_mut(),
             crate::request_deadline::RequestDeadline::default(),
         )
     };
@@ -808,42 +768,11 @@ pub(crate) unsafe fn hew_coro_state_detached_cleanup(
 /// # Safety
 /// The parent is live during construction and its wake target obeys the ABI.
 pub(crate) unsafe fn operation_child(parent: &HewCoroState) -> HewCoroState {
-    // SAFETY: the parent retains its token during construction.
-    let token = unsafe { hew_cancel_token_new_child(parent.execution().token) };
-    // SAFETY: the new context takes this token.
-    unsafe { child_of(parent, token, Cancellation::Owned) }
-}
-
-/// A hook, such as an authored `clone`, that `parent` runs to its end on its
-/// own thread before it continues. It is part of `parent`'s work: it shares
-/// the token and waker, so `parent`'s cancellation reaches it through
-/// `parent`'s own subscription, and it can neither cancel nor unsubscribe
-/// `parent`. A hook nested in a hook adds no token and no subscription, so a
-/// copy as deep as a data structure costs the same at every level.
-/// # Safety
-/// The parent is live and suspended until the hook's frame and state are gone.
-pub(crate) unsafe fn hook_child(parent: &HewCoroState) -> HewCoroState {
-    let token = parent.execution().token;
-    // SAFETY: the parent retains its token; the context keeps its own reference.
-    unsafe {
-        hew_cancel_token_retain(token);
-        child_of(parent, token, Cancellation::Borrowed)
-    }
-}
-
-/// An invocation with its own context, which inherits `parent`'s and takes
-/// the reference to `token`.
-unsafe fn child_of(
-    parent: &HewCoroState,
-    token: *mut HewCancellationToken,
-    cancellation: Cancellation,
-) -> HewCoroState {
-    // SAFETY: forwarded; the parent retains its context during construction.
+    // SAFETY: the parent retains its token and context during construction.
     let context = unsafe {
-        inherited_context(
+        owned_child_context(
             parent,
-            token,
-            cancellation,
+            parent.execution().token,
             parent.execution().request_deadline,
         )
     };
@@ -854,20 +783,19 @@ unsafe fn child_of(
     )
 }
 
-/// A context that inherits `parent`'s and takes the reference to `token`.
-unsafe fn inherited_context(
+unsafe fn owned_child_context(
     parent: &HewCoroState,
-    token: *mut HewCancellationToken,
-    cancellation: Cancellation,
+    parent_token: *mut HewCancellationToken,
     deadline: crate::request_deadline::RequestDeadline,
 ) -> InvocationContext {
     let execution = parent.execution();
+    // SAFETY: parent retains its token and wake target during child creation.
+    let token = unsafe { hew_cancel_token_new_child(parent_token) };
     // SAFETY: the new context takes this token and retains the shared wake target.
     let mut context = unsafe {
         context_with_token(
             execution.waker.descriptor(),
             token,
-            cancellation,
             OnceLock::from(Arc::clone(execution.shared_budget())),
             std::ptr::null_mut(),
         )
@@ -920,15 +848,7 @@ pub(crate) unsafe fn wait_child(
         None => OnceLock::new(),
     };
     // SAFETY: the waker and token stay live through construction.
-    let mut context = unsafe {
-        context_with_token(
-            waker,
-            token,
-            Cancellation::Owned,
-            budget,
-            std::ptr::null_mut(),
-        )
-    };
+    let mut context = unsafe { context_with_token(waker, token, budget, std::ptr::null_mut()) };
     if let Some(parent) = parent {
         let execution = parent.execution();
         context.actor_turn = execution.actor_turn;
@@ -1047,7 +967,7 @@ pub unsafe extern "C" fn hew_coro_state_cancel(state: *const HewCoroState) {
             std::process::abort();
         }
         // SAFETY: the caller keeps the state and its owned token live.
-        unsafe { hew_cancel_token_cancel((*state).execution().cancellation_authority(), 1) };
+        unsafe { hew_cancel_token_cancel((*state).execution().token, 1) };
     }
 }
 
@@ -1102,7 +1022,6 @@ pub unsafe extern "C" fn hew_coro_state_enter_token(
         context_with_token(
             execution.waker.descriptor(),
             token,
-            Cancellation::Owned,
             OnceLock::from(Arc::clone(execution.shared_budget())),
             previous,
         )
@@ -1381,9 +1300,9 @@ pub unsafe extern "C" fn hew_coro_safepoint(state: *mut HewCoroState, budget: u3
     #[cfg(not(target_arch = "wasm32"))]
     if crate::hew_node::admission::evaluating() {
         if crate::hew_node::admission::expired() {
-            // SAFETY: the state retains its live token. This invocation is
-            // the filter's own, or a hook it runs, whose borrowed token is
-            // the filter's: the budget ends the whole filter either way.
+            // The filter's caller refuses the overrun, whichever invocation of
+            // the filter meets it first.
+            // SAFETY: the state retains its live token.
             unsafe {
                 hew_cancel_token_cancel(state.execution().token, crate::fault::HEW_FAULT_DEADLINE);
             }
@@ -1499,7 +1418,7 @@ mod tests {
                 crate::request_deadline::RequestDeadline::from_raw(0);
             assert_eq!(hew_coro_state_is_cancelled(parent), 0);
             let lexical = hew_cancel_token_new_child(hew_coro_state_token(parent));
-            (*lexical).deadline_ns.store(0, Ordering::Release);
+            (*lexical).set_deadline(crate::request_deadline::RequestDeadline::from_raw(0));
             hew_coro_state_enter_token(parent, lexical);
             let mut child_storage = std::mem::MaybeUninit::uninit();
             let child = child_storage.as_mut_ptr();

@@ -326,9 +326,7 @@ pub unsafe extern "C" fn hew_checked_scope_deadline(scope: *mut HewTaskScope, du
             std::process::abort();
         }
         let deadline = crate::request_deadline::RequestDeadline::after(duration_ns);
-        (*scope.cancel_token)
-            .deadline_ns
-            .store(deadline.raw(), Ordering::Release);
+        (*scope.cancel_token).set_deadline(deadline);
         let waker = HewWaker {
             context: scope.cancel_token.cast(),
             wake: deadline_wake,

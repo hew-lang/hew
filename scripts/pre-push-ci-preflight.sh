@@ -48,8 +48,22 @@ if ! base="$(git merge-base origin/main "$head" 2>/dev/null)"; then
     say "no origin/main to compare with; run \`git fetch origin main\` and re-push."
     exit 1
 fi
-
-say "commit messages"
+# Work for a release starts from its fix or release branch, not from main.
+# Compare with the closest of them, as the pull request will: the one with the
+# fewest commits to the pushed head, and main on a tie.
+base_ref=origin/main
+best="$(git rev-list --count "$base..$head")"
+for ref in $(git for-each-ref --format='%(refname:short)' \
+    'refs/remotes/origin/v*-fixes' 'refs/remotes/origin/release/*'); do
+    candidate="$(git merge-base "$ref" "$head" 2>/dev/null)" || continue
+    count="$(git rev-list --count "$candidate..$head")"
+    if [ "$count" -lt "$best" ]; then
+        base="$candidate"
+        base_ref="$ref"
+        best="$count"
+    fi
+done
+say "commit messages since $base_ref ($(git rev-parse --short "$base")): $best to check"
 python3 scripts/check-commit-msg.py --range "$base..$head"
 
 plan="$(git diff --no-renames --name-only "$base" "$head" |

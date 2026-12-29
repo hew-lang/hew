@@ -1017,7 +1017,8 @@ unsafe fn wake_published(raw: *mut HewActor, actor: &HewActor) {
 /// The first turn of the actor a supervised child's body returns, held until
 /// the supervisor has adopted the child or given it up. A child that ran
 /// before its supervisor held it could end with no roster to report to, and
-/// its start could not then say that it had run.
+/// its start could not then say that it had run. A nested supervisor
+/// that ruled before its parent held it would rule as a root.
 ///
 /// The body publishes the child last and returns. An actor it spawns for the
 /// child's arguments is published earlier and cannot be told from the child
@@ -1035,6 +1036,23 @@ impl AdoptionHold {
         self.held.lock_or_recover().push(actor);
     }
 
+    /// Hold the first turn of a started supervisor's own actor, which no
+    /// sender has seen yet. Lifecycle events sent to it queue until release.
+    pub(crate) fn hold_supervisor(&self, actor: &HewActor) {
+        if actor
+            .actor_state
+            .compare_exchange(
+                HewActorState::Idle as i32,
+                HewActorState::Constructing as i32,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            self.hold(actor.local_pid_id);
+        }
+    }
+
     /// Enable the first turn of every held actor. The supervisor has adopted
     /// the child or is about to stop it, or the body is waiting.
     pub(crate) fn release(&self) {
@@ -1042,11 +1060,19 @@ impl AdoptionHold {
         for token in held {
             if let Some(pin) = live_actors::pin_actor(token) {
                 let actor = pin.actor();
-                actor
+                if actor
                     .actor_state
-                    .swap(HewActorState::Idle as i32, Ordering::AcqRel);
-                // SAFETY: the pin retains the published actor and its mailbox.
-                unsafe { wake_published(pin.as_ptr(), actor) };
+                    .compare_exchange(
+                        HewActorState::Constructing as i32,
+                        HewActorState::Idle as i32,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    // SAFETY: the pin retains the published actor and its mailbox.
+                    unsafe { wake_published(pin.as_ptr(), actor) };
+                }
             }
             crate::lifetime::local_handles::hew_actor_handle_release(token);
         }
@@ -1082,6 +1108,17 @@ impl AdoptionHold {
         ADOPTING.with_borrow(|holds| {
             for hold in holds {
                 hold.release();
+            }
+        });
+    }
+
+    /// Hold the own actor of a supervisor that a child's body has just
+    /// started, until the parent that ran the body adopts the child. A
+    /// supervisor started outside any child's body is a root and is not held.
+    pub(crate) fn hold_started_supervisor(actor: &HewActor) {
+        ADOPTING.with_borrow(|holds| {
+            if let Some(hold) = holds.last() {
+                hold.hold_supervisor(actor);
             }
         });
     }

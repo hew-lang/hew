@@ -504,12 +504,15 @@ impl SupervisorControl {
         }
         stall_note!("supervisor {:?} finishes", self.direct_id);
         self.completion.finish(0);
+        // No crash below can ask for a ruling its subtree was handed now.
+        crate::exit_status::forget_answered_subtrees();
     }
 
     /// A stall left the tree behind: release every waiter for its end. The
     /// tree goes back to runtime cleanup, which may still reclaim it.
     pub(crate) fn leave_terminal(&self) {
         self.completion.leave();
+        crate::exit_status::forget_answered_subtrees();
     }
 
     /// The running child invocation's cancellation registration.

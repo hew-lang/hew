@@ -95,6 +95,9 @@
   `walk` sends a generator holding `x`, this coercion is refused, whether or
   not a call names that method:
   `let w: dyn Walk = Holder { x: Rc.new(1) };`.
+- A generic method that meets a trait bound without an `impl` of the trait is
+  checked for `Send` and waiting when only the bound reaches it. 0.15.0-rc1
+  accepted such a call with an `Rc`; 0.14.0 refused it.
 - A generic call or a coercion to `dyn Trait` inside a generator block or a
   `gen fn` is checked in the instance that made the generator, and one inside
   a trait's default method in each impl that inherits it. A generic call in

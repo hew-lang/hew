@@ -1043,7 +1043,7 @@ impl SupervisorErrorKind {
                 "Supervisor `wired_to` clause names a sibling child not declared in this supervisor."
             }
             Self::WiredToTypeMismatch => {
-                "Supervisor `wired_to` key does not match an init parameter or disagrees with the sibling actor type."
+                "Supervisor `wired_to` key does not match a field or init parameter, or disagrees with the sibling actor type."
             }
             Self::WiredCycle => "Supervisor `wired_to` sibling dependency graph contains a cycle.",
             Self::StopNoneNamesNoValue => {

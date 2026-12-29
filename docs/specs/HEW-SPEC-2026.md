@@ -7706,8 +7706,9 @@ fn main() {
     holds at once. A start beyond it is refused with `StartError.Full`.
     Without the clause the set has no count limit; the supervisor's memory
     is its bound.
-  - `wired_to: { <param>: <sibling>, ... }` (optional) — passes a sibling
-    child's handle to this child's init param.
+  - `wired_to: { <key>: <sibling>, ... }` (optional) — passes a sibling
+    child's handle to a field or `init` parameter of this child. A key written
+    alone names a sibling of the same name.
 - Child actor types must be declared before the supervisor.
 
 Each supervisor field and each child clause may appear only once.
@@ -7719,12 +7720,12 @@ a zero maximum refuses all starts. The compiler checks constant bounds.
 An invalid computed restart budget, window or set size fails construction
 before any child starts.
 
-**Sibling wiring (normative).** A `wired_to` key names an actor init
-parameter; its value names a sibling declared in the same supervisor.
+**Sibling wiring (normative).** A `wired_to` key is a spawn key
+of the child's actor, a state field or an `init` parameter; its value names a sibling declared in the same supervisor.
 Explicit keys, wired keys and defaults together bind the ordinary actor
 construction arguments. A key cannot be supplied twice, including once
 explicitly and once through wiring. The sibling's complete instantiated role
-type must match the parameter type. Unknown names, self-wiring and dependency
+type must match the key's type. Unknown names, self-wiring and dependency
 cycles are compile-time errors.
 
 Children start after their wired prerequisites, with declaration order breaking

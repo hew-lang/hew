@@ -1,0 +1,93 @@
+// `wired_to` fills a plain spawn field the way it fills an `init` parameter:
+// at first construction, for each member of a set, and again after a restart.
+actor Counter {
+    var hits: i64;
+    receive fn hit() -> i64 {
+        hits += 1;
+        hits
+    }
+    receive fn fail() {
+        panic("counter failed");
+    }
+}
+
+actor Holder<T> {
+    let value: T;
+    receive fn get() -> T {
+        value
+    }
+}
+
+actor Front {
+    let counter: Counter;
+    let label: string;
+    receive fn tap() -> string {
+        f"{label} {counter.hit().expect("hit")}"
+    }
+    receive fn fail() {
+        panic("front failed");
+    }
+}
+
+// A field and an `init` parameter, both wired.
+actor Pair<T> {
+    let holder: Holder<T>;
+    let label: string;
+    init(counter: Counter) {
+        label = f"first hit {counter.hit().expect("hit")}";
+    }
+    receive fn read() -> T {
+        holder.get().expect("get")
+    }
+    receive fn name() -> string {
+        label
+    }
+}
+
+actor Job {
+    let counter: Counter;
+    let id: i64;
+    receive fn run() -> string {
+        f"job {id} hit {counter.hit().expect("hit")}"
+    }
+}
+
+actor Pool {
+    let jobs: Children<Job>;
+    receive fn size() -> i64 {
+        jobs.len()
+    }
+}
+
+supervisor App<T>(seed: T) {
+    strategy: one_for_one;
+    intensity: 5 within 10s;
+
+    child pool: Pool wired_to: { jobs };
+    child front: Front { label: "front" } wired_to: { counter };
+    child pair: Pair<T> wired_to: { holder, counter: spare };
+    children jobs: Job restart: temporary wired_to: { counter };
+    child counter: Counter { hits: 0 };
+    child spare: Counter { hits: 40 };
+    child holder: Holder<T> { value: seed };
+}
+
+fn main() {
+    let app = spawn App<string> { seed: "seed" };
+    println(app.front.tap().expect("tap"));
+    println(app.pair.name().expect("name"));
+    println(app.pair.read().expect("read"));
+    let one = (spawn app.jobs { id: 1 }).expect("start");
+    println(one.run().expect("run"));
+    println(app.pool.size().expect("size"));
+    let front = app.front;
+    let _ = front.fail();
+    restarted(front);
+    println(app.front.tap().expect("tap"));
+
+    // The field follows its sibling's restart too.
+    let counter = app.counter;
+    let _ = counter.fail();
+    restarted(counter);
+    println(app.front.tap().expect("tap"));
+}

@@ -124,9 +124,10 @@ pub(super) enum Place {
 }
 
 impl Place {
-    /// Whether an identifier here can name an item or a member.
-    pub(super) fn can_name_item(self) -> bool {
-        self != Place::WiredKey
+    /// Whether an identifier here can name an item or a member. Of those, a
+    /// wired key names only a `state_field`.
+    pub(super) fn can_name_item(self, state_field: bool) -> bool {
+        self != Place::WiredKey || state_field
     }
 
     /// Whether an identifier here can name a local. `parameter` is set when
@@ -156,7 +157,7 @@ pub(super) fn runtime_callees(doc: &DocumentState) -> HashSet<usize> {
 }
 
 /// Whether an identifier is a key of a supervisor child's `wired_to`, which
-/// names a parameter that constructs the child.
+/// names a field or a parameter that constructs the child.
 fn wires_a_child(doc: &DocumentState, span: OffsetSpan) -> bool {
     let name = &doc.source[span.start..span.end];
     doc.parse_result.program.items.iter().any(|(item, whole)| {

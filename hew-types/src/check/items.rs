@@ -895,6 +895,18 @@ impl Checker {
             .cloned()
             .unwrap_or_default();
         for (key, sibling) in bindings {
+            if !self.takes_spawn_key(identity, &key) {
+                let at = child
+                    .wired_to
+                    .iter()
+                    .flatten()
+                    .position(|(written, _)| *written == key)
+                    .and_then(|index| child.wired_labels.get(index))
+                    .map_or(&child.span, |label| &label.span);
+                self.report_error(TypeErrorKind::SupervisorError { subkind: SupervisorErrorKind::WiredToTypeMismatch }, at,
+                format!("E_SUPERVISOR_WIRED_TO_TYPE_MISMATCH: `{identity}` has no spawn field or `init` parameter `{key}`"));
+                continue;
+            }
             let target = &sd.children[sibling];
             let sibling_ty = self
                 .expr_types
@@ -906,13 +918,6 @@ impl Checker {
             } else {
                 sibling_ty
             };
-            if !self
-                .constructor_signature(identity)
-                .is_some_and(|signature| signature.param_names.contains(&key))
-            {
-                self.report_error(TypeErrorKind::SupervisorError { subkind: SupervisorErrorKind::WiredToTypeMismatch }, &child.span,
-                format!("E_SUPERVISOR_WIRED_TO_TYPE_MISMATCH: `{identity}.init` has no parameter `{key}`"));
-            }
             typed_arguments.insert(args.len(), sibling_ty);
             args.push((
                 Ident::new(&key),
@@ -978,6 +983,18 @@ impl Checker {
             }
         }
         handle
+    }
+
+    /// Whether a spawn of `identity` can name `key`. A field `init` sets is
+    /// named here too, because the spawn rules explain that refusal.
+    fn takes_spawn_key(&self, identity: &str, key: &str) -> bool {
+        self.actor_spawn_args
+            .get(identity)
+            .is_some_and(|keys| keys.iter().any(|known| known.name.as_str() == key))
+            || self
+                .actor_deferred_fields
+                .get(identity)
+                .is_some_and(|fields| fields.iter().any(|field| field == key))
     }
 
     /// A restart retains the actual argument values. The declaration must

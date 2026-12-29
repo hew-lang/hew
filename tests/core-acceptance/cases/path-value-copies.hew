@@ -32,6 +32,18 @@ fn main() -> i64 {
         if path.dirname("\\\\server\\share\\node.key") != "\\\\server\\share\\" {
             return 7;
         }
+        if path.dirname("//server/share/node.key") != "//server/share/" || path.dirname("\\/server/share\\node.key") != "\\/server/share\\" {
+            return 10;
+        }
+        if path.dirname("\\\\\\") != "\\" || path.dirname("\\/\\/") != "\\" || path.basename("\\\\\\") != "" {
+            return 11;
+        }
+        if path.dirname("C:\\folder\\/\\") != "C:\\" || path.basename("C:/folder\\name.key/\\") != "name.key" {
+            return 12;
+        }
+        if path.join("C:\\folder", "///node.key") != "C:///node.key" || path.join("C:\\folder", "\\/server/share") != "\\/server/share" {
+            return 13;
+        }
     } else {
         if path.basename("a\\b.key") != "a\\b.key" || path.dirname("a\\b.key") != "" {
             return 8;

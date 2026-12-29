@@ -155,8 +155,8 @@ gh workflow run nightly-macos-windows.yml --ref BRANCH \
   line under `### Changed (breaking)` in `changes/<topic>.md`.
   Adding a variant to a public enum counts.
 - **Changelog:** a change a Hew user can see gets an entry in
-  `changes/<topic>.md`, never in CHANGELOG.md or BREAKING.md directly. See
-  [changes/README.md](changes/README.md).
+  `changes/<topic>.md`, not in CHANGELOG.md or BREAKING.md directly, except
+  on a release's fix branch. See [changes/README.md](changes/README.md).
 - **Diagnostics:** wording is user-facing; update the spec and guide where
   they quote it, and keep `make spec-tables-check` passing.
 - **Toolchain pins:** edit `llvm-version.env`, `rust-toolchain.toml` or

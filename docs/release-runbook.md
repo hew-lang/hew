@@ -291,15 +291,17 @@ exact candidate commit. Preserve a completed check's evidence while its inputs r
 Once a minor release has a published candidate, `main` moves on to the next
 minor and the release finishes on its own branch.
 
-1. Fold first. One pull request to `main` moves the `[Unreleased]` entries in
-   `CHANGELOG.md` under the next candidate's heading (for example
-   `## [0.15.0-rc2]`) and leaves an empty `[Unreleased]` for the next minor.
-   `BREAKING.md` entries already go straight into `## Hew X.Y.0`.
+1. Fold first. One pull request to `main` runs `make changes`, then moves the
+   `[Unreleased]` entries in `CHANGELOG.md` under the next candidate's heading
+   (for example `## [0.15.0-rc2]`) and the `## Unreleased` entries in
+   `BREAKING.md` into `## Hew X.Y.0`. It leaves `changes/` and `[Unreleased]`
+   empty for the next minor.
 2. Cut `vX.Y.Z-fixes` from that commit. Don't name it `release/**` or
    `release-*`: every push to those runs the release gate, the release dry run
    and complete CI.
-3. Fixes for the release open against `vX.Y.Z-fixes`, and their changelog
-   entries go under the candidate's heading. The branch has no protection, so
+3. Fixes for the release open against `vX.Y.Z-fixes`, and their entries go
+   straight into `CHANGELOG.md` under the candidate's heading and into
+   `BREAKING.md`, not into `changes/`. The branch has no protection, so
    merge only with a clean review and green complete CI on the exact head,
    through `gh api -X PUT repos/hew-lang/hew/pulls/N/merge -f sha=<head>
 -f merge_method=squash`. Don't arm auto-merge there. After each merge, run

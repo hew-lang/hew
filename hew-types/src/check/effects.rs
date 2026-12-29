@@ -1856,6 +1856,51 @@ impl Checker {
         }
     }
 
+    /// Refuse each function whose recursion has more instances than the
+    /// effect solver follows. A closure or generator body is reported at the
+    /// function that holds it.
+    fn report_crowded_recursion(&mut self, graph: &EffectGraph, crowded: Vec<EffectBody>) {
+        let mut reported = HashSet::new();
+        for mut body in crowded {
+            let declaration = loop {
+                match &body {
+                    EffectBody::Declaration(id) | EffectBody::Generator(id) => break Some(*id),
+                    EffectBody::Closure(site) | EffectBody::GeneratorBlock(site) => {
+                        match graph.expression_owners.get(site) {
+                            Some(owner) if *owner != body => body = owner.clone(),
+                            _ => break None,
+                        }
+                    }
+                }
+            };
+            let Some(declaration) = declaration.filter(|id| reported.insert(*id)) else {
+                continue;
+            };
+            let Some((span, module)) = self.fn_def_spans.get(self.defs.path(declaration)).cloned()
+            else {
+                continue;
+            };
+            let name = self.defs.callable_diagnostic_path(declaration);
+            let mut error = crate::error::TypeError::new(
+                crate::error::TypeErrorKind::SpecializationLimit,
+                span,
+                format!(
+                    "E_LIMIT_SPECIALIZATION: the recursion through `{name}` passes its type \
+                     arguments on in too many orders to check"
+                ),
+            )
+            .with_suggestion(
+                "keep the arguments in one order at each recursive call, or move them \
+                 instead of passing copies such as `a.clone()`"
+                    .to_string(),
+            );
+            if let Some(module) = module {
+                error = error.with_source_module(module);
+            }
+            self.errors.push(error);
+        }
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "Resolve the effect fixed point and report its source obligations in one pass"
@@ -1943,6 +1988,7 @@ impl Checker {
                 }
             })
             .collect();
+        let crowded = solver.crowded_bodies();
         if self.finalization_memo.is_recording() {
             let mut settled: HashSet<EffectBody> = graph.bodies.keys().cloned().collect();
             settled.extend(graph.calls.values().filter_map(|call| call.owner.clone()));
@@ -1966,6 +2012,7 @@ impl Checker {
         } else {
             drop(solver);
         }
+        self.report_crowded_recursion(&graph, crowded);
         let mut output = SuspensionEffects {
             nonwaiting_generators,
             send_obligations: graph.send_obligations.clone(),

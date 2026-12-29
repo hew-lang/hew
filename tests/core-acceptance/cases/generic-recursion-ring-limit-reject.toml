@@ -1,0 +1,42 @@
+[[case]]
+id = "generic-recursion-ring-limit-reject"
+intent = "A ring of nine generic functions that pass their type arguments on in two orders each is refused at each function that passes the instance limit."
+source = "cases/generic-recursion-ring-limit-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 120
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 19
+column = 1
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 26
+column = 1
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 33
+column = 1
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 40
+column = 1
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 47
+column = 1
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 54
+column = 1
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 61
+column = 1

@@ -38,6 +38,18 @@ pub(in crate::check) fn contains_type(ty: &Ty, needle: &Ty) -> bool {
 /// same body before it counts as polymorphic recursion.
 const MAX_INSTANCE_GROWTH: usize = 4;
 
+/// The instances of one body that are solved. A recursion that passes its
+/// type arguments on in several orders, each call with values of its own,
+/// has an instance for every path through it, and solving them all takes
+/// the machine's memory. Past this many the function is refused, and the
+/// calls of further instances are not followed.
+///
+/// The largest count in the standard library, the examples and the
+/// acceptance cases is 1,465, and a function refused here costs about 6 kB
+/// an instance. Solving such a recursion once for each order of its type
+/// arguments would need no limit; that bound replaces this one.
+const MAX_BODY_INSTANCES: usize = 4096;
+
 /// The instances on refused chains whose search for the specialization
 /// bound is kept. Past it, an instance is solved in full.
 const MAX_BOUND_SEARCH: usize = 1024;
@@ -434,6 +446,8 @@ struct Node {
     witness: Option<String>,
     parent: Option<usize>,
     expanding: bool,
+    /// The body already has as many instances as are solved.
+    crowded: bool,
     /// The instance is solved in the context-free value environment.
     widened: bool,
     /// The size of the instance's arguments.
@@ -496,7 +510,7 @@ pub(super) struct EffectProgress {
     parameters: HashMap<EffectBody, Parameters>,
     value_parameters: HashSet<EffectBody>,
     identities: HashMap<Instance, usize>,
-    body_instances: HashSet<(EffectBody, bool, EffectScope)>,
+    body_instances: HashMap<(EffectBody, bool, EffectScope), usize>,
     instances: Vec<Instance>,
     nodes: Vec<Node>,
     values: OriginEnvironments,
@@ -527,7 +541,7 @@ pub(super) struct EffectSolver<'a> {
     parameters: HashMap<EffectBody, Parameters>,
     value_parameters: HashSet<EffectBody>,
     identities: HashMap<Instance, usize>,
-    body_instances: HashSet<(EffectBody, bool, EffectScope)>,
+    body_instances: HashMap<(EffectBody, bool, EffectScope), usize>,
     instances: Vec<Instance>,
     nodes: Vec<Node>,
     expanded: usize,
@@ -538,6 +552,8 @@ pub(super) struct EffectSolver<'a> {
     reaching: RefCell<HashMap<(crate::DefId, Arguments), bool>>,
     /// The instances that construct each obligation's owner, once asked for.
     constructed: Option<super::ConstructionContexts>,
+    /// The bodies that reached `MAX_BODY_INSTANCES` in this run.
+    crowded: Vec<EffectBody>,
 }
 
 impl<'a> EffectSolver<'a> {
@@ -554,7 +570,7 @@ impl<'a> EffectSolver<'a> {
                 parameters: HashMap::new(),
                 value_parameters: HashSet::new(),
                 identities: HashMap::new(),
-                body_instances: HashSet::new(),
+                body_instances: HashMap::new(),
                 instances: Vec::new(),
                 nodes: Vec::new(),
                 values,
@@ -585,6 +601,13 @@ impl<'a> EffectSolver<'a> {
     }
 
     /// The owned answers so far, for a checkpoint to share with its roots.
+    /// The bodies with more instances than are solved, in source order.
+    pub(super) fn crowded_bodies(&self) -> Vec<EffectBody> {
+        let mut bodies = self.crowded.clone();
+        bodies.sort_by_key(body_order);
+        bodies
+    }
+
     pub(super) fn into_progress(self) -> EffectProgress {
         debug_assert!(self.changed.is_empty() && self.expanded == self.nodes.len());
         EffectProgress {
@@ -658,6 +681,7 @@ impl<'a> EffectSolver<'a> {
             values: RefCell::new(values),
             reaching: RefCell::default(),
             constructed: None,
+            crowded: Vec::new(),
         };
         // Seed roots before answering any query, so hash-map iteration cannot
         // change which suspending dependency supplies a diagnostic witness.
@@ -839,10 +863,16 @@ impl<'a> EffectSolver<'a> {
         if let Some(id) = self.identities.get(&instance) {
             return *id;
         }
-        let repeated =
-            !self
-                .body_instances
-                .insert((instance.body.clone(), instance.unknown, instance.scope));
+        let solved = self
+            .body_instances
+            .entry((instance.body.clone(), instance.unknown, instance.scope))
+            .or_default();
+        let repeated = *solved > 0;
+        let crowded = *solved >= MAX_BODY_INSTANCES;
+        if *solved == MAX_BODY_INSTANCES {
+            self.crowded.push(instance.body.clone());
+        }
+        *solved += 1;
         let mut ancestor = if repeated && (!instance.arguments.is_empty() || instance.values != 0) {
             parent
         } else {
@@ -910,6 +940,7 @@ impl<'a> EffectSolver<'a> {
         self.nodes.push(Node {
             parent,
             expanding,
+            crowded,
             widened,
             size,
             ..Node::default()
@@ -968,6 +999,12 @@ impl<'a> EffectSolver<'a> {
                     id,
                     "generic recursion with growing type arguments".to_string(),
                 );
+                continue;
+            }
+            if self.nodes[id].crowded {
+                // The program is refused; its other diagnostics stay sound
+                // with a conservative effect here.
+                self.mark(id, "generic recursion with too many instances".to_string());
                 continue;
             }
             let instance = self.instances[id].clone();

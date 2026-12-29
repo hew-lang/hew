@@ -60,6 +60,13 @@
 - A generic function that forks a block over a generator holding a value of
   its type parameter, as in `fork { g.next() }`, is refused in each instance
   whose type is not `Send`, such as an `Rc`. It compiled before.
+- A generic function whose recursion passes its type arguments on in many
+  orders, each call with fresh copies, is refused with
+  `E_LIMIT_SPECIALIZATION` once one function has more than 4,096 instances
+  to check. Release candidate 1 ran out of memory on most such programs and
+  accepted a few; 0.14.0 accepted them without checking every instance.
+  Keep the arguments in one order at each recursive call, or move them
+  instead of passing copies such as `a.clone()`.
 
 ### Fixed
 

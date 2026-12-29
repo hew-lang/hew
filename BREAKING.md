@@ -210,6 +210,17 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   }
   ```
 
+- **Generic recursion that reorders its type arguments has an instance
+  limit.** A function such as
+  `fn drain<A, B, C, D>(a: A, b: B, c: C, d: D, n: i64)` that holds a
+  generator and calls itself twice, as `drain(b.clone(), c.clone(),
+d.clone(), a.clone(), n - 1)` and `drain(b.clone(), a.clone(), c.clone(),
+d.clone(), n - 1)`, has an instance to check for every path through its
+  calls. Past 4,096 instances of one function it is refused with
+  `E_LIMIT_SPECIALIZATION`. Keep the arguments in one order at each
+  recursive call, or move them instead of passing copies:
+  `drain(b, c, d, a, n - 1)`.
+
 - **Generic recursion is checked in every instance it builds.** A generic
   function that calls itself, directly or through another function, is
   checked for `Send` and for waiting in each instance. A function declared as

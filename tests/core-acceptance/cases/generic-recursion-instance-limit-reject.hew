@@ -1,0 +1,17 @@
+// `drain` calls itself twice with its arguments in different orders, each a
+// fresh copy, and holds a generator. The orders it reaches have more
+// instances than the checker follows, so the function is refused.
+fn drain<A: Clone, B: Clone, C: Clone, D: Clone>(a: A, b: B, c: C, d: D, n: i64) -> i64 {
+    var total: i64 = 0;
+    let head = a.clone();
+    for v in gen { let _keep = head; yield 1; } { total += v; }
+    if n > 0 {
+        total += drain(b.clone(), c.clone(), d.clone(), a.clone(), n - 1);
+        total += drain(b.clone(), a.clone(), c.clone(), d.clone(), n - 1);
+    }
+    total
+}
+
+fn main() {
+    println(drain(1, "two", 3.0, true, 2));
+}

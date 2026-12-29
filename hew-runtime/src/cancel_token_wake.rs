@@ -271,6 +271,35 @@ mod tests {
         }
     }
 
+    /// The last release of a child waits for its parent's lock to leave the
+    /// list. A sweep that holds the lock then must not take the child back.
+    #[test]
+    fn a_sweep_passes_over_a_child_that_is_being_released() {
+        // SAFETY: this test owns both tokens; the child stays allocated until
+        // it has left the list, which needs the lock held here.
+        unsafe {
+            let parent = hew_cancel_token_new_child(std::ptr::null_mut());
+            let child = hew_cancel_token_new_child(parent);
+            let below = (*parent).below.lock();
+            let address = child as usize;
+            let release = std::thread::spawn(move || {
+                // SAFETY: the test hands this thread the only reference.
+                hew_cancel_token_release(address as *mut HewCancellationToken);
+            });
+            while (*child).refs.load(Ordering::Acquire) != 0 {
+                std::thread::yield_now();
+            }
+            assert_eq!(below.first_child, child);
+            let mut sweep = crate::cancel_token::Sweep::default();
+            sweep.visit(&below);
+            assert!(sweep.pending.is_empty());
+            drop(below);
+            release.join().unwrap();
+            assert!((*parent).below.lock().first_child.is_null());
+            hew_cancel_token_release(parent);
+        }
+    }
+
     #[test]
     fn a_subscriber_is_not_registered_with_its_ancestors() {
         let (ready, waker) = Readiness::new();

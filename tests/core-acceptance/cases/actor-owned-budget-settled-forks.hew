@@ -1,0 +1,48 @@
+// Forks that finish inside a long-running handler must stop charging the
+// actor's heap once they settle: an awaited task, a discarded string result
+// and a discarded actor call each run 3000 times within a small budget. Every
+// 20 rounds the handler calls the counter itself; its mailbox is FIFO, so the
+// reply means every earlier discarded call has been served. That bounds the
+// calls still in flight, which the budget charges while they run, so the case
+// does not depend on how fast the counter keeps up.
+fn step(x: i64) -> i64 { x % 3 }
+
+fn label(x: i64) -> string { f"item {x}" }
+
+actor Counter {
+    var n: i64 = 0;
+    receive fn bump() -> i64 { n += 1; n }
+}
+
+#[max_heap(4096)]
+actor Forker {
+    receive fn run(counter: Counter, rounds: i64) -> i64 {
+        var i: i64 = 0;
+        var total: i64 = 0;
+        while i < rounds {
+            let task = fork step(i);
+            total += await task;
+            let _ = fork label(i);
+            let _ = fork counter.bump();
+            if i % 20 == 0 {
+                let _ = counter.bump();
+            }
+            i += 1;
+        }
+        total
+    }
+}
+
+fn main() -> i64 {
+    let counter = spawn Counter;
+    let forker = spawn Forker;
+    match forker.run(counter, 3000) {
+        .Ok(total) => println(total),
+        .Err(_) => return 1,
+    }
+    stop(forker);
+    stop(counter);
+    stopped(forker);
+    stopped(counter);
+    0
+}

@@ -65,8 +65,15 @@ pub(super) struct CheckedTaskState {
     result: *mut c_void,
     initialized: bool,
     started: bool,
+    /// The invocation has written its outcome and stopped touching its
+    /// result; completion may still be on its way.
+    finished: bool,
     completed: bool,
     taken: bool,
+    /// The source handle, or the await that consumed it, is live. A finished
+    /// child without one settles: its result is released and it leaves its
+    /// scope.
+    held: bool,
     status: i32,
     fault: *mut HewFault,
     order: u64,
@@ -146,7 +153,13 @@ impl Drop for HewCheckedTaskWait {
             unsafe { release_account(self.task) };
         }
         // SAFETY: this operation owns one task reference independently of scope.
-        unsafe { release_task_ref(self.task) };
+        unsafe {
+            if self.owns_account_edge {
+                release_holder(self.task);
+            } else {
+                release_task_ref(self.task);
+            }
+        }
     }
 }
 
@@ -214,17 +227,65 @@ unsafe fn checked<'a>(task: *mut HewTask) -> &'a Mutex<CheckedTaskState> {
         .expect("checked task contract")
 }
 
-unsafe fn complete(task: *mut HewTask, status: i32, fault: *mut HewFault) {
-    // SAFETY: the executor retains its task until after frame destruction.
+/// Record a finished invocation's outcome and, if its handle is already gone,
+/// release its result before the invocation ends: the child disposes of its
+/// own result as its last act, and its scope's drain still waits for that
+/// close. Returns the release's fault slot when the child settled.
+///
+/// From here on a handle released before completion is reported settles the
+/// child itself, so whichever of the two comes last settles it.
+///
+/// # Safety
+/// The executor retains the task and its live invocation, which has finished
+/// with `status` and written any value.
+pub(super) unsafe fn release_discarded(
+    task: *mut HewTask,
+    status: i32,
+    invocation: *mut HewCoroState,
+) -> Option<*mut HewFault> {
+    // SAFETY: the executor retains its task.
     unsafe {
-        let (waiters, failed_scope) = {
+        {
             let mut state = checked(task).lock_or_recover();
             if status == 0 && state.layout.is_null() {
                 std::process::abort();
             }
             state.initialized = status == 0;
-            state.fault = fault;
             state.status = status;
+            state.finished = true;
+            if state.held || status != 0 {
+                return None;
+            }
+        }
+        let mut claimed = claim(task)?;
+        // The close runs as the child's own code, so what it allocates is
+        // owned where the child's allocations are.
+        let previous = crate::turn_poll::publish_invocation(invocation);
+        let fault = release_claimed(&mut claimed);
+        crate::turn_poll::publish_invocation(previous);
+        Some(fault)
+    }
+}
+
+unsafe fn complete(
+    task: *mut HewTask,
+    status: i32,
+    fault: *mut HewFault,
+    discarded: Option<*mut HewFault>,
+) {
+    // SAFETY: the executor retains its task until after frame destruction.
+    unsafe {
+        // The outcome is already recorded; a handle released since may have
+        // settled the child and taken it out of its scope.
+        checked(task).lock_or_recover().fault = fault;
+        let (waiters, failed_scope, owned) = {
+            // The scope outlives every child that has not reported completion.
+            let mut children = discarded.map(|cleanup| {
+                let mut children = (*(*task).scope).children.lock_or_recover();
+                children.cleanup_fault = hew_fault_combine(children.cleanup_fault, cleanup);
+                children
+            });
+            let mut state = checked(task).lock_or_recover();
             state.completed = true;
             state.order = COMPLETION_ORDER.fetch_add(1, Ordering::Relaxed);
             let failed_scope = if status != 0
@@ -238,8 +299,17 @@ unsafe fn complete(task: *mut HewTask, status: i32, fault: *mut HewFault) {
             } else {
                 None
             };
-            (state.waiters.take(), failed_scope)
+            let waiters = state.waiters.take();
+            drop(state);
+            let owned = children
+                .as_mut()
+                .is_some_and(|children| leave_scope(children, task));
+            (waiters, failed_scope, owned)
         };
+        if owned {
+            // The scope's reference; the executor still retains its own.
+            release_task_ref(task);
+        }
         if let Some(token) = failed_scope {
             hew_cancel_token_cancel(token, crate::fault::CHILD_FAULT_CANCELS_SCOPE);
             super::hew_cancel_token_release(token);
@@ -266,7 +336,11 @@ pub unsafe extern "C" fn hew_checked_scope_new(
     // SAFETY: constructor takes a reference to the caller's live parent token.
     let cancel_token = unsafe { hew_cancel_token_new_child(parent) };
     Box::into_raw(Box::new(HewTaskScope {
-        tasks: ptr::null_mut(),
+        children: std::sync::Mutex::new(super::ScopeChildren {
+            head: ptr::null_mut(),
+            draining: false,
+            cleanup_fault: ptr::null_mut(),
+        }),
         cancel_token,
         checked_deadline: ptr::null_mut(),
         actor_turn: crate::owned_value_budget::transfer::current_binding().map_or(
@@ -514,7 +588,9 @@ pub unsafe extern "C" fn hew_managed_visit_task_scope(
                 (*scope).rc_owner = binding.rc_owner;
             }
         }
-        let mut task = (*scope).tasks;
+        // A finished child can leave the list from its worker during the walk.
+        let children = (*scope).children.lock_or_recover();
+        let mut task = children.head;
         while !task.is_null() {
             let status = hew_managed_visit_task(ptr::from_ref(&task).cast(), visitor);
             if status != 0 {
@@ -570,8 +646,10 @@ unsafe fn spawn_invocation(
             result: result.cast(),
             initialized: false,
             started: false,
+            finished: false,
             completed: false,
             taken: false,
+            held: true,
             status: 0,
             fault: ptr::null_mut(),
             order: 0,
@@ -925,7 +1003,9 @@ pub unsafe extern "C" fn hew_checked_scope_wait_new(
     let mut tasks = Vec::new();
     // SAFETY: the exclusively accessed scope retains every listed task.
     unsafe {
-        let mut task = (*scope).tasks;
+        let mut children = (*scope).children.lock_or_recover();
+        children.draining = true;
+        let mut task = children.head;
         while !task.is_null() {
             retain(task);
             tasks.push(HewCheckedTaskWait::new(task, waker, false));
@@ -1098,7 +1178,12 @@ pub unsafe extern "C-unwind" fn hew_checked_scope_wait_status(
         if !done {
             return PENDING;
         }
-        close.fault = (*driver).take_fault();
+        // Results released before the drain report their faults with its own.
+        let settled = std::mem::replace(
+            &mut (*wait.scope).children.lock_or_recover().cleanup_fault,
+            ptr::null_mut(),
+        );
+        close.fault = hew_fault_combine(settled, (*driver).take_fault());
         close.complete = true;
     }
     READY
@@ -1221,6 +1306,113 @@ pub unsafe extern "C" fn hew_checked_scope_wait_free(wait: *mut HewCheckedScopeW
     }
 }
 
+/// A finished child's discarded result, claimed for release by whoever saw
+/// the child settle.
+struct Claimed {
+    release: Option<(*mut c_void, HewValueLayout)>,
+    value_owner: Option<crate::owned_value_budget::ValueOwner>,
+}
+
+/// Claim a completed child's discarded result if nothing else can still take
+/// it or report it: no fault, and a release that cannot suspend. Returns
+/// `None` when the child must stay for its scope's drain.
+///
+/// # Safety
+/// The caller retains the task, whose outcome is written and whose holders
+/// are gone.
+unsafe fn claim(task: *mut HewTask) -> Option<Claimed> {
+    // SAFETY: the caller retains this task.
+    let mut state = unsafe { checked(task) }.lock_or_recover();
+    if !state.taken && state.status != 0 {
+        return None;
+    }
+    let mut release = None;
+    if state.initialized && !state.taken {
+        // SAFETY: a task completed with a value has its generated result layout.
+        let layout = unsafe { *state.layout };
+        if layout.release_start.is_some() {
+            return None;
+        }
+        if layout.drop_fn.is_some() {
+            release = Some((state.result, layout));
+        }
+    }
+    state.taken = true;
+    state.initialized = false;
+    Some(Claimed {
+        release,
+        value_owner: state.value_owner.clone(),
+    })
+}
+
+/// Take a settled child out of its scope unless a drain already owns it.
+/// Returns whether the caller now owns the scope's reference.
+///
+/// # Safety
+/// `children` is the locked list of the task's scope, which lists the task.
+unsafe fn leave_scope(children: &mut super::ScopeChildren, task: *mut HewTask) -> bool {
+    if children.draining {
+        return false;
+    }
+    // SAFETY: the caller's lock covers the scope's list.
+    unsafe { children.unlink(task) };
+    true
+}
+
+/// Release a claimed result, outside every lock: its `close` is user code.
+///
+/// # Safety
+/// The claim owns its result slot exclusively.
+unsafe fn release_claimed(claimed: &mut Claimed) -> *mut HewFault {
+    let Some((slot, layout)) = claimed.release.take() else {
+        return ptr::null_mut();
+    };
+    crate::release_walker::arm_release_sink();
+    crate::owned_value_budget::with_value_owner(&claimed.value_owner, || {
+        // SAFETY: the claimed result has one owner and its exact layout.
+        unsafe {
+            crate::release_walker::release_now(crate::release_walker::ReleaseItem::Value {
+                slot,
+                layout,
+            });
+        }
+    });
+    crate::release_walker::disarm_release_sink().map_or(ptr::null_mut(), |(_, fault)| fault)
+}
+
+/// Give up the source handle, directly or through the await that consumed it.
+/// A child whose invocation has finished settles here, even before its
+/// completion is reported; a running one settles as it finishes.
+///
+/// # Safety
+/// The caller transfers the handle's task reference. The handle belongs to
+/// its scope's own turn, so the scope is open or has closed and let go of
+/// the task.
+pub(super) unsafe fn release_holder(task: *mut HewTask) {
+    // SAFETY: the caller's reference retains the task, and a non-null scope
+    // is open.
+    unsafe {
+        let settled = {
+            let mut state = checked(task).lock_or_recover();
+            state.held = false;
+            state.finished && !(*task).scope.is_null()
+        };
+        if settled {
+            if let Some(mut claimed) = claim(task) {
+                let fault = release_claimed(&mut claimed);
+                let mut children = (*(*task).scope).children.lock_or_recover();
+                children.cleanup_fault = hew_fault_combine(children.cleanup_fault, fault);
+                let owned = leave_scope(&mut children, task);
+                drop(children);
+                if owned {
+                    release_task_ref(task);
+                }
+            }
+        }
+        release_task_ref(task);
+    }
+}
+
 /// Release the scope's task references after all user frames have stopped.
 /// Worker epilogues retain their own references and never access parent data.
 ///
@@ -1235,15 +1427,22 @@ pub unsafe extern "C" fn hew_checked_scope_close(scope: *mut HewTaskScope) {
     // enclosing source resources can be released.
     // SAFETY: scope retains every task and the completed frames no longer use results.
     unsafe {
-        let mut task = scope.tasks;
+        let children = scope
+            .children
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut task = children.head;
         while !task.is_null() {
             let state = checked(task).lock_or_recover();
             if !state.completed || state.initialized {
                 std::process::abort();
             }
+            drop(state);
+            // A handle released after its scope closes has nothing to settle.
+            (*task).scope = ptr::null_mut();
             task = (*task).next;
         }
-        free_scope_tasks(&mut scope);
+        free_scope_tasks(children);
         if let Some(open) = scope.turn_scopes.as_ref() {
             open.fetch_sub(1, Ordering::Relaxed);
         }

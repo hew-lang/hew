@@ -2169,6 +2169,15 @@ actor Counter {
 
 Reference and assign state fields by bare name — there is no field prefix. State persists across invocations. Keep handler param names distinct from field names (shadowing is an error). Inside an actor body, `self` as a value is the actor's own handle, of type `Self`, which is the actor itself; `self.field` accesses its state.
 
+### Limit an actor's heap with #[max_heap]
+
+`#[max_heap(N)]` on an actor declaration limits the managed values the actor
+owns to `N` bytes: its state, its collections, its temporaries and the values
+held by its tasks, generators and streams. An allocation past the limit faults
+the handler with `HeapExceeded`. A forked call that is still running counts
+against the budget, so an actor that forks calls in a loop should await some of
+them to pace itself.
+
 ### An actor is the type of its handle
 
 ```hew

@@ -656,6 +656,8 @@ interface TaskEntry {
   callable?: VmValue;
   managedLease?: ManagedLease;
   taken?: boolean;
+  /// The open scope that lists this child until it settles.
+  group?: TaskGroup;
   id: string;
   done: boolean;
   finishing: boolean;
@@ -675,6 +677,12 @@ interface TaskEntry {
 interface TaskGroup {
   expiresAt?: number;
   tasks: TaskEntry[];
+  /// The frame whose scope this is, which releases discarded results.
+  owner: Activation;
+  /// Discarded results still being released, which the join waits for.
+  settling: number;
+  /// Faults from results released before the scope closed.
+  cleanupFault: Fault | null;
   changed: Array<() => void>;
   deadline: Fault | null;
   joining: boolean;
@@ -2580,6 +2588,9 @@ class ExecutorV1 {
       case "task_scope.enter": {
         const group: TaskGroup = {
           tasks: [],
+          owner: act,
+          settling: 0,
+          cleanupFault: null,
           changed: [],
           deadline: null,
           joining: false,
@@ -2620,6 +2631,9 @@ class ExecutorV1 {
           },
           () => {
             act.scopes.delete(op.scope);
+            // A join reports the faults it collected; anything after it is
+            // reported with the scope's own exit.
+            if (group) act.fault = combineFaults(act.fault, group.cleanupFault);
             act.context.actor?.budget?.changed();
             for (const task of group?.tasks ?? []) task.scopeAlive = false;
             for (const task of group?.tasks ?? []) this.releaseTaskState(task);
@@ -2717,6 +2731,7 @@ class ExecutorV1 {
           act.managedTypes.get(op.dst),
           true,
         );
+        task.group = group;
         group.tasks.push(task);
         let consumedBox: ManagedLease | undefined;
         let releaseReturn = () => {};
@@ -2735,6 +2750,7 @@ class ExecutorV1 {
               fault = closeFault ?? fault;
             this.settleTask(task, value, fault);
             releaseReturn();
+            this.releaseUnheld(task);
             if (fault && !(fault.kind === "panic" && fault.cancelled)) {
               for (const sibling of group.tasks)
                 if (!sibling.done) sibling.cancel();
@@ -5255,6 +5271,7 @@ class ExecutorV1 {
             task.handles.delete(handle);
             this.managed.retire(handle);
             task.budget?.changed();
+            this.releaseUnheld(task);
             this.releaseTaskState(task);
           },
         );
@@ -5301,20 +5318,38 @@ class ExecutorV1 {
         const mode = term.detail.mode;
         if (mode !== "wait")
           for (const task of group.tasks) if (!task.done) task.cancel();
+        let collected = false;
         const ready = () => {
-          if (group.tasks.some((task) => !task.done)) {
+          if (group.settling || group.tasks.some((task) => !task.done)) {
             this.parkInTurn(act, "join", [], []);
             return;
           }
+          // The join owns every result nobody took. It closes them before it
+          // reports, so a `close` that fails reaches the scope's own fault.
+          if (!collected) {
+            collected = true;
+            for (const task of [...group.tasks])
+              if (task.done && !task.taken && !task.fault && !task.close)
+                this.releaseResult(group, task, () => {});
+            if (group.settling) {
+              this.parkInTurn(act, "join", [], []);
+              return;
+            }
+          }
+          const cleanup = group.cleanupFault;
+          group.cleanupFault = null;
           const failure =
             group.deadline ??
             group.tasks.find(
               (task) =>
                 task.fault &&
                 !(task.fault.kind === "panic" && task.fault.cancelled),
-            )?.fault;
+            )?.fault ??
+            null;
           if (cancellation) {
-            cancel(combineFaults(cancellation, failure ?? null)!);
+            cancel(
+              combineFaults(combineFaults(cancellation, failure), cleanup)!,
+            );
             return;
           }
           if (mode === "propagate_fault") {
@@ -5322,8 +5357,9 @@ class ExecutorV1 {
             // cancellation alone must yield to a descendant's cleanup fault.
             if (act.fault?.kind === "panic" && act.fault.cancelled && failure)
               act.fault = combineFaults(act.fault, failure);
+            act.fault = combineFaults(act.fault, cleanup);
             wake(UNIT);
-          } else wake(UNIT, failure ?? null);
+          } else wake(UNIT, combineFaults(failure, cleanup));
         };
         // Cancellation requests descendant cleanup; it cannot bypass the
         // join barrier and let the parent retire their captured resources.
@@ -6776,6 +6812,7 @@ class ExecutorV1 {
               );
               return;
             }
+            if (owned && task) this.releaseUnheld(task);
             if (task?.close) {
               task.close(next);
               return;
@@ -6935,6 +6972,56 @@ class ExecutorV1 {
         });
     }
     return task;
+  }
+
+  /// Release a finished child that no handle holds and that has no fault for
+  /// its scope to report: its discarded result closes now and it leaves its
+  /// scope. A join already owns every child it found; it waits for a close
+  /// still running and reports a close that fails.
+  private releaseUnheld(task: TaskEntry): void {
+    const group = task.group;
+    if (
+      !group ||
+      group.joining ||
+      !task.done ||
+      task.handles.size ||
+      task.fault ||
+      task.managedType == null
+    )
+      return;
+    task.group = undefined;
+    const index = group.tasks.indexOf(task);
+    if (index >= 0) group.tasks.splice(index, 1);
+    task.scopeAlive = false;
+    this.releaseResult(group, task, () => this.releaseTaskState(task));
+  }
+
+  /// Close a finished child's untaken result for its scope, which reports a
+  /// `close` that fails and waits for one still running.
+  private releaseResult(
+    group: TaskGroup,
+    task: TaskEntry,
+    released: () => void,
+  ): void {
+    const result = task.value;
+    task.value = UNIT;
+    task.taken = true;
+    task.managedResult = undefined;
+    task.managedReply = undefined;
+    group.settling += 1;
+    this.closeValueAsync(
+      result,
+      null,
+      (fault) => {
+        group.cleanupFault = combineFaults(group.cleanupFault, fault);
+        released();
+        group.settling -= 1;
+        if (group.settling === 0)
+          for (const changed of [...group.changed]) changed();
+      },
+      group.owner.context.actor,
+      group.owner.rcOwner,
+    );
   }
 
   private releaseTaskState(task: TaskEntry): void {
@@ -8078,6 +8165,7 @@ class ExecutorV1 {
         task.handles.delete(args[0]!);
         this.managed.retire(args[0]!);
         task.budget?.changed();
+        this.releaseUnheld(task);
         this.releaseTaskState(task);
         return;
       }

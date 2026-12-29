@@ -434,7 +434,7 @@ impl LineBuffer {
 }
 
 // A `Stream<string>` item cannot carry an error, so a line that is not UTF-8
-// faults the reader (HEW-SPEC-2026 §6.4.6).
+// faults the reader (HEW-STD-SPEC §4.4).
 gen fn normalized_lines(consume input: Stream<bytes>) -> string {
     var lines = LineBuffer.new();
     for chunk in input {

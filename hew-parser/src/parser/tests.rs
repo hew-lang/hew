@@ -4834,11 +4834,6 @@ fn wire_and_resource_combined_emits_conflict_diagnostic() {
     );
 }
 
-#[test]
-fn deprecated_attr_on_type_is_accepted() {
-    let result = parse("#[deprecated]\ntype Old {\n    x: int;\n}\n");
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-}
 // ── #[background] attribute tests ─────────────────────────────────────
 
 #[test]

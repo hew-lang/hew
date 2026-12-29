@@ -13,6 +13,8 @@
 
 ### Changed (breaking)
 
+- `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. It was
+  accepted and had no effect. The `deprecated` wire field modifier is unchanged.
 - A trait method with a `where Self: ..` clause can be called through `dyn`
   only when the `dyn` type itself names the bound. A type that does not satisfy
   the clause can become a trait object of the trait again.

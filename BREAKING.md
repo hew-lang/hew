@@ -34,6 +34,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. The compiler
+  accepted it and did nothing with it. Remove it, and say in the type's doc
+  comment what to use instead. The `deprecated` modifier on a wire field is
+  unchanged.
 - **A trait method with a `where Self: ..` clause needs the bound on the `dyn`
   type.** With `fn shout(self) -> i64 where Self: Send;` in `Shout`, calling
   `shout` on a `dyn Shout` is `E_TRAIT_BOUND`, whichever value it holds. Name

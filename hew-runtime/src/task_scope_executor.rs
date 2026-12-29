@@ -1,6 +1,8 @@
 //! Scheduler ownership of one checked task continuation.
 
-use super::{checked, complete, release_task_ref, CheckedTaskInvocation, HewTask};
+use super::{
+    checked, complete, release_discarded, release_task_ref, CheckedTaskInvocation, HewTask,
+};
 use crate::actor_native::wait_graph::{self, TaskWait};
 use crate::cont::{hew_cont_destroy, hew_cont_done, hew_cont_resume};
 use crate::coro_state::{
@@ -353,12 +355,14 @@ impl Driver {
             }
             self.code = None;
             let status = hew_coro_state_private_status(self.state);
+            let discarded = release_discarded(self.task, status, self.state);
             hew_coro_state_free(self.state);
             self.state = ptr::null_mut();
             complete(
                 self.task,
                 status,
                 std::mem::replace(&mut self.fault, ptr::null_mut()),
+                discarded,
             );
             release_task_ref(self.task);
             self.task = ptr::null_mut();

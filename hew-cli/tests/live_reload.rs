@@ -193,7 +193,14 @@ fn an_edit_replaces_code_and_keeps_state() {
     live.wait("hew live: applied Counter.next in");
     // The program's lines and the command's take separate pipes, so lines from
     // before the edit can follow the report. Their counts are far smaller.
-    let next = count(&live.wait("second 1000000"));
+    let limit = Instant::now() + LIMIT;
+    let next = loop {
+        let next = count(&live.wait("second "));
+        if next >= 1_000_000_000 {
+            break next;
+        }
+        assert!(Instant::now() < limit, "still the old handler at {next}");
+    };
     assert!(next % 1_000_000_000 != 0, "{next}");
 }
 

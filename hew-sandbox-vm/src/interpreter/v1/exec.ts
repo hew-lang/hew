@@ -1482,10 +1482,6 @@ class ExecutorV1 {
     meterAllocations(this);
   }
 
-  get remainingAllocation(): number {
-    return this.allocationRemaining;
-  }
-
   chargeAllocation(bytes: number): void {
     this.allocationRemaining -= bytes;
     if (this.allocationRemaining >= 0) return;
@@ -1806,11 +1802,11 @@ class ExecutorV1 {
       },
       (value, type) => {
         const row = this.managed.row(type);
-        // Encoding trees and opaque host providers cannot contain receiving
-        // stream handles. This traversal changes queue ownership only;
-        // their payload accounting keeps its separate canonical visitor.
+        // Encoding trees cannot contain receiving stream handles. This
+        // traversal changes queue ownership only; their payload accounting
+        // keeps its separate canonical visitor.
         return row.kind === "provider" &&
-          ["json", "yaml", "toml", "opaque"].includes(row.provider)
+          ["json", "yaml", "toml"].includes(row.provider)
           ? { identity: value, bytes: 0n, children: [] }
           : this.managedRetained(value, type);
       },

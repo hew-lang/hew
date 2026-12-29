@@ -216,7 +216,28 @@ fn main() {
 }`,
     stdout: "trapped HeapExceeded\n",
   },
-  "a bounded actor with the larger budget stops the run": {
+  "an actor that cannot hold the result faults alone before the run's budget": {
+    source: `#[max_heap(1073741824)]
+actor Large {
+    receive fn grow(count: i64) -> i64 {
+        "ab".repeat(count).len()
+    }
+}
+
+fn main() {
+    println("before");
+    let large = spawn Large;
+    match large.grow(1073741824) {
+        .Err(.Trapped(info)) => println(f"trapped {info.kind:?}"),
+        .Ok(n) => println(f"admitted {n}"),
+        .Err(_) => println("failed otherwise"),
+    }
+    stopped(large);
+    println("main continues");
+}`,
+    stdout: "before\ntrapped HeapExceeded\nmain continues\n",
+  },
+  "a bounded actor that can hold the result stops the run at its budget": {
     options: { allocationBudget: 8 * 1024 * 1024 },
     source: `#[max_heap(1099511627776)]
 actor Large {
@@ -236,7 +257,7 @@ fn main() {
   },
 };
 
-test("repeat refuses by the smaller of the heap and run budgets", async (t) => {
+test("repeat faults an actor that cannot hold it, then charges the run", async (t) => {
   const wasmModule = await loadTestWasm(t);
   globalThis.__hewSandboxCompileToSandboxBytecode =
     wasmModule.compileToSandboxBytecode ??

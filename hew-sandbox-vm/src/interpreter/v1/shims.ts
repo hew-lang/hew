@@ -1,8 +1,4 @@
-import {
-  chargeAllocation,
-  remainingAllocation,
-  SLOT_BYTES,
-} from "../allocation.js";
+import { chargeAllocation, SLOT_BYTES } from "../allocation.js";
 import {
   DIRECTORY_OPERATIONS,
   requiresRoot,
@@ -99,10 +95,11 @@ function repeated(
   if (count <= 0n) return "";
   const bytes = BigInt(source.byteLength) * count;
   if (bytes > NATIVE_MAX_BYTES) throw new HeapExceeded();
+  // An actor that cannot hold the result faults alone, as natively; only a
+  // result it can hold is charged against the run's budget.
   const room = host.actorHeadroom?.();
+  if (room !== undefined && bytes > room) throw new HeapExceeded();
   const length = source.value.length * Number(count);
-  if (room !== undefined && bytes > room && room < remainingAllocation())
-    throw new HeapExceeded();
   chargeAllocation(length);
   if (length > MAX_STRING_LENGTH) chargeAllocation(Number.POSITIVE_INFINITY);
   return source.value.repeat(Number(count));

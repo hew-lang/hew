@@ -17,6 +17,8 @@ realized by its submission export, which borrows the same arguments, and a
 resume adapter that writes its result. The closed Encoding family uses checked exports:
 constructors append a result layout and status pointer, and in-place mutations
 append a status pointer. Their ordinary arguments keep the managed carriers.
+A growth that a heap budget can refuse, such as a protobuf string field, is
+realized by its `_checked` export, which takes the same arguments.
 """
 
 from __future__ import annotations
@@ -165,6 +167,8 @@ def check_signatures(
             continue
         encoding = symbol.startswith(ENCODING_PREFIXES)
         physical = f"{symbol}_checked" if encoding else symbol
+        if physical not in definitions and f"{symbol}_checked" in definitions:
+            physical = f"{symbol}_checked"
         if physical not in definitions and symbol in submissions:
             physical = submissions[symbol]
             result_carrier = None

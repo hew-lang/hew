@@ -2960,3 +2960,96 @@ fn open_wire_enum_matches_native() {
         include_str!("../../tests/vertical-slice/accept/wire_cbor_open_enum.hew"),
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn http_router_matches_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    assert_inline_source_parity(
+        "http_router",
+        include_str!("../../tests/core-acceptance/cases/http-router.hew"),
+    );
+    assert_inline_source_parity(
+        "http_router_edge_cases",
+        r#"
+import std.net.http.router;
+
+fn show(r: router.Router<string>, method: string, target: string) -> string {
+    match r.resolve(method, target) {
+        .Ok(m) => {
+            var out = "ok:" + m.value + "[";
+            for i in 0..m.parameters.len() {
+                if i > 0 {
+                    out = out + ",";
+                }
+                out = out + m.parameters[i].0 + "=" + m.parameters[i].1;
+            }
+            out + "]"
+        }
+        .Err(error) => "err:" + f"{error}",
+    }
+}
+
+fn main() {
+    var r: router.Router<string> = router.new();
+    r.add("POST", "/items/{id}", "post_item").expect("1");
+    r.add("GET", "/items/{id}", "get_item").expect("2");
+    r.add("DELETE", "/items/featured", "del_featured").expect("3");
+    r.add("GET", "/items/featured", "get_featured").expect("4");
+    r.add("GET", "/", "root").expect("5");
+    r.add("GET", "//", "double").expect("6");
+    r.add("GET", "/a//b", "empty_mid").expect("7");
+    r.add("GET", "/trail/", "trail").expect("8");
+    r.add("GET", "/caf%C3%A9", "cafe").expect("9");
+    r.add("GET", "/a%2Fb", "enc_slash").expect("10");
+    r.add("GET", "/users/admin/settings", "admin_settings").expect("11");
+    r.add("GET", "/users/{id}/profile", "user_profile").expect("12");
+    r.add("GET", "/tie/{x}/lit", "tie_param").expect("13");
+    r.add("GET", "/tie/lit/{y}", "tie_lit").expect("14");
+    r.add("GET", "/multi/{a}/{b}", "multi").expect("15");
+
+    for pair in [
+        ("GET", "/"),
+        ("GET", "/?q=1%ZZ"),
+        ("GET", "//"),
+        ("GET", "///"),
+        ("GET", "/a//b"),
+        ("GET", "/trail/"),
+        ("GET", "?a=1"),
+        ("GET", "/#frag"),
+        ("GET", "/items/42?a=1#frag"),
+        ("GET", "/a b#frag"),
+        ("GET", "/%ZZ#frag"),
+        ("GET", "/a%2Fb"),
+        ("GET", "/a/b"),
+        ("GET", "/items/a%2Fb"),
+        ("GET", "/items/a%00b"),
+        ("GET", "/%ZZ/a b"),
+        ("GET", "/a b/%ZZ"),
+        ("GET", "/a%ZZ b"),
+        ("GET", "/items/%FF"),
+        ("GET", "/items/%C3%28"),
+        ("GET", "/items/%E2%82%AC"),
+        ("GET", "/café"),
+        ("GET", "/caf%C3%A9"),
+        ("GET", "/items/日本語?q=1"),
+        ("GET", "/multi/a%2Db/c%2Dd"),
+        ("GET", "/no/such/%ZZ"),
+        ("PUT", "/items/featured"),
+        ("PUT", "/items/42"),
+        ("GET", "/users/admin/profile"),
+        ("GET", "/tie/lit/lit"),
+    ] {
+        println(show(r, pair.0, pair.1));
+    }
+
+    var big: router.Router<i64> = router.new();
+    for i in 0..25 {
+        big.add("GET", f"/api/v2/svc-{i}" + "/{id}", i).expect("big");
+    }
+    println(f"{big.resolve("GET", "/api/v2/svc-24/ok%20go?x=1").expect("last").value}");
+}
+"#,
+    );
+}

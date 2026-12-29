@@ -23,8 +23,8 @@ from statistics import median
 WEIGHTS = Path(__file__).with_name("ci-shards.json")
 WASI = "hew-cli::wasi_run_e2e"
 LSP = "hew-cli::lsp_protocol"
-# Each nextest runner spends about two minutes on setup.
-SHARD_SECONDS = 480
+# Each nextest runner spends about three minutes on setup.
+SHARD_SECONDS = 300
 MAX_SHARDS = 8
 PASS = re.compile(r"PASS\s+\[\s*([\d.]+)s\] \( *\d+/\d+\) (\S+) (.+)")
 

@@ -1058,6 +1058,14 @@ impl std::fmt::Display for Token<'_> {
 // `Token::keyword_category()`, `Token::is_keyword()` and `KEYWORDS`.
 // `cargo xtask syntax-data` exports the table to `docs/syntax-data.json`.
 
+/// The keywords the language still uses, for editors to offer.
+pub fn current_keywords() -> impl Iterator<Item = &'static str> {
+    KEYWORDS
+        .iter()
+        .filter(|(_, category)| *category != KeywordCategory::Retired)
+        .map(|(keyword, _)| *keyword)
+}
+
 /// What a keyword is for. Editors scope whole categories, so each category is
 /// the finest split any editor grammar needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -103,6 +103,8 @@ const BACKEND: &[Lane] = &[Acceptance, Suites, Asan, Arm64, RuntimeChecks];
 const SHARED: &[Lane] = &[Acceptance, Suites, Corpus, Docs, Asan, Arm64, RuntimeChecks];
 /// Crates whose tests read the shared Hew sources.
 const SOURCE_READERS: Tests = Tests::Filter("rdeps(hew-types)");
+/// The planner's own tests.
+const PLANNER: Tests = Tests::Filter("package(hew-testutil)");
 /// Crates that build from the lists of runtime exports.
 const EXPORT_READERS: Tests = Tests::Filter("package(hew-types) | package(hew-mir)");
 
@@ -193,11 +195,17 @@ const RULES: &[Rule] = &[
              | binary(~wire) | binary(test_runner_e2e) | binary(lsp_protocol))",
         ),
     ),
-    rule("hew-testutil/", &[Acceptance, WasmHost], Tests::Owner),
-    rule("xtask/", &[Acceptance, WasmHost, Playground], Tests::Owner),
+    // Every crate's tests link the rest of this one, but not the planner.
+    rule("hew-testutil/src/bin/", &[], PLANNER),
+    rule("hew-testutil/src/push_plan.rs", &[], PLANNER),
+    rule("hew-testutil/src/test_plan.rs", &[], PLANNER),
+    rule("hew-testutil/", &[Acceptance], Tests::Owner),
+    rule("xtask/", &[Acceptance, Playground], Tests::Owner),
     rule("hew-capability-gen/", &[], Tests::Owner),
     rule("hew-parity-gen/", &[], Tests::Owner),
     rule("hew-wasm/", &[Playground, SandboxParity], Tests::None),
+    // Recordings that a compiler change regenerates.
+    rule("hew-sandbox-vm/fixtures/", &[Playground], Tests::None),
     rule("hew-sandbox-vm/", &[Playground, SandboxParity], Tests::None),
     rule("hew-wasm-host/", &[WasmHost], Tests::None),
     // Hew sources used as test inputs.
@@ -208,8 +216,9 @@ const RULES: &[Rule] = &[
     ),
     rule(
         "tests/core-acceptance/",
-        &[Acceptance, Corpus, WasmHost, Playground],
-        SOURCE_READERS,
+        &[Acceptance, Corpus],
+        // Most changes here add a case. The compiler stages below reuse a few.
+        Tests::Filter("package(hew-hir) | package(hew-sir) | package(hew-mir) | package(xtask)"),
     ),
     rule("tests/host/", &[Acceptance], Tests::Filter("rdeps(hew-cli)")),
     rule("tests/extern-bytes/", &[Acceptance], Tests::None),
@@ -238,10 +247,19 @@ const RULES: &[Rule] = &[
     rule("licenses/", &[], Tests::None),
     rule("installers/", &[], Tests::None),
     rule("tools/downstream/", &[], Tests::None),
+    rule(".devcontainer/", &[], Tests::None),
+    rule(".dockerignore", &[], Tests::None),
+    rule(".gitattributes", &[], Tests::None),
+    rule(".gitignore", &[], Tests::None),
+    rule(".prettierignore", &[], Tests::None),
+    rule(".secretsignore", &[], Tests::None),
+    rule(".taplo.toml", &[], Tests::None),
     rule("THIRD-PARTY-LICENSES", &[], Tests::None),
+    rule("about.", &[], Tests::None),
+    rule("deny.toml", &[], Tests::None),
+    rule("scripts/bump-version.sh", &[], Tests::None),
     rule("scripts/tests/", &[], Tests::None),
     rule("scripts/coverage-runtime-e2e.sh", &[], Tests::None),
-    rule("scripts/bump-version.sh", &[], Tests::None),
     rule("scripts/dev-setup.sh", &[], Tests::None),
     rule("scripts/release-", &[], Tests::None),
     rule("scripts/miri-tests.sh", &[], Tests::None),

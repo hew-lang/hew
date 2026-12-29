@@ -437,6 +437,29 @@ struct ObjectBacking {
     compact_desc: Option<u64>,
 }
 
+impl ObjectBacking {
+    /// Descendant bytes with the entry `key` kept but its value `old` removed.
+    /// A total that overflowed is summed again: `old` may have been the reason.
+    fn without(&self, key: &str, old: &JsonValue, copy: bool) -> Option<u64> {
+        let total = if copy {
+            self.compact_desc
+        } else {
+            self.actual_desc
+        };
+        if let Some(total) = total {
+            return total.checked_sub(old.descendants_bytes(copy)?);
+        }
+        self.entries.iter().try_fold(0u64, |sum, (name, value)| {
+            let sum = sum.checked_add(entry_overhead(name.len())?)?;
+            if name.as_str() == key {
+                Some(sum)
+            } else {
+                sum.checked_add(value.descendants_bytes(copy)?)
+            }
+        })
+    }
+}
+
 /// Planned object insertion result: new logical payload size and cached backing metadata.
 #[derive(Debug, Clone, Copy)]
 pub struct SetPlan {
@@ -580,14 +603,10 @@ impl JsonObject {
             ),
             JsonObjectRepr::Owned(b) => match b.entries.get(key) {
                 Some(old) => (
-                    b.actual_desc.and_then(|a| {
-                        a.checked_sub(old.descendants_bytes(false)?)?
-                            .checked_add(child_actual?)
-                    }),
-                    b.compact_desc.and_then(|c| {
-                        c.checked_sub(old.descendants_bytes(true)?)?
-                            .checked_add(child_compact?)
-                    }),
+                    b.without(key, old, false)
+                        .and_then(|a| a.checked_add(child_actual?)),
+                    b.without(key, old, true)
+                        .and_then(|c| c.checked_add(child_compact?)),
                 ),
                 None => (
                     b.actual_desc
@@ -598,12 +617,10 @@ impl JsonObject {
             },
             JsonObjectRepr::Compact(b) => match b.entries.get(key) {
                 Some(old) => {
-                    let old_compact = old.descendants_bytes(true);
+                    let rest = b.without(key, old, true);
                     (
-                        b.compact_desc
-                            .and_then(|c| c.checked_sub(old_compact?)?.checked_add(child_actual?)),
-                        b.compact_desc
-                            .and_then(|c| c.checked_sub(old_compact?)?.checked_add(child_compact?)),
+                        rest.and_then(|c| c.checked_add(child_actual?)),
+                        rest.and_then(|c| c.checked_add(child_compact?)),
                     )
                 }
                 None => (
@@ -1321,6 +1338,19 @@ mod tests {
         }
         assert_eq!(v.payload_bytes(false), None);
         assert_eq!(v.payload_bytes(true), None);
+
+        // Replacing the oversized entry makes the size known again.
+        let mut doc = JsonObject::empty();
+        doc.insert_unbounded("n", JsonValue::from(1i64));
+        doc.insert_unbounded("k", v);
+        assert_eq!(doc.descendants_bytes(false), None);
+        let mut copy = doc.compact_share();
+        doc.insert_unbounded("k", JsonValue::Null);
+        copy.insert_unbounded("k", JsonValue::Null);
+        let expected =
+            crate::managed_tree::json_payload_bytes(&serde_json::json!({"k": null, "n": 1}), false);
+        assert_eq!(JsonValue::Object(doc).payload_bytes(false), expected);
+        assert_eq!(JsonValue::Object(copy).payload_bytes(false), expected);
     }
 
     #[test]

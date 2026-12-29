@@ -394,7 +394,10 @@ def publish_homebrew() -> None:
         if terminal.get("displayTitle") != title:
             raise RuntimeError("Homebrew run version differs")
         source = gh_json("api", f"repos/{repo}/commits/{branch}")["sha"]
-        formulas = ["hew.rb"] + ([] if "-" in version else ["hew-stable.rb"])
+        # A candidate moves only hew-next; a final release moves every formula.
+        formulas = ["hew-next.rb"]
+        if "-" not in version:
+            formulas += ["hew.rb", "hew-stable.rb"]
         for formula in formulas:
             text = command(
                 "gh",

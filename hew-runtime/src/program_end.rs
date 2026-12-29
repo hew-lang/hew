@@ -356,7 +356,7 @@ pub(crate) static WAITER_MOVES: AtomicU64 = AtomicU64::new(0);
 
 /// A parked waiter's look took its work further.
 pub(crate) fn waiter_moved() {
-    WAITER_MOVES.fetch_add(1, Ordering::Relaxed);
+    WAITER_MOVES.fetch_add(1, Ordering::Release);
 }
 
 /// Waiters popped from [`PARKED`] (or rejected at park) whose `wake()` has
@@ -2212,6 +2212,36 @@ mod tests {
         assert_eq!(lock().main, MainTask::Cancelled);
         finish_root();
         crate::exit_status::reset_process_exit_status();
+        reset();
+        // SAFETY: the creator reference is consumed once.
+        unsafe { hew_cancel_token_release(token) };
+    }
+
+    /// A wake reaches `main`'s latch before `main` leaves its park. An idle
+    /// point between the two reads the wake, and does not find `main` stuck.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_main_whose_wake_has_fired_is_not_stuck_before_it_leaves_its_park() {
+        let _runtime = crate::runtime_test_guard();
+        crate::exit_status::reset_process_exit_status();
+        // SAFETY: the token is owned here until released below.
+        let token =
+            unsafe { crate::cancel_token::hew_cancel_token_new_child(std::ptr::null_mut()) };
+        let (readiness, waker) = Readiness::new();
+        // SAFETY: the token is live, and the latch outlives the root.
+        let main =
+            unsafe { MainRoot::enter(token, &readiness) }.expect("the outermost root is main");
+        // `main` is in its park, and nothing else in the program can run.
+        let parked = PROGRAM.main_wait.fetch_add(1, Ordering::SeqCst) + 1;
+        assert!(stuck_while(main_is_still), "a parked main with no wake");
+
+        // The waker fires. `main` has not run yet.
+        waker.wake();
+        assert!(!stuck_while(main_is_still), "its wake is on the way");
+
+        readiness.wait_then(|| PROGRAM.main_wait.store(parked + 1, Ordering::SeqCst));
+        main.finish(false);
+        finish_root();
         reset();
         // SAFETY: the creator reference is consumed once.
         unsafe { hew_cancel_token_release(token) };

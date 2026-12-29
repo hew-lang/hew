@@ -295,7 +295,7 @@ impl ObservationNotice {
     fn submit(self, claim: connection::SendClaim) {
         let terminal_fault = claim.terminal_fault();
         if let Some(bytes) = self.encode(terminal_fault) {
-            let _ = claim.submit(move || Some(bytes), |_| {});
+            claim.queue(bytes);
         }
     }
 }
@@ -343,7 +343,14 @@ unsafe fn send_observation_notice(
     let Some(claim) = connection::claim_send_to_location(manager, conn_id, recipient) else {
         return -1;
     };
-    claim.send_prepared(|| notice.encode(claim.terminal_fault()))
+    let sent = notice
+        .encode(claim.terminal_fault())
+        .is_some_and(|bytes| claim.queue(bytes));
+    if sent {
+        0
+    } else {
+        -1
+    }
 }
 
 /// Apply a notice this node addressed to itself.
@@ -788,6 +795,7 @@ fn handle_inbound_original_link_req(
     let completion = Arc::clone(&table);
     let submitted = claim.ok_or(AskError::SendFailed).and_then(|claim| {
         claim.submit(
+            bytes.len(),
             move || {
                 table
                     .pending
@@ -890,7 +898,7 @@ fn send_deferred_setup_control(
         })
     })
     .flatten();
-    if claim.is_some_and(|claim| claim.submit(move || Some(bytes), |_| {}).is_ok()) {
+    if claim.is_some_and(|claim| claim.queue(bytes)) {
         0
     } else {
         -1
@@ -1261,6 +1269,7 @@ pub(super) fn resume_observation(
         .observation_check(observation.ref_id);
     let submitted = claim.ok_or(AskError::SendFailed).and_then(|claim| {
         claim.submit(
+            bytes.len(),
             move || {
                 // A close removes the observation, then sends its own frame,
                 // which can go out before this one. The peer would then keep
@@ -1636,6 +1645,7 @@ pub(crate) unsafe fn start_imported_observation(
         let table = Arc::clone(&rt.node.tables().reply_table);
         let completion_table = Arc::clone(&table);
         if let Err(reason) = claim.submit(
+            bytes.len(),
             move || {
                 table
                     .pending
@@ -1742,7 +1752,7 @@ pub(crate) fn send_admitted_cleanup(
                 payload,
             )
         }) {
-            let _ = claim.submit(move || Some(bytes), |_| {});
+            claim.queue(bytes);
         }
     });
 }

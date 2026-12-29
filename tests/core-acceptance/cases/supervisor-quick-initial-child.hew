@@ -1,0 +1,106 @@
+// A child the supervisor declares can finish its work, and end, as soon as a
+// worker is free. The supervisor still starts, whether the child is a plain
+// `child`, a counted member, a child of a nested supervisor, or the
+// replacement a restart builds.
+actor Tally {
+    var runs: i64 = 0;
+    receive fn ran() -> i64 {
+        runs += 1;
+        runs
+    }
+    receive fn total() -> i64 {
+        runs
+    }
+}
+
+// Stops on its first turn.
+actor Job {
+    let tally: Tally;
+    init(t: Tally) {
+        tally = t;
+        mailbox(self).run().expect("queue own work");
+    }
+    receive fn run() {
+        tally.ran().expect("tally");
+        stop(self);
+    }
+}
+
+// Crashes on its first turn until the tally reaches `enough`.
+actor Flaky {
+    let tally: Tally;
+    let enough: i64;
+    init(t: Tally, n: i64) {
+        tally = t;
+        enough = n;
+        mailbox(self).run().expect("queue own work");
+    }
+    receive fn run() {
+        if tally.ran().expect("tally") < enough {
+            panic("crash on the first turn");
+        }
+    }
+}
+
+supervisor Single(t: Tally) {
+    strategy: one_for_one;
+    child one: Job { t: t } restart: transient;
+}
+
+supervisor Counted(t: Tally) {
+    strategy: one_for_one;
+    children few: Job { t: t } count: 2 restart: transient;
+}
+
+supervisor Outer(t: Tally) {
+    strategy: one_for_one;
+    child inner: Counted { t: t };
+    child one: Job { t: t } restart: transient;
+}
+
+supervisor Restarted(t: Tally) {
+    strategy: one_for_one;
+    intensity: 10 within 60s;
+    child one: Flaky { t: t, n: 4 };
+}
+
+fn wait_for(tally: Tally, runs: i64) {
+    while tally.total().expect("tally") < runs {}
+}
+
+fn main() {
+    let tally = spawn Tally;
+    var runs = 0;
+    for _ in 0..50 {
+        let single = spawn Single { t: tally };
+        runs += 1;
+        wait_for(tally, runs);
+        stop(single);
+        stopped(single);
+
+        let counted = spawn Counted { t: tally };
+        runs += 2;
+        wait_for(tally, runs);
+        stop(counted);
+        stopped(counted);
+
+        let outer = spawn Outer { t: tally };
+        runs += 3;
+        wait_for(tally, runs);
+        stop(outer);
+        stopped(outer);
+    }
+    println(f"quick children ran {runs} times");
+
+    // Three incarnations crash on their first turn; the fourth stays up.
+    let restarts = spawn Tally;
+    let restarted = spawn Restarted { t: restarts };
+    wait_for(restarts, 4);
+    stop(restarted);
+    stopped(restarted);
+    println(f"restarted child ran {restarts.total().expect("tally")} times");
+    stop(restarts);
+    stopped(restarts);
+    stop(tally);
+    stopped(tally);
+}

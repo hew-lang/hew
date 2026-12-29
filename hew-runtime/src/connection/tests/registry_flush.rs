@@ -24,7 +24,7 @@ unsafe extern "C" fn fail_once_then_record_send(
     {
         return -1;
     }
-    // SAFETY: send_preencoded_on_manager passes an encoded frame valid for len bytes.
+    // SAFETY: the transport contract passes an encoded frame valid for len bytes.
     let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) }.to_vec();
     state
         .sends
@@ -98,7 +98,9 @@ fn failed_gossip_flush_does_not_retry_a_faulted_stream() {
             0,
             "a terminal transport error cannot be retried"
         );
-        assert!(take_hew_last_error().unwrap().contains("dropped 1 unsent"));
+        assert!(take_hew_last_error()
+            .unwrap()
+            .contains("connection send on conn 10"));
 
         retry_pending_registry_flush(&*mgr, 10, token);
         assert!(
@@ -638,7 +640,7 @@ fn delayed_repoint_after_replacement_close_removes_displaced_location() {
         // the queued add is prepared under the channel send lock.
         let intent = registry_gossip_intent("svc".into(), loc_b, Some(loc_a), true).unwrap();
         // Local registry has no "svc" entry (B already closed).
-        assert_eq!(send_registry_intent(&*mgr, 10, token, &intent, false), 0);
+        assert_eq!(send_registry_intent(&*mgr, 10, token, &intent), 0);
 
         let frames = (*state)
             .sends

@@ -852,7 +852,7 @@ impl JsonValue {
                 if let JsonArrayRepr::Owned(arc) | JsonArrayRepr::Compact(arc) =
                     core::mem::replace(&mut arr.0, JsonArrayRepr::Empty)
                 {
-                    if let Ok(mut backing) = Arc::try_unwrap(arc) {
+                    if let Some(mut backing) = Arc::into_inner(arc) {
                         for item in backing.items.drain(..) {
                             if item.is_nonempty_container() {
                                 stack.push(item);
@@ -865,7 +865,7 @@ impl JsonValue {
                 if let JsonObjectRepr::Owned(arc) | JsonObjectRepr::Compact(arc) =
                     core::mem::replace(&mut obj.0, JsonObjectRepr::Empty)
                 {
-                    if let Ok(backing) = Arc::try_unwrap(arc) {
+                    if let Some(backing) = Arc::into_inner(arc) {
                         for (_, value) in backing.entries {
                             if value.is_nonempty_container() {
                                 stack.push(value);
@@ -891,7 +891,7 @@ impl JsonValue {
                 if let JsonArrayRepr::Owned(arc) | JsonArrayRepr::Compact(arc) =
                     core::mem::replace(&mut arr.0, JsonArrayRepr::Empty)
                 {
-                    if let Ok(mut backing) = Arc::try_unwrap(arc) {
+                    if let Some(mut backing) = Arc::into_inner(arc) {
                         for mut item in backing.items.drain(..) {
                             if item.is_nonempty_container() {
                                 item.drop_bounded(depth + 1);
@@ -904,7 +904,7 @@ impl JsonValue {
                 if let JsonObjectRepr::Owned(arc) | JsonObjectRepr::Compact(arc) =
                     core::mem::replace(&mut obj.0, JsonObjectRepr::Empty)
                 {
-                    if let Ok(backing) = Arc::try_unwrap(arc) {
+                    if let Some(backing) = Arc::into_inner(arc) {
                         for (_, mut value) in backing.entries {
                             if value.is_nonempty_container() {
                                 value.drop_bounded(depth + 1);
@@ -919,7 +919,8 @@ impl JsonValue {
 }
 
 /// Bounded-depth drop keeps deep JSON trees off the native call stack without
-/// allocating a worklist for normal-depth documents.
+/// allocating a worklist for normal-depth documents. `Arc::into_inner` gives
+/// the backing to exactly one of several threads that drop the last handles.
 impl Drop for JsonValue {
     fn drop(&mut self) {
         if self.is_nonempty_container() {

@@ -360,11 +360,7 @@ fn a_flood_of_header_lines_is_refused_without_reading_them_all() {
     };
     assert_rounds(
         "http_header_flood",
-        &[
-            ("open_head", 1, refused(1)),
-            ("whole_head", 1, refused(1)),
-            ("parse", 1, refused(2)),
-        ],
+        &[("open_head", 1, refused(2)), ("whole_head", 1, refused(2))],
     );
 }
 

@@ -2,7 +2,7 @@ import std.stream;
 
 type EmptyCodec {}
 impl stream.Codec<i64> for EmptyCodec {
-    fn decode(self, buf: bytes) -> Result<stream.Decoded<i64>, stream.CodecError> {
+    fn decode(var self, buf: bytes) -> Result<stream.Decoded<i64>, stream.CodecError> {
         .Ok(stream.Decoded.Incomplete(buf))
     }
     fn encode(self, item: i64) -> bytes { bytes.new() }

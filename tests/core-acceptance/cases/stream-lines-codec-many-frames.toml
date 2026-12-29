@@ -1,6 +1,6 @@
 [[case]]
 id = "stream-lines-codec-many-frames"
-intent = "`frames(Lines {})` splits a chunk of many short lines into every frame in order and joins a line split across chunks."
+intent = "`frames(Lines.new())` splits a chunk of many short lines into every frame in order and joins a line split across chunks."
 source = "cases/stream-lines-codec-many-frames.hew"
 suites = ["acceptance"]
 timeout_seconds = 60

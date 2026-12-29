@@ -607,7 +607,7 @@ test("file streams deliver one rejected pull and keep the actor responsive", asy
             assert(lines.recv().is_none());
 
             let frames: Stream<Result<string, stream.CodecError>> =
-                stream.open("frames").expect("open").frames(stream.Lines {});
+                stream.open("frames").expect("open").frames(stream.Lines.new());
             assert(frames.recv().expect("data").expect("frame") == "ok");
             match frames.recv() {
                 .Some(.Err(stream.CodecError.Io(fs.IoError.PermissionDenied(_)))) => {}

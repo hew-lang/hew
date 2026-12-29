@@ -212,11 +212,19 @@ pub enum Decoded<T> {
 /// discarded a malformed record). `encode` returns one item's frame. Values
 /// are copy-on-write, so the caller keeps what `decode` hands back: a `var`
 /// parameter is the callee's own copy and cannot advance the caller's
-/// buffer. `Lines`, `FixedWidth`, `LengthPrefixed` and `Slip` are the shipped codecs.
+/// buffer.
+///
+/// `decode` takes `var self`, so a codec may remember between calls how far it
+/// has looked. After `Incomplete`, the next call receives the bytes that were
+/// kept with new ones after them; after `Frame`, it receives the bytes that
+/// followed the frame. A codec that starts its search over each time costs
+/// quadratic time on a frame that arrives in many pieces.
+///
+/// `Lines`, `FixedWidth`, `LengthPrefixed` and `Slip` are the shipped codecs.
 /// `Stream<bytes>.lines()` retains its separate line-normalization and EOF
-/// behaviour; `frames(Lines {})` delivers typed codec errors.
+/// behaviour; `frames(Lines.new())` delivers typed codec errors.
 pub trait Codec<T> {
-    fn decode(self, buf: bytes) -> Result<Decoded<T>, CodecError>;
+    fn decode(var self, buf: bytes) -> Result<Decoded<T>, CodecError>;
 
     fn encode(self, item: T) -> bytes;
 }
@@ -515,48 +523,51 @@ fn from_encoder<T>(consume output: Sink<bytes>, consume encode: fn(T) -> bytes) 
 
 /// Newline-terminated text frames. The newline is not part of the item.
 ///
-/// A line holds at most 1 MiB (1,048,576 bytes) before its newline. A
-/// longer line is `CodecError.FrameTooLarge`, whether its newline has arrived
-/// or not, so the result does not depend on how the bytes arrived.
+/// A line holds at most `max` bytes before its newline, 1 MiB unless
+/// `Lines.new(max)` says otherwise. A longer line is
+/// `CodecError.FrameTooLarge`, whether its newline has arrived or not, so the
+/// result does not depend on how the bytes arrived.
 pub type Lines {
+    max: i64;
+    /// How many bytes at the front of the buffer hold no newline.
+    scanned: i64;
 }
 
-/// The most bytes a `Lines` frame holds before its newline.
-const LINE_LIMIT: i64 = 1048576;
-
-fn line_too_large() -> CodecError {
-    CodecError.FrameTooLarge { declared: LINE_LIMIT + 1, max: LINE_LIMIT }
+impl Lines {
+    /// Create a line codec whose lines hold at most `max` bytes. A negative
+    /// `max` counts as zero, which accepts only empty lines.
+    pub fn new(max: i64 = 1048576) -> Lines {
+        Lines { max: if max > 0 { max } else { 0 }, scanned: 0 }
+    }
 }
 
 impl Codec<string> for Lines {
-    fn decode(self, buf: bytes) -> Result<Decoded<string>, CodecError> {
-        // A buffer without a newline is searched natively, so waiting for a
-        // long line costs one fast pass per chunk.
-        if !buf.contains(10) {
-            if buf.len() > LINE_LIMIT {
-                return .Err(line_too_large());
+    fn decode(var self, buf: bytes) -> Result<Decoded<string>, CodecError> {
+        let len = buf.len();
+        let from = if self.scanned < len { self.scanned } else { 0 };
+        self.scanned = 0;
+        let too_large: Result<Decoded<string>, CodecError> = .Err(CodecError.FrameTooLarge { declared: self.max + 1, max: self.max });
+        // Bytes without a newline are searched natively, so waiting for a
+        // long line costs one fast pass over each chunk.
+        if !buf[from..len].contains(10) {
+            if len > self.max {
+                return too_large;
             }
+            self.scanned = len;
             return .Ok(Decoded.Incomplete(buf));
         }
         // Stop at the first newline: a frame costs its own length, not the
         // whole buffer's, and never more than the limit.
-        let scan = if buf.len() > LINE_LIMIT + 1 { LINE_LIMIT + 1 } else { buf.len() };
-        var end = -1;
-        for i in 0..scan {
+        let end = if len > self.max { self.max + 1 } else { len };
+        for i in from..end {
             if buf[i] == 10 {
-                end = i;
-                break;
+                return match utf8.decode(buf[0..i]) {
+                    .Ok(text) => .Ok(Decoded.Frame(text, buf[i + 1 .. len])),
+                    .Err(error) => .Err(CodecError.Malformed(to_string(error))),
+                };
             }
         }
-        if end < 0 {
-            return .Err(line_too_large());
-        }
-        let line = buf[0..end];
-        let rest = buf[end + 1 .. buf.len()];
-        match utf8.decode(line) {
-            .Ok(text) => .Ok(Decoded.Frame(text, rest)),
-            .Err(error) => .Err(CodecError.Malformed(to_string(error))),
-        }
+        too_large
     }
     fn encode(self, item: string) -> bytes {
         var out = item.to_bytes();
@@ -588,7 +599,7 @@ impl FixedWidth {
 }
 
 impl Codec<bytes> for FixedWidth {
-    fn decode(self, buf: bytes) -> Result<Decoded<bytes>, CodecError> {
+    fn decode(var self, buf: bytes) -> Result<Decoded<bytes>, CodecError> {
         if self.width <= 0 {
             return .Err(CodecError.InvalidConfig(f"fixed record width {self.width} must be positive"));
         }
@@ -623,7 +634,7 @@ pub type LengthPrefixed {
 }
 
 impl Codec<bytes> for LengthPrefixed {
-    fn decode(self, buf: bytes) -> Result<Decoded<bytes>, CodecError> {
+    fn decode(var self, buf: bytes) -> Result<Decoded<bytes>, CodecError> {
         if self.width != 1 && self.width != 2 && self.width != 4 {
             return .Err(CodecError.InvalidConfig(f"length prefix width {self.width} is not 1, 2 or 4"));
         }
@@ -676,56 +687,74 @@ impl Codec<bytes> for LengthPrefixed {
 /// an item longer than `max`.
 pub type Slip {
     max: i64;
+    /// The current record's bytes decoded so far.
+    frame: bytes;
+    /// How many bytes at the front of the buffer `frame` already covers.
+    scanned: i64;
+    /// The current record is skipped to its END.
+    damaged: bool;
+}
+
+impl Slip {
+    /// Create a SLIP codec whose decoded frames hold at most `max` bytes.
+    pub fn new(max: i64) -> Slip {
+        Slip { max, frame: bytes.new(), scanned: 0, damaged: false }
+    }
 }
 
 impl Codec<bytes> for Slip {
-    fn decode(self, buf: bytes) -> Result<Decoded<bytes>, CodecError> {
+    fn decode(var self, buf: bytes) -> Result<Decoded<bytes>, CodecError> {
+        let len = buf.len();
         var start = 0;
-        var frame = bytes.new();
-        var damaged = false;
-        var i = 0;
-        while i < buf.len() {
+        var i = self.scanned;
+        while i < len {
             let byte = buf[i];
             if byte == 0xC0 {
-                if !damaged && frame.len() > 0 {
-                    return .Ok(Decoded.Frame(frame, buf[i + 1 .. buf.len()]));
-                }
+                let frame = self.frame;
+                let whole = !self.damaged && frame.len() > 0;
+                self.frame = bytes.new();
+                self.damaged = false;
                 start = i + 1;
-                frame = bytes.new();
-                damaged = false;
-            } else if !damaged {
+                if whole {
+                    self.scanned = 0;
+                    return .Ok(Decoded.Frame(frame, buf[start..len]));
+                }
+            } else if !self.damaged {
                 if byte == 0xDB {
-                    let next = if i + 1 < buf.len() { buf[i + 1] as i64 } else { -1 };
-                    if next == 0xDC {
-                        frame.push(0xC0);
-                        i = i + 1;
-                    } else if next == 0xDD {
-                        frame.push(0xDB);
-                        i = i + 1;
-                    } else if next != -1 {
-                        damaged = true;
-                    } else {
+                    if i + 1 == len {
                         // A trailing ESC waits for its escaped byte.
-                        return .Ok(Decoded.Incomplete(buf[start..buf.len()]));
+                        break;
+                    }
+                    // A bad escape's second byte is looked at again: it may be
+                    // the END.
+                    let escaped = buf[i + 1];
+                    if escaped == 0xDC {
+                        self.frame.push(0xC0);
+                        i = i + 1;
+                    } else if escaped == 0xDD {
+                        self.frame.push(0xDB);
+                        i = i + 1;
+                    } else {
+                        self.damaged = true;
                     }
                 } else {
-                    frame.push(byte);
+                    self.frame.push(byte);
                 }
-                if frame.len() > self.max {
-                    damaged = true;
+                if self.frame.len() > self.max {
+                    self.damaged = true;
                 }
             }
             i = i + 1;
         }
-        if damaged {
-            // Keep a bad escape so the rest of this record is discarded at
-            // its END rather than delivered as a frame of its own.
-            var marker = bytes.new();
-            marker.push(0xDB);
-            marker.push(0xDB);
-            return .Ok(Decoded.Incomplete(marker));
+        if self.damaged {
+            // One byte stays buffered, so an end of input here is an
+            // incomplete frame.
+            self.frame = bytes.new();
+            self.scanned = 1;
+            return .Ok(Decoded.Incomplete([0xDB]));
         }
-        .Ok(Decoded.Incomplete(buf[start..buf.len()]))
+        self.scanned = i - start;
+        .Ok(Decoded.Incomplete(buf[start..len]))
     }
     fn encode(self, item: bytes) -> bytes {
         if item.len() > self.max {

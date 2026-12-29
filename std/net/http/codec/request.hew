@@ -10,44 +10,25 @@
 //! ```
 //! import std.net;
 //! import std.net.http.codec;
-//! import std.encoding.utf8;
 //!
 //! actor Server {
 //!     let addr: string;   // "127.0.0.1:8080"
 //!     receive fn serve(unused: i64) {
 //!         let listener = match net.listen(addr) { .Ok(value) => value, .Err(error) => panic("network operation failed"), };
 //!         let conn = listener.accept().expect("accept");               // suspends on readiness
-//!         var raw = "";
-//!         var reads = 0;
+//!         var reader = codec.request_reader();
 //!         var done = false;
 //!         while !done {
-//!             let chunk = match conn.recv() {
-//!                 .Ok(.Some(data)) => utf8.decode(data) handle error {
-//!                     println(f"invalid UTF-8: {error}");
-//!                     return;
-//!                 },
+//!             match conn.recv() {                                      // suspends the worker
+//!                 .Ok(.Some(data)) => if reader.push(data) { done = true; },
+//!                 .Ok(.None) => { done = true; }
 //!                 .Err(error) => {
 //!                     println(f"read failed: {error}");
 //!                     return;
 //!                 }
-//!                 .Ok(.None) => "",
-//!             };    // suspends the worker
-//!             reads = reads + 1;
-//!             if (chunk).is_empty() {
-//!                 done = true;
-//!             } else {
-//!                 raw = raw + chunk;
-//!                 if codec.over_limit(raw) {       // F2: fail closed
-//!                     done = true;
-//!                 } else if codec.request_complete(raw) {
-//!                     done = true;
-//!                 }
-//!             }
-//!             if reads > codec.MAX_READS {         // F2: read ceiling
-//!                 done = true;
 //!             }
 //!         }
-//!         let reply = match codec.parse_request(raw) {
+//!         let reply = match reader.parse() {
 //!             .Ok(.Some(req)) => match req.path() {
 //!                 "/hello" => codec.response_text(200, "hi from hew"),
 //!                 _ => codec.response_text(404, "nope"),
@@ -85,10 +66,6 @@ pub const MAX_BODY_BYTES: i64 = 8388608;
 /// (`MAX_HEADER_BYTES + MAX_BODY_BYTES`). The single overall cap that bounds the
 /// accumulator regardless of framing.
 pub const MAX_REQUEST_BYTES: i64 = 8454144;
-
-/// Maximum number of read iterations a request loop will accept before failing
-/// closed. Bounds an endless-trickle peer that never satisfies a framing rule.
-pub const MAX_READS: i64 = 4096;
 
 /// A fully-buffered HTTP/1.1 request parsed from the bytes read off an accepted
 /// connection. `verb` is the method (`GET`/`POST`/…), `target` the request path,
@@ -158,42 +135,15 @@ impl Request {
     ///
     /// Start the next read with it: `raw = request.remaining();`. A request
     /// without `Content-Length` has no body, so everything after its head is
-    /// here.
+    /// here. When using [`RequestReader`], the reader already retains these
+    /// trailing bytes (plus any incomplete UTF-8 lead bytes) for the next
+    /// `parse()` call; do not also parse or feed `remaining()` back in.
     pub fn remaining(self) -> string {
         self.rest_text
     }
 }
 
-// ── Request framing + parsing ─────────────────────────────────────────
-/// Whether `raw` holds a complete HTTP/1.1 request: the header terminator
-/// (CRLF-CRLF) is present AND, when a `Content-Length` header is declared, the
-/// buffered body is at least that long. Also true for a message over a limit,
-/// which `parse_request` refuses. Drives the acceptor's read loop so it stops
-/// reading as soon as the request is fully buffered (rather than waiting for
-/// the peer to close).
-pub fn request_complete(raw: string) -> bool {
-    match scan_head(raw, MAX_REQUEST_BYTES, MAX_HEADER_BYTES, MAX_BODY_BYTES, .Complete) {
-        .Closed(head) => raw.byte_len() - head.head_bytes - 4 >= head.cl_value,
-        .Open => false,
-        .TooLarge => true,
-    }
-}
-
-/// Whether `raw` has exceeded a size bound and the read loop must STOP and fail
-/// closed (F2). True when the buffered bytes exceed the total ceiling, the head
-/// exceeds the header ceiling or 256 header lines (even before a terminator is
-/// seen), or the declared `Content-Length` exceeds the body ceiling. The
-/// acceptor's read loop checks this before
-/// [`request_complete`](#fn.request_complete) so a malicious peer cannot exhaust
-/// the worker's buffer by streaming an unbounded head/body or declaring an
-/// enormous `Content-Length`.
-pub fn over_limit(raw: string) -> bool {
-    match scan_head(raw, MAX_REQUEST_BYTES, MAX_HEADER_BYTES, MAX_BODY_BYTES, .Limit) {
-        .TooLarge => true,
-        _ => false,
-    }
-}
-
+// ── Request parsing ───────────────────────────────────────────────────
 /// Parse a buffered request. `None` means more header or declared body bytes
 /// are needed. Malformed framing and size limits return a checked error;
 /// `RequestError.status()` supplies the rejection status for the response.
@@ -205,7 +155,7 @@ pub fn over_limit(raw: string) -> bool {
 /// set of headers. So is a second `Host` header, because servers differ in
 /// which one they use.
 pub fn parse_request(raw: string) -> Option<Request> fails RequestError {
-    let head = match scan_head(raw, MAX_REQUEST_BYTES, MAX_HEADER_BYTES, MAX_BODY_BYTES, .Validate) {
+    let head = match scan_head(raw, MAX_REQUEST_BYTES, MAX_HEADER_BYTES, MAX_BODY_BYTES, true) {
         .Closed(info) => info,
         .Open => return .None,
         .TooLarge => return error RequestError.TooLarge,
@@ -262,10 +212,15 @@ pub fn response_json(status: i64, json: string) -> string fails BuildError {
     build_response(status, "application/json", json)?
 }
 
-/// Build a full HTTP/1.1 response: the status line, `Content-Type`,
-/// `Content-Length` (derived from `body`), `Connection: close`, the blank line,
-/// then the body. The status text is a small well-known mapping (anything
-/// unknown is labelled `Status`).
+/// Build a full HTTP/1.1 response: the status line, `Content-Type` (omitted
+/// when empty), `Content-Length` (derived from `body`), `Connection: close`,
+/// the blank line, then the body. The status text is a small well-known
+/// mapping (anything unknown is labelled `Status`).
+///
+/// Per RFC 9110 (§6.4.1, §8.6 and §15), 1xx, 204, 205 and 304 responses cannot
+/// carry a body: passing a non-empty `body` returns `BuildError.InvalidField`.
+/// `Content-Length` is omitted for 1xx, 204 and 304, while 205 keeps
+/// `Content-Length: 0` (RFC 9110 §15.3.6).
 ///
 /// FAILS CLOSED on header smuggling (F4): a `content_type` carrying a `\r`/`\n`
 /// or other control character would inject extra headers into the response, so
@@ -277,24 +232,43 @@ pub fn build_response(status: i64, content_type: string, body: string) -> string
     if !is_field_text(content_type) {
         return error BuildError.InvalidField("content_type contains a control character");
     }
+    if build_status_forbids_body(status) && !body.is_empty() {
+        return error BuildError.InvalidField(f"status {status} cannot carry a body");
+    }
     let nl = "\r\n";
     var resp = f"HTTP/1.1 {status} {status_text(status)}" + nl;
-    resp = resp + f"Content-Type: {content_type}" + nl;
-    resp = resp + f"Content-Length: {body.byte_len()}" + nl;
+    if !content_type.is_empty() {
+        resp = resp + f"Content-Type: {content_type}" + nl;
+    }
+    if !(status < 200 || status == 204 || status == 304) {
+        resp = resp + f"Content-Length: {body.byte_len()}" + nl;
+    }
     resp = resp + "Connection: close" + nl;
     resp = resp + nl;
     resp = resp + body;
     resp
 }
 
+/// Whether `build_response` refuses a non-empty body for `status` (RFC 9110
+/// §6.4.1 and §15: 1xx, 204, 205 and 304). Kept separate from `parse_response`,
+/// because a server sending 205 must not send content (§15.3.6) yet keeps
+/// `Content-Length: 0`, and a parser must still follow the length a peer sends
+/// with 205 rather than forcing it to zero.
+fn build_status_forbids_body(status: i64) -> bool {
+    status < 200 || status == 204 || status == 205 || status == 304
+}
+
 /// Reason phrase for a status code (the common subset; `Status` otherwise).
 fn status_text(status: i64) -> string {
     match status {
+        100 => "Continue",
         200 => "OK",
         201 => "Created",
         204 => "No Content",
+        205 => "Reset Content",
         301 => "Moved Permanently",
         302 => "Found",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -328,32 +302,21 @@ enum HeadState {
     Closed(HeadScan);
 }
 
-/// What [`scan_head`] checks on each call.
-enum ScanMode {
-    Complete;
-    Limit;
-    Validate;
-}
-
 /// Walk the head of `raw` once, stopping at the `\r\n\r\n` terminator.
 /// Checks total, header-byte, header-line and declared `Content-Length` limits.
-/// `.Complete` skips open-head line counting (the caller already checked limits);
-/// `.Validate` additionally checks header syntax and counts `Transfer-Encoding`
-/// and `Host`.
-fn scan_head(raw: string, max_total_bytes: i64, max_header_bytes: i64, max_body_bytes: i64, mode: ScanMode) -> HeadState {
+/// When `validate` is true, also checks header syntax and counts
+/// `Transfer-Encoding` and `Host`.
+fn scan_head(raw: string, max_total_bytes: i64, max_header_bytes: i64, max_body_bytes: i64, validate: bool) -> HeadState {
     if raw.byte_len() > max_total_bytes {
         return .TooLarge;
     }
     let sep = match raw.find("\r\n\r\n") {
         .Some(i) => i,
-        .None => match mode {
-            .Complete => return .Open,
-            _ => {
-                if raw.byte_len() > max_header_bytes || open_head_has_too_many_lines(raw) {
-                    return .TooLarge;
-                }
-                return .Open;
+        .None => {
+            if (raw.byte_len() > max_header_bytes && raw.byte_len() - open_terminator_tail(raw) > max_header_bytes) || open_head_has_too_many_lines(raw) {
+                return .TooLarge;
             }
+            return .Open;
         }
     };
     let head_bytes = if raw.byte_len() == raw.len() { sep } else { raw[0..sep].byte_len() };
@@ -365,10 +328,6 @@ fn scan_head(raw: string, max_total_bytes: i64, max_header_bytes: i64, max_body_
         _ => sep,
     };
     let header_start = if start_end < sep { start_end + 2 } else { sep };
-    let validate = match mode {
-        .Validate => true,
-        _ => false,
-    };
     var lines = 0;
     var headers_valid = true;
     var te_count = 0;
@@ -433,6 +392,20 @@ fn scan_head(raw: string, max_total_bytes: i64, max_header_bytes: i64, max_body_
         cl_valid: cl_valid,
         cl_value: cl_value,
     })
+}
+
+/// Bytes at the end of an open head that could be an incomplete `\r\n\r\n`
+/// terminator (`\r`, `\r\n`, or `\r\n\r`).
+fn open_terminator_tail(raw: string) -> i64 {
+    if raw.ends_with("\r\n\r") {
+        3
+    } else if raw.ends_with("\r\n") {
+        2
+    } else if raw.ends_with("\r") {
+        1
+    } else {
+        0
+    }
 }
 
 /// Whether a head without its blank line already holds too many header lines.

@@ -15,7 +15,7 @@ impl TaggedCodec {
 }
 
 impl stream.Codec<string> for TaggedCodec {
-    fn decode(self, buf: bytes) -> Result<stream.Decoded<string>, stream.CodecError> {
+    fn decode(var self, buf: bytes) -> Result<stream.Decoded<string>, stream.CodecError> {
         if buf.is_empty() {
             return .Ok(stream.Decoded.Incomplete(buf));
         }
@@ -62,7 +62,7 @@ type ItemCodec {
 }
 
 impl stream.Codec<FrameItem> for ItemCodec {
-    fn decode(self, buf: bytes) -> Result<stream.Decoded<FrameItem>, stream.CodecError> {
+    fn decode(var self, buf: bytes) -> Result<stream.Decoded<FrameItem>, stream.CodecError> {
         .Ok(stream.Decoded.Incomplete(buf))
     }
 
@@ -84,7 +84,7 @@ impl ComputingCodec {
 }
 
 impl stream.Codec<FrameItem> for ComputingCodec {
-    fn decode(self, buf: bytes) -> Result<stream.Decoded<FrameItem>, stream.CodecError> {
+    fn decode(var self, buf: bytes) -> Result<stream.Decoded<FrameItem>, stream.CodecError> {
         .Ok(stream.Decoded.Incomplete(buf))
     }
 
@@ -227,7 +227,7 @@ fn cloned_encoder() {
 
 fn looping_encoder() {
     let (sink, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(1).expect("bytes");
-    let framed: Sink<bytes> = sink.framed(stream.Slip { max: 6000 });
+    let framed: Sink<bytes> = sink.framed(stream.Slip.new(6000));
     framed.try_send([192, 219, 1]).expect("escaped frame");
     assert(input.recv() == .Some([192, 219, 220, 219, 221, 1, 192]));
     var payload = bytes.new();
@@ -247,8 +247,8 @@ fn looping_encoder() {
     assert(input.recv().is_none());
     input.close();
     let (nested_sink, nested_input): (Sink<bytes>, Stream<bytes>) = stream.pipe(1).expect("nested bytes");
-    let inner: Sink<bytes> = nested_sink.framed(stream.Slip { max: 8 });
-    let outer: Sink<bytes> = inner.framed(stream.Slip { max: 8 });
+    let inner: Sink<bytes> = nested_sink.framed(stream.Slip.new(8));
+    let outer: Sink<bytes> = inner.framed(stream.Slip.new(8));
     outer.try_send([1]).expect("nested encoder admission");
     assert(nested_input.recv() == .Some([192, 219, 220, 1, 219, 220, 192]));
     outer.close();

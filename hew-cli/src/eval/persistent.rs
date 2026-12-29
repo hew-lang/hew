@@ -18,6 +18,20 @@ use super::worker::{Failure, Installation, Worker};
 
 type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
+#[derive(Debug)]
+pub(super) enum StartError {
+    /// This installation or host does not provide the persistent engine.
+    Unavailable(&'static str),
+    /// The persistent engine is available, but starting it failed.
+    Failed(Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl<E: Into<Box<dyn std::error::Error + Send + Sync>>> From<E> for StartError {
+    fn from(error: E) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
 pub(super) struct Persistent {
     frontend: LiveFrontend,
     compiler: hew_compile::Session,
@@ -36,25 +50,34 @@ pub(super) struct Persistent {
 
 impl Persistent {
     /// # Errors
-    /// Says what is missing when this installation cannot keep values.
+    /// Returns [`StartError::Unavailable`] when this installation or host
+    /// cannot keep values, and [`StartError::Failed`] when starting an
+    /// available persistent engine fails.
     pub fn start(
         context: &Context,
         directory: &Path,
         timeout: Option<Duration>,
         terminal: bool,
-    ) -> Result<Self> {
+    ) -> std::result::Result<Self, StartError> {
         let target = crate::target::TargetSpec::from_requested(None)?;
-        let runtime = crate::link::find_shared_hew_lib(&target)
-            .map_err(|_| "its shared runtime is not installed beside the compiler")?;
+        let runtime = crate::link::find_shared_hew_lib(&target).map_err(|_| {
+            StartError::Unavailable("its shared runtime is not installed beside the compiler")
+        })?;
         let worker = std::env::current_exe()?
             .canonicalize()?
             .with_file_name("hew-live-host");
         if !worker.is_file() {
-            return Err("hew-live-host is not installed beside the compiler".into());
+            return Err(StartError::Unavailable(
+                "hew-live-host is not installed beside the compiler",
+            ));
         }
         let options = context
             .frontend_options()
-            .map_err(|_| "this host cannot run compiled code")?;
+            .map_err(|_| StartError::Unavailable("this host cannot run compiled code"))?;
+        let artefacts = tempfile::Builder::new()
+            .prefix("hew-eval-")
+            .tempdir()
+            .map_err(|error| format!("cannot create a temporary directory: {error}"))?;
         let installation = Installation {
             worker,
             runtime: runtime.into(),
@@ -71,7 +94,7 @@ impl Persistent {
             )?,
             worker: Worker::start(&installation)?,
             installation,
-            artefacts: tempfile::Builder::new().prefix("hew-eval-").tempdir()?,
+            artefacts,
             modules: BTreeMap::new(),
             next_line: 0,
             timeout,
@@ -335,10 +358,24 @@ impl Persistent {
                 hew_compile::VERSION,
                 &self.installation.target,
             )
-            .map_err(|error| self.needs_native_code(prepared).unwrap_or(error))?;
+            .map_err(|error| {
+                if linker_missing_symbols(&error.to_string()) {
+                    self.needs_native_code(prepared).unwrap_or(error)
+                } else {
+                    error
+                }
+            })?;
         std::fs::remove_file(object)?;
         Ok((module, manifest))
     }
+}
+
+fn linker_missing_symbols(error: &str) -> bool {
+    error.starts_with("native generation link failed:")
+        && (error.contains("undefined reference")
+            || error.contains("undefined symbol")
+            || error.contains("Undefined symbols")
+            || error.contains("unresolved external symbol"))
 }
 
 fn describe_end(status: Option<std::process::ExitStatus>) -> String {
@@ -385,5 +422,29 @@ fn refused(error: frontend::Error) -> EvalError {
             EvalError::Reported
         }
         error @ frontend::Error::State(_) => EvalError::Message(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linker_missing_symbols_matches_only_undefined_symbol_link_errors() {
+        for missing in [
+            "native generation link failed: ld: undefined reference to `tone_twice'\n",
+            "native generation link failed: ld.lld: error: undefined symbol: tone_twice\n",
+            "native generation link failed: Undefined symbols for architecture arm64:\n  \"_tone_twice\"",
+            "native generation link failed: lld-link: error: unresolved external symbol tone_twice\n",
+        ] {
+            assert!(linker_missing_symbols(missing), "{missing}");
+        }
+        for other in [
+            "No space left on device (os error 28)",
+            "native generation link failed: clang: error: No space left on device\n",
+            "undefined reference without linker prefix",
+        ] {
+            assert!(!linker_missing_symbols(other), "{other}");
+        }
     }
 }

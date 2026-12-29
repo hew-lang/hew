@@ -1,5 +1,14 @@
-import std.encoding.utf8;
 import std.net.http.codec;
+
+fn req_stops(raw: string) -> bool {
+    var r = codec.request_reader();
+    r.push(raw.to_bytes())
+}
+
+fn resp_stops(raw: string) -> bool {
+    var r = codec.response_reader();
+    r.push(raw.to_bytes())
+}
 
 #[test]
 fn a_unicode_body_round_trips_as_http_octets() {
@@ -7,9 +16,9 @@ fn a_unicode_body_round_trips_as_http_octets() {
     let outgoing = codec.build_request("POST", "localhost", "/notes", text, "text/plain").expect("valid request");
     assert(outgoing.contains("Content-Length: 9\r\n"));
     let partial = outgoing[0 .. outgoing.len() - 1];
-    assert(!codec.request_complete(partial));
+    assert(!req_stops(partial));
     assert(codec.parse_request(partial).expect("valid partial request").is_none());
-    assert(codec.request_complete(outgoing));
+    assert(req_stops(outgoing));
     let incoming = codec.parse_request(outgoing).expect("valid request").expect("complete body");
     assert(incoming.body() == text);
     let reply = codec.response_text(200, text).expect("valid reply");
@@ -111,13 +120,11 @@ fn a_message_has_at_most_256_header_lines() {
     let request = "GET / HTTP/1.1\r\n";
     let response = "HTTP/1.1 200 OK\r\n";
     let full = header_lines(256) + "\r\n";
-    assert(!codec.over_limit(request + full));
     assert(codec.parse_request(request + full).expect("valid").expect("complete").header("X-255") == .Some("v"));
-    assert(!codec.response_over_limit(response + full));
     assert(codec.parse_response(response + full).expect("valid").expect("complete").header("X-255") == .Some("v"));
     let excess = header_lines(257) + "\r\n";
-    assert(codec.over_limit(request + excess));
-    assert(codec.response_over_limit(response + excess));
+    assert(req_stops(request + excess));
+    assert(resp_stops(response + excess));
     match codec.parse_request(request + excess) {
         .Err(error) => assert(error.status() == 413),
         .Ok(_) => assert(false),
@@ -132,22 +139,20 @@ fn a_message_has_at_most_256_header_lines() {
 fn header_lines_are_counted_before_the_head_ends() {
     // A full head may arrive cut anywhere, including inside its blank line.
     let full = header_lines(256) + "\r\n";
-    for cut in 0..=full.len() {
-        assert(!codec.over_limit("GET / HTTP/1.1\r\n" + full[0..cut]));
-        assert(!codec.response_over_limit("HTTP/1.1 200 OK\r\n" + full[0..cut]));
+    for cut in 0..full.len() {
+        assert(!req_stops("GET / HTTP/1.1\r\n" + full[0..cut]));
+        assert(!resp_stops("HTTP/1.1 200 OK\r\n" + full[0..cut]));
     }
-    assert(codec.over_limit("GET / HTTP/1.1\r\n" + header_lines(257)));
-    assert(codec.response_over_limit("HTTP/1.1 200 OK\r\n" + header_lines(257)));
+    assert(req_stops("GET / HTTP/1.1\r\n" + header_lines(257)));
+    assert(resp_stops("HTTP/1.1 200 OK\r\n" + header_lines(257)));
 }
 
 #[test]
 fn body_lines_are_not_header_lines() {
     let body = header_lines(400);
     let outgoing = codec.build_request("POST", "localhost", "/", body, "text/plain").expect("valid request");
-    assert(!codec.over_limit(outgoing));
     assert(codec.parse_request(outgoing).expect("valid").expect("complete").body() == body);
     let reply = codec.response_text(200, body).expect("valid reply");
-    assert(!codec.response_over_limit(reply));
     assert(codec.parse_response(reply).expect("valid").expect("complete").body() == body);
 }
 
@@ -177,7 +182,7 @@ fn transfer_encoding_and_duplicate_or_invalid_content_length_are_refused_on_both
     // Non-numeric, negative, and empty Content-Length are refused on both.
     for bad in ["Content-Length: abc", "Content-Length: -1", "Content-Length: "] {
         let raw_req = f"POST / HTTP/1.1\r\nHost: h\r\n{bad}\r\n\r\n";
-        assert(codec.request_complete(raw_req));
+        assert(req_stops(raw_req));
         match codec.parse_request(raw_req) {
             .Err(err) => assert(err.status() == 400),
             .Ok(_) => panic("request accepted invalid Content-Length"),
@@ -282,46 +287,29 @@ fn a_request_cut_at_every_byte_frames_identically() {
     let ascii_req = "POST /items HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhello";
     let ascii_bytes = ascii_req.to_bytes();
     for cut in 0..ascii_bytes.len() {
-        let prefix = utf8.decode(ascii_bytes[0..cut]).expect("valid ASCII prefix");
-        assert(!codec.over_limit(prefix));
-        assert(!codec.request_complete(prefix));
-        assert(codec.parse_request(prefix).expect("valid incomplete prefix").is_none());
-        let suffix = utf8.decode(ascii_bytes[cut..ascii_bytes.len()]).expect("valid ASCII suffix");
-        let combined = prefix + suffix;
-        assert(codec.request_complete(combined));
-        let parsed = codec.parse_request(combined).expect("valid request").expect("complete");
+        var r = codec.request_reader();
+        assert(!r.push(ascii_bytes[0..cut]));
+        assert(r.parse().expect("valid incomplete prefix").is_none());
+        assert(r.push(ascii_bytes[cut..ascii_bytes.len()]));
+        let parsed = r.parse().expect("valid request").expect("complete");
         assert(parsed.method() == "POST");
         assert(parsed.path() == "/items");
         assert(parsed.body() == "hello");
         assert(parsed.remaining() == "");
     }
 
-    // 2. Multi-byte UTF-8 request ("café 雪" = 9 UTF-8 bytes: 2-byte é, 3-byte 雪).
-    // A byte cut inside a multi-byte UTF-8 scalar fails utf8.decode, so this
-    // tests every whole-character byte boundary and verifies the 3 mid-character
-    // cuts (1 inside é, 2 inside 雪) are rejected by utf8.decode.
+    // 2. Multi-byte UTF-8 request ("café 雪" = 9 UTF-8 bytes), including mid-character cuts.
     let utf8_req = codec.build_request("POST", "localhost", "/notes", "café 雪", "text/plain").expect("valid request");
     let utf8_bytes = utf8_req.to_bytes();
-    var mid_char_cuts = 0;
     for cut in 0..utf8_bytes.len() {
-        match utf8.decode(utf8_bytes[0..cut]) {
-            .Ok(prefix) => {
-                assert(!codec.over_limit(prefix));
-                assert(!codec.request_complete(prefix));
-                assert(codec.parse_request(prefix).expect("valid incomplete prefix").is_none());
-                let suffix = utf8.decode(utf8_bytes[cut..utf8_bytes.len()]).expect("valid UTF-8 suffix");
-                let combined = prefix + suffix;
-                assert(codec.request_complete(combined));
-                let parsed = codec.parse_request(combined).expect("valid request").expect("complete");
-                assert(parsed.body() == "café 雪");
-                assert(parsed.remaining() == "");
-            }
-            .Err(_) => {
-                mid_char_cuts += 1;
-            }
-        }
+        var r = codec.request_reader();
+        assert(!r.push(utf8_bytes[0..cut]));
+        assert(r.parse().expect("valid incomplete prefix").is_none());
+        assert(r.push(utf8_bytes[cut..utf8_bytes.len()]));
+        let parsed = r.parse().expect("valid request").expect("complete");
+        assert(parsed.body() == "café 雪");
+        assert(parsed.remaining() == "");
     }
-    assert(mid_char_cuts == 3);
 }
 
 #[test]
@@ -329,45 +317,32 @@ fn pipelined_requests_frame_across_every_byte_cut() {
     let first = "POST /one HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\nabc";
     let second = "POST /two HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\nxy";
     let partial_third = "GET /three HTTP/1.1\r\nHost: loc";
-    let stream = first + second + partial_third;
+    let stream = (first + second + partial_third).to_bytes();
     let total = stream.len();
     for cut in 0..=total {
-        // Feed stream in two chunks split at `cut` through a read-and-drain loop.
-        var raw = stream[0..cut];
+        var r = codec.request_reader();
         var got_first = false;
         var got_second = false;
-        if codec.request_complete(raw) {
-            let r1 = codec.parse_request(raw).expect("valid r1").expect("complete r1");
-            assert(r1.path() == "/one");
-            assert(r1.body() == "abc");
-            raw = r1.remaining();
-            got_first = true;
-            if codec.request_complete(raw) {
-                let r2 = codec.parse_request(raw).expect("valid r2").expect("complete r2");
-                assert(r2.path() == "/two");
-                assert(r2.body() == "xy");
-                raw = r2.remaining();
-                got_second = true;
+        if r.push(stream[0..cut]) {
+            if let .Some(r1) = r.parse().expect("valid r1") {
+                assert(r1.path() == "/one" && r1.body() == "abc");
+                got_first = true;
+                if let .Some(r2) = r.parse().expect("valid r2") {
+                    assert(r2.path() == "/two" && r2.body() == "xy");
+                    got_second = true;
+                }
             }
         }
-        raw = raw + stream[cut..total];
+        let _ = r.push(stream[cut..total]);
         if !got_first {
-            assert(codec.request_complete(raw));
-            let r1 = codec.parse_request(raw).expect("valid r1").expect("complete r1");
-            assert(r1.path() == "/one");
-            assert(r1.body() == "abc");
-            raw = r1.remaining();
+            let r1 = r.parse().expect("valid r1").expect("complete r1");
+            assert(r1.path() == "/one" && r1.body() == "abc");
         }
         if !got_second {
-            assert(codec.request_complete(raw));
-            let r2 = codec.parse_request(raw).expect("valid r2").expect("complete r2");
-            assert(r2.path() == "/two");
-            assert(r2.body() == "xy");
-            raw = r2.remaining();
+            let r2 = r.parse().expect("valid r2").expect("complete r2");
+            assert(r2.path() == "/two" && r2.body() == "xy");
         }
-        assert(raw == partial_third);
-        assert(!codec.request_complete(raw));
-        assert(codec.parse_request(raw).expect("valid partial third").is_none());
+        assert(r.parse().expect("valid partial third").is_none());
     }
 }
 
@@ -377,19 +352,16 @@ fn header_and_body_limits_accept_exact_bounds_and_refuse_plus_one() {
     let req_prefix = "GET / HTTP/1.1\r\nX-Pad: ";
     let req_exact_head = req_prefix + "a".repeat(codec.MAX_HEADER_BYTES - req_prefix.byte_len());
     assert(req_exact_head.byte_len() == codec.MAX_HEADER_BYTES);
-    // Open head at exact 65536 vs 65537.
-    assert(!codec.over_limit(req_exact_head));
+    assert(!req_stops(req_exact_head));
     assert(codec.parse_request(req_exact_head).expect("valid open head").is_none());
-    assert(codec.over_limit(req_exact_head + "a"));
+    assert(req_stops(req_exact_head + "a"));
     match codec.parse_request(req_exact_head + "a") {
         .Err(codec.RequestError.TooLarge) => {}
         _ => panic("expected open request head > 64 KiB to be TooLarge"),
     }
-    // Closed head at exact 65536 vs 65537.
-    assert(!codec.over_limit(req_exact_head + "\r\n\r\n"));
-    assert(codec.request_complete(req_exact_head + "\r\n\r\n"));
+    assert(req_stops(req_exact_head + "\r\n\r\n"));
     assert(codec.parse_request(req_exact_head + "\r\n\r\n").expect("valid 64 KiB head").is_some());
-    assert(codec.over_limit(req_exact_head + "a\r\n\r\n"));
+    assert(req_stops(req_exact_head + "a\r\n\r\n"));
     match codec.parse_request(req_exact_head + "a\r\n\r\n") {
         .Err(codec.RequestError.TooLarge) => {}
         _ => panic("expected closed request head > 64 KiB to be TooLarge"),
@@ -397,16 +369,15 @@ fn header_and_body_limits_accept_exact_bounds_and_refuse_plus_one() {
     let resp_prefix = "HTTP/1.1 200 OK\r\nX-Pad: ";
     let resp_exact_head = resp_prefix + "a".repeat(codec.CLIENT_MAX_HEADER_BYTES - resp_prefix.byte_len());
     assert(resp_exact_head.byte_len() == codec.CLIENT_MAX_HEADER_BYTES);
-    assert(!codec.response_over_limit(resp_exact_head));
+    assert(!resp_stops(resp_exact_head));
     assert(codec.parse_response(resp_exact_head).expect("valid open resp head").is_none());
-    assert(codec.response_over_limit(resp_exact_head + "a"));
+    assert(resp_stops(resp_exact_head + "a"));
     match codec.parse_response(resp_exact_head + "a") {
         .Err(codec.ResponseError.TooLarge) => {}
         _ => panic("expected open response head > 64 KiB to be TooLarge"),
     }
-    assert(!codec.response_over_limit(resp_exact_head + "\r\n\r\n"));
     assert(codec.parse_response(resp_exact_head + "\r\n\r\n").expect("valid 64 KiB resp head").is_some());
-    assert(codec.response_over_limit(resp_exact_head + "a\r\n\r\n"));
+    assert(resp_stops(resp_exact_head + "a\r\n\r\n"));
     match codec.parse_response(resp_exact_head + "a\r\n\r\n") {
         .Err(codec.ResponseError.TooLarge) => {}
         _ => panic("expected closed response head > 64 KiB to be TooLarge"),
@@ -415,40 +386,37 @@ fn header_and_body_limits_accept_exact_bounds_and_refuse_plus_one() {
     // 2. Request body limit (MAX_BODY_BYTES = 8388608) declared and buffered.
     let req_cl_exact = f"POST / HTTP/1.1\r\nContent-Length: {codec.MAX_BODY_BYTES}\r\n\r\n";
     let req_cl_over = f"POST / HTTP/1.1\r\nContent-Length: {codec.MAX_BODY_BYTES + 1}\r\n\r\n";
-    assert(!codec.over_limit(req_cl_exact));
-    assert(!codec.request_complete(req_cl_exact));
+    assert(!req_stops(req_cl_exact));
     assert(codec.parse_request(req_cl_exact).expect("valid exact body cap").is_none());
-    assert(codec.over_limit(req_cl_over));
+    assert(req_stops(req_cl_over));
     match codec.parse_request(req_cl_over) {
         .Err(codec.RequestError.TooLarge) => {}
         _ => panic("expected request Content-Length > MAX_BODY_BYTES to be TooLarge"),
     }
     let req_full_body = "b".repeat(codec.MAX_BODY_BYTES);
     let req_exact_full = req_cl_exact + req_full_body;
-    assert(!codec.over_limit(req_exact_full));
-    assert(codec.request_complete(req_exact_full));
+    assert(req_stops(req_exact_full));
     let parsed_big_req = codec.parse_request(req_exact_full).expect("valid max body").expect("complete");
     assert(parsed_big_req.body().byte_len() == codec.MAX_BODY_BYTES);
     let req_total_head_prefix = f"POST / HTTP/1.1\r\nContent-Length: {codec.MAX_BODY_BYTES}\r\nX-Pad: ";
     let req_total_head = req_total_head_prefix + "a".repeat(codec.MAX_HEADER_BYTES - 4 - req_total_head_prefix.byte_len()) + "\r\n\r\n";
     let req_total_exact = req_total_head + req_full_body;
     assert(req_total_exact.byte_len() == codec.MAX_REQUEST_BYTES);
-    assert(!codec.over_limit(req_total_exact));
-    assert(codec.over_limit(req_total_exact + "x"));
+    assert(codec.parse_request(req_total_exact).expect("exact MAX_REQUEST_BYTES").is_some());
+    assert(codec.parse_request(req_total_exact + "x").is_err());
 
     // 3. Response body limit (CLIENT_MAX_BODY_BYTES = 16777216) declared and buffered.
     let resp_cl_exact = f"HTTP/1.1 200 OK\r\nContent-Length: {codec.CLIENT_MAX_BODY_BYTES}\r\n\r\n";
     let resp_cl_over = f"HTTP/1.1 200 OK\r\nContent-Length: {codec.CLIENT_MAX_BODY_BYTES + 1}\r\n\r\n";
-    assert(!codec.response_over_limit(resp_cl_exact));
+    assert(!resp_stops(resp_cl_exact));
     assert(codec.parse_response(resp_cl_exact).expect("valid exact resp body cap").is_none());
-    assert(codec.response_over_limit(resp_cl_over));
+    assert(resp_stops(resp_cl_over));
     match codec.parse_response(resp_cl_over) {
         .Err(codec.ResponseError.TooLarge) => {}
         _ => panic("expected response Content-Length > CLIENT_MAX_BODY_BYTES to be TooLarge"),
     }
     let resp_full_body = "c".repeat(codec.CLIENT_MAX_BODY_BYTES);
     let resp_exact_full = resp_cl_exact + resp_full_body;
-    assert(!codec.response_over_limit(resp_exact_full));
     let parsed_big_resp = codec.parse_response(resp_exact_full).expect("valid max resp body").expect("complete");
     assert(parsed_big_resp.body().byte_len() == codec.CLIENT_MAX_BODY_BYTES);
     let resp_close_over = "HTTP/1.1 200 OK\r\n\r\n" + resp_full_body + "x";
@@ -481,28 +449,25 @@ fn chunked_bodies_trailers_and_any_transfer_encoding_are_refused() {
 }
 
 #[test]
-fn request_complete_stops_at_limits_so_parse_request_refuses() {
-    let many = "GET / HTTP/1.1\r\n" + "a: b\r\n".repeat(300) + "\r\n";
-    let big = "GET / HTTP/1.1\r\nX: " + "v".repeat(70000) + "\r\n\r\n";
-    let long = "POST / HTTP/1.1\r\nContent-Length: 9000000\r\n\r\n";
+fn reader_stops_at_limits_so_parse_refuses() {
+    let many = ("GET / HTTP/1.1\r\n" + "a: b\r\n".repeat(300) + "\r\n").to_bytes();
+    let big = ("GET / HTTP/1.1\r\nX: " + "v".repeat(70000) + "\r\n\r\n").to_bytes();
+    let long = "POST / HTTP/1.1\r\nContent-Length: 9000000\r\n\r\n".to_bytes();
     for msg in [many, big, long] {
-        // Feed each over-limit message in pieces calling only request_complete,
-        // without sending any body bytes after the closed head.
-        var raw = "";
+        var r = codec.request_reader();
         var pos = 0;
         var done = false;
         let total = msg.len();
         let step = if total > 1024 { 512 } else { 11 };
         while !done && pos < total {
             let next = if pos + step < total { pos + step } else { total };
-            raw = raw + msg[pos..next];
-            pos = next;
-            if codec.request_complete(raw) {
+            if r.push(msg[pos..next]) {
                 done = true;
             }
+            pos = next;
         }
         assert(done);
-        match codec.parse_request(raw) {
+        match r.parse() {
             .Err(err) => assert(err.status() == 413),
             .Ok(_) => panic("expected 413 TooLarge"),
         }
@@ -514,24 +479,22 @@ fn content_length_over_19_digits_is_too_large() {
     // 19 digits with leading zeros are accepted when the value fits.
     let ok19 = "0".repeat(18) + "2";
     let req19 = f"POST / HTTP/1.1\r\nContent-Length: {ok19}\r\n\r\nok";
-    assert(!codec.over_limit(req19));
-    assert(codec.request_complete(req19));
+    assert(req_stops(req19));
     assert(codec.parse_request(req19).expect("valid 19-digit req").expect("complete").body() == "ok");
     let resp19 = f"HTTP/1.1 200 OK\r\nContent-Length: {ok19}\r\n\r\nok";
-    assert(!codec.response_over_limit(resp19));
+    assert(resp_stops(resp19));
     assert(codec.parse_response(resp19).expect("valid 19-digit resp").expect("complete").body() == "ok");
 
     // 20 digits (leading zeros included) are refused as TooLarge on both.
     let too_many_digits = "0".repeat(19) + "2";
     let req20 = f"POST / HTTP/1.1\r\nContent-Length: {too_many_digits}\r\n\r\nok";
-    assert(codec.over_limit(req20));
-    assert(codec.request_complete(req20));
+    assert(req_stops(req20));
     match codec.parse_request(req20) {
         .Err(err) => assert(err.status() == 413),
         .Ok(_) => panic("expected 20-digit request Content-Length to be TooLarge"),
     }
     let resp20 = f"HTTP/1.1 200 OK\r\nContent-Length: {too_many_digits}\r\n\r\nok";
-    assert(codec.response_over_limit(resp20));
+    assert(resp_stops(resp20));
     match codec.parse_response(resp20) {
         .Err(codec.ResponseError.TooLarge) => {}
         _ => panic("expected 20-digit response Content-Length to be TooLarge"),
@@ -539,23 +502,14 @@ fn content_length_over_19_digits_is_too_large() {
 
     // 65,000 leading zeros are refused on the first read on both request and response.
     let pad65k = "0".repeat(65000) + "8000000";
-    var req_raw = f"POST / HTTP/1.1\r\nContent-Length: {pad65k}\r\n\r\n";
-    var reads = 0;
-    var done = false;
-    while !done && reads < 10 {
-        reads += 1;
-        req_raw = req_raw + "x";
-        if codec.over_limit(req_raw) || codec.request_complete(req_raw) {
-            done = true;
-        }
-    }
-    assert(done && reads == 1);
-    match codec.parse_request(req_raw) {
+    var r = codec.request_reader();
+    assert(r.push(f"POST / HTTP/1.1\r\nContent-Length: {pad65k}\r\n\r\nx".to_bytes()));
+    match r.parse() {
         .Err(err) => assert(err.status() == 413),
         .Ok(_) => panic("expected 65,000-zero request to be TooLarge"),
     }
     let resp_pad = f"HTTP/1.1 200 OK\r\nContent-Length: {pad65k}\r\n\r\nx";
-    assert(codec.response_over_limit(resp_pad));
+    assert(resp_stops(resp_pad));
     match codec.parse_response(resp_pad) {
         .Err(codec.ResponseError.TooLarge) => {}
         _ => panic("expected 65,000-zero response to be TooLarge"),
@@ -564,16 +518,75 @@ fn content_length_over_19_digits_is_too_large() {
     // 20 or more letters, or a non-digit before the 20th digit, are still Malformed (400).
     for bad in ["a".repeat(25), "0".repeat(19) + "a"] {
         let bad_req = f"POST / HTTP/1.1\r\nContent-Length: {bad}\r\n\r\n";
-        assert(!codec.over_limit(bad_req));
         match codec.parse_request(bad_req) {
             .Err(err) => assert(err.status() == 400),
             .Ok(_) => panic("expected non-digit Content-Length request to be Malformed"),
         }
         let bad_resp = f"HTTP/1.1 200 OK\r\nContent-Length: {bad}\r\n\r\n";
-        assert(!codec.response_over_limit(bad_resp));
         match codec.parse_response(bad_resp) {
             .Err(codec.ResponseError.Malformed(_)) => {}
             _ => panic("expected non-digit Content-Length response to be Malformed"),
         }
     }
+}
+
+#[test]
+fn bodyless_statuses_refuse_bodies_omit_content_length_and_round_trip_all_statuses() {
+    let trailing = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+    for status in 100..=599 {
+        let omits_cl = status < 200 || status == 204 || status == 304;
+        let forbids_body = omits_cl || status == 205;
+        if forbids_body {
+            // Non-empty body is refused by build_response, response_text and response_json.
+            match codec.build_response(status, "text/plain", "x") {
+                .Err(codec.BuildError.InvalidField(_)) => {}
+                _ => panic(f"expected BuildError.InvalidField for status {status}"),
+            }
+            assert(codec.response_text(status, "x").is_err());
+            assert(codec.response_json(status, "{}").is_err());
+            let bare = codec.build_response(status, "", "").expect("valid bodyless response");
+            assert(!bare.contains("Content-Type:"));
+            if omits_cl {
+                assert(!bare.contains("Content-Length:"));
+            } else {
+                assert(bare.contains("Content-Length: 0\r\n"));
+            }
+            let p1 = codec.parse_response(bare).expect("valid").expect("complete");
+            assert(p1.status() == status);
+            assert(p1.body() == "");
+            if omits_cl {
+                assert(p1.header("Content-Length").is_none());
+            } else {
+                assert(p1.header("Content-Length") == .Some("0"));
+            }
+            assert(p1.remaining() == "");
+            let with_ct = codec.response_text(status, "").expect("valid text bodyless response");
+            let p2 = codec.parse_response(with_ct + trailing).expect("valid pipelined").expect("complete");
+            assert(p2.status() == status);
+            assert(p2.body() == "");
+            assert(p2.remaining() == trailing);
+        } else {
+            let wire = codec.build_response(status, "text/plain", "café").expect("valid response");
+            assert(wire.contains("Content-Length: 5\r\n"));
+            let parsed = codec.parse_response(wire + trailing).expect("valid").expect("complete");
+            assert(parsed.status() == status);
+            assert(parsed.body() == "café");
+            assert(parsed.header("Content-Length") == .Some("5"));
+            assert(parsed.content_type() == .Some("text/plain"));
+            assert(parsed.remaining() == trailing);
+            let empty_wire = codec.build_response(status, "text/plain", "").expect("valid empty response");
+            assert(empty_wire.contains("Content-Length: 0\r\n"));
+            let empty_parsed = codec.parse_response(empty_wire).expect("valid").expect("complete");
+            assert(empty_parsed.status() == status);
+            assert(empty_parsed.body() == "");
+            assert(empty_parsed.header("Content-Length") == .Some("0"));
+        }
+    }
+
+    // parse_response still follows a server's declared Content-Length on 205.
+    let reset_with_len = "HTTP/1.1 205 Reset Content\r\nContent-Length: 2\r\n\r\nok" + trailing;
+    let parsed_205 = codec.parse_response(reset_with_len).expect("valid 205").expect("complete");
+    assert(parsed_205.status() == 205);
+    assert(parsed_205.body() == "ok");
+    assert(parsed_205.remaining() == trailing);
 }

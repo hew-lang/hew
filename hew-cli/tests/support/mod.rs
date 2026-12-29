@@ -112,16 +112,23 @@ pub fn run_hew(args: &[&str]) -> Output {
         .expect("failed to spawn hew binary")
 }
 
-/// Building an executable has a separate deadline from running it, and
-/// `hew run` and `hew test` do both. A guest program whose first argument
-/// happens to be "build" is still a normal run.
+/// Building an executable or a native package archive has a separate deadline
+/// from running a binary, and `hew run` and `hew test` do both. A guest
+/// program whose first argument happens to be "build" is still a normal run.
 pub fn command_timeout(command: &Command) -> std::time::Duration {
     if command.get_program() != hew_binary() {
         return DEFAULT_EXEC_TIMEOUT;
     }
-    match command.get_args().next().and_then(OsStr::to_str) {
-        Some("build") => DEFAULT_COMPILE_TIMEOUT,
-        Some("run" | "test") => DEFAULT_COMPILE_TIMEOUT + DEFAULT_EXEC_TIMEOUT,
+    let mut args = command.get_args().map(OsStr::to_str);
+    match [
+        args.next().flatten(),
+        args.next().flatten(),
+        args.next().flatten(),
+    ] {
+        [Some("build"), _, _] | [Some("pkg"), Some("native"), Some("build")] => {
+            DEFAULT_COMPILE_TIMEOUT
+        }
+        [Some("run" | "test"), _, _] => DEFAULT_COMPILE_TIMEOUT + DEFAULT_EXEC_TIMEOUT,
         _ => DEFAULT_EXEC_TIMEOUT,
     }
 }

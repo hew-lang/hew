@@ -10,7 +10,7 @@ fn show(label: string, chunks: Vec<bytes>) {
     }
     output.close();
     println(label);
-    for item in input.frames(stream.Lines {}) {
+    for item in input.frames(stream.Lines.new()) {
         match item {
             .Ok(text) => println(f"  line of {text.len()} bytes"),
             .Err(error) => println(f"  error {error}"),

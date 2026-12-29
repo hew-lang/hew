@@ -770,8 +770,8 @@ fn imported_const_key_uses_the_checker_module_owner() {
     );
 
     assert_eq!(
-        ctx.imported_module_member_key("codec", "MAX_READS"),
-        "std.net.http.codec.MAX_READS"
+        ctx.imported_module_member_key("codec", "MAX_BODY_BYTES"),
+        "std.net.http.codec.MAX_BODY_BYTES"
     );
 }
 

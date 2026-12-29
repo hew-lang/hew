@@ -8,9 +8,8 @@ actor Driver {
     receive fn run() {
         let head = "GET / HTTP/1.1\r\n" + "a:\r\n".repeat(16000);
         let whole = head + "\r\n";
-        probe.sample("open_head", || if codec.over_limit(head) { 1 } else { 0 });
-        probe.sample("whole_head", || if codec.over_limit(whole) { 1 } else { 0 });
-        probe.sample("parse", || if codec.parse_request(whole).is_err() { 1 } else { 0 });
+        probe.sample("open_head", || if codec.parse_request(head).is_err() { 1 } else { 0 });
+        probe.sample("whole_head", || if codec.parse_request(whole).is_err() { 1 } else { 0 });
     }
 }
 

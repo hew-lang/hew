@@ -17,24 +17,34 @@ fn request_rejected(raw: string, status: i64) -> bool {
     }
 }
 
+fn request_stops(raw: string) -> bool {
+    var reader = codec.request_reader();
+    reader.push(raw.to_bytes())
+}
+
+fn response_stops(raw: string) -> bool {
+    var reader = codec.response_reader();
+    reader.push(raw.to_bytes())
+}
+
 // ── F2: size caps fail closed (typed request and response errors) ────────────────
 fn check_f2_size_caps() {
     let nl = "\r\n";
     // An enormous declared Content-Length is rejected with 413 (a peer can no
     // longer force the server to wait for / buffer a giant body).
     let over_declared = f"POST / HTTP/1.1{nl}Content-Length: 99999999{nl}{nl}";
-    assert(codec.over_limit(over_declared));
+    assert(request_stops(over_declared));
     assert(request_rejected(over_declared, 413));
 
     // An unbounded head with no terminator is rejected once it crosses the
     // header ceiling (no unbounded buffering of a header flood).
     let huge_head = f"GET / HTTP/1.1{nl}X: " + ("a").repeat(70000);
-    assert(codec.over_limit(huge_head));
+    assert(request_stops(huge_head));
     assert(request_rejected(huge_head, 413));
 
     // The client side fails closed identically on an oversized response head.
     let huge_resp = f"HTTP/1.1 200 OK{nl}X: " + ("b").repeat(70000);
-    assert(codec.response_over_limit(huge_resp));
+    assert(response_stops(huge_resp));
     assert(codec.parse_response(huge_resp).is_err());
 
     // Read-to-close framing still enforces the body cap without Content-Length.
@@ -115,7 +125,7 @@ fn check_sf1_content_length_overflow() {
     // A numeric Content-Length that OVERFLOWS i64 must not saturate to 0 and
     // bypass the body cap — it fails closed with 413 on the server.
     let overflow_cl = f"POST / HTTP/1.1{nl}Content-Length: 99999999999999999999999999{nl}{nl}";
-    assert(codec.over_limit(overflow_cl));
+    assert(request_stops(overflow_cl));
     assert(request_rejected(overflow_cl, 413));
 
     // An oversized-but-non-overflowing Content-Length above the ceiling is also
@@ -126,7 +136,7 @@ fn check_sf1_content_length_overflow() {
     // The client side fails closed identically on an overflowing declared
     // response Content-Length (typed error).
     let overflow_resp = f"HTTP/1.1 200 OK{nl}Content-Length: 99999999999999999999999999{nl}{nl}x";
-    assert(codec.response_over_limit(overflow_resp));
+    assert(response_stops(overflow_resp));
     assert(codec.parse_response(overflow_resp).is_err());
 }
 

@@ -192,7 +192,7 @@ impl SourceSet<'_> {
             &cxx_args,
             &asm_args,
             &asm_cpp_args,
-        ));
+        ))?;
         for source in &self.inputs.sources {
             let language = SourceLanguage::of(source)
                 .ok_or_else(|| format!("{source}: not a C, C++ or assembly source"))?;
@@ -259,14 +259,25 @@ impl SourceSet<'_> {
     /// an object, and neither does a copy of the package tree.
     ///
     /// The directory is `target/native/<key>` in the package; a package whose
-    /// directory is read-only builds under the system temporary directory
-    /// instead.
-    fn object_dir(&self, key: &str) -> PathBuf {
+    /// directory is read-only or forbidden builds under the system temporary
+    /// directory instead. Any other error is reported for the real path.
+    fn object_dir(&self, key: &str) -> Result<PathBuf, String> {
         let local = self.root.join("target").join("native").join(key);
-        if std::fs::create_dir_all(&local).is_ok() {
-            return local;
+        match std::fs::create_dir_all(&local) {
+            Ok(()) => Ok(local),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+            {
+                Ok(std::env::temp_dir().join("hew-native").join(key))
+            }
+            Err(error) => Err(format!(
+                "error[E_NATIVE_COMPILE]: cannot create {}: {error}",
+                local.display()
+            )),
         }
-        std::env::temp_dir().join("hew-native").join(key)
     }
 
     fn args(&self, toolchain: &NativeToolchain, language: SourceLanguage) -> Vec<String> {
@@ -1877,5 +1888,57 @@ cxxflags = ["-gcodeview-command-line", "-mincremental-linker-compatible"]
             split_flags("-I/opt/my\\ sdk/include -DX=1\n"),
             ["-I/opt/my sdk/include", "-DX=1"]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn object_dir_uses_temp_dir_for_read_only_package() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = NativeInputs::default();
+        let sources = SourceSet {
+            root: dir.path(),
+            package: "calc",
+            inputs: &inputs,
+            pkg_cflags: &[],
+        };
+        let locked = std::fs::Permissions::from_mode(0o555);
+        let open = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(dir.path(), locked).unwrap();
+        if std::fs::create_dir(dir.path().join("probe")).is_ok() {
+            // Running as a user the mode does not bind (root): skip mode check.
+            std::fs::set_permissions(dir.path(), open).unwrap();
+            return;
+        }
+        let resolved = sources.object_dir("key");
+        std::fs::set_permissions(dir.path(), open).unwrap();
+        assert_eq!(
+            resolved.unwrap(),
+            std::env::temp_dir().join("hew-native").join("key")
+        );
+        assert!(!dir.path().join("target").exists());
+    }
+
+    #[test]
+    fn object_dir_reports_non_permission_errors_for_the_real_path() {
+        let dir = tempfile::tempdir().unwrap();
+        // A regular file at `target` triggers a non-permission error even as root.
+        std::fs::write(dir.path().join("target"), "not a directory").unwrap();
+        let inputs = NativeInputs::default();
+        let sources = SourceSet {
+            root: dir.path(),
+            package: "calc",
+            inputs: &inputs,
+            pkg_cflags: &[],
+        };
+        let expected_path = dir.path().join("target").join("native").join("key");
+        let error = sources.object_dir("key").unwrap_err();
+        assert!(error.contains("E_NATIVE_COMPILE"), "{error}");
+        assert!(
+            error.contains(&expected_path.display().to_string()),
+            "{error}"
+        );
+        assert!(!error.contains("hew-native"), "{error}");
     }
 }

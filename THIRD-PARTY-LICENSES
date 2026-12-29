@@ -6278,7 +6278,7 @@ Apache License 2.0
   * tar 0.4.46 — https://github.com/composefs/tar-rs
   * tempfile 3.27.0 — https://github.com/Stebalien/tempfile
   * thread_local 1.1.10 — https://github.com/Amanieu/thread_local-rs
-  * tiny_http 0.12.0 — https://github.com/tiny-http/tiny-http
+  * tiny_http 0.12.2 — https://github.com/tiny-http/tiny-http
   * tinytemplate 1.2.1 — https://github.com/bheisler/TinyTemplate
   * tungstenite 0.30.0 — https://github.com/snapview/tungstenite-rs
   * unicase 2.9.0 — https://github.com/seanmonstar/unicase

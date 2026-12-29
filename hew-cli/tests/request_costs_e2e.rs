@@ -428,13 +428,16 @@ fn asks_with_a_deadline_or_a_trapped_handler_stay_within_their_budgets() {
         return;
     }
     // Starting, failing and stopping an actor boxes 19 std mutexes on Apple
-    // targets. The asks cost the same everywhere.
+    // targets. Each task scope's child list is a std mutex too, boxed there
+    // on its first lock, and a `within` ask builds two scopes: its own and
+    // its body's.
     let actor_mutexes = if cfg!(target_vendor = "apple") { 19 } else { 0 };
+    let scope_mutexes = if cfg!(target_vendor = "apple") { 2 } else { 0 };
     for opt_level in ["0", "2"] {
         // A program whose actors crashed exits with 1.
         let measured = measure_until_exit("ask_endings", opt_level, 1);
         for (label, budget) in [
-            ("deadline_met", 20),
+            ("deadline_met", 20 + scope_mutexes),
             ("handler_trapped", 44 + actor_mutexes),
         ] {
             let counts = &measured[label];

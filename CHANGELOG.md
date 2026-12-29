@@ -34,6 +34,14 @@
   `split`, `lines`, regex captures and a pending `mailbox(self, after:)`
   message against its budget, so a program near its limit can trap where it
   used to run.
+- A `#[max_heap]` actor pays for the ring a `std.deque.Deque` grows and the
+  fields a `std.encoding.protobuf.Message` holds, in state or in a local. A
+  push or set it cannot hold traps the actor with `HeapExceeded`; both grew
+  without limit before.
+- The C ABI's `hew_deque_push_front`, `hew_deque_push_back`,
+  `hew_proto_msg_set_string` and `hew_proto_msg_set_varint` are now
+  `_checked` forms that return `0`, or `HEAP_EXCEEDED` with the deque or
+  message unchanged when a `#[max_heap]` actor cannot hold the growth.
 - An `#[offload]` or `#[blocking_on]` extern function whose parameter or result
   is not `Send`, such as `Rc<T>`, `Weak<T>` or a record or collection holding
   one, is refused with `E_OFFLOAD_SIGNATURE` or `E_BLOCKING_ON_SIGNATURE`
@@ -234,6 +242,12 @@
   A read in such an actor, from TCP, TLS, QUIC, a pipe or a file stream,
   takes at most what the actor can hold, so a reader that keeps one chunk
   live at a time drains any stream on a small budget.
+- `pad_left` and `pad_right` write their result once, so a `#[max_heap]`
+  actor needs room only for the padded string, as with `repeat`. They needed
+  room for the padding twice over.
+- In the browser sandbox, a pending `mailbox(self, after:)` message counts
+  against a `#[max_heap]` actor's budget from when it is armed, as it does
+  natively, so an actor that keeps arming timers traps at the same point.
 - `{:?}` renders a fixed array as `[1, 2, 3]`, on its own and inside records,
   enum payloads, tuples, collections and other arrays. A record holding one
   passed the checker and then failed to compile with `E_PHYSICAL_LOWERING`.

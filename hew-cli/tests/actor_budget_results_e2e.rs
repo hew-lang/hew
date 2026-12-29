@@ -84,6 +84,8 @@ fn family_probe(family: F) -> Option<Probe> {
         F::StringSplit => Run(r#"n = n + f"a,{i}".split(",").len();"#),
         F::StringLines => Run(r#"n = n + f"a\n{i}".lines().len();"#),
         F::StringRepeat => Run(r#"n = n + f"{i}".repeat(3).len();"#),
+        F::StringPadLeft => Run(r#"n = n + f"{i}".pad_left(8, '0').len();"#),
+        F::StringPadRight => Run(r#"n = n + f"{i}".pad_right(8, '0').len();"#),
         F::StringReplace => Run(r#"n = n + f"a{i}".replace("a", "bb").len();"#),
         F::StringToUppercase => Run(r#"n = n + f"a{i}".to_upper().len();"#),
         F::StringToLowercase => Run(r#"n = n + f"A{i}".to_lower().len();"#),

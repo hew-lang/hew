@@ -1144,6 +1144,54 @@ pub unsafe extern "C" fn hew_string_repeat_checked(
     })
 }
 
+/// Compiler-facing `string.pad_left` and `string.pad_right`: `s` padded with
+/// `pad` to `width` scalars in one write, so a bounded actor pays only for
+/// the result. A value already that wide is shared as it is. A length that
+/// does not fit in memory, or in a bounded actor's budget, sets `out_status`
+/// to `HEAP_EXCEEDED` and returns null before anything is allocated. The
+/// caller charges an accepted result.
+///
+/// # Safety
+///
+/// `s` must be null or a live managed string handle, `pad` a Unicode scalar,
+/// and `out_status` writable.
+#[no_mangle]
+pub unsafe extern "C" fn hew_string_pad_checked(
+    s: *const HewString,
+    width: i64,
+    pad: u32,
+    left: bool,
+    out_status: *mut i32,
+) -> *mut HewString {
+    cabi_guard!(out_status.is_null(), core::ptr::null_mut());
+    // SAFETY: the caller lends a writable status.
+    unsafe { out_status.write(0) };
+    let pad = char::from_u32(pad).unwrap_or_else(|| std::process::abort());
+    // A width past the address space, as on wasm32, cannot fit either.
+    let width = usize::try_from(width.max(0)).unwrap_or(usize::MAX);
+    // SAFETY: `s` is null or a live managed handle.
+    if unsafe { hew_cabi::string::string_scalar_len(s) } >= width {
+        // SAFETY: as above.
+        return unsafe { share_string(s) };
+    }
+    // SAFETY: `s` is null or a live managed handle.
+    let admitted = unsafe { hew_cabi::string::string_pad_len(s, width, pad) }.is_some_and(|len| {
+        crate::owned_value_budget::current_owner()
+            .is_none_or(|owner| owner.reserve_new(len as u64).is_ok())
+    });
+    let padded = if admitted {
+        // SAFETY: `s` is null or a live managed handle narrower than `width`.
+        unsafe { hew_cabi::string::string_try_pad(s, width, pad, left) }
+    } else {
+        None
+    };
+    padded.unwrap_or_else(|| {
+        // SAFETY: the caller lends a writable status.
+        unsafe { out_status.write(hew_cabi::managed::HEAP_EXCEEDED) };
+        core::ptr::null_mut()
+    })
+}
+
 /// Release one owner of a string. `String` is refcounted: this decrements
 /// the refcount and frees the allocation only when the last owner drops it.
 /// Null is the canonical empty value and is a no-op.

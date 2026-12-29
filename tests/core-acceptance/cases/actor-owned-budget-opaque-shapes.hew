@@ -16,7 +16,7 @@ type Ring {
 impl Ring {
     fn push(self, value: i64) {
         unsafe {
-            hew_deque_push_back(self.handle, value)
+            hew_deque_push_back_checked(self.handle, value)
         };
     }
     fn pop(self) -> i64 {
@@ -35,7 +35,7 @@ impl Ring {
 extern "C" {
     fn hew_stream_channel(capacity: i64) -> stream.StreamPair;
     fn hew_deque_new() -> Cell<i64>;
-    fn hew_deque_push_back(ring: Cell<i64>, value: i64);
+    fn hew_deque_push_back_checked(ring: Cell<i64>, value: i64) -> i32;
     fn hew_deque_pop_front(ring: Cell<i64>) -> i64;
     fn hew_deque_free(consume ring: Cell<i64>);
 }

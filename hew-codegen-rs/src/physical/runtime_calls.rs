@@ -1118,6 +1118,50 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     })?,
                 );
             }
+            RuntimeCallFamily::DequePushFront
+            | RuntimeCallFamily::DequePushBack
+            | RuntimeCallFamily::ProtoSetString
+            | RuntimeCallFamily::ProtoSetVarint => {
+                // A deque or message grows host storage its budget cannot
+                // see; the checked entry charges the growth before it.
+                let failure = failure.ok_or_else(|| {
+                    CodegenError::FailClosed("foreign handle growth lacks quota cleanup".into())
+                })?;
+                let (symbol, params): (&str, Vec<BasicMetadataTypeEnum<'ctx>>) = match action.family
+                {
+                    RuntimeCallFamily::DequePushFront => (
+                        "hew_deque_push_front_checked",
+                        vec![ptr.into(), self.ctx.i64_type().into()],
+                    ),
+                    RuntimeCallFamily::DequePushBack => (
+                        "hew_deque_push_back_checked",
+                        vec![ptr.into(), self.ctx.i64_type().into()],
+                    ),
+                    RuntimeCallFamily::ProtoSetString => (
+                        "hew_proto_msg_set_string_checked",
+                        vec![ptr.into(), self.ctx.i32_type().into(), ptr.into()],
+                    ),
+                    _ => (
+                        "hew_proto_msg_set_varint_checked",
+                        vec![
+                            ptr.into(),
+                            self.ctx.i32_type().into(),
+                            self.ctx.i64_type().into(),
+                        ],
+                    ),
+                };
+                let function = get_or_declare_external(
+                    self.llvm,
+                    symbol,
+                    self.ctx.i32_type().fn_type(&params, false),
+                )?;
+                let args = (0..params.len())
+                    .map(|index| Ok(self.load(source(index)?, "foreign.grow.arg")?.into()))
+                    .collect::<CodegenResult<Vec<_>>>()?;
+                let status = self.runtime_call_value(function, &args, "foreign.grow.status")?;
+                self.check_budget_status(status.into_int_value(), failure)?;
+                return self.emit_result_edge(result, normal);
+            }
             RuntimeCallFamily::DequePopFront | RuntimeCallFamily::DequePopBack => {
                 let failure = failure.ok_or_else(|| {
                     CodegenError::FailClosed(
@@ -1371,6 +1415,57 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     })?,
                 )?;
                 self.store(required_result()?, repeated)?;
+            }
+            RuntimeCallFamily::StringPadLeft | RuntimeCallFamily::StringPadRight => {
+                // One write of the padded result, refused before it allocates
+                // when it does not fit; the common publication charges it.
+                let status = self
+                    .value_emitter()
+                    .entry_scratch(self.ctx.i32_type().into(), "string.pad.status")?;
+                self.builder
+                    .build_store(status, self.ctx.i32_type().const_zero())
+                    .llvm_ctx("initialize string pad status")?;
+                let function = get_or_declare_external(
+                    self.llvm,
+                    "hew_string_pad_checked",
+                    ptr.fn_type(
+                        &[
+                            ptr.into(),
+                            self.ctx.i64_type().into(),
+                            self.ctx.i32_type().into(),
+                            self.ctx.bool_type().into(),
+                            ptr.into(),
+                        ],
+                        false,
+                    ),
+                )?;
+                let left = self.ctx.bool_type().const_int(
+                    u64::from(action.family == RuntimeCallFamily::StringPadLeft),
+                    false,
+                );
+                let padded = self.runtime_call_value(
+                    function,
+                    &[
+                        self.load(source(0)?, "string.pad.text")?.into(),
+                        self.load(source(1)?, "string.pad.width")?.into(),
+                        self.load(source(2)?, "string.pad.unit")?.into(),
+                        left.into(),
+                        status.into(),
+                    ],
+                    "string.padded",
+                )?;
+                let status = self
+                    .builder
+                    .build_load(self.ctx.i32_type(), status, "string.pad.status")
+                    .llvm_ctx("read string pad status")?
+                    .into_int_value();
+                self.check_budget_status(
+                    status,
+                    failure.ok_or_else(|| {
+                        CodegenError::FailClosed("string pad lacks quota cleanup".into())
+                    })?,
+                )?;
+                self.store(required_result()?, padded)?;
             }
             RuntimeCallFamily::StringClear => {
                 let receiver = source(0)?;

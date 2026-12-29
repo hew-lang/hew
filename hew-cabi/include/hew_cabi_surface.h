@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1392u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1393u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1392] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1393] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -2264,14 +2264,16 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1392] = {
      "\"wasm32-wasip1\": \"fn hew_deque_pop_front( *mut HewDeque) -> i64\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_deque_push_back",
-     "{\"native\": \"fn hew_deque_push_back( *mut HewDeque, i64)\", "
-     "\"wasm32-wasip1\": \"fn hew_deque_push_back( *mut HewDeque, i64)\"}",
+    {"hew_deque_push_back_checked",
+     "{\"native\": \"fn hew_deque_push_back_checked( *mut HewDeque, i64) -> "
+     "i32\", \"wasm32-wasip1\": \"fn hew_deque_push_back_checked( *mut "
+     "HewDeque, i64) -> i32\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_deque_push_front",
-     "{\"native\": \"fn hew_deque_push_front( *mut HewDeque, i64)\", "
-     "\"wasm32-wasip1\": \"fn hew_deque_push_front( *mut HewDeque, i64)\"}",
+    {"hew_deque_push_front_checked",
+     "{\"native\": \"fn hew_deque_push_front_checked( *mut HewDeque, i64) -> "
+     "i32\", \"wasm32-wasip1\": \"fn hew_deque_push_front_checked( *mut "
+     "HewDeque, i64) -> i32\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_dir_open_read",
@@ -5176,16 +5178,18 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1392] = {
      "\"wasm32-wasip1\": \"fn hew_proto_msg_new() -> *mut HewProtoMsg\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_proto_msg_free"},
-    {"hew_proto_msg_set_string",
-     "{\"native\": \"fn hew_proto_msg_set_string( *mut HewProtoMsg, u32, "
-     "*const HewString, )\", \"wasm32-wasip1\": \"fn hew_proto_msg_set_string( "
-     "*mut HewProtoMsg, u32, *const HewString, )\"}",
+    {"hew_proto_msg_set_string_checked",
+     "{\"native\": \"fn hew_proto_msg_set_string_checked( *mut HewProtoMsg, "
+     "u32, *const HewString, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_proto_msg_set_string_checked( *mut HewProtoMsg, u32, *const "
+     "HewString, ) -> i32\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_proto_msg_set_varint",
-     "{\"native\": \"fn hew_proto_msg_set_varint( *mut HewProtoMsg, u32, u64, "
-     ")\", \"wasm32-wasip1\": \"fn hew_proto_msg_set_varint( *mut HewProtoMsg, "
-     "u32, u64, )\"}",
+    {"hew_proto_msg_set_varint_checked",
+     "{\"native\": \"fn hew_proto_msg_set_varint_checked( *mut HewProtoMsg, "
+     "u32, u64, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_proto_msg_set_varint_checked( *mut HewProtoMsg, u32, u64, ) -> "
+     "i32\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_publication_close",
@@ -6726,6 +6730,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1392] = {
      "u8, u32, *mut *mut HewString, )\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "length-or-count", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_string_pad_checked",
+     "{\"native\": \"fn hew_string_pad_checked( *const HewString, i64, u32, "
+     "bool, *mut i32, ) -> *mut HewString\", \"wasm32-wasip1\": \"fn "
+     "hew_string_pad_checked( *const HewString, i64, u32, bool, *mut i32, ) -> "
+     "*mut HewString\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_string_parse_float",
      "{\"native\": \"fn hew_string_parse_float( *const HewString) -> f64\", "
      "\"wasm32-wasip1\": \"fn hew_string_parse_float( *const HewString) -> "

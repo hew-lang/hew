@@ -1198,6 +1198,20 @@ generic or not. What such a handle returns is an ordinary value and is charged
 when the actor receives it. Use host process isolation for a total process
 memory limit.
 
+Two standard handles grow with what Hew code puts in them, and that growth is
+charged. A `std.deque.Deque` is charged 8 bytes per slot of its ring, which
+starts at 4 slots and doubles when full; a `std.encoding.protobuf.Message` is
+charged 32 bytes per field plus the length of each string or bytes field. The
+actor whose code grows the handle pays for its whole size, in state or in a
+local, until the handle is freed, and a push or set it cannot hold faults it
+with `HeapExceeded` and leaves the handle unchanged. The other foreign state a
+bounded actor can reach is capped or fixed. A stream pair's queue is capped by
+its item count, not by bytes, and a queued item is charged when the actor
+receives it. A compiled `regex.Pattern` is fixed once compiled, though a short
+source can compile to about 20 KB. An HTTP client `Response` body is held up to
+the client's body limit. A `GlobResult`, an `xml` `Node` and the cluster
+membership view are fixed when they are created.
+
 Aliases within one actor share a backing-storage charge. If several actors
 retain the same immutable backing, each actor pays for it. Suspended frames
 retain their live owned values; moving a value into a frame does not add another

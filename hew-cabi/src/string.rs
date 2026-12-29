@@ -579,6 +579,85 @@ pub unsafe fn string_try_repeat(value: *const HewString, count: usize) -> Option
     Some(allocation.cast())
 }
 
+/// The byte length of `value` padded with `pad` to `width` scalars, or
+/// `None` when that length does not fit in memory. A value already `width`
+/// scalars wide keeps its own length.
+///
+/// # Safety
+/// `value` must be null or a live managed string handle.
+#[must_use]
+pub unsafe fn string_pad_len(value: *const HewString, width: usize, pad: char) -> Option<usize> {
+    // SAFETY: the caller retains the live handle.
+    let (bytes, scalars) = unsafe { (string_as_bytes(value), string_scalar_len(value)) };
+    let len = width
+        .saturating_sub(scalars)
+        .checked_mul(pad.len_utf8())?
+        .checked_add(bytes.len())?;
+    isize::try_from(len).ok().map(|_| len)
+}
+
+/// Pad `value` with `pad` to `width` scalars on the left or the right into
+/// one exact-capacity string, writing the result directly. The caller handles
+/// a value already that wide. `None` means the result does not fit in memory.
+///
+/// # Safety
+/// `value` must be null or a live managed string handle narrower than `width`.
+#[must_use]
+pub unsafe fn string_try_pad(
+    value: *const HewString,
+    width: usize,
+    pad: char,
+    left: bool,
+) -> Option<*mut HewString> {
+    // SAFETY: the caller retains the live handle.
+    let (bytes, scalars, len) = unsafe {
+        (
+            string_as_bytes(value),
+            string_scalar_len(value),
+            string_pad_len(value, width, pad)?,
+        )
+    };
+    let mut unit = [0u8; 4];
+    let unit = pad.encode_utf8(&mut unit).as_bytes();
+    let padding = len - bytes.len();
+    let indexed = width != len;
+    let allocation =
+        crate::mem::buf_try_alloc(try_allocation_size(len, indexed)?).cast::<HewStringHeader>();
+    if allocation.is_null() {
+        return None;
+    }
+    debug_assert!(scalars < width);
+    // SAFETY: the allocation holds the header, `len` bytes and the optional
+    // index; the padding and the value fill disjoint ranges of those bytes,
+    // and each padding copy extends the written prefix into the bytes after it.
+    unsafe {
+        allocation.write(HewStringHeader {
+            byte_len: len,
+            capacity: len,
+            scalar_len: width,
+            rc: AtomicU32::new(1),
+        });
+        let start = data(allocation.cast()).cast_mut();
+        let (fill, text) = if left {
+            (start, start.add(padding))
+        } else {
+            (start.add(bytes.len()), start)
+        };
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), text, bytes.len());
+        core::ptr::copy_nonoverlapping(unit.as_ptr(), fill, unit.len());
+        let mut filled = unit.len();
+        while filled < padding {
+            let step = filled.min(padding - filled);
+            core::ptr::copy_nonoverlapping(fill, fill.add(filled), step);
+            filled += step;
+        }
+        if indexed {
+            write_index(allocation.cast(), 0, 0);
+        }
+    }
+    Some(allocation.cast())
+}
+
 /// Validate and copy an arbitrary byte slice into one managed string.
 ///
 /// # Errors

@@ -618,6 +618,9 @@ export class ManagedBudget {
   private nodes = new Map<object, RetainedStorage>();
   private edges = new Map<ManagedRoot, Set<object>>();
   private retainedBytes = 0n;
+  /** Host storage foreign handles grew for this account, by handle. */
+  private readonly foreign = new Map<object, bigint>();
+  private foreignBytes = 0n;
   private dirty = false;
   /** Fault origins whose cleanup has not settled; each opened the window. */
   private readonly cleanupFaults = new Set<object>();
@@ -673,7 +676,18 @@ export class ManagedBudget {
 
   get liveBytes(): bigint {
     this.refresh();
-    return this.retainedBytes;
+    return this.retainedBytes + this.foreignBytes;
+  }
+
+  /** Charge a foreign handle's host storage at `bytes`, before it grows to
+   * that size. A refusal leaves the previous charge in place. */
+  chargeForeign(identity: object, bytes: bigint): void {
+    const prior = this.foreign.get(identity) ?? 0n;
+    if (bytes > prior && this.liveBytes - prior + bytes > this.cap)
+      throw new HeapExceeded();
+    if (bytes === 0n) this.foreign.delete(identity);
+    else this.foreign.set(identity, bytes);
+    this.foreignBytes += bytes - prior;
   }
 
   changed(): void {
@@ -684,7 +698,8 @@ export class ManagedBudget {
    * bytes is admitted: an account above its cap refuses new storage, not work
    * that allocates nothing. */
   private refuses(next: bigint): boolean {
-    return next > this.cap && next > this.liveBytes;
+    const total = next + this.foreignBytes;
+    return total > this.cap && total > this.liveBytes;
   }
 
   private bytes(nodes: ReadonlyMap<object, RetainedStorage>): bigint {
@@ -766,7 +781,7 @@ export class ManagedBudget {
     // everything except the new allocation.
     const retained = children.length
       ? total(this.allocations(children))
-      : this.liveBytes;
+      : this.liveBytes - this.foreignBytes;
     if (this.refuses(checked(retained + checked(bytes))))
       throw new HeapExceeded();
     this.changed();

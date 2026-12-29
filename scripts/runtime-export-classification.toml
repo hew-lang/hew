@@ -252,8 +252,8 @@ stable = [
   "hew_deque_new",
   "hew_deque_pop_back",
   "hew_deque_pop_front",
-  "hew_deque_push_back",
-  "hew_deque_push_front",
+  "hew_deque_push_back_checked",
+  "hew_deque_push_front_checked",
   "hew_dir_open_read",
   "hew_dir_open_write",
   "hew_dir_read_close",
@@ -704,8 +704,8 @@ stable-stdlib = [
   "hew_proto_msg_get_varint",
   "hew_proto_msg_has_field",
   "hew_proto_msg_new",
-  "hew_proto_msg_set_string",
-  "hew_proto_msg_set_varint",
+  "hew_proto_msg_set_string_checked",
+  "hew_proto_msg_set_varint_checked",
   "hew_quic_conn_accept_stream",
   "hew_quic_conn_accepted_streams",
   "hew_quic_conn_bytes_received",
@@ -1425,6 +1425,7 @@ non-declarable = [
   "hew_string_clear_managed",
   "hew_string_drop_managed",
   "hew_string_literal_new",
+  "hew_string_pad_checked",
   "hew_string_push_checked",
   "hew_string_repeat_checked",
   "hew_string_to_bytes_owned",
@@ -2981,7 +2982,21 @@ release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
+symbol = "hew_deque_push_back_checked"
+result = "none"
+params = ["borrow", "borrow"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
 symbol = "hew_deque_push_front"
+result = "none"
+params = ["borrow", "borrow"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_deque_push_front_checked"
 result = "none"
 params = ["borrow", "borrow"]
 release-symbol = ""
@@ -5920,7 +5935,21 @@ release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
+symbol = "hew_proto_msg_set_string_checked"
+result = "none"
+params = ["borrow", "borrow", "borrow"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
 symbol = "hew_proto_msg_set_varint"
+result = "none"
+params = ["borrow", "borrow", "borrow"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_proto_msg_set_varint_checked"
 result = "none"
 params = ["borrow", "borrow", "borrow"]
 release-symbol = ""

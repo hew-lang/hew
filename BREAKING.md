@@ -649,8 +649,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   other offloaded or native I/O results, codec results, interceptor metadata,
   `split`, `lines`, regex captures and a failed `Node.peer`. A pending
   `mailbox(self, after:)` message counts as a pending send does until it is
-  cancelled or delivered. A program near its limit can now trap with
-  `HeapExceeded` where it used to run (or abort the process).
+  cancelled or delivered. A `std.deque.Deque` is charged 8 bytes per ring slot
+  and a `std.encoding.protobuf.Message` 32 bytes per field plus each string's
+  length, to the actor that grows it. A program near its limit can now trap
+  with `HeapExceeded` where it used to run (or abort the process).
 - **Periodic and mailbox timers follow the destination's overflow policy.** A
   slow `#[every]` handler has at most one tick pending: ticks that fall due
   while one waits are dropped, the next tick keeps the phase set at spawn,
@@ -989,6 +991,12 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
     `hew_hashmap_probe_insert_take`, `hew_hashset_insert_clone_layout`,
     `_insert_take_layout` and `hew_hashset_probe_insert_clone`, and the
     stream and sink helpers the compiler stopped emitting.
+- **Deque pushes and protobuf setters report a budget refusal.**
+  `hew_deque_push_front`, `hew_deque_push_back`, `hew_proto_msg_set_string`
+  and `hew_proto_msg_set_varint` are replaced by `_checked` forms that return
+  `0`, or `HEAP_EXCEEDED` with the deque or message unchanged when a
+  `#[max_heap]` actor cannot hold the growth. `hew_string_pad_checked` pads a
+  string in one write.
 - **Typed vector entry points are removed.** The runtime no longer exports,
   and `hew-cabi` no longer declares, scalar constructors other than
   `hew_vec_new`, `_new_i64`, `_new_f64` and `_new_str`; `push_*` other than

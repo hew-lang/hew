@@ -1035,6 +1035,7 @@ class ExecutorV1 {
         this.actors.live,
       ),
       inActorTurn: () => this.current.context.actor !== null,
+      actorBudget: () => this.current.context.actor?.budget,
       actorHeadroom: () => {
         const budget = this.current.context.actor?.budget;
         if (budget === undefined) return undefined;

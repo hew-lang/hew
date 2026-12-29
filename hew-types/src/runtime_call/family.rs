@@ -60,6 +60,10 @@ pub enum RuntimeCallFamily {
     // --- Deque resource operations ------------------------------------------
     DequePopFront,
     DequePopBack,
+    DequePushFront,
+    DequePushBack,
+    ProtoSetString,
+    ProtoSetVarint,
 
     // --- Bytes value collection ops -----------------------------------------
     BytesAppend,
@@ -350,6 +354,8 @@ pub enum RuntimeCallFamily {
     StringLen,
     /// `s.repeat(n)` - a fresh string of `n` concatenated copies.
     StringRepeat,
+    StringPadLeft,
+    StringPadRight,
     StringReplace,
     StringClone,
     /// `s.split(sep)` - a fresh `Vec<string>` of the separated parts.
@@ -879,6 +885,24 @@ const HANDWRITTEN_STD_IO_EXTERN_SIGNATURES: &[CanonicalStdlibExternSignature] = 
     CanonicalStdlibExternSignature {
         receiver: CanonicalExternTy::String,
         has_receiver: true,
+        name: "pad_left",
+        symbol: "hew_string_pad_left",
+        family: RuntimeCallFamily::StringPadLeft,
+        params: &[CanonicalExternTy::I64, CanonicalExternTy::Char],
+        result: CanonicalExternTy::String,
+    },
+    CanonicalStdlibExternSignature {
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "pad_right",
+        symbol: "hew_string_pad_right",
+        family: RuntimeCallFamily::StringPadRight,
+        params: &[CanonicalExternTy::I64, CanonicalExternTy::Char],
+        result: CanonicalExternTy::String,
+    },
+    CanonicalStdlibExternSignature {
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
         name: "split",
         symbol: "hew_string_split",
         family: RuntimeCallFamily::StringSplit,
@@ -1000,6 +1024,10 @@ impl RuntimeCallFamily {
             Self::Encoding { .. }
                 | Self::DequePopFront
                 | Self::DequePopBack
+                | Self::DequePushFront
+                | Self::DequePushBack
+                | Self::ProtoSetString
+                | Self::ProtoSetVarint
                 | Self::FileRead(_)
                 | Self::StreamClose
                 | Self::Tcp(_)
@@ -1303,6 +1331,8 @@ impl RuntimeCallFamily {
             | Self::StringCursorStep
             | Self::StringLen
             | Self::StringRepeat
+            | Self::StringPadLeft
+            | Self::StringPadRight
             | Self::StringReplace
             | Self::StringClone
             | Self::StringSplit
@@ -1367,6 +1397,10 @@ impl RuntimeCallFamily {
             | Self::AutoMutexUnlock
             | Self::DequePopFront
             | Self::DequePopBack
+            | Self::DequePushFront
+            | Self::DequePushBack
+            | Self::ProtoSetString
+            | Self::ProtoSetVarint
             | Self::CancelTokenIsRequested
             | Self::CancelTokenRelease
             | Self::CancelTokenRetain

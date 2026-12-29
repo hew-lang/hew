@@ -14,7 +14,7 @@ type Ring {
 impl Ring {
     fn push(self, value: i64) {
         unsafe {
-            hew_deque_push_back(self.handle, value)
+            hew_deque_push_back_checked(self.handle, value)
         };
     }
     fn pop(self) -> i64 {
@@ -32,7 +32,7 @@ impl Ring {
 
 extern "C" {
     fn hew_deque_new() -> RingHandle;
-    fn hew_deque_push_back(ring: RingHandle, value: i64);
+    fn hew_deque_push_back_checked(ring: RingHandle, value: i64) -> i32;
     fn hew_deque_pop_front(ring: RingHandle) -> i64;
     fn hew_deque_free(consume ring: RingHandle);
 }

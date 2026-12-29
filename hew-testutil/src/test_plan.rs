@@ -265,6 +265,7 @@ const RULES: &[Rule] = &[
     rule(".github/workflows/advisories.yml", &[], Tests::None),
     rule(".github/workflows/coverage.yml", &[], Tests::None),
     rule(".github/workflows/formal-", &[], Tests::None),
+    rule(".github/workflows/runtime-proofs.yml", &[], Tests::None),
     rule(".github/workflows/freebsd", &[], Tests::None),
     rule(".github/workflows/native-suites.yml", &[], Tests::None),
     rule(".github/workflows/nightly-", &[], Tests::None),
@@ -419,7 +420,8 @@ const PROOF_INPUTS: &[&str] = &[
     "proofs/ready_gate/",
     "proofs/request_deadline/",
     "proofs/linear_cleanup/",
-    "hew-cabi/",
+    "hew-cabi/src/",
+    ".github/workflows/runtime-proofs.yml",
 ];
 
 fn is_proven(path: &str, proven: &BTreeSet<PathBuf>) -> bool {

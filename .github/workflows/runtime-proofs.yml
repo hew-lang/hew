@@ -21,7 +21,7 @@ jobs:
           - vector-1
           - vector-2
           - vector-mutants
-          - timer-core
+          - remaining
           - faults-exec
           - channels-standalone
     steps:

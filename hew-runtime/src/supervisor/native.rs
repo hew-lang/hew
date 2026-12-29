@@ -2123,18 +2123,32 @@ mod tests {
 
     /// Spawn a supervisor of one role, running ready turns while it waits.
     fn spawn_tree(max_restarts: i64, child: &HewNativeChildSpec) -> Result<HewLocalPidId, String> {
+        spawn_group(
+            STRATEGY_ONE_FOR_ONE,
+            max_restarts,
+            std::slice::from_ref(child),
+        )
+    }
+
+    /// Spawn a supervisor of `children` under `strategy`, running ready turns
+    /// while it waits.
+    fn spawn_group(
+        strategy: c_int,
+        max_restarts: i64,
+        children: &[HewNativeChildSpec],
+    ) -> Result<HewLocalPidId, String> {
         let (_, waker) = crate::wake::blocking::Readiness::new();
         // SAFETY: the descriptor outlives the operation, which owns no config
         // and is polled to completion before its take.
         unsafe {
             let op = hew_supervisor_native_spawn_new(
-                STRATEGY_ONE_FOR_ONE,
+                strategy,
                 max_restarts,
                 60_000_000_000,
                 ptr::null_mut(),
                 None,
-                ptr::from_ref(child),
-                1,
+                children.as_ptr(),
+                children.len(),
                 waker.descriptor(),
                 ptr::null(),
                 ptr::null(),
@@ -2467,6 +2481,477 @@ mod tests {
             settled,
             (true, false, 0, 1),
             "(role gone, stop held, armed restarts, subtree constructions)"
+        );
+        stop_tree(root);
+        crate::exit_status::reset_process_exit_status();
+        WORKER.set(ptr::null());
+    }
+
+    /// An actor role waiting out an hour-long restart delay under a
+    /// transient policy.
+    fn delayed_actor_role(policy: c_int) -> HewNativeChildSpec {
+        const HOUR_NS: i64 = 3_600_000_000_000;
+        HewNativeChildSpec {
+            restart_policy: policy,
+            backoff_initial_ns: HOUR_NS,
+            backoff_maximum_ns: HOUR_NS,
+            ..permanent_role(ROLE_KIND_ACTOR, start_leaf)
+        }
+    }
+
+    /// Start an actor with handlers, whose graceful stop waits for its turn.
+    unsafe extern "C-unwind" fn start_handling_leaf(
+        owner: HewLocalPidId,
+        _config: *const c_void,
+        result: *mut HewLocalPidId,
+        _fault: *mut *mut HewFault,
+        state: *mut HewCoroState,
+    ) -> *mut c_void {
+        local_handles::hew_actor_handle_release(owner);
+        // SAFETY: as in `start_leaf`.
+        unsafe {
+            let actor = actor::hew_actor_spawn(ptr::null_mut(), 0, Some(end_on_first_message));
+            crate::lifetime::live_actors::mark_runtime_owned(&*actor);
+            result.write(local_handles::hew_actor_handle_retain(
+                (*actor).local_pid_id,
+            ));
+            coro_state::hew_coro_state_finish(state, 0);
+        }
+        ptr::null_mut()
+    }
+
+    /// Crash the incarnation in actor role `index` of `root`. No turn runs.
+    fn trap_role(root: HewLocalPidId, index: usize) {
+        let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+        // SAFETY: the pin keeps the root live, and no turn runs before the
+        // trap reads the incarnation its roster holds.
+        unsafe {
+            let child = (*pin.supervisor()).roster.lock_or_recover().children[index];
+            assert!(!child.is_null());
+            actor::hew_actor_trap(child, crate::internal::types::HEW_TRAP_USER_PANIC);
+        }
+    }
+
+    /// `root`'s (running, cancelled, restarts charged, armed restarts), or
+    /// `None` once it has ended.
+    fn root_state(root: HewLocalPidId) -> Option<(i32, bool, u64, usize)> {
+        let pin = local_handles::pin_current_supervisor(root)?;
+        // SAFETY: the pin keeps the root live.
+        let sup = unsafe { &*pin.supervisor() };
+        Some((
+            sup.running.load(Ordering::Acquire),
+            sup.cancelled.load(Ordering::Acquire),
+            sup.roster
+                .lock_or_recover()
+                .restart_times
+                .recent(monotonic_time_ns(), u64::MAX),
+            sup.restart_timers.armed_for_test(),
+        ))
+    }
+
+    /// Fire every restart `root` has armed. The restarts it sends wait in
+    /// the root's mailbox.
+    fn elapse_delays(root: HewLocalPidId) {
+        let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+        // SAFETY: the pin keeps the root live.
+        unsafe { &(*pin.supervisor()).restart_timers }.elapse_for_test();
+    }
+
+    /// Hold `root`'s construction, as a member's `init` under way does: the
+    /// events it receives wait in its construction buffer.
+    fn hold_construction(root: HewLocalPidId) {
+        let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+        // SAFETY: the pin keeps the root live.
+        unsafe { &(*pin.supervisor()).constructing }.store(true, Ordering::Release);
+    }
+
+    /// End the construction `hold_construction` began, handing its buffered
+    /// events to the supervisor in order.
+    fn release_construction(root: HewLocalPidId) {
+        let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+        let sup = pin.supervisor();
+        // SAFETY: the pin keeps the root and its own actor live.
+        unsafe { flush_construction_events(sup, (*sup).self_actor) };
+    }
+
+    /// Whether every crash record is settled, and the exit status they leave.
+    fn faults() -> (bool, i64) {
+        (
+            !crate::exit_status::has_unsettled_faults(),
+            crate::exit_status::final_exit_code(0),
+        )
+    }
+
+    /// A stop that reaches a transient role after its restart delay has
+    /// passed, but before the supervisor takes the restart, settles the role
+    /// (spec 5.10.3, rule 5). The restart it overtook neither charges the
+    /// budget nor stops the supervisor, and its crash stays unrecovered. The
+    /// restart waits in the mailbox, or with `buffered` behind a
+    /// construction.
+    fn check_stop_overtakes_a_fired_restart(buffered: bool) {
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        crate::exit_status::reset_process_exit_status();
+        let root = spawn_tree(3, &delayed_actor_role(RESTART_TRANSIENT)).expect("the root starts");
+        trap_role(root, 0);
+        run_ready();
+        assert_eq!(
+            root_state(root),
+            Some((1, false, 0, 1)),
+            "the restart is armed"
+        );
+
+        if buffered {
+            hold_construction(root);
+            elapse_delays(root);
+            run_ready();
+        } else {
+            elapse_delays(root);
+        }
+        role::role_request(
+            root,
+            role_book::Slot::actor(0),
+            crate::actor_native::EndCause::Stop,
+        );
+        if buffered {
+            release_construction(root);
+        }
+        run_ready();
+        assert_eq!(
+            (root_state(root), faults()),
+            (Some((1, false, 0, 0)), (true, 1)),
+            "((running, cancelled, restarts charged, armed), (settled, exit)) \
+             after the overtaken restart"
+        );
+        stop_tree(root);
+        crate::exit_status::reset_process_exit_status();
+        WORKER.set(ptr::null());
+    }
+
+    #[test]
+    fn a_stop_overtakes_a_fired_restart_in_the_mailbox() {
+        check_stop_overtakes_a_fired_restart(false);
+    }
+
+    #[test]
+    fn a_stop_overtakes_a_fired_restart_behind_a_construction() {
+        check_stop_overtakes_a_fired_restart(true);
+    }
+
+    /// A stop held while a transient actor role's crash waits for its ruling
+    /// is applied by the ruling that arms the restart delay: the role is
+    /// gone and the restart cancelled (spec 5.10.3, rule 5).
+    #[test]
+    fn a_stop_ahead_of_an_actor_roles_delay_ruling_cancels_its_restart() {
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        crate::exit_status::reset_process_exit_status();
+        let root = spawn_tree(3, &delayed_actor_role(RESTART_TRANSIENT)).expect("the root starts");
+        trap_role(root, 0);
+        role::role_request(
+            root,
+            role_book::Slot::actor(0),
+            crate::actor_native::EndCause::Stop,
+        );
+        run_ready();
+        let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+        // SAFETY: the pin keeps the root live.
+        let sup = unsafe { &*pin.supervisor() };
+        let settled = (
+            matches!(
+                sup.book
+                    .read(|roles| roles.get(role_book::Slot::actor(0)).unwrap().own()),
+                role::Ruling::Gone(_)
+            ),
+            sup.roster.lock_or_recover().child_specs[0].spent,
+            sup.restart_timers.armed_for_test(),
+        );
+        drop(pin);
+        assert_eq!(
+            settled,
+            (true, true, 0),
+            "(role gone, spent, armed restarts)"
+        );
+        stop_tree(root);
+        crate::exit_status::reset_process_exit_status();
+        WORKER.set(ptr::null());
+    }
+
+    /// A group restart that replaces a role whose delay has passed, but whose
+    /// restart the supervisor has not yet taken, answers that role's crash:
+    /// the budget is charged once, and both crashes are recovered (spec 5.4).
+    /// The restart waits in the mailbox behind the crash, or with `buffered`
+    /// behind a construction.
+    fn check_group_restart_absorbs_a_fired_restart(buffered: bool) {
+        const HOUR_NS: i64 = 3_600_000_000_000;
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        crate::exit_status::reset_process_exit_status();
+        quick_fixture(0, None);
+        let roles = [
+            delayed_actor_role(RESTART_TRANSIENT),
+            HewNativeChildSpec {
+                startup_rank: 1,
+                ..permanent_role(ROLE_KIND_ACTOR, start_leaf)
+            },
+            // A graceful stop: the group waits for this sibling's turn.
+            HewNativeChildSpec {
+                stop_ns: HOUR_NS,
+                startup_rank: 2,
+                ..permanent_role(ROLE_KIND_ACTOR, start_handling_leaf)
+            },
+        ];
+        let root = spawn_group(STRATEGY_ONE_FOR_ALL, 1, &roles).expect("the root starts");
+        trap_role(root, 0);
+        run_ready();
+        assert_eq!(
+            root_state(root),
+            Some((1, false, 0, 1)),
+            "the restart is armed"
+        );
+
+        if buffered {
+            hold_construction(root);
+            trap_role(root, 1);
+            run_ready();
+            elapse_delays(root);
+            run_ready();
+            release_construction(root);
+        } else {
+            trap_role(root, 1);
+            elapse_delays(root);
+        }
+        run_ready();
+        assert_eq!(
+            (root_state(root), faults()),
+            (Some((1, false, 1, 0)), (true, 0)),
+            "((running, cancelled, restarts charged, armed), (settled, exit)) \
+             after the group restart"
+        );
+        stop_tree(root);
+        crate::exit_status::reset_process_exit_status();
+        WORKER.set(ptr::null());
+    }
+
+    /// A group restart stops its roles one at a time. A role's restart delay
+    /// that passes while the group still waits on a later-started sibling's
+    /// stop, before the group reaches that role, is answered by the group:
+    /// the restart its timer sends is not taken, and the budget is charged
+    /// once (spec 5.4).
+    #[test]
+    fn a_group_restart_absorbs_a_restart_that_fires_while_it_stops_a_sibling() {
+        const HOUR_NS: i64 = 3_600_000_000_000;
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        crate::exit_status::reset_process_exit_status();
+        quick_fixture(0, None);
+        let roles = [
+            delayed_actor_role(RESTART_TRANSIENT),
+            HewNativeChildSpec {
+                startup_rank: 1,
+                ..permanent_role(ROLE_KIND_ACTOR, start_leaf)
+            },
+            HewNativeChildSpec {
+                stop_ns: HOUR_NS,
+                startup_rank: 2,
+                ..permanent_role(ROLE_KIND_ACTOR, start_quick_member)
+            },
+        ];
+        let root = spawn_group(STRATEGY_ONE_FOR_ALL, 1, &roles).expect("the root starts");
+        trap_role(root, 0);
+        run_ready();
+        assert_eq!(
+            root_state(root),
+            Some((1, false, 0, 1)),
+            "the restart is armed"
+        );
+
+        trap_role(root, 1);
+        // A request queued behind the crash: the sibling's graceful stop
+        // waits for it, and the group with it.
+        {
+            let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+            // SAFETY: the pin keeps the root live, and no turn runs before the
+            // send reaches the incarnation its roster holds.
+            unsafe {
+                let winding = (*pin.supervisor()).roster.lock_or_recover().children[2];
+                actor::hew_actor_send(winding, 1, ptr::null_mut(), 0);
+            }
+        }
+        let pending = || {
+            let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+            // SAFETY: the pin keeps the root live.
+            unsafe { &(*pin.supervisor()).roster }
+                .lock_or_recover()
+                .pending_group_restart
+                .is_some()
+        };
+        while !pending() {
+            assert!(
+                sched.activate_one_global() || sched.poll_one_task(),
+                "the group waits on its sibling's stop"
+            );
+        }
+        elapse_delays(root);
+        run_ready();
+        assert_eq!(
+            (root_state(root), faults()),
+            (Some((1, false, 1, 0)), (true, 0)),
+            "((running, cancelled, restarts charged, armed), (settled, exit)) \
+             after the group restart"
+        );
+        stop_tree(root);
+        crate::exit_status::reset_process_exit_status();
+        WORKER.set(ptr::null());
+    }
+
+    /// A role the group took live crashes while the group still waits on a
+    /// sibling's stop. The group answers that crash: it arms no delay of its
+    /// own, so nothing restarts the role ahead of the group or charges the
+    /// budget again. The role starts once, with the group (spec 5.3, 5.4).
+    #[test]
+    fn a_group_restart_answers_a_crash_of_a_role_it_took_live() {
+        const HOUR_NS: i64 = 3_600_000_000_000;
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        crate::exit_status::reset_process_exit_status();
+        quick_fixture(0, None);
+        let roles = [
+            delayed_actor_role(RESTART_TRANSIENT),
+            HewNativeChildSpec {
+                startup_rank: 1,
+                ..permanent_role(ROLE_KIND_ACTOR, start_leaf)
+            },
+            // A graceful stop: the group waits for this sibling's turn.
+            HewNativeChildSpec {
+                stop_ns: HOUR_NS,
+                startup_rank: 2,
+                ..permanent_role(ROLE_KIND_ACTOR, start_quick_member)
+            },
+        ];
+        let root = spawn_group(STRATEGY_ONE_FOR_ALL, 1, &roles).expect("the root starts");
+        let child = |index: usize| {
+            let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+            // SAFETY: the pin keeps the root live.
+            unsafe { (*pin.supervisor()).roster.lock_or_recover().children[index] }
+        };
+        let pending = || {
+            let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+            // SAFETY: the pin keeps the root live.
+            unsafe { &(*pin.supervisor()).roster }
+                .lock_or_recover()
+                .pending_group_restart
+                .is_some()
+        };
+        run_ready();
+        let sibling = child(2);
+        trap_role(root, 1);
+        // A request queued behind the crash: the sibling's graceful stop
+        // waits for it, and the group with it.
+        // SAFETY: no turn runs before the send reaches the live sibling.
+        unsafe { actor::hew_actor_send(sibling, 1, ptr::null_mut(), 0) };
+        while !pending() {
+            assert!(
+                sched.activate_one_global() || sched.poll_one_task(),
+                "the group waits on its sibling's stop"
+            );
+        }
+        let first = child(0);
+        assert!(
+            !first.is_null(),
+            "the group has not reached the delayed role"
+        );
+        trap_role(root, 0);
+        // Hold the sibling's turn back: the supervisor rules on the crash,
+        // and any delay that crash armed comes due, while the group waits.
+        let held = sched
+            .take_global_with_queue_ref()
+            .expect("the sibling's turn is queued");
+        assert_eq!(held, sibling, "the sibling's turn is first");
+        run_ready();
+        elapse_delays(root);
+        run_ready();
+        assert!(pending(), "the group still waits on its sibling");
+        crate::activation::activate_queued_actor(held);
+        run_ready();
+        let back = child(0);
+        assert!(
+            !back.is_null() && back != first,
+            "the group brought the role back"
+        );
+        assert_eq!(
+            (root_state(root), faults()),
+            (Some((1, false, 1, 0)), (true, 0)),
+            "((running, cancelled, restarts charged, armed), (settled, exit)) \
+             after the group restart"
+        );
+        stop_tree(root);
+        crate::exit_status::reset_process_exit_status();
+        WORKER.set(ptr::null());
+    }
+
+    #[test]
+    fn a_group_restart_absorbs_a_fired_restart_in_the_mailbox() {
+        check_group_restart_absorbs_a_fired_restart(false);
+    }
+
+    #[test]
+    fn a_group_restart_absorbs_a_fired_restart_behind_a_construction() {
+        check_group_restart_absorbs_a_fired_restart(true);
+    }
+
+    /// A restart whose delay passed before a group restart replaced its role
+    /// answers nothing once that replacement crashes in turn: the newer crash
+    /// waits out its own delay, and the budget is charged once per restart
+    /// applied (spec 5.4).
+    #[test]
+    fn a_stale_restart_does_not_overtake_a_newer_delay() {
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        crate::exit_status::reset_process_exit_status();
+        let roles = [
+            delayed_actor_role(RESTART_TRANSIENT),
+            HewNativeChildSpec {
+                startup_rank: 1,
+                ..permanent_role(ROLE_KIND_ACTOR, start_leaf)
+            },
+        ];
+        let root = spawn_group(STRATEGY_ONE_FOR_ALL, 5, &roles).expect("the root starts");
+        trap_role(root, 0);
+        run_ready();
+        let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+        // SAFETY: the pin keeps the root live.
+        let send = unsafe { &(*pin.supervisor()).restart_timers }.fire_unsent_for_test();
+        drop(pin);
+
+        // The group restart replaces the role before its timer sends.
+        trap_role(root, 1);
+        run_ready();
+        assert_eq!(
+            root_state(root),
+            Some((1, false, 1, 0)),
+            "the group restarted"
+        );
+        trap_role(root, 0);
+        run_ready();
+        assert_eq!(
+            root_state(root),
+            Some((1, false, 1, 1)),
+            "the newer delay is armed"
+        );
+
+        send();
+        run_ready();
+        assert_eq!(
+            root_state(root),
+            Some((1, false, 1, 1)),
+            "(running, cancelled, restarts charged, armed) after the stale restart"
         );
         stop_tree(root);
         crate::exit_status::reset_process_exit_status();

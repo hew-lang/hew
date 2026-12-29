@@ -1360,7 +1360,6 @@ fn caller() -> Option<i64> {
             "hew_supervisor_add_child_spec",
             "hew_supervisor_handle_crash",
             "hew_supervisor_notify_child_actor_event",
-            "hew_supervisor_notify_child_supervisor_escalation",
             "hew_supervisor_remove_child",
             "hew_supervisor_start",
             "hew_stream_set_last_error",

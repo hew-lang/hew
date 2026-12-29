@@ -650,6 +650,10 @@ pub unsafe extern "C" fn hew_supervisor_remove_child(
         }
         (child, removed_spec)
     };
+    // The role is retired: a restart its delay still owes is not taken, and
+    // its crash stays unrecovered.
+    // SAFETY: the caller keeps `sup` live.
+    unsafe { &(*sup).restart_timers }.cancel_role(removed_spec.identity);
 
     // Stop the extracted actor after releasing the roster lock, within its
     // declaration's `stop:` bound; the runtime frees it once its end has run.

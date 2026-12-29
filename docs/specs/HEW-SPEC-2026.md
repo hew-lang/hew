@@ -8530,7 +8530,10 @@ a `children` set carries its declaration's policy. Under `one_for_all` and
 `rest_for_one`, the crashing child's policy delays the group restart. A
 group restart that replaces a role whose own delayed restart is still pending
 recovers that role's fault and cancels the pending restart, so the group is
-restarted and the budget charged once. A
+restarted and the budget charged once. Likewise a crash of a role the group
+has taken, while it still stops its roles, joins the group with no charge of
+its own; a crash that widens the group to a role it had not taken, or of a
+replacement it started, is a new failure and is charged. A
 `temporary` child never restarts, so a `backoff:` clause on it is a compile
 error; a `transient` child's applies to its restarts after `Terminated` or
 `Crashed`. A child inheriting the supervisor's policy is unaffected by its

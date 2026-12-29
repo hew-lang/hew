@@ -50,12 +50,8 @@ unsafe fn settle_stopped_child_event(kind: HewSysMsg, data: *mut c_void, data_si
                 }
                 Some(event.fault_record)
             }
-            HewSysMsg::DelayedRestart
-                if data_size >= std::mem::size_of::<DelayedRestartEvent>() =>
-            {
-                // SAFETY: the privileged system envelope has this typed size.
-                Some(unsafe { (*data.cast::<DelayedRestartEvent>()).fault_record })
-            }
+            // A delayed restart's record stays with its supervisor's timer
+            // control, which settles it when the supervisor is cancelled.
             _ => None,
         }
     };
@@ -196,49 +192,39 @@ unsafe fn defer_construction_event(
     }
 }
 
-/// Rule on an elapsed restart delay for one stable role.
+/// Rule on an elapsed restart delay for one stable role. The restart is
+/// taken only while its arming is still the role's: a stop, a group restart
+/// or a retirement that overtook it already settled its crash record, and it
+/// neither restarts the role nor charges the budget (spec 5.4, 5.10.3 rule 5).
 ///
 /// # Safety
 ///
 /// `sup` is the live supervisor retained by the current dispatch.
 unsafe fn dispatch_delayed_restart(sup: *mut HewSupervisor, event: &DelayedRestartEvent) {
+    // SAFETY: the dispatch retains `sup`.
+    let Some(record) = (unsafe { &(*sup).restart_timers }).take(event.child_identity, event.arming)
+    else {
+        return;
+    };
     // S3: establish a sampled root for the delayed-restart span too
     // (this dispatch was woken by a timer-thread sys-send, which may
     // carry a zero trace context).
     crate::tracing::ensure_supervisor_trace_root();
-    let record = FaultRecord::from_raw(event.fault_record);
-    // SAFETY: the stable identity is resolved under the roster lock;
-    // retired dynamic children are ignored. The armed timer transferred
-    // the record here; the restart's EFFECT is the ruling.
-    let (nested, absorbed) = {
-        // SAFETY: dispatch retains this parent while resolving the stable roster identity.
-        let roster = unsafe { &(*sup).roster }.lock_or_recover();
-        let nested = roster.child_supervisor_specs.iter().position(|spec| {
+    // SAFETY: dispatch retains this parent while resolving the stable roster identity.
+    let nested = unsafe { &(*sup).roster }
+        .lock_or_recover()
+        .child_supervisor_specs
+        .iter()
+        .position(|spec| {
             spec.as_ref()
                 .is_some_and(|spec| spec.identity == event.child_identity)
         });
-        // A group restart that already replaced this role recovered
-        // its fault; restarting it again would tear down a healthy
-        // group and charge the budget twice.
-        let absorbed = match nested {
-            Some(index) => roster.child_supervisor_specs[index]
-                .as_ref()
-                .is_some_and(|spec| spec.backoff.replaced_since_armed()),
-            None => roster
-                .child_specs
-                .iter()
-                .find(|spec| spec.identity == event.child_identity)
-                .is_some_and(|spec| spec.backoff.replaced_since_armed()),
-        };
-        (nested, absorbed)
-    };
-    let ruling = if absorbed {
-        FaultRuling::Handled
-    } else if let Some(index) = nested {
+    let ruling = if let Some(index) = nested {
         // SAFETY: the captured identity belongs to this retained parent.
         unsafe { restart_child_supervisor_with_budget(sup, index, record) }
     } else {
-        // SAFETY: actor restart resolves the stable identity under its roster guard.
+        // SAFETY: actor restart resolves the stable identity under its roster
+        // guard; a retired spec leaves the crash unrecovered.
         unsafe { restart_with_budget_and_strategy(sup, event.child_identity, record) }
     };
     crate::exit_status::settle_supervised_fault(record, ruling);
@@ -298,6 +284,18 @@ pub(crate) unsafe fn supervisor_sys_dispatch_impl(
         );
         // SAFETY: this dispatch owns the validated system envelope.
         unsafe { settle_stopped_child_event(kind, data, data_size) };
+        if kind == HewSysMsg::DelayedRestart
+            && !data.is_null()
+            && data_size >= std::mem::size_of::<DelayedRestartEvent>()
+        {
+            // SAFETY: the envelope has this typed size; the dispatch retains `sup`.
+            let event = unsafe { &*data.cast::<DelayedRestartEvent>() };
+            // SAFETY: as above.
+            let timers = unsafe { &(*sup).restart_timers };
+            if let Some(record) = timers.take(event.child_identity, event.arming) {
+                crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
+            }
+        }
         return;
     }
     stall_note!("{} takes {kind:?}", supervisor_label(sup));
@@ -510,6 +508,7 @@ pub(super) fn new_supervisor(
             child_supervisor_specs: Vec::new(),
             retiring_children: Vec::new(),
             pending_group_restart: None,
+            taking: None,
             taken_answers: Vec::new(),
             stop_held: None,
             restart_times: restart_history::RestartHistory::default(),
@@ -1146,7 +1145,7 @@ pub(crate) mod tests {
             (*sup).constructing.store(true, Ordering::Release);
             (*sup).running.store(1, Ordering::Release);
             let records =
-                std::array::from_fn::<_, 3, _>(|_| crate::exit_status::open_supervised_fault());
+                std::array::from_fn::<_, 2, _>(|_| crate::exit_status::open_supervised_fault());
             for record in records {
                 crate::exit_status::mark_supervised_fault(
                     record,
@@ -1176,10 +1175,6 @@ pub(crate) mod tests {
                     fault_record: records[1].as_raw(),
                     declared: false,
                 }),
-                ConstructionEvent::Delayed(DelayedRestartEvent {
-                    child_identity: 1,
-                    fault_record: records[2].as_raw(),
-                }),
             ];
             // Dispatch has passed its running check when stop publishes
             // cancellation and drains the phase buffer before event admission.
@@ -1203,12 +1198,7 @@ pub(crate) mod tests {
                         std::ptr::from_mut(payload).cast(),
                         std::mem::size_of_val(payload),
                     ),
-                    ConstructionEvent::Delayed(payload) => (
-                        HewSysMsg::DelayedRestart,
-                        std::ptr::from_mut(payload).cast(),
-                        std::mem::size_of_val(payload),
-                    ),
-                    ConstructionEvent::Stopped(_) => {
+                    ConstructionEvent::Delayed(_) | ConstructionEvent::Stopped(_) => {
                         unreachable!("fixture covers only fault-bearing events")
                     }
                 };
@@ -1378,7 +1368,7 @@ pub(crate) mod tests {
             for reclaim_before_free in [false, true] {
                 crate::exit_status::reset_process_exit_status();
                 let sup = hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 3, 5);
-                let records = std::array::from_fn::<_, 3, _>(|_| {
+                let records = std::array::from_fn::<_, 2, _>(|_| {
                     let record = crate::exit_status::open_supervised_fault();
                     crate::exit_status::mark_supervised_fault(
                         record,
@@ -1409,10 +1399,6 @@ pub(crate) mod tests {
                         fault_record: records[1].as_raw(),
                         declared: false,
                     }),
-                    ConstructionEvent::Delayed(DelayedRestartEvent {
-                        child_identity: 1,
-                        fault_record: records[2].as_raw(),
-                    }),
                 ];
                 let mailbox = mailbox::hew_mailbox_new();
                 assert!(!mailbox.is_null());
@@ -1428,12 +1414,9 @@ pub(crate) mod tests {
                             std::ptr::from_mut(payload).cast(),
                             std::mem::size_of_val(payload),
                         ),
-                        ConstructionEvent::Delayed(payload) => (
-                            HewSysMsg::DelayedRestart,
-                            std::ptr::from_mut(payload).cast(),
-                            std::mem::size_of_val(payload),
-                        ),
-                        ConstructionEvent::Stopped(_) => unreachable!(),
+                        ConstructionEvent::Delayed(_) | ConstructionEvent::Stopped(_) => {
+                            unreachable!()
+                        }
                     };
                     assert!(mailbox::mailbox_send_sys_checked(
                         mailbox, kind, payload, size
@@ -1653,18 +1636,27 @@ pub(crate) mod tests {
         unsafe {
             let sup = make_group_with_recorded_children(&mut [1, 2, 3, 4], 1);
             let children = locked_roster!(sup).children.clone();
+            let before: Vec<u64> = children.iter().map(|&child| (*child).id).collect();
             for &child in &children[1..=2] {
                 actor::hew_actor_trap_inner(child, 212, actor::TrapMailboxReclaim::IfQuiescent);
             }
             // The last sibling finishes its stop inline. The next sibling's
-            // crash still needs its own budget decision before any rebuild.
+            // crash is ruled before any rebuild: its role is one the group
+            // took, so it joins the group and charges nothing more (spec
+            // 5.3, 5.4), and `intensity: 1` holds the one group restart.
             while sched.activate_one_global() {}
             let gave_up = (*sup).cancelled.load(Ordering::Acquire);
+            let charged =
+                restart_within_window((*sup).window_ns, &locked_roster!(sup).restart_times);
+            let rebuilt = locked_roster!(sup)
+                .children
+                .iter()
+                .zip(&before)
+                .all(|(&now, &old)| !now.is_null() && (*now).id != old);
             let status = crate::exit_status::hew_runtime_exit_status();
             hew_supervisor_stop(sup);
             crate::exit_status::reset_process_exit_status();
-            assert_eq!(status, 1);
-            assert!(gave_up);
+            assert_eq!((status, gave_up, charged, rebuilt), (0, false, 1, true));
             assert_eq!(*CHILD_STOP_ORDER.lock_or_recover(), [4, 1]);
         }
     }
@@ -1827,6 +1819,155 @@ pub(crate) mod tests {
                 "one cleanup call must reclaim the runtime"
             );
         }
+    }
+
+    /// A crash record marked as a supervised fault, as a crash opens one.
+    fn marked_fault() -> FaultRecord {
+        let record = crate::exit_status::open_supervised_fault();
+        crate::exit_status::mark_supervised_fault(
+            record,
+            crate::exit_status::RoleLabel::default(),
+            Vec::new(),
+            Vec::new(),
+        );
+        record
+    }
+
+    /// Fire the restart `sup` armed and let its supervisor receive it: in
+    /// its mailbox, or with `buffered` in its construction buffer.
+    unsafe fn queue_fired_restart(
+        sup: *mut HewSupervisor,
+        sched: &crate::scheduler::NoWorkerSchedulerForTest,
+        buffered: bool,
+    ) {
+        // SAFETY: forwarded from the caller, which keeps `sup` live.
+        unsafe {
+            if buffered {
+                (*sup).constructing.store(true, Ordering::Release);
+            }
+            (*sup).restart_timers.elapse_for_test();
+            if buffered {
+                while sched.activate_one_global() {}
+                assert_eq!(locked_roster!(sup).construction_events.len(), 1);
+            }
+        }
+    }
+
+    /// Deliver what `queue_fired_restart` queued and run every ready turn.
+    unsafe fn deliver_fired_restart(
+        sup: *mut HewSupervisor,
+        sched: &crate::scheduler::NoWorkerSchedulerForTest,
+        buffered: bool,
+    ) {
+        // SAFETY: forwarded from the caller, which keeps `sup` live.
+        unsafe {
+            if buffered {
+                flush_construction_events(sup, (*sup).self_actor);
+            }
+            while sched.activate_one_global() || sched.poll_one_task() {}
+        }
+    }
+
+    /// `sup`'s (running, restarts charged, armed restarts).
+    unsafe fn timer_state(sup: *mut HewSupervisor) -> (i32, u64, usize) {
+        // SAFETY: the caller keeps `sup` live.
+        unsafe {
+            (
+                (*sup).running.load(Ordering::Acquire),
+                locked_roster!(sup)
+                    .restart_times
+                    .recent(monotonic_time_ns(), u64::MAX),
+                (*sup).restart_timers.armed_for_test(),
+            )
+        }
+    }
+
+    /// Removing a role through the C ABI retires it: a restart its delay
+    /// already sent is not taken, and its crash is settled once, unrecovered.
+    fn check_retirement_drops_a_fired_restart(buffered: bool) {
+        let _rt = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        crate::exit_status::reset_process_exit_status();
+        // SAFETY: the test owns the fresh supervisor and drives its turns.
+        unsafe {
+            let (sup, _child, _self_actor) = make_supervisor_with_child();
+            let identity = locked_roster!(sup).child_specs[0].identity;
+            let record = marked_fault();
+            assert!(schedule_delayed_restart(
+                sup,
+                identity,
+                LONG_BACKOFF,
+                record
+            ));
+            queue_fired_restart(sup, &sched, buffered);
+            assert_eq!(hew_supervisor_remove_child(sup, 0), 0);
+            deliver_fired_restart(sup, &sched, buffered);
+            assert_eq!(
+                (
+                    timer_state(sup),
+                    crate::exit_status::supervised_fault_is_open(record),
+                    crate::exit_status::final_exit_code(0),
+                ),
+                ((1, 0, 0), false, 1),
+                "((running, restarts charged, armed), record open, exit)"
+            );
+            hew_supervisor_stop(sup);
+            while sched.activate_one_global() || sched.poll_one_task() {}
+        }
+        crate::exit_status::reset_process_exit_status();
+    }
+
+    #[test]
+    fn a_retirement_drops_a_fired_restart_in_the_mailbox() {
+        check_retirement_drops_a_fired_restart(false);
+    }
+
+    #[test]
+    fn a_retirement_drops_a_fired_restart_behind_a_construction() {
+        check_retirement_drops_a_fired_restart(true);
+    }
+
+    /// Cancelling a supervisor settles a restart whose timer has fired and
+    /// whose event waits for it, once.
+    fn check_cancellation_settles_a_fired_restart(buffered: bool) {
+        let _rt = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        crate::exit_status::reset_process_exit_status();
+        // SAFETY: the test owns the fresh supervisor and drives its turns.
+        unsafe {
+            let (sup, _child, _self_actor) = make_supervisor_with_child();
+            let record = marked_fault();
+            assert!(schedule_delayed_restart(sup, 0, LONG_BACKOFF, record));
+            queue_fired_restart(sup, &sched, buffered);
+            let timers = Arc::clone(&(*sup).restart_timers);
+            hew_supervisor_stop(sup);
+            while sched.activate_one_global() || sched.poll_one_task() {}
+            // A stop that finds the event still queued hands the tree back to
+            // the program's final cleanup, which this runs as the runtime's
+            // cleanup does.
+            assert!(crate::shutdown::free_registered_supervisors());
+            crate::actor::cleanup_all_actors();
+            assert_eq!(
+                (
+                    timers.armed_for_test(),
+                    crate::exit_status::supervised_fault_is_open(record),
+                    crate::exit_status::final_exit_code(0),
+                ),
+                (0, false, 1),
+                "(armed, record open, exit)"
+            );
+        }
+        crate::exit_status::reset_process_exit_status();
+    }
+
+    #[test]
+    fn cancellation_settles_a_fired_restart_in_the_mailbox() {
+        check_cancellation_settles_a_fired_restart(false);
+    }
+
+    #[test]
+    fn cancellation_settles_a_fired_restart_behind_a_construction() {
+        check_cancellation_settles_a_fired_restart(true);
     }
 
     /// Shutdown cancels an armed timer, which then attempts no restart, so the

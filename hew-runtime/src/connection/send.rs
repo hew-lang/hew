@@ -171,6 +171,19 @@ impl SendClaim {
         )
     }
 
+    /// Queue a frame whose loss needs no answer, counted as `bound` says.
+    ///
+    /// # Errors
+    /// As [`Self::submit`].
+    pub(super) fn submit_bounded(
+        self,
+        bound: Bound,
+        size: usize,
+        prepare: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
+    ) -> Result<(), AskError> {
+        outbox::queue(self, bound, size, Box::new(prepare), Box::new(|_, _| {})).map(|_| ())
+    }
+
     /// Queue a failure-detector message ahead of every other frame.
     pub(super) fn queue_probe(self, bytes: Vec<u8>) -> bool {
         outbox::queue_probe(self, bytes)

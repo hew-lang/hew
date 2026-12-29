@@ -2,7 +2,7 @@
 //! stops reading while others do not.
 
 use super::*;
-use crate::connection::outbox::QUEUE_LIMIT;
+use crate::connection::outbox::{Bound, QUEUE_LIMIT};
 use crate::internal::types::AskError;
 use std::collections::HashSet;
 
@@ -499,11 +499,46 @@ fn announced_names_do_not_count_as_unread_by_the_peer() {
         let intent = registry_gossip_intent(format!("name{name}"), location, None, true)
             .expect("a valid name");
         assert_eq!(
-            send_registry_intent(fixture.manager(), 10, publication, &intent),
+            send_registry_intent(fixture.manager(), 10, publication, &intent, Bound::Sender),
             0
         );
     }
     assert!(claim.channel().valid());
     fixture.peers.resume(10);
     fixture.peers.wait_until(|wire| wire.sent.len() == 10);
+}
+
+/// A program that keeps changing its names, and a peer that reads too slowly.
+#[test]
+fn unread_name_changes_close_the_connection() {
+    let _guard = crate::runtime_test_guard();
+    let registry = crate::hew_node::HewRegistry::default();
+    let fixture = Fixture::new();
+    fixture.connect(2, 10);
+    // SAFETY: nothing else uses the manager, and the registry outlives it.
+    unsafe { (*fixture.mgr).registry = &raw const registry };
+    fixture.stall(10);
+    let claim = fixture.claim(10);
+    // Room for a few more changes.
+    claim
+        .clone()
+        .submit(QUEUE_LIMIT - 2048, || Some(vec![1]), |_| {})
+        .expect("the bound still holds this frame");
+
+    let location = test_location(1, 0x11);
+    let sent = (0..8)
+        // SAFETY: the fixture's manager outlives the call.
+        .map(|_| unsafe {
+            crate::connection::hew_connmgr_broadcast_registry_gossip(
+                fixture.mgr,
+                "name",
+                location,
+                true,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sent.first(), Some(&1));
+    assert_eq!(sent.last(), Some(&0));
+    assert!(!claim.channel().valid());
+    fixture.peers.resume(10);
 }

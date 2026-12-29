@@ -531,9 +531,11 @@ that point:
 Refusals, notices and other control frames, whose senders cannot wait, are
 bounded at 64 MiB of their own. A peer that leaves more than that unread loses
 its connection. That is about 150,000 ordinary notices, so one actor's death
-closes the connection to a node that holds more watchers of it than that. Name
-announcements do not count towards this bound. The bounds are checked as a frame is accepted, so concurrent
-senders can pass one by the frames they were already encoding.
+closes the connection to a node that holds more watchers of it than that. A name
+published, moved or withdrawn while the peer is connected counts towards this
+bound; the list of names sent when it connects does not. The bounds are checked
+as a frame is accepted, so concurrent senders can pass one by the frames they
+were already encoding.
 
 A call that ends before its first byte is written leaves the queue and reports
 that it was not sent, whether it expired, was cancelled or lost its connection.

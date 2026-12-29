@@ -1,6 +1,7 @@
 //! Parked registry-gossip flush and retry tests.
 
 use super::*;
+use crate::connection::outbox::Bound;
 
 /// Shared state for the failed-flush regression test: fails the first
 /// `fail_remaining` sends, records the rest.
@@ -640,7 +641,10 @@ fn delayed_repoint_after_replacement_close_removes_displaced_location() {
         // the queued add is prepared under the channel send lock.
         let intent = registry_gossip_intent("svc".into(), loc_b, Some(loc_a), true).unwrap();
         // Local registry has no "svc" entry (B already closed).
-        assert_eq!(send_registry_intent(&*mgr, 10, token, &intent), 0);
+        assert_eq!(
+            send_registry_intent(&*mgr, 10, token, &intent, Bound::Sender),
+            0
+        );
 
         let frames = (*state)
             .sends

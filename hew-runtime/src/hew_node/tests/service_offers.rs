@@ -717,6 +717,33 @@ fn a_recipient_that_leaves_frees_its_grants() {
     pair.stop();
 }
 
+/// An issuer that leaves is owed no release: what was kept for it goes, and
+/// dropping one of its handles later keeps nothing new.
+#[test]
+fn an_issuer_that_leaves_is_owed_no_release() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(709, 710);
+    let exports = Arc::clone(&pair.recipient_manager().service_exports);
+    let issuer = pair.issuer_session();
+    exports.relinquish(issuer, 1, true);
+    assert_eq!(exports.lookup_release_sessions_for_test(), 1);
+
+    // SAFETY: no other thread uses the issuer after this stop.
+    assert_eq!(unsafe { hew_node_stop(pair.issuer.as_ptr()) }, 0);
+    assert!(eventually(
+        || exports.lookup_release_sessions_for_test() == 0
+    ));
+    exports.relinquish(issuer, 2, true);
+    assert_eq!(exports.lookup_release_sessions_for_test(), 0);
+
+    // Membership has forgotten it by then: a session that publishes again is a
+    // member like any other.
+    exports.observe_session(issuer);
+    exports.relinquish(issuer, 3, true);
+    assert_eq!(exports.lookup_release_sessions_for_test(), 1);
+    pair.stop();
+}
+
 /// A member buried DEAD can refute and come back at the same session, so it
 /// keeps its grants until membership retires it.
 #[test]

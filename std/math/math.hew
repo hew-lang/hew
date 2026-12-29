@@ -11,7 +11,7 @@
 //!
 //! fn main() {
 //!     println(math.abs(-5));         // 5
-//!     println(math.clamp(10, 0, 5).expect("valid bounds")); // 5
+//!     println(math.clamp(10, 0, 5)); // 5
 //!     println(math.sqrt(4.0));       // 2
 //!     println(math.pi());            // 3.14159
 //! }
@@ -71,30 +71,34 @@ pub fn replaces_min<T: PartialOrd>(candidate: T, best: T, less: bool) -> bool {}
 #[intrinsic("math.replaces_max")]
 pub fn replaces_max<T: PartialOrd>(candidate: T, best: T, greater: bool) -> bool {}
 
-// ── Integer operations ────────────────────────────────────────────────
-/// An invalid mathematical input range.
-#[open]
-pub enum MathError {
-    ReversedBounds { lower: i64; upper: i64; }
-}
-
-impl Error for MathError {}
-
-/// Clamp `x` to the range [`lo`, `hi`]. For other numeric types, write
-/// `math.max(lo, math.min(x, hi))`.
-pub fn clamp(x: i64, lo: i64, hi: i64) -> i64 fails MathError {
-    if lo > hi {
-        return error MathError.ReversedBounds { lower: lo, upper: hi };
+/// Return `x`, or the nearer bound when it lies outside [`lo`, `hi`].
+///
+/// Works for any ordered type, such as an integer, a float or a `duration`. A
+/// NaN `x` is returned as it is. Panics unless `lo <= hi`.
+///
+/// ```
+/// import std.math;
+///
+/// fn main() {
+///     assert(math.clamp(10, 0, 5) == 5);
+///     assert(math.clamp(-0.5, 0.0, 1.0) == 0.0);
+///     assert(math.clamp(3s, 10ms, 1s) == 1s);
+/// }
+/// ```
+pub fn clamp<T: PartialOrd>(consume x: T, consume lo: T, consume hi: T) -> T {
+    if !(lo <= hi) {
+        panic("math.clamp: the lower bound must not be above the upper bound");
     }
     if x < lo {
-        return lo;
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
     }
-    if x > hi {
-        return hi;
-    }
-    x
 }
 
+// ── Integer operations ────────────────────────────────────────────────
 /// Return the sign of an integer: -1, 0, or 1.
 pub fn sign(x: i64) -> i64 {
     if x < 0 {

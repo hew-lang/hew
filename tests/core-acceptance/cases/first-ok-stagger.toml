@@ -1,0 +1,34 @@
+[[case]]
+id = "first-ok-stagger"
+intent = "A staggered first_ok starts each operation one interval after the last or as soon as a running one fails, never starts an operation after a success, and returns every error when all fail."
+source = "cases/first-ok-stagger.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["driver", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = """
+quick answer
+  a starts at 0ms
+  Ok(a) at 30ms
+slow first
+  a starts at 0ms
+  b starts at 100ms
+  Ok(b) at 120ms
+fast failures
+  a starts at 0ms
+  b starts at 10ms
+  c starts at 15ms
+  Ok(c) at 20ms
+failure while others run
+  a starts at 0ms
+  b starts at 100ms
+  c starts at 150ms
+  Ok(c) at 160ms
+all fail
+  a starts at 0ms
+  b starts at 10ms
+  Err([a, b]) at 20ms
+"""
+exit = 0

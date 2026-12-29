@@ -4771,7 +4771,7 @@ helper. The same closure is refused wherever else a `Send` value is required:
 as a message argument, an actor field or a `T: Send` type argument.
 
 ```hew,ignore
-fn first_ok<T: Send, E: Send>(consume calls: Vec<fn[send, suspends]() -> Result<T, E>>) -> Result<T, Vec<E>> {
+fn first_ok<T: Send, E: Send>(consume calls: Vec<fn[send, suspends]() -> Result<T, E>>, stagger: duration = 0s) -> Result<T, Vec<E>> {
     // forks each call; accepted because every element is `fn[send]`
 }
 ```
@@ -7301,6 +7301,11 @@ with every error in the order the operations failed. An empty vector of
 operations gives `Err([])`. A producer fault propagates through the enclosing
 scope. The callables cross into concurrent tasks, so each must be `Send`,
 which is inferred from its captures (§3.8.6).
+
+`first_ok(calls, stagger: d)` with a positive `d` starts the operations in
+order instead: each starts `d` after the one before it, or as soon as an
+operation that is running fails. A first success also ends the operations that
+have not started, which then never run.
 
 Cancellation does not retract work already dispatched to another actor or
 undo an external effect. It waits for producers and consuming cleanup to stop;

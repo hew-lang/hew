@@ -2,20 +2,42 @@
 
 import std.stream;
 
-/// Start every operation and return the first success after draining the rest.
-/// If none succeeds, return every error in completion order, or an empty vector
-/// for an empty input. A task fault propagates through the enclosing scope.
-pub fn first_ok<T: Send, E: Send>(consume calls: Vec<fn[send, suspends]() -> Result<T, E>>) -> Result<T, Vec<E>> {
+/// Return the first success among `calls`, after stopping and draining the
+/// rest. If none succeeds, return every error in completion order, or an empty
+/// vector for an empty input. A task fault propagates through the enclosing
+/// scope.
+///
+/// Every operation starts at once, unless `stagger` is positive. Then they
+/// start in order, each one `stagger` after the one before it, or as soon as
+/// an operation that is running fails. Use it to send a second request only
+/// when the first is slow.
+///
+/// ```
+/// import std.concurrency;
+///
+/// fn main() {
+///     let mirrors: Vec<fn[send, suspends]() -> Result<string, string>> = [
+///         || { sleep(5s); Result.Ok("primary") },
+///         || Result.Ok("replica"),
+///     ];
+///     match concurrency.first_ok(mirrors, stagger: 20ms) {
+///         .Ok(name) => assert(name == "replica"),
+///         .Err(errors) => panic(f"{errors.len()} mirrors failed"),
+///     }
+/// }
+/// ```
+pub fn first_ok<T: Send, E: Send>(consume calls: Vec<fn[send, suspends]() -> Result<T, E>>, stagger: duration = 0s) -> Result<T, Vec<E>> {
     let count = calls.len();
     if calls.is_empty() {
         return .Err(Vec.new());
     }
     let (output, input): (stream.Sink<Result<T, E>>, stream.Stream<Result<T, E>>) = stream.pipe(count).expect("results");
-    let (ready, started): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("launch");
-    let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("gate");
+    // One item for each failure, so the collector never waits to report one.
+    let (failed, failures): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(count).expect("failures");
+    let (_hold, gate): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(0).expect("gate");
     select {
-        value from launch(calls, output, ready, gate) => value,
-        value from collect_results(input, started) => value,
+        value from launch(calls, stagger, output, failures, gate) => value,
+        value from collect_results(input, count, failed) => value,
     }
 }
 
@@ -23,26 +45,34 @@ fn produce<T: Send, E: Send>(consume call: fn[send, suspends]() -> Result<T, E>,
     let _ = output.send(call());
 }
 
-fn launch<T: Send, E: Send>(consume calls: Vec<fn[send, suspends]() -> Result<T, E>>, output: stream.Sink<Result<T, E>>, ready: stream.Sink<i64>, gate: stream.Stream<i64>) -> Result<T, Vec<E>> {
+fn launch<T: Send, E: Send>(consume calls: Vec<fn[send, suspends]() -> Result<T, E>>, stagger: duration, output: stream.Sink<Result<T, E>>, failures: stream.Stream<()>, gate: stream.Stream<()>) -> Result<T, Vec<E>> {
     scope {
-        let count = calls.len();
+        var waiting = false;
         for call in calls.into_iter() {
+            if waiting && stagger > 0s {
+                select {
+                    _ from failures.recv() => {}
+                    after stagger => {}
+                };
+            }
             fork produce(call, output.clone());
+            waiting = true;
         }
-        ready.send(count).expect("collector");
         // Keep the producer scope live until select cancels and joins it.
         gate.recv();
         panic("first_ok gate closed")
     }
 }
 
-fn collect_results<T: Send, E: Send>(input: stream.Stream<Result<T, E>>, started: stream.Stream<i64>) -> Result<T, Vec<E>> {
-    let count = started.recv().expect("launch");
+fn collect_results<T: Send, E: Send>(input: stream.Stream<Result<T, E>>, count: i64, failed: stream.Sink<()>) -> Result<T, Vec<E>> {
     var errors: Vec<E> = Vec.new();
     while errors.len() < count {
         match input.recv().expect("result") {
             .Ok(value) => return .Ok(value),
-            .Err(error) => errors.push(error),
+            .Err(error) => {
+                errors.push(error);
+                let _ = failed.send(());
+            }
         }
     }
     .Err(errors)

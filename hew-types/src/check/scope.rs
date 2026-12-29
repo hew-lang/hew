@@ -473,6 +473,9 @@ impl Scopes {
                     }
                 }
             }
+            // Registering a dependency can bind an import again without its
+            // source span. Uses must still count for the written import.
+            Some((existing, _)) if *existing == binding && site.start == site.end => {}
             _ => {
                 scope.imports.insert(name, (binding, site));
             }

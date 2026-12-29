@@ -1,0 +1,121 @@
+// The same shapes with an Rc in the instance: a coercion inside a generator
+// function, inside a generator block, a call inside a generator block, and
+// a default method that erases a value of the type each impl gives it.
+fn need<T: Send>(consume g: T) -> T { g }
+
+type Holder<T> {
+    x: T;
+}
+
+type Kept<T> {
+    x: T;
+}
+
+type Made<T> {
+    x: T;
+}
+
+trait Walk {
+    fn[suspends] walk(self) -> i64;
+}
+
+impl<T: Clone> Walk for Holder<T> {
+    fn walk(self) -> i64 {
+        let x = self.x.clone();
+        let _g = need(gen { let _k = x; yield 1; });
+        1
+    }
+}
+
+impl<T: Clone> Walk for Kept<T> {
+    fn walk(self) -> i64 {
+        let x = self.x.clone();
+        let _g = need(gen { let _k = x; yield 1; });
+        1
+    }
+}
+
+impl<T: Clone> Walk for Made<T> {
+    fn walk(self) -> i64 {
+        let x = self.x.clone();
+        let _g = need(gen { let _k = x; yield 1; });
+        1
+    }
+}
+
+gen fn coerce_in_gen_fn<T: Clone>(x: T) -> i64 {
+    let d: dyn Walk = Holder { x: x };
+    yield d.walk();
+}
+
+fn coerce_in_block<T: Clone>(x: T) -> i64 {
+    var total: i64 = 0;
+    for v in gen { let d: dyn Walk = Kept { x: x.clone() }; yield d.walk(); } { total += v; }
+    total
+}
+
+fn helper<T: Clone>(x: T) -> i64 {
+    let _g = need(gen { let _k = x.clone(); yield 2; });
+    2
+}
+
+fn call_in_block<T: Clone>(x: T) -> i64 {
+    var total: i64 = 0;
+    for v in gen { yield helper(x.clone()); } { total += v; }
+    total
+}
+
+trait Maker<T: Clone> {
+    fn item(self) -> T;
+    fn go(self) -> i64 {
+        let w: dyn Walk = Made { x: self.item() };
+        w.walk()
+    }
+}
+
+type Plain { }
+
+type Local { }
+
+impl Maker<i64> for Plain {
+    fn item(self) -> i64 { 1 }
+}
+
+impl Maker<Rc<i64>> for Local {
+    fn item(self) -> Rc<i64> { Rc.new(1) }
+}
+
+type Shut<T> {
+    x: T;
+}
+
+impl<T: Clone> Walk for Shut<T> {
+    fn walk(self) -> i64 {
+        let x = self.x.clone();
+        let _g = need(gen { let _k = x; yield 1; });
+        1
+    }
+}
+
+trait Go: Clone {
+    fn go(self) -> i64 {
+        let d: dyn Walk = Shut { x: self };
+        d.walk()
+    }
+}
+
+type Shared {
+    r: Rc<i64>;
+}
+
+impl Go for Shared {}
+
+fn main() {
+    var total: i64 = 0;
+    for v in coerce_in_gen_fn(Rc.new(1)) { total += v; }
+    total += coerce_in_block(Rc.new(1));
+    total += call_in_block(Rc.new(1));
+    total += Plain { }.go() + Local { }.go();
+    total += Shared { r: Rc.new(1) }.go();
+    println(total);
+}

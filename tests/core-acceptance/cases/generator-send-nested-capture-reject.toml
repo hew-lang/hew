@@ -1,0 +1,22 @@
+[[case]]
+id = "generator-send-nested-capture-reject"
+intent = "A send callback that captures a closure, or a tuple holding one, over a generic generator is refused in every instance, and so is a generic closure that forks over a generator holding its parameter."
+source = "cases/generator-send-nested-capture-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 23
+column = 25
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 40
+column = 25
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 56
+column = 17

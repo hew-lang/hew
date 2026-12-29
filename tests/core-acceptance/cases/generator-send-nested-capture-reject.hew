@@ -1,0 +1,64 @@
+// A generator whose frame holds a type parameter is checked in each
+// instance only where a task or a callback captures it directly. Behind
+// another closure or in a tuple it is refused in every instance, and so is
+// one inside a generic closure, whose instances are not listed.
+actor Sink {
+    receive fn run(job: fn[send, once, suspends]() -> i64) -> i64 {
+        job()
+    }
+}
+
+gen fn hold<T>(x: T) -> i64 {
+    let _k = x;
+    yield 1;
+}
+
+fn ship_nested<T>(sink: Sink, consume x: T) -> i64 {
+    let g = hold(x);
+    let inner = move || {
+        var s: i64 = 0;
+        for v in g { s += v; }
+        s
+    };
+    let sent = sink.run(move || {
+        let n = inner();
+        n + 5
+    });
+    match sent {
+        .Ok(v) => v,
+        .Err(_) => 0,
+    }
+}
+
+fn ship_tuple<T>(sink: Sink, consume x: T) -> i64 {
+    let g = hold(x);
+    let pair = (move || {
+        var s: i64 = 0;
+        for v in g { s += v; }
+        s
+    }, 3);
+    let sent = sink.run(move || {
+        let (f, n) = pair;
+        f() + n
+    });
+    match sent {
+        .Ok(v) => v,
+        .Err(_) => 0,
+    }
+}
+
+fn main() {
+    let sink = spawn Sink;
+    println(ship_nested(sink, 7));
+    println(ship_tuple(sink, 7));
+    let forks = |<T> consume x: T| -> i64 {
+        let g = hold(x);
+        let t = fork {
+            var s: i64 = 0;
+            for v in g { s += v; }
+            s
+        };
+        await t
+    };
+    println(forks(5));
+}

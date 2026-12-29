@@ -1,0 +1,87 @@
+[[case]]
+id = "generator-send-alive-actor-reject"
+intent = "Every value alive at a yield counts when an actor message carries the generator."
+source = "cases/generator-send-alive-actor-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 218
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 226
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 234
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 242
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 250
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 258
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 266
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 274
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 282
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 290
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 298
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 306
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 314
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 322
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 330
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 338
+column = 22

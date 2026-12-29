@@ -1486,7 +1486,9 @@ impl Drop for ActivationMetricsGuard {
     fn drop(&mut self) {
         ACTIVATIONS_HERE.with(|here| here.set(here.get() - 1));
         ACTIVE_ACTIVATIONS.fetch_sub(1, Ordering::Relaxed);
-        ACTIVATIONS_COMPLETED.fetch_add(1, Ordering::Relaxed);
+        // Released after the turn published its actor's state: a waiter that
+        // acquires the new count in its stamp also reads that state.
+        ACTIVATIONS_COMPLETED.fetch_add(1, Ordering::Release);
     }
 }
 

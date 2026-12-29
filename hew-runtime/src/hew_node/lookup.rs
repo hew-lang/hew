@@ -113,6 +113,7 @@ fn send_answer(
     let owner = Arc::clone(exports);
     if claim
         .submit(
+            bytes.len(),
             move || Some(bytes),
             move |result| {
                 if issued && result.is_err() {
@@ -274,7 +275,7 @@ impl Drop for Attempt {
                 lease.disarm();
             }
         }
-        // Preparation checks the registration under the channel send lock.
+        // Preparation checks the registration as the frame is written.
         // A release therefore follows the request or prevents it entirely.
         reply_table().remove(self.pending.request_id);
     }
@@ -310,6 +311,7 @@ fn request(
     .ok_or(AskError::EncodeFailed)?;
     let completion = Arc::clone(&table);
     claim.submit(
+        bytes.len(),
         move || {
             table
                 .pending
@@ -670,5 +672,6 @@ pub unsafe extern "C" fn hew_node_lookup_new(
         msg_type: 0,
         reply_size: std::mem::size_of::<HewLocalPidId>(),
         failure: None,
+        blocked: None,
     }))
 }

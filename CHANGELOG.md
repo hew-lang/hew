@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.15.0-rc2]
+
 ### Changed (breaking)
 
 - `frames(stream.Lines {})` refuses a line longer than 1 MiB as
@@ -48,6 +50,8 @@
 - `std.net.http.codec` refuses a `Content-Length` of more than 19 digits,
   leading zeros included, as `TooLarge`. HTTP allows that padding, but a
   client could send 65,000 zeros and make each later read check them again.
+- A node closes a connection whose peer reads nothing for 10 seconds, and limits
+  the unsent data it holds for each peer to 64 MiB.
 - A remote client that the cluster has forgotten after an outage must look its
   actors up again.
 - `--locked` refuses a `hew.lock` whose local packages no longer match their
@@ -69,6 +73,9 @@
   a write stops partway, where it used to return success.
 - A QUIC stream whose send timed out or was cancelled is reset, and later
   sends on it fail.
+- `brew install hew-lang/hew/hew` gives finished releases, and
+  `hew-lang/hew/hew-next` release candidates too. `hew` used to follow
+  candidates.
 
 ### Fixed
 
@@ -88,6 +95,51 @@
   recorded it, and a restart of such a child could
   make its supervisor give up. Every supervised child now takes its first turn
   only once its supervisor holds it.
+- A nested supervisor that gives up as soon as it starts, for example one
+  with `intensity: 0` whose child crashes on its first turn, no longer ends
+  the program. It could give up before its parent had recorded it and was then
+  treated as the root of the tree: `spawn` of the parent failed with
+  `UnknownFault (-5)`, or a restart was lost, and the program exited 1. The
+  failure now reaches the parent, which rules on it by its own policy.
+- `stop(sup.role)` settles at once when the role is a nested supervisor that
+  waits out a restart delay, or when the stop arrives before the supervisor
+  has ruled on the role's crash. The stop was held until the delay passed: the
+  subtree was built again and only then stopped, and the program exited 0
+  although the crash was never recovered.
+- A crash that the program's own policy leaves down, in a `temporary` child or
+  after a crash hook answers `GiveUp`, no longer makes the program exit 1 when
+  it arrives while its supervisor is stopping during a member start.
+- A `temporary` nested supervisor that gives up, or whose child's crash hook
+  escalates, while its parent is stopping no longer makes the program exit 1.
+  The stopping tree could not rule on the escalation, or the subtree had
+  already been detached from it, and counted it as unrecovered; it now
+  leaves the role down, as its ruling would have, on native targets and in
+  the playground.
+- A `temporary` nested supervisor that gives up now stops the children it
+  still holds and ends when its parent leaves the role down. It used to stay
+  until the parent ended, so `stopped(parent.role)` never returned and the
+  program failed with "program cannot finish".
+- When two children of a nested supervisor crash together and it gives up, the
+  program's exit status no longer depends on when the stopped supervisor hears
+  of the second crash. If that came after the parent had restarted the
+  subtree, the second crash counted as unrecovered and the program exited 1
+  with the subtree running again. The parent's ruling now answers every crash
+  of the subtree it took over, on native targets and in the playground. That
+  includes a child that crashes only while the subtree is still stopping,
+  after the parent left a `temporary` role down or a group restart stopped a
+  `temporary` nested role for good.
+- In the playground, a crash in a nested supervisor that gave up, while it
+  stops for its parent's restart or because its parent leaves a `temporary`
+  role down, names its role from that supervisor down, as a compiled program
+  does. The playground still named the parent, so its crash report differed.
+- In the playground, a parent whose restart budget is spent reports that it
+  gives up as soon as a nested supervisor escalates to it, as a compiled
+  program does. The report was missing when the program stopped the parent
+  before the nested supervisor had ended.
+- In the playground, a `transient` nested supervisor that gives up is
+  restarted by its parent, as it is in a compiled program. The playground
+  treated the give-up as a requested stop: the subtree stayed down, calls to
+  it answered `Dead`, and the program exited 1.
 - A one-way send to a full `drop_old` or `coalesce` mailbox no longer waits
   for the receiver's next dequeue after it met a parked call being admitted.
   A receiver whose next handler called the sender back could wait forever.
@@ -198,6 +250,10 @@
 - `std.net.http.codec` no longer puts a pipelined request in the previous
   body, and refuses a header such as `X-A: b\nTransfer-Encoding: chunked` or a
   second `Host`.
+- A peer that stops reading no longer delays calls, relayed circuits or failure
+  detection on a node's other connections.
+- `Node.shutdown()` sends the replies of handlers that finish while the node
+  drains.
 - A node frees the actor handles held by a client that shut down, or that the
   cluster has forgotten after a crash. They used to count against the node's
   256 grants until it restarted, so later clients got `LookupError.AtCapacity`.
@@ -285,6 +341,13 @@
 - Reading a field of an element that holds an `Rc`, or calling a borrowing
   method on one, no longer copies the element: `v[0].r.strong_count()` counts
   the holders the program made, not one more.
+- The help for `unwrap`, `unwrap_or` and `??` on a `Result` shows how to recover
+  with `handle`. It used to suggest `??`, which takes only an `Option`.
+- `compileToSandboxBytecode(source)` from `@hew-lang/wasm` works without its
+  second argument, as the README shows. It used to throw a `TypeError`.
+- `hew-wasm-run --stdin -` gives a program the command's own standard input, and
+  a wrong option prints the usage instead of a stack trace.
+- `hew new` no longer warns when git is not installed.
 
 ## [0.15.0-rc1] - 2026-12-27
 

@@ -1,0 +1,6 @@
+fn main() {
+    let r = "7".to_int();
+    println(r.unwrap_or(0));
+    println(r.unwrap());
+    println(r ?? 0);
+}

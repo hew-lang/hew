@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-restarted-subtree-late-sibling-crash"
+intent = "A sibling that crashes while its nested supervisor stops for the parent's restart joins that restart, which waits for the old subtree to end, so the program exits 0 and names the crash under the stopping supervisor on every engine."
+source = "cases/supervisor-restarted-subtree-late-sibling-crash.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "inner back\n"
+exit = 0

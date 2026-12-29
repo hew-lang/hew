@@ -636,6 +636,10 @@ pub(crate) fn stop_for_runtime(rt: &crate::runtime::RuntimeInner) {
     if let Some(pool) = rt.blocking_pool.get() {
         pool.stop();
     }
+    // Last, because a job of the other pools can still send a frame.
+    if let Some(pool) = rt.writer_pool.get() {
+        pool.stop();
+    }
 }
 
 /// Return the calling runtime's blocking pool, creating it on first use.
@@ -663,6 +667,15 @@ pub fn shared_blocking_pool_opt() -> Option<*mut HewBlockingPool> {
     })
 }
 
+/// The calling runtime's pool for connection writes, or `None` when no runtime
+/// is installed or its pools have stopped.
+pub(crate) fn writer_pool_opt() -> Option<*mut HewBlockingPool> {
+    crate::runtime::rt_current_opt().and_then(|rt| {
+        let pool = rt.writer_pool.get_or_init(OwnedBlockingPool::new).as_ptr();
+        (!pool.is_null()).then_some(pool)
+    })
+}
+
 /// Whether the installed runtime's pool has a job queued, or running for a
 /// caller that still waits on it. Such a job can still wake its caller.
 pub(crate) fn runtime_has_jobs() -> bool {
@@ -671,6 +684,7 @@ pub(crate) fn runtime_has_jobs() -> bool {
             &runtime.blocking_pool,
             &runtime.resource_pool,
             &runtime.interrupt_pool,
+            &runtime.writer_pool,
         ]
         .into_iter()
         .filter_map(std::sync::OnceLock::get)

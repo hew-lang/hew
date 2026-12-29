@@ -320,8 +320,7 @@ pub(super) unsafe fn adopt_native_child(
         }
         // SAFETY: the result transfers this fresh subtree, protected by its pin.
         unsafe {
-            (*nested).parent = sup;
-            (*nested).index_in_parent = index;
+            adopt_nested_edge(nested, sup, index, roster.nested_is_temporary(index));
             roots::hew_shutdown_unregister_supervisor(nested);
         }
         // SAFETY: the pin retains this fresh subtree.
@@ -596,6 +595,7 @@ mod tests {
                 exit_state: HewActorState::Crashed as i32,
                 crash_code: 0,
                 fault_record: nested_record.as_raw(),
+                declared: false,
             };
             supervisor_sys_dispatch_impl(
                 ptr::null_mut(),
@@ -647,6 +647,7 @@ mod tests {
                     exit_state: HewActorState::Crashed as i32,
                     crash_code: 0,
                     fault_record: nested_record.as_raw(),
+                    declared: false,
                 })
             ));
             let stopped = ConstructionEvent::Stopped(ChildSupervisorStopped {

@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-nested-transient-giveup"
+intent = "A transient nested supervisor that gives up is restarted by its parent like any crashed child; the recovered fault leaves exit 0."
+source = "cases/supervisor-nested-transient-giveup.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = "worker start\nworker start\nrunning\nworker stop hook\n"
+exit = 0

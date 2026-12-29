@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::runtime_sync::InlineMutex;
 use crate::util::MutexExt;
 
 use hew_cabi::string::{string_as_str, HewString};
@@ -86,7 +87,7 @@ struct FaultDiagnostic {
     assertion: Option<AssertionOperands>,
     /// The failure as described at its origin; absent for the completion
     /// markers (cancellation, deadline, refusal) that are not failures.
-    record: Option<Mutex<Box<FailureRecord>>>,
+    record: Option<InlineMutex<Box<FailureRecord>>>,
     /// NUL-terminated source name owned for as long as the record can be read.
     site_file: OnceLock<Option<std::ffi::CString>>,
     /// Names from the originating image, retained after that image unloads.
@@ -95,7 +96,7 @@ struct FaultDiagnostic {
     snapshot: OnceLock<Option<Arc<crate::failure_snapshot::FailureSnapshot>>>,
     /// The record has gone through [`hew_fault_raise`].
     raised: AtomicBool,
-    reported: Mutex<bool>,
+    reported: InlineMutex<bool>,
 }
 
 #[derive(Debug)]
@@ -149,7 +150,7 @@ impl FaultDiagnostic {
             return;
         }
         let record: *const FailureRecord = {
-            let mut record = record.lock_or_recover();
+            let mut record = record.lock();
             crate::failure_record::name_frames(&mut record);
             &raw const **record
         };
@@ -168,7 +169,7 @@ impl FaultDiagnostic {
                 crate::crash::describe_current_actor(&mut record);
                 record
             },
-            |record| **record.lock_or_recover(),
+            |record| **record.lock(),
         );
         if record.message_len == 0 {
             if let Some(message) = &self.message {
@@ -226,7 +227,7 @@ impl HewFault {
     ) -> Self {
         let fault = Self::build(code, None, None, FaultOrigin::External, stage);
         if let Some(record) = &fault.primary.record {
-            let mut record = record.lock_or_recover();
+            let mut record = record.lock();
             record.actor.id = actor_id;
             record.actor.spawn_serial = spawn_serial;
             crate::failure_record::copy_name(
@@ -270,7 +271,7 @@ impl HewFault {
             if let Some(message) = &message {
                 record.set_message(message);
             }
-            Mutex::new(record)
+            InlineMutex::new(record)
         });
         Self {
             primary: ObservedFault {
@@ -286,7 +287,7 @@ impl HewFault {
                     image_frames: OnceLock::new(),
                     snapshot: OnceLock::new(),
                     raised: AtomicBool::new(false),
-                    reported: Mutex::new(false),
+                    reported: InlineMutex::new(false),
                 }),
             },
             secondary: Vec::new(),
@@ -321,7 +322,7 @@ impl HewFault {
         self.primary
             .snapshot
             .get_or_init(|| {
-                let record = self.primary.record.as_ref()?.lock_or_recover();
+                let record = self.primary.record.as_ref()?.lock();
                 let message = self
                     .primary
                     .message
@@ -385,7 +386,7 @@ impl HewFault {
             FaultOrigin::Checked,
             None,
         );
-        *fault.primary.reported.lock_or_recover() = true;
+        *fault.primary.reported.lock() = true;
         // The origin node raised it; this node only carries it on.
         fault.primary.raised.store(true, Ordering::Release);
         fault
@@ -1083,7 +1084,7 @@ unsafe fn set_site(
         return;
     };
     if let Some(record) = &fault.primary.record {
-        let mut record = record.lock_or_recover();
+        let mut record = record.lock();
         record.site.offset = offset;
         if let Some((files, symbols)) = image {
             let frames = fault.primary.image_frames.get_or_init(|| {
@@ -1582,7 +1583,7 @@ fn write_report(fault: &HewFault, output: &mut impl Write) -> io::Result<()> {
 
 fn write_unreported(fault: &HewFault, output: &mut impl Write) -> io::Result<()> {
     for (index, diagnostic) in fault.diagnostics().enumerate() {
-        let mut reported = diagnostic.identity().reported.lock_or_recover();
+        let mut reported = diagnostic.identity().reported.lock();
         if !*reported {
             write_diagnostic(diagnostic, index != 0, output)?;
             *reported = true;
@@ -1624,7 +1625,7 @@ mod tests {
             .store(crate::shutdown::PHASE_STOPPING, Ordering::Release);
         // SAFETY: each report borrows a live fault owned by this test.
         assert_eq!(unsafe { hew_fault_report_entry(&raw const fault) }, 0);
-        assert!(fault.diagnostics().all(|d| !*d.reported.lock_or_recover()));
+        assert!(fault.diagnostics().all(|d| !*d.reported.lock()));
         for code in [HEW_FAULT_DEADLINE, HEW_TRAP_USER_PANIC] {
             let mut failed = fault.clone();
             failed.append(HewFault::with_message(code, "cleanup failed".into()));
@@ -1633,7 +1634,7 @@ mod tests {
             // Cancellation markers are dropped when a real cleanup failure occurs;
             // only the promoted cleanup failure is reported.
             for diagnostic in failed.diagnostics() {
-                let reported = *diagnostic.reported.lock_or_recover();
+                let reported = *diagnostic.reported.lock();
                 assert_eq!(reported, diagnostic.code != HEW_FAULT_CANCELLED);
             }
         }
@@ -1830,7 +1831,7 @@ mod tests {
         let path = std::ffi::CString::new("module.hew").unwrap();
         let fault = HewFault::with_message(212, "problem".into());
         {
-            let mut record = fault.primary.record.as_ref().unwrap().lock_or_recover();
+            let mut record = fault.primary.record.as_ref().unwrap().lock();
             record.site.file = path.as_ptr();
             record.site.line = 7;
             record.site.col = 3;

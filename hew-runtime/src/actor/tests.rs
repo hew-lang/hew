@@ -2135,7 +2135,7 @@ fn terminal_trap_and_activation_drop_share_reclaim_handoff() {
         assert_eq!(unsafe { reply_channel::ref_count_for_test(ch) }, 2);
 
         let (hook, owner_entered, owner_release) =
-            crate::scheduler::ActivationPreTerminalLockHookGuard::install(id);
+            crate::scheduler::ActivationHookGuard::install_pre_terminal_lock(id);
         let release = OwnerRelease {
             actor,
             close_terminal_handoff,
@@ -8201,4 +8201,54 @@ fn held_pointer_send_keeps_a_crashing_supervised_child_until_its_wake() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = None;
     crate::deterministic::hew_deterministic_reset();
+}
+
+/// An activation clears `dispatch_active` while it still holds a lock inside
+/// the actor's mailbox, so a free that sees the flag clear must also wait for
+/// the activation's lifetime reference before it frees that mailbox. No lock
+/// can stand in for the wait: an unlock may write to the lock after another
+/// thread can take it.
+///
+/// The hook holds the activation between the clear and the unlock. The free
+/// then reports which it reaches first, and blocks there, so the test reads no
+/// freed memory whichever it is.
+#[test]
+fn free_waits_for_an_activation_still_unlocking_the_mailbox() {
+    let _guard = crate::runtime_test_guard();
+    let _scheduler = scheduler::RealSchedulerForTest::install_with_workers(1);
+
+    // SAFETY: the test owns the actor until the freeing thread takes it.
+    unsafe {
+        let actor = hew_actor_spawn(ptr::null_mut(), 0, Some(noop_dispatch));
+        assert!(!actor.is_null());
+        let actor_id = (*actor).id;
+        let (released_hook, released, unlock) =
+            scheduler::ActivationHookGuard::install_released(actor_id);
+        let (free_hook, progress, free_release) = install_free_progress_hook_for_test(actor_id);
+
+        hew_actor_send(actor, 1, ptr::null_mut(), 0);
+        released.wait();
+        assert!(!(*actor).dispatch_active.load(Ordering::Acquire));
+
+        let address = actor as usize;
+        let free = std::thread::spawn(move || hew_actor_free(address as *mut HewActor));
+        let first = progress
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the free must reach its reference drain");
+
+        unlock.wait();
+        assert_eq!(
+            first,
+            FreeProgress::WaitingForReferences,
+            "the free must wait for the activation still unlocking the mailbox"
+        );
+        free_release.send(()).expect("free waits for release");
+        assert_eq!(free.join().expect("free thread"), 0);
+        assert_eq!(
+            progress.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(FreeProgress::Finalizing)
+        );
+        drop(free_hook);
+        drop(released_hook);
+    }
 }

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. It was
+  accepted and had no effect. The `deprecated` wire field modifier is unchanged.
+
 ### Changed
 
 - On macOS, starting an actor, asking it once and stopping it takes about a

@@ -11884,12 +11884,20 @@ class ExecutorV1 {
     if (!owner.alive) return;
     this.beginOwnerEnding(owner, force ? "terminate" : "stop");
     owner.alive = false;
+    const constructing = owner.constructor !== null;
+    // A terminate cuts the construction first, as natively: an init waiting
+    // on a start of this supervisor ends cancelled, not answered `Stopping`.
+    if (force) this.cancelConstructions(owner);
     for (const refuse of owner.pendingStarts) refuse();
     for (const child of [...owner.restartTimers.keys()])
       this.cancelArmedRestart(owner, child);
+    if (!force) this.cancelConstructions(owner);
+    if (!constructing) this.settleSupervisorStop(owner);
+  }
+
+  private cancelConstructions(owner: SupervisorInstance): void {
     for (const start of owner.memberStarts) this.cancelConstruction(start);
     if (owner.constructor) this.cancelConstruction(owner.constructor);
-    else this.settleSupervisorStop(owner);
   }
 
   /// Every construction under way finishes before the children stop: the

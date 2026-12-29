@@ -2825,9 +2825,10 @@ impl RealSchedulerForTest {
 impl Drop for RealSchedulerForTest {
     fn drop(&mut self) {
         // A failed assertion can leave actors whose teardown never settles,
-        // and the shutdown below would wait on them for ever. The panic
-        // message is already printed; end the test process so the failure
-        // is reported as one.
+        // and the shutdown below would wait on them for ever. End the test
+        // process instead, so the failure is reported as one. Nextest and
+        // `--nocapture` show the panic message; plain `cargo test` captures
+        // it and shows only the abort.
         if std::thread::panicking() {
             std::process::abort();
         }

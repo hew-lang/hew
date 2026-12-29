@@ -57,15 +57,19 @@ impl Builder<'_, '_> {
     }
 
     /// `sleep_until(t)` suspends on a deadline, not on a span. The instant
-    /// crosses the boundary intact (`instant` is `i64` by the time SIR sees
-    /// it); the runtime measures the remaining wait against the same monotonic
+    /// crosses the boundary intact; the runtime measures the remaining wait against the same monotonic
     /// clock when it arms the timer, so the compiler never subtracts.
     pub(super) fn lower_sleep_until(
         &mut self,
         expression: &HirExpr,
         args: &[HirExpr],
     ) -> Result<(), SirLoweringError> {
-        self.lower_timer_suspend(expression, args, SuspendKind::SleepUntil, &ResolvedTy::I64)
+        self.lower_timer_suspend(
+            expression,
+            args,
+            SuspendKind::SleepUntil,
+            &ResolvedTy::Instant,
+        )
     }
 
     fn lower_timer_suspend(

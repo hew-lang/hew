@@ -1,0 +1,143 @@
+// `instant` is its own type: impls for it, for types that hold it and for
+// `i64` stay apart, also where generic code picks one.
+trait Tag {
+    fn tag(self) -> string;
+}
+
+impl Tag for i64 {
+    fn tag(self) -> string {
+        "number"
+    }
+}
+
+impl Tag for instant {
+    fn tag(self) -> string {
+        "instant"
+    }
+}
+
+impl Tag for duration {
+    fn tag(self) -> string {
+        "duration"
+    }
+}
+
+impl Tag for Vec<i64> {
+    fn tag(self) -> string {
+        "numbers"
+    }
+}
+
+impl Tag for Vec<instant> {
+    fn tag(self) -> string {
+        "instants"
+    }
+}
+
+impl Tag for (instant, i64) {
+    fn tag(self) -> string {
+        f"{self.0.tag()} and {self.1.tag()}"
+    }
+}
+
+type Held<T> {
+    value: T;
+}
+
+impl Held<instant> {
+    fn age(self, now: instant) -> duration {
+        now - self.value
+    }
+}
+
+trait Convert<T> {
+    fn convert(self, value: T) -> string;
+}
+
+type Unit {}
+
+impl Convert<instant> for Unit {
+    fn convert(self, _value: instant) -> string {
+        "from an instant"
+    }
+}
+
+impl Convert<i64> for Unit {
+    fn convert(self, _value: i64) -> string {
+        "from a number"
+    }
+}
+
+trait Clock {
+    type Moment: Tag;
+    fn read(self) -> Self.Moment;
+}
+
+impl Clock for Unit {
+    type Moment = instant;
+    fn read(self) -> instant {
+        instant.now()
+    }
+}
+
+fn show<T: Tag>(value: T) -> string {
+    value.tag()
+}
+
+fn through<T, C: Convert<T>>(converter: C, value: T) -> string {
+    converter.convert(value)
+}
+
+fn now_from<C: Clock>(clock: C) -> string {
+    clock.read().tag()
+}
+
+fn label<T: PartialOrd + Eq + Hash + Display>(a: T, b: T) -> bool {
+    var seen: HashSet<T> = HashSet.new();
+    seen.insert(a);
+    seen.insert(b);
+    let text = f"{a}";
+    a < b && seen.len() == 2 && text == a.fmt()
+}
+
+enum Step {
+    Wait(instant);
+    Count(i64);
+}
+
+fn main() {
+    let start = instant.now();
+    let later = start + 5ms;
+    println(start.tag());
+    println(show(later));
+    println(show(later - start));
+    println(show(7));
+    println(show([start, later]));
+    println(show([1, 2]));
+    println(show((start, 3)));
+    println(Held { value: start }.age(later));
+    println(through(Unit {}, start));
+    println(through(Unit {}, 3));
+    println(now_from(Unit {}));
+    println(label(start, later));
+    println(later - 5ms == start);
+    println((5ms + start) == later);
+
+    var waits: HashMap<instant, string> = HashMap.new();
+    waits.insert(later, "later");
+    println(waits.get(later) ?? "missing");
+
+    let each: dyn Tag = start;
+    println(each.tag());
+
+    match Step.Wait(later) {
+        .Wait(at) => println(at - start),
+        .Count(n) => println(n),
+    }
+
+    var at = start;
+    at += 7ms;
+    println(at - start);
+    sleep_until(at);
+    println(instant.now() >= at);
+}

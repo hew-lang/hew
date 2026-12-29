@@ -1,6 +1,6 @@
 [[case]]
 id = "impl-receiver-unnamed"
-intent = "An impl for a function, unit, trait object, instant or instant-holding tuple receiver is refused where its type is written, alias or not"
+intent = "An impl for a function, unit or trait object receiver is refused where its type is written, alias or not"
 source = "cases/impl-receiver-unnamed.hew"
 kind = "check"
 suites = ["acceptance"]
@@ -29,27 +29,3 @@ severity = "error"
 code = "E_IMPL_RECEIVER"
 line = 29
 column = 14
-
-[[case.expected.diagnostics]]
-severity = "error"
-code = "E_IMPL_RECEIVER"
-line = 35
-column = 14
-
-[[case.expected.diagnostics]]
-severity = "error"
-code = "E_IMPL_RECEIVER"
-line = 43
-column = 14
-
-[[case.expected.diagnostics]]
-severity = "error"
-code = "E_IMPL_RECEIVER"
-line = 53
-column = 14
-
-[[case.expected.diagnostics]]
-severity = "error"
-code = "E_IMPL_RECEIVER"
-line = 65
-column = 6

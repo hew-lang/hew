@@ -2314,6 +2314,7 @@ fn is_inline_scalar_ty(ty: &ResolvedTy) -> bool {
             | ResolvedTy::F64
             | ResolvedTy::Char
             | ResolvedTy::Duration
+            | ResolvedTy::Instant
     )
 }
 

@@ -686,6 +686,7 @@ fn verify_nominal_release(
                     | ResolvedTy::F64
                     | ResolvedTy::Char
                     | ResolvedTy::Duration
+                    | ResolvedTy::Instant
             ))
     {
         return Err("release declaration or signature disagrees with checked lifecycle".into());

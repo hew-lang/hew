@@ -191,6 +191,7 @@ fn target() -> PhysicalTarget {
     let mut target = PhysicalTarget::new("x86_64-unknown-linux-gnu", "e-p:64:64-i64:64");
     target.insert_layout(ResolvedTy::I64, i64_layout());
     target.insert_layout(ResolvedTy::Duration, i64_layout());
+    target.insert_layout(ResolvedTy::Instant, i64_layout());
     target.insert_layout(
         ResolvedTy::U32,
         PhysicalLayout {

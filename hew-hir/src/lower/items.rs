@@ -163,6 +163,7 @@ impl LowerCtx<'_> {
         let builtin_impl_kind = match &resolved_impl_self_ty {
             ResolvedTy::Named { head, .. } => head.builtin(),
             ResolvedTy::Duration => Some(BuiltinType::Duration),
+            ResolvedTy::Instant => Some(BuiltinType::Instant),
             _ => None,
         };
         // Reject user inherent impls on builtin nominals (`impl Vec<T> { ... }`):

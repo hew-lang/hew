@@ -121,6 +121,7 @@ pub fn derived_capability_components(
         | ResolvedTy::F32
         | ResolvedTy::F64
         | ResolvedTy::Duration
+        | ResolvedTy::Instant
         | ResolvedTy::String
         | ResolvedTy::Bytes => Ok(Vec::new()),
         ResolvedTy::Tuple(fields) => Ok(fields.clone()),

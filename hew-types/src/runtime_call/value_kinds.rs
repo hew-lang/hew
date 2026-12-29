@@ -116,9 +116,11 @@ pub enum RuntimeValueKind {
     String,
     Bytes,
     /// A nanosecond span. Distinct from `I64` at the semantic boundary; the C
-    /// ABI carries it as `i64`. `instant` has no kind of its own - it resolves
-    /// to `I64` before SIR sees it (`ResolvedTy::from_ty`).
+    /// ABI carries it as `i64`.
     Duration,
+    /// A monotonic moment in nanoseconds, distinct from `I64` and `Duration`;
+    /// the C ABI carries it as `i64`.
+    Instant,
     /// A concrete source-owned prelude nominal with no type parameters.
     Named(KnownDecl),
     /// A concrete `#[opaque]` runtime-handle nominal with no type parameters.
@@ -186,6 +188,7 @@ impl RuntimeValueKind {
                 | (Self::String, ResolvedTy::String)
                 | (Self::Bytes, ResolvedTy::Bytes)
                 | (Self::Duration, ResolvedTy::Duration)
+                | (Self::Instant, ResolvedTy::Instant)
         )
     }
 
@@ -387,6 +390,7 @@ fn resolve_fixed_type(kind: RuntimeValueKind) -> ResolvedTy {
         RuntimeValueKind::String => ResolvedTy::String,
         RuntimeValueKind::Bytes => ResolvedTy::Bytes,
         RuntimeValueKind::Duration => ResolvedTy::Duration,
+        RuntimeValueKind::Instant => ResolvedTy::Instant,
         RuntimeValueKind::I8 => ResolvedTy::I8,
         RuntimeValueKind::I16 => ResolvedTy::I16,
         RuntimeValueKind::U8 => ResolvedTy::U8,

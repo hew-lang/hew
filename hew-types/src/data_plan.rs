@@ -181,6 +181,7 @@ impl crate::TypeFactService {
             | ResolvedTy::Bool
             | ResolvedTy::Char
             | ResolvedTy::Duration
+            | ResolvedTy::Instant
             | ResolvedTy::String
             | ResolvedTy::Bytes => DataKind::Scalar,
             ResolvedTy::Unit => DataKind::Unit,
@@ -588,7 +589,10 @@ pub fn property_shape<A, V>(
                     min: i64::from(i32::MIN),
                     max: i64::from(i32::MAX),
                 },
-                ResolvedTy::I64 | ResolvedTy::Isize | ResolvedTy::Duration => Node::Signed {
+                ResolvedTy::I64
+                | ResolvedTy::Isize
+                | ResolvedTy::Duration
+                | ResolvedTy::Instant => Node::Signed {
                     min: i64::MIN,
                     max: i64::MAX,
                 },

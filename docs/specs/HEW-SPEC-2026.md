@@ -2849,11 +2849,10 @@ match.
 Traits define shared behaviour that types can implement. Hew has built-in marker traits and supports user-defined traits.
 
 An explicit trait impl must belong to the package defining the trait or the
-outer receiver type. An impl for a function type, `()`, `dyn Trait`, or a type that is or holds an `instant` is not supported yet and
-is refused with `E_IMPL_RECEIVER`; a named record holding the value can have
-one. A local type argument does not
-make a foreign receiver local: `Vec<Local>` still belongs to the standard
-library. Package identity is the canonical `hew.toml` anchor, independent of
+outer receiver type. An impl for a function type, `()` or `dyn Trait` is not
+supported yet and is refused with `E_IMPL_RECEIVER`; a named record holding the
+value can have one. A local type argument does not make a foreign receiver
+local: `Vec<Local>` still belongs to the standard library. Package identity is the canonical `hew.toml` anchor, independent of
 module depth or import aliases; sources without a manifest share the
 compilation package. The authenticated standard library is a distinct package.
 Explicit replacements of implicit prelude impls retain their existing override
@@ -2864,10 +2863,8 @@ The checker freshens their generic parameters and compares both receiver and
 trait arguments by unification. Bounds do not establish disjointness. Thus
 `impl<T> Render for Wrapped<T>` conflicts with `impl Render for Wrapped<i64>`,
 while `impl Render for Wrapped<i64>` and `impl Render for Wrapped<string>` are
-permitted. Trait arguments that differ only in `instant` and `i64` overlap,
-because impl selection treats the two as the same type. An impl for `i64` does
-not serve an `instant`: a bound that only such an impl could meet is refused
-with `E_TRAIT_BOUND`. Hew has no specialization or declaration-order tie
+permitted. `instant`, `duration` and `i64` are three types: an impl for one
+does not serve another, so a trait may be implemented for each. Hew has no specialization or declaration-order tie
 breaker.
 An inherent impl's receiver must name a type: `impl<T> T` is refused with
 `E_BLANKET_IMPL`.
@@ -10968,7 +10965,8 @@ exactly, in its largest unit, as `999ns`, `1.5us`, `10ms`, `1.156299313s`,
 `instant.now()` (no import required). `instant + duration` and
 `instant - duration` produce an `instant`, `instant - instant` produces a
 `duration`, and `.elapsed()` and `.duration_since(earlier)` return the
-`duration` since an earlier stamp.
+`duration` since an earlier stamp. An `instant` is its own type, distinct from
+`i64`; it implements `Display`, printing its nanoseconds.
 
 **`timestamp`:** a wall-clock value represented by signed `i64` Unix seconds
 and a normalized `u32` nanosecond fraction less than one billion. Read the

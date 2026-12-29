@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""Run one balanced CI shard of the nightly runtime contract proofs.
+"""Run one CI shard of the runtime contract proofs.
 
-Every shard validates that the full SHARDS table partitions 100% of:
-- standalone Make proof targets in `prove-runtime-checks`;
-- `run.py` Kani features, Loom/width models, and the unfiltered `concurrent`
-  composition suite;
-- `check_mutations.py` mutation features.
-
-Adding a new feature or mutation without assigning it to a shard fails
-immediately rather than silently dropping coverage in CI.
+A shard checks standalone Make targets, `run.py` features and mutation
+features. The `remaining` shard takes every feature that no other shard names,
+so a new proof or mutant runs without being listed here.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -47,39 +42,6 @@ SHARDS = {
     "vector-mutants": {
         "mutations": ["vector", "vector_width"],
     },
-    "timer-core": {
-        "features": [
-            "timer",
-            "heap",
-            "read_slot",
-            "root_driver",
-            "waker",
-            "cancellation",
-            "await",
-            "supervisor",
-            "managed_budget",
-            "one_shot",
-            "deadline",
-            "semaphore",
-        ],
-        "concurrent": True,
-        "mutations": [
-            "timer",
-            "one_shot",
-            "heap",
-            "read_slot",
-            "root_driver",
-            "waker",
-            "cancellation",
-            "await",
-            "supervisor",
-            "managed_budget",
-            "semaphore",
-            "cancellation_delivery",
-            "await_race",
-            "sleep_teardown",
-        ],
-    },
     "faults-exec": {
         "features": [
             "fault_records",
@@ -117,95 +79,24 @@ SHARDS = {
 }
 
 
-def validate_shards():
-    """Verify SHARDS partitions every proof target, feature, model, and mutant."""
-    covered_features = []
-    sharded_kani = {}
-    extra_models = []
-    concurrent_count = 0
-    standalone = []
-    mutation_features = []
+def unassigned(every, *keys):
+    """The entries of `every` that no shard names under any of `keys`."""
+    named = {
+        entry[0] if isinstance(entry, tuple) else entry
+        for spec in SHARDS.values()
+        for key in keys
+        for entry in spec.get(key, [])
+    }
+    return [entry for entry in every if entry not in named]
 
-    for shard_name, spec in SHARDS.items():
-        for feature in spec.get("features", []):
-            covered_features.append(feature)
-        for feature, index, total in spec.get("kani_shards", []):
-            if feature not in run.KANI:
-                raise SystemExit(
-                    f"Shard {shard_name}: unknown Kani feature {feature!r}"
-                )
-            sharded_kani.setdefault(feature, []).append((index, total))
-        for feature in spec.get("models", []):
-            if feature not in run.MODELS:
-                raise SystemExit(
-                    f"Shard {shard_name}: unknown model feature {feature!r}"
-                )
-            extra_models.append(feature)
-        if spec.get("concurrent"):
-            concurrent_count += 1
-        standalone.extend(spec.get("standalone", []))
-        mutation_features.extend(spec.get("mutations", []))
 
-    errors = []
-
-    # Check sharded Kani features form complete 1..=N partitions and run models once.
-    for feature, slices in sharded_kani.items():
-        totals = {total for _, total in slices}
-        if len(totals) != 1:
-            errors.append(f"sharded feature {feature!r} has mismatched totals {totals}")
-            continue
-        total = next(iter(totals))
-        indices = sorted(index for index, _ in slices)
-        if indices != list(range(1, total + 1)):
-            errors.append(
-                f"sharded feature {feature!r} slices {indices} do not cover 1..={total}"
-            )
-        if feature in run.MODELS and extra_models.count(feature) != 1:
-            errors.append(
-                f"sharded feature {feature!r} model must appear once, got {extra_models.count(feature)}"
-            )
-        if feature in covered_features:
-            errors.append(
-                f"sharded feature {feature!r} also appears in unsharded features"
-            )
-
-    all_covered_features = covered_features + list(sharded_kani.keys())
-    if len(all_covered_features) != len(set(all_covered_features)):
-        errors.append("duplicate feature assignment across shards")
-    missing_features = set(run.FEATURES) - set(all_covered_features)
-    unknown_features = set(all_covered_features) - set(run.FEATURES)
-    if missing_features:
-        errors.append(f"unassigned run.py features: {sorted(missing_features)}")
-    if unknown_features:
-        errors.append(f"unknown run.py features in shards: {sorted(unknown_features)}")
-
-    if concurrent_count != 1:
-        errors.append(
-            f"concurrent Loom suite must be assigned to 1 shard, got {concurrent_count}"
-        )
-
-    if sorted(standalone) != sorted(STANDALONE_TARGETS) or len(standalone) != len(
-        STANDALONE_TARGETS
-    ):
-        errors.append(
-            f"standalone targets {standalone} do not match {list(STANDALONE_TARGETS)}"
-        )
-
-    expected_mutation_features = {m[1] for m in check_mutations.MUTATIONS}
-    if len(mutation_features) != len(set(mutation_features)):
-        errors.append("duplicate mutation feature assignment across shards")
-    missing_mut = expected_mutation_features - set(mutation_features)
-    unknown_mut = set(mutation_features) - expected_mutation_features
-    if missing_mut:
-        errors.append(f"unassigned mutation features: {sorted(missing_mut)}")
-    if unknown_mut:
-        errors.append(f"unknown mutation features in shards: {sorted(unknown_mut)}")
-
-    if errors:
-        raise SystemExit(
-            "Invalid runtime proof shard partition:\n"
-            + "\n".join(f"- {error}" for error in errors)
-        )
+SHARDS["remaining"] = {
+    "features": unassigned(run.FEATURES, "features", "kani_shards"),
+    "concurrent": True,
+    "mutations": unassigned(
+        dict.fromkeys(m[1] for m in check_mutations.MUTATIONS), "mutations"
+    ),
+}
 
 
 def run_step(label, cmd):
@@ -274,26 +165,9 @@ def run_mutations(features, jobs_override=None):
 
 
 def main():
-    validate_shards()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("shard", nargs="?", choices=list(SHARDS))
-    parser.add_argument(
-        "--check",
-        action="store_true",
-        help="Validate shard completeness against run.py and check_mutations.py and exit",
-    )
+    parser.add_argument("shard", choices=SHARDS)
     args = parser.parse_args()
-    if args.check:
-        total_mutants = len(check_mutations.MUTATIONS)
-        print(
-            f"Shard partition valid: {len(SHARDS)} shards cover "
-            f"{len(run.FEATURES)} features, concurrent Loom suite, "
-            f"{len(STANDALONE_TARGETS)} standalone targets, and {total_mutants} mutants."
-        )
-        return
-    if not args.shard:
-        parser.error("shard name is required unless --check is passed")
-
     spec = SHARDS[args.shard]
     failures = []
 

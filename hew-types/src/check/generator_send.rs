@@ -897,7 +897,22 @@ impl Checker {
                         continue;
                     }
                     accepted = false;
-                    errors.push(self.generator_send_error(site, &instance, boundary));
+                    let mut error = self.generator_send_error(site, &instance, boundary);
+                    if instance.has_type_parameters() {
+                        // Only a generic closure's parameters are left: no
+                        // listed instance replaces them.
+                        error = error
+                            .with_note_source(
+                                site.start..site.end,
+                                "this is inside a generic closure, whose instances are not listed, so it is checked for every type",
+                                self.expr_type_source_modules.get(site).cloned().flatten(),
+                            )
+                            .with_suggestion(
+                                "write the generic closure as a generic function, or give its parameter a concrete type"
+                                    .to_string(),
+                            );
+                    }
+                    errors.push(error);
                 }
             }
             if requirements.iter().any(|req| {

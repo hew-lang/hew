@@ -681,11 +681,13 @@ impl Checker {
         (!lines.is_empty()).then(|| lines.join("; "))
     }
 
-    /// A closure that is not `Send` only through generators whose frames
-    /// depend on the enclosing function's type parameters, supplied where a
-    /// `send` callable is required. Each instance of the enclosing function
-    /// decides it, so the closure is owed a `Send` proof per instance and
-    /// passes here as `send`.
+    /// A closure that is not `Send` only through generators it captures
+    /// whose frames depend on the enclosing function's type parameters,
+    /// supplied where a `send` callable is required. Each instance of the
+    /// enclosing function decides it, so the closure is owed a `Send` proof
+    /// per instance and passes here as `send`. A generator inside a captured
+    /// tuple or closure is not decided this way: lowering reads the `Send` of
+    /// each capture, and only a generator's is computed per instance.
     fn defer_generic_generator_callback(
         &mut self,
         expected: &Ty,
@@ -712,7 +714,7 @@ impl Checker {
             let mut local = facts.iter().filter(|capture| !capture.is_send).peekable();
             local.peek().is_some()
                 && local.all(|capture| {
-                    capture.ty.contains_generator() && capture.ty.has_type_parameters()
+                    capture.ty.as_generator().is_some() && capture.ty.has_type_parameters()
                 })
         });
         if !decided_per_instance {

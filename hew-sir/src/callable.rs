@@ -728,6 +728,100 @@ mod tests {
         }
         assert!(verify_callable_coercion(&source, &wrong_result, service.rows()).is_err());
     }
+    /// A closure written without `send` over `captures`, and the same
+    /// closure as a `send` callable.
+    fn local_closure_and_send_target(captures: Vec<ResolvedTy>) -> (ResolvedTy, ResolvedTy) {
+        let capabilities = CallableCapabilities {
+            send: false,
+            wait: hew_types::CallableWait::Omitted,
+            call: CallableCallMode::Once,
+            clone: false,
+        };
+        let source = ResolvedTy::Closure {
+            params: vec![],
+            ret: Box::new(ResolvedTy::I64),
+            captures,
+            capabilities,
+        };
+        let target = ResolvedTy::Function {
+            params: vec![],
+            ret: Box::new(ResolvedTy::I64),
+            capabilities: CallableCapabilities {
+                send: true,
+                ..capabilities
+            },
+        };
+        (source, target)
+    }
+
+    fn generator_of_i64() -> ResolvedTy {
+        ResolvedTy::Generator {
+            yields: Box::new(ResolvedTy::I64),
+            returns: Box::new(ResolvedTy::Unit),
+            producers: Vec::new(),
+        }
+    }
+
+    /// The fact rows for a coercion of a closure over `captures`, with each
+    /// capture's `Send` set as the checker proved it for the instance.
+    fn rows_with_capture_send(
+        source: &ResolvedTy,
+        target: &ResolvedTy,
+        captures: &[(ResolvedTy, bool)],
+    ) -> TypeFactTable {
+        let mut service = TypeFactService::new(TypeFactContext::default(), TypeFactTable::new());
+        service.require(source).unwrap();
+        service.require(target).unwrap();
+        let mut rows = service.rows().clone();
+        for (capture, send) in captures {
+            rows.get_mut(&TypeInstanceKey(capture.clone()))
+                .expect("a closure's captures have rows")
+                .send = hew_types::SendFact::Known(*send);
+        }
+        rows
+    }
+
+    #[test]
+    fn a_closure_over_a_local_capture_is_not_coerced_to_send() {
+        let rc = ResolvedTy::named_builtin(hew_types::BuiltinType::Rc, vec![ResolvedTy::I64]);
+        let (source, target) = local_closure_and_send_target(vec![rc.clone()]);
+        let rows = rows_with_capture_send(&source, &target, &[(rc, false)]);
+        assert!(verify_callable_coercion(&source, &target, &rows).is_err());
+    }
+
+    #[test]
+    fn a_closure_over_a_capture_with_no_facts_is_not_coerced_to_send() {
+        let generator = generator_of_i64();
+        let (source, target) = local_closure_and_send_target(vec![generator.clone()]);
+        let mut rows = rows_with_capture_send(&source, &target, &[(generator.clone(), true)]);
+        rows.remove(&TypeInstanceKey(generator));
+        assert!(verify_callable_coercion(&source, &target, &rows).is_err());
+    }
+
+    #[test]
+    fn a_closure_over_a_send_generator_is_coerced_to_send() {
+        let generator = generator_of_i64();
+        let (source, target) = local_closure_and_send_target(vec![generator.clone()]);
+        let rows = rows_with_capture_send(&source, &target, &[(generator, true)]);
+        assert!(verify_callable_coercion(&source, &target, &rows).is_ok());
+    }
+
+    #[test]
+    fn a_closure_over_a_send_closure_of_a_generator_is_coerced_to_send() {
+        let generator = generator_of_i64();
+        let (inner, _) = local_closure_and_send_target(vec![generator.clone()]);
+        let (source, target) = local_closure_and_send_target(vec![inner.clone()]);
+        let rows = rows_with_capture_send(
+            &source,
+            &target,
+            &[(generator, true), (inner.clone(), true)],
+        );
+        assert!(verify_callable_coercion(&source, &target, &rows).is_ok());
+        // The inner closure's own row decides, not its captures' rows.
+        let rows = rows_with_capture_send(&source, &target, &[(inner, false)]);
+        assert!(verify_callable_coercion(&source, &target, &rows).is_err());
+    }
+
     fn counter_body(module: &SemModule) -> crate::SemFunction {
         use crate::{
             BlockArg, BlockId, BoundaryDecision, BoundaryOperand, Operand, PlaceDecl, PlaceId,

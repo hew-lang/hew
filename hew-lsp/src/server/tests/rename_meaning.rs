@@ -502,6 +502,26 @@ fn main() { let p = spawn Pool; println(p.w.get().is_ok()); println(twice(peer()
     assert!(message.contains("line 10"), "{message}");
 }
 
+/// A wired key can set a plain field too, so the field keeps its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wired_field_is_not_renamed_alone() {
+    let source = "\
+actor Base { receive fn go() -> i64 { 1 } }
+actor Worker {
+    let base: Base;
+    receive fn get() -> i64 { match base.go() { .Ok(v) => v, .Err(_) => 0 } }
+}
+supervisor Pool {
+    child b: Base;
+    child w: Worker wired_to: { base: b };
+}
+fn main() { let p = spawn Pool; println(p.w.get().is_ok()); }
+";
+    let workspace = Workspace::new(&[("main.hew", source)]);
+    let message = workspace.refusal("main.hew", "base: Base;", "other").await;
+    assert!(message.contains("line 8"), "{message}");
+}
+
 /// A program can depend on a name that none of its code writes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_name_that_something_else_looks_up_is_kept() {

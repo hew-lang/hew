@@ -1,0 +1,41 @@
+// A group restart brings back the child whose crash it answers, and the
+// children it stopped. A fault in the stop hook of a child below a nested sibling
+// is not that crash: it counts toward the exit status on its own.
+actor First {
+    receive fn boom() {
+        panic("crash the restart answers");
+    }
+}
+
+actor Second {
+    receive fn ping() -> i64 {
+        1
+    }
+    #[on(stop)]
+    fn finish() {
+        println("stop hook");
+        panic("hook failed");
+    }
+}
+
+supervisor Inner {
+    child second: Second;
+}
+
+supervisor App {
+    strategy: one_for_all;
+
+    child first: First;
+    child inner: Inner;
+}
+
+fn main() {
+    let app = spawn App;
+    let first = app.first;
+    let _ = first.boom();
+    restarted(first);
+    let second = app.inner.second;
+    restarted(second);
+    println(f"back: {second.ping().expect("restarted")}");
+    exit(0);
+}

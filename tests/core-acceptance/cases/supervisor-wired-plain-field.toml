@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-wired-plain-field"
+intent = "wired_to sets a plain spawn field as it does an init parameter: in a generic child, for a set's member and again after either end restarts."
+source = "cases/supervisor-wired-plain-field.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = "front 1\nfirst hit 41\nseed\njob 1 hit 2\n1\nfront 3\nfront 1\n"
+exit = 0

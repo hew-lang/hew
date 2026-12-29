@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-group-restart-stop-hook-fault-direct"
+intent = "A fault in the stop hook of a sibling of the crashed child during a group restart counts toward the exit status on its own: the restart still brings the child back, and the run exits 1 after exit(0)."
+source = "cases/supervisor-group-restart-stop-hook-fault-direct.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = "stop hook\nback: 1\n"
+exit = 1

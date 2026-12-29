@@ -468,6 +468,17 @@ fn local_scope(
     })
 }
 
+fn declares_state_field(server: &HewLanguageServer, declaration: &Location) -> bool {
+    server.documents.get(&declaration.uri).is_some_and(|doc| {
+        let at = |position| position_to_offset(&doc.source, &doc.line_offsets, position);
+        let name = OffsetSpan {
+            start: at(declaration.range.start),
+            end: at(declaration.range.end),
+        };
+        hew_analysis::identity::is_state_field(&doc.parse_result, name)
+    })
+}
+
 /// An identifier spelled like the name a search is about.
 struct Candidate {
     location: Location,
@@ -491,6 +502,8 @@ fn find_by_name(
 ) {
     let names = spellings(server, uri, position, declaration);
     let local = declaration.and_then(|declaration| local_scope(server, uri, position, declaration));
+    let state_field =
+        declaration.is_some_and(|declaration| declares_state_field(server, declaration));
     let methods = declaration.and_then(|declaration| methods_beside(server, declaration));
     let implemented = declaration.and_then(|declaration| implemented_trait(server, declaration));
     let uris: Vec<Uri> = server
@@ -511,10 +524,12 @@ fn find_by_name(
                 .into_iter()
                 .filter(|(_, span, place)| {
                     place.is_none_or(|place| {
-                        local.as_ref().map_or(place.can_name_item(), |local| {
-                            let beside = local.uri == uri && local.item.contains(&span.start);
-                            place.can_name_local(local.parameter, beside)
-                        })
+                        local
+                            .as_ref()
+                            .map_or(place.can_name_item(state_field), |local| {
+                                let beside = local.uri == uri && local.item.contains(&span.start);
+                                place.can_name_local(local.parameter, beside)
+                            })
                     })
                 })
                 .map(|(candidate, ..)| candidate),

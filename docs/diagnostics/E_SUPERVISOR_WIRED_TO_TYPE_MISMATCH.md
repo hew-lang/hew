@@ -1,9 +1,10 @@
 # E_SUPERVISOR_WIRED_TO_TYPE_MISMATCH
 
-A `wired_to:` entry does not match the child's `init` parameters.
+A `wired_to:` entry does not match the child's fields or `init` parameters.
 
-Each key in `wired_to: { key: sibling }` is a parameter of the child actor's
-`init`, and the sibling's handle must have that parameter's type.
+Each key in `wired_to: { key: sibling }` is a field that the child's spawn sets
+or a parameter of its `init`, and the sibling's handle must have that key's
+type.
 
 ## Example
 
@@ -28,7 +29,7 @@ fn main() {}
 
 ## How to fix
 
-Use the `init` parameter's name, and wire a sibling of the matching actor type.
+Use the name of the field or `init` parameter, and wire a sibling of the matching actor type.
 
 ```hew
 actor Store {

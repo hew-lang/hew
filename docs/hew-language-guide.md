@@ -3151,8 +3151,6 @@ actor Store {
 actor Front {
     let store: Store;
 
-    init(upstream: Store) { self.store = upstream; }
-
     #[on(stop)]
     fn wind() {
         match store.get() {
@@ -3163,7 +3161,7 @@ actor Front {
 }
 
 supervisor Service {
-    child front: Front wired_to: { upstream: store };
+    child front: Front wired_to: { store };
     child store: Store;
 }
 
@@ -3176,6 +3174,10 @@ fn main() {
 // stop front: its store still answers 7
 // stop store
 ```
+
+`wired_to: { store }` gives `front` the supervisor's `store` in its field of
+that name. Write `key: sibling` when the names differ; a key can also be a
+parameter of the child's `init`.
 
 `front` is declared first but starts after `store`, so it stops first. A
 child with a `stop:` clause is terminated when its bound passes; a child

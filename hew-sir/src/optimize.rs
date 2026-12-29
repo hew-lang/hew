@@ -515,7 +515,7 @@ fn transfer_matched_locals(
     )
     .ok()?;
     let roots = transferable_roots(function, &plan, checks.facts);
-    let mut matched = matched_locals(function, &plan, &roots)?;
+    let mut matched = matched_locals(function, &plan, &roots, checks.variants)?;
     // A payload that moves out is released before the local's scope ends.
     matched.retain(|local| {
         only.is_none_or(|only| only.contains(&local.operation))
@@ -636,6 +636,7 @@ fn matched_locals(
     function: &SemFunction,
     plan: &crate::PlacePlan,
     roots: &BTreeSet<crate::PlaceId>,
+    variants: &[crate::SemVariantShape],
 ) -> Option<Vec<MatchedLocal>> {
     let cfg = build_cfg_index(function);
     let blocks: BTreeMap<BlockId, &crate::SemBlock> = function
@@ -657,7 +658,10 @@ fn matched_locals(
         let target = blocks[&normal.target];
         if let (
             SemTerminator::SwitchVariant {
-                scrutinee, arms, ..
+                scrutinee,
+                shape,
+                arms,
+                ..
             },
             [arg],
             true,
@@ -670,7 +674,16 @@ fn matched_locals(
                 && arg.value == scrutinee.value
                 && cfg.predecessors_of(target.id).len() == 1
             {
-                candidates.push((operation.id, block.id, normal, place, target.id, arms));
+                let indirect = variants[shape.0 as usize].is_indirect;
+                candidates.push((
+                    operation.id,
+                    block.id,
+                    normal,
+                    place,
+                    target.id,
+                    arms,
+                    indirect,
+                ));
             }
         }
     }
@@ -681,7 +694,7 @@ fn matched_locals(
     let flow = PlaceFlow::new(function, plan, roots);
     let live = flow.live_out_sets(function, &defers);
     let mut matched = Vec::new();
-    for (operation, source, normal, place, switch, arms) in candidates {
+    for (operation, source, normal, place, switch, arms, indirect) in candidates {
         let kept = |arm: &crate::SemVariantArm| {
             let mut needs = live.get(&arm.target.target)?.clone();
             for operation in blocks[&arm.target.target].operations().rev() {
@@ -694,11 +707,13 @@ fn matched_locals(
             .enumerate()
             .filter_map(|(index, arm)| match kept(arm) {
                 Some(false) => None,
+                // Building an indirect value again allocates, which can fail.
                 Some(true)
-                    if arm
-                        .fields
-                        .iter()
-                        .all(|field| field.own == crate::OwnKind::None) =>
+                    if !indirect
+                        && arm
+                            .fields
+                            .iter()
+                            .all(|field| field.own == crate::OwnKind::None) =>
                 {
                     Some(Some(index))
                 }
@@ -747,7 +762,7 @@ pub(crate) fn matched_local_reads(
     };
     let roots = transferable_roots(function, &plan, facts);
     let mut silent = crate::element_loans::SilentTypes::new(facts, shapes.0, shapes.1, clone_impls);
-    matched_locals(function, &plan, &roots)
+    matched_locals(function, &plan, &roots, shapes.1)
         .into_iter()
         .flatten()
         .filter(|local| silent.contains(&function.places[local.place.0 as usize].ty))

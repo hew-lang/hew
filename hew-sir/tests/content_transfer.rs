@@ -57,12 +57,17 @@ fn passing(source: &str) -> SemParamPassing {
 
 fn function<'a>(module: &'a VerifiedModule, name: &str) -> &'a SemFunction {
     let suffix = format!("_{name}");
+    let instance = format!("_{name}$instance$");
     module
         .lowered()
         .module
         .functions
         .iter()
-        .find(|function| function.name == name || function.name.ends_with(&suffix))
+        .find(|function| {
+            function.name == name
+                || function.name.ends_with(&suffix)
+                || function.name.contains(&instance)
+        })
         .expect("lowered function")
 }
 
@@ -332,4 +337,15 @@ fn an_actor_method_borrows_what_its_callers_keep() {
         );
         assert_eq!(passing(&source), expected, "{rest}");
     }
+}
+
+#[test]
+fn a_kept_recursive_value_is_lent_to_a_generic_match() {
+    let source = "indirect enum List<T> { Cons(T, List<T>); Nil; }
+        fn size<T>(list: List<T>) -> i64 { match list { .Cons(_, _) => 1, .Nil => 0 } }
+        fn work<T>(consume list: List<T>, other: T) -> T {
+            match list { .Cons(value, _) => value, .Nil => { println(size(list)); other } }
+        }
+        fn main() { println(work(.Cons(1, .Nil), 3)); }";
+    assert_eq!(copies(source), 0);
 }

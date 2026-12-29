@@ -10,6 +10,13 @@
   `#[wire(...)]` are removed, and an unknown argument on a wire type is refused
   with `E_ATTRIBUTE_ARGUMENT`. `hew wire check` compares schemas by shape.
 
+### Changed
+
+- On macOS, starting an actor, asking it once and stopping it takes about a
+  quarter less time and half the heap allocations, and an idle actor uses about
+  1 kB less memory. The locks in an actor's mailbox, cleanup and fault records
+  no longer allocate.
+
 ## [0.15.0-rc2]
 
 ### Changed (breaking)

@@ -14,6 +14,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PARSER_DIR="${ROOT}/hew-parser"
+RUST_NIGHTLY="$(sed -n 's/^RUST_NIGHTLY=//p' "${ROOT}/tools/toolchain.env")"
 
 TARGETS=(fuzz_structured fuzz_mir fuzz_check)
 MAX_TOTAL_TIME="${FUZZ_SMOKE_MAX_TOTAL_TIME:-120}"
@@ -26,7 +27,7 @@ for target in "${TARGETS[@]}"; do
     artifact_dir="fuzz/artifacts/${target}"
     before="$(find "${artifact_dir}" -type f 2>/dev/null | sort)"
 
-    cargo +nightly fuzz run "${target}" -- "-max_total_time=${MAX_TOTAL_TIME}"
+    cargo "+${RUST_NIGHTLY}" fuzz run "${target}" -- "-max_total_time=${MAX_TOTAL_TIME}"
     run_status=$?
 
     after="$(find "${artifact_dir}" -type f 2>/dev/null | sort)"

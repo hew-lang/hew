@@ -345,11 +345,16 @@ struct Tree {
 
 impl Tree {
     fn spawn(strategy: c_int) -> Self {
+        Self::spawn_with(strategy, spawn_named)
+    }
+
+    /// A tree whose `named` role is built by `named`.
+    fn spawn_with(strategy: c_int, named: HewNativeChildSpawnFn) -> Self {
         *BUILT.lock_or_recover() = [const { Vec::new() }; 2];
         RELEASED.store(0, Ordering::Release);
         OPEN.store(false, Ordering::Release);
         let roles = [
-            role_of(ROLE_KIND_ACTOR, 0, Some(spawn_named)),
+            role_of(ROLE_KIND_ACTOR, 0, Some(named)),
             role_of(ROLE_KIND_SET, 1, None),
         ];
         let mut fault = ptr::null_mut();
@@ -419,6 +424,16 @@ fn actor_id(actor: HewLocalPidId) -> u64 {
 
 fn is_live(actor: HewLocalPidId) -> bool {
     crate::lifetime::live_actors::pin_actor(actor).is_some()
+}
+
+/// Yield until `done` holds. Only a missed wake reaches the deadline, which
+/// fails the test instead of hanging it.
+fn spin_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_mins(1);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "{what} within 60 s");
+        std::thread::yield_now();
+    }
 }
 
 /// Wait until every counter built so far has been released.
@@ -741,9 +756,7 @@ fn a_start_parked_behind_a_group_restart(end: ParkedEnd) {
     };
     assert_eq!(outcome, expected, "{end:?}");
     order::release(Point::ActorEnd);
-    while is_live(built_member) {
-        std::thread::yield_now();
-    }
+    spin_until("the built member ends", || !is_live(built_member));
     assert_eq!(
         completion.cause(),
         Some(crate::actor_native::EndCause::Stop),
@@ -768,4 +781,139 @@ fn a_stop_answers_a_start_parked_behind_a_group_restart() {
 #[test]
 fn a_cancelled_caller_answers_a_start_parked_behind_a_group_restart() {
     a_start_parked_behind_a_group_restart(ParkedEnd::Cancel);
+}
+
+/// The member start a replacement `named`'s `init` waits on, and how many
+/// times that `init` found it still waiting.
+static SELF_START: Mutex<Option<Start>> = Mutex::new(None);
+static SELF_START_WAITS: AtomicUsize = AtomicUsize::new(0);
+
+/// A replacement `named`'s suspended `init`, waiting on a member start of
+/// its own supervisor.
+#[repr(C)]
+struct SelfStarting {
+    prefix: crate::cont::CoroFramePrefix,
+    owner: HewLocalPidId,
+    result: *mut HewLocalPidId,
+    state: *mut HewCoroState,
+}
+
+unsafe extern "C-unwind" fn resume_self_starting(frame: *mut c_void) {
+    // SAFETY: the invocation exclusively resumes this frame and keeps its
+    // state and output slot live.
+    unsafe {
+        let frame = &mut *frame.cast::<SelfStarting>();
+        let mut start = SELF_START.lock_or_recover();
+        let inner = start.as_ref().expect("the self-start exists");
+        if coro_state::hew_coro_state_is_cancelled(frame.state) != 0 {
+            assert!(
+                inner.poll_cancelled(),
+                "a cancelled init's start ends at once"
+            );
+            let (outcome, token) = start.take().expect("the self-start").take();
+            assert_eq!(outcome, 4, "the self-start answers Cancelled");
+            assert_eq!(token, HewLocalPidId::INVALID);
+            frame.prefix.resume = None;
+            let code = coro_state::hew_coro_state_cancel_code(frame.state);
+            coro_state::hew_coro_state_finish(frame.state, code);
+            return;
+        }
+        assert!(
+            !inner.poll(),
+            "a start from its own supervisor's restart cannot publish"
+        );
+        SELF_START_WAITS.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+unsafe extern "C-unwind" fn destroy_self_starting(frame: *mut c_void) {
+    // SAFETY: final suspension transferred the unique frame here.
+    let frame = unsafe { Box::from_raw(frame.cast::<SelfStarting>()) };
+    local_handles::hew_actor_handle_release(frame.owner);
+}
+
+/// `named`'s constructor: the first build is quick; a replacement's `init`
+/// starts a member of its own supervisor and waits for it.
+unsafe extern "C-unwind" fn spawn_named_self_starting(
+    owner: HewLocalPidId,
+    config: *const c_void,
+    result: *mut HewLocalPidId,
+    fault: *mut *mut HewFault,
+    state: *mut HewCoroState,
+) -> *mut c_void {
+    if built(NAMED) == 0 {
+        // SAFETY: forwarded from this constructor's contract.
+        return unsafe { spawn_named(owner, config, result, fault, state) };
+    }
+    *SELF_START.lock_or_recover() = Some(Start::new(
+        local_handles::hew_actor_handle_retain(owner),
+        spawn_quick,
+    ));
+    let frame = Box::into_raw(Box::new(SelfStarting {
+        prefix: crate::cont::CoroFramePrefix {
+            resume: Some(resume_self_starting),
+            destroy: Some(destroy_self_starting),
+        },
+        owner,
+        result,
+        state,
+    }))
+    .cast();
+    // SAFETY: the frame is fresh and the invocation keeps its slots live.
+    unsafe { resume_self_starting(frame) };
+    frame
+}
+
+/// A stop that arrives after a replacement's self-start has begun waiting
+/// does not wake it: the stop is held behind the restart, the restart waits
+/// on the `init`, and the program's end counts the pending restart as able
+/// to wake nothing, so it reports the stall. A terminate then cancels the
+/// `init` and ends the wait.
+#[test]
+fn a_stop_after_a_restarts_self_start_waits_leaves_it_waiting() {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    SELF_START_WAITS.store(0, Ordering::Release);
+    let tree = Tree::spawn_with(STRATEGY_ONE_FOR_ONE, spawn_named_self_starting);
+    fail(latest(NAMED));
+    spin_until("the replacement's self-start waits", || {
+        SELF_START_WAITS.load(Ordering::Acquire) > 0
+    });
+    assert!(
+        !crate::exit_status::has_waking_armed_restarts(),
+        "before the stop, the pending restart waits on the program"
+    );
+
+    hew_supervisor_stop_native(tree.owner);
+    // SAFETY: the tree is live until it is terminated below.
+    let held = unsafe { &(*tree.sup).roster }.lock_or_recover().stop_held;
+    assert!(held.is_some(), "the stop is held behind the restart");
+    spin_until("the stop's work runs", crate::scheduler::drain_is_idle);
+    assert_eq!(
+        SELF_START_WAITS.load(Ordering::Acquire),
+        1,
+        "the stop does not wake the waiting self-start"
+    );
+    assert!(
+        SELF_START.lock_or_recover().is_some(),
+        "the self-start still waits"
+    );
+    assert!(
+        group_waits_on_program(tree.sup),
+        "the supervisor's restart waits on the program"
+    );
+    assert!(
+        !crate::exit_status::has_waking_armed_restarts(),
+        "the program's end reports the pending restart as a stall"
+    );
+
+    // A terminate cuts the held stop's restart.
+    hew_supervisor_terminate_native(tree.owner);
+    spin_until("the terminate cancels the self-start", || {
+        SELF_START.lock_or_recover().is_none()
+    });
+    crate::supervisor::lifecycle::tests::wait_for_published_stops();
+    local_handles::hew_actor_handle_release(tree.owner);
+    wait_all_released();
+    crate::exit_status::reset_process_exit_status();
 }

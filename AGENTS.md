@@ -188,7 +188,9 @@ and `Build & test (Linux)`, the aggregate of the Linux build, nextest,
 acceptance, documentation-example, corpus and sandbox-parity jobs.
 
 A pull request runs the tests of the code it changes and the programs that
-code compiles or runs, and merges on those. The rules are in
+code compiles or runs, and merges on those. A compiler or runtime change
+leaves the tests of the language server, package manager and prompt to main.
+The rules are in
 `hew-testutil/src/test_plan.rs`, `make test-affected` shares them, and a path
 without a rule runs everything. A new crate or top-level directory needs a
 rule. Leave the `full-ci` label for a change whose effect the rules can't see;

@@ -1381,6 +1381,7 @@ impl Builder<'_, '_> {
                     | ResolvedTy::Char
                     | ResolvedTy::String
                     | ResolvedTy::Duration
+                    | ResolvedTy::Instant
                     | ResolvedTy::Unit
             )
         {

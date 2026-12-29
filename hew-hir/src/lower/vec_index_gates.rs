@@ -394,6 +394,7 @@ pub(super) fn render_elem_ty(ty: &ResolvedTy) -> String {
         ResolvedTy::String => "string".to_string(),
         ResolvedTy::Bytes => "bytes".to_string(),
         ResolvedTy::Duration => "duration".to_string(),
+        ResolvedTy::Instant => "instant".to_string(),
         ResolvedTy::Unit => "()".to_string(),
         ResolvedTy::Function { params, ret, .. } => {
             let params = params
@@ -503,9 +504,10 @@ pub(super) fn check_vec_index_element_type(
                 | ResolvedTy::U64
                 | ResolvedTy::Isize
                 | ResolvedTy::Usize
-                // `duration` is an i64-class element (same `hew_vec_*_i64`
-                // family); `instant` reaches here as the canonical `I64`.
+                // `duration` and `instant` are i64-class elements (same
+                // `hew_vec_*_i64` family).
                 | ResolvedTy::Duration
+                | ResolvedTy::Instant
                 | ResolvedTy::F32
                 | ResolvedTy::F64
                 | ResolvedTy::String
@@ -531,9 +533,10 @@ pub(super) fn check_vec_index_element_type(
                 | ResolvedTy::U64
                 | ResolvedTy::Isize
                 | ResolvedTy::Usize
-                // `duration` is an i64-class element (same `hew_vec_*_i64`
-                // family); `instant` reaches here as the canonical `I64`.
+                // `duration` and `instant` are i64-class elements (same
+                // `hew_vec_*_i64` family).
                 | ResolvedTy::Duration
+                | ResolvedTy::Instant
                 | ResolvedTy::F32
                 | ResolvedTy::F64
                 | ResolvedTy::String

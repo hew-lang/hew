@@ -80,11 +80,9 @@ pub enum BuiltinType {
     Iterator,
     Unit,
     Duration,
-    /// `instant` — a monotonic timestamp in nanoseconds. ABI-identical to a
-    /// bare `i64` (the runtime's `hew_instant_*` symbols take/return `i64`),
-    /// so it lowers to `ResolvedTy::I64` at the MIR boundary. Kept distinct in
-    /// the checker only so `instant::now()` / `.elapsed()` / `.duration_since()`
-    /// dispatch to the `impl instant` block rather than the integer methods.
+    /// `instant` — a monotonic timestamp in nanoseconds. Stored as a
+    /// bare `i64` (the runtime's `hew_instant_*` symbols take/return `i64`), and
+    /// its own scalar, `ResolvedTy::Instant`, through the compiler.
     Instant,
     /// A normalized Unix wall-clock moment, distinct from a monotonic instant.
     Timestamp,

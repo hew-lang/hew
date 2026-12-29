@@ -5123,7 +5123,7 @@ fn an_unmet_condition_of_an_impl_is_named_where_it_fails() {
         (
             "fn diff<T: Sub>(a: T, b: T) -> i64 { let _ = a - b; 1 }\n",
             "diff([instant.now()], [instant.now()])",
-            "use a record that holds the value",
+            "write an explicit `impl Sub for Vec<instant>`",
         ),
     ] {
         let output = check_source(&format!("{declarations}fn main() {{ println({call}); }}\n"));

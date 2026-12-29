@@ -1716,7 +1716,7 @@ fn is_initial_scalar(ty: &ResolvedTy) -> bool {
         || ty.is_float()
         || matches!(
             ty,
-            ResolvedTy::Bool | ResolvedTy::Char | ResolvedTy::Duration
+            ResolvedTy::Bool | ResolvedTy::Char | ResolvedTy::Duration | ResolvedTy::Instant
         )
 }
 

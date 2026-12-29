@@ -153,7 +153,10 @@ impl BuiltinDisplayPlan {
         use crate::RuntimeCallFamily as F;
         let (family, argument_ty) = match ty {
             ResolvedTy::I8 | ResolvedTy::I16 | ResolvedTy::I32 => (F::I32ToString, ResolvedTy::I32),
-            ResolvedTy::I64 | ResolvedTy::Isize => (F::I64ToString, ResolvedTy::I64),
+            // An instant renders as its nanoseconds.
+            ResolvedTy::I64 | ResolvedTy::Isize | ResolvedTy::Instant => {
+                (F::I64ToString, ResolvedTy::I64)
+            }
             ResolvedTy::U8 => (F::U8ToString, ResolvedTy::U8),
             ResolvedTy::U16 | ResolvedTy::U32 => (F::U32ToString, ResolvedTy::U32),
             ResolvedTy::U64 | ResolvedTy::Usize => (F::U64ToString, ResolvedTy::U64),
@@ -216,6 +219,29 @@ impl BuiltinDisplayPlan {
                 .is_none_or(|contract| !contract.failures.is_empty()),
         }
     }
+}
+
+/// Whether the runtime hashes a value of `ty` directly.
+fn is_hashed_leaf(ty: &ResolvedTy) -> bool {
+    matches!(
+        ty,
+        ResolvedTy::I8
+            | ResolvedTy::I16
+            | ResolvedTy::I32
+            | ResolvedTy::I64
+            | ResolvedTy::U8
+            | ResolvedTy::U16
+            | ResolvedTy::U32
+            | ResolvedTy::U64
+            | ResolvedTy::F32
+            | ResolvedTy::F64
+            | ResolvedTy::Bool
+            | ResolvedTy::Char
+            | ResolvedTy::Duration
+            | ResolvedTy::Instant
+            | ResolvedTy::String
+            | ResolvedTy::Bytes
+    )
 }
 
 type CapabilityWalk = crate::capability_walk::CapabilityWalk<CapabilityResult>;
@@ -1769,6 +1795,7 @@ impl TypeFactService {
                     | ResolvedTy::Bool
                     | ResolvedTy::Char
                     | ResolvedTy::Duration
+                    | ResolvedTy::Instant
                     | ResolvedTy::Unit
                     | ResolvedTy::String
                     | ResolvedTy::Bytes
@@ -2004,24 +2031,7 @@ impl TypeFactService {
                     calls,
                 )
             }
-            _ => Ok(matches!(
-                ty,
-                ResolvedTy::I8
-                    | ResolvedTy::I16
-                    | ResolvedTy::I32
-                    | ResolvedTy::I64
-                    | ResolvedTy::U8
-                    | ResolvedTy::U16
-                    | ResolvedTy::U32
-                    | ResolvedTy::U64
-                    | ResolvedTy::F32
-                    | ResolvedTy::F64
-                    | ResolvedTy::Bool
-                    | ResolvedTy::Char
-                    | ResolvedTy::Duration
-                    | ResolvedTy::String
-                    | ResolvedTy::Bytes
-            )),
+            _ => Ok(is_hashed_leaf(ty)),
         }
     }
 
@@ -2093,6 +2103,7 @@ impl TypeFactService {
                     | ResolvedTy::Bool
                     | ResolvedTy::Char
                     | ResolvedTy::Duration
+                    | ResolvedTy::Instant
                     | ResolvedTy::Unit
                     | ResolvedTy::String
             )),

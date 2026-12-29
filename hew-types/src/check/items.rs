@@ -3569,9 +3569,7 @@ impl Checker {
     }
 
     /// Refuse an impl for a type that methods cannot be attached to yet: a
-    /// function, unit or trait-object type, or one that is or holds `instant`,
-    /// which is an `i64` once checked and so could not be told from it. Returns
-    /// whether it was refused.
+    /// function, unit or trait-object type. Returns whether it was refused.
     fn refuse_impl_receiver(&mut self, id: &ImplDecl) -> bool {
         let resolved = self.resolve_impl_target(id);
         let target = self.normalize_for_use(&resolved);
@@ -3587,16 +3585,6 @@ impl Checker {
                 format!("type Holder {{ value: {shown}; }}"),
             ),
             Ty::Unit => ("the unit type", "type Marker {}".to_string()),
-            Ty::Named {
-                head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
-                ..
-            } if id.trait_bound.is_some() => {
-                ("`instant`", "type Deadline { at: instant; }".to_string())
-            }
-            _ if target.any_child(&Ty::contains_instant) => (
-                "types that hold `instant`",
-                format!("type Deadline {{ at: {shown}; }}"),
-            ),
             _ => return false,
         };
         let (subject, action) = if id.trait_bound.is_some() {

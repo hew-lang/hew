@@ -1548,7 +1548,7 @@ pub(crate) fn verify_terminator(
             cancel,
             unwind,
         } => {
-            if slot(*deadline)?.ty != ResolvedTy::I64 || slot(*deadline)?.own != OwnKind::None {
+            if slot(*deadline)?.ty != ResolvedTy::Instant || slot(*deadline)?.own != OwnKind::None {
                 return Err(PhysicalError::new(
                     "sleep-until input must be a trivial instant",
                 ));

@@ -72,6 +72,7 @@ pub(super) fn is_signed(ty: &ResolvedTy) -> bool {
             | ResolvedTy::I64
             | ResolvedTy::Isize
             | ResolvedTy::Duration
+            | ResolvedTy::Instant
     )
 }
 

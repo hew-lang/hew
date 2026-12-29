@@ -673,7 +673,7 @@ impl Verifier {
                         "cast result type metadata must match the expression type",
                     ));
                 }
-                if !from_ty.can_explicitly_numeric_cast_to(to_ty) {
+                if !from_ty.can_lower_cast_to(to_ty) {
                     self.diagnostics.push(self.diagnostic(
                         HirDiagnosticKind::CheckerBoundaryViolation {
                             name: node_name.to_string(),

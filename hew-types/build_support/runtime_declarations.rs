@@ -253,7 +253,6 @@ fn validate_borrowed_bytes(
 
 fn runtime_value_kind(ty: &str) -> &str {
     match ty {
-        "Instant" => "I64",
         "Timestamp" => "BuiltinNominal(crate::BuiltinType::Timestamp)",
         _ => ty,
     }

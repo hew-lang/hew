@@ -2051,14 +2051,17 @@ impl Checker {
             return true;
         }
         match ty {
-            // `instant` has the capabilities of the i64 it becomes. A trait
-            // the program implements for i64 is not one of them, and neither is
-            // `Num`: `instant + instant` is refused, so a numeric bound is too.
+            // `instant` is ordered, hashable and printable like the `i64` it
+            // is stored in. It is not `Num`: `instant + instant` is refused.
             Ty::Named {
                 head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
                 ..
-            } if marker.is_some_and(|marker| marker != MarkerTrait::Num) => {
-                self.type_satisfies_bound(&Ty::I64, bound)
+            } => {
+                self.type_implements_trait_ref(ty, bound)
+                    || marker.is_some_and(|marker| {
+                        marker != MarkerTrait::Num
+                            && self.registry.implements_marker(&Ty::I64, marker)
+                    })
             }
             Ty::Named {
                 head: crate::TypeHead::Builtin(_) | crate::TypeHead::Actor(_),
@@ -2092,14 +2095,6 @@ impl Checker {
                     || marker.is_some_and(|marker| self.registry.implements_marker(ty, marker))
             }
         }
-    }
-
-    /// Whether `ty` fails `bound` because only an impl for `i64` could serve
-    /// the `instant` it is or holds.
-    pub(in crate::check) fn bound_needs_i64_impl(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
-        ty.contains_instant()
-            && !self.arithmetic_trait(bound.trait_id)
-            && self.type_satisfies_bound(&super::types::lowered_instant(ty), bound)
     }
 
     /// Whether `ty` satisfies `trait_id` with no arguments.

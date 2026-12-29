@@ -431,6 +431,7 @@ impl RuntimeCallFamily {
                     | RuntimeValueKind::F64
                     | RuntimeValueKind::Char
                     | RuntimeValueKind::Duration
+                    | RuntimeValueKind::Instant
                     | RuntimeValueKind::Receiver(_)
                     | RuntimeValueKind::FixedArray
                     | RuntimeValueKind::ArrayElement

@@ -801,6 +801,7 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
                         | ResolvedTy::I64
                         | ResolvedTy::Isize
                         | ResolvedTy::Duration
+                        | ResolvedTy::Instant
                 );
                 let predicate = match (self.capability, signed) {
                     (ValueCapability::Less, true) => IntPredicate::SLT,

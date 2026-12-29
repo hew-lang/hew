@@ -1992,6 +1992,15 @@ impl Ty {
         matches!(self, Ty::Named { head: crate::TypeHead::Builtin(BuiltinType::Timestamp), args } if args.is_empty())
     }
 
+    /// The `instant` primitive.
+    #[must_use]
+    pub const fn instant() -> Self {
+        Self::Named {
+            head: crate::TypeHead::Builtin(BuiltinType::Instant),
+            args: Vec::new(),
+        }
+    }
+
     /// Check if this is the `instant` type.
     #[must_use]
     pub fn is_instant(&self) -> bool {

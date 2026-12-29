@@ -26,12 +26,6 @@ impl Tag for dyn Other {
     }
 }
 
-impl Tag for instant {
-    fn tag(self) -> i64 {
-        6
-    }
-}
-
 impl Tag for Alias {
     fn tag(self) -> i64 {
         7
@@ -39,31 +33,3 @@ impl Tag for Alias {
 }
 
 fn main() {}
-
-impl Tag for (instant, i64) {
-    fn tag(self) -> i64 {
-        8
-    }
-}
-
-type Held<T> {
-    value: T;
-}
-
-impl Tag for Vec<instant> {
-    fn tag(self) -> i64 {
-        9
-    }
-}
-
-impl Tag for Vec<i64> {
-    fn tag(self) -> i64 {
-        10
-    }
-}
-
-impl Held<Option<instant>> {
-    fn tag(self) -> i64 {
-        11
-    }
-}

@@ -1133,9 +1133,6 @@ impl Checker {
         ty: &Ty,
         bound: &TraitRef,
     ) -> Vec<String> {
-        if ty.contains_instant() {
-            return vec![super::types::INSTANT_IMPL_HELP.to_string()];
-        }
         let trait_id = bound.trait_id;
         if let Some((part, condition)) = self.unmet_impl_condition(ty, bound) {
             return vec![format!(

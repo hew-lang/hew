@@ -1467,9 +1467,8 @@ pub enum PhysicalTerminator {
         cancel: PhysicalEdge,
         unwind: PhysicalEdge,
     },
-    /// Suspend until a monotonic deadline. The operand is an `instant`, which
-    /// is `i64` at this boundary; the runtime measures the remaining wait when
-    /// it arms the timer.
+    /// Suspend until a monotonic deadline. The operand is an `instant`;
+    /// the runtime measures the remaining wait when it arms the timer.
     SleepUntil {
         deadline: StorageId,
         normal: PhysicalEdge,

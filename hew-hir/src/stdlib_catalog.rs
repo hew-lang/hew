@@ -199,7 +199,7 @@ pub enum BuiltinTy {
     Pointer,
     /// `duration` — i64 nanoseconds at the ABI, distinct from bare `i64`.
     Duration,
-    /// `instant` — i64 nanosecond monotonic timestamp; ABI-identical to `i64`.
+    /// `instant` — i64 nanosecond monotonic timestamp, distinct from bare `i64`.
     Instant,
     Timestamp,
     /// Source-owned node configuration record consumed by `Node::start`.
@@ -216,8 +216,8 @@ impl BuiltinTy {
             BuiltinTy::I8 => ResolvedTy::I8,
             BuiltinTy::I16 => ResolvedTy::I16,
             BuiltinTy::I32 => ResolvedTy::I32,
-            // `instant` is an i64 nanosecond timestamp at the ABI boundary.
-            BuiltinTy::I64 | BuiltinTy::Instant => ResolvedTy::I64,
+            BuiltinTy::I64 => ResolvedTy::I64,
+            BuiltinTy::Instant => ResolvedTy::Instant,
             BuiltinTy::Timestamp => {
                 ResolvedTy::named_builtin(hew_types::BuiltinType::Timestamp, vec![])
             }
@@ -1841,9 +1841,8 @@ pub static CATALOG: std::sync::LazyLock<Vec<BuiltinEntry>> = std::sync::LazyLock
     use hew_types::runtime_call::{CanonicalExternTy, DECLARED_DIRECT_RUNTIME_METHODS};
     fn scalar(ty: CanonicalExternTy) -> BuiltinTy {
         match ty {
-            CanonicalExternTy::I64 | CanonicalExternTy::Duration | CanonicalExternTy::Instant => {
-                BuiltinTy::I64
-            }
+            CanonicalExternTy::I64 | CanonicalExternTy::Duration => BuiltinTy::I64,
+            CanonicalExternTy::Instant => BuiltinTy::Instant,
             CanonicalExternTy::Timestamp => BuiltinTy::Timestamp,
             CanonicalExternTy::Bool => BuiltinTy::Bool,
             CanonicalExternTy::Bytes => BuiltinTy::Bytes,

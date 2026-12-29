@@ -133,6 +133,7 @@ impl ReceiverInstance {
             (TypeHead::Builtin(BuiltinType::String), []) => ResolvedTy::String,
             (TypeHead::Builtin(BuiltinType::Bytes), []) => ResolvedTy::Bytes,
             (TypeHead::Builtin(BuiltinType::Duration), []) => ResolvedTy::Duration,
+            (TypeHead::Builtin(BuiltinType::Instant), []) => ResolvedTy::Instant,
             _ => ResolvedTy::Named {
                 head,
                 args: self.args.clone(),
@@ -198,6 +199,8 @@ pub enum ResolvedTy {
     CancellationToken,
     /// Duration in nanoseconds (distinct from i64)
     Duration,
+    /// Monotonic timestamp in nanoseconds (distinct from i64)
+    Instant,
     /// Unit type (void)
     Unit,
     /// Never type (diverging, `!`)
@@ -661,6 +664,7 @@ impl ResolvedTy {
             Self::String => builtin(BuiltinType::String, Vec::new()),
             Self::Bytes => builtin(BuiltinType::Bytes, Vec::new()),
             Self::Duration => builtin(BuiltinType::Duration, Vec::new()),
+            Self::Instant => builtin(BuiltinType::Instant, Vec::new()),
             _ => None,
         }
     }
@@ -833,6 +837,15 @@ impl ResolvedTy {
             ExplicitCastClass::of_resolved_ty(self),
             ExplicitCastClass::of_resolved_ty(target),
         )
+    }
+
+    /// Whether the IR may cast this type to `target`: every source cast, and
+    /// the text renderer's read of an `instant` as its nanoseconds, which no
+    /// source cast can write.
+    #[must_use]
+    pub fn can_lower_cast_to(&self, target: &Self) -> bool {
+        matches!((self, target), (Self::Instant, Self::I64))
+            || self.can_explicitly_numeric_cast_to(target)
     }
 
     /// Whether a checker-selected common numeric type may normalize this value
@@ -1059,16 +1072,10 @@ impl ResolvedTy {
                 head: TypeHead::Builtin(BuiltinType::CancellationToken),
                 args,
             } if args.is_empty() => Ok(ResolvedTy::CancellationToken),
-            // `instant` is a monotonic timestamp in nanoseconds; its runtime
-            // ABI (`hew_instant_now`/`_elapsed`/`_duration_since`) is a bare
-            // `i64`, so it lowers to `ResolvedTy::I64` at the MIR boundary. The
-            // checker keeps `instant` distinct (`Ty::Named { instant }`) only to
-            // route method dispatch to the `impl instant` block; MIR and codegen
-            // see an ordinary `i64` and need no `instant`-specific arm.
             Ty::Named {
                 head: TypeHead::Builtin(BuiltinType::Instant),
                 args,
-            } if args.is_empty() => Ok(ResolvedTy::I64),
+            } if args.is_empty() => Ok(ResolvedTy::Instant),
             // A bare, non-builtin `Named` whose name is a declared generic
             // parameter of the enclosing item is the abstract-parameter form.
             // The unscoped `from_ty` passes an empty scope, so it
@@ -1230,6 +1237,7 @@ impl ResolvedTy {
             ResolvedTy::Bytes => Ty::Bytes,
             ResolvedTy::CancellationToken => Ty::CancellationToken,
             ResolvedTy::Duration => Ty::Duration,
+            ResolvedTy::Instant => Ty::instant(),
             ResolvedTy::Unit => Ty::Unit,
             ResolvedTy::Never => Ty::Never,
             ResolvedTy::Tuple(elems) => Ty::Tuple(elems.iter().map(Self::to_ty).collect()),
@@ -1855,6 +1863,7 @@ pub fn mangle_resolved_ty_segment(
         ResolvedTy::Bytes => Some("bytes".to_string()),
         ResolvedTy::CancellationToken => Some("CancellationToken".to_string()),
         ResolvedTy::Duration => Some("duration".to_string()),
+        ResolvedTy::Instant => Some("instant".to_string()),
         ResolvedTy::Unit => Some("unit".to_string()),
         ResolvedTy::Never => Some("never".to_string()),
         ResolvedTy::Tuple(items) => Some(format!(
@@ -2715,7 +2724,8 @@ mod tests {
             | ResolvedTy::Char
             | ResolvedTy::String
             | ResolvedTy::Bytes
-            | ResolvedTy::Duration => MangleCategory::Primitive,
+            | ResolvedTy::Duration
+            | ResolvedTy::Instant => MangleCategory::Primitive,
             ResolvedTy::CancellationToken => MangleCategory::CancellationToken,
             ResolvedTy::Named { .. } => MangleCategory::Named,
             ResolvedTy::GenericCallable { .. }

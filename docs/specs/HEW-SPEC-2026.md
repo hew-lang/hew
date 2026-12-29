@@ -10671,6 +10671,13 @@ gives `2.0`. The `duration % duration` overload is defined in §12.3. A literal 
 value must fit its scrutinee's settled type, including a field or variant
 payload.
 
+A program reads every NaN as one value, the positive quiet NaN with no payload
+(`0x7FF8000000000000` as an `f64`). This holds wherever a value's bits or sign
+show: `to_bits()`, `is_sign_negative()`, the sign argument of `math.copysign`,
+structural equality and hashing of a float inside another value, and encoding.
+Which NaN an operation computed is therefore never visible, on any target or at
+any optimization level. A NaN passed to a C function keeps the bits it has.
+
 ```hew
 type Cell<T> {
     value: T;

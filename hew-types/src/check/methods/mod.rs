@@ -320,6 +320,21 @@ impl CollectionTyCx {
     }
 }
 
+/// The runtime operation and result of a method the compiler provides on `f64`.
+pub(super) fn float_method(name: &str) -> Option<(crate::RuntimeCallFamily, Ty)> {
+    use crate::runtime_call::MathIntrinsic;
+    use crate::RuntimeCallFamily::{FloatMethod, MathIntrinsic as Math};
+    Some(match name {
+        "to_bits" => (FloatMethod(FloatMethodOp::ToBits), Ty::U64),
+        "is_nan" => (FloatMethod(FloatMethodOp::IsNan), Ty::Bool),
+        "is_finite" => (FloatMethod(FloatMethodOp::IsFinite), Ty::Bool),
+        "is_infinite" => (FloatMethod(FloatMethodOp::IsInfinite), Ty::Bool),
+        "is_sign_negative" => (FloatMethod(FloatMethodOp::IsSignNegative), Ty::Bool),
+        "abs" => (Math(MathIntrinsic::AbsF64), Ty::F64),
+        _ => return None,
+    })
+}
+
 /// Map a checked receiver type to its `RuntimeCallFamily::IntMethod`/
 /// `IntArith` width, covering every integer width Hew has.
 pub(super) fn int_method_width(ty: &Ty) -> Option<IntMethodWidth> {

@@ -739,21 +739,9 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             BasicValueEnum::IntValue(value) if *ty == ResolvedTy::Bool => self.truth(value)?,
             BasicValueEnum::IntValue(value) => value,
             BasicValueEnum::FloatValue(value) => {
-                // Key equality is total and bitwise, including signed zero and
-                // NaN payloads. Hash consumes those same bits at every depth.
-                let int_ty = match layout.repr {
-                    PhysicalRepr::Float { bits: 32 } => ctx.i32_type(),
-                    PhysicalRepr::Float { bits: 64 } => ctx.i64_type(),
-                    _ => {
-                        return Err(CodegenError::FailClosed(
-                            "key scalar has unsupported float layout".into(),
-                        ))
-                    }
-                };
-                self.builder
-                    .build_bit_cast(value, int_ty, "key.float.bits")
-                    .llvm_ctx("read exact floating key bits")?
-                    .into_int_value()
+                // Key equality is total: signed zeros differ, and every NaN is
+                // one key. Hash consumes those same bits at every depth.
+                observed_float_bits(ctx, &self.builder, value)?
             }
             _ => {
                 return Err(CodegenError::FailClosed(

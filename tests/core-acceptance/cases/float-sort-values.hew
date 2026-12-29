@@ -7,14 +7,11 @@ fn check_floats() -> i64 {
     if !sort.sort_by(empty, |a: f64, b: f64| math.total_cmp(a, b) < 0).is_empty() {
         return 40;
     }
-    // IEEE total order: negative quiet/signalling NaNs, negative infinity,
-    // finite values and signed zeros, positive infinity, signalling/quiet NaNs.
+    // Negative infinity, finite values and signed zeros, positive infinity,
+    // then every NaN, whatever its sign and payload were.
     let sign = (-0.0).to_bits();
+    let nan: u64 = 0x7ff8_0000_0000_0000;
     var expected: Vec<u64> = Vec.new();
-    expected.push(sign | 0x7ff8_0000_0000_0002);
-    expected.push(sign | 0x7ff8_0000_0000_0001);
-    expected.push(sign | 0x7ff0_0000_0000_0002);
-    expected.push(sign | 0x7ff0_0000_0000_0001);
     expected.push(sign | 0x7ff0_0000_0000_0000);
     expected.push((-1.0).to_bits());
     expected.push(sign | 1);
@@ -23,10 +20,14 @@ fn check_floats() -> i64 {
     expected.push(1);
     expected.push((1.0).to_bits());
     expected.push(0x7ff0_0000_0000_0000);
-    expected.push(0x7ff0_0000_0000_0001);
-    expected.push(0x7ff0_0000_0000_0002);
-    expected.push(0x7ff8_0000_0000_0001);
-    expected.push(0x7ff8_0000_0000_0002);
+    var raw = expected;
+    raw.push(sign | 0x7ff8_0000_0000_0002);
+    raw.push(sign | 0x7ff0_0000_0000_0001);
+    raw.push(0x7ff0_0000_0000_0001);
+    raw.push(0x7ff8_0000_0000_0002);
+    for _ in 0..4 {
+        expected.push(nan);
+    }
     var single: Vec<f64> = Vec.new();
     single.push(math.from_bits(expected[0]));
     let single_out = sort.sort_by(single, |a: f64, b: f64| math.total_cmp(a, b) < 0);
@@ -38,7 +39,7 @@ fn check_floats() -> i64 {
     }
     var input: Vec<f64> = Vec.new();
     for i in 0..expected.len() {
-        input.push(math.from_bits(expected[(i * 7 + 5) % expected.len()]));
+        input.push(math.from_bits(raw[(i * 7 + 5) % raw.len()]));
     }
     let output = sort.sort_by(input, |a: f64, b: f64| math.total_cmp(a, b) < 0);
     let reversed = sort.reverse(output);

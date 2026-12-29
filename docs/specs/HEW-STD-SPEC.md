@@ -367,8 +367,8 @@ adapter, available without an import:
 an independent input value. `sort_by<T>` accepts an explicit strict ordering
 and consumes its comparator, which may keep private mutable state. Floats
 retain their partial ordering and use
-`sort_by(values, |a, b| math.total_cmp(a, b) < 0)` for IEEE 754 total order,
-preserving signed zeros and NaN payloads.
+`sort_by(values, |a, b| math.total_cmp(a, b) < 0)` for a total order that puts
+`-0.0` before `0.0` and NaN after every other value.
 
 ```hew,no_run
 import std.deque;

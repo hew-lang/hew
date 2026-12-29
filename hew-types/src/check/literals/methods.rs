@@ -469,6 +469,12 @@ impl Checker {
                     ..FnSig::default()
                 });
             }
+            if sig.is_none() && candidate == Ty::F64 && qualified.is_none() {
+                sig = super::super::methods::float_method(method).map(|(_, return_type)| FnSig {
+                    return_type,
+                    ..FnSig::default()
+                });
+            }
             if let Some(s) = sig.as_mut() {
                 self.relate_literal_self(open, &candidate, s);
             }

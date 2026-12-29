@@ -1633,15 +1633,7 @@ impl Checker {
             // rows. Scoped to `f64`: `RuntimeValueKind` has no `F32` kind yet.
             (resolved, method)
                 if resolved.materialize_literal_defaults() == Ty::F64
-                    && matches!(
-                        method,
-                        "to_bits"
-                            | "is_nan"
-                            | "is_finite"
-                            | "is_infinite"
-                            | "is_sign_negative"
-                            | "abs"
-                    ) =>
+                    && float_method(method).is_some() =>
             {
                 if receiver_ty.is_numeric_literal() {
                     return self.defer_numeric_method(
@@ -1658,41 +1650,7 @@ impl Checker {
                     self.synthesize(expr, sp);
                 }
                 self.check_arity(args, 0, &format!("`{method}`"), span);
-                let (family, ret_ty) = match method {
-                    "to_bits" => (
-                        crate::runtime_call::RuntimeCallFamily::FloatMethod(FloatMethodOp::ToBits),
-                        Ty::U64,
-                    ),
-                    "is_nan" => (
-                        crate::runtime_call::RuntimeCallFamily::FloatMethod(FloatMethodOp::IsNan),
-                        Ty::Bool,
-                    ),
-                    "is_finite" => (
-                        crate::runtime_call::RuntimeCallFamily::FloatMethod(
-                            FloatMethodOp::IsFinite,
-                        ),
-                        Ty::Bool,
-                    ),
-                    "is_infinite" => (
-                        crate::runtime_call::RuntimeCallFamily::FloatMethod(
-                            FloatMethodOp::IsInfinite,
-                        ),
-                        Ty::Bool,
-                    ),
-                    "is_sign_negative" => (
-                        crate::runtime_call::RuntimeCallFamily::FloatMethod(
-                            FloatMethodOp::IsSignNegative,
-                        ),
-                        Ty::Bool,
-                    ),
-                    "abs" => (
-                        crate::runtime_call::RuntimeCallFamily::MathIntrinsic(
-                            crate::runtime_call::MathIntrinsic::AbsF64,
-                        ),
-                        Ty::F64,
-                    ),
-                    _ => unreachable!("method matched the guard above"),
-                };
+                let (family, ret_ty) = float_method(method).expect("the guard found the method");
                 self.record_runtime_method_family_rewrite(span, family);
                 ret_ty
             }

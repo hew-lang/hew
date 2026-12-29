@@ -264,7 +264,7 @@ fn equal<T>(callback: &JitFunction<'_, EqCallback>, lhs: &T, rhs: &T) -> bool {
 }
 
 #[test]
-fn scalar_float_keys_have_total_bitwise_equality_and_coherent_hashes() {
+fn scalar_float_keys_separate_signed_zeros_and_share_one_nan() {
     for optimized in [false, true] {
         let physical = physical("fn main() { let values: HashMap<f64, i64> = HashMap.new(); }");
         let ctx = Context::create();
@@ -272,13 +272,16 @@ fn scalar_float_keys_have_total_bitwise_equality_and_coherent_hashes() {
         let engine = engine(&llvm, optimized);
         let (hash_fn, eq_fn) = callbacks(&engine, &physical, &ResolvedTy::F64);
         let nan = f64::from_bits(0x7ff8_0000_0000_0042);
-        let other_nan = f64::from_bits(0x7ff8_0000_0000_0043);
-        for value in [0.0, -0.0, 1.5, f64::INFINITY, nan] {
+        let other_nan = f64::from_bits(0xfff8_0000_0000_0000);
+        for value in [0.0, -0.0, 1.5, f64::INFINITY] {
             assert!(equal(&eq_fn, &value, &value));
             assert_eq!(hash(&hash_fn, &value), value.to_bits());
         }
         assert!(!equal(&eq_fn, &0.0, &-0.0));
-        assert!(!equal(&eq_fn, &nan, &other_nan));
+        assert!(equal(&eq_fn, &nan, &other_nan));
+        for value in [nan, other_nan] {
+            assert_eq!(hash(&hash_fn, &value), 0x7ff8_0000_0000_0000);
+        }
     }
 }
 

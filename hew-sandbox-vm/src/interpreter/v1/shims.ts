@@ -1624,8 +1624,8 @@ function fma(a: number, b: number, c: number): number {
 }
 
 /// `f64` classification and bit methods. Native reads the IEEE bits
-/// directly, so `IsSignNegative` tests the sign bit (true for `-0.0` and a
-/// negative NaN) rather than comparing against zero.
+/// directly, so `IsSignNegative` tests the sign bit (true for `-0.0`) rather
+/// than comparing against zero.
 const FLOAT_METHOD_SHIMS = {
   ToBits: (_host, args) => int(toBits(real(args, 0))),
   IsNan: (_host, args) => bool(Number.isNaN(real(args, 0))),
@@ -1810,6 +1810,8 @@ function intArithShim(
 }
 
 function toBits(value: number): bigint {
+  // Every NaN reads as one value, as native does.
+  if (Number.isNaN(value)) return 0x7ff8000000000000n;
   const view = new DataView(new ArrayBuffer(8));
   view.setFloat64(0, value);
   return view.getBigUint64(0);

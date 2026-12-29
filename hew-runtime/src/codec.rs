@@ -227,6 +227,8 @@ pub unsafe extern "C" fn hew_ser_u64(s: *mut c_void, value: u64) {
 /// `s` is a live sink.
 #[no_mangle]
 pub unsafe extern "C" fn hew_ser_f64(s: *mut c_void, value: f64) {
+    // Every NaN is written as one value, so equal values encode alike.
+    let value = if value.is_nan() { f64::NAN } else { value };
     // SAFETY: per contract.
     unsafe { sink(s) }.f64(value);
 }

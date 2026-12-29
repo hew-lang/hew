@@ -7,7 +7,7 @@
 //!
 //! ```hew
 //! #[serial(case = "camelCase")]
-//! #[wire(version = 1, min_version = 1)]
+//! #[wire(version = 1)]
 //! type User {
 //!     id: u64 @1;
 //!     display_name: string @2;

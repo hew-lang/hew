@@ -1,7 +1,7 @@
 import std.encoding.cbor;
 import std.encoding.json;
 
-#[wire(version = 2, min_version = 1)]
+#[wire(version = 2)]
 machine TransitHistory<T> {
     events {
         Resume { seed: T; }

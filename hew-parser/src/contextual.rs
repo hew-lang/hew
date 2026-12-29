@@ -298,12 +298,6 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         description: "Sendable callable qualifier inside a written function type.",
     },
     ContextualWord {
-        word: "since",
-        callable_qualifier: false,
-        position: ContextualPosition::Structural,
-        description: "Wire field version modifier: since N.",
-    },
-    ContextualWord {
         word: "stop",
         callable_qualifier: false,
         position: ContextualPosition::Structural,

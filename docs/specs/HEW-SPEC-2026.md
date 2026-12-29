@@ -9661,12 +9661,12 @@ parameter positions, preserving alpha-renaming but rejecting changes of
 arity or rebinding a member to a different parameter. Nested `Option` values
 remain ambiguous under null encoding and are rejected after substitution.
 
-`#[wire] machine M` applies this policy to every generated ordinary declaration:
-state configurations, events, outputs, reports, regions, remembered history,
-scopes, subtrees and snapshots. `version` and `min_version` metadata propagate
-to those declarations. `hew wire check` expands machines and compares the
-resulting schemas; there is no separate machine codec or numbering policy.
-Wire machines are experimental (§1.2).
+`#[wire] machine M` applies this policy to every generated ordinary
+declaration: state configurations, events, outputs, reports, regions,
+remembered history, scopes, subtrees and snapshots. `version` propagates to
+those declarations. `hew wire check` expands machines and compares the
+resulting schemas; there is no separate machine codec or numbering policy. Wire
+machines are experimental (§1.2).
 
 A closed wire enum refuses a tag it does not know. An `#[open]` wire enum
 decodes an unknown tag, with whatever payload it carries, into the enum's
@@ -9691,6 +9691,11 @@ Hew adopts Protobuf-style invariants:
 - Changing an existing field between required and `optional` is rejected in
   either direction. It changes both map-key emission and missing-key decode
   behaviour; no directional compatibility is assumed.
+
+`#[wire(version = N)]` numbers a schema, and is optional. When two nodes meet
+with different numbers for the same type, the higher one is the newer schema,
+so admission also refuses a field it removed without reserving the number, a
+reserved number it reuses and a reservation it drops. Without different numbers, admission compares the shapes alone.
 
 Hew tooling provides:
 
@@ -10492,7 +10497,7 @@ an ordinary name is legal everywhere else:
 | `wired_to` | a supervisor child spec's sibling-handle clause (§5.1) |
 | `expr`, `items`, `method` | macro rule categories and fragment kinds (§12.9) |
 | `private` | a module-private record field (§3.5) |
-| `repeated`, `since` | wire field qualifiers (§7) |
+| `repeated` | wire field qualifier (§7) |
 
 **Words that are not keywords.** `try`, `catch`, `join`, `cooperate`,
 `foreign`, `super`, `send`, and `async` are ordinary identifiers. Each was reserved

@@ -34,20 +34,15 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- The wire field qualifier `since N` and the `min_version` argument of
+  `#[wire(...)]` are removed. Delete them; `hew wire check` decides whether two
+  schemas are compatible from their shapes. `#[wire(version = N)]` stays. Any
+  other argument on a wire type is refused with `E_ATTRIBUTE_ARGUMENT`, where
+  an unknown one used to be ignored.
 - `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. The compiler
   accepted it and did nothing with it. Remove it, and say in the type's doc
   comment what to use instead. The `deprecated` modifier on a wire field is
   unchanged.
-- `ActorError.Refused` carries the reason a call was refused. `.Refused =>` in a
-  `match` no longer compiles. Write `.Refused(reason)`, or `.Refused(_)` when the
-  reason does not matter. Code that builds the error passes a string:
-  `ActorError.Refused("denied")`.
-
-### Behaviour changes
-
-- The text an interceptor gives to `call.refuse` reaches the caller, on this
-  node or another. It used to go only to the log and traces. Check that those
-  texts say nothing a caller should not learn.
 
 ## Hew 0.15.0
 

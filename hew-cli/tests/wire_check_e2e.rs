@@ -102,7 +102,7 @@ fn wire_emit_publishes_only_the_selected_protocol_and_reachable_data() {
     let output = run_wire_emit(
         r"
 #[wire] type Unrelated { secret: i64 @1; }
-#[wire(version = 2)] type Page { text: string @3 since 1; }
+#[wire(version = 2)] type Page { text: string @3; }
 #[wire] type Document { pages: Vec<Page> @4; }
 #[open] #[wire] enum Analysis { Empty @1; Found(Page) @2; }
 #[wire] type Problem { code: i64 @5; }
@@ -131,7 +131,7 @@ actor Analyzer {
         source,
         r"#[wire(version = 2)]
 pub type Page {
-    text: string @3 since 1;
+    text: string @3;
 }
 
 #[wire]
@@ -1026,11 +1026,11 @@ fn wire_check_enforces_direction_for_nested_optional_members() {
 }
 
 #[test]
-fn wire_check_refuses_unreserved_deletion_and_required_additions_even_with_since() {
+fn wire_check_refuses_unreserved_deletion_and_required_additions() {
     let original = "#[wire(version = 1)] type Value { value: i64 @1; }";
     let extended =
         "#[wire(version = 2)] type Value { value: i64 @1; memo: Option<string> @2 optional; }";
-    let required = "#[wire(version = 2)] type Value { value: i64 @1; memo: string @2 since 2; }";
+    let required = "#[wire(version = 2)] type Value { value: i64 @1; memo: string @2; }";
     for (next, previous) in [(original, extended), (required, original)] {
         let output = run_wire_check(next, previous);
         assert_eq!(

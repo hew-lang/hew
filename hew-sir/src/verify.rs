@@ -5178,7 +5178,10 @@ fn verify_extern_call_terminator(
             diagnostics,
         );
     }
-    if !matches!(unwind, crate::CallUnwind::NotApplicable) {
+    // The only cleanup edge is the budget charge of an owned result.
+    let charges_result =
+        matches!(result, crate::CallResult::Value(value) if value.own == OwnKind::Owned);
+    if !matches!(unwind, crate::CallUnwind::NotApplicable) && !charges_result {
         invalid_operation(
             function,
             id,

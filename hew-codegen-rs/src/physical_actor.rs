@@ -3231,6 +3231,19 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let failed = self.ctx.append_basic_block(self.value, "timer.failed");
         let accepted = self.ctx.append_basic_block(self.value, "timer.accepted");
         let done = self.ctx.append_basic_block(self.value, "timer.done");
+        let entry = self.value.get_first_basic_block().unwrap();
+        // The runtime reports a refused account seal here; allocation failure
+        // reaches the same failure edge with the zero written first.
+        let status = coro::entry_storage_aligned(
+            self.ctx,
+            entry,
+            self.ctx.i32_type().into(),
+            4,
+            "timer.seal.status",
+        )?;
+        self.builder
+            .build_store(status, self.ctx.i32_type().const_zero())
+            .llvm_ctx("initialize timer seal status")?;
         let wrapper = if use_inline {
             let entry = self.value.get_first_basic_block().unwrap();
             let slot = coro::entry_storage_aligned(
@@ -3307,6 +3320,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     ptr.into(),
                     ptr.into(),
                     ptr.into(),
+                    ptr.into(),
                 ],
                 false,
             ),
@@ -3335,6 +3349,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         );
         arguments.push(message_layout(self.llvm, actor.id, message)?);
         arguments.lend(metadata);
+        arguments.lend(status);
         let timer = arguments
             .value(&self.builder, schedule, "timer.handle")?
             .into_pointer_value();
@@ -3354,7 +3369,37 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_unconditional_branch(done)
             .llvm_ctx("finish accepted timer")?;
         self.builder.position_at_end(failed);
-        self.initialize_active_fault(hew_runtime::internal::types::HEW_TRAP_ACTOR_SEND_FAILED)?;
+        let sealed = self
+            .builder
+            .build_load(self.ctx.i32_type(), status, "timer.seal.status")
+            .llvm_ctx("read timer seal status")?
+            .into_int_value();
+        let unsealed = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                sealed,
+                self.ctx.i32_type().const_zero(),
+                "timer.seal.refused",
+            )
+            .llvm_ctx("classify timer refusal")?;
+        let code = self
+            .builder
+            .build_select(
+                unsealed,
+                self.ctx.i32_type().const_int(
+                    hew_runtime::internal::types::HEW_TRAP_HEAP_EXCEEDED as u64,
+                    true,
+                ),
+                self.ctx.i32_type().const_int(
+                    hew_runtime::internal::types::HEW_TRAP_ACTOR_SEND_FAILED as u64,
+                    true,
+                ),
+                "timer.fault",
+            )
+            .llvm_ctx("select timer fault")?
+            .into_int_value();
+        self.initialize_active_fault_value(code)?;
         self.discard_pending_message(*payload)?;
         let failed_end = self.builder.get_insert_block().unwrap();
         self.builder

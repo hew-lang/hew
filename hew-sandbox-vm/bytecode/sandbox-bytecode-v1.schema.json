@@ -1381,7 +1381,7 @@
       "type": "string"
     },
     "ManagedProvider": {
-      "enum": ["task", "stream", "sink", "json", "yaml", "toml", "opaque"],
+      "enum": ["task", "stream", "sink", "json", "yaml", "toml"],
       "type": "string"
     },
     "ManagedType": {
@@ -4186,6 +4186,46 @@
               "type": "null"
             },
             "family": {
+              "const": "DequePushFront"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
+              "const": "DequePushBack"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
+              "const": "ProtoSetString"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
+              "const": "ProtoSetVarint"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
               "const": "BytesAppend"
             }
           }
@@ -5767,6 +5807,26 @@
             },
             "family": {
               "const": "StringLen"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
+              "const": "StringPadLeft"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
+              "const": "StringPadRight"
             }
           }
         },

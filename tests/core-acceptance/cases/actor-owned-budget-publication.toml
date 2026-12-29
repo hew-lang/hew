@@ -1,0 +1,15 @@
+[[case]]
+id = "actor-owned-budget-publication"
+intent = "An 8 KiB bounded actor holds publication leases and publishes and looks up workers from its own handlers; stopping it revokes its leases."
+source = "cases/actor-owned-budget-publication.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads"]
+timeout_seconds = 60
+workers = [4]
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "20\n1\ntrue\n"
+exit = 0

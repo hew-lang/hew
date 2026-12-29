@@ -1191,8 +1191,26 @@ Actors may declare `#[max_heap(N)]` to limit their owned managed payload to
 values and typed values retained by tasks, generators and streams. Collection
 storage is charged by retained capacity, using compiler-defined payload sizes
 that are the same on native and browser execution. Primitive stack locals and
-runtime, allocator and foreign-resource bookkeeping are outside this budget.
-Use host process isolation for a total process memory limit.
+runtime, allocator and foreign-resource bookkeeping are outside this budget,
+so a bounded actor may hold any `#[opaque]` handle: a socket, file, pattern,
+URL, child process, a `Publication<A>` lease or a package's own FFI type,
+generic or not. What such a handle returns is an ordinary value and is charged
+when the actor receives it. Use host process isolation for a total process
+memory limit.
+
+Two standard handles grow with what Hew code puts in them, and that growth is
+charged. A `std.deque.Deque` is charged 8 bytes per slot of its ring, which
+starts at 4 slots and doubles when full; a `std.encoding.protobuf.Message` is
+charged 32 bytes per field plus the length of each string or bytes field. The
+actor whose code grows the handle pays for its whole size, in state or in a
+local, until the handle is freed, and a push or set it cannot hold faults it
+with `HeapExceeded` and leaves the handle unchanged. The other foreign state a
+bounded actor can reach is capped or fixed. A stream pair's queue is capped by
+its item count, not by bytes, and a queued item is charged when the actor
+receives it. A compiled `regex.Pattern` is fixed once compiled, though a short
+source can compile to about 20 KB. An HTTP client `Response` body is held up to
+the client's body limit. A `GlobResult`, an `xml` `Node` and the cluster
+membership view are fixed when they are created.
 
 Aliases within one actor share a backing-storage charge. If several actors
 retain the same immutable backing, each actor pays for it. Suspended frames
@@ -6089,7 +6107,11 @@ Important current details:
   ordering and consumes its comparator, which may keep private mutable state.
   Floats retain
   their partial ordering and use `sort_by(values, |a, b| math.total_cmp(a, b) < 0)`
-  for IEEE 754 total order, preserving signed zeros and NaN payloads
+  for IEEE 754 total order, preserving signed zeros and NaN payloads. The
+  sign and payload of a NaN that a computation produces are not specified, and
+  can differ between builds and platforms, so `to_bits()`,
+  `is_sign_negative()`, `math.copysign` and the place `total_cmp` gives such
+  a NaN can too. `is_nan()` and the comparison operators do not depend on them.
 - Assertions are one prelude builtin, `assert(condition)` or
   `assert(condition, message)`, desugared once in HIR. A failure reports the
   condition's source text; a comparison condition (`==`, `!=`, `<`, `<=`, `>`,

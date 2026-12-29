@@ -367,8 +367,7 @@ export type ManagedProvider =
   | "sink"
   | "json"
   | "yaml"
-  | "toml"
-  | "opaque";
+  | "toml";
 export type ManagedType = {
   id: number;
   /**
@@ -802,6 +801,10 @@ export type RuntimeCallFamily =
   | "AutoMutexUnlock"
   | "DequePopFront"
   | "DequePopBack"
+  | "DequePushFront"
+  | "DequePushBack"
+  | "ProtoSetString"
+  | "ProtoSetVarint"
   | "BytesAppend"
   | "BytesClear"
   | "BytesConcat"
@@ -979,6 +982,8 @@ export type RuntimeCallFamily =
   | "StringCursorStep"
   | "StringLen"
   | "StringRepeat"
+  | "StringPadLeft"
+  | "StringPadRight"
   | "StringReplace"
   | "StringClone"
   | "StringSplit"

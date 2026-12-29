@@ -2524,8 +2524,10 @@ pub enum SemTerminator {
     },
     /// A call to a declared C-ABI symbol. Per-operand ownership comes from the
     /// `extern` declaration carried in `signature`, never from the spelling of
-    /// the symbol. A C call cannot raise a Hew fault, so `unwind` is always
-    /// [`CallUnwind::NotApplicable`].
+    /// the symbol. A C call cannot raise a Hew fault. `unwind` is the
+    /// `HeapExceeded` cleanup taken when a bounded actor cannot charge the
+    /// string, bytes or collection storage the result owns, and
+    /// [`CallUnwind::NotApplicable`] for a result that owns none.
     ExternCall {
         id: OpId,
         signature: Box<crate::ExternSignature>,

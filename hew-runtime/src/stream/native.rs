@@ -970,6 +970,7 @@ pub unsafe extern "C" fn hew_stream_operation_release_begin(
 pub(crate) unsafe fn read_content(
     stream: *mut HewStream,
     deadline: crate::request_deadline::RequestDeadline,
+    owner: Option<&crate::owned_value_budget::ValueOwner>,
 ) -> Result<Option<Vec<u8>>, IoFailure> {
     // SAFETY: the producer owns the exclusive heap-handle loan.
     let stream = unsafe { &mut *stream };
@@ -978,7 +979,7 @@ pub(crate) unsafe fn read_content(
     }
     let _ = crate::stream::take_last_error();
     let started_in_time = !deadline.expired();
-    let item = stream.inner.next();
+    let item = stream.inner.next_for(owner);
     // A synchronous host read cannot be interrupted once it starts. A
     // completed chunk has advanced the file cursor and must be delivered.
     stream.timeout_pending = item.is_some() && started_in_time && deadline.expired();

@@ -135,7 +135,7 @@ fn failed(tcp: bool, operation: &str, error: &io::Error) -> Attempt {
     Attempt::Done(Err(IoFailure::from_io(operation, error)))
 }
 
-fn attempt_read(slot: &Slot) -> Attempt {
+fn attempt_read(slot: &Slot, limit: usize) -> Attempt {
     if slot.take_read_timed_out() {
         return Attempt::Done(Err(super::deadline::timed_out("TCP read")));
     }
@@ -143,7 +143,7 @@ fn attempt_read(slot: &Slot) -> Attempt {
         return closed(&format!("read {}", slot.describe()));
     };
     READ_BUFFER.with_borrow_mut(|buffer| loop {
-        match channel.read(buffer) {
+        match channel.read(&mut buffer[..limit]) {
             Ok(count) => {
                 if channel.is_tcp() {
                     crate::transport::count_read(count);
@@ -175,7 +175,10 @@ fn attempt(
         )));
     }
     match action {
-        Action::Read => attempt_read(slot),
+        Action::Read => attempt_read(
+            slot,
+            crate::owned_value_budget::read_limit(operation.read_owner().as_ref(), READ_CHUNK),
+        ),
         Action::Readiness => {
             // Data, end of stream, an error or a pending connection: the next
             // read or accept will not wait.
@@ -288,7 +291,11 @@ pub(crate) fn read_now(handle: i32) -> std::task::Poll<Result<Option<Vec<u8>>, I
     use std::task::Poll;
     let slot = crate::reactor::lookup(handle).ok_or_else(|| IoFailure::invalid("closed stream"))?;
     admit(&slot, &Action::Read, Direction::Read)?;
-    match attempt_read(&slot) {
+    let owner = crate::owned_value_budget::current_owner();
+    match attempt_read(
+        &slot,
+        crate::owned_value_budget::read_limit(owner.as_ref(), READ_CHUNK),
+    ) {
         Attempt::Progressed => unreachable!("only writes report partial progress"),
         Attempt::Blocked { .. } => Poll::Pending,
         Attempt::Done(Ok(IoValue::Bytes(data))) => {

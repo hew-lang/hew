@@ -691,6 +691,9 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Numbers and text
 
+- **An unallocatable `string.repeat` or pad traps the actor.**
+  `string.repeat` and `pad_left`/`pad_right` with a length that cannot be
+  allocated trap the actor with `HeapExceeded`. They used to abort the process.
 - **Float `math.min` and `math.max` follow IEEE 754-2019** `minimumNumber`
   and `maximumNumber` everywhere: of the two zeros, `min` gives `-0.0` and
   `max` gives `+0.0` in either order. The result depended on the engine, the
@@ -702,6 +705,15 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Actors, timers and deadlines
 
+- **A `#[max_heap]` actor is charged for results built outside its turn:**
+  extern calls that return a string, bytes or a collection, `fs.read` and
+  other offloaded or native I/O results, codec results, interceptor metadata,
+  `split`, `lines`, regex captures and a failed `Node.peer`. A pending
+  `mailbox(self, after:)` message counts as a pending send does until it is
+  cancelled or delivered. A `std.deque.Deque` is charged 8 bytes per ring slot
+  and a `std.encoding.protobuf.Message` 32 bytes per field plus each string's
+  length, to the actor that grows it. A program near its limit can now trap
+  with `HeapExceeded` where it used to run (or abort the process).
 - **Periodic and mailbox timers follow the destination's overflow policy.** A
   slow `#[every]` handler has at most one tick pending: ticks that fall due
   while one waits are dropped, the next tick keeps the phase set at spawn,
@@ -1047,6 +1059,12 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
     `hew_hashmap_probe_insert_take`, `hew_hashset_insert_clone_layout`,
     `_insert_take_layout` and `hew_hashset_probe_insert_clone`, and the
     stream and sink helpers the compiler stopped emitting.
+- **Deque pushes and protobuf setters report a budget refusal.**
+  `hew_deque_push_front`, `hew_deque_push_back`, `hew_proto_msg_set_string`
+  and `hew_proto_msg_set_varint` are replaced by `_checked` forms that return
+  `0`, or `HEAP_EXCEEDED` with the deque or message unchanged when a
+  `#[max_heap]` actor cannot hold the growth. `hew_string_pad_checked` pads a
+  string in one write.
 - **Typed vector entry points are removed.** The runtime no longer exports,
   and `hew-cabi` no longer declares, scalar constructors other than
   `hew_vec_new`, `_new_i64`, `_new_f64` and `_new_str`; `push_*` other than
@@ -1094,7 +1112,8 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   - `hew_actor_submit_native*`, `hew_actor_construct_native` (adds the
     waiter bound) and the sender, message, invocation, stream and timer
     interfaces, including `hew_actor_timer_new` and
-    `hew_actor_timer_new_inline` (add a rejection flag and metadata);
+    `hew_actor_timer_new_inline` (add a rejection flag, metadata and a
+    seal status slot);
   - supervisor construction takes an `i64` restart count and a nanosecond
     window, and the new `hew_actor_mailbox_limits` sets mailbox limits;
   - the fifth parameter of `hew_stream_read_start_native` is the inner bytes
@@ -1120,6 +1139,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   type's contract name is its declaration name.
 - **`hew-codec`:** `contract::Member` equality compares `label`, and a
   contract whose table has an empty or repeated member label is invalid.
+- **Rust tools matching physical MIR** bind the new `failure` edge of
+  `PhysicalTerminator::ExternCall`. `RuntimeSemanticContract` has
+  `result_budget()` and `publishes_managed_result()` in place of
+  `publishes_managed_leaf()`.
 - **`hew-cabi`:** `HewManagedStorageVisitor` has new `leaf_edges` and
   `pending` fields; set them to `None` and null when you build a visitor. A
   visitor handed to `visit_value` still has everything below the slot

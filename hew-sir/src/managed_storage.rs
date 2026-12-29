@@ -125,15 +125,13 @@ pub enum ManagedHandleKind {
 }
 
 /// Provider state is not charged by its Rust/JS representation. Its concrete
-/// descriptor must expose retained typed Hew values; an opaque provider without
-/// that description fails closed at a bounded ownership boundary.
+/// descriptor exposes the typed Hew values it retains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManagedProviderKind {
     Task,
     Stream,
     Sink,
     Encoding(BuiltinType),
-    Opaque,
 }
 
 fn managed_actor_call_shape(
@@ -326,14 +324,23 @@ pub fn managed_storage_shape(
     Ok(shape)
 }
 
+/// An opaque handle's runtime state is foreign bookkeeping, outside every
+/// heap budget (spec 2.2): Hew code can neither read nor write inside it, and
+/// what it hands back is a fresh value charged when it is received. Its type
+/// arguments are phantom for the same reason. A stream pair's queue holds
+/// byte images, not charged values, and an unaccepted request keeps its
+/// payload's charge on its own envelope until it is released.
 fn managed_structural_shape(
     module: &SemModule,
     ty: &ResolvedTy,
 ) -> Result<ManagedStorageShape, ManagedLayoutError> {
-    if matches!(ty, ResolvedTy::Named { head: TypeHead::Nominal(head), args, .. }
-        if head.id == hew_types::KnownDecl::SemaphoreHandle.nominal() && args.is_empty())
-    {
-        // The semaphore retains count/waiter bookkeeping, never typed Hew values.
+    if matches!(
+        ty,
+        ResolvedTy::Named {
+            is_opaque: true,
+            ..
+        }
+    ) {
         Ok(ManagedStorageShape::Handle(ManagedHandleKind::Pointer))
     } else if let Some(shape) = module.variant_shape_for_type(ty) {
         Ok(ManagedStorageShape::Variant {
@@ -352,17 +359,6 @@ fn managed_structural_shape(
     } else if let ResolvedTy::Tuple(fields) = ty {
         Ok(ManagedStorageShape::Aggregate {
             fields: fields.clone(),
-        })
-    } else if matches!(
-        ty,
-        ResolvedTy::Named {
-            is_opaque: true,
-            ..
-        }
-    ) {
-        Ok(ManagedStorageShape::Provider {
-            kind: ManagedProviderKind::Opaque,
-            children: Vec::new(),
         })
     } else {
         Err(ManagedLayoutError::MissingShape(ty.clone()))
@@ -443,7 +439,7 @@ fn slot(
             ),
             ..
         }
-        // Opaque slots are handles; their providers describe retained payload.
+        // Opaque slots are foreign handles.
         | T::Named { is_opaque: true, .. } => return Ok(managed_callable_carrier().bytes),
         _ => {}
     }
@@ -626,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn children_and_canonical_semaphores_have_no_retained_payload() {
+    fn children_have_no_retained_payload() {
         let module = SemModule::default();
         let children = ResolvedTy::Named {
             head: TypeHead::Builtin(BuiltinType::Children),
@@ -637,30 +633,6 @@ mod tests {
         assert_eq!(
             managed_storage_shape(&module, &children).unwrap(),
             ManagedStorageShape::Handle(ManagedHandleKind::Actor)
-        );
-        let semaphore = ResolvedTy::Named {
-            head: hew_types::KnownDecl::SemaphoreHandle.head(),
-            args: Vec::new(),
-            is_opaque: true,
-        };
-        assert_eq!(
-            managed_storage_shape(&module, &semaphore).unwrap(),
-            ManagedStorageShape::Handle(ManagedHandleKind::Pointer)
-        );
-        let opaque = ResolvedTy::Named {
-            head: TypeHead::Nominal(hew_types::NominalHead::new(
-                hew_types::KnownDecl::Timer.nominal(),
-                "std.semaphore.SemaphoreHandle",
-            )),
-            args: Vec::new(),
-            is_opaque: true,
-        };
-        assert_eq!(
-            managed_structural_shape(&module, &opaque).unwrap(),
-            ManagedStorageShape::Provider {
-                kind: ManagedProviderKind::Opaque,
-                children: Vec::new()
-            }
         );
     }
 }

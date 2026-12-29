@@ -204,6 +204,8 @@ export type VmValue =
       resource: number | null;
       items: Map<number, bigint>;
       front: number;
+      /** Ring slots charged to the budget, grown as native `VecDeque` is. */
+      capacity: number;
       closed: boolean;
     }
   | { kind: "generator"; id: string }

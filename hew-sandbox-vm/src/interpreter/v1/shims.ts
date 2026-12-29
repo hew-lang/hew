@@ -15,6 +15,8 @@ import {
   executeShaDigest,
 } from "./crypto.js";
 import { executeEncoding, type EncodingFormat } from "./encoding-values.js";
+import { HeapExceeded, type ManagedBudget } from "./managed-budget.js";
+import { releaseForeign, resizeForeign } from "./foreign-charge.js";
 import { UrlHandleTable } from "./url.js";
 import {
   charProperty,
@@ -73,9 +75,56 @@ export class ShimFault extends Error {
   }
 }
 
-function repeated(value: string, count: number): string {
-  chargeAllocation(value.length * count);
-  return value.repeat(count);
+/** The longest string a JavaScript engine is required to hold (V8's limit). */
+const MAX_STRING_LENGTH = 2 ** 29 - 24;
+
+/** The longest text native can describe: `isize::MAX` bytes. */
+const NATIVE_MAX_BYTES = (1n << 63n) - 1n;
+
+/**
+ * Repeat text. A length native always refuses faults the actor with
+ * `HeapExceeded`, as does one a `#[max_heap]` actor cannot hold when its
+ * budget is the smaller limit. The run's allocation budget is a browser
+ * limit, not the program's heap: going past it, or past the longest string
+ * the engine holds, stops the run as `budget_exhausted`.
+ */
+function repeated(
+  host: ShimHost,
+  source: Extract<VmValue, { kind: "string" }>,
+  count: bigint,
+): string {
+  if (count <= 0n) return "";
+  const bytes = BigInt(source.byteLength) * count;
+  if (bytes > NATIVE_MAX_BYTES) throw new HeapExceeded();
+  // An actor that cannot hold the result faults alone, as natively; only a
+  // result it can hold is charged against the run's budget.
+  const room = host.actorHeadroom?.();
+  if (room !== undefined && bytes > room) throw new HeapExceeded();
+  const length = source.value.length * Number(count);
+  chargeAllocation(length);
+  if (length > MAX_STRING_LENGTH) chargeAllocation(Number.POSITIVE_INFINITY);
+  return source.value.repeat(Number(count));
+}
+
+/**
+ * Pad text to a width in scalars with one write, as native does: a bounded
+ * actor needs room only for the result, and text already that wide is shared.
+ */
+function padded(host: ShimHost, args: VmValue[], left: boolean): VmValue {
+  const source = indexed(args, 0);
+  const width = integer(args, 1);
+  const missing = width - BigInt(source.scalarLength);
+  if (missing <= 0n) return arg(args, 0);
+  const unit = indexed(args, 2);
+  const bytes = BigInt(unit.byteLength) * missing + BigInt(source.byteLength);
+  if (bytes > NATIVE_MAX_BYTES) throw new HeapExceeded();
+  const room = host.actorHeadroom?.();
+  if (room !== undefined && bytes > room) throw new HeapExceeded();
+  const length = unit.value.length * Number(missing) + source.value.length;
+  chargeAllocation(length);
+  if (length > MAX_STRING_LENGTH) chargeAllocation(Number.POSITIVE_INFINITY);
+  const fill = unit.value.repeat(Number(missing));
+  return str(left ? fill + source.value : source.value + fill);
 }
 
 /** Split text, charging the array of parts before building it. */
@@ -123,6 +172,10 @@ export interface ShimHost extends WasmBridgeOptions {
   readonly driverSeed: bigint;
   readonly observe: import("./observe.js").RuntimeObservation;
   inActorTurn(): boolean;
+  /// The bytes the running `#[max_heap]` actor may still take, if bounded.
+  actorHeadroom?(): bigint | undefined;
+  /** The running actor's heap budget, when it is bounded. */
+  actorBudget?(): ManagedBudget | undefined;
   unixTimeMillis(): number;
   errors(): {
     jwtError?: number;
@@ -536,6 +589,7 @@ export function resolveExtern(entry: {
         resource,
         items: new Map(),
         front: 0,
+        capacity: 0,
         closed: false,
       }),
     };
@@ -915,24 +969,11 @@ const UNIT_FAMILIES = {
       lines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line)),
     );
   },
-  StringReplace: (_host, args) => {
-    const source = indexed(args, 0);
-    const original = source.value;
-    if (original.length === 0) return str("");
-    const pattern = text(args, 1);
-    const replacement = text(args, 2);
-    // An empty pattern, identity replacement, or absent needle leaves text intact.
-    if (
-      pattern === "" ||
-      pattern === replacement ||
-      !original.includes(pattern)
-    ) {
-      return source.retainOrCompact();
-    }
-    return str(joined(split(original, pattern), replacement));
-  },
+  StringReplace: replaceString,
   StringRepeat: (_host, args) =>
-    str(repeated(text(args, 0), Math.max(0, index(args, 1)))),
+    str(repeated(_host, indexed(args, 0), integer(args, 1))),
+  StringPadLeft: (host, args) => padded(host, args, true),
+  StringPadRight: (host, args) => padded(host, args, false),
   StringGetRange: (host, args, shape) => {
     if (!shape)
       throw new TypeError("string range get requires its Option shape");
@@ -1176,6 +1217,10 @@ const UNIT_FAMILIES = {
   AutoMutexUnlock: refused("AutoMutexUnlock"),
   DequePopFront: popFront,
   DequePopBack: popBack,
+  DequePushFront: (host, args) => pushDeque(host, args, true),
+  DequePushBack: (host, args) => pushDeque(host, args, false),
+  ProtoSetString: bridged("protobufBridge", setProtoString),
+  ProtoSetVarint: bridged("protobufBridge", setProtoVarint),
   CancelTokenIsRequested: refused("CancelTokenIsRequested"),
   CancelTokenRelease: refused("CancelTokenRelease"),
   CancelTokenRetain: refused("CancelTokenRetain"),
@@ -1892,6 +1937,65 @@ function deque(args: VmValue[]): Extract<VmValue, { kind: "deque" }> {
   return handle;
 }
 
+/**
+ * The status a raw `_checked` growth export returns, as native does: 0, or
+ * `HEAP_EXCEEDED` (3) with the handle unchanged when the budget refuses it.
+ */
+function growthStatus(grow: () => VmValue): VmValue {
+  try {
+    grow();
+    return int(0n);
+  } catch (error) {
+    if (error instanceof HeapExceeded) return int(3n);
+    throw error;
+  }
+}
+
+function pushDeque(host: ShimHost, args: VmValue[], front: boolean): VmValue {
+  const queue = deque(args);
+  if (queue.items.size === queue.capacity) {
+    const capacity = queue.capacity < 4 ? 4 : queue.capacity * 2;
+    resizeForeign(queue, host.actorBudget?.(), BigInt(capacity) * 8n);
+    queue.capacity = capacity;
+  }
+  const value = integer(args, 1);
+  if (front) queue.items.set(--queue.front, value);
+  else queue.items.set(queue.front + queue.items.size, value);
+  return UNIT;
+}
+
+/** Set a string field, charging the message's new size to the grower first. */
+function setProtoString(host: ShimHost, args: VmValue[]): VmValue {
+  const message = protoMessage(host, args);
+  const field = Number(integer(args, 1));
+  const value = text(args, 2);
+  if (!message) return UNIT;
+  resizeForeign(
+    message,
+    host.actorBudget?.(),
+    message.bytesAfterString(field, value),
+  );
+  message.setString(field, value);
+  return UNIT;
+}
+
+/** Set a varint field, charging the message's new size to the grower first. */
+function setProtoVarint(host: ShimHost, args: VmValue[]): VmValue {
+  const message = protoMessage(host, args);
+  const field = Number(integer(args, 1));
+  if (!message) return UNIT;
+  resizeForeign(message, host.actorBudget?.(), message.bytesAfterVarint(field));
+  message.setVarint(field, integer(args, 2));
+  return UNIT;
+}
+
+function protoMessage(
+  host: ShimHost,
+  args: VmValue[],
+): ProtoMessage | undefined {
+  return host.messages.get(integer(args, 0));
+}
+
 function popDeque(args: VmValue[], front: boolean): VmValue {
   const queue = deque(args);
   if (queue.items.size === 0)
@@ -1910,6 +2014,23 @@ function popBack(_host: ShimHost, args: VmValue[]): VmValue {
   return popDeque(args, false);
 }
 
+function replaceString(_host: ShimHost, args: VmValue[]): VmValue {
+  const source = indexed(args, 0);
+  const original = source.value;
+  if (original.length === 0) return str("");
+  const pattern = text(args, 1);
+  const replacement = text(args, 2);
+  // An empty pattern, identity replacement, or absent needle leaves text intact.
+  if (
+    pattern === "" ||
+    pattern === replacement ||
+    !original.includes(pattern)
+  ) {
+    return source.retainOrCompact();
+  }
+  return str(joined(split(original, pattern), replacement));
+}
+
 const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_deadline_remaining: (host) =>
     int(saturatingI64(host.deadlineRemaining())),
@@ -1919,27 +2040,29 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     host.leaveIoDeadline(integer(args, 0));
     return UNIT;
   },
-  hew_deque_push_front: (_host, args) => {
-    const queue = deque(args);
-    queue.items.set(--queue.front, integer(args, 1));
-    return UNIT;
-  },
-  hew_deque_push_back: (_host, args) => {
-    const queue = deque(args);
-    queue.items.set(queue.front + queue.items.size, integer(args, 1));
-    return UNIT;
-  },
   hew_deque_pop_front: popFront,
   hew_deque_pop_back: popBack,
   hew_deque_len: (_host, args) => int(BigInt(deque(args).items.size)),
+  hew_deque_push_back_checked: (host, args) =>
+    growthStatus(() => pushDeque(host, args, false)),
+  hew_deque_push_front_checked: (host, args) =>
+    growthStatus(() => pushDeque(host, args, true)),
+  hew_proto_msg_set_string_checked: bridged("protobufBridge", (host, args) =>
+    growthStatus(() => setProtoString(host, args)),
+  ),
+  hew_proto_msg_set_varint_checked: bridged("protobufBridge", (host, args) =>
+    growthStatus(() => setProtoVarint(host, args)),
+  ),
   hew_deque_is_empty: (_host, args) => bool(deque(args).items.size === 0),
   hew_deque_free: (_host, args) => {
     const queue = deque(args);
+    releaseForeign(queue);
     queue.items.clear();
     queue.closed = true;
     return UNIT;
   },
   hew_string_compare: compareStrings,
+  hew_string_replace: replaceString,
   hew_string_drop: (_host, args) => {
     indexed(args, 0).release();
     return UNIT;
@@ -2264,24 +2387,12 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_proto_msg_new: bridged("protobufBridge", (host) =>
     int(host.messages.retain(host.protobufBridge!())),
   ),
-  hew_proto_msg_set_string: bridged("protobufBridge", (host, args) => {
-    host.messages
-      .get(integer(args, 0))
-      ?.setString(Number(integer(args, 1)), text(args, 2));
-    return UNIT;
-  }),
   hew_proto_msg_get_string: bridged("protobufBridge", (host, args) =>
     str(
       host.messages.get(integer(args, 0))?.string(Number(integer(args, 1))) ??
         "",
     ),
   ),
-  hew_proto_msg_set_varint: bridged("protobufBridge", (host, args) => {
-    host.messages
-      .get(integer(args, 0))
-      ?.setVarint(Number(integer(args, 1)), integer(args, 2));
-    return UNIT;
-  }),
   hew_proto_msg_get_varint: bridged("protobufBridge", (host, args) => {
     const fallback = integer(args, 2);
     return int(
@@ -2298,6 +2409,8 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     ),
   ),
   hew_proto_msg_free: bridged("protobufBridge", (host, args) => {
+    const message = protoMessage(host, args);
+    if (message) releaseForeign(message);
     host.messages.close(integer(args, 0));
     return UNIT;
   }),

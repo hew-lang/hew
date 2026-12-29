@@ -348,6 +348,15 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.builder.position_at_end(resume);
         self.free_handle("hew_async_io_free", request)?;
         wait.end(self)?;
+        // The completion was built off the actor's turn, so a bounded actor
+        // charges whatever arrived, an error included, before using it.
+        if self
+            .module
+            .managed_types
+            .contains_key(&self.storage(result)?.ty)
+        {
+            self.publish_managed_result(result, unwind)?;
+        }
         self.emit_result_edge(Some(result), normal)?;
         self.stack_wait.set(None);
         Ok(())

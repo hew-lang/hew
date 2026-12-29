@@ -15,7 +15,9 @@ pub mod actor;
 mod collections;
 pub mod copying;
 mod descend;
+mod foreign;
 pub(crate) use descend::{descend, postpone, Leave, Nested};
+pub use foreign::ForeignCharge;
 pub mod frame;
 pub mod materialize;
 pub mod transfer;
@@ -25,7 +27,8 @@ pub mod visit;
 mod walk;
 pub(crate) use collections::{
     charge_built_map, charge_built_vector, prepare_map_detach, prepare_shared_dyn_release,
-    prepare_shared_map_release, prepare_shared_vector_release, prepare_vector_detach, DetachPermit,
+    prepare_shared_map_release, prepare_shared_vector_release, prepare_vector_detach,
+    retain_map_share, DetachPermit,
 };
 
 mod account;
@@ -75,6 +78,20 @@ pub fn current_owner() -> Option<ValueOwner> {
         .native
         .as_ref()
         .and_then(|native| native.cleanup.value_owner.clone())
+}
+
+/// The most one read of at most `buffer` bytes takes for a reader whose
+/// result is charged to `owner`. The bytes read and the value the reader
+/// receives are both live while the value is made, so a bounded reader takes
+/// at most half its headroom: one that keeps its live data under budget
+/// always receives a chunk it can hold. One with no room left takes a single
+/// byte, which its budget then refuses. Every producer that sizes a chunk for
+/// a reader (sockets, QUIC, TLS, files and pipes) asks here.
+#[must_use]
+pub fn read_limit(owner: Option<&ValueOwner>, buffer: usize) -> usize {
+    owner.and_then(ValueOwner::headroom).map_or(buffer, |room| {
+        usize::try_from(room / 2).map_or(buffer, |half| half.max(1).min(buffer))
+    })
 }
 
 /// Install a borrowed account on the canonical execution carrier for one

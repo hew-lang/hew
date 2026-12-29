@@ -60,6 +60,10 @@ pub enum RuntimeCallFamily {
     // --- Deque resource operations ------------------------------------------
     DequePopFront,
     DequePopBack,
+    DequePushFront,
+    DequePushBack,
+    ProtoSetString,
+    ProtoSetVarint,
 
     // --- Bytes value collection ops -----------------------------------------
     BytesAppend,
@@ -350,6 +354,8 @@ pub enum RuntimeCallFamily {
     StringLen,
     /// `s.repeat(n)` - a fresh string of `n` concatenated copies.
     StringRepeat,
+    StringPadLeft,
+    StringPadRight,
     StringReplace,
     StringClone,
     /// `s.split(sep)` - a fresh `Vec<string>` of the separated parts.
@@ -1000,6 +1006,12 @@ impl RuntimeCallFamily {
             Self::Encoding { .. }
                 | Self::DequePopFront
                 | Self::DequePopBack
+                | Self::DequePushFront
+                | Self::DequePushBack
+                | Self::ProtoSetString
+                | Self::ProtoSetVarint
+                | Self::StringPadLeft
+                | Self::StringPadRight
                 | Self::FileRead(_)
                 | Self::StreamClose
                 | Self::Tcp(_)
@@ -1303,6 +1315,8 @@ impl RuntimeCallFamily {
             | Self::StringCursorStep
             | Self::StringLen
             | Self::StringRepeat
+            | Self::StringPadLeft
+            | Self::StringPadRight
             | Self::StringReplace
             | Self::StringClone
             | Self::StringSplit
@@ -1367,6 +1381,10 @@ impl RuntimeCallFamily {
             | Self::AutoMutexUnlock
             | Self::DequePopFront
             | Self::DequePopBack
+            | Self::DequePushFront
+            | Self::DequePushBack
+            | Self::ProtoSetString
+            | Self::ProtoSetVarint
             | Self::CancelTokenIsRequested
             | Self::CancelTokenRelease
             | Self::CancelTokenRetain

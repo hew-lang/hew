@@ -39,6 +39,21 @@ impl SandboxProtoMessage {
         self.0.string(number).unwrap_or_default().to_owned()
     }
 
+    /// The message's heap-budget size once `number` holds a varint.
+    #[must_use]
+    #[wasm_bindgen(js_name = bytesAfterVarint)]
+    pub fn bytes_after_varint(&self, number: u32) -> u64 {
+        self.0.retained_bytes_with(number, &Value::Varint(0))
+    }
+
+    /// The message's heap-budget size once `number` holds `text`.
+    #[must_use]
+    #[wasm_bindgen(js_name = bytesAfterString)]
+    pub fn bytes_after_string(&self, number: u32, text: &str) -> u64 {
+        self.0
+            .retained_bytes_with(number, &Value::Bytes(text.as_bytes().to_vec()))
+    }
+
     #[must_use]
     pub fn has(&self, number: u32) -> bool {
         self.0.field(number).is_some()

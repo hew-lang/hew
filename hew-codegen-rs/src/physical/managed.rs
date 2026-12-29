@@ -270,10 +270,6 @@ fn runtime_managed_visit(ty: &ResolvedTy, shape: &Shape) -> Option<&'static str>
             kind: Provider::Encoding(hew_types::BuiltinType::TomlValue),
             ..
         } => Some("hew_managed_visit_toml"),
-        Shape::Provider {
-            kind: Provider::Opaque,
-            ..
-        } => Some("hew_managed_visit_opaque"),
         _ => None,
     }
 }

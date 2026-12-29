@@ -3512,6 +3512,20 @@ impl NativeAttachment {
         .unwrap_or(false)
     }
 
+    /// The most one read of at most `buffer` bytes should take for this
+    /// destination, whose account is charged for each delivered chunk.
+    #[must_use]
+    pub fn read_limit(&self, buffer: usize) -> usize {
+        let owner = crate::lifetime::live_actors::with_live_incarnation(self.incarnation, |pin| {
+            pin.actor()
+                .native
+                .as_ref()
+                .and_then(|native| native.cleanup.value_owner.clone())
+        })
+        .flatten();
+        crate::owned_value_budget::read_limit(owner.as_ref(), buffer)
+    }
+
     /// The adapter owns any allocations it makes, including refused messages.
     #[must_use]
     pub fn deliver(&self, bytes: &[u8]) -> i32 {

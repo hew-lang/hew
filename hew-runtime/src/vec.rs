@@ -428,6 +428,10 @@ unsafe fn validate_bitcopy_layout_operation(v: *const HewVec, layout: *const Hew
 
 /// Create a new `HewVec` with the given element size.
 ///
+/// The vector has no element descriptor, so a `#[max_heap]` actor that
+/// receives it traps with `HeapExceeded`; use
+/// [`hew_vec_new_with_elem_layout`] for a vector Hew code may hold.
+///
 /// # Safety
 ///
 /// The returned pointer must eventually be freed with [`hew_vec_free`].
@@ -465,17 +469,12 @@ pub unsafe extern "C" fn hew_vec_new_with_elem_size(elem_size: i64) -> *mut HewV
     }
 }
 
-/// Typed runtime producers use the same descriptor and aligned-buffer protocol
-/// as generated vectors. No conversion or element copy is needed on return.
-unsafe fn new_typed_vec<T>(ownership_kind: HewTypeOwnershipKind) -> *mut HewVec {
-    let layout = HewTypeLayout {
-        size: core::mem::size_of::<T>(),
-        align: core::mem::align_of::<T>(),
-        ownership_kind,
-    };
-    // SAFETY: callers select Plain or String for the corresponding concrete T;
-    // the constructor copies this descriptor before returning.
-    unsafe { hew_vec_new_with_layout(&raw const layout) }
+/// Typed runtime producers install the canonical element descriptor, so a
+/// bounded actor can charge, copy and release what they return like any
+/// generated vector.
+unsafe fn new_typed_vec(layout: &'static HewValueLayout) -> *mut HewVec {
+    // SAFETY: each caller passes the static descriptor of its element type.
+    unsafe { hew_vec_new_with_elem_layout(layout) }
 }
 
 /// Create a new `HewVec` for `i32` elements.
@@ -486,7 +485,7 @@ unsafe fn new_typed_vec<T>(ownership_kind: HewTypeOwnershipKind) -> *mut HewVec 
 #[no_mangle]
 pub unsafe extern "C" fn hew_vec_new() -> *mut HewVec {
     // SAFETY: this typed ABI fixes the element size, alignment and ownership.
-    unsafe { new_typed_vec::<i32>(HewTypeOwnershipKind::Plain) }
+    unsafe { new_typed_vec(&crate::layout_intrinsics::hew_layout_val_i32) }
 }
 
 /// Create a new `HewVec` for managed string handle elements.
@@ -515,7 +514,7 @@ pub unsafe extern "C" fn hew_vec_new_str() -> *mut HewVec {
 #[no_mangle]
 pub unsafe extern "C" fn hew_vec_new_i64() -> *mut HewVec {
     // SAFETY: this typed ABI fixes the element size, alignment and ownership.
-    unsafe { new_typed_vec::<i64>(HewTypeOwnershipKind::Plain) }
+    unsafe { new_typed_vec(&crate::layout_intrinsics::hew_layout_val_i64) }
 }
 
 /// Create a new `HewVec` for `f64` elements.
@@ -526,7 +525,7 @@ pub unsafe extern "C" fn hew_vec_new_i64() -> *mut HewVec {
 #[no_mangle]
 pub unsafe extern "C" fn hew_vec_new_f64() -> *mut HewVec {
     // SAFETY: this typed ABI fixes the element size, alignment and ownership.
-    unsafe { new_typed_vec::<f64>(HewTypeOwnershipKind::Plain) }
+    unsafe { new_typed_vec(&crate::layout_intrinsics::hew_layout_val_f64) }
 }
 
 /// Create a `HewVec` of i32 elements from raw byte data, widening each `u8` to `i32`.

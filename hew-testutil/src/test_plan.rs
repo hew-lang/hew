@@ -506,7 +506,7 @@ impl Plan {
         } else if self.filters.is_empty() {
             "none()".to_owned()
         } else {
-            self.selected()
+            format!("{} | {LIVE_HOST}", self.selected())
         };
         if self.runs(WasmHost) {
             programs.push_str(" | binary_id(hew-cli::wasi_run_e2e)");
@@ -526,6 +526,10 @@ fn owner(path: &str) -> &str {
 /// The side modules under Node, which [`Lane::WasmHost`] runs. No filterset
 /// here may contain `$`, because Make would expand it.
 const NODE_HOST: &str = r"test(/^wasi_manifest_shard_\d+::host_/)";
+
+/// The worker that the tests of `hew eval` and of native sessions start. Nextest
+/// archives a crate's programs only with one of the crate's test programs.
+const LIVE_HOST: &str = "binary_id(hew-live::bin/hew-live-host)";
 
 /// Everything `proofs/runtime_protocols/run_shard.py` checks, apart from the
 /// runtime files that the proofs include by path.
@@ -702,7 +706,8 @@ mod tests {
     fn the_archive_holds_every_selected_program() {
         assert_eq!(
             Plan::for_paths(["hew-cli/tests/await_e2e.rs"]).archive(),
-            "((binary_id(hew-cli::await_e2e))) - package(hew-wasm)"
+            "((binary_id(hew-cli::await_e2e)) | binary_id(hew-live::bin/hew-live-host)) \
+             - package(hew-wasm)"
         );
         assert_eq!(
             Plan::for_paths(["hew-wasm-host/index.js"]).archive(),

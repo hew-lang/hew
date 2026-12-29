@@ -374,6 +374,7 @@ impl Driver {
         unsafe {
             if self.state.is_null() {
                 let start = self.prepare_start(execution);
+                let _turn_code = crate::turn_poll::TurnCode::open(None);
                 self.frame = (start.invoke)(
                     start.environment,
                     start.arguments,

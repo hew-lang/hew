@@ -1346,6 +1346,7 @@ pub unsafe extern "C-unwind" fn hew_cont_resume(handle: *mut c_void) {
     if handle.is_null() {
         return;
     }
+    let _turn_code = crate::turn_poll::TurnCode::open(None);
     // SAFETY: handle is a live, suspended coroutine frame per the fn contract.
     unsafe { coro_resume(handle) };
 }

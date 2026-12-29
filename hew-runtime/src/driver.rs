@@ -555,12 +555,14 @@ fn run_participant(participant: Participant) {
             // SAFETY: the entry's queue reference keeps the actor live.
             let background = unsafe { &*actor }.is_background();
             (
-                run_on_its_own(|| crate::fiber::run_turn(move || activate_queued_actor(actor))),
+                run_on_its_own(|| {
+                    crate::fiber::run_turn(move |base| activate_queued_actor(actor, Some(base)))
+                }),
                 background,
             )
         }
         Participant::Task(task) => (
-            run_on_its_own(|| crate::fiber::run_turn(move || task.poll())),
+            run_on_its_own(|| crate::fiber::run_turn(move |_| task.poll())),
             false,
         ),
         Participant::Parked { ticket, background } => {

@@ -55,6 +55,11 @@ def main() -> int:
             r'BINARYEN_VERSION:\s*"?([^"\s]+)"?',
             pins["BINARYEN_VERSION"],
         ),
+        (
+            "rust nightly",
+            r"\btoolchain:\s*(nightly\S*)",
+            pins["RUST_NIGHTLY"],
+        ),
         ("nextest", r"\bnextest@([0-9][^\s,\"']*)", pins["NEXTEST_VERSION"]),
         ("node-version", r'node-version:\s*"?([0-9]+)', node_major),
         (

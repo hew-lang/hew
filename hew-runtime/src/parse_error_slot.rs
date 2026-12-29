@@ -44,7 +44,7 @@
 
 use std::collections::HashMap;
 
-use crate::lifetime::PoisonSafe;
+use crate::runtime_sync::InlineMutex;
 
 // ── Error-kind discriminant ──────────────────────────────────────────────────
 
@@ -97,25 +97,27 @@ pub(crate) struct ErrorSlotValue {
 /// Actor-owned per-error-kind slot table embedded on [`crate::actor::HewActor`].
 ///
 /// Lazily initialized (`None` until an actor records its first error) so
-/// error-free actors incur zero heap allocation. Wrapped in [`PoisonSafe`] so
-/// `HewActor: Sync` remains sound under concurrent inspection or teardown.
+/// error-free actors incur zero heap allocation. The lock keeps its state
+/// inline, so taking it allocates nothing on any target, and keeps
+/// `HewActor: Sync` sound under concurrent inspection or teardown.
 #[derive(Debug)]
 pub(crate) struct ActorParseErrors {
-    slots: PoisonSafe<Option<HashMap<ErrorSlotKind, ErrorSlotValue>>>,
+    slots: InlineMutex<Option<HashMap<ErrorSlotKind, ErrorSlotValue>>>,
 }
 
 impl ActorParseErrors {
     /// Construct an empty, unallocated error slot table.
     pub(crate) const fn new() -> Self {
         Self {
-            slots: PoisonSafe::new(None),
+            slots: InlineMutex::new(None),
         }
     }
 
     fn set(&self, kind: ErrorSlotKind, value: ErrorSlotValue) {
-        self.slots.access(|guard| {
-            guard.get_or_insert_with(HashMap::new).insert(kind, value);
-        });
+        self.slots
+            .lock()
+            .get_or_insert_with(HashMap::new)
+            .insert(kind, value);
     }
 
     fn read<T>(
@@ -123,23 +125,18 @@ impl ActorParseErrors {
         kind: ErrorSlotKind,
         project: impl FnOnce(&ErrorSlotValue) -> T,
     ) -> Option<T> {
-        self.slots
-            .access(|slots| slots.as_ref()?.get(&kind).map(project))
+        self.slots.lock().as_ref()?.get(&kind).map(project)
     }
 
     fn clear(&self, kind: ErrorSlotKind) {
-        self.slots.access(|guard| {
-            if let Some(map) = guard.as_mut() {
-                map.remove(&kind);
-            }
-        });
+        if let Some(map) = self.slots.lock().as_mut() {
+            map.remove(&kind);
+        }
     }
 
     /// Release all recorded error entries for this actor.
     pub(crate) fn clear_all(&self) {
-        self.slots.access(|guard| {
-            *guard = None;
-        });
+        *self.slots.lock() = None;
     }
 }
 

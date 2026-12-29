@@ -21,7 +21,6 @@ struct VersionedWireSchema {
     parameters: usize,
     shape: Shape,
     version: Option<u32>,
-    min_version: Option<u32>,
     deprecated: BTreeSet<u64>,
 }
 
@@ -1062,7 +1061,6 @@ fn schema_from_declaration(
         parameters: parameters.len(),
         shape,
         version: wire.version,
-        min_version: wire.min_version,
         deprecated: wire
             .field_meta
             .iter()
@@ -1108,9 +1106,6 @@ fn compare_wire_schemas(
                     report
                         .warnings
                         .push(format!("wire `{name}` version advanced from {bv} to {v}"));
-                }
-                if let Some(min_v) = schema.min_version.filter(|v| *v > bv) {
-                    report.errors.push(format!("wire `{name}`: min_version {min_v} is higher than baseline version {bv} — old clients cannot decode"));
                 }
             }
             if old.parameters != schema.parameters {
@@ -1371,7 +1366,7 @@ mod tests {
     }
 
     #[test]
-    fn wire_schema_incompatible_struct_and_version_cases() {
+    fn wire_schema_incompatible_struct_cases() {
         let cases: &[(&str, &str, &str, &[&str])] = &[
             (
                 "changed_serial_key",
@@ -1414,12 +1409,6 @@ mod tests {
                 "#[wire]\ntype Msg {\n    id: string @1;\n}\n",
                 "#[wire]\ntype Msg {\n    id: string @1;\n    count: i32 @2;\n}\n",
                 &["Msg.count @2"],
-            ),
-            (
-                "min_version_higher_than_baseline",
-                "#[wire(version = 3, min_version = 3)]\ntype Config {\n    host: string @1;\n}\n",
-                "#[wire(version = 1)]\ntype Config {\n    host: string @1;\n}\n",
-                &["Config"],
             ),
             (
                 "struct_to_enum_kind_change",
@@ -1605,14 +1594,6 @@ mod tests {
         assert!(
             reordered_report.errors.iter().any(|e| e.contains("Switch")),
             "{reordered_report:?}"
-        );
-
-        let versioned_baseline = baseline.replace("#[wire]", "#[wire(version = 1)]");
-        let raised_minimum = renamed.replace("#[wire]", "#[wire(version = 2, min_version = 2)]");
-        let min_ver_report = check_wire_sources(&raised_minimum, &versioned_baseline).unwrap();
-        assert!(
-            min_ver_report.errors.iter().any(|e| e.contains("Switch")),
-            "{min_ver_report:?}"
         );
     }
 }

@@ -1,0 +1,43 @@
+[[case]]
+id = "recursive-equality-deep"
+intent = "Derived equality and hashing of values nested up to 150,000 deep through vectors, maps and sets take no stack for each level, on the main stack and an actor's, and authored Eq methods inside them run in field order until the first difference."
+source = "cases/recursive-equality-deep.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 120
+engines = ["threads", "wasi", "vm"]
+vm_step_budget = 1_000_000_000
+
+[case.expected]
+stdout = """
+true
+false
+false
+true
+false
+true
+false
+true
+false
+true
+false
+1=1
+2=2
+3=3
+4=4
+5=5
+6=6
+true
+1=1
+2=2
+3=3
+4=4
+5=5
+6=7
+false
+1=1
+2=2
+3=8
+false
+true
+"""
+exit = 0

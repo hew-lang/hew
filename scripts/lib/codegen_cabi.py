@@ -68,6 +68,7 @@ RECORDS = {
     "timestamp": ("hew-cabi/src/time.rs", "HewTimestamp"),
     "trait_object": ("hew-runtime/src/trait_object.rs", "HewTraitObject"),
     "value_layout": ("hew-cabi/src/value.rs", "HewValueLayout"),
+    "value_frame": ("hew-runtime/src/value_walk.rs", "HewValueFrame"),
     "vector_header": ("hew-cabi/src/vec.rs", "HewVec"),
     "vtable": ("hew-runtime/src/trait_object.rs", "HewVtable"),
     "wire_member": ("hew-codec/src/table.rs", "Member"),

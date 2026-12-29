@@ -900,6 +900,44 @@ pub mod trait_object {
     pub const VTABLE: u32 = 1;
 }
 
+/// Runtime `HewValueFrame` record.
+pub mod value_frame {
+    use super::{FieldKind, Record};
+
+    /// Field names and carriers in C declaration order.
+    #[rustfmt::skip]
+    pub const RECORD: Record = Record::new("HewValueFrame", &[
+        ("step", FieldKind::Pointer),
+        ("left", FieldKind::Pointer),
+        ("right", FieldKind::Pointer),
+        ("resume", FieldKind::I32),
+        ("index", FieldKind::I64),
+        ("hash", FieldKind::I64),
+        ("cursor", FieldKind::Pointer),
+        ("probe", FieldKind::Pointer),
+        ("entry", FieldKind::Pointer),
+    ]);
+
+    /// Index of `step`.
+    pub const STEP: u32 = 0;
+    /// Index of `left`.
+    pub const LEFT: u32 = 1;
+    /// Index of `right`.
+    pub const RIGHT: u32 = 2;
+    /// Index of `resume`.
+    pub const RESUME: u32 = 3;
+    /// Index of `index`.
+    pub const INDEX: u32 = 4;
+    /// Index of `hash`.
+    pub const HASH: u32 = 5;
+    /// Index of `cursor`.
+    pub const CURSOR: u32 = 6;
+    /// Index of `probe`.
+    pub const PROBE: u32 = 7;
+    /// Index of `entry`.
+    pub const ENTRY: u32 = 8;
+}
+
 /// Runtime `HewValueLayout` record.
 pub mod value_layout {
     use super::{FieldKind, Record};
@@ -1084,6 +1122,7 @@ pub const RECORDS: &[Record] = &[
     tls_read_result::RECORD,
     tls_write_result::RECORD,
     trait_object::RECORD,
+    value_frame::RECORD,
     value_layout::RECORD,
     vector_header::RECORD,
     vtable::RECORD,

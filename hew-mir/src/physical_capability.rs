@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hew_types::{ResolvedTy, ValueCapability, ValueMethodPlan};
 
@@ -62,10 +62,10 @@ pub(super) fn callees(
     module: &PhysicalModule,
     ty: &ResolvedTy,
     capability: ValueCapability,
-) -> Result<std::collections::BTreeSet<hew_sir::CallableId>, PhysicalError> {
+) -> Result<BTreeSet<hew_sir::CallableId>, PhysicalError> {
     let mut pending = vec![(ty, capability)];
-    let mut seen = std::collections::BTreeSet::new();
-    let mut callees = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut callees = BTreeSet::new();
     while let Some((ty, capability)) = pending.pop() {
         if !seen.insert((ty, capability)) {
             continue;
@@ -159,6 +159,66 @@ pub(super) fn verify(module: &PhysicalModule) -> Result<(), PhysicalError> {
         }
     }
     Ok(())
+}
+
+impl PhysicalModule {
+    /// Value operations that can reach themselves through their components, so
+    /// a value can nest them to any depth. Anything that reaches one of these
+    /// counts too: it can join their walk. A resumable operation keeps its own
+    /// frame and is left out.
+    ///
+    /// # Errors
+    /// Refuses a derived operation whose recipe belongs to another type.
+    pub fn recursive_value_operations(
+        &self,
+    ) -> Result<BTreeSet<(ResolvedTy, ValueCapability)>, PhysicalError> {
+        let mut graph = BTreeMap::new();
+        for ((ty, capability), plan) in &self.value_capabilities {
+            if plan.is_resumable {
+                continue;
+            }
+            let demands = match plan.method {
+                PhysicalValueMethod::User(_) => BTreeSet::new(),
+                method => derived_demands(self, ty, method, *capability)?
+                    .into_iter()
+                    .collect(),
+            };
+            graph.insert((ty, *capability), demands);
+        }
+        Ok(reaching_cycles(&graph)
+            .into_iter()
+            .map(|(ty, capability)| (ty.clone(), capability))
+            .collect())
+    }
+}
+
+/// The nodes from which a path never has to end.
+pub(super) fn reaching_cycles<K: Ord + Copy>(graph: &BTreeMap<K, BTreeSet<K>>) -> BTreeSet<K> {
+    let mut waiting = BTreeMap::new();
+    let mut dependents = BTreeMap::<_, Vec<_>>::new();
+    for (node, demands) in graph {
+        waiting.insert(*node, demands.len());
+        for demand in demands {
+            dependents.entry(*demand).or_default().push(*node);
+        }
+    }
+    // Peel off nodes whose demands all end. What is left does not.
+    let mut finite: Vec<_> = waiting
+        .iter()
+        .filter_map(|(node, count)| (*count == 0).then_some(*node))
+        .collect();
+    while let Some(node) = finite.pop() {
+        waiting.remove(&node);
+        for dependent in dependents.remove(&node).into_iter().flatten() {
+            if let Some(count) = waiting.get_mut(&dependent) {
+                *count -= 1;
+                if *count == 0 {
+                    finite.push(dependent);
+                }
+            }
+        }
+    }
+    waiting.into_keys().collect()
 }
 
 /// The selected operations a structural capability invokes: its components'

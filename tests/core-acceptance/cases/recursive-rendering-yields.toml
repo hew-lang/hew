@@ -1,0 +1,15 @@
+[[case]]
+id = "recursive-rendering-yields"
+intent = "An actor rendering a recursive value whose authored Display method is slow gives up the only worker while it renders."
+source = "cases/recursive-rendering-yields.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads"]
+workers = [1]
+
+[case.expected]
+stdout = """
+tick
+Node { slow: [], rest: [Node { slow: [slow], rest: [] }] }
+"""
+exit = 0

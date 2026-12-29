@@ -1187,6 +1187,10 @@ struct ChildSupervisorEscalation {
     /// The escalated crash record. The escalation TRANSFERS ownership; this
     /// parent's ruling — not the send — settles it.
     fault_record: u64,
+    /// Whether the escalating role is `temporary`: the program declared it
+    /// stays down, so a parent that cannot rule on the escalation, because it
+    /// is stopping or the role's stop was requested, accepts it (rule 6).
+    declared: bool,
 }
 
 #[repr(C)]
@@ -1213,6 +1217,20 @@ impl ConstructionEvent {
             Self::Stopped(_) => 0,
             Self::Delayed(event) => event.fault_record,
         })
+    }
+
+    /// Settle the record of an event no supervisor will rule on. A crash the
+    /// program's own policy leaves down is accepted, as its delivery would
+    /// have ruled; any other fault stays unrecovered.
+    fn discard(self) {
+        let ruling = match self {
+            Self::Actor(ChildEvent { declared: true, .. })
+            | Self::Escalated(ChildSupervisorEscalation { declared: true, .. }) => {
+                FaultRuling::Accepted
+            }
+            _ => FaultRuling::Unrecovered,
+        };
+        crate::exit_status::settle_supervised_fault(self.record(), ruling);
     }
 
     /// The caller keeps the parent actor live through mailbox admission.
@@ -1315,10 +1333,7 @@ unsafe fn flush_construction_events(sup: *mut HewSupervisor, target: *mut HewAct
         for event in events {
             // SAFETY: start retains the parent and its initialized dispatch actor.
             if unsafe { (*sup).cancelled.load(Ordering::Acquire) || !event.send(target) } {
-                crate::exit_status::settle_supervised_fault(
-                    event.record(),
-                    FaultRuling::Unrecovered,
-                );
+                event.discard();
             }
         }
     }
@@ -1464,6 +1479,14 @@ impl SupervisorRoster {
         index
     }
 
+    /// Whether nested role `index` is declared `temporary`.
+    fn nested_is_temporary(&self, index: usize) -> bool {
+        self.child_supervisor_specs
+            .get(index)
+            .and_then(Option::as_ref)
+            .is_some_and(|spec| spec.restart_policy == RESTART_TEMPORARY)
+    }
+
     /// Publish `child` as the current incarnation of nested role `index`.
     ///
     /// # Safety
@@ -1553,6 +1576,10 @@ pub struct HewSupervisor {
     parent: *mut HewSupervisor,
     /// Index of this supervisor in parent's `child_supervisors` vec.
     index_in_parent: usize,
+    /// Whether the role this supervisor holds in its parent is `temporary`,
+    /// recorded when the parent adopts it so that a ruling made while the
+    /// parent detaches or tears down the subtree never reads the parent.
+    holds_temporary_role: AtomicBool,
 
     /// Completed restart cycles for Rust test observers and
     /// `hew_supervisor_get_child_wait`. Native role observers use retained
@@ -1569,6 +1596,10 @@ pub struct HewSupervisor {
 impl HewSupervisor {
     pub(crate) fn self_actor(&self) -> *mut HewActor {
         self.self_actor
+    }
+
+    pub(crate) fn token(&self) -> crate::lifetime::local_handles::HewLocalPidId {
+        self.local_pid_id
     }
 }
 
@@ -2364,6 +2395,7 @@ fn escalate_to_parent(sup: *mut HewSupervisor, record: FaultRecord) -> bool {
         // SAFETY: the child remains live throughout escalation.
         child_token: unsafe { (*sup).local_pid_id },
         fault_record: record.as_raw(),
+        declared: escalation_is_declared(sup),
         exit_state: HewActorState::Crashed as c_int,
         // Child-supervisor escalation: no single trap code applies to the
         // subtree-restart-budget exhaustion that triggered this escalation.
@@ -2835,7 +2867,12 @@ pub(super) unsafe fn cancel_armed_restart(sup: *mut HewSupervisor, slot: Slot) {
         // A member may have retired since the request was ruled.
         owner.book.read(|roles| {
             roles.get(slot)?;
-            Some(roster.child_specs.get(slot.index as usize)?.identity)
+            if slot.nested {
+                let spec = roster.child_supervisor_specs.get(slot.index as usize)?;
+                Some(spec.as_ref()?.identity)
+            } else {
+                Some(roster.child_specs.get(slot.index as usize)?.identity)
+            }
         })
     };
     if let Some(identity) = identity {
@@ -2845,22 +2882,32 @@ pub(super) unsafe fn cancel_armed_restart(sup: *mut HewSupervisor, slot: Slot) {
     }
 }
 
-/// Write `event` to the actor role whose spec has `identity`, if it is still
-/// declared.
+/// Write `event` to the actor or nested supervisor role whose spec has
+/// `identity`, if it is still declared. A request the role held for this
+/// ruling is applied with it: a stop that met the crash before its restart
+/// delay was armed cancels that restart.
 pub(super) fn rule_spec(sup: *mut HewSupervisor, identity: u64, event: role_book::Event) {
     // SAFETY: callers keep `sup` live; roster then book.
     let roster = unsafe { &(*sup).roster }.lock_or_recover();
-    if let Some(index) = roster
+    let slot = roster
         .child_specs
         .iter()
         .position(|candidate| candidate.identity == identity)
-    {
-        // SAFETY: as above.
-        unsafe { &(*sup).book }.write(
-            role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX)),
-            event,
-        );
-    }
+        .map(|index| role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX)))
+        .or_else(|| {
+            roster
+                .child_supervisor_specs
+                .iter()
+                .position(|spec| spec.as_ref().is_some_and(|spec| spec.identity == identity))
+                .map(|index| role_book::Slot::nested(u32::try_from(index).unwrap_or(u32::MAX)))
+        });
+    let Some(slot) = slot else {
+        return;
+    };
+    // SAFETY: as above.
+    let effects = unsafe { &(*sup).book }.write(slot, event);
+    drop(roster);
+    role::apply_effects(sup, slot, effects);
 }
 
 /// Attach admission to the same end the role observes before exposing the actor.
@@ -3000,27 +3047,72 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
     notify_restart(sup);
     // SAFETY: callers keep the supervisor allocation live through escalation.
     if unsafe { (*sup).parent.is_null() } {
-        // A token-owned root has no parent to retire it, so it starts its own
-        // teardown, as `stop(sup)` would. Otherwise nothing closes the tree
-        // before process shutdown, and `stopped(sup)` and the final drain
-        // wait on each other. A raw-ABI owner still holds the pointer and
-        // releases it with `hew_supervisor_stop`.
-        // SAFETY: callers keep the allocation live for these scalar reads.
-        let (token_owned, token) = unsafe { ((*sup).token_owned, (*sup).local_pid_id) };
-        if token_owned {
-            let _ = stop_local_supervisor(token);
-            // A failed top-level tree is a failed program (HEW-SPEC-2026
-            // §5.9.2): it asks to stop, as a failed `main` does.
-            if !stop_requested {
-                crate::program_end::request_for_failed_tree();
+        // A supervisor detached from a `temporary` role is stopped by the
+        // parent that detached it, and its give-up was declared: it neither
+        // stops itself nor fails the program.
+        if !escalation_is_declared(sup) {
+            // A token-owned root has no parent to retire it, so it starts its
+            // own teardown, as `stop(sup)` would. Otherwise nothing closes the
+            // tree before process shutdown, and `stopped(sup)` and the final
+            // drain wait on each other. A raw-ABI owner still holds the
+            // pointer and releases it with `hew_supervisor_stop`.
+            // SAFETY: callers keep the allocation live for these scalar reads.
+            let (token_owned, token) = unsafe { ((*sup).token_owned, (*sup).local_pid_id) };
+            if token_owned {
+                let _ = stop_local_supervisor(token);
+                // A failed top-level tree is a failed program (HEW-SPEC-2026
+                // §5.9.2): it asks to stop, as a failed `main` does.
+                if !stop_requested {
+                    crate::program_end::request_for_failed_tree();
+                }
             }
         }
-        return FaultRuling::Unrecovered;
+        return escalation_ruling(sup, false);
     }
-    if escalate_to_parent(sup, record) {
+    escalation_ruling(sup, escalate_to_parent(sup, record))
+}
+
+/// The ruling on `sup`'s escalation, which a parent took when `delivered`.
+/// One that no parent took is accepted when `sup`'s role was declared to stay
+/// down, as that parent's ruling would have been, and is otherwise
+/// unrecovered.
+fn escalation_ruling(sup: *mut HewSupervisor, delivered: bool) -> FaultRuling {
+    if delivered {
         FaultRuling::Escalated
+    } else if escalation_is_declared(sup) {
+        FaultRuling::Accepted
     } else {
         FaultRuling::Unrecovered
+    }
+}
+
+/// Whether `sup` holds a `temporary` role, which the program declared never
+/// comes back. Recorded at adoption, so it holds after a detach too.
+pub(super) fn escalation_is_declared(sup: *mut HewSupervisor) -> bool {
+    // SAFETY: callers keep `sup` live; the flag is its own atomic field.
+    unsafe { (*sup).holds_temporary_role.load(Ordering::Acquire) }
+}
+
+/// Make `parent` the owner of `child`'s role `index`, and record whether that
+/// role is `temporary`.
+///
+/// # Safety
+///
+/// Both are live, and the caller holds `parent`'s roster, from which it read
+/// `temporary`, so no other adoption of `child` races this one.
+pub(super) unsafe fn adopt_nested_edge(
+    child: *mut HewSupervisor,
+    parent: *mut HewSupervisor,
+    index: usize,
+    temporary: bool,
+) {
+    // SAFETY: forwarded from this function's contract.
+    unsafe {
+        (*child)
+            .holds_temporary_role
+            .store(temporary, Ordering::Release);
+        (*child).parent = parent;
+        (*child).index_in_parent = index;
     }
 }
 
@@ -3068,6 +3160,8 @@ pub(crate) mod order_hooks;
 mod restart;
 mod role;
 mod role_book;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod temporary_role_order_tests;
 pub(crate) use role_book::{Event, Occupant, RoleBook, RoleView, Slot, TreeEnd};
 pub(crate) mod roots;
 mod teardown;

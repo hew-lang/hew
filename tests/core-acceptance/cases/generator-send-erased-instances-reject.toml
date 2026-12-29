@@ -1,0 +1,22 @@
+[[case]]
+id = "generator-send-erased-instances-reject"
+intent = "A generic impl method that a trait object's table instantiates over an Rc cannot send a generator holding it, whether the coercion is direct, recursive or made by a generic function."
+source = "cases/generator-send-erased-instances-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 26
+column = 18
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 35
+column = 18
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 48
+column = 18

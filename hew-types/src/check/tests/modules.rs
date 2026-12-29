@@ -22,8 +22,8 @@ pub fn total(value: Count) -> Total {
 }
 ";
     for output in [
-        check_source(source),
-        check_source_in_module(source, vec!["counts".to_string()]),
+        Box::new(check_source(source)),
+        Box::new(check_source_in_module(source, vec!["counts".to_string()])),
     ] {
         assert!(output.errors.is_empty(), "{:#?}", output.errors);
     }

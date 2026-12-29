@@ -309,6 +309,16 @@ impl Checker {
                             }
                         }
                         for capture in &non_send_captures {
+                            // A generator whose frame holds a type parameter
+                            // is Send or not in each instance of this body.
+                            if capture.contains_generator() && capture.has_type_parameters() {
+                                self.record_send_obligation(
+                                    capture,
+                                    span,
+                                    &[super::effects::SendOperand::Type],
+                                );
+                                continue;
+                            }
                             self.report_non_send(
                                 capture,
                                 span,
@@ -486,13 +496,14 @@ impl Checker {
                     self.current_module_idx,
                 ));
                 self.record_constructed_effect_body(&effect_body);
+                self.record_expression_owner(&SpanKey::in_module(span, self.current_module_idx));
                 self.effect_graph
                     .bodies
                     .entry(effect_body.clone())
                     .or_default();
                 let previous_effect_body =
                     self.effect_graph.current_body.replace(effect_body.clone());
-                let capture_scope = self.begin_generator_captures();
+                let capture_scope = self.begin_generator_captures(false);
                 self.env.enter_initialization_boundary();
                 let body_ty = self.check_block(body, None);
                 self.env.exit_initialization_boundary();

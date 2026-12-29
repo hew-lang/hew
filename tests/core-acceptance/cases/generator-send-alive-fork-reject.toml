@@ -1,0 +1,87 @@
+[[case]]
+id = "generator-send-alive-fork-reject"
+intent = "Every value alive at a yield counts when a fork task takes the generator."
+source = "cases/generator-send-alive-fork-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 212
+column = 24
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 217
+column = 26
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 222
+column = 25
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 227
+column = 24
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 232
+column = 26
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 237
+column = 26
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 242
+column = 30
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 247
+column = 27
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 252
+column = 24
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 257
+column = 24
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 262
+column = 25
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 267
+column = 27
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 272
+column = 23
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 277
+column = 29
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 282
+column = 25
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 287
+column = 23

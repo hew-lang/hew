@@ -1,0 +1,48 @@
+// The recursive call builds an instance whose generator holds an Rc, and
+// the task that drains it would share that Rc with the caller.
+fn drain<G: Iterator<Item = i64> + Send>(consume g: G) {
+    let t = fork {
+        var g = g;
+        while let .Some(v) = g.next() {
+            println(f"task sees count {v}");
+        }
+    };
+    let _ = await t;
+}
+
+trait Count {
+    fn count(self) -> i64;
+}
+
+type Plain {
+    n: i64;
+}
+
+type Shared {
+    r: Rc<i64>;
+}
+
+impl Count for Plain {
+    fn count(self) -> i64 {
+        self.n
+    }
+}
+
+impl Count for Shared {
+    fn count(self) -> i64 {
+        self.r.strong_count()
+    }
+}
+
+fn walk<T: Count>(consume x: T, n: i64) {
+    drain(gen { yield x.count(); });
+    if n > 0 {
+        let r = Rc.new(7);
+        walk(Shared { r: r.clone() }, n - 1);
+        println(f"caller count {r.strong_count()}");
+    }
+}
+
+fn main() {
+    walk(Plain { n: 0 }, 1);
+}

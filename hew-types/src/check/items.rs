@@ -1281,7 +1281,7 @@ impl Checker {
     /// written; a `-> Result<T, E>` return is a value the body produces.
     fn check_function_block(&mut self, fd: &FnDecl, block_expected: Option<&Ty>) -> Ty {
         let generator_captures =
-            (fd.is_generator && !self.in_receive_fn).then(|| self.begin_generator_captures());
+            (fd.is_generator && !self.in_receive_fn).then(|| self.begin_generator_captures(true));
         let actual = self.check_block(&fd.body, block_expected);
         if let (Some(previous), Some(declaration)) = (generator_captures, self.checking_declaration)
         {

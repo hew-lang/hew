@@ -69,6 +69,62 @@
   manifests and checksums each installed registry package on every build. On
   Windows, a path dependency copied instead of linked may no longer hold a
   symbolic link or junction.
+- A generator is `Send` only if every value alive at a `yield` is, a binding
+  moved away earlier in its scope included, and so is the first value of a
+  `_`-prefixed name that the same scope binds again; declare that value in
+  an inner block. Generic recursion is checked
+  for `Send` and waiting in every instance it builds; when the instances
+  cannot all be listed, the call is refused.
+- A generic function that forks a block over a generator holding a value of
+  its type parameter, as in `fork { g.next() }`, is refused in each instance
+  whose type is not `Send`, such as an `Rc`. It compiled before.
+- A generic function whose recursion passes its type arguments on in many
+  orders, each call with fresh copies, is refused with
+  `E_LIMIT_SPECIALIZATION` once one function has more than 4,096 instances
+  to check. Release candidate 1 ran out of memory on most such programs and
+  accepted a few; 0.14.0 accepted them without checking every instance.
+  Keep the arguments in one order at each recursive call, or move them
+  instead of passing copies such as `a.clone()`.
+
+### Fixed
+
+- A generic function that calls itself with a type that is not `Send` can no
+  longer send a generator, or start a task over one, that holds a value of
+  that type. Every instance the recursion builds is checked, through one
+  function, two, a closure or a trait method, and so is a callback passed
+  where a `fn[nowait]` is expected.
+- A generic impl method that a trait object's table holds is checked for
+  `Send` and waiting in the instance each coercion builds. When `Holder<T>`'s
+  `walk` sends a generator holding `x`, this coercion is refused, whether or
+  not a call names that method:
+  `let w: dyn Walk = Holder { x: Rc.new(1) };`.
+- A generic call or a coercion to `dyn Trait` inside a generator block or a
+  `gen fn` is checked in the instance that made the generator, and one inside
+  a trait's default method in each impl that inherits it. A generic call in
+  a generator block over `Send` types was refused with "captured `T` is not
+  proven Send". A default
+  method that erases its receiver, as in `let d: dyn Walk = Holder { x: self };`,
+  compiles; the compiler used to stop with an internal error.
+- A closure passed as `fn[send, once]`, and a lambda actor, can capture a
+  generator whose frame holds a type parameter of the enclosing function.
+  Each instance is checked on its own, so `run(5)` compiles and
+  `run(Rc.new(1))` is refused. Both were refused with "captured `T` is not
+  proven Send", and that error now names the instance's type, as in
+  `Rc<i64>`.
+- A `Send` error for a generator that a `fork` body or an actor callback
+  captures names the value alive at the `yield` and how to release it. The
+  note for a generic instance points at the call or coercion that brings in
+  the type that is not `Send`, in the file that holds it.
+- A generator that keeps a value alive at a `yield` on some path only, or in
+  a temporary of the statement around the `yield`, is no longer `Send` when
+  that value is not. The error names the binding, its type and the `yield`.
+- A recursive function that wraps its callback at each call, such as
+  `fold(n - 1, move |acc| k(acc + n))`, can be called from a `Display` impl,
+  a `close` method and a `#[nowait]` function when no callback waits. It was
+  refused as waiting.
+- A generator inside a closure or a `fork` body that takes a captured value,
+  or loops over a captured stream, compiles. The compiler used to stop with
+  an internal error.
 - A transport stream's `lines()` reports invalid UTF-8 as
   `.Err(IoError.InvalidUtf8(error))` and ends, where it used to fault.
 - Decoding a finite number past the `f32` range into `f32` is
@@ -90,6 +146,12 @@
 
 ### Fixed
 
+- The editor's rename works for a field, function or type declared in a file that
+  has not been saved yet. It was refused as changing what the name means.
+- On Windows, `path.dirname` returns `/` for a path of repeated separators such
+  as `////`, which it returned whole, and `path.join` keeps the drive when the
+  second path starts with three or more separators. Only two separators before a
+  name start a server path, and they may be `/`, `\` or one of each.
 - A set member that ends on its first turn, for example one whose `init`
   queues its own work, still reports its start. `spawn sup.set { ... }`
   returned `.Err(.Stopping(..))` for it, so a caller using `retry()` ran the
@@ -102,6 +164,51 @@
   recorded it, and a restart of such a child could
   make its supervisor give up. Every supervised child now takes its first turn
   only once its supervisor holds it.
+- A nested supervisor that gives up as soon as it starts, for example one
+  with `intensity: 0` whose child crashes on its first turn, no longer ends
+  the program. It could give up before its parent had recorded it and was then
+  treated as the root of the tree: `spawn` of the parent failed with
+  `UnknownFault (-5)`, or a restart was lost, and the program exited 1. The
+  failure now reaches the parent, which rules on it by its own policy.
+- `stop(sup.role)` settles at once when the role is a nested supervisor that
+  waits out a restart delay, or when the stop arrives before the supervisor
+  has ruled on the role's crash. The stop was held until the delay passed: the
+  subtree was built again and only then stopped, and the program exited 0
+  although the crash was never recovered.
+- A crash that the program's own policy leaves down, in a `temporary` child or
+  after a crash hook answers `GiveUp`, no longer makes the program exit 1 when
+  it arrives while its supervisor is stopping during a member start.
+- A `temporary` nested supervisor that gives up, or whose child's crash hook
+  escalates, while its parent is stopping no longer makes the program exit 1.
+  The stopping tree could not rule on the escalation, or the subtree had
+  already been detached from it, and counted it as unrecovered; it now
+  leaves the role down, as its ruling would have, on native targets and in
+  the playground.
+- A `temporary` nested supervisor that gives up now stops the children it
+  still holds and ends when its parent leaves the role down. It used to stay
+  until the parent ended, so `stopped(parent.role)` never returned and the
+  program failed with "program cannot finish".
+- When two children of a nested supervisor crash together and it gives up, the
+  program's exit status no longer depends on when the stopped supervisor hears
+  of the second crash. If that came after the parent had restarted the
+  subtree, the second crash counted as unrecovered and the program exited 1
+  with the subtree running again. The parent's ruling now answers every crash
+  of the subtree it took over, on native targets and in the playground. That
+  includes a child that crashes only while the subtree is still stopping,
+  after the parent left a `temporary` role down or a group restart stopped a
+  `temporary` nested role for good.
+- In the playground, a crash in a nested supervisor that gave up, while it
+  stops for its parent's restart or because its parent leaves a `temporary`
+  role down, names its role from that supervisor down, as a compiled program
+  does. The playground still named the parent, so its crash report differed.
+- In the playground, a parent whose restart budget is spent reports that it
+  gives up as soon as a nested supervisor escalates to it, as a compiled
+  program does. The report was missing when the program stopped the parent
+  before the nested supervisor had ended.
+- In the playground, a `transient` nested supervisor that gives up is
+  restarted by its parent, as it is in a compiled program. The playground
+  treated the give-up as a requested stop: the subtree stayed down, calls to
+  it answered `Dead`, and the program exited 1.
 - A one-way send to a full `drop_old` or `coalesce` mailbox no longer waits
   for the receiver's next dequeue after it met a parked call being admitted.
   A receiver whose next handler called the sender back could wait forever.

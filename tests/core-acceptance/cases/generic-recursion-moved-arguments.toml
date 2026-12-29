@@ -1,0 +1,10 @@
+[[case]]
+id = "generic-recursion-moved-arguments"
+intent = "A generic function that calls itself with its arguments moved on in different orders compiles and runs."
+source = "cases/generic-recursion-moved-arguments.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+[case.expected]
+stdout = "3\n"
+exit = 0

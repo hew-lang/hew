@@ -7459,12 +7459,51 @@ Each yielded owning value transfers to the consumer. The producer retains
 its other captures and any state needed for its next resume; an affine value
 cannot be used again after its owner transfers.
 
-**Sendability (normative).** A generator's inferred type is `Send` exactly
-when its captures and everything its frame holds across a `yield` are
-`Send`. Only inference or a generic parameter preserves that guarantee.
-Binding a generator, returning it from a helper, pulling an item or placing
-it in a `Vec` or `Option` preserves the inferred producer. A generator that
-captures an `Rc` stays local.
+**Sendability (normative).** A generator's inferred type is `Send` only if
+its captures and every value alive at a `yield` are `Send`. These values are
+alive at a `yield`:
+
+- each parameter of a `gen fn`;
+- each binding whose scope contains the `yield`, whether a `let`, a `var`, a
+  pattern or a loop variable introduced it;
+- the iterator of each `for` loop around the `yield`;
+- each value a `defer` registered in an enclosing block evaluated, and each
+  value a statement of an enclosing task scope evaluated;
+- each temporary of a statement that has not finished, including the
+  statements that contain the `yield`. A temporary given to a `consume`
+  parameter, a constructor or a collection stops counting when that call or
+  constructor finishes; one that a call only borrows counts until its
+  statement ends.
+
+A binding counts even when its value was moved away earlier in the same
+scope: another path can reach the `yield` with the value in place, and a
+later assignment can store one. A `_`-prefixed name can be bound again in
+the same scope; its first value counts too, since it stays in the frame until
+the scope ends. The value a `yield` produces leaves the
+frame, as in `yield Rc.new(1);`, but a binding it is read from counts like
+any other, and so do the temporaries that built it, until the statement ends.
+
+A value that is not `Send` stays out of the frame when its scope ends before
+the `yield`, in an inner block or in a helper function:
+
+```hew
+gen fn counts() -> i64 {
+    let n = {
+        let shared = Rc.new(7);
+        shared.get()
+    };
+    yield n;
+}
+```
+
+Only inference or a generic parameter preserves the guarantee. Binding a
+generator, returning it from a helper, pulling an item or placing it in a
+`Vec` or `Option` preserves the inferred producer. A generator that captures
+an `Rc` stays local. A generic function that builds a generator is checked
+for every instance the program builds, including instances a recursive call
+builds and the impl methods a coercion to `dyn Trait` puts in the object's
+table; when those instances cannot all be listed, the generator is not
+`Send`.
 
 Like a plain `fn()` (§3.8.6), a written `Generator<Y, R>` type is local-only.
 A non-generic parameter, a record field or an actor reply declared with
@@ -8003,6 +8042,8 @@ budget is also exhausted, the
 escalation propagates further up the tree. A crash below a supervisor that
 has escalated, or that a parent's group restart is stopping, is the parent's
 restart to answer: it settles with the failure that restart answers (§5.8).
+A fault in a stop hook while that subtree stops is not such a crash: it
+counts toward the exit status on its own (§5.10.3 rule 4).
 
 A stop requested of a child supervisor is not a failure, also when it
 arrives while that supervisor is restarting one of its own children: a

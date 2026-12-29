@@ -1,0 +1,83 @@
+// Generic functions that call each other without recursion, each call
+// wrapping its argument in another type. One function has about 1,500
+// instances, every one of which is checked.
+fn need<T: Send>(consume g: T) -> T { g }
+type W0<T> { v: T; }
+type W1<T> { v: T; }
+type W2<T> { v: T; }
+type W3<T> { v: T; }
+type W4<T> { v: T; }
+type W5<T> { v: T; }
+type W6<T> { v: T; }
+type W7<T> { v: T; }
+fn f0<T: Clone + Send>(x: T) -> i64 {
+    var t: i64 = 0;
+    let k = x.clone();
+    for v in need(gen { let _k = k; yield 1; }) { t += v; }
+    t += f1(x.clone());
+    t += f1(W0 { v: x.clone() });
+    t
+}
+fn f1<T: Clone + Send>(x: T) -> i64 {
+    var t: i64 = 0;
+    let k = x.clone();
+    for v in need(gen { let _k = k; yield 1; }) { t += v; }
+    t += f2(x.clone());
+    t += f2(W1 { v: x.clone() });
+    t
+}
+fn f2<T: Clone + Send>(x: T) -> i64 {
+    var t: i64 = 0;
+    let k = x.clone();
+    for v in need(gen { let _k = k; yield 1; }) { t += v; }
+    t += f3(x.clone());
+    t += f3(W2 { v: x.clone() });
+    t
+}
+fn f3<T: Clone + Send>(x: T) -> i64 {
+    var t: i64 = 0;
+    let k = x.clone();
+    for v in need(gen { let _k = k; yield 1; }) { t += v; }
+    t += f4(x.clone());
+    t += f4(W3 { v: x.clone() });
+    t
+}
+fn f4<T: Clone + Send>(x: T) -> i64 {
+    var t: i64 = 0;
+    let k = x.clone();
+    for v in need(gen { let _k = k; yield 1; }) { t += v; }
+    t += f5(x.clone());
+    t += f5(W4 { v: x.clone() });
+    t
+}
+fn f5<T: Clone + Send>(x: T) -> i64 {
+    var t: i64 = 0;
+    let k = x.clone();
+    for v in need(gen { let _k = k; yield 1; }) { t += v; }
+    t += f6(x.clone());
+    t += f6(W5 { v: x.clone() });
+    t
+}
+fn f6<T: Clone + Send>(x: T) -> i64 {
+    var t: i64 = 0;
+    let k = x.clone();
+    for v in need(gen { let _k = k; yield 1; }) { t += v; }
+    t += f7(x.clone());
+    t += f7(W6 { v: x.clone() });
+    t
+}
+fn f7<T: Clone + Send>(x: T) -> i64 {
+    var t: i64 = 0;
+    let k = x.clone();
+    for v in need(gen { let _k = k; yield 1; }) { t += v; }
+    t += f8(x.clone());
+    t += f8(W7 { v: x.clone() });
+    t
+}
+fn f8<T: Clone + Send>(x: T) -> i64 {
+    var t: i64 = 0;
+    let k = x.clone();
+    for v in need(gen { let _k = k; yield 1; }) { t += v; }
+    t
+}
+fn main() { println(f0(1)); }

@@ -44,7 +44,11 @@ unsafe fn settle_stopped_child_event(kind: HewSysMsg, data: *mut c_void, data_si
                 if data_size >= std::mem::size_of::<ChildSupervisorEscalation>() =>
             {
                 // SAFETY: the privileged system envelope has this typed size.
-                Some(unsafe { (*data.cast::<ChildSupervisorEscalation>()).fault_record })
+                let event = unsafe { &*data.cast::<ChildSupervisorEscalation>() };
+                if event.declared {
+                    ruling = FaultRuling::Accepted;
+                }
+                Some(event.fault_record)
             }
             HewSysMsg::DelayedRestart
                 if data_size >= std::mem::size_of::<DelayedRestartEvent>() =>
@@ -116,7 +120,12 @@ unsafe fn dispatch_child_supervisor_escalated(
         })
     };
     if !current || declined() {
-        crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
+        let ruling = if event.declared {
+            FaultRuling::Accepted
+        } else {
+            FaultRuling::Unrecovered
+        };
+        crate::exit_status::settle_supervised_fault(record, ruling);
         return;
     }
     // SAFETY: parent supervisor is valid for the lifetime of this dispatch.
@@ -177,10 +186,7 @@ unsafe fn defer_construction_event(
                 if !admit_child_event(sup, event) {
                     // Cancellation may close admission after dispatch observed
                     // running. This delivered envelope still owns its record.
-                    crate::exit_status::settle_supervised_fault(
-                        event.record(),
-                        FaultRuling::Unrecovered,
-                    );
+                    event.discard();
                 }
                 return true;
             }
@@ -485,6 +491,7 @@ pub(super) fn new_supervisor(
         window_ns,
         parent: ptr::null_mut(),
         index_in_parent: 0,
+        holds_temporary_role: AtomicBool::new(false),
         running: AtomicI32::new(0),
         token_owned: false,
         constructing: AtomicBool::new(false),
@@ -755,6 +762,11 @@ pub unsafe extern "C" fn hew_supervisor_start(sup: *mut HewSupervisor) -> c_int 
         (*self_actor).state_size = 0; // mark as non-owned
     }
 
+    // A nested supervisor rules only under its parent: its buffered child
+    // events wait for the adoption that names the parent.
+    // SAFETY: the fresh actor is live and no sender has its address yet.
+    actor::AdoptionHold::hold_started_supervisor(unsafe { &*self_actor });
+
     // SAFETY: construction has exclusive authority over the self-actor slot.
     unsafe {
         (*sup).self_actor = self_actor;
@@ -779,8 +791,8 @@ pub unsafe extern "C" fn hew_supervisor_start(sup: *mut HewSupervisor) -> c_int 
 
 /// Notify the supervisor that a supervised child ACTOR has stopped or crashed.
 ///
-/// `child_index` is `u32`; child-supervisor escalation uses
-/// [`hew_supervisor_notify_child_supervisor_escalation`].
+/// `child_index` is `u32`; a child supervisor escalates through its own
+/// parent link (`escalate_to_parent`).
 ///
 /// # Safety
 ///
@@ -844,17 +856,35 @@ pub(crate) unsafe fn notify_child_actor_end_event(
 }
 
 /// Whether the program's own policy leaves the crashed child in `index` down,
-/// as the supervisor's ruling will find: its crash hook answered `GiveUp`, or
-/// it answered nothing that escalates and the child is `temporary`.
+/// as the supervisor's ruling will find: its crash hook answered `GiveUp`, it
+/// answered `Escalate` from a supervisor whose own role is `temporary`, or it
+/// answered nothing that escalates and the child is `temporary`.
 ///
 /// # Safety
 /// `sup` is live.
 unsafe fn crash_is_declared(sup: *mut HewSupervisor, index: u32, child_id: u64) -> bool {
     // SAFETY: forwarded from this function's contract.
+    match unsafe { declared_crash_answer(sup, index, child_id) } {
+        // The role's policy is the escalating supervisor's own field.
+        Some(true) => escalation_is_declared(sup),
+        Some(false) => true,
+        None => false,
+    }
+}
+
+/// `None` when the crash comes back, `Some(false)` when the policy leaves the
+/// child down, and `Some(true)` when the crash hook escalates it.
+///
+/// # Safety
+/// `sup` is live.
+unsafe fn declared_crash_answer(
+    sup: *mut HewSupervisor,
+    index: u32,
+    child_id: u64,
+) -> Option<bool> {
+    // SAFETY: forwarded from this function's contract.
     let roster = unsafe { &(*sup).roster }.lock_or_recover();
-    let Some(spec) = roster.child_specs.get(index as usize) else {
-        return false;
-    };
+    let spec = roster.child_specs.get(index as usize)?;
     let taken = roster
         .taken_answers
         .iter()
@@ -873,54 +903,13 @@ unsafe fn crash_is_declared(sup: *mut HewSupervisor, index: u32, child_id: u64) 
             .and_then(crate::actor_native::NativeActor::crash_action)
     });
     match action {
-        Some(CRASH_ACTION_GIVE_UP) => true,
-        Some(CRASH_ACTION_ESCALATE) => false,
-        _ => !restart_policy_restarts(
+        Some(CRASH_ACTION_GIVE_UP) => Some(false),
+        Some(CRASH_ACTION_ESCALATE) => Some(true),
+        _ => (!restart_policy_restarts(
             spec.restart_policy,
             crate::internal::types::ActorEndReason::Crashed,
-        ),
-    }
-}
-
-/// Notify the supervisor that a child SUPERVISOR exhausted its restart budget
-/// and escalated.
-///
-/// The sibling of [`hew_supervisor_notify_child_actor_event`], split out so the
-/// two events cannot be confused: `supervisor_index` indexes
-/// `child_supervisors`, a different collection from the one an actor event
-/// indexes. The old single symbol distinguished them by `child_index == -1`,
-/// which silently retagged the meaning of the neighbouring id field.
-///
-/// # Safety
-///
-/// - `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-/// - The supervisor must have been started with [`hew_supervisor_start`].
-pub unsafe extern "C" fn hew_supervisor_notify_child_supervisor_escalation(
-    sup: *mut HewSupervisor,
-    supervisor_index: u32,
-    exit_state: c_int,
-    crash_code: c_int,
-    fault_record: u64,
-) {
-    cabi_guard!(sup.is_null());
-    // SAFETY: the caller retains the supervisor while its current slot is copied.
-    let child_token = unsafe { &(*sup).roster }
-        .lock_or_recover()
-        .child_supervisor_tokens
-        .get(supervisor_index as usize)
-        .copied()
-        .unwrap_or(crate::lifetime::local_handles::HewLocalPidId::INVALID);
-    let event = ChildSupervisorEscalation {
-        supervisor_index,
-        child_token,
-        exit_state,
-        crash_code,
-        fault_record,
-    };
-
-    // SAFETY: the caller retains the parent through event admission.
-    unsafe {
-        admit_child_event(sup, ConstructionEvent::Escalated(event));
+        ))
+        .then_some(false),
     }
 }
 
@@ -1185,6 +1174,7 @@ pub(crate) mod tests {
                     exit_state: HewActorState::Crashed as i32,
                     crash_code: 212,
                     fault_record: records[1].as_raw(),
+                    declared: false,
                 }),
                 ConstructionEvent::Delayed(DelayedRestartEvent {
                     child_identity: 1,
@@ -1235,6 +1225,111 @@ pub(crate) mod tests {
                 .any(|record| crate::exit_status::fault_is_marked(*record)));
             hew_supervisor_stop(sup);
         }
+    }
+
+    /// A crash the program's own policy leaves down is accepted when its
+    /// event is discarded. That holds whichever way a stopping supervisor
+    /// discards it: refused at admission, drained with the constructor, or
+    /// flushed after cancellation.
+    #[test]
+    fn a_declared_crash_discarded_beside_a_constructor_is_accepted() {
+        let _runtime = crate::runtime_test_guard();
+        let declared_crash = || {
+            let record = crate::exit_status::open_supervised_fault();
+            let event = ChildEvent {
+                child_index: 0,
+                child_id: 123,
+                exit_state: HewActorState::Crashed as i32,
+                end_reason: crate::internal::types::ActorEndReason::from_terminal(
+                    HewActorState::Crashed as i32,
+                    false,
+                ),
+                crash_code: 212,
+                fault_record: record.as_raw(),
+                declared: true,
+            };
+            (record, event)
+        };
+        let mut outcomes = Vec::new();
+        for path in ["refused", "drained", "flushed"] {
+            crate::exit_status::reset_process_exit_status();
+            // SAFETY: the test owns the supervisor and its typed event.
+            unsafe {
+                let sup = hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 3, 5);
+                (*sup).constructing.store(true, Ordering::Release);
+                (*sup).running.store(1, Ordering::Release);
+                let (record, mut event) = declared_crash();
+                match path {
+                    "refused" => {
+                        publish_supervisor_cancellation(sup);
+                        assert!(defer_construction_event(
+                            sup,
+                            HewSysMsg::ChildCrashed,
+                            std::ptr::from_mut(&mut event).cast(),
+                            std::mem::size_of_val(&event),
+                        ));
+                    }
+                    "drained" => {
+                        assert!(admit_child_event(sup, ConstructionEvent::Actor(event)));
+                        publish_supervisor_cancellation(sup);
+                    }
+                    _ => {
+                        assert!(admit_child_event(sup, ConstructionEvent::Actor(event)));
+                        (*sup).cancelled.store(true, Ordering::Release);
+                        flush_construction_events(sup, std::ptr::null_mut());
+                    }
+                }
+                outcomes.push((
+                    path,
+                    crate::exit_status::supervised_fault_is_open(record),
+                    crate::exit_status::final_exit_code(0),
+                ));
+                hew_supervisor_stop(sup);
+            }
+        }
+        crate::exit_status::reset_process_exit_status();
+        assert_eq!(
+            outcomes,
+            [
+                ("refused", false, 0),
+                ("drained", false, 0),
+                ("flushed", false, 0)
+            ],
+            "each path settles the record and leaves the program's exit alone"
+        );
+    }
+
+    /// A stopping parent that discards the escalation of a `temporary`
+    /// nested role leaves it down, as its ruling would have: the program
+    /// declared that, so the run does not fail. Any other discarded
+    /// escalation stays unrecovered.
+    #[test]
+    fn a_discarded_escalation_of_a_temporary_role_is_accepted() {
+        let _runtime = crate::runtime_test_guard();
+        let mut exits = Vec::new();
+        for declared in [true, false] {
+            crate::exit_status::reset_process_exit_status();
+            let record = crate::exit_status::open_supervised_fault();
+            let mut event = ChildSupervisorEscalation {
+                supervisor_index: 0,
+                child_token: crate::lifetime::local_handles::HewLocalPidId::INVALID,
+                exit_state: HewActorState::Crashed as c_int,
+                crash_code: 0,
+                fault_record: record.as_raw(),
+                declared,
+            };
+            // SAFETY: the payload is a live typed escalation of its own size.
+            unsafe {
+                discard_child_event(
+                    HewSysMsg::ChildSupervisorEscalated as i32,
+                    (&raw mut event).cast(),
+                    std::mem::size_of_val(&event),
+                );
+            }
+            exits.push((declared, crate::exit_status::final_exit_code(0)));
+        }
+        crate::exit_status::reset_process_exit_status();
+        assert_eq!(exits, [(true, 0), (false, 1)]);
     }
 
     #[test]
@@ -1312,6 +1407,7 @@ pub(crate) mod tests {
                         exit_state: HewActorState::Crashed as i32,
                         crash_code: 212,
                         fault_record: records[1].as_raw(),
+                        declared: false,
                     }),
                     ConstructionEvent::Delayed(DelayedRestartEvent {
                         child_identity: 1,
@@ -3831,6 +3927,7 @@ pub(crate) mod tests {
                 fault_record: record.as_raw(),
                 exit_state: HewActorState::Crashed as c_int,
                 crash_code: 0,
+                declared: false,
             };
             dispatch_child_supervisor_escalated(
                 root,

@@ -1,0 +1,20 @@
+// A binding that a later one of the same name replaces keeps its value until
+// the scope ends, so it is alive at the `yield`.
+fn need<T: Send>(consume g: T) -> T { g }
+
+gen fn rebound() -> i64 {
+    let _r = Rc.new(1);
+    let _r = 5;
+    yield _r;
+}
+
+fn main() {
+    var total: i64 = 0;
+    for v in need(gen { let _r = Rc.new(1); let _r = 5; yield _r; }) { total += v; }
+    println(total);
+    let g = rebound();
+    let t = fork {
+        for v in g { println(v); }
+    };
+    let _ = await t;
+}

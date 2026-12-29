@@ -1,0 +1,12 @@
+[[case]]
+id = "generic-recursion-instance-limit-reject"
+intent = "A generic function that calls itself with copies of its four arguments in two orders is refused at its instance limit, within bounded time and memory."
+source = "cases/generic-recursion-instance-limit-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 120
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 4
+column = 1

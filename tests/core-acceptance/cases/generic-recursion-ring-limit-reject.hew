@@ -1,0 +1,72 @@
+// Nine generic functions in a ring, each holding a generator and calling
+// the next twice with its arguments swapped or doubled. Each function has
+// more instances than the checker follows and is refused.
+type S0 { n: i64; }
+fn f0<A: Clone + Send, B: Clone + Send>(a: A, b: B, n: i64) -> i64 {
+    let x = a.clone();
+    var t: i64 = 0;
+    for v in gen { let _k = x; yield 1; } { t += v; }
+    if n > 0 { t += f1(b.clone(), a.clone(), n - 1); t += f1(a.clone(), a.clone(), n - 1); }
+    t
+}
+fn f1<A: Clone + Send, B: Clone + Send>(a: A, b: B, n: i64) -> i64 {
+    let x = a.clone();
+    var t: i64 = 0;
+    for v in gen { let _k = x; yield 1; } { t += v; }
+    if n > 0 { t += f2(b.clone(), a.clone(), n - 1); t += f2(a.clone(), a.clone(), n - 1); }
+    t
+}
+fn f2<A: Clone + Send, B: Clone + Send>(a: A, b: B, n: i64) -> i64 {
+    let x = a.clone();
+    var t: i64 = 0;
+    for v in gen { let _k = x; yield 1; } { t += v; }
+    if n > 0 { t += f3(b.clone(), a.clone(), n - 1); t += f3(a.clone(), a.clone(), n - 1); }
+    t
+}
+fn f3<A: Clone + Send, B: Clone + Send>(a: A, b: B, n: i64) -> i64 {
+    let x = a.clone();
+    var t: i64 = 0;
+    for v in gen { let _k = x; yield 1; } { t += v; }
+    if n > 0 { t += f4(b.clone(), a.clone(), n - 1); t += f4(a.clone(), a.clone(), n - 1); }
+    t
+}
+fn f4<A: Clone + Send, B: Clone + Send>(a: A, b: B, n: i64) -> i64 {
+    let x = a.clone();
+    var t: i64 = 0;
+    for v in gen { let _k = x; yield 1; } { t += v; }
+    if n > 0 { t += f5(b.clone(), a.clone(), n - 1); t += f5(a.clone(), a.clone(), n - 1); }
+    t
+}
+fn f5<A: Clone + Send, B: Clone + Send>(a: A, b: B, n: i64) -> i64 {
+    let x = a.clone();
+    var t: i64 = 0;
+    for v in gen { let _k = x; yield 1; } { t += v; }
+    if n > 0 { t += f6(b.clone(), a.clone(), n - 1); t += f6(a.clone(), a.clone(), n - 1); }
+    t
+}
+fn f6<A: Clone + Send, B: Clone + Send>(a: A, b: B, n: i64) -> i64 {
+    let x = a.clone();
+    var t: i64 = 0;
+    for v in gen { let _k = x; yield 1; } { t += v; }
+    if n > 0 { t += f7(b.clone(), a.clone(), n - 1); t += f7(a.clone(), a.clone(), n - 1); }
+    t
+}
+fn f7<A: Clone + Send, B: Clone + Send>(a: A, b: B, n: i64) -> i64 {
+    let x = a.clone();
+    var t: i64 = 0;
+    for v in gen { let _k = x; yield 1; } { t += v; }
+    if n > 0 { t += f8(b.clone(), a.clone(), n - 1); t += f8(a.clone(), a.clone(), n - 1); }
+    t
+}
+fn f8<A: Clone + Send, B: Clone + Send>(a: A, b: B, n: i64) -> i64 {
+    let x = a.clone();
+    var t: i64 = 0;
+    for v in gen { let _k = x; yield 1; } { t += v; }
+    if n > 0 { t += f0(b.clone(), a.clone(), n - 1); }
+    t
+}
+fn main() {
+    var t: i64 = 0;
+    t += f0(S0 { n: 1 }, S0 { n: 2 }, 2);
+    println(t);
+}

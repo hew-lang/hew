@@ -366,6 +366,7 @@ impl Checker {
     /// to determine capture capabilities and reject later source uses.
     pub(super) fn record_value_transfer(&mut self, expr: &Expr, span: &Span) {
         let key = super::SpanKey::in_module(span, self.current_module_idx);
+        self.note_generator_value_taken(&key);
         let Some(ty) = self.expr_types.get(&key).map(|ty| self.subst.resolve(ty)) else {
             return;
         };

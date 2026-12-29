@@ -1,0 +1,64 @@
+// One generic function has more than a thousand instances and no
+// recursion builds them, so every one of them is listed and checked.
+fn need<T: Send>(consume g: T) -> T { g }
+type S0 { n: i64; }
+type S1 { n: i64; }
+type S2 { n: i64; }
+type S3 { n: i64; }
+type S4 { n: i64; }
+type S5 { n: i64; }
+type S6 { n: i64; }
+type S7 { n: i64; }
+type S8 { n: i64; }
+type S9 { n: i64; }
+type S10 { n: i64; }
+fn leaf<A: Send, B: Send, C: Send>(consume a: A, consume b: B, consume c: C) -> i64 {
+    var total: i64 = 0;
+    for v in need(gen { let _a = a; let _b = b; let _c = c; yield 1; }) { total += v; }
+    total
+}
+fn middle<A: Send + Clone, B: Send + Clone>(a: A, b: B) -> i64 {
+    var total: i64 = 0;
+    total += leaf(a.clone(), b.clone(), S0 { n: 1 });
+    total += leaf(a.clone(), b.clone(), S1 { n: 1 });
+    total += leaf(a.clone(), b.clone(), S2 { n: 1 });
+    total += leaf(a.clone(), b.clone(), S3 { n: 1 });
+    total += leaf(a.clone(), b.clone(), S4 { n: 1 });
+    total += leaf(a.clone(), b.clone(), S5 { n: 1 });
+    total += leaf(a.clone(), b.clone(), S6 { n: 1 });
+    total += leaf(a.clone(), b.clone(), S7 { n: 1 });
+    total += leaf(a.clone(), b.clone(), S8 { n: 1 });
+    total += leaf(a.clone(), b.clone(), S9 { n: 1 });
+    total += leaf(a.clone(), b.clone(), S10 { n: 1 });
+    total
+}
+fn outer<A: Send + Clone>(a: A) -> i64 {
+    var total: i64 = 0;
+    total += middle(a.clone(), S0 { n: 1 });
+    total += middle(a.clone(), S1 { n: 1 });
+    total += middle(a.clone(), S2 { n: 1 });
+    total += middle(a.clone(), S3 { n: 1 });
+    total += middle(a.clone(), S4 { n: 1 });
+    total += middle(a.clone(), S5 { n: 1 });
+    total += middle(a.clone(), S6 { n: 1 });
+    total += middle(a.clone(), S7 { n: 1 });
+    total += middle(a.clone(), S8 { n: 1 });
+    total += middle(a.clone(), S9 { n: 1 });
+    total += middle(a.clone(), S10 { n: 1 });
+    total
+}
+fn main() {
+    var total: i64 = 0;
+    total += outer(S0 { n: 1 });
+    total += outer(S1 { n: 1 });
+    total += outer(S2 { n: 1 });
+    total += outer(S3 { n: 1 });
+    total += outer(S4 { n: 1 });
+    total += outer(S5 { n: 1 });
+    total += outer(S6 { n: 1 });
+    total += outer(S7 { n: 1 });
+    total += outer(S8 { n: 1 });
+    total += outer(S9 { n: 1 });
+    total += outer(S10 { n: 1 });
+    println(total);
+}

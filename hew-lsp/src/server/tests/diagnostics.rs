@@ -82,6 +82,42 @@ fn diagnostics_from_type_errors() {
     assert_eq!(type_diag.unwrap().tags, None);
 }
 
+/// A generator that is not `Send` is reported where it is sent, and the
+/// editor is pointed at the `yield` the value is alive at.
+#[test]
+fn diagnostics_point_at_the_yield_a_value_is_alive_at() {
+    let source = "\
+fn need<T: Send>(consume _g: T) {}
+gen fn counts() -> i64 {
+    let n = Rc.new(7).get() + {
+        yield 1;
+        2
+    };
+    yield n;
+}
+fn main() {
+    need(counts());
+}
+";
+    let uri = Url::parse("file:///test.hew").unwrap();
+    let diags = analyzed_diagnostics(&uri, source);
+    let refused = diags
+        .iter()
+        .find(|diag| {
+            diag.code
+                == Some(tower_lsp_server::ls_types::NumberOrString::String(
+                    "E_NOT_SEND".into(),
+                ))
+        })
+        .expect("the generator is refused where it is sent");
+    assert_eq!(refused.range.start.line, 9);
+    let notes = refused
+        .related_information
+        .as_ref()
+        .expect("the refusal names the yield");
+    assert!(notes.iter().any(|note| note.location.range.start.line == 3));
+}
+
 #[test]
 fn diagnostics_tag_unused_warnings_as_unnecessary() {
     let source = "fn main() -> i32 { let unused = 42; 0 }";

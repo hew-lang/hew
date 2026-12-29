@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-capture-take-in-closure-reject"
+intent = "A closure whose generator takes its capture cannot be called twice."
+source = "cases/generator-capture-take-in-closure-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_OWN_USE_AFTER_MOVE"
+line = 23
+column = 5

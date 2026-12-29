@@ -1,0 +1,7 @@
+[[case]]
+id = "generic-instances-without-recursion"
+intent = "Generic functions with about 1,500 instances of one body that no recursion builds are checked in full and accepted, under the limit on a body's instances."
+source = "cases/generic-instances-without-recursion.hew"
+suites = ["acceptance"]
+timeout_seconds = 300
+kind = "check"

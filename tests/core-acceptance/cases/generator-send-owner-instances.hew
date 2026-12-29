@@ -1,0 +1,78 @@
+// A generator's body runs in the instance of the body that made it. The
+// generic functions it calls and the trait objects it builds are checked in
+// that instance, over Send types here.
+fn need<T: Send>(consume g: T) -> T { g }
+
+type Holder<T> {
+    x: T;
+}
+
+trait Walk {
+    fn[suspends] walk(self) -> i64;
+}
+
+impl<T: Clone> Walk for Holder<T> {
+    fn walk(self) -> i64 {
+        let x = self.x.clone();
+        var total: i64 = 0;
+        for v in need(gen { let _k = x; yield 1; }) { total += v; }
+        total
+    }
+}
+
+fn helper<T: Clone>(x: T) -> i64 {
+    var total: i64 = 0;
+    for v in need(gen { let _k = x.clone(); yield 2; }) { total += v; }
+    total
+}
+
+fn call_in_block<T: Clone>(x: T) -> i64 {
+    var total: i64 = 0;
+    for v in gen { yield helper(x.clone()); } { total += v; }
+    total
+}
+
+fn coerce_in_block<T: Clone>(x: T) -> i64 {
+    var total: i64 = 0;
+    for v in gen { let d: dyn Walk = Holder { x: x.clone() }; yield d.walk(); } { total += v; }
+    total
+}
+
+gen fn coerce_in_gen_fn<T: Clone>(x: T) -> i64 {
+    let d: dyn Walk = Holder { x: x };
+    yield d.walk();
+    yield 3;
+}
+
+// A default method that erases its receiver is checked with each inheriting
+// impl's type.
+trait Go: Clone {
+    fn go(self) -> i64 {
+        let d: dyn Walk = Holder { x: self };
+        d.walk()
+    }
+}
+
+type Plain {
+    n: i64;
+}
+
+impl Go for Plain {}
+
+// A binding replaced by one of the same name still counts at a `yield`; a
+// Send value there keeps the generator Send.
+gen fn rebound() -> i64 {
+    let _n = "first";
+    let _n = 7;
+    yield _n;
+}
+
+fn main() {
+    println(call_in_block(1));
+    println(coerce_in_block("text"));
+    var total: i64 = 0;
+    for v in coerce_in_gen_fn(1.5) { total += v; }
+    println(total);
+    for v in need(rebound()) { println(v); }
+    println(Plain { n: 1 }.go());
+}

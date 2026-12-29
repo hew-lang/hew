@@ -38,6 +38,18 @@ pub(in crate::check) fn contains_type(ty: &Ty, needle: &Ty) -> bool {
 /// same body before it counts as polymorphic recursion.
 const MAX_INSTANCE_GROWTH: usize = 4;
 
+/// The instances of one body that are solved. A recursion that passes its
+/// type arguments on in several orders, each call with values of its own,
+/// has an instance for every path through it, and solving them all takes
+/// the machine's memory. Past this many the function is refused, and the
+/// calls of further instances are not followed.
+///
+/// The largest count in the standard library, the examples and the
+/// acceptance cases is 1,465, and a function refused here costs about 6 kB
+/// an instance. Solving such a recursion once for each order of its type
+/// arguments would need no limit; that bound replaces this one.
+const MAX_BODY_INSTANCES: usize = 4096;
+
 /// The instances on refused chains whose search for the specialization
 /// bound is kept. Past it, an instance is solved in full.
 const MAX_BOUND_SEARCH: usize = 1024;
@@ -441,6 +453,10 @@ struct Node {
     witness: Option<String>,
     parent: Option<usize>,
     expanding: bool,
+    /// The body already has as many instances as are solved.
+    crowded: bool,
+    /// The instance is solved in the context-free value environment.
+    widened: bool,
     /// The size of the instance's arguments.
     size: usize,
 }
@@ -501,7 +517,7 @@ pub(super) struct EffectProgress {
     parameters: HashMap<EffectBody, Parameters>,
     value_parameters: HashSet<EffectBody>,
     identities: HashMap<Instance, usize>,
-    body_instances: HashSet<(EffectBody, bool, EffectScope)>,
+    body_instances: HashMap<(EffectBody, bool, EffectScope), usize>,
     instances: Vec<Instance>,
     nodes: Vec<Node>,
     values: OriginEnvironments,
@@ -532,7 +548,7 @@ pub(super) struct EffectSolver<'a> {
     parameters: HashMap<EffectBody, Parameters>,
     value_parameters: HashSet<EffectBody>,
     identities: HashMap<Instance, usize>,
-    body_instances: HashSet<(EffectBody, bool, EffectScope)>,
+    body_instances: HashMap<(EffectBody, bool, EffectScope), usize>,
     instances: Vec<Instance>,
     nodes: Vec<Node>,
     expanded: usize,
@@ -541,6 +557,10 @@ pub(super) struct EffectSolver<'a> {
     /// Whether the calls of an instance on a refused chain reach the
     /// specialization bound, by its body and arguments.
     reaching: RefCell<HashMap<(crate::DefId, Arguments), bool>>,
+    /// The instances that construct each obligation's owner, once asked for.
+    constructed: Option<super::ConstructionContexts>,
+    /// The bodies that reached `MAX_BODY_INSTANCES` in this run.
+    crowded: Vec<EffectBody>,
 }
 
 impl<'a> EffectSolver<'a> {
@@ -557,7 +577,7 @@ impl<'a> EffectSolver<'a> {
                 parameters: HashMap::new(),
                 value_parameters: HashSet::new(),
                 identities: HashMap::new(),
-                body_instances: HashSet::new(),
+                body_instances: HashMap::new(),
                 instances: Vec::new(),
                 nodes: Vec::new(),
                 values,
@@ -588,6 +608,13 @@ impl<'a> EffectSolver<'a> {
     }
 
     /// The owned answers so far, for a checkpoint to share with its roots.
+    /// The bodies with more instances than are solved, in source order.
+    pub(super) fn crowded_bodies(&self) -> Vec<EffectBody> {
+        let mut bodies = self.crowded.clone();
+        bodies.sort_by_key(body_order);
+        bodies
+    }
+
     pub(super) fn into_progress(self) -> EffectProgress {
         debug_assert!(self.changed.is_empty() && self.expanded == self.nodes.len());
         EffectProgress {
@@ -660,6 +687,8 @@ impl<'a> EffectSolver<'a> {
             changed: VecDeque::new(),
             values: RefCell::new(values),
             reaching: RefCell::default(),
+            constructed: None,
+            crowded: Vec::new(),
         };
         // Seed roots before answering any query, so hash-map iteration cannot
         // change which suspending dependency supplies a diagnostic witness.
@@ -832,13 +861,25 @@ impl<'a> EffectSolver<'a> {
         {
             instance.values = 0;
         }
+        // Everything a context-free instance reaches is context-free too, so
+        // a recursion is solved once for each body and type arguments.
+        let mut widened = parent.is_some_and(|parent| self.nodes[parent].widened);
+        if widened {
+            self.widen_values(&mut instance);
+        }
         if let Some(id) = self.identities.get(&instance) {
             return *id;
         }
-        let repeated =
-            !self
-                .body_instances
-                .insert((instance.body.clone(), instance.unknown, instance.scope));
+        let solved = self
+            .body_instances
+            .entry((instance.body.clone(), instance.unknown, instance.scope))
+            .or_default();
+        let repeated = *solved > 0;
+        let crowded = *solved >= MAX_BODY_INSTANCES;
+        if *solved == MAX_BODY_INSTANCES {
+            self.crowded.push(instance.body.clone());
+        }
+        *solved += 1;
         let mut ancestor = if repeated && (!instance.arguments.is_empty() || instance.values != 0) {
             parent
         } else {
@@ -858,6 +899,15 @@ impl<'a> EffectSolver<'a> {
                     .borrow()
                     .expands(instance.values, previous.values)
             {
+                if previous.arguments == instance.arguments {
+                    if let Some(id) = self.widen_values(&mut instance) {
+                        return id;
+                    }
+                    // The widened instance is new: it is solved like any
+                    // other, and no ancestor's environment nests in its own.
+                    widened = true;
+                    break;
+                }
                 expanding = true;
                 break;
             }
@@ -897,10 +947,42 @@ impl<'a> EffectSolver<'a> {
         self.nodes.push(Node {
             parent,
             expanding,
+            crowded,
+            widened,
             size,
             ..Node::default()
         });
         id
+    }
+
+    /// Replace the value environment of a recursive instance, which nests
+    /// its caller's, with the context-free one, and answer the instance
+    /// already interned there.
+    ///
+    /// Recursion that wraps a callback at each call, as in
+    /// `go(n - 1, move || f() + 1)`, binds its formal to a closure whose own
+    /// environment is the caller's, so each level has a new environment and
+    /// the instances never repeat. The context-free environment binds no
+    /// formal. A formal read in it resolves to every argument any call site
+    /// passes for that formal, each read again in the same environment
+    /// (`formal_sources` in `task_value_origins`). Every environment a call
+    /// chain can build binds a formal to one of those arguments, so the
+    /// callables this instance can reach include the ones any level of the
+    /// recursion reaches. Suspension only grows with the callables reached,
+    /// so the answer here is no less than at any level, and a formal with no
+    /// recorded argument still counts as waiting. The environment is finite,
+    /// so the recursion closes on this instance and the least fixed point
+    /// decides it. The type arguments stay as they are.
+    ///
+    /// The instances a context-free instance reaches are widened the same
+    /// way. Their own environments would nest in the context-free one and
+    /// differ along every call path, and the recursion would be solved again
+    /// for each of them.
+    fn widen_values(&mut self, instance: &mut Instance) -> Option<usize> {
+        let mut values = self.values.borrow_mut();
+        let types = values.types(instance.values).clone();
+        instance.values = Checker::origin_type_environment(&types, 0, &mut values);
+        self.identities.get(instance).copied()
     }
 
     fn mark(&mut self, id: usize, witness: String) {
@@ -922,8 +1004,14 @@ impl<'a> EffectSolver<'a> {
                 // that edge; irrelevant arguments have already been erased.
                 self.mark(
                     id,
-                    "cleanup of recursively expanding type arguments".to_string(),
+                    "generic recursion with growing type arguments".to_string(),
                 );
+                continue;
+            }
+            if self.nodes[id].crowded {
+                // The program is refused; its other diagnostics stay sound
+                // with a conservative effect here.
+                self.mark(id, "generic recursion with too many instances".to_string());
                 continue;
             }
             let instance = self.instances[id].clone();
@@ -1131,6 +1219,35 @@ impl<'a> EffectSolver<'a> {
         }
     }
 
+    /// The instances that construct `owner`, and why they may not be all
+    /// of them. The table is built on the first question.
+    #[expect(
+        clippy::type_complexity,
+        reason = "one substitution and entry site for each constructing instance"
+    )]
+    fn owner_contexts(
+        &mut self,
+        owner: Option<&EffectBody>,
+    ) -> (
+        Vec<(Actuals, Option<(SpanKey, Option<String>)>)>,
+        Option<(super::Unproven, Option<(SpanKey, Option<String>)>)>,
+    ) {
+        let Some(owner) = owner else {
+            return (vec![(Actuals::new(), None)], None);
+        };
+        let constructed = self.constructed.get_or_insert_with(|| {
+            self.checker.construction_contexts(
+                self.graph,
+                self.graph
+                    .obligations
+                    .iter()
+                    .filter_map(|obligation| obligation.owner.clone()),
+            )
+        });
+        let (contexts, unproven) = constructed.of(owner);
+        (contexts.to_vec(), unproven.cloned())
+    }
+
     pub(super) fn obligation(
         &mut self,
         obligation: &super::SuspensionObligation,
@@ -1152,13 +1269,7 @@ impl<'a> EffectSolver<'a> {
                 )];
             }
         }
-        let contexts = obligation.owner.as_ref().map_or_else(
-            || vec![(Actuals::new(), None)],
-            |owner| {
-                self.checker
-                    .effect_construction_contexts(owner, self.graph, &mut HashSet::new())
-            },
-        );
+        let (contexts, unproven) = self.owner_contexts(obligation.owner.as_ref());
         let mut instances = Vec::new();
         let mut sites = BTreeMap::new();
         let scope = EffectScope::for_slot(&obligation.slot);
@@ -1219,6 +1330,12 @@ impl<'a> EffectSolver<'a> {
                 Some((key, source, witness))
             })
             .collect();
+        // An instance this could not list may wait.
+        if let Some((unproven, entered)) = unproven {
+            let (key, source) = entered
+                .unwrap_or_else(|| (obligation.key.clone(), obligation.source_module.clone()));
+            failures.push((key, source, unproven.reason().to_string()));
+        }
         failures.extend(
             self.interceptor_waits(sites)
                 .into_iter()

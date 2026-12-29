@@ -32,13 +32,13 @@ pub(super) struct NativeInvocation {
     started: bool,
     control: Arc<local_handles::SupervisorControl>,
     /// The child's first turn, held until its supervisor adopts it.
-    member: Option<Arc<actor::AdoptionHold>>,
+    hold: Arc<actor::AdoptionHold>,
 }
 
 impl NativeInvocation {
     /// The supervisor retains config until this invocation has been drained.
-    /// `member` says the callback constructs a supervised actor: that actor
-    /// takes its first turn only once [`Self::release_member`] runs.
+    /// The child the callback constructs takes its first turn only once
+    /// [`Self::release_member`] runs.
     #[expect(
         clippy::unnecessary_box_returns,
         reason = "callback output pointers must retain this allocation's address across suspension"
@@ -49,7 +49,6 @@ impl NativeInvocation {
         config: *const c_void,
         waker: &OwnedWaker,
         caller: *mut crate::cancel_token::HewCancellationToken,
-        member: bool,
     ) -> Box<Self> {
         // SAFETY: The caller retains the supervisor/config; this owner creates its independent state and stable output storage.
         unsafe {
@@ -76,13 +75,10 @@ impl NativeInvocation {
                 }
                 *registration = Some(cancellation);
             }
-            let member = member.then(|| {
-                let hold = Arc::<actor::AdoptionHold>::default();
-                (*state).execution_mut().await_adoption(Arc::clone(&hold));
-                hold
-            });
+            let hold = Arc::<actor::AdoptionHold>::default();
+            (*state).execution_mut().await_adoption(Arc::clone(&hold));
             Box::new(Self {
-                member,
+                hold,
                 callback,
                 owner,
                 config,
@@ -100,12 +96,10 @@ impl NativeInvocation {
         self.control.cancel_construction(reason);
     }
 
-    /// Enable the constructed actor's first turn: its supervisor has
+    /// Enable the constructed child's first turn: its supervisor has
     /// adopted it, or refused it and is about to stop it.
     pub(super) fn release_member(&self) {
-        if let Some(hold) = &self.member {
-            hold.release();
-        }
+        self.hold.release();
     }
 
     /// Resume only after readiness; the caller serializes every poll and keeps
@@ -130,7 +124,7 @@ impl NativeInvocation {
             };
             let owner = execution.actor_turn;
             let _restore = RestoreExecutionContext(previous);
-            let _adopting = self.member.as_ref().map(actor::AdoptionHold::enter);
+            let _adopting = self.hold.enter();
             let _ = crate::execution_context::set_current_context(&raw mut context);
             crate::fault::with_owning_actor(owner, || {
                 let mut run = || {
@@ -157,8 +151,9 @@ impl NativeInvocation {
                     if self.frame.is_null() || crate::cont::hew_cont_done(self.frame) {
                         std::process::abort();
                     }
-                    // The body waits, perhaps on an actor it spawned for the
-                    // child's arguments. The child itself is published last.
+                    // The body may be waiting on an actor it spawned for the
+                    // child's arguments, or on a supervisor it started. The
+                    // child itself is published last.
                     self.release_member();
                     return None;
                 }
@@ -275,7 +270,6 @@ impl HewSupervisorConstruction {
                 config.cast_const(),
                 &self.waker,
                 caller_token(),
-                child.role_kind != ROLE_KIND_SUPERVISOR,
             ));
         }
     }
@@ -683,11 +677,10 @@ impl NativePublication {
     }
 
     /// Read the callback and exact-generation publication facts together.
-    /// The last field says the callback constructs a supervised actor.
     unsafe fn snapshot(
         sup: *mut HewSupervisor,
         role: RestartChildRole,
-    ) -> Option<(Self, HewNativeChildSpawnFn, *const c_void, bool)> {
+    ) -> Option<(Self, HewNativeChildSpawnFn, *const c_void)> {
         // SAFETY: The caller retains the parent; the roster lock protects each declaration and borrowed config snapshot.
         unsafe {
             let roster = (*sup).roster.lock_or_recover();
@@ -708,7 +701,6 @@ impl NativePublication {
                         },
                         spec.native_spawn?,
                         spec.config.cast_const(),
-                        true,
                     ))
                 }
                 RestartChildRole::Supervisor { index, identity } => {
@@ -728,7 +720,6 @@ impl NativePublication {
                         },
                         spawn,
                         config,
-                        false,
                     ))
                 }
             }
@@ -792,8 +783,7 @@ impl NativePublication {
                         return false;
                     }
 
-                    (*child).parent = sup;
-                    (*child).index_in_parent = *index;
+                    adopt_nested_edge(child, sup, *index, roster.nested_is_temporary(*index));
                     roots::hew_shutdown_unregister_supervisor(child);
 
                     let effects = roster.publish_nested(&(*sup).book, *index, child, token);
@@ -936,21 +926,14 @@ impl NativeReconstruction {
                     continue;
                 }
                 if self.invocation.is_none() {
-                    let Some((publication, callback, config, member)) =
+                    let Some((publication, callback, config)) =
                         NativePublication::snapshot(sup, self.roles[self.next])
                     else {
                         return Some(Built::Refused);
                     };
                     self.invocation = Some((
                         publication,
-                        NativeInvocation::new(
-                            sup,
-                            callback,
-                            config,
-                            waker,
-                            ptr::null_mut(),
-                            member,
-                        ),
+                        NativeInvocation::new(sup, callback, config, waker, ptr::null_mut()),
                     ));
                     // An end whose cut found no invocation registered arrived
                     // before this registration, so this look sees it.
@@ -2048,6 +2031,407 @@ mod tests {
                 local_handles::hew_actor_handle_release(owner);
             }
         }
+        WORKER.set(ptr::null());
+    }
+
+    thread_local! {
+        /// How many times the subtree under test has been constructed.
+        static SUBTREES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// The construction whose leaf crashes before the parent adopts the
+        /// subtree, counted from 1; 0 for none.
+        static CRASHES_EARLY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    unsafe extern "C-unwind" fn start_leaf(
+        owner: HewLocalPidId,
+        _config: *const c_void,
+        result: *mut HewLocalPidId,
+        _fault: *mut *mut HewFault,
+        state: *mut HewCoroState,
+    ) -> *mut c_void {
+        local_handles::hew_actor_handle_release(owner);
+        // SAFETY: the invocation keeps its output and state live; the empty
+        // actor owns no state.
+        unsafe {
+            let actor = actor::hew_actor_spawn(ptr::null_mut(), 0, None);
+            crate::lifetime::live_actors::mark_runtime_owned(&*actor);
+            result.write(local_handles::hew_actor_handle_retain(
+                (*actor).local_pid_id,
+            ));
+            coro_state::hew_coro_state_finish(state, 0);
+        }
+        ptr::null_mut()
+    }
+
+    fn permanent_role(
+        role_kind: c_int,
+        spawn: super::super::HewNativeChildSpawnFn,
+    ) -> HewNativeChildSpec {
+        HewNativeChildSpec {
+            restart_policy: RESTART_PERMANENT,
+            role_kind,
+            spawn: Some(spawn),
+            initial_count: 0,
+            unbounded: 0,
+            member_max: 0,
+            name: ptr::null(),
+            stop_ns: 0,
+            startup_rank: 0,
+            dispatch: None,
+            backoff_initial_ns: 0,
+            backoff_maximum_ns: 0,
+        }
+    }
+
+    /// Spawn a supervisor of one role, running ready turns while it waits.
+    fn spawn_tree(max_restarts: i64, child: &HewNativeChildSpec) -> Result<HewLocalPidId, String> {
+        let (_, waker) = crate::wake::blocking::Readiness::new();
+        // SAFETY: the descriptor outlives the operation, which owns no config
+        // and is polled to completion before its take.
+        unsafe {
+            let op = hew_supervisor_native_spawn_new(
+                STRATEGY_ONE_FOR_ONE,
+                max_restarts,
+                60_000_000_000,
+                ptr::null_mut(),
+                None,
+                ptr::from_ref(child),
+                1,
+                waker.descriptor(),
+                ptr::null(),
+                ptr::null(),
+            );
+            while hew_supervisor_native_spawn_poll(op, 0) == 0 {
+                // A refused spawn waits for its rollback, which needs a worker
+                // to finish: the fault is already decided.
+                if (*op).rollback.is_some() {
+                    return Err(format!("fault code {}", (*(*op).fault).code()));
+                }
+                run_ready();
+            }
+            let mut fault = ptr::null_mut();
+            let token = hew_supervisor_native_spawn_take(op, &raw mut fault);
+            hew_supervisor_native_spawn_free(op);
+            if fault.is_null() {
+                Ok(token)
+            } else {
+                let message = format!("fault code {}", (*fault).code());
+                crate::fault::hew_fault_drop(fault);
+                Err(message)
+            }
+        }
+    }
+
+    /// Crash the one leaf of the subtree `token`. No turn runs yet.
+    fn trap_leaf(token: HewLocalPidId) {
+        let pin = local_handles::pin_current_supervisor(token).expect("a live subtree");
+        // SAFETY: the pin keeps the subtree live, and no turn runs before the
+        // trap reads the leaf its roster holds.
+        unsafe {
+            let leaf = (*pin.supervisor()).roster.lock_or_recover().children[0];
+            assert!(!leaf.is_null());
+            actor::hew_actor_trap(leaf, crate::internal::types::HEW_TRAP_USER_PANIC);
+        }
+    }
+
+    /// Crash the one leaf of the subtree `token`, and run every turn that
+    /// follows: with no restart budget, the subtree gives up.
+    fn crash_leaf(token: HewLocalPidId) {
+        trap_leaf(token);
+        run_ready();
+    }
+
+    /// The state of the own actor of the supervisor `token`.
+    fn supervisor_actor_state(token: HewLocalPidId) -> i32 {
+        let pin = local_handles::pin_current_supervisor(token).expect("a live supervisor");
+        // SAFETY: the pin keeps the supervisor and its started actor live.
+        unsafe {
+            (*(*pin.supervisor()).self_actor)
+                .actor_state
+                .load(Ordering::Acquire)
+        }
+    }
+
+    thread_local! {
+        /// The state of a started subtree's own actor while the body that
+        /// started it waits.
+        static STATE_WHILE_WAITING: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) };
+    }
+
+    #[repr(C)]
+    struct WaitingBody {
+        prefix: crate::cont::CoroFramePrefix,
+        subtree: HewLocalPidId,
+        result: *mut HewLocalPidId,
+        state: *mut HewCoroState,
+    }
+
+    unsafe extern "C-unwind" fn resume_waiting_body(frame: *mut c_void) {
+        // SAFETY: the invocation exclusively resumes this live fixture frame.
+        unsafe {
+            let frame = &mut *frame.cast::<WaitingBody>();
+            STATE_WHILE_WAITING.set(supervisor_actor_state(frame.subtree));
+            frame.result.write(frame.subtree);
+            frame.prefix.resume = None;
+            coro_state::hew_coro_state_finish(frame.state, 0);
+        }
+    }
+
+    unsafe extern "C-unwind" fn destroy_waiting_body(frame: *mut c_void) {
+        // SAFETY: final suspension transferred the unique frame here.
+        drop(unsafe { Box::from_raw(frame.cast::<WaitingBody>()) });
+    }
+
+    /// Start a subtree, then wait once before returning it.
+    unsafe extern "C-unwind" fn start_subtree_then_wait(
+        owner: HewLocalPidId,
+        _config: *const c_void,
+        result: *mut HewLocalPidId,
+        _fault: *mut *mut HewFault,
+        state: *mut HewCoroState,
+    ) -> *mut c_void {
+        local_handles::hew_actor_handle_release(owner);
+        let subtree = spawn_tree(0, &permanent_role(ROLE_KIND_ACTOR, start_leaf))
+            .expect("the subtree itself starts");
+        assert_eq!(
+            supervisor_actor_state(subtree),
+            HewActorState::Constructing as i32,
+            "a started subtree takes no turn before its parent adopts it"
+        );
+        Box::into_raw(Box::new(WaitingBody {
+            prefix: crate::cont::CoroFramePrefix {
+                resume: Some(resume_waiting_body),
+                destroy: Some(destroy_waiting_body),
+            },
+            subtree,
+            result,
+            state,
+        }))
+        .cast()
+    }
+
+    /// A body that waits after it started a subtree may be waiting on that
+    /// subtree, so the wait enables the subtree's turns.
+    #[test]
+    fn a_subtree_takes_turns_while_the_body_that_started_it_waits() {
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        STATE_WHILE_WAITING.set(-1);
+        let root = spawn_tree(
+            3,
+            &permanent_role(ROLE_KIND_SUPERVISOR, start_subtree_then_wait),
+        )
+        .expect("the root starts");
+        assert_eq!(STATE_WHILE_WAITING.get(), HewActorState::Idle as i32);
+        assert!(live_subtree(root).is_some(), "the root adopted its subtree");
+        stop_tree(root);
+        WORKER.set(ptr::null());
+    }
+
+    /// Start a subtree of one leaf and no restart budget, as the compiled
+    /// body of a nested supervisor role does. The construction
+    /// `CRASHES_EARLY` names gives up before it returns to its parent.
+    unsafe extern "C-unwind" fn start_subtree(
+        owner: HewLocalPidId,
+        _config: *const c_void,
+        result: *mut HewLocalPidId,
+        _fault: *mut *mut HewFault,
+        state: *mut HewCoroState,
+    ) -> *mut c_void {
+        local_handles::hew_actor_handle_release(owner);
+        SUBTREES.set(SUBTREES.get() + 1);
+        let token = spawn_tree(0, &permanent_role(ROLE_KIND_ACTOR, start_leaf))
+            .expect("the subtree itself starts");
+        if SUBTREES.get() == CRASHES_EARLY.get() {
+            crash_leaf(token);
+        }
+        // SAFETY: the invocation keeps its output and state live.
+        unsafe {
+            result.write(token);
+            coro_state::hew_coro_state_finish(state, 0);
+        }
+        ptr::null_mut()
+    }
+
+    /// The subtree that occupies the root's one nested role, if it is live.
+    fn live_subtree(root: HewLocalPidId) -> Option<HewLocalPidId> {
+        let pin = local_handles::pin_current_supervisor(root)?;
+        // SAFETY: the pin keeps the root live.
+        let token = unsafe { &(*pin.supervisor()).roster }
+            .lock_or_recover()
+            .child_supervisor_tokens[0];
+        local_handles::pin_current_supervisor(token)
+            .is_some()
+            .then_some(token)
+    }
+
+    /// Stop `root` and run its teardown.
+    fn stop_tree(root: HewLocalPidId) {
+        if let Some(pin) = local_handles::pin_current_supervisor(root) {
+            let sup = pin.supervisor();
+            drop(pin);
+            // SAFETY: the test owns the live root.
+            unsafe { hew_supervisor_stop(sup) };
+        }
+        run_ready();
+        local_handles::hew_actor_handle_release(root);
+    }
+
+    /// A root with budget 3 over a subtree with none. Construction `early` of
+    /// the subtree gives up before the root adopts it; `after_start` crashes
+    /// the adopted one. The root's own policy brings the subtree back.
+    fn check_root_rules_on_its_subtree(early: usize, after_start: bool, constructions: usize) {
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        SUBTREES.set(0);
+        CRASHES_EARLY.set(early);
+        crate::exit_status::reset_process_exit_status();
+        let root = spawn_tree(3, &permanent_role(ROLE_KIND_SUPERVISOR, start_subtree));
+        if after_start {
+            let root = *root.as_ref().expect("the root starts");
+            crash_leaf(live_subtree(root).expect("the root adopted its subtree"));
+        }
+        run_ready();
+        let outcome = (
+            root.clone().map(|root| live_subtree(root).is_some()),
+            SUBTREES.get(),
+            crate::program_end::is_requested(),
+            crate::exit_status::final_exit_code(0),
+        );
+        assert_eq!(
+            outcome,
+            (Ok(true), constructions, false, 0),
+            "(the root and whether its subtree is live, subtree constructions, \
+             program end requested, exit code)"
+        );
+        stop_tree(root.unwrap());
+        crate::exit_status::reset_process_exit_status();
+        WORKER.set(ptr::null());
+    }
+
+    /// A subtree that gives up under its parent is the parent's to rule on.
+    #[test]
+    fn a_subtree_that_gives_up_after_adoption_is_restarted() {
+        check_root_rules_on_its_subtree(0, true, 2);
+    }
+
+    /// The same failure before a starting parent adopts the subtree is still
+    /// the parent's: the program does not end over it.
+    #[test]
+    fn a_subtree_that_gives_up_before_its_first_adoption_is_restarted() {
+        check_root_rules_on_its_subtree(1, false, 2);
+    }
+
+    /// The same failure in a replacement subtree, before the parent that
+    /// rebuilt it publishes it.
+    #[test]
+    fn a_replacement_subtree_that_gives_up_before_publication_is_restarted() {
+        check_root_rules_on_its_subtree(2, true, 3);
+    }
+
+    /// A stop of a nested role that waits out its restart delay settles at
+    /// once: the role is gone, its armed restart is cancelled and the subtree
+    /// is not built again (spec 5.10.3, rule 5).
+    #[test]
+    fn a_stop_of_a_nested_role_in_its_restart_delay_settles_at_once() {
+        const HOUR_NS: i64 = 3_600_000_000_000;
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        SUBTREES.set(0);
+        CRASHES_EARLY.set(0);
+        crate::exit_status::reset_process_exit_status();
+        let root = spawn_tree(
+            3,
+            &HewNativeChildSpec {
+                restart_policy: RESTART_TRANSIENT,
+                backoff_initial_ns: HOUR_NS,
+                backoff_maximum_ns: HOUR_NS,
+                ..permanent_role(ROLE_KIND_SUPERVISOR, start_subtree)
+            },
+        )
+        .expect("the root starts");
+        crash_leaf(live_subtree(root).expect("the root adopted its subtree"));
+        let slot = role_book::Slot::nested(0);
+        let state = || {
+            let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+            // SAFETY: the pin keeps the root live.
+            let sup = unsafe { &*pin.supervisor() };
+            (
+                sup.book.read(|roles| roles.get(slot).unwrap().own()),
+                sup.book.read(|roles| roles.get(slot).unwrap().is_held()),
+                sup.restart_timers.state.lock_or_recover().armed.len(),
+            )
+        };
+        assert_eq!(state().2, 1, "the subtree's restart is armed");
+        let delayed = state();
+
+        role::role_request(root, slot, crate::actor_native::EndCause::Stop);
+        run_ready();
+        assert_eq!(
+            state(),
+            (
+                role::Ruling::Gone(ChildSlotReason::SupervisorShutdown),
+                false,
+                0
+            ),
+            "(ruling, stop held, armed restarts) after the stop; before it: {delayed:?}"
+        );
+        assert_eq!(SUBTREES.get(), 1, "the subtree is not built again");
+
+        stop_tree(root);
+        crate::exit_status::reset_process_exit_status();
+        WORKER.set(ptr::null());
+    }
+
+    /// A stop that reaches a nested role before its supervisor has ruled on
+    /// the crash under it still settles the role: the ruling that arms the
+    /// restart delay finds the stop, and cancels the restart.
+    #[test]
+    fn a_stop_ahead_of_a_nested_roles_delay_ruling_cancels_its_restart() {
+        const HOUR_NS: i64 = 3_600_000_000_000;
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        SUBTREES.set(0);
+        CRASHES_EARLY.set(0);
+        crate::exit_status::reset_process_exit_status();
+        let root = spawn_tree(
+            3,
+            &HewNativeChildSpec {
+                restart_policy: RESTART_TRANSIENT,
+                backoff_initial_ns: HOUR_NS,
+                backoff_maximum_ns: HOUR_NS,
+                ..permanent_role(ROLE_KIND_SUPERVISOR, start_subtree)
+            },
+        )
+        .expect("the root starts");
+        let slot = role_book::Slot::nested(0);
+        trap_leaf(live_subtree(root).expect("the root adopted its subtree"));
+        role::role_request(root, slot, crate::actor_native::EndCause::Stop);
+        run_ready();
+        let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+        // SAFETY: the pin keeps the root live.
+        let sup = unsafe { &*pin.supervisor() };
+        let settled = (
+            matches!(
+                sup.book.read(|roles| roles.get(slot).unwrap().own()),
+                role::Ruling::Gone(_)
+            ),
+            sup.book.read(|roles| roles.get(slot).unwrap().is_held()),
+            sup.restart_timers.state.lock_or_recover().armed.len(),
+            SUBTREES.get(),
+        );
+        drop(pin);
+        assert_eq!(
+            settled,
+            (true, false, 0, 1),
+            "(role gone, stop held, armed restarts, subtree constructions)"
+        );
+        stop_tree(root);
+        crate::exit_status::reset_process_exit_status();
         WORKER.set(ptr::null());
     }
 

@@ -17,7 +17,7 @@ fn reject_code(raw: string) -> i64 {
 fn main() {
     println(reject_code("GET / HTTP/1.1\r\n\r\n"));
     println(reject_code("nonsense\r\n\r\n"));
-    println(codec.request_complete("GET / HTTP/1.1\r\n\r\n"));
+    println(codec.parse_request("GET / HTTP/1.1\r\n\r\n").expect("valid").is_some());
     // The sibling file's own surface stays reachable through its own binding.
     println(codec.build_get("example.com", "/").expect("request").starts_with("GET / HTTP/1.1"));
 }

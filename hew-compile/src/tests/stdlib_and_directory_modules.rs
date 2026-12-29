@@ -381,8 +381,8 @@ fn std_directory_module_peers_come_from_documents_without_a_filesystem() {
 
     assert_eq!(
         native.len(),
-        2,
-        "std.net.http.codec is its entry and request peer: {native:?}"
+        3,
+        "std.net.http.codec is its entry and two peers: {native:?}"
     );
     assert_eq!(native[0], Path::new("std/net/http/codec/codec.hew"));
     assert_eq!(in_memory, native);
@@ -794,6 +794,7 @@ fn direct_stdlib_directory_sources_check_their_complete_owner() {
         .expect("repository root");
     for relative in [
         "std/net/http/codec/codec.hew",
+        "std/net/http/codec/reader.hew",
         "std/net/http/codec/request.hew",
     ] {
         check_file(

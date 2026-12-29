@@ -3,7 +3,6 @@
 import std.os;
 import std.net;
 import std.net.http.codec;
-import std.encoding.utf8;
 import std.stream;
 
 fn terms(seed: i64, first: i64, end: i64) -> i64 {
@@ -36,22 +35,17 @@ fn dependency(body: string) -> Result<string, string> {
     if let .Err(_) = connection.send(request.to_bytes()) {
         return .Err("dependency request send failed");
     }
-    var raw = "";
+    var reader = codec.response_reader();
     loop {
         match connection.recv() {
-            .Ok(.Some(chunk)) => {
-                match utf8.decode(chunk) {
-                    .Ok(text) => {
-                        raw += text;
-                    }
-                    .Err(_) => return .Err("dependency response is not valid UTF-8"),
-                }
+            .Ok(.Some(chunk)) => if reader.push(chunk) {
+                break;
             }
             .Ok(.None) => break,
             .Err(error) => return .Err(f"dependency read failed: {error}"),
         }
     }
-    match codec.parse_response(raw) {
+    match reader.parse() {
         .Ok(.Some(response)) => {
             if response.status() == 200 && response.body() == body {
                 .Ok(body)
@@ -127,9 +121,10 @@ fn serve(consume connection: net.Connection) {
         connection.close();
         return;
     }
-    var raw = "";
-    while !codec.request_complete(raw) {
-        let next = if raw.is_empty() {
+    var reader = codec.request_reader();
+    var saw_bytes = false;
+    loop {
+        let next = if !saw_bytes {
             select {
                 _ from os.wait_for_shutdown() => return,
                 chunk from connection.recv() => chunk,
@@ -139,32 +134,21 @@ fn serve(consume connection: net.Connection) {
         };
         match next {
             .Ok(.Some(chunk)) => {
-                match utf8.decode(chunk) {
-                    .Ok(text) => {
-                        raw += text;
-                    }
-                    .Err(_) => {
-                        reply(connection, 400, "expected ASCII bytes");
-                        return;
-                    }
-                }
-                if codec.over_limit(raw) {
-                    reply(connection, 413, "request too large");
-                    return;
+                saw_bytes = true;
+                if reader.push(chunk) {
+                    break;
                 }
             }
             .Err(_) => return,
             .Ok(.None) => {
-                if raw.is_empty() {
+                if !saw_bytes {
                     return;
                 }
-                // EOF before a complete request is parsed as incomplete below.
-                // Sending its 400 response is best-effort when the peer has left.
                 break;
             }
         }
     }
-    let (status, body) = match codec.parse_request(raw) {
+    let (status, body) = match reader.parse() {
         .Ok(.Some(request)) => {
             if request.method() == "POST" {
                 answer(request.path(), request.body())

@@ -10,7 +10,6 @@
 //! ```
 //! import std.net;
 //! import std.net.http.codec;
-//! import std.encoding.utf8;
 //!
 //! actor Fetcher {
 //!     let addr: string;   // "127.0.0.1:8080"
@@ -26,36 +25,20 @@
 //!             println(f"request send failed: {error}");
 //!             return;
 //!         };
-//!         var raw = "";
-//!         var reads = 0;
+//!         var reader = codec.response_reader();
 //!         var done = false;
 //!         while !done {
-//!             let chunk = match conn.recv() {
-//!                 .Ok(.Some(data)) => utf8.decode(data) handle error {
-//!                     println(f"invalid UTF-8: {error}");
-//!                     return;
-//!                 },
+//!             match conn.recv() {                                      // suspends the worker
+//!                 .Ok(.Some(data)) => if reader.push(data) { done = true; },
+//!                 .Ok(.None) => { done = true; }
 //!                 .Err(error) => {
 //!                     println(f"read failed: {error}");
 //!                     return;
 //!                 }
-//!                 .Ok(.None) => "",
-//!             };   // suspends the worker
-//!             reads = reads + 1;
-//!             if (chunk).is_empty() {
-//!                 done = true;
-//!             } else {
-//!                 raw = raw + chunk;
-//!                 if codec.response_over_limit(raw) {   // F2: fail closed
-//!                     done = true;
-//!                 }
-//!             }
-//!             if reads > codec.CLIENT_MAX_READS {       // F2: read ceiling
-//!                 done = true;
 //!             }
 //!         }
 //!         let _ = conn.close();
-//!         match codec.parse_response(raw) {
+//!         match reader.parse() {
 //!             .Ok(.Some(resp)) => println(resp.body()),
 //!             .Ok(.None) => println("incomplete response"),
 //!             .Err(error) => println(f"invalid response: {error}"),
@@ -78,10 +61,6 @@ pub const CLIENT_MAX_BODY_BYTES: i64 = 16777216;
 /// regardless of framing so a malicious server cannot OOM the client.
 pub const CLIENT_MAX_RESPONSE_BYTES: i64 = 16842752;
 
-/// Maximum number of read iterations a response loop will accept before failing
-/// closed. Bounds an endless-trickle server that never closes the connection.
-pub const CLIENT_MAX_READS: i64 = 8192;
-
 /// A validated HTTP/1.1 response parsed from buffered text. `code` is the
 /// HTTP status code and `body_text` is the response body. `header_section` is the raw header block (the lines
 /// between the status line and the blank line, CRLF-separated), parsed on demand
@@ -96,7 +75,10 @@ pub type Response {
 impl Response {
     /// The text buffered after this response, such as a second response on the
     /// same connection. Empty when the buffer ended with the body, and always
-    /// when the body runs until the server closes.
+    /// when the body runs until the server closes. When using
+    /// [`ResponseReader`], the reader already retains these trailing bytes
+    /// (plus any incomplete UTF-8 lead bytes) for the next `parse()` call; do
+    /// not also parse or feed `remaining()` back in.
     pub fn remaining(self) -> string {
         self.rest_text
     }
@@ -291,19 +273,6 @@ fn authority_with_port(authority: string, scheme: string) -> string {
 }
 
 // ── Response parsing ──────────────────────────────────────────────────
-/// Whether `raw` has exceeded a size bound and the read loop must STOP and fail
-/// closed (F2). True when the buffered bytes exceed the total ceiling, the head
-/// exceeds the header ceiling or 256 header lines (even before a terminator is
-/// seen), or the declared `Content-Length` exceeds the body ceiling. The response
-/// read loop checks this each iteration so a malicious server cannot OOM the
-/// client with an unbounded head/body or an enormous `Content-Length`.
-pub fn response_over_limit(raw: string) -> bool {
-    match scan_head(raw, CLIENT_MAX_RESPONSE_BYTES, CLIENT_MAX_HEADER_BYTES, CLIENT_MAX_BODY_BYTES, .Limit) {
-        .TooLarge => true,
-        _ => false,
-    }
-}
-
 /// Parse a buffered HTTP response. `None` means more header or declared body
 /// bytes are needed; malformed framing and size limits return an error.
 /// Responses without `Content-Length` use the caller's read-to-close framing,
@@ -312,13 +281,13 @@ pub fn response_over_limit(raw: string) -> bool {
 /// body. Header lines follow the rules of
 /// [`parse_request`](std.net.http.codec.request.html#fn.parse_request).
 pub fn parse_response(raw: string) -> Option<Response> fails ResponseError {
-    let head = match scan_head(raw, CLIENT_MAX_RESPONSE_BYTES, CLIENT_MAX_HEADER_BYTES, CLIENT_MAX_BODY_BYTES, .Validate) {
+    let head = match scan_head(raw, CLIENT_MAX_RESPONSE_BYTES, CLIENT_MAX_HEADER_BYTES, CLIENT_MAX_BODY_BYTES, true) {
         .Closed(info) => info,
         .Open => return .None,
         .TooLarge => return error ResponseError.TooLarge,
     };
     let after_head_bytes = raw.byte_len() - head.head_bytes - 4;
-    if after_head_bytes > CLIENT_MAX_BODY_BYTES {
+    if head.cl_count == 0 && after_head_bytes > CLIENT_MAX_BODY_BYTES {
         return error ResponseError.TooLarge;
     }
     let code = parse_status_code(raw, head.start_end);

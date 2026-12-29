@@ -37,6 +37,13 @@ export interface ManagedProjection {
   bytes: bigint;
   children: readonly ManagedRoot[];
 }
+/** What an edit does to the retained graph. A consumed child already counts
+ * in the replacement, so its own storage retires with the edit. */
+interface Substitution {
+  before: VmValue;
+  after: VmValue;
+  consumed?: VmValue;
+}
 export interface ManagedLease {
   readonly roots?: readonly ManagedRoot[];
   release(): void;
@@ -347,7 +354,7 @@ export class ManagedLayouts {
   collect(
     root: ManagedRoot,
     allocations: Allocations,
-    substitution?: { before: VmValue; after: VmValue },
+    substitution?: Substitution,
     stringGrowth?: { value: VmValue; identity: object; capacity: number },
     retained?: (value: VmValue, type: number) => void,
     providerGraph = this.retained,
@@ -410,6 +417,7 @@ export class ManagedLayouts {
     };
     const visit = (value: VmValue, type: number): void => {
       if (substitution?.before === value) value = substitution.after;
+      else if (substitution?.consumed === value) return;
       if (this.retired.has(value)) return;
       if (value.kind === "unit") return;
       this.stamp(value, type);
@@ -635,7 +643,7 @@ export class ManagedBudget {
 
   allocations(
     extra: readonly ManagedRoot[] = [],
-    substitution?: { before: VmValue; after: VmValue },
+    substitution?: Substitution,
     stringGrowth?: { value: VmValue; identity: object; capacity: number },
   ): Allocations {
     const allocations: Allocations = new Map();
@@ -815,8 +823,13 @@ export class ManagedBudget {
     }
   }
 
-  checkMutation(before: VmValue, after: VmValue, detached = false): void {
-    const allocations = this.allocations([], { before, after });
+  checkMutation(
+    before: VmValue,
+    after: VmValue,
+    detached = false,
+    consumed?: VmValue,
+  ): void {
+    const allocations = this.allocations([], { before, after, consumed });
     if (detached)
       this.layouts.collect(
         { value: before, type: this.layouts.type(before) },

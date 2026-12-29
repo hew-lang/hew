@@ -455,7 +455,7 @@ impl Builder<'_, '_> {
             sites.insert(result.id, super::ValueSite::Terminator(current));
         });
         let fallback_site = match &provenance {
-            Provenance::Site(site) => Some(*site),
+            Provenance::Site(site) | Provenance::Pattern(site) => Some(*site),
             Provenance::Derived(sites) => sites.first().copied(),
             Provenance::Synthesized => None,
         };

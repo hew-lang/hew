@@ -7184,7 +7184,7 @@ fn user_request_site(
                     continue;
                 }
                 let site = match &block.terminator_provenance {
-                    crate::Provenance::Site(site) => Some(*site),
+                    crate::Provenance::Site(site) | crate::Provenance::Pattern(site) => Some(*site),
                     crate::Provenance::Derived(sites) => sites.first().copied(),
                     crate::Provenance::Synthesized => None,
                 };

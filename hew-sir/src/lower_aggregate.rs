@@ -498,7 +498,6 @@ impl Builder<'_, '_> {
         let Some(places) = self.aggregate_field_places(value, shape, recipes)? else {
             return Ok(false);
         };
-        let provenance = Provenance::Site(value.site);
         for ((field, recipe), place) in fields.iter().zip(recipes).zip(places) {
             let Some(binding) = &field.binding else {
                 continue;
@@ -507,15 +506,26 @@ impl Builder<'_, '_> {
                 self.bind_source_target(binding, BindingTarget::Place(place))?;
                 continue;
             }
-            let kind = if recipe.clone == hew_types::CloneKind::None {
-                SemOpKind::LoadTake { place }
-            } else {
-                SemOpKind::LoadCopy { place }
-            };
-            let result = self.emit_typed(provenance.clone(), &recipe.ty, kind)?;
+            let result = self.read_pattern_part(value.site, place, recipe)?;
             self.bind_source_value(binding, result)?;
         }
         Ok(true)
+    }
+
+    /// Read one part a pattern binds out of its place. A part with a copy is
+    /// copied, and the copy becomes a move when nothing reads the part again.
+    pub(super) fn read_pattern_part(
+        &mut self,
+        site: hew_hir::SiteId,
+        place: PlaceId,
+        recipe: &AggregateFieldRecipe,
+    ) -> Result<ValueId, SirLoweringError> {
+        let kind = if recipe.clone == hew_types::CloneKind::None {
+            SemOpKind::LoadTake { place }
+        } else {
+            SemOpKind::LoadCopy { place }
+        };
+        self.emit_typed(Provenance::Pattern(site), &recipe.ty, kind)
     }
 
     /// Copy the named fields of an aggregate another owner keeps, such as a

@@ -3672,14 +3672,25 @@ fn eval(e: Expr) -> i64 {
   is never read again, so `strong_count()` counts both and `Weak.upgrade()`
   still finds the payload. A last use that hands the value over moves it
   instead: an argument for a `consume` parameter, a value pushed or inserted
-  into a collection, a message, a return, a `match` on its enum variant, or
-  an assignment back to the same variable as in `x = f(x)`. A tuple, record,
-  nested-payload or `let` pattern copies the parts it binds, once each, and the
-  variable keeps its value until its scope ends. A `match` copies only for the
-  arm it selects, except that when an arm has a guard, the parts the arms test
-  or bind are copied before the guards run, since a guard may change the
-  variable. A value whose copy runs an authored `Clone` moves at its last use
-  without running it (§3.7)
+  into a collection, a message, a return, or an assignment back to the same
+  variable as in `x = f(x)`. A value whose copy runs an authored `Clone` moves
+  at its last use without running it (§3.7)
+- A pattern moves what it takes apart when nothing reads it again, whether it
+  stands in a `match`, an `if let`, a `let` or a nested pattern, so
+  `let Entry { rc } = entry;` and `match entry { Entry { rc } => .. }` leave
+  one holder. The variable keeps every part it still needs:
+  - A tuple or record pattern takes each part it binds. A part that is read
+    again, on any path or in a later turn of a loop, is copied once instead,
+    for the selected arm only. Parts the pattern does not bind stay in the
+    variable until its scope ends.
+  - An enum pattern takes the whole enum, or a copy of it when it is read
+    again, because an enum cannot be left half empty. Payloads the pattern does
+    not bind are released when the arm ends.
+  - When an arm of a tuple or record `match` has a guard, the parts its arms
+    test or bind are read before the guards run, since a guard may change the
+    variable.
+  - A field read such as `let rc = entry.rc;` takes nothing apart: it copies,
+    and `entry` keeps its own `rc`.
 
 ```hew
 fn main() {

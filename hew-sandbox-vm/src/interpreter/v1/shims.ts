@@ -1219,31 +1219,8 @@ const UNIT_FAMILIES = {
   DequePopBack: popBack,
   DequePushFront: (host, args) => pushDeque(host, args, true),
   DequePushBack: (host, args) => pushDeque(host, args, false),
-  ProtoSetString: bridged("protobufBridge", (host, args) => {
-    const message = protoMessage(host, args);
-    const field = Number(integer(args, 1));
-    const value = text(args, 2);
-    if (!message) return UNIT;
-    resizeForeign(
-      message,
-      host.actorBudget?.(),
-      message.bytesAfterString(field, value),
-    );
-    message.setString(field, value);
-    return UNIT;
-  }),
-  ProtoSetVarint: bridged("protobufBridge", (host, args) => {
-    const message = protoMessage(host, args);
-    const field = Number(integer(args, 1));
-    if (!message) return UNIT;
-    resizeForeign(
-      message,
-      host.actorBudget?.(),
-      message.bytesAfterVarint(field),
-    );
-    message.setVarint(field, integer(args, 2));
-    return UNIT;
-  }),
+  ProtoSetString: bridged("protobufBridge", setProtoString),
+  ProtoSetVarint: bridged("protobufBridge", setProtoVarint),
   CancelTokenIsRequested: refused("CancelTokenIsRequested"),
   CancelTokenRelease: refused("CancelTokenRelease"),
   CancelTokenRetain: refused("CancelTokenRetain"),
@@ -1960,6 +1937,20 @@ function deque(args: VmValue[]): Extract<VmValue, { kind: "deque" }> {
   return handle;
 }
 
+/**
+ * The status a raw `_checked` growth export returns, as native does: 0, or
+ * `HEAP_EXCEEDED` (3) with the handle unchanged when the budget refuses it.
+ */
+function growthStatus(grow: () => VmValue): VmValue {
+  try {
+    grow();
+    return int(0n);
+  } catch (error) {
+    if (error instanceof HeapExceeded) return int(3n);
+    throw error;
+  }
+}
+
 function pushDeque(host: ShimHost, args: VmValue[], front: boolean): VmValue {
   const queue = deque(args);
   if (queue.items.size === queue.capacity) {
@@ -1970,6 +1961,31 @@ function pushDeque(host: ShimHost, args: VmValue[], front: boolean): VmValue {
   const value = integer(args, 1);
   if (front) queue.items.set(--queue.front, value);
   else queue.items.set(queue.front + queue.items.size, value);
+  return UNIT;
+}
+
+/** Set a string field, charging the message's new size to the grower first. */
+function setProtoString(host: ShimHost, args: VmValue[]): VmValue {
+  const message = protoMessage(host, args);
+  const field = Number(integer(args, 1));
+  const value = text(args, 2);
+  if (!message) return UNIT;
+  resizeForeign(
+    message,
+    host.actorBudget?.(),
+    message.bytesAfterString(field, value),
+  );
+  message.setString(field, value);
+  return UNIT;
+}
+
+/** Set a varint field, charging the message's new size to the grower first. */
+function setProtoVarint(host: ShimHost, args: VmValue[]): VmValue {
+  const message = protoMessage(host, args);
+  const field = Number(integer(args, 1));
+  if (!message) return UNIT;
+  resizeForeign(message, host.actorBudget?.(), message.bytesAfterVarint(field));
+  message.setVarint(field, integer(args, 2));
   return UNIT;
 }
 
@@ -2027,6 +2043,16 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_deque_pop_front: popFront,
   hew_deque_pop_back: popBack,
   hew_deque_len: (_host, args) => int(BigInt(deque(args).items.size)),
+  hew_deque_push_back_checked: (host, args) =>
+    growthStatus(() => pushDeque(host, args, false)),
+  hew_deque_push_front_checked: (host, args) =>
+    growthStatus(() => pushDeque(host, args, true)),
+  hew_proto_msg_set_string_checked: bridged("protobufBridge", (host, args) =>
+    growthStatus(() => setProtoString(host, args)),
+  ),
+  hew_proto_msg_set_varint_checked: bridged("protobufBridge", (host, args) =>
+    growthStatus(() => setProtoVarint(host, args)),
+  ),
   hew_deque_is_empty: (_host, args) => bool(deque(args).items.size === 0),
   hew_deque_free: (_host, args) => {
     const queue = deque(args);

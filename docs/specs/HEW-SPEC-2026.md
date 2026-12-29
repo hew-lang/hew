@@ -8059,8 +8059,9 @@ alive at a `yield`:
 
 A binding counts even when its value was moved away earlier in the same
 scope: another path can reach the `yield` with the value in place, and a
-later assignment can store one. A binding that a later `let` of the same name
-replaces counts too: its value stays in the frame until the scope ends. The value a `yield` produces leaves the
+later assignment can store one. A `_`-prefixed name can be bound again in
+the same scope; its first value counts too, since it stays in the frame until
+the scope ends. The value a `yield` produces leaves the
 frame, as in `yield Rc.new(1);`, but a binding it is read from counts like
 any other, and so do the temporaries that built it, until the statement ends.
 

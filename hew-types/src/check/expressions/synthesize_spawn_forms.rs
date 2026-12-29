@@ -889,6 +889,9 @@ impl Checker {
             self.record_generator_callback(span);
         }
         let owner = super::effects::EffectBody::Closure(key.clone());
+        // The body that makes the closure owns it. A `fork` block's body
+        // shares the closure's span, so record the owner before entering.
+        self.record_expression_owner(&key);
         if is_fork_body {
             self.effect_graph.constrained_closures.insert(owner.clone());
         }

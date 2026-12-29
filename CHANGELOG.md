@@ -50,8 +50,9 @@
   Windows, a path dependency copied instead of linked may no longer hold a
   symbolic link or junction.
 - A generator is `Send` only if every value alive at a `yield` is, a binding
-  moved away earlier in its scope or replaced by a later `let` of the same
-  name included, and generic recursion is checked
+  moved away earlier in its scope included, and so is the first value of a
+  `_`-prefixed name that the same scope binds again; declare that value in
+  an inner block. Generic recursion is checked
   for `Send` and waiting in every instance it builds; when the instances
   cannot all be listed, the call is refused.
 

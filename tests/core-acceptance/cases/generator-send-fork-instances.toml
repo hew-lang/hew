@@ -1,0 +1,10 @@
+[[case]]
+id = "generator-send-fork-instances"
+intent = "A generic function forks, or sends to an actor, a closure holding a generator whose frame holds its type parameter; instances over Send types are accepted and run."
+source = "cases/generator-send-fork-instances.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+[case.expected]
+stdout = "1\n2\n4\n5\n6\n7\n"
+exit = 0

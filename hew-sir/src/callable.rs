@@ -282,7 +282,7 @@ pub fn verify_callable_coercion(
     if source_caps.call > target_caps.call || (!source_caps.clone && target_caps.clone) {
         return Err("callable coercion invents an invocation or Clone capability".into());
     }
-    if target_caps.send && !source_caps.send {
+    if target_caps.send && !source_caps.send && !instance_captures_are_send(source, facts) {
         return Err("callable coercion invents Send".into());
     }
     if source_caps.wait == hew_types::CallableWait::Suspends
@@ -315,6 +315,23 @@ pub fn verify_callable_coercion(
         return Err(CoercionRefusal::linear_erasure(source, target));
     }
     Ok(())
+}
+
+/// Whether every capture of the closure `source` is `Send` in this instance.
+///
+/// A closure in a generic function that captures a generator whose frame
+/// holds a type parameter is written without `send`: the checker proves it
+/// for each instance of the function, and the facts of the instantiated
+/// captures carry that proof here.
+fn instance_captures_are_send(source: &ResolvedTy, facts: &TypeFactTable) -> bool {
+    let ResolvedTy::Closure { captures, .. } = source.callable_body() else {
+        return false;
+    };
+    captures.iter().all(|capture| {
+        facts
+            .get(&TypeInstanceKey(capture.clone()))
+            .is_some_and(|row| row.send == hew_types::SendFact::Known(true))
+    })
 }
 
 /// Verify a generator view that retains its producer and exact output owners.

@@ -524,3 +524,39 @@ fn a_default_method_that_erases_is_checked_for_each_impl_that_inherits_it() {
         assert!(errors[0].message.contains("Rc<i64>"), "{errors:?}");
     }
 }
+
+#[test]
+fn a_task_or_callback_in_a_generic_function_is_checked_for_each_instance() {
+    for consumer in [
+        "let t = fork { var s: i64 = 0; for v in g { s += v; } s }; await t",
+        "let c = need(move || { var s: i64 = 0; for v in g { s += v; } s }); c()",
+        "match sink.run(move || { var s: i64 = 0; for v in g { s += v; } s }) \
+         { .Ok(v) => v, .Err(_) => 0 }",
+    ] {
+        let program = |argument: &str| {
+            format!(
+                r"
+                actor Sink {{
+                    receive fn run(job: fn[send, once]() -> i64) -> i64 {{ job() }}
+                }}
+                fn need<T: Send>(consume g: T) -> T {{ g }}
+                gen fn hold<T>(x: T) -> i64 {{ let _k = x; yield 1; }}
+                fn run<T>(sink: Sink, x: T) -> i64 {{
+                    let g = hold(x);
+                    {consumer}
+                }}
+                fn main() {{
+                    let sink = spawn Sink;
+                    println(run(sink, {argument}));
+                }}
+                "
+            )
+        };
+        let errors = check_source(&program("5")).errors;
+        assert!(errors.is_empty(), "{consumer}: {errors:?}");
+        let errors = check_source(&program("Rc.new(1)")).errors;
+        assert_eq!(errors.len(), 1, "{consumer}: {errors:?}");
+        assert_eq!(errors[0].kind, crate::error::TypeErrorKind::InvalidSend);
+        assert!(errors[0].message.contains("Rc<i64>"), "{errors:?}");
+    }
+}

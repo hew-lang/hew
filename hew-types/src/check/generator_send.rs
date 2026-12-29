@@ -1024,23 +1024,29 @@ impl Checker {
         if ty.as_generator().is_some() {
             return (!self.type_is_send(ty)).then(|| (ty.clone(), None));
         }
+        if let Ty::Tuple(fields) = ty {
+            return fields
+                .iter()
+                .find_map(|field| self.unsendable_generator(&self.subst.resolve(field)));
+        }
         let Ty::Closure {
             identity: effects::EffectBody::Closure(key),
+            captures,
             ..
         } = ty.callable_body()
         else {
             return None;
         };
-        self.closure_capture_facts
-            .get(key)
-            .into_iter()
-            .flatten()
-            .find_map(|capture| {
-                let ty = self.subst.resolve(&capture.ty);
-                self.unsendable_generator(&ty).map(|(generator, inner)| {
-                    (generator, inner.or_else(|| Some(capture.name.clone())))
-                })
-            })
+        // The closure type holds its captures as this instance has them, in
+        // the order of the facts that name them.
+        let facts = self.closure_capture_facts.get(key)?;
+        facts.iter().enumerate().find_map(|(index, capture)| {
+            let ty = self
+                .subst
+                .resolve(captures.get(index).unwrap_or(&capture.ty));
+            self.unsendable_generator(&ty)
+                .map(|(generator, inner)| (generator, inner.or_else(|| Some(capture.name.clone()))))
+        })
     }
 
     /// Give the errors that refused a closure for a generator it captures

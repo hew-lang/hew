@@ -523,7 +523,13 @@ impl Checker {
                     owners.push(Some(owner));
                 }
                 EffectBody::Closure(span) | EffectBody::GeneratorBlock(span) => {
-                    if let Some(owner) = graph.expression_owners.get(span) {
+                    // A body recorded as its own owner has no constructing
+                    // instance, like one with no owner at all.
+                    if let Some(owner) = graph
+                        .expression_owners
+                        .get(span)
+                        .filter(|owner| **owner != body)
+                    {
                         edges
                             .entry(Some(owner.clone()))
                             .or_default()

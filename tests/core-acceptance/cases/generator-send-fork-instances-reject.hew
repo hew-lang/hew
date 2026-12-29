@@ -1,0 +1,95 @@
+// The instance over an Rc of each generic function below hands a task or an
+// actor a generator that is not Send. The instance over i64 of `fork_call`
+// is accepted beside the refused one.
+actor Sink {
+    receive fn run(job: fn[send, once]() -> i64) -> i64 {
+        job()
+    }
+}
+
+gen fn hold<T>(x: T) -> i64 {
+    let _k = x;
+    yield 1;
+}
+
+fn fork_call<T>(x: T) -> i64 {
+    let g = hold(x);
+    let t = fork {
+        var s: i64 = 0;
+        for v in g { s += v; }
+        s
+    };
+    await t
+}
+
+fn fork_block<T>(x: T) -> i64 {
+    let g = gen { let _k = x; yield 2; };
+    let t = fork {
+        var s: i64 = 0;
+        for v in g { s += v; }
+        s
+    };
+    await t
+}
+
+fn fork_tuple<T>(x: T) -> i64 {
+    let pair = (hold(x), 3);
+    let t = fork {
+        let (g, n) = pair;
+        var s: i64 = n;
+        for v in g { s += v; }
+        s
+    };
+    await t
+}
+
+fn fork_in_closure<T>(x: T) -> i64 {
+    let g = hold(x);
+    let go = move || {
+        let t = fork {
+            var s: i64 = 4;
+            for v in g { s += v; }
+            s
+        };
+        await t
+    };
+    go()
+}
+
+fn ship<T>(sink: Sink, x: T) -> i64 {
+    let g = hold(x);
+    let sent = sink.run(move || {
+        var s: i64 = 5;
+        for v in g { s += v; }
+        s
+    });
+    match sent {
+        .Ok(v) => v,
+        .Err(_) => 0,
+    }
+}
+
+fn lambda_actor<T>(x: T) -> i64 {
+    let g = hold(x);
+    let a = actor move |n: i64| -> i64 {
+        match g.next() {
+            .Some(v) => v + n,
+            .None => n,
+        }
+    };
+    match a(6) {
+        .Ok(v) => v,
+        .Err(_) => 0,
+    }
+}
+
+fn main() {
+    println(fork_call(5));
+    println(fork_call(Rc.new(1)));
+    println(fork_block(Rc.new(1)));
+    println(fork_tuple(Rc.new(1)));
+    println(fork_in_closure(Rc.new(1)));
+    let sink = spawn Sink;
+    println(ship(sink, Rc.new(1)));
+    println(lambda_actor(Rc.new(1)));
+}

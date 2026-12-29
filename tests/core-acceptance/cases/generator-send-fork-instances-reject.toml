@@ -1,0 +1,37 @@
+[[case]]
+id = "generator-send-fork-instances-reject"
+intent = "A generic function that forks, sends to an actor or starts a lambda actor over a generator whose frame holds its type parameter is refused in the instance over an Rc, at the fork or the callback."
+source = "cases/generator-send-fork-instances-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 17
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 27
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 37
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 49
+column = 17
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 61
+column = 25
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 74
+column = 13

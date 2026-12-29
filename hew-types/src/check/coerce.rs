@@ -681,6 +681,56 @@ impl Checker {
         (!lines.is_empty()).then(|| lines.join("; "))
     }
 
+    /// A closure that is not `Send` only through generators whose frames
+    /// depend on the enclosing function's type parameters, supplied where a
+    /// `send` callable is required. Each instance of the enclosing function
+    /// decides it, so the closure is owed a `Send` proof per instance and
+    /// passes here as `send`.
+    fn defer_generic_generator_callback(
+        &mut self,
+        expected: &Ty,
+        actual: &Ty,
+        span: &Span,
+    ) -> Option<Ty> {
+        let (required, _, _) = expected.callable_signature()?;
+        let (provided, _, _) = actual.callable_signature()?;
+        if !required.send || provided.send {
+            return None;
+        }
+        let Ty::Closure {
+            identity: super::effects::EffectBody::Closure(key),
+            capabilities,
+            params,
+            ret,
+            captures,
+            ..
+        } = actual
+        else {
+            return None;
+        };
+        let decided_per_instance = self.closure_capture_facts.get(key).is_some_and(|facts| {
+            let mut local = facts.iter().filter(|capture| !capture.is_send).peekable();
+            local.peek().is_some()
+                && local.all(|capture| {
+                    capture.ty.contains_generator() && capture.ty.has_type_parameters()
+                })
+        });
+        if !decided_per_instance {
+            return None;
+        }
+        self.record_send_obligation(actual, span, &[super::effects::SendOperand::Transfer]);
+        Some(Ty::Closure {
+            capabilities: crate::CallableCapabilities {
+                send: true,
+                ..*capabilities
+            },
+            params: params.clone(),
+            ret: ret.clone(),
+            captures: captures.clone(),
+            identity: super::effects::EffectBody::Closure(key.clone()),
+        })
+    }
+
     fn reject_local_callback(&mut self, expected: &Ty, actual: &Ty, span: &Span) -> bool {
         let Some((required, _, _)) = expected.callable_signature() else {
             return false;
@@ -738,7 +788,8 @@ impl Checker {
         let expected_projected = self.normalize_for_use(expected);
         let actual_projected = self.normalize_for_use(actual);
         let expected = &expected_projected;
-        let actual = &actual_projected;
+        let deferred = self.defer_generic_generator_callback(expected, &actual_projected, span);
+        let actual = deferred.as_ref().unwrap_or(&actual_projected);
         if self.reject_local_callback(expected, actual, span) {
             return;
         }

@@ -180,9 +180,12 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   the value in an inner block or a helper function, so that it is out of
   scope before the `yield`. A binding that a `yield r;` reads counts too:
   yield the result of a call instead, as in `yield Rc.new(1);`.
-  A binding that a later `let` of the same name replaces keeps its value
-  until the scope ends, so it counts as well: after `let _r = Rc.new(1);`,
-  `let _r = 5;` does not make the generator `Send`.
+  A name that starts with `_` can be bound again in the same scope; other
+  names are refused there with `E_DUPLICATE_DEFINITION`. The first value of
+  such a name stays in the frame until the scope ends, so it counts as well:
+  after `let _r = Rc.new(1);`, `let _r = 5;` does not make the generator
+  `Send`. Declare the first value in an inner block that ends before the
+  `yield`, as in `{ let _r = Rc.new(1); }`.
 
   ```hew
   // Before: `r` is moved into `keep`, and is still in scope at the `yield`.

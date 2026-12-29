@@ -1,0 +1,212 @@
+// Blanket impls whose methods return, take over or change the value, and ones
+// with associated types, trait arguments and associated functions.
+trait Convert<U> {
+    fn convert(consume self) -> U;
+}
+
+impl<T, U: From<T>> Convert<U> for T {
+    fn convert(consume self) -> U {
+        U.from(self)
+    }
+}
+
+type Metres {
+    n: i64;
+}
+
+impl From<i64> for Metres {
+    fn from(value: i64) -> Metres {
+        Metres { n: value }
+    }
+}
+
+type Name {
+    text: string;
+}
+
+impl From<string> for Name {
+    fn from(value: string) -> Name {
+        Name { text: value }
+    }
+}
+
+fn metres<A: Convert<Metres>>(value: A) -> i64 {
+    let metres: Metres = value.convert();
+    metres.n
+}
+
+trait Pair {
+    type Out;
+    fn pair(self) -> Self.Out;
+}
+
+impl<T: Clone> Pair for T {
+    type Out = (T, T);
+    fn pair(self) -> (T, T) {
+        (self.clone(), self.clone())
+    }
+}
+
+fn both<T: Pair>(value: T) -> T.Out {
+    value.pair()
+}
+
+trait Zero {
+    fn zero() -> Self;
+}
+
+impl Zero for i64 {
+    fn zero() -> i64 {
+        0
+    }
+}
+
+trait Make {
+    fn make() -> Self;
+}
+
+impl<T: Zero> Make for T {
+    fn make() -> T {
+        T.zero()
+    }
+}
+
+fn made<T: Make>() -> T {
+    T.make()
+}
+
+trait Step {
+    fn step(var self);
+}
+
+trait Leap {
+    fn leap(var self);
+}
+
+type Cell {
+    n: i64;
+}
+
+impl Step for Cell {
+    fn step(var self) {
+        self.n = self.n + 1;
+    }
+}
+
+impl<T: Step> Leap for T {
+    fn leap(var self) {
+        self.step();
+        self.step();
+    }
+}
+
+trait Same {
+    fn same(self, other: Self) -> bool;
+}
+
+impl<T: Eq> Same for T {
+    fn same(self, other: T) -> bool {
+        self == other
+    }
+}
+
+trait Dup {
+    fn dup(self) -> Self;
+}
+
+impl<T: Clone> Dup for T {
+    fn dup(self) -> T {
+        self.clone()
+    }
+}
+
+trait Folded<A> {
+    fn folded<B>(consume self, start: B, step: fn(B, A) -> B) -> B;
+}
+
+impl<A, I: Iterator<Item = A>> Folded<A> for I {
+    fn folded<B>(consume self, start: B, step: fn(B, A) -> B) -> B {
+        var result = start;
+        for item in self {
+            result = step(result, item);
+        }
+        result
+    }
+}
+
+// Trait arguments keep a blanket head apart from another impl.
+trait Tagged<A> {
+    fn tag(self) -> i64;
+}
+
+impl<T> Tagged<i64> for T {
+    fn tag(self) -> i64 {
+        1
+    }
+}
+
+impl Tagged<string> for i64 {
+    fn tag(self) -> i64 {
+        2
+    }
+}
+
+fn tag_text<T: Tagged<string>>(value: T) -> i64 {
+    value.tag()
+}
+
+fn tag_number<T: Tagged<i64>>(value: T) -> i64 {
+    value.tag()
+}
+
+#[resource]
+type Handle {
+    id: i64;
+}
+
+impl Handle {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+trait Kept {
+    fn kept(consume self) -> Option<Self>;
+}
+
+impl<T> Kept for T {
+    fn kept(consume self) -> Option<T> {
+        .Some(self)
+    }
+}
+
+fn main() {
+    let length: Metres = 4.convert();
+    println(length.n);
+    let name: Name = "x".convert();
+    println(name.text);
+    println(metres(9));
+    let (a, b) = 3.pair();
+    println(a + b);
+    let (c, d) = both("z");
+    println(c + d);
+    let zero: i64 = made();
+    println(zero);
+    println(i64.make());
+    var cell = Cell { n: 1 };
+    cell.leap();
+    println(cell.n);
+    println(3.same(3));
+    println((1, "a").same((1, "b")));
+    let byte: u8 = 4.dup();
+    println(byte);
+    println([1, 2, 3].into_iter().folded(0, |sum, item| sum + item));
+    println(tag_text(1));
+    println(tag_number(1));
+    println("a".tag());
+    match (Handle { id: 1 }).kept() {
+        .Some(handle) => println(handle.id),
+        .None => println("none"),
+    }
+    println("end");
+}

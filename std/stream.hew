@@ -135,21 +135,11 @@ pub fn open(path: string) -> Result<Stream<Result<bytes, fs.IoError>>, fs.IoErro
 /// Drain `from` into `to`, then finish `to` and release both halves.
 ///
 /// This is the streaming equivalent of `io.Copy`: it reads until EOF and
-/// writes each item downstream, waiting on the destination's capacity.
-pub fn forward<T>(consume from: Stream<T>, consume to: Sink<T>) {
-    for item in from {
-        if to.send(item).is_err() {
-            return;
-        }
-    }
-    to.finish();
-}
-
-/// Forward successful items and report the first read or write error. As for
-/// `forward`, a closed destination ends forwarding immediately. A write that
-/// passes its deadline is `IoError.TimedOut`, and a cancelled one
-/// `IoError.Cancelled`: part of the item may have reached the peer, so retire
-/// the destination.
+/// writes each item downstream, waiting on the destination's capacity. The
+/// first read or write error ends forwarding and is returned. A closed
+/// destination ends it early without an error. A write that passes its deadline
+/// is `IoError.TimedOut`, and a cancelled one `IoError.Cancelled`: part of the
+/// item may have reached the peer, so retire the destination.
 ///
 /// ```hew,no_run
 /// import std.net;
@@ -159,11 +149,11 @@ pub fn forward<T>(consume from: Stream<T>, consume to: Sink<T>) {
 ///     let file = stream.open("data.txt")?;
 ///     let conn = net.connect("localhost:9000")?;
 ///     let (input, output) = conn.split();
-///     stream.forward_io(file, output)?;
+///     stream.forward(file, output)?;
 ///     input.close();
 /// }
 /// ```
-pub fn forward_io<T>(consume from: Stream<Result<T, fs.IoError>>, consume to: Sink<T>) fails fs.IoError {
+pub fn forward<T>(consume from: Stream<Result<T, fs.IoError>>, consume to: Sink<T>) fails fs.IoError {
     for item in from {
         match to.send(item?) {
             .Ok(()) => {}

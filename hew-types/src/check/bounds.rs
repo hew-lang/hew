@@ -1,6 +1,7 @@
 //! Trait bounds on generic binders: resolved once where they are written,
 //! keyed by the binder's `TypeParamId` and the trait's `DefId`.
 
+use super::types::{AssumedFact, GenericRequirementKind};
 #[allow(
     clippy::wildcard_imports,
     reason = "submodules mirror the legacy check namespace during the split"
@@ -741,10 +742,19 @@ impl Checker {
         })
     }
 
+    /// The key of every blanket impl. No impl can name `Never` as its target.
+    pub(in crate::check) const BLANKET_KEY: ResolvedTy = ResolvedTy::Never;
+
     /// The key an impl files its conformance under: its target with the type
-    /// arguments erased. A tuple keeps its arity and an array its length.
+    /// arguments erased. A tuple keeps its arity and an array its length, and a
+    /// bare parameter, which a blanket impl targets, has the one key
+    /// [`Self::BLANKET_KEY`] whatever its name.
     pub(in crate::check) fn impl_self_key(ty: &Ty) -> Option<ResolvedTy> {
         let erased = match ty {
+            Ty::Named {
+                head: crate::TypeHead::Param(_),
+                ..
+            } => return Some(Self::BLANKET_KEY),
             Ty::Generator { .. } => Ty::named_head(
                 crate::TypeHead::Builtin(crate::BuiltinType::Generator),
                 Vec::new(),
@@ -834,9 +844,18 @@ impl Checker {
             .extend(methods);
     }
 
-    /// Whether an impl of exactly `trait_id` is declared for `ty`'s head.
+    /// Whether an impl of exactly `trait_id` is declared for `ty`'s head, or
+    /// for every type.
     pub(in crate::check) fn has_trait_impl(&self, ty: &Ty, trait_id: crate::DefId) -> bool {
-        Self::impl_self_key(ty).is_some_and(|key| self.trait_impls.contains_key(&(key, trait_id)))
+        self.has_blanket_impl(trait_id)
+            || Self::impl_self_key(ty)
+                .is_some_and(|key| self.trait_impls.contains_key(&(key, trait_id)))
+    }
+
+    /// Whether an `impl<T> Trait for T` of exactly `trait_id` is declared.
+    pub(in crate::check) fn has_blanket_impl(&self, trait_id: crate::DefId) -> bool {
+        self.trait_impls
+            .contains_key(&(Self::BLANKET_KEY, trait_id))
     }
 
     /// Whether a declared impl, including its conditions, provides this trait.
@@ -1015,8 +1034,8 @@ impl Checker {
             })
     }
 
-    /// Every impl for `key` of a trait that provides `required`, with the
-    /// trait it implements.
+    /// Every impl for `key`, or for every type, of a trait that provides
+    /// `required`, with the trait it implements.
     fn impls_providing(
         &self,
         key: &ResolvedTy,
@@ -1031,12 +1050,16 @@ impl Checker {
         // subtrait: that impl is accepted only because the predicate already
         // holds.
         let direct = crate::DefTable::as_predicate(required).is_some()
-            || self.trait_impls.contains_key(&(key.clone(), required));
+            || self.trait_impls.contains_key(&(key.clone(), required))
+            || self.has_blanket_impl(required);
         self.trait_impls
             .iter()
             .filter(|((implemented, declared), _)| {
-                implemented == key
-                    && if direct {
+                // A blanket impl's own bounds must already supply the
+                // supertraits, so it proves nothing but its own trait.
+                let blanket = *implemented == Self::BLANKET_KEY;
+                (implemented == key || blanket)
+                    && if direct || blanket {
                         *declared == required
                     } else {
                         self.bound_provides(*declared, required)
@@ -1108,8 +1131,8 @@ impl Checker {
                         bounds,
                         &substitutions,
                         matches!(proof, ImplProof::All)
-                            && receiver.has_inference_var()
-                            && Self::canonical_primitive_or_builtin_key(receiver).is_some(),
+                            && (!receiver.has_inference_var()
+                                || Self::canonical_primitive_or_builtin_key(receiver).is_some()),
                     );
                 if applies || (receiver_matches && capability_method.is_some()) {
                     let arguments = row
@@ -1398,14 +1421,15 @@ impl Checker {
                 [] => {}
                 [_] => return Ok(candidates.into_iter().next()),
                 [(declaration, _), ..] => {
-                    refused = Some(*declaration);
-                    break;
+                    return Err(crate::value_class::ClassError::UnknownDeclaration {
+                        name: self.defs.display(*declaration).to_string(),
+                    });
                 }
             }
         }
         match refused {
-            Some(method) => Err(crate::value_class::ClassError::UnknownDeclaration {
-                name: self.defs.display(method).to_string(),
+            Some(method) => Err(crate::value_class::ClassError::ImplConditionUnmet {
+                method: self.defs.display(method).to_string(),
             }),
             None => Ok(None),
         }
@@ -1483,23 +1507,29 @@ impl Checker {
     }
 
     /// Why `ty` has no `method`, when a trait impl gives it one under a
-    /// condition that `ty` does not meet.
-    pub(in crate::check) fn conditional_method_help(
+    /// condition that `ty` does not meet: the refusal and its help.
+    pub(in crate::check) fn conditional_method_refusal(
         &mut self,
         ty: &Ty,
         method: &str,
-    ) -> Option<String> {
+    ) -> Option<(String, String)> {
         let key = Self::impl_self_key(ty)?;
         let mut declared: Vec<_> = self
             .trait_impls
             .keys()
-            .filter(|(implemented, _)| *implemented == key)
+            .filter(|(implemented, _)| *implemented == key || *implemented == Self::BLANKET_KEY)
             .map(|(_, declared)| *declared)
             .collect();
         declared.sort_unstable();
         declared.into_iter().find_map(|declared| {
             self.lookup_trait_method_with_origin(declared, method)?;
             let (part, condition) = self.unmet_impl_condition(ty, &TraitRef::bare(declared))?;
+            let refusal = format!(
+                "`{method}` cannot be called on `{}`: `{}` does not implement `{}`",
+                ty.user_facing(),
+                part.user_facing(),
+                self.trait_ref_display(&condition),
+            );
             let mut help = format!(
                 "`impl {}` supplies `{method}` only when `{}: {}`",
                 self.defs.display(declared),
@@ -1510,7 +1540,7 @@ impl Checker {
                 help.push_str("; ");
                 help.push_str(super::types::INSTANT_OPERATOR_HELP);
             }
-            Some(help)
+            Some((refusal, help))
         })
     }
 
@@ -1534,9 +1564,15 @@ impl Checker {
                     .map_types(|ty| ty.substitute_type_params_parallel(&substitutions));
                 let unmet = bounds.iter().find_map(|(subject, condition)| {
                     let argument = self.impl_bound_subject(*subject, &substitutions, &bounds)?;
-                    (!argument.has_inference_var()
-                        && !self.type_satisfies_bound(&argument, condition))
-                    .then(|| (argument, condition.clone()))
+                    if argument.has_inference_var() {
+                        return None;
+                    }
+                    let unmet = if self.type_satisfies_bound(&argument, condition) {
+                        self.inapplicable_supertrait(&argument, condition)?
+                    } else {
+                        condition.clone()
+                    };
+                    Some((argument, unmet))
                 });
                 unmet
             } else {
@@ -1809,24 +1845,49 @@ impl Checker {
         crate::unify::unify_exact(&mut self.subst, &expected, &actual).is_ok()
     }
 
-    /// Prove a bound with `proof` for a use at `span`. A proof that takes a
-    /// type for `Clone` because its parameters are owes that type at each
-    /// instantiation: a written impl can satisfy a parameter's bound without
-    /// giving a type that holds the parameter a copy.
-    pub(in crate::check) fn prove_with_clones(
+    /// Prove a bound with `proof` for a use at `span`, and owe what the proof
+    /// takes for granted at each instantiation. A type can be taken for
+    /// `Clone` because its parameters are, though a written impl can satisfy
+    /// a parameter's bound without giving a type that holds the parameter a
+    /// copy; and an impl condition can be met by a type whose impl of a
+    /// supertrait applies only at some arguments.
+    pub(in crate::check) fn prove_at_instances(
         &mut self,
         span: &Span,
         proof: impl FnOnce(&mut Self) -> bool,
     ) -> bool {
-        let outer = self.assumed_clones.replace(Vec::new());
+        let outer = self.assumed_facts.replace(Vec::new());
         let proven = proof(self);
-        let assumed = std::mem::replace(&mut self.assumed_clones, outer);
+        let assumed = std::mem::replace(&mut self.assumed_facts, outer);
         if proven {
-            for ty in assumed.into_iter().flatten() {
-                self.require_clone(&ty, span);
+            for fact in assumed.into_iter().flatten() {
+                match fact {
+                    AssumedFact::Clone(ty) => self.require_clone(&ty, span),
+                    AssumedFact::Supertrait {
+                        declaring,
+                        supertrait,
+                        ty,
+                    } => self.record_generic_requirement(
+                        GenericRequirementKind::Supertrait {
+                            declaring,
+                            supertrait,
+                        },
+                        &ty,
+                        span,
+                    ),
+                }
             }
         }
         proven
+    }
+
+    /// Note that the proof under way takes `fact` for granted.
+    pub(in crate::check) fn assume(&mut self, fact: AssumedFact) {
+        if let Some(assumed) = &mut self.assumed_facts {
+            if !assumed.contains(&fact) {
+                assumed.push(fact);
+            }
+        }
     }
 
     /// Whether `ty` satisfies a bound: a compiler predicate by its structural
@@ -1866,9 +1927,7 @@ impl Checker {
                 // Otherwise the type's own copy operation.
                 let declared = self.has_declared_clone(ty);
                 if declared && ty.has_type_parameters() {
-                    if let Some(assumed) = &mut self.assumed_clones {
-                        assumed.push(ty.clone());
-                    }
+                    self.assume(AssumedFact::Clone(ty.clone()));
                 }
                 return declared;
             }
@@ -1923,32 +1982,47 @@ impl Checker {
             && !key.1.args.iter().any(Ty::has_inference_var)
             && !key.1.assoc.iter().any(|(_, ty)| ty.has_inference_var());
         // A lasting answer must mean the same wherever it is asked, and must
-        // not stand in for a proof that would owe a `Clone` at the use.
+        // not stand in for a proof that would owe a fact at each instance.
         let lasting = settled
             && self.trait_method_selections.is_some()
-            && self.assumed_clones.is_none()
+            && self.assumed_facts.is_none()
             && self.binders_answer_alone();
         if let Some(answer) = self
             .conformance
             .get(&key)
             .filter(|answer| settled && (lasting || !answer.lasting))
+            .cloned()
         {
+            for fact in answer.assumed {
+                self.assume(fact);
+            }
             return answer.holds;
         }
         let provisional = self.provisional_trait_proofs;
-        let assumed = self.assumed_clones.as_ref().map_or(0, Vec::len);
+        // Proven with a record of its own, so that a cached answer carries
+        // everything it rests on.
+        let outer = self
+            .assumed_facts
+            .is_some()
+            .then(|| self.assumed_facts.replace(Vec::new()))
+            .flatten();
         let satisfied = self.with_trait_proof(
             TraitProofKind::Conformance,
             ty,
             bound,
             Self::type_satisfies_registered_bound,
         );
+        let assumed = match outer {
+            Some(outer) => self.assumed_facts.replace(outer).unwrap_or_default(),
+            None => Vec::new(),
+        };
         if lasting && self.provisional_trait_proofs == provisional {
             self.conformance.insert(
                 key,
                 super::types::ConformanceAnswer {
                     holds: satisfied,
                     lasting: true,
+                    assumed: Vec::new(),
                 },
             );
         } else if satisfied && settled {
@@ -1957,11 +2031,12 @@ impl Checker {
                 .or_insert(super::types::ConformanceAnswer {
                     holds: true,
                     lasting: false,
+                    assumed: assumed.clone(),
                 });
         }
-        if !satisfied {
-            if let Some(clones) = &mut self.assumed_clones {
-                clones.truncate(assumed);
+        if satisfied {
+            for fact in assumed {
+                self.assume(fact);
             }
         }
         satisfied

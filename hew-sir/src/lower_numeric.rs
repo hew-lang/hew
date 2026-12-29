@@ -385,12 +385,15 @@ impl Builder<'_, '_> {
             // Every operand is evaluated in order for its effects; the answer
             // is the caller's own comparison.
             let mut answer = None;
+            let mut loans = Vec::new();
             for index in crate::lower::evaluation_sequence(evaluation_order, args.len()) {
-                let value = self.lower_read_operand(&args[index], "math operand")?.value;
                 if index == 2 {
-                    answer = Some(value);
+                    answer = Some(self.lower_read_operand(ordered, "math operand")?.value);
+                } else {
+                    self.lower_borrowed_read(&args[index], &mut loans)?;
                 }
             }
+            self.end_call_loans(&loans)?;
             return answer.ok_or_else(|| SirLoweringError::from("math order was not evaluated"));
         }
         let mut operands = [None, None];

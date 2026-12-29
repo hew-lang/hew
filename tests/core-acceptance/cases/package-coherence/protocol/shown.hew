@@ -1,0 +1,31 @@
+pub trait Shown {
+    fn shown(self) -> string;
+
+    fn twice(self) -> string {
+        f"{self.shown()}{self.shown()}"
+    }
+}
+
+impl<T: Display> Shown for T {
+    pub fn shown(self) -> string {
+        f"<{self}>"
+    }
+}
+
+pub trait Measured {
+    fn size(self) -> i64;
+}
+
+pub trait Doubled {
+    fn doubled(self) -> i64;
+}
+
+impl<T: Measured> Doubled for T {
+    pub fn doubled(self) -> i64 {
+        self.size() * 2
+    }
+}
+
+pub fn shown_by_name<T: Shown>(value: T) -> string {
+    value.twice()
+}

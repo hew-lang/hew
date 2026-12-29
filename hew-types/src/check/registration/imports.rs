@@ -611,6 +611,12 @@ impl Checker {
                     (span.clone(), self.current_module.clone(), source_identity),
                 );
             }
+        } else {
+            self.refused_import_names.extend(
+                candidates
+                    .into_iter()
+                    .map(|(binding, _)| (self.current_module.clone(), binding)),
+            );
         }
         valid
     }

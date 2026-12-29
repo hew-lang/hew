@@ -1,0 +1,111 @@
+// A trait default with a `where` clause uses the impl each receiver selects,
+// conditional ones included, whether called directly, from another default,
+// through a bound or through a trait object.
+trait Show {
+    fn count(self) -> i64;
+
+    fn show(self) -> string where Self: Display {
+        f"[{self}]"
+    }
+
+    fn lazy(self) -> string where Self: Display + Clone {
+        let copy = self.clone();
+        let text = || f"<{copy}>";
+        text()
+    }
+
+    fn chain(self) -> string where Self: Display {
+        self.show() + helper(self)
+    }
+
+    fn same(self, other: Self) -> bool where Self: Eq {
+        self == other
+    }
+}
+
+fn helper<T: Display>(value: T) -> string {
+    f"h{value}"
+}
+
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Wrap<T> {
+    fn fmt(self) -> string {
+        f"W({self.v})"
+    }
+}
+
+impl<T: Eq> Eq for Wrap<T> {
+    fn eq(self, other: Wrap<T>) -> bool {
+        self.v == other.v
+    }
+}
+
+impl<T> Show for Wrap<T> {
+    fn count(self) -> i64 {
+        1
+    }
+}
+
+impl<A, B> Show for (A, B) {
+    fn count(self) -> i64 {
+        2
+    }
+}
+
+trait Tagged {
+    fn tag(self) -> string;
+}
+
+impl Tagged for i64 {
+    fn tag(self) -> string {
+        "i"
+    }
+}
+
+impl Tagged for string {
+    fn tag(self) -> string {
+        "s"
+    }
+}
+
+impl<T: Tagged> Tagged for Wrap<T> {
+    fn tag(self) -> string {
+        f"W{self.v.tag()}"
+    }
+}
+
+trait Source {
+    type Item;
+    fn get(self) -> Self.Item;
+
+    fn text(self) -> string where Self.Item: Tagged {
+        self.get().tag()
+    }
+}
+
+impl<T: Clone> Source for Wrap<T> {
+    type Item = T;
+    fn get(self) -> T {
+        self.v.clone()
+    }
+}
+
+fn through<T: Show + Display + Clone>(value: T) -> string {
+    value.show() + value.chain() + value.lazy()
+}
+
+fn main() {
+    println(Wrap { v: 3 }.show());
+    println(Wrap { v: "s" }.show());
+    println(through(Wrap { v: Wrap { v: true } }));
+    println(Wrap { v: 3 }.same(Wrap { v: 3 }));
+    println((Wrap { v: 'c' }, 2).count());
+    let shown: dyn (Show + Display) = Wrap { v: 9 };
+    println(shown.show());
+    println(Wrap { v: |x: i64| x }.count());
+    println(Wrap { v: Wrap { v: "z" } }.text());
+    println(Wrap { v: 1 }.text());
+}

@@ -1,0 +1,27 @@
+import "protocol/shown.hew";
+
+type Crate {
+    items: Vec<i64>;
+}
+
+impl Measured for Crate {
+    fn size(self) -> i64 {
+        self.items.len()
+    }
+}
+
+impl Display for Crate {
+    fn fmt(self) -> string {
+        f"crate of {self.items.len()}"
+    }
+}
+
+fn main() {
+    let full = Crate { items: [1, 2, 3] };
+    println(full.shown());
+    println(full.doubled());
+    println(shown_by_name(full));
+    println(7.shown());
+    let erased: dyn Shown = "text";
+    println(erased.twice());
+}

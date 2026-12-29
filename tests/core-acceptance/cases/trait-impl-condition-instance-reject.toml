@@ -1,0 +1,61 @@
+[[case]]
+id = "trait-impl-condition-instance-reject"
+intent = "An instance that leaves an impl condition unmet is refused at the call that chose it, and a conditional method is refused for its condition."
+source = "cases/trait-impl-condition-instance-reject.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 109
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 110
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 102
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 103
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 104
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 105
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 106
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 107
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 108
+column = 13

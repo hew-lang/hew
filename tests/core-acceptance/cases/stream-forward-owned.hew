@@ -1,5 +1,6 @@
 // `stream.forward` moves each item, whatever its type, and stops once the
 // destination takes no more. Every item is released exactly once.
+import std.fs;
 import std.stream;
 
 #[resource]
@@ -13,10 +14,10 @@ impl Ticket {
     }
 }
 
-fn issue(count: i64) -> Stream<Ticket> {
-    let (output, input): (Sink<Ticket>, Stream<Ticket>) = stream.pipe(count).expect("pipe");
+fn issue(count: i64) -> Stream<Result<Ticket, fs.IoError>> {
+    let (output, input): (Sink<Result<Ticket, fs.IoError>>, Stream<Result<Ticket, fs.IoError>>) = stream.pipe(count).expect("pipe");
     for id in 0..count {
-        output.send(Ticket { id: id }).expect("issue");
+        output.send(.Ok(Ticket { id: id })).expect("issue");
     }
     output.close();
     input
@@ -25,7 +26,9 @@ fn issue(count: i64) -> Stream<Ticket> {
 fn forwarded() {
     let (output, input): (Sink<Ticket>, Stream<Ticket>) = stream.pipe(1).expect("pipe");
     let source = issue(3);
-    fork stream.forward(source, output);
+    fork {
+        stream.forward(source, output).expect("forward");
+    };
     for ticket in input {
         println(f"took {ticket.id}");
     }
@@ -34,7 +37,7 @@ fn forwarded() {
 fn refused() {
     let (output, input): (Sink<Ticket>, Stream<Ticket>) = stream.pipe(1).expect("pipe");
     input.close();
-    stream.forward(issue(2), output);
+    stream.forward(issue(2), output).expect("refused");
     println("stopped");
 }
 

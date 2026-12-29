@@ -1,0 +1,6 @@
+import "../protocol/through.hew";
+
+fn main() {
+    println(through(3));
+    println(3.shown());
+}

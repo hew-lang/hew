@@ -1,0 +1,78 @@
+// A type that holds a closure has no copy of its own, so its only `Clone` is
+// the one written for it. `T: Clone` calls that one, wherever the bound is met.
+type Counter {
+    step: fn(i64) -> i64;
+    n: i64;
+}
+
+impl Clone for Counter {
+    fn clone(self) -> Counter {
+        println(f"clone {self.n}");
+        let by = self.n;
+        Counter { step: |x| x + by, n: self.n + 1 }
+    }
+}
+
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Clone> Clone for Wrap<T> {
+    fn clone(self) -> Wrap<T> {
+        println("clone wrap");
+        Wrap { v: self.v.clone() }
+    }
+}
+
+type Tagged<T> {
+    f: fn(T) -> T;
+    v: T;
+}
+
+impl<T: Clone> Clone for Tagged<T> {
+    fn clone(self) -> Tagged<T> {
+        println("clone tagged");
+        Tagged { f: |x| x, v: self.v.clone() }
+    }
+}
+
+fn dup<T: Clone>(t: T) -> T {
+    t.clone()
+}
+
+fn twice<T: Clone>(t: T) -> (T, T) {
+    let first = dup(t);
+    let second = first.clone();
+    (first, second)
+}
+
+trait Spread {
+    fn spread(self) -> Self where Self: Clone {
+        self.clone()
+    }
+}
+
+impl Spread for Counter {}
+
+fn captured<T: Clone>(consume t: T) -> T {
+    let f = move || t.clone();
+    f()
+}
+
+fn main() {
+    let c = Counter { step: |x| x, n: 1 };
+    let d = dup(c);
+    println(f"{d.n} {(d.step)(10)}");
+    let (e, f) = twice(d);
+    println(f"{e.n} {(e.step)(10)} {f.n} {(f.step)(10)}");
+    println(f"{c.n} {(c.step)(10)}");
+    println(c.spread().n);
+    println(dup(c).n);
+    let w = dup(Wrap { v: Counter { step: |x| x, n: 5 } });
+    println((w.v.step)(10));
+    let t = dup(Tagged { f: |x: string| x + "!", v: "s" });
+    println((t.f)(t.v));
+    println(captured(Counter { step: |x| x, n: 8 }).n);
+    println(dup(7));
+    println(dup(["a", "b"]).len());
+}

@@ -114,7 +114,7 @@ pub use mangle::mangle_resolved_ty;
 pub use pointer_width::PointerWidth;
 pub use resolved_ty::{
     substitute_type_params, BoundaryError, NominalInstance, ReceiverHead, ReceiverInstance,
-    ResolvedTraitBound, ResolvedTy,
+    ResolvedTraitBound, ResolvedTy, ANY_RECEIVER,
 };
 pub use runtime_call::{
     vector_element_type, AsyncSuspendKind, DescriptorError, EncodingFormat, EncodingOp,

@@ -1,0 +1,119 @@
+// Values nested through vectors and maps compare and hash without taking
+// stack for each level, and authored methods inside them run in field order.
+
+type Node {
+    value: i64;
+    rest: Vec<Node>;
+    label: string;
+}
+
+enum Json {
+    Null;
+    Num(i64);
+    List(Vec<Json>);
+    Obj(HashMap<string, Json>);
+}
+
+type Tree {
+    left: Vec<Tree>;
+    mark: Mark;
+    right: Vec<Tree>;
+}
+
+type Mark {
+    id: i64;
+}
+
+impl Eq for Mark {
+    fn eq(self, other: Mark) -> bool {
+        println(f"{self.id}={other.id}");
+        self.id == other.id
+    }
+}
+
+type Member {
+    id: i64;
+    friends: HashSet<Member>;
+}
+
+impl Hash for Member {
+    fn hash(self) -> i64 {
+        self.id
+    }
+}
+
+fn chain(count: i64, last: i64) -> Node {
+    var node = Node { value: last, rest: [], label: "end" };
+    for i in 1..count {
+        node = Node { value: i, rest: [node], label: "link" };
+    }
+    node
+}
+
+fn json(count: i64, last: i64) -> Json {
+    var value = Json.Num(last);
+    for i in 0..count {
+        if i % 2 == 0 {
+            value = Json.List([Json.Null, value, Json.Num(i)]);
+        } else {
+            var fields: HashMap<string, Json> = HashMap.new();
+            fields.insert("a", Json.Num(i));
+            fields.insert("b", value);
+            value = Json.Obj(fields);
+        }
+    }
+    value
+}
+
+fn leaf(id: i64) -> Tree {
+    Tree { left: [], mark: Mark { id: id }, right: [] }
+}
+
+fn tree(root: i64, last: i64) -> Tree {
+    Tree {
+        left: [leaf(1), leaf(2)],
+        mark: Mark { id: root },
+        right: [Tree { left: [leaf(4)], mark: Mark { id: 5 }, right: [leaf(last)] }],
+    }
+}
+
+fn member(count: i64, last: i64) -> Member {
+    var member = Member { id: last, friends: HashSet.new() };
+    for i in 0..count {
+        var friends: HashSet<Member> = HashSet.new();
+        friends.insert(member);
+        member = Member { id: 0 - i, friends: friends };
+    }
+    member
+}
+
+actor Checker {
+    receive fn same(left: Node, right: Node) -> bool {
+        left == right
+    }
+}
+
+fn main() {
+    let depth = 150000;
+    println(chain(depth, 0) == chain(depth, 0));
+    println(chain(depth, 0) == chain(depth, 7));
+    println(chain(9, 0) == chain(8, 0));
+    println(json(9, 1) == json(9, 1));
+    println(json(60000, 1) == json(60000, 2));
+    println([json(3, 1), json(4, 2)].contains(json(4, 2)));
+    println([json(3, 1), json(4, 2)].contains(json(4, 3)));
+    println(member(9, 1) == member(9, 1));
+    println(member(60000, 1) == member(60000, 2));
+    var seen: HashSet<Vec<Node>> = HashSet.new();
+    seen.insert([chain(depth, 0)]);
+    println(seen.contains([chain(depth, 0)]));
+    println(seen.contains([chain(9, 0)]));
+    println(tree(3, 6) == tree(3, 6));
+    println(tree(3, 6) == tree(3, 7));
+    println(tree(3, 6) == tree(8, 6));
+    let checker = spawn Checker;
+    match checker.same(chain(20000, 0), chain(20000, 0)) {
+        .Ok(same) => println(same),
+        .Err(_) => println("call failed"),
+    }
+}

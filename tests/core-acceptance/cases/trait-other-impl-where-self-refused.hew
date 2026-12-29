@@ -1,6 +1,6 @@
-// Another trait's method that fills a trait object's slot answers to the
-// slot trait's `where Self: Send`: a type that is not `Send` is refused at
-// the coercion.
+// Another trait's method that fills a trait object's slot answers to the slot
+// trait's `where Self: Send`: a type that is not `Send` cannot become a
+// `dyn (Shout + Send)`, and a `dyn Shout` cannot call the method.
 trait Shout {
     fn shout(self) -> i64 where Self: Send;
 }
@@ -22,4 +22,6 @@ impl Loud for Holder {
 fn main() {
     let d: dyn Shout = Holder { r: Rc.new(41) };
     println(d.shout());
+    let e: dyn (Shout + Send) = Holder { r: Rc.new(41) };
+    println(e.shout());
 }

@@ -308,15 +308,14 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 ),
             ],
         );
-        let methods = table
-            .slots
-            .iter()
-            .map(|slot| self.emit_vtable_slot(table, slot))
-            .collect::<CodegenResult<Vec<_>>>()?;
-        let methods = self
-            .ctx
-            .ptr_type(AddressSpace::default())
-            .const_array(&methods);
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let mut methods = Vec::with_capacity(table.slots.len());
+        for slot in &table.slots {
+            // A slot no dispatch can name keeps its place in the table.
+            methods.resize(slot.slot as usize, pointer.const_null());
+            methods.push(self.emit_vtable_slot(table, slot)?);
+        }
+        let methods = pointer.const_array(&methods);
         let struct_ty = self
             .ctx
             .struct_type(&[prefix_ty.into(), methods.get_type().into()], false);

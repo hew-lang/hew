@@ -57,6 +57,7 @@ jobs:
       runtime_checks: ${{ steps.plan.outputs.runtime_checks }}
       compiler: ${{ steps.plan.outputs.compiler }}
       test_programs: ${{ steps.plan.outputs.test_programs }}
+      runtime_proofs: ${{ steps.plan.outputs.runtime_proofs }}
     steps:
       # A pull request's merge commit has the base branch as its first parent.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -495,6 +496,14 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # A pull request that changes proven code runs its proofs before it merges.
+  # Other runs leave them to the nightly formal verification.
+  runtime-proofs:
+    name: Runtime proofs
+    needs: plan
+    if: needs.plan.outputs.runtime_proofs == 'true'
+    uses: ./.github/workflows/runtime-proofs.yml
+
   compiled-hew-aggregate:
     # This aggregate retains the established required-check name while the
     # Rust and compiled-Hew suites execute in parallel. GitHub reports a matrix
@@ -521,6 +530,7 @@ jobs:
         playground,
         shared-runtime-arm64,
         stack-switch-asan,
+        runtime-proofs,
         tooling,
       ]
     if: always()
@@ -677,9 +687,10 @@ jobs:
           WASM_HOST_NODE: ${{ needs.wasm-host-node.result }}/${{ needs.plan.outputs.wasm_host }}
           SHARED_RUNTIME_ARM64: ${{ needs.shared-runtime-arm64.result }}/${{ needs.plan.outputs.arm64 }}
           STACK_SWITCH_ASAN: ${{ needs.stack-switch-asan.result }}/${{ needs.plan.outputs.asan }}
+          RUNTIME_PROOFS: ${{ needs.runtime-proofs.result }}/${{ needs.plan.outputs.runtime_proofs }}
         run: |
           status=0
-          for leg in PLAN TOOLING SUITES NEXTEST COMPILED_HEW ACCEPTANCE DOC_EXAMPLES HEW_CORPUS NEXTEST_BUILD RUNTIME_CHECKS BROWSER_PACKAGE PLAYGROUND SANDBOX_PARITY WASM_CASES WASM_HOST WASM_HOST_NODE SHARED_RUNTIME_ARM64 STACK_SWITCH_ASAN; do
+          for leg in PLAN TOOLING SUITES NEXTEST COMPILED_HEW ACCEPTANCE DOC_EXAMPLES HEW_CORPUS NEXTEST_BUILD RUNTIME_CHECKS BROWSER_PACKAGE PLAYGROUND SANDBOX_PARITY WASM_CASES WASM_HOST WASM_HOST_NODE SHARED_RUNTIME_ARM64 STACK_SWITCH_ASAN RUNTIME_PROOFS; do
             case "${!leg}" in
               success/* | skipped/false) ;;
               *)

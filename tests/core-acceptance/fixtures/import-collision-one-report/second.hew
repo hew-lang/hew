@@ -1,0 +1,4 @@
+pub type Thing { m: i64; }
+pub type Extra { n: i64; }
+pub const LIMIT: i64 = 5;
+pub fn extra() -> i64 { 3 }

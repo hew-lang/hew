@@ -381,7 +381,8 @@ fn emit_physical_object_with_host(
             module.target.triple
         )));
     }
-    std::fs::create_dir_all(options.out_dir)?;
+    std::fs::create_dir_all(options.out_dir)
+        .map_err(|error| CodegenError::unwritable(options.out_dir, error))?;
     let ll_path = options
         .emit_llvm
         .then(|| options.out_dir.join(format!("{}.ll", options.module_name)));
@@ -567,13 +568,13 @@ fn emit_physical_to_paths(
     if let Some(path) = ll_path {
         llvm_module
             .print_to_file(path)
-            .llvm_ctx_with(|| format!("write physical LLVM IR to {}", path.display()))?;
+            .map_err(|error| CodegenError::unwritable(path, error))?;
     }
     if let Some(path) = object_path {
         let started = std::time::Instant::now();
         machine
             .write_to_file(&llvm_module, FileType::Object, path)
-            .llvm_ctx_with(|| format!("write physical object to {}", path.display()))?;
+            .map_err(|error| CodegenError::unwritable(path, error))?;
         crate::llvm::measure("LLVM object emission", started);
     }
     Ok(None)

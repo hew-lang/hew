@@ -664,6 +664,29 @@ impl TypeFactContext {
         checker.select_trait_method(declaring_trait, method, receiver, trait_args)
     }
 
+    /// Whether the trait object `object` meets every clause of the trait
+    /// method `method`, so that a dispatch can name its slot.
+    #[must_use]
+    pub fn dyn_method_is_callable(
+        &self,
+        object: &ResolvedTy,
+        declaring_trait: crate::DefId,
+        method: crate::DefId,
+        trait_args: &[ResolvedTy],
+    ) -> bool {
+        let Some(mut checker) = self
+            .trait_selection
+            .as_ref()
+            .and_then(|selection| selection.lock().ok())
+        else {
+            return false;
+        };
+        let trait_args: Vec<_> = trait_args.iter().map(ResolvedTy::to_ty).collect();
+        checker
+            .unmet_dyn_clause(&object.to_ty(), declaring_trait, &trait_args, method)
+            .is_none()
+    }
+
     fn select_value_method(
         &self,
         receiver: &ResolvedTy,
@@ -982,6 +1005,10 @@ pub struct TypeFactService {
     /// needs a full impl proof.
     value_methods:
         std::cell::RefCell<HashMap<(ResolvedTy, ValueCapability), Option<SelectedTraitMethod>>>,
+    /// Types whose release runs no code, as earlier cleanup walks found. Each
+    /// call of a generic chain wraps the type of the last, so a walk stops at
+    /// the part already known.
+    silent_releases: std::cell::RefCell<HashSet<crate::Ty>>,
 }
 
 impl crate::value_class::ClassDeclarations for TypeFactContext {
@@ -1031,7 +1058,16 @@ impl TypeFactService {
             rows,
             classes: std::cell::RefCell::default(),
             value_methods: std::cell::RefCell::default(),
+            silent_releases: std::cell::RefCell::default(),
         }
+    }
+
+    pub(crate) fn releases_silently(&self, ty: &crate::Ty) -> bool {
+        self.silent_releases.borrow().contains(ty)
+    }
+
+    pub(crate) fn record_silent_releases(&self, types: impl IntoIterator<Item = crate::Ty>) {
+        self.silent_releases.borrow_mut().extend(types);
     }
 
     /// See [`TypeFactContext::instance_bindings`].
@@ -1496,7 +1532,10 @@ impl TypeFactService {
         calls: &mut Vec<(crate::DefId, Vec<ResolvedTy>)>,
     ) -> CapabilityResult {
         use crate::capability_walk::CapabilityVisit;
-        let method = self.select_value_method(ty, capability)?;
+        let method = match self.select_value_method(ty, capability) {
+            Err(ClassError::ImplConditionUnmet { .. }) => return Ok(None),
+            method => method?,
+        };
         let entry = match walk.enter(ty, capability, method.is_none()) {
             CapabilityVisit::Complete(result) => return result,
             CapabilityVisit::Recursive
@@ -1776,7 +1815,19 @@ impl TypeFactService {
         calls: &mut Vec<(crate::DefId, Vec<ResolvedTy>)>,
     ) -> Result<bool, ClassError> {
         for member in members {
+            let row = self.rows.get(member).filter(|_| walk.reads_rows);
             for capability in capability.component_capabilities() {
+                if let Some(row) = row {
+                    let held = match capability {
+                        ValueCapability::Hash => row.hash,
+                        ValueCapability::Eq => row.eq,
+                        _ => row.partial_ord,
+                    };
+                    if !held {
+                        return Ok(false);
+                    }
+                    continue;
+                }
                 if self
                     .select_capability_inner(member, *capability, walk, calls)?
                     .is_none()
@@ -2052,6 +2103,7 @@ impl TypeFactService {
         let as_ty = ty.to_ty();
         let send = self.send_fact(ty, &as_ty);
         let mut walk = CapabilityWalk::default();
+        walk.reads_rows = true;
         let mut calls = Vec::new();
         let hash = self
             .select_capability_inner(ty, ValueCapability::Hash, &mut walk, &mut calls)?

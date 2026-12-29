@@ -1,16 +1,10 @@
 [[case]]
 id = "clone-bound-written-instance-refused"
-intent = "Each instantiation proves the copies a generic body makes, so a written Clone on a type with a function in it is refused at the call"
+intent = "Each instantiation proves the copies a generic body makes, so a type that holds a function-carrying type with a written Clone is refused at the call"
 source = "cases/clone-bound-written-instance-refused.hew"
 kind = "check"
 suites = ["acceptance"]
 timeout_seconds = 15
-
-[[case.expected.diagnostics]]
-severity = "error"
-code = "E_TRAIT_BOUND"
-line = 163
-column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"

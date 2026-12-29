@@ -534,7 +534,7 @@ fn main() {
 }
 
 #[test]
-fn a_forwarded_response_is_delivered_whole() {
+fn a_response_copied_from_a_stream_is_delivered_whole() {
     each_server(
         "forward",
         &format!(
@@ -552,7 +552,10 @@ actor Responder {{
         }}
         items.close();
         println("forwarding");
-        stream.forward(source, body);
+        for item in source {{
+            body.send(item).expect("send");
+        }}
+        body.finish();
         println("delivered");
     }}
 }}

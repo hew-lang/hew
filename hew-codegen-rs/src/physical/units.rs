@@ -24,7 +24,7 @@ use super::symtab::{self, SymtabRow};
 use super::transports;
 use crate::llvm::{
     measure, run_module_pipeline, target_machine_for_triple_with_opt_level, CodegenError,
-    CodegenResult, LlvmResultExt, OptLevel,
+    CodegenResult, OptLevel,
 };
 
 /// Unoptimized LLVM instructions per unit. A smaller program stays whole.
@@ -174,7 +174,7 @@ impl Division {
             .collect();
         machine
             .write_to_file(&module, FileType::Object, path)
-            .llvm_ctx_with(|| format!("write program unit {}", path.display()))?;
+            .map_err(|error| CodegenError::unwritable(path, error))?;
         Ok(Emitted {
             functions,
             starts_node,
@@ -239,7 +239,7 @@ impl Division {
         super::verify_bounded(&module)?;
         machine
             .write_to_file(&module, FileType::Object, path)
-            .llvm_ctx_with(|| format!("write image tables to {}", path.display()))?;
+            .map_err(|error| CodegenError::unwritable(path, error))?;
         measure("LLVM image tables", start);
         Ok(Arc::new(NativeUnits {
             _directory: directory,

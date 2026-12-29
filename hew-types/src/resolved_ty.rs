@@ -42,6 +42,10 @@ pub struct ReceiverInstance {
     pub args: Vec<ResolvedTy>,
 }
 
+/// How a blanket impl's receiver is spelled where a declared type would give
+/// its path. No type can be declared under this name.
+pub const ANY_RECEIVER: &str = "$any";
+
 /// What an impl's receiver type is, apart from its arguments. Tuples and
 /// arrays have no declaration, so they are heads of their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,6 +54,8 @@ pub enum ReceiverHead {
     Tuple,
     /// A fixed array of this length.
     Array(u64),
+    /// Every type: the bare parameter a blanket impl targets.
+    Any,
 }
 
 impl From<TypeHead> for ReceiverHead {
@@ -64,7 +70,7 @@ impl ReceiverHead {
     pub fn declaration(self, defs: &crate::DefTable) -> Option<crate::NominalId> {
         match self {
             Self::Type(head) => head.declaration(defs),
-            Self::Tuple | Self::Array(_) => None,
+            Self::Tuple | Self::Array(_) | Self::Any => None,
         }
     }
 
@@ -74,6 +80,7 @@ impl ReceiverHead {
             Self::Type(head) => head.spelling(),
             Self::Tuple => "tuple",
             Self::Array(_) => "array",
+            Self::Any => ANY_RECEIVER,
         }
     }
 
@@ -100,6 +107,12 @@ impl ReceiverInstance {
                     unreachable!("an array receiver has one element type");
                 };
                 return ResolvedTy::Array(Box::new(element.clone()), length);
+            }
+            ReceiverHead::Any => {
+                let [parameter] = self.args.as_slice() else {
+                    unreachable!("a blanket receiver is one type parameter");
+                };
+                return parameter.clone();
             }
         };
         match (head, self.args.as_slice()) {
@@ -618,6 +631,10 @@ impl ResolvedTy {
             } => Some(ReceiverInstance {
                 head: TypeHead::Nominal(*head).into(),
                 args: args.clone(),
+            }),
+            Self::TypeParam { .. } => Some(ReceiverInstance {
+                head: ReceiverHead::Any,
+                args: vec![self.clone()],
             }),
             Self::Tuple(elements) => Some(ReceiverInstance {
                 head: ReceiverHead::Tuple,

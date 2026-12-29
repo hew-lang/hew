@@ -1,0 +1,10 @@
+// The uses of names the refused import would have bound are not reported
+// again as undefined.
+import first.{ LIMIT, Thing };
+import second.{ Extra, LIMIT, Thing, extra };
+
+fn main() {
+    let thing = Thing { n: LIMIT };
+    let more = Extra { n: extra() };
+    println(thing.n + more.n);
+}

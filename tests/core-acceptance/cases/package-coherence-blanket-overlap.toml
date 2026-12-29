@@ -1,0 +1,17 @@
+[[case]]
+id = "package-coherence-blanket-overlap"
+source = "cases/package-coherence/reject/blanket-overlap.hew"
+intent = "A blanket impl in the trait's package conflicts with an impl for one type in another package, and only the trait's package may write a blanket impl."
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_CONFLICTING_IMPL"
+line = 7
+column = 1
+
+[[case.expected.diagnostics]]
+code = "E_ORPHAN_IMPL"
+line = 13
+column = 1

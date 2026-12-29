@@ -140,7 +140,7 @@ impl Checker {
     ) -> Option<Ty> {
         let open = self.subst.resolve(receiver);
         let resolved_receiver = &self.method_receiver_type(&open, method, span);
-        let canonical = Checker::canonical_primitive_or_builtin_key(resolved_receiver)?;
+        Checker::canonical_primitive_or_builtin_key(resolved_receiver)?;
         let (trait_id, selected_sig, impl_arguments) =
             match self.select_primitive_trait_method(resolved_receiver, method, required_trait) {
                 Ok(Some(selection)) => selection,
@@ -157,8 +157,33 @@ impl Checker {
                     return Some(Ty::Error);
                 }
             };
-        let mut sig = self.primitive_trait_call_sig(&selected_sig, trait_id, resolved_receiver)?;
-        self.relate_literal_self(&open, resolved_receiver, &mut sig);
+        let declaration = selected_sig.impl_method.as_ref()?.declaration;
+        self.call_trait_impl_method(
+            (&open, resolved_receiver),
+            (trait_id, declaration, &impl_arguments),
+            method,
+            type_args,
+            args,
+            span,
+        )
+    }
+
+    /// Apply the impl method a trait was proven by to a call's arguments, and
+    /// record the call as one to that method. `open` is the receiver before
+    /// its literals settled.
+    pub(super) fn call_trait_impl_method(
+        &mut self,
+        (open, resolved_receiver): (&Ty, &Ty),
+        (trait_id, declaration, impl_arguments): (crate::DefId, crate::DefId, &[Ty]),
+        method: &str,
+        type_args: Option<&[Spanned<TypeExpr>]>,
+        args: &[CallArg],
+        span: &Span,
+    ) -> Option<Ty> {
+        let canonical = Checker::canonical_primitive_or_builtin_key(resolved_receiver)
+            .unwrap_or_else(|| resolved_receiver.user_facing().to_string());
+        let mut sig = self.trait_impl_call_sig(declaration, trait_id, resolved_receiver)?;
+        self.relate_literal_self(open, resolved_receiver, &mut sig);
         self.defer_inferred_receiver_bound(resolved_receiver, trait_id, span);
         let applied_sig = self.apply_instantiated_call_signature_with_assoc(
             &sig,
@@ -174,10 +199,9 @@ impl Checker {
                 declaration: None,
                 type_name: &canonical,
                 method,
-                receiver: crate::check::types::MethodReceiver::ImplArguments(&impl_arguments),
+                receiver: crate::check::types::MethodReceiver::ImplArguments(impl_arguments),
             }),
         );
-        let declaration = sig.impl_method.as_ref()?.declaration;
         let c_symbol = self.defs.path(declaration).to_string();
         let target = CallTarget::ImplMethod(declaration);
         self.record_method_call_receiver_kind(
@@ -208,9 +232,9 @@ impl Checker {
         }
         // Project any `Self::Output`-style associated-type carrier in the
         // return now that the impl's type params are bound to the concrete
-        // receiver — `project_assoc_types` keys the concrete builtin base
+        // receiver — the projection keys the concrete builtin base
         // (`<Vec<i64> as Index>::Output`) through `AssociatedTypeSchemas`.
-        Some(self.project_assoc_types(&applied_sig.return_type))
+        Some(self.normalize_preserving_aliases(&applied_sig.return_type))
     }
 
     /// A `var self` method an impl gives a builtin type writes its receiver
@@ -242,13 +266,12 @@ impl Checker {
 
     /// Apply the selected impl binders to the declaration signature during
     /// call checking, after replacing the trait receiver in any Self positions.
-    fn primitive_trait_call_sig(
+    fn trait_impl_call_sig(
         &self,
-        selected: &FnSig,
+        declaration: crate::DefId,
         trait_id: crate::DefId,
         receiver: &Ty,
     ) -> Option<FnSig> {
-        let declaration = selected.impl_method.as_ref()?.declaration;
         let sig = self.fn_sigs.get(&declaration)?.clone();
         let substitutions =
             HashMap::from([(crate::ParamHead::receiver(trait_id), receiver.clone())]);

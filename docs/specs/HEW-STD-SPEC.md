@@ -405,16 +405,16 @@ adds.
 ```
 stream.pipe<T>(capacity: i64) -> Result<(Sink<T>, Stream<T>), PipeError>
 stream.open(path: string)     -> Result<Stream<Result<bytes, fs.IoError>>, fs.IoError>
-stream.forward<T>(consume from: Stream<T>, consume to: Sink<T>)
-stream.forward_io<T>(consume from: Stream<Result<T, fs.IoError>>, consume to: Sink<T>) fails fs.IoError
+stream.forward<T>(consume from: Stream<Result<T, fs.IoError>>, consume to: Sink<T>) fails fs.IoError
 stream.from_generator<T>(consume g: Generator<T, ()>) -> Stream<T>
 conn.split()                  -> (Stream<Result<bytes, fs.IoError>>, Sink<bytes>)   // std.net
 ```
 
 The element type of `pipe` comes from use or from the binding's annotation.
 `open` reads a file as chunks of bytes. `forward` drains `from` into `to` and
-finishes `to` at EOF; it stops early once `to` takes no more. `forward_io`
-forwards successful items and propagates a read error. Bytes already read are
+finishes `to` at EOF; it stops early once `to` is closed, and returns the
+first read or write error. Any other stream is copied with a `for` loop
+and `to.finish()`. Bytes already read are
 forwarded even if Close takes effect while either end is waiting. A deadline
 cut still aborts an unfinished transfer.
 

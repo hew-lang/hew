@@ -443,6 +443,24 @@ impl Checker {
                     _ => None,
                 }
             };
+            if sig.is_none() {
+                let blanket = self.blanket_methods(&candidate, Symbol::intern(method), qualified);
+                if let [(_, declaration, impl_arguments)] = blanket.as_slice() {
+                    // A parameter the receiver leaves open (`U` in
+                    // `impl<T, U: From<T>> Convert<U> for T`) is the same at
+                    // every width, so the call supplies it once.
+                    sig = self.fn_sigs.get(declaration).cloned().map(|sig| {
+                        let fixed = sig
+                            .type_params
+                            .iter()
+                            .copied()
+                            .zip(impl_arguments.iter().cloned())
+                            .filter(|(_, argument)| !matches!(argument, Ty::Var(_)))
+                            .collect();
+                        crate::method_resolution::apply_method_receiver_substitution(sig, &fixed)
+                    });
+                }
+            }
             // With no source impl, cloning a numeric scalar copies its value
             // at the receiver's width. The settled dispatch emits the lint.
             if sig.is_none() && candidate.is_numeric() && method == "clone" && qualified.is_none() {

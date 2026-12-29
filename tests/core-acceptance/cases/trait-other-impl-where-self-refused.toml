@@ -1,6 +1,6 @@
 [[case]]
 id = "trait-other-impl-where-self-refused"
-intent = "A trait method's `where Self: Send` binds another trait's method that fills the `dyn` slot: a type that is not `Send` is refused at the coercion."
+intent = "Another trait's method that fills a `dyn` slot is bound by the trait method's `where Self: Send`: the type cannot become a `dyn (Shout + Send)`, and a `dyn Shout` cannot call it."
 source = "cases/trait-other-impl-where-self-refused.hew"
 suites = ["acceptance"]
 kind = "reject"
@@ -9,5 +9,11 @@ timeout_seconds = 30
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_TRAIT_BOUND"
-line = 23
-column = 24
+line = 24
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TYPE_MISMATCH"
+line = 25
+column = 33

@@ -1,0 +1,114 @@
+// A value becomes a `dyn` whatever its type lacks for the trait's guarded
+// methods: the object's table leaves those out, and only a call needs the
+// guard. `dyn (Named + Display)` meets `Self: Display` itself, so every value
+// it holds can be shouted, by its own body or by the default.
+trait Named {
+    fn name(self) -> string;
+
+    fn shout(self) -> string where Self: Display {
+        f"{self}!"
+    }
+
+    fn last(self) -> i64 {
+        9
+    }
+}
+
+type Plain {
+    x: i64;
+}
+
+impl Named for Plain {
+    fn name(self) -> string {
+        f"plain {self.x}"
+    }
+}
+
+type Shown {
+    x: i64;
+}
+
+impl Display for Shown {
+    fn fmt(self) -> string {
+        f"S{self.x}"
+    }
+}
+
+impl Named for Shown {
+    fn name(self) -> string {
+        f"shown {self.x}"
+    }
+}
+
+type Own {
+    x: i64;
+}
+
+impl Display for Own {
+    fn fmt(self) -> string {
+        f"O{self.x}"
+    }
+}
+
+impl Named for Own {
+    fn name(self) -> string {
+        "own"
+    }
+
+    fn shout(self) -> string {
+        f"OWN {self}"
+    }
+}
+
+trait Loud: Named + Display {
+    fn twice(self) -> string {
+        self.shout() + self.shout()
+    }
+}
+
+impl Loud for Shown {}
+
+trait Keyed<K> {
+    fn key(self) -> i64;
+    fn show(self, k: K) -> string where K: Display {
+        f"key {k}"
+    }
+}
+
+impl<K> Keyed<K> for Plain {
+    fn key(self) -> i64 {
+        self.x
+    }
+}
+
+fn describe(d: dyn Named) -> string {
+    f"{d.name()} {d.last()}"
+}
+
+fn any<T: Named + Display>(t: T) -> string {
+    t.shout()
+}
+
+fn keyed<K>(x: i64) -> dyn Keyed<K> {
+    Plain { x: x }
+}
+
+fn main() {
+    let mixed: Vec<dyn Named> = [Plain { x: 1 }, Shown { x: 2 }, Own { x: 3 }];
+    for d in mixed {
+        println(describe(d));
+    }
+    let both: Vec<dyn (Named + Display)> = [Shown { x: 4 }, Own { x: 5 }];
+    for d in both {
+        println(d.shout());
+        println(Named.shout(d));
+    }
+    println(any(Shown { x: 6 }));
+    let loud: dyn Loud = Shown { x: 7 };
+    println(loud.twice());
+    println(loud.shout());
+    let shown: dyn Keyed<i64> = keyed(8);
+    println(shown.show(5));
+    let hidden: dyn Keyed<Plain> = keyed(9);
+    println(hidden.key());
+}

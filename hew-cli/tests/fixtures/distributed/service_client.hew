@@ -226,7 +226,7 @@ fn main() {
         }
     } else if scenario == "swapped_offer" {
         match peer.receive_service<LevelProbe>() {
-            .Err(ActorError.Refused) => {}
+            .Err(ActorError.Refused(_)) => {}
             .Ok(_) => panic("admitted swapped variant numbers"),
             .Err(error) => panic(f"unexpected offer refusal: {error}"),
         }

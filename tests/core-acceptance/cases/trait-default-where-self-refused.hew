@@ -1,5 +1,5 @@
 // A trait default's `where Self: ..` is proved for the receiver at each call
-// and at each coercion to `dyn`, so a type that holds an `Rc` cannot reach a
+// and for the `dyn` type of a call through one, so an `Rc` cannot reach a
 // body that sends `self` to an actor, and `f"{self}"` needs `Self: Display`.
 trait Ship {
     fn val(self) -> i64;

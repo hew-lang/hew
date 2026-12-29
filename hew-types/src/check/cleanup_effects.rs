@@ -72,7 +72,11 @@ impl Checker {
         }
     }
 
-    pub(super) fn resource_close_instances(&self, ty: &Ty) -> Vec<(crate::DefId, Ty, Vec<Ty>)> {
+    pub(super) fn resource_close_instances(
+        &self,
+        ty: &Ty,
+        facts: &crate::TypeFactService,
+    ) -> Vec<(crate::DefId, Ty, Vec<Ty>)> {
         cleanup_targets(
             &CleanupValue {
                 ty: ty.clone(),
@@ -83,7 +87,10 @@ impl Checker {
                 candidates: super::IndirectCallCandidates::unknown(),
             },
             &HashMap::new(),
-            self,
+            &CheckedCleanup {
+                checker: self,
+                facts,
+            },
             true,
         )
         .into_iter()
@@ -929,7 +936,11 @@ impl<'a> CleanupSession<'a> {
         if let Some(targets) = self.walked.borrow().get(&key) {
             return targets.clone();
         }
-        let targets = cleanup_targets(&key.0, &HashMap::new(), self, unknown);
+        let model = CheckedCleanup {
+            checker: self.checker,
+            facts: &self.facts,
+        };
+        let targets = cleanup_targets(&key.0, &HashMap::new(), &model, unknown);
         self.walked.borrow_mut().insert(key, targets.clone());
         targets
     }
@@ -953,7 +964,7 @@ pub enum CleanupTarget {
 }
 
 trait CleanupModel {
-    fn trivial(&self, ty: &Ty) -> bool;
+    fn facts(&self) -> &crate::TypeFactService;
     fn resource(&self, ty: &Ty) -> bool;
     fn close(&self, ty: &Ty) -> Option<(crate::DefId, Vec<Ty>)>;
     fn definition(&self, id: crate::NominalId) -> Option<&super::TypeDef>;
@@ -961,54 +972,40 @@ trait CleanupModel {
     fn member(&self, ty: &Ty, definition: &super::TypeDef, args: &[Ty]) -> Ty;
 }
 
-impl CleanupModel for Checker {
-    fn trivial(&self, ty: &Ty) -> bool {
-        cleanup_is_trivial(ty, &self.class_declarations())
+/// The declarations of a checker whose bodies are all checked.
+struct CheckedCleanup<'a> {
+    checker: &'a Checker,
+    facts: &'a crate::TypeFactService,
+}
+
+impl CleanupModel for CheckedCleanup<'_> {
+    fn facts(&self) -> &crate::TypeFactService {
+        self.facts
     }
     fn resource(&self, ty: &Ty) -> bool {
         (match ty {
             Ty::Named { head, .. } => head.nominal(),
             _ => None,
         })
-        .is_some_and(|id| self.registry.is_resource(id))
+        .is_some_and(|id| self.checker.registry.is_resource(id))
     }
     fn close(&self, ty: &Ty) -> Option<(crate::DefId, Vec<Ty>)> {
-        let close = self.resource_close_for_ty(ty)?;
+        let close = self.checker.resource_close_for_ty(ty)?;
         let receiver = crate::ResolvedTy::from_ty(ty).ok()?;
         let args = self
+            .checker
             .impl_method_binders
             .get(&close)?
-            .arguments(&self.defs, close, &receiver)
+            .arguments(&self.checker.defs, close, &receiver)
             .ok()?;
         Some((close, args.iter().map(crate::ResolvedTy::to_ty).collect()))
     }
     fn definition(&self, id: crate::NominalId) -> Option<&super::TypeDef> {
-        self.type_defs.get(&id)
+        self.checker.type_defs.get(&id)
     }
     fn member(&self, ty: &Ty, definition: &super::TypeDef, args: &[Ty]) -> Ty {
-        self.instantiate_type_def_member(ty, &definition.type_params, args)
-    }
-}
-
-impl CleanupModel for CleanupSession<'_> {
-    fn trivial(&self, ty: &Ty) -> bool {
-        cleanup_class_is_trivial(
-            ty,
-            |ty| self.facts.classify(ty),
-            |id| self.facts.declaration_grows(id),
-        )
-    }
-    fn resource(&self, ty: &Ty) -> bool {
-        self.checker.resource(ty)
-    }
-    fn close(&self, ty: &Ty) -> Option<(crate::DefId, Vec<Ty>)> {
-        self.checker.close(ty)
-    }
-    fn definition(&self, id: crate::NominalId) -> Option<&super::TypeDef> {
-        self.checker.definition(id)
-    }
-    fn member(&self, ty: &Ty, definition: &super::TypeDef, args: &[Ty]) -> Ty {
-        self.checker.member(ty, definition, args)
+        self.checker
+            .instantiate_type_def_member(ty, &definition.type_params, args)
     }
 }
 
@@ -1025,12 +1022,8 @@ impl std::ops::Deref for OutputCleanup<'_> {
 }
 
 impl CleanupModel for OutputCleanup<'_> {
-    fn trivial(&self, ty: &Ty) -> bool {
-        cleanup_class_is_trivial(
-            ty,
-            |ty| self.facts.classify(ty),
-            |id| self.facts.declaration_grows(id),
-        )
+    fn facts(&self) -> &crate::TypeFactService {
+        self.facts
     }
     fn resource(&self, ty: &Ty) -> bool {
         (match ty {
@@ -1060,31 +1053,16 @@ impl CleanupModel for OutputCleanup<'_> {
     }
 }
 
-fn cleanup_is_trivial(ty: &Ty, declarations: &impl crate::value_class::ClassDeclarations) -> bool {
-    let context = crate::value_class::ClassContext::new(declarations);
-    cleanup_class_is_trivial(
-        ty,
-        |ty| crate::value_class::classify_ty(ty, &context),
-        |id| crate::value_class::declaration_grows(id, &context),
-    )
-}
-
 /// A declaration that reaches itself at a growing instantiation has no class
 /// at any arguments, and `E_LIMIT_CLASS_RECURSION` refuses it. The walk stops
 /// there even when the arguments are not settled enough to classify, because
 /// expanding its members never repeats a type.
-fn cleanup_class_is_trivial(
-    ty: &Ty,
-    classify: impl FnOnce(
-        &crate::ResolvedTy,
-    ) -> Result<(crate::ValueClass, crate::CloneKind), crate::ClassError>,
-    grows: impl FnOnce(crate::NominalId) -> bool,
-) -> bool {
+fn cleanup_is_trivial(ty: &Ty, facts: &crate::TypeFactService) -> bool {
     // An open literal settles to a scalar of its kind, and every width has
     // the same class, so it classifies at its default.
     match crate::ResolvedTy::from_ty(&ty.materialize_literal_defaults()) {
         Ok(ty) => matches!(
-            classify(&ty),
+            facts.classify(&ty),
             Ok((
                 crate::ValueClass::BitCopy
                     | crate::ValueClass::AffineHandle
@@ -1094,7 +1072,7 @@ fn cleanup_class_is_trivial(
             )) | Err(crate::ClassError::RecursiveInstantiation { .. })
         ),
         Err(_) => match ty {
-            Ty::Named { head, .. } => head.nominal().is_some_and(grows),
+            Ty::Named { head, .. } => head.nominal().is_some_and(|id| facts.declaration_grows(id)),
             _ => false,
         },
     }
@@ -1176,6 +1154,8 @@ fn cleanup_targets(
     }];
     let mut seen = HashSet::new();
     let mut ancestors = Vec::new();
+    // Whether the walk met a part whose type is not settled.
+    let mut open = false;
 
     while let Some(CleanupPlace {
         ty,
@@ -1213,6 +1193,10 @@ fn cleanup_targets(
             .iter()
             .filter_map(|absent| absent.strip_prefix(path.as_slice()).map(<[String]>::to_vec))
             .collect();
+        let unreduced = whole && !own_close && remaining_absent.is_empty();
+        if unreduced && model.facts().releases_silently(&ty) {
+            continue;
+        }
         let remaining_owned: Vec<_> = value
             .owned
             .iter()
@@ -1229,7 +1213,7 @@ fn cleanup_targets(
         )) {
             continue;
         }
-        if model.trivial(&ty) {
+        if cleanup_is_trivial(&ty, model.facts()) {
             continue;
         }
         let inline = match ty.callable_body() {
@@ -1283,7 +1267,12 @@ fn cleanup_targets(
                     candidates,
                 });
             }
-            Ty::Var(_) if whole && unknown => effects.push(CleanupTarget::Unknown(ty.clone())),
+            Ty::Var(_) if whole => {
+                open = true;
+                if unknown {
+                    effects.push(CleanupTarget::Unknown(ty.clone()));
+                }
+            }
             Ty::Tuple(fields) => {
                 for (index, ty) in fields.iter().enumerate() {
                     child(
@@ -1299,8 +1288,11 @@ fn cleanup_targets(
                 super::IndirectCallCandidates::unknown(),
             ),
             Ty::Named { head, args } => {
-                if head.is_param() && whole && unknown {
-                    effects.push(CleanupTarget::Unknown(ty.clone()));
+                if head.is_param() && whole {
+                    open = true;
+                    if unknown {
+                        effects.push(CleanupTarget::Unknown(ty.clone()));
+                    }
                     continue;
                 }
                 if whole && model.resource(&ty) && !own_close {
@@ -1401,6 +1393,16 @@ fn cleanup_targets(
             }
             _ => {}
         }
+    }
+    // Nothing the walk reached runs code, so neither does any whole part.
+    if effects.is_empty() && !open && !value.static_callable {
+        model
+            .facts()
+            .record_silent_releases(seen.into_iter().filter_map(
+                |(ty, own_close, whole, absent, ..)| {
+                    (whole && !own_close && absent.is_empty()).then_some(ty)
+                },
+            ));
     }
     effects
 }

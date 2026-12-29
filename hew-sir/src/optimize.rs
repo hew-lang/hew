@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::element_loans::next_identities;
 use crate::ownership::TypeFactTable;
 use crate::verify::verify_cfg_discard_safety;
 use crate::{
@@ -375,6 +376,364 @@ pub fn transfer_module_dead_local_reads(
         .collect()
 }
 
+/// Apply the transfers that `propose` finds and the verifier accepts.
+///
+/// `propose` rewrites the given reads, or every read it can. A refused
+/// proposal is halved until the reads that stand in its way are alone.
+fn transfer_accepted(
+    checks: &crate::verify::BodyChecks<'_>,
+    function: &mut SemFunction,
+    propose: &mut Proposer<'_>,
+) {
+    let mut attempts = crate::element_loans::MAX_ATTEMPTS;
+    let mut pending: Vec<Option<Vec<crate::OpId>>> = vec![None];
+    while let Some(only) = pending.pop() {
+        let Some((proposed, transferred)) = propose(function, only.as_deref()) else {
+            continue;
+        };
+        attempts -= 1;
+        if checks.accept(&proposed) {
+            *function = proposed;
+        } else if transferred.len() > 1 {
+            let (first, second) = transferred.split_at(transferred.len() / 2);
+            pending.push(Some(second.to_vec()));
+            pending.push(Some(first.to_vec()));
+        }
+        if attempts == 0 {
+            return;
+        }
+    }
+}
+
+type Proposer<'a> =
+    dyn FnMut(&SemFunction, Option<&[crate::OpId]>) -> Option<(SemFunction, Vec<crate::OpId>)> + 'a;
+
+/// Transfer a field's contents at its last read instead of copying them.
+///
+/// The rest of the record stays where it is, so this only applies while the
+/// verifier can account for the hole: until the field or the whole local is
+/// written again or the local ends. A body it refuses keeps those copies.
+pub(crate) fn transfer_module_dead_field_reads(module: &mut SemModule) {
+    let (checks, functions) = crate::verify::BodyChecks::split(module);
+    let mut silent = checks.silent_types();
+    for function in functions {
+        // A moved field is released before the record that held it, so this
+        // must not be observable.
+        let copied: BTreeSet<_> = function
+            .blocks
+            .iter()
+            .flat_map(crate::SemBlock::operations)
+            .filter_map(|operation| match operation.kind {
+                SemOpKind::LoadCopy { place } => Some(place),
+                _ => None,
+            })
+            .filter(|place| {
+                let place = &function.places[place.0 as usize];
+                matches!(place.origin, crate::PlaceOrigin::Aggregate { .. })
+                    && copy_transfers(checks.facts, &place.ty)
+                    && silent.contains(&place.ty)
+            })
+            .collect();
+        if copied.is_empty() {
+            continue;
+        }
+        transfer_accepted(&checks, function, &mut |function, only| {
+            let plan = crate::projection::place_plan_for_body(
+                checks.defs,
+                function,
+                checks.aggregates,
+                checks.facts,
+                checks.resources,
+            )
+            .ok()?;
+            let roots = transferable_roots(function, &plan, checks.facts);
+            let mut proposed = function.clone();
+            let transferred =
+                transfer_dead_reads(&mut proposed, &plan, &roots, &|place, operation| {
+                    let part = plan.projection(place).is_some_and(|found| {
+                        !found.path.is_empty()
+                            && matches!(found.root, crate::OwnerRoot::Local(root)
+                                if roots.contains(&root))
+                    });
+                    (part
+                        && copied.contains(&place)
+                        && only.is_none_or(|only| only.contains(&operation)))
+                    .then_some(place)
+                });
+            (!transferred.is_empty()).then_some((proposed, transferred))
+        });
+    }
+}
+
+/// Let a match consume the enum it tests when no arm that keeps it has an
+/// owned payload.
+///
+/// An arm without an owned payload can build the value again, so the
+/// arms that do carry one receive the original contents instead of a copy.
+/// A match the verifier refuses keeps its copy.
+pub(crate) fn transfer_module_matched_locals(module: &mut SemModule) {
+    let (checks, functions) = crate::verify::BodyChecks::split(module);
+    let mut silent = checks.silent_types();
+    for function in functions {
+        transfer_accepted(&checks, function, &mut |function, only| {
+            transfer_matched_locals(&checks, &mut silent, function, only)
+        });
+    }
+}
+
+/// One match whose scrutinee is a copy of a local.
+struct MatchedLocal {
+    /// The copy of the local, its block and the edge taken once it is made.
+    operation: crate::OpId,
+    source: BlockId,
+    normal: crate::Edge,
+    place: crate::PlaceId,
+    /// The block that switches on the copy, and the arms that must rebuild it.
+    switch: BlockId,
+    rebuilt: Vec<usize>,
+}
+
+fn transfer_matched_locals(
+    checks: &crate::verify::BodyChecks<'_>,
+    silent: &mut crate::element_loans::SilentTypes<'_>,
+    function: &SemFunction,
+    only: Option<&[crate::OpId]>,
+) -> Option<(SemFunction, Vec<crate::OpId>)> {
+    let switches = function
+        .blocks
+        .iter()
+        .any(|block| matches!(block.terminator, SemTerminator::SwitchVariant { .. }));
+    if !switches {
+        return None;
+    }
+    let plan = crate::projection::place_plan_for_body(
+        checks.defs,
+        function,
+        checks.aggregates,
+        checks.facts,
+        checks.resources,
+    )
+    .ok()?;
+    let roots = transferable_roots(function, &plan, checks.facts);
+    let mut matched = matched_locals(function, &plan, &roots, checks.variants)?;
+    // A payload that moves out is released before the local's scope ends.
+    matched.retain(|local| {
+        only.is_none_or(|only| only.contains(&local.operation))
+            && silent.contains(&function.places[local.place.0 as usize].ty)
+    });
+    if matched.is_empty() {
+        return None;
+    }
+    let mut proposed = function.clone();
+    let (mut next_value, mut next_op) = next_identities(function);
+    let mut next_block = function.blocks.iter().map(|block| block.id.0).max()? + 1;
+    let mut added = Vec::new();
+    for local in &matched {
+        let ty = &function.places[local.place.0 as usize].ty;
+        for block in &mut proposed.blocks {
+            if block.id == local.source {
+                let SemTerminator::Materialize { operation, .. } = &block.terminator else {
+                    return None;
+                };
+                let mut operation = operation.as_ref().clone();
+                operation.kind = SemOpKind::LoadTake { place: local.place };
+                block.ops.push(operation);
+                block.terminator = SemTerminator::Goto(local.normal.clone());
+            }
+            if block.id != local.switch {
+                continue;
+            }
+            let provenance = block.terminator_provenance.clone();
+            let SemTerminator::SwitchVariant { shape, arms, .. } = &mut block.terminator else {
+                return None;
+            };
+            for &index in &local.rebuilt {
+                added.push(rebuild_arm(
+                    (*shape, &mut arms[index]),
+                    (local.place, ty),
+                    &provenance,
+                    (&mut next_value, &mut next_op, &mut next_block),
+                ));
+            }
+        }
+    }
+    proposed.blocks.extend(added);
+    let reachable = build_cfg_index(&proposed).rpo().iter().copied().collect();
+    compact_unreachable(&mut proposed, &reachable);
+    let transferred = matched.iter().map(|local| local.operation).collect();
+    Some((proposed, transferred))
+}
+
+/// Route one arm through a block that builds the matched value again and stores
+/// it back in its local.
+fn rebuild_arm(
+    (shape, arm): (crate::VariantShapeId, &mut crate::SemVariantArm),
+    (place, ty): (crate::PlaceId, &hew_types::ResolvedTy),
+    provenance: &crate::Provenance,
+    (next_value, next_op, next_block): (&mut u32, &mut u32, &mut u32),
+) -> crate::SemBlock {
+    // A payload is only defined on its arm's edge, so the new block takes it as
+    // arguments and passes it on.
+    let mut args = Vec::new();
+    let mut target = crate::Edge {
+        target: BlockId(*next_block),
+        args: Vec::new(),
+    };
+    *next_block += 1;
+    for field in &arm.fields {
+        let received = ValueId(*next_value);
+        *next_value += 1;
+        args.push(crate::BlockArg {
+            value: received,
+            ty: field.ty.clone(),
+            own: field.own,
+        });
+        target.args.push(crate::Operand { value: field.id });
+        for arg in &mut arm.target.args {
+            if arg.value == field.id {
+                arg.value = received;
+            }
+        }
+    }
+    let fields = args.iter().map(|arg| crate::Operand { value: arg.value });
+    let value = ValueId(*next_value);
+    *next_value += 1;
+    let make = crate::SemOp {
+        id: crate::OpId(*next_op),
+        results: vec![crate::ValueDef {
+            id: value,
+            ty: ty.clone(),
+            own: crate::OwnKind::Owned,
+        }],
+        kind: SemOpKind::VariantMake {
+            shape,
+            variant: arm.variant,
+            fields: fields.collect(),
+        },
+        provenance: crate::Provenance::Synthesized,
+    };
+    let store = crate::SemOp {
+        id: crate::OpId(*next_op + 1),
+        results: Vec::new(),
+        kind: SemOpKind::StoreInit {
+            place,
+            value: crate::Operand { value },
+        },
+        provenance: crate::Provenance::Synthesized,
+    };
+    *next_op += 2;
+    crate::SemBlock {
+        id: target.target,
+        args,
+        ops: vec![make, store],
+        terminator: SemTerminator::Goto(std::mem::replace(&mut arm.target, target)),
+        terminator_provenance: provenance.clone(),
+    }
+}
+
+/// Find the matches whose payload arms are finished with the local they test.
+fn matched_locals(
+    function: &SemFunction,
+    plan: &crate::PlacePlan,
+    roots: &BTreeSet<crate::PlaceId>,
+    variants: &[crate::SemVariantShape],
+) -> Option<Vec<MatchedLocal>> {
+    let cfg = build_cfg_index(function);
+    let blocks: BTreeMap<BlockId, &crate::SemBlock> = function
+        .blocks
+        .iter()
+        .map(|block| (block.id, block))
+        .collect();
+    let mut candidates = Vec::new();
+    for block in &function.blocks {
+        let SemTerminator::Materialize {
+            operation, normal, ..
+        } = &block.terminator
+        else {
+            continue;
+        };
+        let SemOpKind::LoadCopy { place } = operation.kind else {
+            continue;
+        };
+        let target = blocks[&normal.target];
+        if let (
+            SemTerminator::SwitchVariant {
+                scrutinee,
+                shape,
+                arms,
+                ..
+            },
+            [arg],
+            true,
+        ) = (
+            &target.terminator,
+            target.args.as_slice(),
+            target.ops.is_empty(),
+        ) {
+            if roots.contains(&place)
+                && arg.value == scrutinee.value
+                && cfg.predecessors_of(target.id).len() == 1
+            {
+                let indirect = variants[shape.0 as usize].is_indirect;
+                candidates.push((
+                    operation.id,
+                    block.id,
+                    normal,
+                    place,
+                    target.id,
+                    arms,
+                    indirect,
+                ));
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    let defers = crate::defer::plan(function).ok()?;
+    let flow = PlaceFlow::new(function, plan, roots);
+    let live = flow.live_out_sets(function, &defers);
+    let mut matched = Vec::new();
+    for (operation, source, normal, place, switch, arms, indirect) in candidates {
+        let kept = |arm: &crate::SemVariantArm| {
+            let mut needs = live.get(&arm.target.target)?.clone();
+            for operation in blocks[&arm.target.target].operations().rev() {
+                flow.step(&operation.kind, &mut needs);
+            }
+            Some(!flow.dead(place, &needs))
+        };
+        let rebuilt: Option<Vec<usize>> = arms
+            .iter()
+            .enumerate()
+            .filter_map(|(index, arm)| match kept(arm) {
+                Some(false) => None,
+                // Building an indirect value again allocates, which can fail.
+                Some(true)
+                    if !indirect
+                        && arm
+                            .fields
+                            .iter()
+                            .all(|field| field.own == crate::OwnKind::None) =>
+                {
+                    Some(Some(index))
+                }
+                _ => Some(None),
+            })
+            .collect();
+        if let Some(rebuilt) = rebuilt {
+            matched.push(MatchedLocal {
+                operation,
+                source,
+                normal: normal.clone(),
+                place,
+                switch,
+                rebuilt,
+            });
+        }
+    }
+    (!matched.is_empty()).then_some(matched)
+}
+
 /// The copying reads of whole locals that this body can turn into moves.
 pub(crate) fn dead_local_reads(
     defs: &hew_types::DefTable,
@@ -385,6 +744,30 @@ pub(crate) fn dead_local_reads(
     // Only a record's own `close` body needs its release recipe here, and a
     // resource never transfers.
     transfer_dead_local_reads(defs, &mut function.clone(), shapes, facts, &BTreeMap::new())
+}
+
+/// The copying reads that a match on a local can turn into moves by building
+/// the value again in the arms that keep it.
+pub(crate) fn matched_local_reads(
+    defs: &hew_types::DefTable,
+    function: &SemFunction,
+    shapes: Shapes<'_>,
+    facts: &TypeFactTable,
+    clone_impls: &BTreeMap<hew_types::ResolvedTy, CallableId>,
+) -> Vec<crate::OpId> {
+    let Ok(plan) =
+        crate::projection::place_plan_for_body(defs, function, shapes.0, facts, &BTreeMap::new())
+    else {
+        return Vec::new();
+    };
+    let roots = transferable_roots(function, &plan, facts);
+    let mut silent = crate::element_loans::SilentTypes::new(facts, shapes.0, shapes.1, clone_impls);
+    matched_locals(function, &plan, &roots, shapes.1)
+        .into_iter()
+        .flatten()
+        .filter(|local| silent.contains(&function.places[local.place.0 as usize].ty))
+        .map(|local| local.operation)
+        .collect()
 }
 
 /// Rewrite one body's dead-after copying reads and report the operations moved.
@@ -419,19 +802,47 @@ fn transfer_dead_local_reads(
     } else {
         handover_reads(function, &plan, &counted)
     };
+    let fields = transferable_fields(function, &plan, facts, shapes, &roots, &hidden);
+    // A whole root moves once nothing reads it again, and one field of a root
+    // that is never assigned whole once nothing reads that root again.
+    transfer_dead_reads(function, &plan, &roots, &|place, operation| {
+        if roots.contains(&place) {
+            (!counted.contains(&place) || handovers.contains(&operation)).then_some(place)
+        } else {
+            fields.get(&place).copied()
+        }
+    })
+}
+
+/// The place whose contents nothing may need after a read for that read to
+/// move, or `None` for a read that keeps its copy.
+type Eligible<'a> = dyn Fn(crate::PlaceId, crate::OpId) -> Option<crate::PlaceId> + 'a;
+
+/// Transfer the reads that `eligible` admits and nothing reads after.
+fn transfer_dead_reads(
+    function: &mut SemFunction,
+    plan: &crate::PlacePlan,
+    roots: &BTreeSet<crate::PlaceId>,
+    eligible: &Eligible<'_>,
+) -> Vec<crate::OpId> {
+    let reads_any = function
+        .blocks
+        .iter()
+        .flat_map(crate::SemBlock::operations)
+        .any(|operation| {
+            matches!(operation.kind, SemOpKind::LoadCopy { place }
+                if eligible(place, operation.id).is_some())
+        });
+    if !reads_any {
+        return Vec::new();
+    }
     let Ok(defers) = crate::defer::plan(function) else {
         return Vec::new();
     };
-    let flow = PlaceFlow::new(function, &plan, &roots);
+    let flow = PlaceFlow::new(function, plan, roots);
     let live = flow.live_out_sets(function, &defers);
-    let fields = transferable_fields(function, &plan, facts, shapes, &roots, &hidden);
-    // A read transfers when nothing reads its root again: a whole root, or
-    // one field of a root that is never assigned whole afterwards.
-    let dead = |operation: &crate::SemOp, place: &crate::PlaceId, after: &BTreeSet<_>| {
-        (roots.contains(place)
-            && !after.contains(place)
-            && (!counted.contains(place) || handovers.contains(&operation.id)))
-            || fields.get(place).is_some_and(|root| !after.contains(root))
+    let dead = |operation: &crate::SemOp, place: crate::PlaceId, after: &Needs| {
+        eligible(place, operation.id).is_some_and(|ends| flow.dead(ends, after))
     };
 
     let mut transferred = Vec::new();
@@ -447,7 +858,7 @@ fn transfer_dead_local_reads(
                 operation, normal, ..
             } => {
                 let take = match operation.kind {
-                    SemOpKind::LoadCopy { place } if dead(operation, &place, &after) => Some(place),
+                    SemOpKind::LoadCopy { place } if dead(operation, place, &after) => Some(place),
                     _ => None,
                 };
                 if let Some(place) = take {
@@ -464,7 +875,7 @@ fn transfer_dead_local_reads(
         };
         for operation in block.ops.iter_mut().rev() {
             if let SemOpKind::LoadCopy { place } = operation.kind {
-                if dead(operation, &place, &after) {
+                if dead(operation, place, &after) {
                     operation.kind = SemOpKind::LoadTake { place };
                     transferred.push(operation.id);
                 }
@@ -786,12 +1197,40 @@ fn transferable_roots(
         .collect()
 }
 
-/// Backward liveness of transferable local roots over one body.
+/// What something after this point needs of the places as they are now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Needs {
+    /// Places read with everything inside them, except the parts that are
+    /// written again first.
+    read: BTreeMap<crate::PlaceId, BTreeSet<crate::PlaceId>>,
+    /// Places written, so whatever contains them must still be there.
+    written: BTreeSet<crate::PlaceId>,
+}
+
+impl Needs {
+    fn read(&mut self, place: crate::PlaceId) {
+        self.read.insert(place, BTreeSet::new());
+    }
+
+    /// Add what another path needs. A part is only excepted when both except it.
+    fn join(&mut self, other: &Self) {
+        for (place, replaced) in &other.read {
+            self.read
+                .entry(*place)
+                .and_modify(|known| known.retain(|part| replaced.contains(part)))
+                .or_insert_with(|| replaced.clone());
+        }
+        self.written.extend(&other.written);
+    }
+}
+
+/// Backward liveness of the contents of transferable local roots.
 struct PlaceFlow<'a> {
-    /// Every declared place mapped to the transferable root it belongs to.
-    root_of: BTreeMap<crate::PlaceId, crate::PlaceId>,
-    /// Borrow values mapped to the root their place belongs to.
-    borrow_root: BTreeMap<ValueId, crate::PlaceId>,
+    /// Every place in a transferable root, with that root and the fields
+    /// selected below it.
+    paths: BTreeMap<crate::PlaceId, (crate::PlaceId, Vec<u32>)>,
+    /// Borrow values mapped to the place they read.
+    borrowed: BTreeMap<ValueId, crate::PlaceId>,
     roots: &'a BTreeSet<crate::PlaceId>,
 }
 
@@ -801,57 +1240,91 @@ impl<'a> PlaceFlow<'a> {
         plan: &crate::PlacePlan,
         roots: &'a BTreeSet<crate::PlaceId>,
     ) -> Self {
-        let mut root_of = BTreeMap::new();
+        let mut paths = BTreeMap::new();
         for place in &function.places {
-            if let Some(crate::OwnerRoot::Local(root)) =
-                plan.projection(place.id).map(|projection| projection.root)
-            {
-                if roots.contains(&root) {
-                    root_of.insert(place.id, root);
+            if let Some(projection) = plan.projection(place.id) {
+                if let crate::OwnerRoot::Local(root) = projection.root {
+                    if roots.contains(&root) {
+                        let fields = projection.path.iter().map(|step| step.field).collect();
+                        paths.insert(place.id, (root, fields));
+                    }
                 }
             }
         }
-        let mut borrow_root = BTreeMap::new();
+        let mut borrowed = BTreeMap::new();
         for operation in function.blocks.iter().flat_map(crate::SemBlock::operations) {
             if let (SemOpKind::LoadBorrow { place }, [result]) =
                 (&operation.kind, operation.results.as_slice())
             {
-                if let Some(root) = root_of.get(place) {
-                    borrow_root.insert(result.id, *root);
+                if paths.contains_key(place) {
+                    borrowed.insert(result.id, *place);
                 }
             }
         }
         Self {
-            root_of,
-            borrow_root,
+            paths,
+            borrowed,
             roots,
         }
     }
 
-    /// Update the live set backwards across one operation.
-    fn step(&self, kind: &SemOpKind, live: &mut BTreeSet<crate::PlaceId>) {
-        // A whole-root store or lifetime end replaces the contents without
-        // reading them; every other mention keeps them live.
+    /// Whether `outer` is `inner` or contains it.
+    fn contains(&self, outer: crate::PlaceId, inner: crate::PlaceId) -> bool {
+        match (self.paths.get(&outer), self.paths.get(&inner)) {
+            (Some((outer_root, outer)), Some((inner_root, inner))) => {
+                outer_root == inner_root && inner.starts_with(outer)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether nothing later needs the contents of `place`.
+    fn dead(&self, place: crate::PlaceId, live: &Needs) -> bool {
+        let read = live.read.iter().any(|(&read, replaced)| {
+            self.contains(place, read)
+                || (self.contains(read, place)
+                    && !replaced.iter().any(|part| self.contains(*part, place)))
+        });
+        let written = live
+            .written
+            .iter()
+            .any(|&written| self.contains(place, written) && !self.contains(written, place));
+        !read && !written
+    }
+
+    /// Update the needs backwards across one operation.
+    fn step(&self, kind: &SemOpKind, live: &mut Needs) {
+        // A store or a lifetime end replaces the contents without reading
+        // them; every other mention needs them.
         match kind {
             SemOpKind::AllocPlace { place }
             | SemOpKind::StoreInit { place, .. }
             | SemOpKind::StoreAssign { place, .. }
             | SemOpKind::EndLifetime { place }
-                if self.roots.contains(place) =>
+                if self.paths.contains_key(place) =>
             {
-                live.remove(place);
+                live.read.retain(|read, _| !self.contains(*place, *read));
+                live.written.retain(|inner| !self.contains(*place, *inner));
+                for (read, replaced) in &mut live.read {
+                    if self.contains(*read, *place) {
+                        replaced.insert(*place);
+                    }
+                }
+                if !self.roots.contains(place) {
+                    live.written.insert(*place);
+                }
                 return;
             }
             SemOpKind::EndBorrow { borrow } => {
-                if let Some(root) = self.borrow_root.get(&borrow.value) {
-                    live.insert(*root);
+                if let Some(place) = self.borrowed.get(&borrow.value) {
+                    live.read(*place);
                 }
             }
             _ => {}
         }
         kind.visit_places(|place| {
-            if let Some(root) = self.root_of.get(&place) {
-                live.insert(*root);
+            if self.paths.contains_key(&place) {
+                live.read(place);
             }
         });
     }
@@ -861,11 +1334,11 @@ impl<'a> PlaceFlow<'a> {
         &self,
         function: &SemFunction,
         defers: &crate::defer::Plan,
-    ) -> BTreeMap<BlockId, BTreeSet<crate::PlaceId>> {
+    ) -> BTreeMap<BlockId, Needs> {
         let cfg = build_cfg_index(function);
         let order: Vec<BlockId> = cfg.rpo().iter().rev().copied().collect();
-        let mut live_in: BTreeMap<BlockId, BTreeSet<crate::PlaceId>> = BTreeMap::new();
-        let mut live_out: BTreeMap<BlockId, BTreeSet<crate::PlaceId>> = BTreeMap::new();
+        let mut live_in: BTreeMap<BlockId, Needs> = BTreeMap::new();
+        let mut live_out: BTreeMap<BlockId, Needs> = BTreeMap::new();
         let blocks: BTreeMap<BlockId, &crate::SemBlock> = function
             .blocks
             .iter()
@@ -878,11 +1351,11 @@ impl<'a> PlaceFlow<'a> {
                 let Some(block) = blocks.get(&id) else {
                     continue;
                 };
-                let mut out = BTreeSet::new();
+                let mut out = Needs::default();
                 for edge in cfg.successors_of(id) {
                     if let Some(target) = cfg.edge_target(*edge) {
                         if let Some(entry) = live_in.get(&target) {
-                            out.extend(entry.iter().copied());
+                            out.join(entry);
                         }
                     }
                 }
@@ -891,13 +1364,11 @@ impl<'a> PlaceFlow<'a> {
                 } = block.terminator
                 {
                     if let Some(registration) = defers.registrations.get(&defer) {
-                        out.extend(
-                            registration
-                                .dependencies
-                                .iter()
-                                .filter_map(|place| self.root_of.get(place))
-                                .copied(),
-                        );
+                        for place in &registration.dependencies {
+                            if self.paths.contains_key(place) {
+                                out.read(*place);
+                            }
+                        }
                     }
                 }
                 let mut state = out.clone();

@@ -254,6 +254,10 @@ pub enum ClassError {
     /// The declaration carrying the marker and the member types is not in the
     /// [`ClassContext`].
     UnknownDeclaration { name: String },
+    /// The type's own impl of a value capability has a condition that this
+    /// instance does not meet, so the instance lacks the capability. It never
+    /// falls back to the derived one.
+    ImplConditionUnmet { method: String },
     /// The class table: `Iterator`, `ActorState` and `MachineState` are compiler-internal
     /// names, never the type of a value.
     NotAValueType { builtin: BuiltinType },
@@ -278,6 +282,9 @@ impl std::fmt::Display for ClassError {
             }
             Self::UnknownDeclaration { name } => {
                 write!(f, "no declaration facts for type `{name}`")
+            }
+            Self::ImplConditionUnmet { method } => {
+                write!(f, "the conditions on the impl of `{method}` are not met")
             }
             Self::NotAValueType { builtin } => write!(
                 f,

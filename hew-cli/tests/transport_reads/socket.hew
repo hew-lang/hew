@@ -93,7 +93,7 @@ actor Reader {
         assert(r.recv().is_none());
         idle.close();
         let (wire, reply) = connect().split();
-        let frames: Stream<Result<string, stream.CodecError>> = wire.frames(stream.Lines {});
+        let frames: Stream<Result<string, stream.CodecError>> = wire.frames(stream.Lines.new());
         assert(frames.recv().expect("frame").expect("text") == "");
         reply.send(b"x").expect("ack");
         if reset {

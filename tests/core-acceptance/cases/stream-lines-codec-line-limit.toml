@@ -1,6 +1,6 @@
 [[case]]
 id = "stream-lines-codec-line-limit"
-intent = "`frames(Lines {})` accepts a line of exactly 1 MiB, in one chunk or several, and refuses a longer one as `FrameTooLarge` whether its newline arrived with it or not."
+intent = "`frames(Lines.new())` accepts a line of exactly 1 MiB, in one chunk or several, and refuses a longer one as `FrameTooLarge` whether its newline arrived with it or not."
 source = "cases/stream-lines-codec-line-limit.hew"
 suites = ["acceptance"]
 timeout_seconds = 300

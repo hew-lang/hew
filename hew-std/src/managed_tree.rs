@@ -1,10 +1,8 @@
-//! Canonical payload facts for the encoding providers' value trees.
+//! Canonical payload facts for the encoding providers' indivisible value trees.
 //!
 //! Node widths describe the format's typed value, not serde's Rust layout.
-//! TOML copies own independent trees; YAML shares a whole immutable tree; JSON
-//! shares immutable subtrees (arrays, objects, and heap strings) and reports
-//! each shared backing identity so actors pay once per retained backing and
-//! detach copies on mutation without losing accounting accuracy.
+//! JSON/TOML copies own independent trees; YAML shares a whole immutable tree.
+//! No public operation shares a subtree independently of its root.
 
 use core::ffi::c_void;
 use hew_cabi::managed::{

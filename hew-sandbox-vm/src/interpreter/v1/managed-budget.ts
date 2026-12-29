@@ -32,16 +32,10 @@ export interface ManagedRoot {
   slots?: boolean;
   identity?: object;
 }
-export interface ManagedBacking {
-  identity: object;
-  bytes: bigint;
-  children?: readonly ManagedBacking[];
-}
 export interface ManagedProjection {
   identity: object;
   bytes: bigint;
   children: readonly ManagedRoot[];
-  backings?: readonly ManagedBacking[];
 }
 export interface ManagedLease {
   readonly roots?: readonly ManagedRoot[];
@@ -353,12 +347,11 @@ export class ManagedLayouts {
   collect(
     root: ManagedRoot,
     allocations: Allocations,
-    substitution?: { before: VmValue; after: VmValue; retired?: VmValue },
+    substitution?: { before: VmValue; after: VmValue },
     stringGrowth?: { value: VmValue; identity: object; capacity: number },
     retained?: (value: VmValue, type: number) => void,
     providerGraph = this.retained,
     storageVisitor?: StorageVisitor,
-    descendExistingProvider = false,
   ): void {
     // A recursive type can pass through arbitrarily many heap backings.
     // Keep the parent edge with each pending visit instead of using the JS stack.
@@ -417,7 +410,6 @@ export class ManagedLayouts {
     };
     const visit = (value: VmValue, type: number): void => {
       if (substitution?.before === value) value = substitution.after;
-      else if (substitution?.retired === value) return;
       if (this.retired.has(value)) return;
       if (value.kind === "unit") return;
       this.stamp(value, type);
@@ -587,22 +579,7 @@ export class ManagedLayouts {
           if (!providerGraph)
             throw new Error("managed provider has no retained-value visitor");
           const graph = providerGraph(value, type);
-          const visitBacking = (backing: ManagedBacking): void => {
-            allocation(backing.identity, backing.bytes, () => {
-              if (backing.children) {
-                for (const child of backing.children) visitBacking(child);
-              }
-            });
-          };
-          const visitBackings = (): void => {
-            if (graph.backings) {
-              for (const backing of graph.backings) visitBacking(backing);
-            }
-          };
-          const hadIdentity =
-            !storageVisitor && allocations.has(graph.identity);
           allocation(graph.identity, graph.bytes, () => {
-            visitBackings();
             for (const child of graph.children) {
               if (child.slots)
                 allocation(
@@ -613,7 +590,6 @@ export class ManagedLayouts {
               else visit(child.value, child.type);
             }
           });
-          if (descendExistingProvider && hadIdentity) visitBackings();
           return;
         }
       }
@@ -659,7 +635,7 @@ export class ManagedBudget {
 
   allocations(
     extra: readonly ManagedRoot[] = [],
-    substitution?: { before: VmValue; after: VmValue; retired?: VmValue },
+    substitution?: { before: VmValue; after: VmValue },
     stringGrowth?: { value: VmValue; identity: object; capacity: number },
   ): Allocations {
     const allocations: Allocations = new Map();
@@ -839,23 +815,12 @@ export class ManagedBudget {
     }
   }
 
-  checkMutation(
-    before: VmValue,
-    after: VmValue,
-    detached = false,
-    retired?: VmValue,
-  ): void {
-    const allocations = this.allocations([], { before, after, retired });
+  checkMutation(before: VmValue, after: VmValue, detached = false): void {
+    const allocations = this.allocations([], { before, after });
     if (detached)
       this.layouts.collect(
         { value: before, type: this.layouts.type(before) },
         allocations,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        true,
       );
     if (this.refuses(total(allocations))) throw new HeapExceeded();
     this.changed();

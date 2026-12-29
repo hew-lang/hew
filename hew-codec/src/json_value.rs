@@ -1,12 +1,13 @@
-//! Copy-on-write JSON value tree with inline short strings and shared subtrees.
+//! Copy-on-write JSON value tree with inline short strings, shared subtrees,
+//! and O(1) cached logical payload sizes matching `serde_json::Value`.
 //!
 //! Short strings (<= 22 UTF-8 bytes) live inline in [`JsonStr`] with zero heap
 //! allocations; longer strings share an `Arc<str>`. Non-empty containers share
-//! `Arc<Vec<JsonValue>>` / `Arc<BTreeMap<JsonStr, JsonValue>>` and detach on
-//! mutation only when shared (`Arc::strong_count > 1`). Parsing and
-//! serialization delegate directly to `serde_json` via `serde::Deserialize`
-//! and `serde::Serialize` so grammar, numbers, limits and error messages stay
-//! identical to `serde_json::Value`.
+//! `Arc` backings and detach on mutation only when shared or compact. Each
+//! container caches both its actual logical descendant bytes (including array
+//! slot capacity) and its compact logical descendant bytes (capacity == len),
+//! so logical handle accounting stays O(1) and byte-identical to
+//! `serde_json::Value`.
 
 use core::borrow::Borrow;
 use core::cmp::Ordering;
@@ -68,27 +69,21 @@ impl JsonStr {
         }
     }
 
-    /// Bytes charged inline to the containing handle or backing when inline.
+    /// UTF-8 byte length.
     #[inline]
     #[must_use]
-    pub fn inline_bytes(&self) -> u64 {
+    pub fn len(&self) -> usize {
         match self {
-            Self::Inline { len, .. } => u64::from(*len),
-            Self::Heap(_) => 0,
+            Self::Inline { len, .. } => usize::from(*len),
+            Self::Heap(text) => text.len(),
         }
     }
 
-    /// Backing identity and byte length when heap-allocated (`> 22` bytes).
+    /// Whether the string is empty.
     #[inline]
     #[must_use]
-    pub fn heap_storage(&self) -> Option<(usize, u64)> {
-        match self {
-            Self::Inline { .. } => None,
-            Self::Heap(arc) => Some((
-                Arc::as_ptr(arc).cast::<()>() as usize,
-                u64::try_from(arc.len()).ok()?,
-            )),
-        }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -170,196 +165,349 @@ impl<'de> Deserialize<'de> for JsonStr {
     }
 }
 
-/// Copy-on-write JSON array backing.
+fn slot_bytes(count: usize, width: u64) -> Option<u64> {
+    u64::try_from(count).ok()?.checked_mul(width)
+}
+
+fn entry_overhead(key_len: usize) -> Option<u64> {
+    u64::try_from(key_len)
+        .ok()?
+        .checked_add(HANDLE_BYTES + JSON_NODE_BYTES)
+}
+
+#[derive(Debug)]
+struct ArrayBacking {
+    items: Vec<JsonValue>,
+    /// Logical descendant bytes using `logical_cap` and each child's `actual_desc`.
+    /// `None` denotes u64 overflow (permitted in unbounded actors, refused in bounded ones).
+    actual_desc: Option<u64>,
+    /// Logical descendant bytes assuming every array in this subtree is compact (`cap == len`).
+    compact_desc: Option<u64>,
+    /// Logical element capacity matching `serde_json::Value::Array`'s `Vec::capacity()`.
+    logical_cap: usize,
+}
+
+/// Planned array push result: new logical payload size and cached backing metadata.
+#[derive(Debug, Clone, Copy)]
+pub struct PushPlan {
+    new_cap: usize,
+    new_actual_desc: Option<u64>,
+    new_compact_desc: Option<u64>,
+    planned_payload: Option<u64>,
+}
+
+impl PushPlan {
+    /// Complete logical payload size of the array handle after this push (`None` on u64 overflow).
+    #[inline]
+    #[must_use]
+    pub fn planned_payload(&self) -> Option<u64> {
+        self.planned_payload
+    }
+}
+
+/// Copy-on-write JSON array backing with O(1) cached logical payload sizes.
 #[derive(Clone, Debug)]
-pub enum JsonArray {
+pub struct JsonArray(JsonArrayRepr);
+
+#[derive(Clone, Debug)]
+enum JsonArrayRepr {
     Empty,
-    /// Shared array backing; detaches on mutation only when `Arc::strong_count > 1`.
-    Owned(Arc<Vec<JsonValue>>),
+    /// Non-compact view: logical capacity is `backing.logical_cap`, descendants use `actual_desc`.
+    Owned(Arc<ArrayBacking>),
+    /// Compact view (produced by clone/extract): logical capacity equals `len`,
+    /// and all descendants are logically compact (`compact_desc`).
+    Compact(Arc<ArrayBacking>),
 }
 
 impl JsonArray {
+    /// An empty JSON array with zero heap allocation.
+    #[inline]
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self(JsonArrayRepr::Empty)
+    }
+
+    /// Construct a [`JsonArray`] from a finished `Vec` and its logical capacity.
+    #[must_use]
+    pub fn from_vec(items: Vec<JsonValue>, logical_cap: usize) -> Self {
+        if items.is_empty() && logical_cap == 0 {
+            return Self(JsonArrayRepr::Empty);
+        }
+        let cap = logical_cap.max(items.len());
+        let mut actual_desc = slot_bytes(cap, JSON_NODE_BYTES);
+        let mut compact_desc = slot_bytes(items.len(), JSON_NODE_BYTES);
+        for item in &items {
+            actual_desc =
+                actual_desc.and_then(|acc| acc.checked_add(item.descendants_bytes(false)?));
+            compact_desc =
+                compact_desc.and_then(|acc| acc.checked_add(item.descendants_bytes(true)?));
+        }
+        Self(JsonArrayRepr::Owned(Arc::new(ArrayBacking {
+            items,
+            actual_desc,
+            compact_desc,
+            logical_cap: cap,
+        })))
+    }
+
+    /// Construct a compact [`JsonArray`] whose logical capacity equals `items.len()`.
+    #[must_use]
+    pub fn from_compact_vec(items: Vec<JsonValue>) -> Self {
+        let len = items.len();
+        Self::from_vec(items, len)
+    }
+
     /// Borrow elements as a contiguous slice.
     #[inline]
     #[must_use]
     pub fn as_slice(&self) -> &[JsonValue] {
-        match self {
-            Self::Empty => &[],
-            Self::Owned(vec) => vec.as_slice(),
+        match &self.0 {
+            JsonArrayRepr::Empty => &[],
+            JsonArrayRepr::Owned(b) | JsonArrayRepr::Compact(b) => b.items.as_slice(),
         }
     }
 
-    /// Logical element capacity used for managed heap accounting.
+    /// Logical element capacity matching `serde_json::Value::Array::capacity`.
     #[inline]
     #[must_use]
-    pub fn capacity(&self) -> usize {
-        match self {
-            Self::Empty => 0,
-            Self::Owned(vec) => vec.capacity(),
+    pub fn logical_capacity(&self) -> usize {
+        match &self.0 {
+            JsonArrayRepr::Empty => 0,
+            JsonArrayRepr::Owned(b) => b.logical_cap,
+            JsonArrayRepr::Compact(b) => b.items.len(),
         }
     }
 
-    /// Stable backing identity for managed heap DAG accounting.
+    /// Cached logical descendant bytes (`copy = true` returns compact bytes).
     #[inline]
     #[must_use]
-    pub fn backing_identity(&self) -> Option<usize> {
-        match self {
-            Self::Empty => None,
-            Self::Owned(arc) => Some(Arc::as_ptr(arc).cast::<()>() as usize),
-        }
-    }
-
-    /// Whether this array has no other live owners (can mutate in place).
-    #[inline]
-    #[must_use]
-    pub fn is_unique(&self) -> bool {
-        match self {
-            Self::Empty => true,
-            Self::Owned(arc) => Arc::strong_count(arc) == 1,
-        }
-    }
-
-    /// Shallow byte size charged to this array backing (slot capacity plus
-    /// inline bytes of direct inline-string elements).
-    #[must_use]
-    pub fn shallow_bytes(&self) -> Option<u64> {
-        let cap = u64::try_from(self.capacity()).ok()?;
-        let mut total = cap.checked_mul(JSON_NODE_BYTES)?;
-        for elem in self.as_slice() {
-            if let JsonValue::String(s) = elem {
-                total = total.checked_add(s.inline_bytes())?;
-            }
-        }
-        Some(total)
-    }
-
-    /// Compute the canonical element capacity after one push, shared by both
-    /// native checked edits and the sandbox bridge.
-    ///
-    /// Unique growth doubles capacity for amortized pushes; a shared detach
-    /// sizes from the current length so it does not copy spare slack from the
-    /// source backing, while the next unique push still doubles.
-    #[must_use]
-    pub fn next_capacity(&self, unique: bool) -> Option<usize> {
-        match self {
-            Self::Empty => Some(4),
-            Self::Owned(arc) if unique => {
-                if arc.len() < arc.capacity() {
-                    Some(arc.capacity())
+    pub fn descendants_bytes(&self, copy: bool) -> Option<u64> {
+        match &self.0 {
+            JsonArrayRepr::Empty => Some(0),
+            JsonArrayRepr::Owned(b) => {
+                if copy {
+                    b.compact_desc
                 } else {
-                    Some(arc.capacity().checked_mul(2)?.max(4))
+                    b.actual_desc
                 }
             }
-            Self::Owned(arc) => Some(arc.len().checked_add(1)?.max(4)),
+            JsonArrayRepr::Compact(b) => b.compact_desc,
         }
     }
 
-    /// Reconstruct a [`JsonArray`] with exact retained capacity for the
-    /// sandbox codec bridge. Returns `None` on capacity overflow.
+    /// Share this array as a logically compact copy in O(1).
+    #[inline]
     #[must_use]
-    pub fn from_parts(items: Vec<JsonValue>, capacity: usize) -> Option<Self> {
-        if items.is_empty() && capacity == 0 {
-            return Some(Self::Empty);
+    pub fn compact_share(&self) -> Self {
+        match &self.0 {
+            JsonArrayRepr::Empty => Self(JsonArrayRepr::Empty),
+            JsonArrayRepr::Owned(b) | JsonArrayRepr::Compact(b) => {
+                Self(JsonArrayRepr::Compact(Arc::clone(b)))
+            }
         }
-        let mut vec = Vec::new();
-        vec.try_reserve_exact(capacity.max(items.len())).ok()?;
-        vec.extend(items);
-        Some(Self::Owned(Arc::new(vec)))
     }
 
-    /// Append an element using the exact canonical capacity policy
-    /// (`next_capacity`), returning `false` on capacity overflow.
-    pub fn push_checked_capacity(&mut self, child: JsonValue, detach: bool) -> bool {
-        let unique = !detach && self.is_unique();
-        let Some(new_cap) = self.next_capacity(unique) else {
-            return false;
+    /// Compute the exact post-push capacity and cached sizes in O(1) without mutating.
+    /// Returns `None` only when `new_cap` overflows `usize`.
+    #[must_use]
+    pub fn plan_push(&self, child: &JsonValue) -> Option<PushPlan> {
+        let child_actual = child.descendants_bytes(false);
+        let child_compact = child.descendants_bytes(true);
+        let (new_cap, new_actual_desc, new_compact_desc) = match &self.0 {
+            JsonArrayRepr::Empty => {
+                let new_cap = 4usize;
+                let actual =
+                    slot_bytes(new_cap, JSON_NODE_BYTES).and_then(|s| s.checked_add(child_actual?));
+                let compact = child_compact.and_then(|c| JSON_NODE_BYTES.checked_add(c));
+                (new_cap, actual, compact)
+            }
+            JsonArrayRepr::Owned(b) => {
+                let len = b.items.len();
+                let cap = b.logical_cap;
+                let (new_cap, added_slots) = if len < cap {
+                    (cap, Some(0u64))
+                } else {
+                    let grown = cap.checked_mul(2)?.max(4);
+                    (grown, slot_bytes(grown - cap, JSON_NODE_BYTES))
+                };
+                let actual = b
+                    .actual_desc
+                    .and_then(|a| a.checked_add(added_slots?)?.checked_add(child_actual?));
+                let compact = b
+                    .compact_desc
+                    .and_then(|c| c.checked_add(JSON_NODE_BYTES)?.checked_add(child_compact?));
+                (new_cap, actual, compact)
+            }
+            JsonArrayRepr::Compact(b) => {
+                let len = b.items.len();
+                let new_cap = len.checked_mul(2)?.max(4);
+                let added_slots = slot_bytes(new_cap - len, JSON_NODE_BYTES);
+                let actual = b
+                    .compact_desc
+                    .and_then(|c| c.checked_add(added_slots?)?.checked_add(child_actual?));
+                let compact = b
+                    .compact_desc
+                    .and_then(|c| c.checked_add(JSON_NODE_BYTES)?.checked_add(child_compact?));
+                (new_cap, actual, compact)
+            }
         };
-        match self {
-            Self::Empty => {
-                let mut vec = Vec::new();
-                if vec.try_reserve_exact(new_cap).is_err() {
-                    return false;
-                }
-                vec.push(child);
-                *self = Self::Owned(Arc::new(vec));
-            }
-            Self::Owned(arc) if unique => {
-                let vec = Arc::get_mut(arc).expect("unique owned JSON array");
-                if vec.len() == vec.capacity() {
-                    let mut replacement = Vec::new();
-                    if replacement.try_reserve_exact(new_cap).is_err() {
-                        return false;
-                    }
-                    replacement.append(vec);
-                    *vec = replacement;
-                }
-                vec.push(child);
-            }
-            Self::Owned(arc) => {
-                let mut vec = Vec::new();
-                if vec.try_reserve_exact(new_cap).is_err() {
-                    return false;
-                }
-                vec.extend(arc.iter().cloned());
-                vec.push(child);
-                *arc = Arc::new(vec);
-            }
-        }
-        true
+        let planned_payload = new_actual_desc.and_then(|d| JSON_NODE_BYTES.checked_add(d));
+        Some(PushPlan {
+            new_cap,
+            new_actual_desc,
+            new_compact_desc,
+            planned_payload,
+        })
     }
 
-    /// Append an element on the unbounded fast path, detaching only if shared.
-    /// Uses the same capacity policy as [`Self::next_capacity`].
-    pub fn push_unbounded(&mut self, child: JsonValue) {
-        match self {
-            Self::Empty => {
-                let mut vec = Vec::with_capacity(4);
-                vec.push(child);
-                *self = Self::Owned(Arc::new(vec));
+    /// Commit a planned push, detaching only this container when shared or compact.
+    pub fn apply_push(&mut self, plan: PushPlan, child: JsonValue) {
+        match &mut self.0 {
+            JsonArrayRepr::Empty => {
+                let mut items = Vec::with_capacity(plan.new_cap);
+                items.push(child);
+                self.0 = JsonArrayRepr::Owned(Arc::new(ArrayBacking {
+                    items,
+                    actual_desc: plan.new_actual_desc,
+                    compact_desc: plan.new_compact_desc,
+                    logical_cap: plan.new_cap,
+                }));
             }
-            Self::Owned(arc) => {
-                if let Some(vec) = Arc::get_mut(arc) {
-                    if vec.len() == vec.capacity() {
-                        let new_cap = vec.capacity().saturating_mul(2).max(4);
-                        vec.reserve_exact(new_cap - vec.len());
+            JsonArrayRepr::Owned(arc) => {
+                if let Some(backing) = Arc::get_mut(arc) {
+                    if backing.items.capacity() < plan.new_cap {
+                        let extra = plan.new_cap - backing.items.len();
+                        backing.items.reserve_exact(extra);
                     }
-                    vec.push(child);
+                    backing.items.push(child);
+                    backing.logical_cap = plan.new_cap;
+                    backing.actual_desc = plan.new_actual_desc;
+                    backing.compact_desc = plan.new_compact_desc;
                 } else {
-                    let mut vec = Vec::with_capacity(arc.len().saturating_add(1).max(4));
-                    vec.extend(arc.iter().cloned());
-                    vec.push(child);
-                    *arc = Arc::new(vec);
+                    let mut items = Vec::with_capacity(plan.new_cap);
+                    items.extend(arc.items.iter().cloned());
+                    items.push(child);
+                    self.0 = JsonArrayRepr::Owned(Arc::new(ArrayBacking {
+                        items,
+                        actual_desc: plan.new_actual_desc,
+                        compact_desc: plan.new_compact_desc,
+                        logical_cap: plan.new_cap,
+                    }));
                 }
             }
+            JsonArrayRepr::Compact(arc) => {
+                let mut items = Vec::with_capacity(plan.new_cap);
+                items.extend(arc.items.iter().map(JsonValue::compact_share));
+                items.push(child);
+                self.0 = JsonArrayRepr::Owned(Arc::new(ArrayBacking {
+                    items,
+                    actual_desc: plan.new_actual_desc,
+                    compact_desc: plan.new_compact_desc,
+                    logical_cap: plan.new_cap,
+                }));
+            }
         }
+    }
+
+    /// Append an element without a budget check (unbounded path).
+    pub fn push_unbounded(&mut self, child: JsonValue) {
+        let plan = self
+            .plan_push(&child)
+            .expect("JSON array capacity overflow");
+        self.apply_push(plan, child);
     }
 }
 
 impl PartialEq for JsonArray {
     fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Owned(a), Self::Owned(b)) if Arc::ptr_eq(a, b) => true,
+        match (&self.0, &other.0) {
+            (
+                JsonArrayRepr::Owned(a) | JsonArrayRepr::Compact(a),
+                JsonArrayRepr::Owned(b) | JsonArrayRepr::Compact(b),
+            ) if Arc::ptr_eq(a, b) => true,
             _ => self.as_slice() == other.as_slice(),
         }
     }
 }
 
-/// Copy-on-write JSON object backing (entries kept sorted by key).
+#[derive(Debug)]
+struct ObjectBacking {
+    entries: BTreeMap<JsonStr, JsonValue>,
+    actual_desc: Option<u64>,
+    compact_desc: Option<u64>,
+}
+
+/// Planned object insertion result: new logical payload size and cached backing metadata.
+#[derive(Debug, Clone, Copy)]
+pub struct SetPlan {
+    new_actual_desc: Option<u64>,
+    new_compact_desc: Option<u64>,
+    planned_payload: Option<u64>,
+}
+
+impl SetPlan {
+    /// Complete logical payload size of the object handle after this edit (`None` on u64 overflow).
+    #[inline]
+    #[must_use]
+    pub fn planned_payload(&self) -> Option<u64> {
+        self.planned_payload
+    }
+}
+
+/// Copy-on-write JSON object backing (entries sorted by key) with O(1) cached logical sizes.
 #[derive(Clone, Debug)]
-pub enum JsonObject {
+pub struct JsonObject(JsonObjectRepr);
+
+#[derive(Clone, Debug)]
+enum JsonObjectRepr {
     Empty,
-    /// Shared sorted map; detaches on mutation only when `Arc::strong_count > 1`.
-    Owned(Arc<BTreeMap<JsonStr, JsonValue>>),
+    /// Non-compact view: descendants use `actual_desc`.
+    Owned(Arc<ObjectBacking>),
+    /// Compact view (produced by clone/extract): all descendants are logically compact.
+    Compact(Arc<ObjectBacking>),
 }
 
 impl JsonObject {
+    /// An empty JSON object with zero heap allocation.
+    #[inline]
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self(JsonObjectRepr::Empty)
+    }
+
+    /// Construct a [`JsonObject`] from a finished `BTreeMap`.
+    #[must_use]
+    pub fn from_map(entries: BTreeMap<JsonStr, JsonValue>) -> Self {
+        if entries.is_empty() {
+            return Self(JsonObjectRepr::Empty);
+        }
+        let mut actual_desc = Some(0u64);
+        let mut compact_desc = Some(0u64);
+        for (k, v) in &entries {
+            let oh = entry_overhead(k.len());
+            actual_desc = actual_desc.and_then(|acc| {
+                acc.checked_add(oh?)?
+                    .checked_add(v.descendants_bytes(false)?)
+            });
+            compact_desc = compact_desc.and_then(|acc| {
+                acc.checked_add(oh?)?
+                    .checked_add(v.descendants_bytes(true)?)
+            });
+        }
+        Self(JsonObjectRepr::Owned(Arc::new(ObjectBacking {
+            entries,
+            actual_desc,
+            compact_desc,
+        })))
+    }
+
     /// Number of key/value entries.
     #[inline]
     #[must_use]
     pub fn len(&self) -> usize {
-        match self {
-            Self::Empty => 0,
-            Self::Owned(map) => map.len(),
+        match &self.0 {
+            JsonObjectRepr::Empty => 0,
+            JsonObjectRepr::Owned(b) | JsonObjectRepr::Compact(b) => b.entries.len(),
         }
     }
 
@@ -374,101 +522,175 @@ impl JsonObject {
     #[inline]
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&JsonValue> {
-        match self {
-            Self::Empty => None,
-            Self::Owned(map) => map.get(key),
+        match &self.0 {
+            JsonObjectRepr::Empty => None,
+            JsonObjectRepr::Owned(b) | JsonObjectRepr::Compact(b) => b.entries.get(key),
         }
     }
 
     /// Iterate entries in sorted key order.
     pub fn iter(&self) -> impl Iterator<Item = (&JsonStr, &JsonValue)> {
-        match self {
-            Self::Empty => None,
-            Self::Owned(map) => Some(map.iter()),
+        match &self.0 {
+            JsonObjectRepr::Empty => None,
+            JsonObjectRepr::Owned(b) | JsonObjectRepr::Compact(b) => Some(b.entries.iter()),
         }
         .into_iter()
         .flatten()
     }
 
-    /// Stable backing identity for managed heap DAG accounting.
+    /// Cached logical descendant bytes (`copy = true` returns compact bytes).
     #[inline]
     #[must_use]
-    pub fn backing_identity(&self) -> Option<usize> {
-        match self {
-            Self::Empty => None,
-            Self::Owned(arc) => Some(Arc::as_ptr(arc).cast::<()>() as usize),
-        }
-    }
-
-    /// Whether this object has no other live owners (can mutate in place).
-    #[inline]
-    #[must_use]
-    pub fn is_unique(&self) -> bool {
-        match self {
-            Self::Empty => true,
-            Self::Owned(arc) => Arc::strong_count(arc) == 1,
-        }
-    }
-
-    /// Shallow byte size charged to this object backing (entry overhead plus
-    /// inline bytes of direct inline keys and inline-string values).
-    #[must_use]
-    pub fn shallow_bytes(&self) -> Option<u64> {
-        let mut total = 0u64;
-        for (k, v) in self.iter() {
-            total = total
-                .checked_add(HANDLE_BYTES + JSON_NODE_BYTES)?
-                .checked_add(k.inline_bytes())?;
-            if let JsonValue::String(s) = v {
-                total = total.checked_add(s.inline_bytes())?;
-            }
-        }
-        Some(total)
-    }
-
-    /// Reconstruct a [`JsonObject`] from entries for the sandbox bridge.
-    #[must_use]
-    pub fn from_entries(entries: Vec<(JsonStr, JsonValue)>) -> Self {
-        if entries.is_empty() {
-            Self::Empty
-        } else {
-            Self::Owned(Arc::new(entries.into_iter().collect()))
-        }
-    }
-
-    /// Insert or overwrite a key on the unbounded fast path, detaching only if shared.
-    pub fn insert_unbounded(&mut self, key: &str, child: JsonValue) {
-        match self {
-            Self::Empty => {
-                let mut map = BTreeMap::new();
-                map.insert(JsonStr::new(key), child);
-                *self = Self::Owned(Arc::new(map));
-            }
-            Self::Owned(arc) => {
-                if let Some(map) = Arc::get_mut(arc) {
-                    if let Some(slot) = map.get_mut(key) {
-                        *slot = child;
-                    } else {
-                        map.insert(JsonStr::new(key), child);
-                    }
+    pub fn descendants_bytes(&self, copy: bool) -> Option<u64> {
+        match &self.0 {
+            JsonObjectRepr::Empty => Some(0),
+            JsonObjectRepr::Owned(b) => {
+                if copy {
+                    b.compact_desc
                 } else {
-                    let mut map = (**arc).clone();
-                    if let Some(slot) = map.get_mut(key) {
-                        *slot = child;
-                    } else {
-                        map.insert(JsonStr::new(key), child);
-                    }
-                    *arc = Arc::new(map);
+                    b.actual_desc
                 }
             }
+            JsonObjectRepr::Compact(b) => b.compact_desc,
         }
+    }
+
+    /// Share this object as a logically compact copy in O(1).
+    #[inline]
+    #[must_use]
+    pub fn compact_share(&self) -> Self {
+        match &self.0 {
+            JsonObjectRepr::Empty => Self(JsonObjectRepr::Empty),
+            JsonObjectRepr::Owned(b) | JsonObjectRepr::Compact(b) => {
+                Self(JsonObjectRepr::Compact(Arc::clone(b)))
+            }
+        }
+    }
+
+    /// Compute the exact post-insert cached sizes in O(1) without mutating.
+    #[must_use]
+    pub fn plan_set(&self, key: &str, child: &JsonValue) -> SetPlan {
+        let child_actual = child.descendants_bytes(false);
+        let child_compact = child.descendants_bytes(true);
+        let oh = entry_overhead(key.len());
+        let (new_actual_desc, new_compact_desc) = match &self.0 {
+            JsonObjectRepr::Empty => (
+                oh.and_then(|o| o.checked_add(child_actual?)),
+                oh.and_then(|o| o.checked_add(child_compact?)),
+            ),
+            JsonObjectRepr::Owned(b) => match b.entries.get(key) {
+                Some(old) => (
+                    b.actual_desc.and_then(|a| {
+                        a.checked_sub(old.descendants_bytes(false)?)?
+                            .checked_add(child_actual?)
+                    }),
+                    b.compact_desc.and_then(|c| {
+                        c.checked_sub(old.descendants_bytes(true)?)?
+                            .checked_add(child_compact?)
+                    }),
+                ),
+                None => (
+                    b.actual_desc
+                        .and_then(|a| a.checked_add(oh?)?.checked_add(child_actual?)),
+                    b.compact_desc
+                        .and_then(|c| c.checked_add(oh?)?.checked_add(child_compact?)),
+                ),
+            },
+            JsonObjectRepr::Compact(b) => match b.entries.get(key) {
+                Some(old) => {
+                    let old_compact = old.descendants_bytes(true);
+                    (
+                        b.compact_desc
+                            .and_then(|c| c.checked_sub(old_compact?)?.checked_add(child_actual?)),
+                        b.compact_desc
+                            .and_then(|c| c.checked_sub(old_compact?)?.checked_add(child_compact?)),
+                    )
+                }
+                None => (
+                    b.compact_desc
+                        .and_then(|c| c.checked_add(oh?)?.checked_add(child_actual?)),
+                    b.compact_desc
+                        .and_then(|c| c.checked_add(oh?)?.checked_add(child_compact?)),
+                ),
+            },
+        };
+        let planned_payload = new_actual_desc.and_then(|d| JSON_NODE_BYTES.checked_add(d));
+        SetPlan {
+            new_actual_desc,
+            new_compact_desc,
+            planned_payload,
+        }
+    }
+
+    /// Commit a planned key insertion/overwrite, detaching only this container when shared or compact.
+    pub fn apply_set(&mut self, plan: SetPlan, key: &str, child: JsonValue) {
+        match &mut self.0 {
+            JsonObjectRepr::Empty => {
+                let mut entries = BTreeMap::new();
+                entries.insert(JsonStr::new(key), child);
+                self.0 = JsonObjectRepr::Owned(Arc::new(ObjectBacking {
+                    entries,
+                    actual_desc: plan.new_actual_desc,
+                    compact_desc: plan.new_compact_desc,
+                }));
+            }
+            JsonObjectRepr::Owned(arc) => {
+                if let Some(backing) = Arc::get_mut(arc) {
+                    if let Some(slot) = backing.entries.get_mut(key) {
+                        *slot = child;
+                    } else {
+                        backing.entries.insert(JsonStr::new(key), child);
+                    }
+                    backing.actual_desc = plan.new_actual_desc;
+                    backing.compact_desc = plan.new_compact_desc;
+                } else {
+                    let mut entries = arc.entries.clone();
+                    if let Some(slot) = entries.get_mut(key) {
+                        *slot = child;
+                    } else {
+                        entries.insert(JsonStr::new(key), child);
+                    }
+                    self.0 = JsonObjectRepr::Owned(Arc::new(ObjectBacking {
+                        entries,
+                        actual_desc: plan.new_actual_desc,
+                        compact_desc: plan.new_compact_desc,
+                    }));
+                }
+            }
+            JsonObjectRepr::Compact(arc) => {
+                let mut entries: BTreeMap<JsonStr, JsonValue> = arc
+                    .entries
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.compact_share()))
+                    .collect();
+                if let Some(slot) = entries.get_mut(key) {
+                    *slot = child;
+                } else {
+                    entries.insert(JsonStr::new(key), child);
+                }
+                self.0 = JsonObjectRepr::Owned(Arc::new(ObjectBacking {
+                    entries,
+                    actual_desc: plan.new_actual_desc,
+                    compact_desc: plan.new_compact_desc,
+                }));
+            }
+        }
+    }
+
+    /// Insert or overwrite a key without a budget check (unbounded path).
+    pub fn insert_unbounded(&mut self, key: &str, child: JsonValue) {
+        let plan = self.plan_set(key, &child);
+        self.apply_set(plan, key, child);
     }
 }
 
 impl PartialEq for JsonObject {
     fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Owned(a), Self::Owned(b)) if Arc::ptr_eq(a, b) => true,
+        match (&self.0, &other.0) {
+            (
+                JsonObjectRepr::Owned(a) | JsonObjectRepr::Compact(a),
+                JsonObjectRepr::Owned(b) | JsonObjectRepr::Compact(b),
+            ) if Arc::ptr_eq(a, b) => true,
             _ => {
                 if self.len() != other.len() {
                     return false;
@@ -481,7 +703,7 @@ impl PartialEq for JsonObject {
     }
 }
 
-/// Copy-on-write JSON value with shared immutable subtrees.
+/// Copy-on-write JSON value with shared immutable subtrees and O(1) logical size.
 #[derive(Clone, Debug, PartialEq)]
 pub enum JsonValue {
     Null,
@@ -492,7 +714,49 @@ pub enum JsonValue {
     Object(JsonObject),
 }
 
+// `Vec<JsonValue>` must share `serde_json::Value`'s `RawVec::MIN_NON_ZERO_CAP` (4)
+// so deserialized arrays observe identical capacities.
+const _: () = {
+    assert!(core::mem::size_of::<JsonValue>() > 1);
+    assert!(core::mem::size_of::<JsonValue>() <= 1024);
+};
+
 impl JsonValue {
+    /// Share this value as a logically compact copy in O(1), matching
+    /// `serde_json::Value::clone()`'s compact capacities for budget accounting.
+    #[inline]
+    #[must_use]
+    pub fn compact_share(&self) -> Self {
+        match self {
+            Self::Null => Self::Null,
+            Self::Bool(b) => Self::Bool(*b),
+            Self::Number(n) => Self::Number(n.clone()),
+            Self::String(s) => Self::String(s.clone()),
+            Self::Array(arr) => Self::Array(arr.compact_share()),
+            Self::Object(obj) => Self::Object(obj.compact_share()),
+        }
+    }
+
+    /// Cached logical descendant bytes (`copy = true` returns compact bytes).
+    #[inline]
+    #[must_use]
+    pub fn descendants_bytes(&self, copy: bool) -> Option<u64> {
+        match self {
+            Self::Null | Self::Bool(_) | Self::Number(_) => Some(0),
+            Self::String(s) => u64::try_from(s.len()).ok(),
+            Self::Array(arr) => arr.descendants_bytes(copy),
+            Self::Object(obj) => obj.descendants_bytes(copy),
+        }
+    }
+
+    /// Complete logical payload bytes for this handle, matching
+    /// `hew_codec::managed_tree::json_payload_bytes` in O(1).
+    #[inline]
+    #[must_use]
+    pub fn payload_bytes(&self, copy: bool) -> Option<u64> {
+        JSON_NODE_BYTES.checked_add(self.descendants_bytes(copy)?)
+    }
+
     /// Return the boolean if this is a JSON boolean.
     #[inline]
     #[must_use]
@@ -570,14 +834,96 @@ impl JsonValue {
         self.as_object().and_then(|obj| obj.get(key))
     }
 
-    /// Bytes charged directly on the outer handle itself (canonical node width
-    /// plus inline string payload when the root itself is an inline string).
     #[inline]
-    #[must_use]
-    pub fn handle_self_bytes(&self) -> Option<u64> {
+    fn is_nonempty_container(&self) -> bool {
+        matches!(
+            self,
+            Self::Array(JsonArray(
+                JsonArrayRepr::Owned(_) | JsonArrayRepr::Compact(_)
+            )) | Self::Object(JsonObject(
+                JsonObjectRepr::Owned(_) | JsonObjectRepr::Compact(_)
+            ))
+        )
+    }
+
+    fn drain_unique_children(&mut self, stack: &mut Vec<Self>) {
         match self {
-            Self::String(s) => JSON_NODE_BYTES.checked_add(s.inline_bytes()),
-            _ => Some(JSON_NODE_BYTES),
+            Self::Array(arr) => {
+                if let JsonArrayRepr::Owned(arc) | JsonArrayRepr::Compact(arc) =
+                    core::mem::replace(&mut arr.0, JsonArrayRepr::Empty)
+                {
+                    if let Ok(mut backing) = Arc::try_unwrap(arc) {
+                        for item in backing.items.drain(..) {
+                            if item.is_nonempty_container() {
+                                stack.push(item);
+                            }
+                        }
+                    }
+                }
+            }
+            Self::Object(obj) => {
+                if let JsonObjectRepr::Owned(arc) | JsonObjectRepr::Compact(arc) =
+                    core::mem::replace(&mut obj.0, JsonObjectRepr::Empty)
+                {
+                    if let Ok(backing) = Arc::try_unwrap(arc) {
+                        for (_, value) in backing.entries {
+                            if value.is_nonempty_container() {
+                                stack.push(value);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn drop_bounded(&mut self, depth: u8) {
+        if depth >= 16 {
+            let mut stack = Vec::new();
+            self.drain_unique_children(&mut stack);
+            while let Some(mut node) = stack.pop() {
+                node.drain_unique_children(&mut stack);
+            }
+            return;
+        }
+        match self {
+            Self::Array(arr) => {
+                if let JsonArrayRepr::Owned(arc) | JsonArrayRepr::Compact(arc) =
+                    core::mem::replace(&mut arr.0, JsonArrayRepr::Empty)
+                {
+                    if let Ok(mut backing) = Arc::try_unwrap(arc) {
+                        for mut item in backing.items.drain(..) {
+                            if item.is_nonempty_container() {
+                                item.drop_bounded(depth + 1);
+                            }
+                        }
+                    }
+                }
+            }
+            Self::Object(obj) => {
+                if let JsonObjectRepr::Owned(arc) | JsonObjectRepr::Compact(arc) =
+                    core::mem::replace(&mut obj.0, JsonObjectRepr::Empty)
+                {
+                    if let Ok(backing) = Arc::try_unwrap(arc) {
+                        for (_, mut value) in backing.entries {
+                            if value.is_nonempty_container() {
+                                value.drop_bounded(depth + 1);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Bounded-depth drop keeps deep JSON trees off the native call stack without
+/// allocating a worklist for normal-depth documents.
+impl Drop for JsonValue {
+    fn drop(&mut self) {
+        if self.is_nonempty_container() {
+            self.drop_bounded(0);
         }
     }
 }
@@ -664,27 +1010,20 @@ impl<'de> Visitor<'de> for JsonValueVisitor {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let mut vec = Vec::new();
+        let mut items = Vec::new();
         while let Some(elem) = seq.next_element::<JsonValue>()? {
-            vec.push(elem);
+            items.push(elem);
         }
-        if vec.is_empty() {
-            Ok(JsonValue::Array(JsonArray::Empty))
-        } else {
-            Ok(JsonValue::Array(JsonArray::Owned(Arc::new(vec))))
-        }
+        let cap = items.capacity();
+        Ok(JsonValue::Array(JsonArray::from_vec(items, cap)))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut tree = BTreeMap::new();
+        let mut entries = BTreeMap::new();
         while let Some((key, value)) = map.next_entry::<JsonStr, JsonValue>()? {
-            tree.insert(key, value);
+            entries.insert(key, value);
         }
-        if tree.is_empty() {
-            Ok(JsonValue::Object(JsonObject::Empty))
-        } else {
-            Ok(JsonValue::Object(JsonObject::Owned(Arc::new(tree))))
-        }
+        Ok(JsonValue::Object(JsonObject::from_map(entries)))
     }
 }
 
@@ -717,6 +1056,7 @@ mod tests {
     use core::fmt::Write as _;
 
     use super::*;
+    use crate::managed_tree::json_payload_bytes;
     use crate::MAX_DEPTH;
 
     fn make_array(n: usize) -> String {
@@ -766,9 +1106,14 @@ mod tests {
             r#"{"z":1,"a":2,"z":3}"#.to_owned(),
             r#"{"k0":0,"k1":1,"k2":2,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7,"k8":8,"k3":33,"k0":99}"#
                 .to_owned(),
+            make_array(0),
+            make_array(1),
+            make_array(4),
+            make_array(5),
             make_array(8),
             make_array(9),
             make_array(20),
+            make_object(0),
             make_object(8),
             make_object(9),
             make_object(20),
@@ -780,6 +1125,23 @@ mod tests {
             let expected: serde_json::Value =
                 serde_json::from_str(doc).unwrap_or_else(|e| panic!("serde failed on {doc}: {e}"));
             let actual = parse(doc).unwrap_or_else(|e| panic!("JsonValue failed on {doc}: {e}"));
+
+            assert_eq!(
+                actual.payload_bytes(false),
+                json_payload_bytes(&expected, false),
+                "actual payload_bytes mismatch for {doc}"
+            );
+            assert_eq!(
+                actual.payload_bytes(true),
+                json_payload_bytes(&expected, true),
+                "compact payload_bytes mismatch for {doc}"
+            );
+            let cloned = actual.compact_share();
+            assert_eq!(
+                cloned.payload_bytes(false),
+                json_payload_bytes(&expected.clone(), false),
+                "compact_share payload_bytes mismatch for {doc}"
+            );
 
             let expected_text = serde_json::to_string(&expected).expect("serde stringify");
             let actual_text = to_string(&actual).expect("JsonValue stringify");
@@ -826,5 +1188,148 @@ mod tests {
                 .to_string();
             assert_eq!(actual_err, expected_err, "error text mismatch for {doc:?}");
         }
+    }
+
+    #[test]
+    fn compact_share_pushed_replaced_and_mutated_matches_serde_to_the_byte() {
+        // Non-compact array: len=5, cap=8.
+        let mut s_arr: serde_json::Value = serde_json::from_str("[1,2,3,4,5]").unwrap();
+        let mut j_arr = parse("[1,2,3,4,5]").unwrap();
+        assert_eq!(
+            j_arr.payload_bytes(false),
+            json_payload_bytes(&s_arr, false)
+        );
+
+        // Clone (compact: len=5, cap=5), then push (cap grows 5 -> 10 on both).
+        let mut s_copy = s_arr.clone();
+        let mut j_copy = j_arr.compact_share();
+        assert_eq!(
+            j_copy.payload_bytes(false),
+            json_payload_bytes(&s_copy, false)
+        );
+
+        // Drop original so compact copy has strong_count == 1, then push!
+        let mut s_outer = serde_json::json!({"orig": s_arr.clone(), "copy": s_copy.clone()});
+        let mut j_outer = JsonValue::Object(JsonObject::empty());
+        if let JsonValue::Object(o) = &mut j_outer {
+            o.insert_unbounded("orig", j_arr.compact_share());
+            o.insert_unbounded("copy", j_copy.compact_share());
+        }
+        assert_eq!(
+            j_outer.payload_bytes(false),
+            json_payload_bytes(&s_outer, false)
+        );
+
+        // Mutate original (non-compact len=5, cap=8 -> push stays cap=8).
+        s_arr.as_array_mut().unwrap().push(serde_json::json!(6));
+        if let JsonValue::Array(a) = &mut j_arr {
+            a.push_unbounded(JsonValue::from(6i64));
+        }
+        assert_eq!(
+            j_arr.payload_bytes(false),
+            json_payload_bytes(&s_arr, false)
+        );
+
+        // Mutate compact copy (len=5, cap=5 -> push grows cap=10).
+        {
+            let v = s_copy.as_array_mut().unwrap();
+            let mut next = Vec::new();
+            next.try_reserve_exact(v.capacity() * 2).unwrap();
+            next.append(v);
+            *v = next;
+            v.push(serde_json::json!(99));
+        }
+        if let JsonValue::Array(a) = &mut j_copy {
+            a.push_unbounded(JsonValue::from(99i64));
+        }
+        assert_eq!(
+            j_copy.payload_bytes(false),
+            json_payload_bytes(&s_copy, false)
+        );
+
+        // Put non-compact j_arr into an object, clone object (compact), mutate cloned object,
+        // then overwrite the key.
+        let mut s_holder = serde_json::json!({});
+        s_holder
+            .as_object_mut()
+            .unwrap()
+            .insert("k".to_owned(), s_arr);
+        let mut j_holder = JsonValue::Object(JsonObject::empty());
+        if let JsonValue::Object(o) = &mut j_holder {
+            o.insert_unbounded("k", j_arr);
+        }
+        assert_eq!(
+            j_holder.payload_bytes(false),
+            json_payload_bytes(&s_holder, false)
+        );
+
+        let mut s_holder2 = s_holder.clone();
+        let mut j_holder2 = j_holder.compact_share();
+        assert_eq!(
+            j_holder2.payload_bytes(false),
+            json_payload_bytes(&s_holder2, false)
+        );
+        s_holder2
+            .as_object_mut()
+            .unwrap()
+            .insert("m".to_owned(), serde_json::json!(7));
+        if let JsonValue::Object(o) = &mut j_holder2 {
+            o.insert_unbounded("m", JsonValue::from(7i64));
+        }
+        assert_eq!(
+            j_holder2.payload_bytes(false),
+            json_payload_bytes(&s_holder2, false)
+        );
+        s_holder2
+            .as_object_mut()
+            .unwrap()
+            .insert("k".to_owned(), serde_json::json!(42));
+        if let JsonValue::Object(o) = &mut j_holder2 {
+            o.insert_unbounded("k", JsonValue::from(42i64));
+        }
+        assert_eq!(
+            j_holder2.payload_bytes(false),
+            json_payload_bytes(&s_holder2, false)
+        );
+
+        // Also overwrite in original non-compact holder.
+        s_holder
+            .as_object_mut()
+            .unwrap()
+            .insert("k".to_owned(), serde_json::json!(42));
+        if let JsonValue::Object(o) = &mut j_holder {
+            o.insert_unbounded("k", JsonValue::from(42i64));
+        }
+        assert_eq!(
+            j_holder.payload_bytes(false),
+            json_payload_bytes(&s_holder, false)
+        );
+        // Clean up unused outer test variables.
+        s_outer.as_object_mut().unwrap().clear();
+        assert_eq!(json_payload_bytes(&s_outer, false), Some(12));
+    }
+
+    #[test]
+    fn dag_nesting_saturates_to_none_without_wrapping_or_panicking() {
+        let mut v = JsonValue::Array(JsonArray::empty());
+        for _ in 0..70 {
+            let c = v.compact_share();
+            if let JsonValue::Array(a) = &mut v {
+                a.push_unbounded(c);
+            }
+        }
+        assert_eq!(v.payload_bytes(false), None);
+        assert_eq!(v.payload_bytes(true), None);
+    }
+
+    #[test]
+    fn deep_chain_drops_without_stack_overflow() {
+        let mut v = JsonValue::Array(JsonArray::empty());
+        for _ in 0..50_000 {
+            let mut next = JsonArray::empty();
+            next.push_unbounded(v);
+            v = JsonValue::Array(next);
+        }
+        drop(v);
     }
 }

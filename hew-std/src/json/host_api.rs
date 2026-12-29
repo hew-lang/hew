@@ -4,8 +4,8 @@
 use hew_cabi::host_error::{publish, publish_unit, read_utf8, HewError, HewText, HostErrorCode};
 use hew_cabi::string::{string_as_str, string_from_str_nonnull};
 
-use super::value::{parse_json, stringify_json, JsonStr, JsonValue};
 use super::{boxed_value, hew_json_free, HewJsonValue};
+use hew_codec::json_value::{parse as parse_json, to_string as stringify_json, JsonStr, JsonValue};
 
 /// Copy and parse a borrowed UTF-8 document, returning an owned error directly.
 /// Unlike the package ABI, this boundary needs no ambient last-error slot.

@@ -62,6 +62,16 @@ pub struct ManagedTreeLayout {
     pub shared_copy: bool,
 }
 
+/// JSON trees own their nodes and B-tree entries independently.
+pub const JSON_LAYOUT: ManagedTreeLayout = ManagedTreeLayout {
+    node_bytes: JSON_NODE_BYTES,
+    handle_bytes: HANDLE_BYTES,
+    map_key_bytes: HANDLE_BYTES,
+    map_capacity: false,
+    tagged_bytes: 0,
+    shared_copy: false,
+};
+
 /// YAML trees support arbitrary typed keys, retained map capacity and tags.
 pub const YAML_LAYOUT: ManagedTreeLayout = ManagedTreeLayout {
     node_bytes: YAML_NODE_BYTES,
@@ -88,6 +98,43 @@ fn slots(count: usize, width: u64) -> Option<u64> {
 
 fn text(value: &String, copy: bool) -> Option<u64> {
     slots(if copy { value.len() } else { value.capacity() }, 1)
+}
+
+/// Measure a JSON tree, including its root and retained typed capacities.
+/// A copy plan measures the capacities produced by its independent clone.
+#[must_use]
+pub fn json_payload_bytes(value: &serde_json::Value, copy: bool) -> Option<u64> {
+    fn descendants(value: &serde_json::Value, copy: bool) -> Option<u64> {
+        match value {
+            serde_json::Value::String(value) => text(value, copy),
+            serde_json::Value::Array(values) => {
+                let mut bytes = slots(
+                    if copy {
+                        values.len()
+                    } else {
+                        values.capacity()
+                    },
+                    JSON_NODE_BYTES,
+                )?;
+                for value in values {
+                    bytes = bytes.checked_add(descendants(value, copy)?)?;
+                }
+                Some(bytes)
+            }
+            serde_json::Value::Object(values) => {
+                let mut bytes = slots(values.len(), HANDLE_BYTES + JSON_NODE_BYTES)?;
+                for (key, value) in values {
+                    bytes = bytes.checked_add(text(key, copy)?)?;
+                    bytes = bytes.checked_add(descendants(value, copy)?)?;
+                }
+                Some(bytes)
+            }
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+                Some(0)
+            }
+        }
+    }
+    JSON_NODE_BYTES.checked_add(descendants(value, copy)?)
 }
 
 /// Measure a TOML tree, including typed datetime slots and retained capacities.

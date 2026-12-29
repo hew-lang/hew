@@ -10,10 +10,8 @@ import type { ShimHost } from "./shims.js";
 import {
   encodingOwner,
   extractEncoding,
-  extractObjectKeys,
   mutateEncoding,
   releaseEncoding,
-  type ManagedTree,
 } from "./encoding-storage.js";
 
 /** Lossless positional bridge to each format's native Value. Null denotes an invalid
@@ -137,7 +135,12 @@ export function executeEncoding(
       text?: string;
       error?: string;
       failure?: string;
-      managed?: ManagedTree;
+      managed?: {
+        bytes: string;
+        copy_bytes: string;
+        shared_copy: boolean;
+        capacities: unknown;
+      };
     };
     if (result.failure) throw new Error(result.failure);
     host.encodingError!(format, result.error ?? "");
@@ -272,7 +275,13 @@ export function executeEncoding(
       );
     }
     case "ObjectKeys":
-      return extractObjectKeys(receiver);
+      return owned(
+        node?.[0] === "object"
+          ? ["array", node[1].map(([key]) => ["string", key])]
+          : node?.[0] === "mapping"
+            ? ["array", node[1].map(([key]) => structuredClone(key))]
+            : null,
+      );
     case "ObjectSet": {
       const child = value(args[2]),
         key = text(args[1]);

@@ -1,6 +1,5 @@
 //! Lossless native Encoding Value text operations for the sandbox bridge.
 
-use hew_codec::json_value::{self as json_tree, JsonArray, JsonObject, JsonStr, JsonValue};
 use hew_codec::managed_tree;
 use hew_codec::yaml_value as yaml;
 use serde_json::{json, Value as Json};
@@ -36,87 +35,29 @@ fn retained_array<T>(values: Vec<T>, capacity: &Json) -> Result<Vec<T>, String> 
     Ok(result)
 }
 
-fn json_backing_descriptor(value: &JsonValue) -> Result<Json, String> {
+fn json_capacities(value: &Json) -> Json {
     match value {
-        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => Ok(Json::Null),
-        JsonValue::String(text) => match text.heap_storage() {
-            Some((_, bytes)) => Ok(json!({"kind": "string", "bytes": bytes.to_string()})),
-            None => Ok(Json::Null),
-        },
-        JsonValue::Array(arr) => match arr {
-            JsonArray::Empty => Ok(Json::Null),
-            JsonArray::Owned(_) => {
-                let bytes = arr
-                    .shallow_bytes()
-                    .ok_or("encoding payload capacity overflow")?;
-                let items = arr
-                    .as_slice()
-                    .iter()
-                    .map(json_backing_descriptor)
-                    .collect::<Result<Vec<_>, _>>()?;
-                let item_handle_bytes = arr
-                    .as_slice()
-                    .iter()
-                    .map(|elem| {
-                        elem.handle_self_bytes()
-                            .map(|b| json!(b.to_string()))
-                            .ok_or_else(|| "encoding payload capacity overflow".to_owned())
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(json!({
-                    "kind": "array",
-                    "bytes": bytes.to_string(),
-                    "capacity": arr.capacity().to_string(),
-                    "items": items,
-                    "item_handle_bytes": item_handle_bytes,
-                }))
-            }
-        },
-        JsonValue::Object(obj) => match obj {
-            JsonObject::Empty => Ok(Json::Null),
-            JsonObject::Owned(_) => {
-                let bytes = obj
-                    .shallow_bytes()
-                    .ok_or("encoding payload capacity overflow")?;
-                let entries = obj
-                    .iter()
-                    .map(|(k, v)| {
-                        let key_bytes = match k.heap_storage() {
-                            Some((_, kb)) => json!(kb.to_string()),
-                            None => Json::Null,
-                        };
-                        let val_handle_bytes = v
-                            .handle_self_bytes()
-                            .ok_or("encoding payload capacity overflow")?;
-                        Ok(json!([
-                            key_bytes,
-                            json_backing_descriptor(v)?,
-                            val_handle_bytes.to_string(),
-                        ]))
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                Ok(json!({
-                    "kind": "object",
-                    "bytes": bytes.to_string(),
-                    "entries": entries,
-                }))
-            }
-        },
+        Json::String(text) => json!(text.capacity().to_string()),
+        Json::Array(values) => json!([
+            values.capacity().to_string(),
+            values.iter().map(json_capacities).collect::<Vec<_>>()
+        ]),
+        Json::Object(values) => json!(values
+            .iter()
+            .map(|(key, value)| json!([key.capacity().to_string(), json_capacities(value)]))
+            .collect::<Vec<_>>()),
+        _ => Json::Null,
     }
 }
 
-fn json_response(value: JsonValue) -> Result<Json, String> {
-    let handle_bytes = value
-        .handle_self_bytes()
+fn json_response(value: Json) -> Result<Json, String> {
+    let bytes = managed_tree::json_payload_bytes(&value, false)
         .ok_or("encoding payload capacity overflow")?;
-    let backing = json_backing_descriptor(&value)?;
-    Ok(json!({
-        "managed": {
-            "handle_bytes": handle_bytes.to_string(),
-            "backing": backing,
-        },
-        "value": json_value_to_bridge(value),
-    }))
+    let copy_bytes =
+        managed_tree::json_payload_bytes(&value, true).ok_or("encoding copy capacity overflow")?;
+    Ok(
+        json!({"managed": {"bytes": bytes.to_string(), "copy_bytes": copy_bytes.to_string(), "shared_copy": managed_tree::JSON_LAYOUT.shared_copy, "capacities": json_capacities(&value)}, "value": json_value_to_bridge(value)}),
+    )
 }
 
 fn yaml_capacities(value: &yaml::Value) -> Json {
@@ -176,11 +117,11 @@ fn toml_response(value: toml::Value) -> Result<Json, String> {
 // JSON Value uses the same serde_json policy as the native JSON runtime, rather
 // than the strict typed wire codec. Positional tags preserve full-width integers
 // and distinguish floating-point numbers while crossing the JavaScript bridge.
-fn json_value_to_bridge(value: JsonValue) -> Json {
+fn json_value_to_bridge(value: Json) -> Json {
     match value {
-        JsonValue::Null => json!(["null"]),
-        JsonValue::Bool(value) => json!(["bool", value]),
-        JsonValue::Number(value) => json!([
+        Json::Null => json!(["null"]),
+        Json::Bool(value) => json!(["bool", value]),
+        Json::Number(value) => json!([
             if value.is_i64() || value.is_u64() {
                 "integer"
             } else {
@@ -188,33 +129,33 @@ fn json_value_to_bridge(value: JsonValue) -> Json {
             },
             value.to_string()
         ]),
-        JsonValue::String(value) => json!(["string", value.as_str()]),
-        JsonValue::Array(arr) => json!([
+        Json::String(value) => json!(["string", value]),
+        Json::Array(values) => json!([
             "array",
-            arr.as_slice()
-                .iter()
-                .cloned()
+            values
+                .into_iter()
                 .map(json_value_to_bridge)
                 .collect::<Vec<_>>()
         ]),
-        JsonValue::Object(obj) => json!([
+        Json::Object(values) => json!([
             "object",
-            obj.iter()
-                .map(|(key, value)| json!([key.as_str(), json_value_to_bridge(value.clone())]))
+            values
+                .into_iter()
+                .map(|(key, value)| json!([key, json_value_to_bridge(value)]))
                 .collect::<Vec<_>>()
         ]),
     }
 }
 
-fn json_value_from_bridge(value: &Json, backing: &Json) -> Result<JsonValue, String> {
+fn json_value_from_bridge(value: &Json, capacities: &Json) -> Result<Json, String> {
     let invalid = || "invalid JSON value bridge payload".to_owned();
     let tag = value[0].as_str().ok_or_else(invalid)?;
     let payload = &value[1];
     Ok(match tag {
-        "null" => JsonValue::Null,
-        "bool" => JsonValue::Bool(payload.as_bool().ok_or_else(invalid)?),
-        "string" => JsonValue::String(JsonStr::new(payload.as_str().ok_or_else(invalid)?)),
-        "integer" => JsonValue::Number(
+        "null" => Json::Null,
+        "bool" => Json::Bool(payload.as_bool().ok_or_else(invalid)?),
+        "string" => Json::String(retained_text(payload, capacities)?),
+        "integer" => Json::Number(
             serde_json::from_str(payload.as_str().ok_or_else(invalid)?)
                 .map_err(|error| error.to_string())?,
         ),
@@ -224,45 +165,32 @@ fn json_value_from_bridge(value: &Json, backing: &Json) -> Result<JsonValue, Str
                 .ok_or_else(invalid)?
                 .parse()
                 .map_err(|error: std::num::ParseFloatError| error.to_string())?;
-            JsonValue::Number(serde_json::Number::from_f64(number).ok_or_else(invalid)?)
+            Json::Number(serde_json::Number::from_f64(number).ok_or_else(invalid)?)
         }
-        "array" => {
-            let raw_items = payload.as_array().ok_or_else(invalid)?;
-            let child_backings = backing.get("items").and_then(Json::as_array);
-            let items = raw_items
+        "array" => Json::Array(retained_array(
+            payload
+                .as_array()
+                .ok_or_else(invalid)?
                 .iter()
                 .enumerate()
-                .map(|(index, item)| {
-                    let child_backing = child_backings
-                        .and_then(|list| list.get(index))
-                        .unwrap_or(&Json::Null);
-                    json_value_from_bridge(item, child_backing)
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let cap_val = backing.get("capacity").unwrap_or(&Json::Null);
-            let capacity = retained_capacity(cap_val, items.len())?;
-            JsonValue::Array(
-                JsonArray::from_parts(items, capacity)
-                    .ok_or_else(|| "encoding array capacity overflow".to_owned())?,
-            )
-        }
-        "object" => {
-            let raw_pairs = payload.as_array().ok_or_else(invalid)?;
-            let child_entries = backing.get("entries").and_then(Json::as_array);
-            let entries = raw_pairs
+                .map(|(index, value)| json_value_from_bridge(value, &capacities[1][index]))
+                .collect::<Result<_, _>>()?,
+            &capacities[0],
+        )?),
+        "object" => Json::Object(
+            payload
+                .as_array()
+                .ok_or_else(invalid)?
                 .iter()
                 .enumerate()
                 .map(|(index, pair)| {
-                    let key = JsonStr::new(pair[0].as_str().ok_or_else(invalid)?);
-                    let child_backing = child_entries
-                        .and_then(|list| list.get(index))
-                        .and_then(|entry| entry.get(1))
-                        .unwrap_or(&Json::Null);
-                    Ok((key, json_value_from_bridge(&pair[1], child_backing)?))
+                    Ok((
+                        retained_text(&pair[0], &capacities[index][0])?,
+                        json_value_from_bridge(&pair[1], &capacities[index][1])?,
+                    ))
                 })
-                .collect::<Result<Vec<_>, String>>()?;
-            JsonValue::Object(JsonObject::from_entries(entries))
-        }
+                .collect::<Result<_, String>>()?,
+        ),
         _ => return Err(invalid()),
     })
 }
@@ -277,7 +205,7 @@ pub(crate) fn execute(request: &Json) -> Result<Json, String> {
                 .as_str()
                 .ok_or("encoding parse input is missing")?;
             let parsed = match format {
-                "Json" => json_tree::parse(text)
+                "Json" => serde_json::from_str(text)
                     .map_err(|error| error.to_string())
                     .and_then(json_response),
                 "Yaml" => hew_codec::yaml_value::parse(text).and_then(yaml_response),
@@ -303,11 +231,8 @@ pub(crate) fn execute(request: &Json) -> Result<Json, String> {
             }
             let value = &request["value"];
             let encoded = match format {
-                "Json" => {
-                    let parsed = json_value_from_bridge(value, &Json::Null)?;
-                    json_tree::to_string(&parsed)
-                        .map_err(|error| format!("json stringify failed: {error}"))
-                }
+                "Json" => serde_json::to_string(&json_value_from_bridge(value, &Json::Null)?)
+                    .map_err(|error| format!("json stringify failed: {error}")),
                 "Yaml" => yaml::to_string(&yaml_value_from_bridge(value, &Json::Null)?)
                     .map_err(|error| format!("yaml stringify failed: {error}")),
                 "Toml" => toml::to_string(&toml_value_from_bridge(value, &Json::Null)?)
@@ -340,18 +265,16 @@ fn mutate(request: &Json, format: &str) -> Result<Json, String> {
     let key = || request["key"].as_str().ok_or("encoding map key is missing");
     match format {
         "Json" => {
-            let detach = request["detach"].as_bool().unwrap_or(false);
             let mut value = json_value_from_bridge(&request["value"], capacities)?;
+            if operation == "clone" {
+                value = value.clone();
+            }
             if !request["child"].is_null() {
                 let child = json_value_from_bridge(&request["child"], child_capacities)?;
                 match (&mut value, operation) {
-                    (JsonValue::Array(arr), "array_push") => {
-                        if !arr.push_checked_capacity(child, detach) {
-                            return Err("encoding array capacity overflow".to_owned());
-                        }
-                    }
-                    (JsonValue::Object(obj), "object_set") => {
-                        obj.insert_unbounded(key()?, child);
+                    (Json::Array(values), "array_push") => values.push(child),
+                    (Json::Object(values), "object_set") => {
+                        values.insert(key()?.to_owned(), child);
                     }
                     _ => {}
                 }
@@ -579,17 +502,6 @@ mod tests {
         ] {
             let parsed =
                 execute(&json!({"format": format, "operation": "parse", "text": text})).unwrap();
-            if format == "Json" {
-                let retained = execute(&json!({
-                    "format": format,
-                    "operation": "retain",
-                    "value": parsed["value"],
-                    "capacities": parsed["managed"]["backing"],
-                }))
-                .unwrap();
-                assert_eq!(retained["managed"], parsed["managed"]);
-                continue;
-            }
             let retained = execute(&json!({"format": format, "operation": "retain", "value": parsed["value"], "capacities": parsed["managed"]["capacities"]})).unwrap();
             assert_eq!(
                 retained["managed"]["bytes"], parsed["managed"]["bytes"],
@@ -632,32 +544,17 @@ mod tests {
 
     #[test]
     fn retained_array_mutation_matches_actual_native_growth() {
-        let mut native = json_tree::parse("[1,2,3]").unwrap();
+        let mut native: Json = serde_json::from_str("[1,2,3]").unwrap();
         let mut bridged =
             execute(&json!({"format": "Json", "operation": "parse", "text": "[1,2,3]"})).unwrap();
-        for value in [4_i64, 5] {
-            let JsonValue::Array(arr) = &mut native else {
-                panic!("expected JSON array");
-            };
-            assert!(arr.push_checked_capacity(JsonValue::from(value), false));
-            bridged = execute(&json!({
-                "format": "Json",
-                "operation": "array_push",
-                "value": bridged["value"],
-                "capacities": bridged["managed"]["backing"],
-                "child": ["integer", value.to_string()],
-            }))
-            .unwrap();
-            let JsonValue::Array(arr) = &native else {
-                panic!("expected JSON array");
-            };
+        for value in [4, 5] {
+            native.as_array_mut().unwrap().push(json!(value));
+            bridged = execute(&json!({"format": "Json", "operation": "array_push", "value": bridged["value"], "capacities": bridged["managed"]["capacities"], "child": ["integer", value.to_string()]})).unwrap();
             assert_eq!(
-                bridged["managed"]["backing"]["bytes"],
-                arr.shallow_bytes().unwrap().to_string()
-            );
-            assert_eq!(
-                bridged["managed"]["backing"]["capacity"],
-                arr.capacity().to_string()
+                bridged["managed"]["bytes"],
+                managed_tree::json_payload_bytes(&native, false)
+                    .unwrap()
+                    .to_string()
             );
         }
     }

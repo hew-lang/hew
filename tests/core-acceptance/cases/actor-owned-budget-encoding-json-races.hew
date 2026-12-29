@@ -1,0 +1,86 @@
+import std.encoding.json;
+
+actor Store {
+    var doc: json.Value;
+    receive fn load() -> json.Value {
+        doc
+    }
+}
+
+#[max_heap(1073741824)]
+actor ReplyClient {
+    receive fn go(store: Store, rounds: i64) -> i64 {
+        var total: i64 = 0;
+        for i in 0..rounds {
+            var mine = store.load().expect("load");
+            let next = fork store.load();
+            mine.push(json.from_int(1)).expect("push");
+            total += mine.array_len().expect("len");
+            let _ = await next;
+        }
+        total
+    }
+}
+
+fn edit_array(input: json.Value) -> i64 {
+    var v = input;
+    v.push(json.from_int(1)).expect("push");
+    v.array_len().expect("n")
+}
+
+#[max_heap(1073741824)]
+actor ForkArrayRacer {
+    receive fn go(rounds: i64) -> i64 {
+        var total: i64 = 0;
+        for i in 0..rounds {
+            let doc = json.parse("[[1,2,3,4,5,6,7,8],\"a string longer than twenty-two bytes\"]").expect("p");
+            let t1 = fork edit_array(doc);
+            let t2 = fork edit_array(doc);
+            total += await t1;
+            total += await t2;
+        }
+        total
+    }
+}
+
+fn edit_object(input: json.Value) -> i64 {
+    var v = input;
+    v.set("k", json.from_int(1)).expect("set");
+    v.keys().expect("k").array_len().expect("n")
+}
+
+#[max_heap(1073741824)]
+actor ForkObjectRacer {
+    receive fn go(rounds: i64) -> i64 {
+        var total: i64 = 0;
+        for i in 0..rounds {
+            let doc = json.parse("{\"a\":[1,2,3],\"k\":[4]}").expect("p");
+            let t1 = fork edit_object(doc);
+            let t2 = fork edit_object(doc);
+            total += await t1;
+            total += await t2;
+        }
+        total
+    }
+}
+
+fn main() -> i64 {
+    let doc = json.parse("[[1],[2],[3],[4],[5],[6],[7],[8],[9],[10],[11],[12],[13],[14],[15],[16]]").expect("p");
+    let store = spawn Store { doc: doc };
+    let client = spawn ReplyClient;
+    let r1 = client.go(store, 200).expect("reply race");
+    stop(client);
+    stopped(client);
+    stop(store);
+    stopped(store);
+    let arr_racer = spawn ForkArrayRacer;
+    let r2 = arr_racer.go(200).expect("array fork race");
+    stop(arr_racer);
+    stopped(arr_racer);
+    let obj_racer = spawn ForkObjectRacer;
+    let r3 = obj_racer.go(200).expect("object fork race");
+    stop(obj_racer);
+    stopped(obj_racer);
+    println(f"{r1} {r2} {r3}");
+    0
+}

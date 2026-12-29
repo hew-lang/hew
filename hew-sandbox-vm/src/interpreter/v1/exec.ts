@@ -16,7 +16,7 @@ import {
   meterAllocations,
 } from "../allocation.js";
 import type { EncodingFormat } from "./encoding-values.js";
-import { projectEncoding, releaseEncoding } from "./encoding-storage.js";
+import { encodingStorage, releaseEncoding } from "./encoding-storage.js";
 /// The `hew.sandbox.bytecode.v1` executor.
 ///
 /// The package is a projection of verified ownership SIR, so this executor
@@ -1613,8 +1613,8 @@ class ExecutorV1 {
     if (value.kind === "generator") this.generatorFor(value).managedType = type;
     if (value.kind === "encoding") {
       value.prepareMutation = budget
-        ? (replacement, detached, retired) =>
-            budget.checkMutation(value, replacement, detached, retired)
+        ? (replacement, detached) =>
+            budget.checkMutation(value, replacement, detached)
         : undefined;
     } else if (value.kind === "string") {
       value.prepareGrowth = budget
@@ -1969,7 +1969,12 @@ class ExecutorV1 {
       case "toml": {
         if (value.kind !== "encoding")
           throw new Error("managed encoding has no tree");
-        return projectEncoding(value);
+        const retained = encodingStorage(value);
+        return {
+          identity: retained,
+          bytes: value.value === null ? 0n : retained.bytes!,
+          children: [],
+        };
       }
       case "task": {
         const task = this.taskFor(value);

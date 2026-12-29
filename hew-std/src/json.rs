@@ -8,15 +8,13 @@
 pub mod host_api;
 
 mod checked;
-mod value;
 
 use base64::Engine as _;
 use hew_cabi::string::{string_as_str, string_from_str, string_release, HewString};
-use hew_runtime::bytes::{hew_bytes_from_static, BytesTriple};
-use std::sync::Arc;
-use value::{
-    parse_json, stringify_json, visit_json_handle, JsonArray, JsonObject, JsonStr, JsonValue,
+use hew_codec::json_value::{
+    parse as parse_json, to_string as stringify_json, JsonArray, JsonObject, JsonStr, JsonValue,
 };
+use hew_runtime::bytes::{hew_bytes_from_static, BytesTriple};
 
 /// Opaque wrapper around a copy-on-write [`JsonValue`].
 ///
@@ -43,7 +41,14 @@ pub unsafe extern "C" fn hew_managed_visit_json(
         return 0;
     };
     // SAFETY: the borrowed tree and visitor remain live throughout traversal.
-    unsafe { visit_json_handle(core::ptr::from_ref(value).cast(), &value.inner, visitor) }
+    unsafe {
+        crate::managed_tree::tree(visitor, core::ptr::from_ref(value).cast(), false, |copy| {
+            value
+                .inner
+                .payload_bytes(copy)
+                .ok_or(hew_cabi::managed::HEAP_EXCEEDED)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -53,11 +58,10 @@ mod managed_tests {
     use hew_cabi::managed::{HewManagedWalkKind, HEAP_EXCEEDED};
 
     #[test]
-    fn managed_json_shared_copy_and_subtree_identities_match_clone() {
+    fn managed_json_capacity_and_copy_plan_match_actual_clone() {
         let mut values = Vec::with_capacity(8);
         values.push(JsonValue::String(JsonStr::new("hew")));
-        let array = JsonArray::Owned(Arc::new(values));
-        let backing_id = array.backing_identity().expect("array backing");
+        let array = JsonArray::from_vec(values, 8);
         let value = boxed_value(JsonValue::Array(array));
         // SAFETY: both handle slots and all visitors remain live until free.
         unsafe {
@@ -69,10 +73,7 @@ mod managed_tests {
                 ),
                 0
             );
-            assert_eq!(
-                retained.entries,
-                vec![(value as usize, 12), (backing_id, 8 * 12 + 3)]
-            );
+            assert_eq!(retained.entries, vec![(value as usize, 12 + 8 * 12 + 3)]);
 
             let mut plan = Capture::default();
             assert_eq!(
@@ -82,7 +83,7 @@ mod managed_tests {
                 ),
                 0
             );
-            assert_eq!(plan.entries, vec![(0, 12), (backing_id, 8 * 12 + 3)]);
+            assert_eq!(plan.entries, vec![(0, 12 + 12 + 3)]);
             let copy = hew_json_clone(value);
             let mut copied = Capture::default();
             assert_eq!(
@@ -92,10 +93,7 @@ mod managed_tests {
                 ),
                 0
             );
-            assert_eq!(
-                copied.entries,
-                vec![(copy as usize, 12), (backing_id, 8 * 12 + 3)]
-            );
+            assert_eq!(copied.entries, vec![(copy as usize, plan.entries[0].1)]);
             assert_ne!(value, copy);
 
             let mut refused = Capture {
@@ -196,7 +194,7 @@ pub unsafe extern "C" fn hew_json_clone(val: *const HewJsonValue) -> *mut HewJso
     let Some(value) = (unsafe { val.as_ref() }) else {
         return std::ptr::null_mut();
     };
-    boxed_value(value.inner.clone())
+    boxed_value(value.inner.compact_share())
 }
 
 /// Compare JSON values by serde's format-specific value equality.
@@ -542,7 +540,7 @@ pub unsafe extern "C" fn hew_json_get_field(
     // SAFETY: val is a valid HewJsonValue pointer per caller contract.
     let v = unsafe { &*val };
     match v.inner.get(key_str) {
-        Some(field) => boxed_value(field.clone()),
+        Some(field) => boxed_value(field.compact_share()),
         None => std::ptr::null_mut(),
     }
 }
@@ -596,7 +594,7 @@ pub unsafe extern "C" fn hew_json_array_get(
         reason = "C ABI: negative values checked before cast"
     )]
     match v.inner.as_array().and_then(|arr| arr.get(index as usize)) {
-        Some(elem) => boxed_value(elem.clone()),
+        Some(elem) => boxed_value(elem.compact_share()),
         None => std::ptr::null_mut(),
     }
 }
@@ -622,12 +620,7 @@ pub unsafe extern "C" fn hew_json_object_keys(val: *const HewJsonValue) -> *mut 
             let mut keys = Vec::new();
             keys.reserve_exact(obj.len());
             keys.extend(obj.iter().map(|(k, _)| JsonValue::String(k.clone())));
-            let array = if keys.is_empty() {
-                JsonArray::Empty
-            } else {
-                JsonArray::Owned(Arc::new(keys))
-            };
-            boxed_value(JsonValue::Array(array))
+            boxed_value(JsonValue::Array(JsonArray::from_compact_vec(keys)))
         }
         None => std::ptr::null_mut(),
     }
@@ -673,7 +666,7 @@ pub unsafe extern "C" fn hew_json_string_free(s: *mut HewString) {
 /// Must be freed with [`hew_json_free`].
 #[must_use]
 pub extern "C" fn hew_json_object_new() -> *mut HewJsonValue {
-    boxed_value(JsonValue::Object(JsonObject::Empty))
+    boxed_value(JsonValue::Object(JsonObject::empty()))
 }
 
 /// Set a boolean field on a JSON object.
@@ -900,7 +893,7 @@ pub unsafe extern "C" fn hew_json_object_set(
 /// Must be freed with [`hew_json_free`].
 #[must_use]
 pub extern "C" fn hew_json_array_new() -> *mut HewJsonValue {
-    boxed_value(JsonValue::Array(JsonArray::Empty))
+    boxed_value(JsonValue::Array(JsonArray::empty()))
 }
 
 /// Push a boolean onto a JSON array.
@@ -2537,11 +2530,11 @@ pub(crate) mod tests {
             assert_eq!(hew_json_type(string_val), 4);
             hew_json_free(string_val);
 
-            let array_val = boxed_value(JsonValue::Array(JsonArray::Empty));
+            let array_val = boxed_value(JsonValue::Array(JsonArray::empty()));
             assert_eq!(hew_json_type(array_val), 5);
             hew_json_free(array_val);
 
-            let object_val = boxed_value(JsonValue::Object(JsonObject::Empty));
+            let object_val = boxed_value(JsonValue::Object(JsonObject::empty()));
             assert_eq!(hew_json_type(object_val), 6);
             hew_json_free(object_val);
         }

@@ -863,6 +863,8 @@ jobs:
         id: shards
         env:
           NEXTEST_PLAN: ${{ needs.plan.outputs.nextest || 'none()' }}
+          # Listing takes seconds, but a test program once never finished it.
+          NEXTEST_LIST_RUNNER: .github/scripts/explain-hang.sh 180
         run: |
           tar --zstd -xf "$RUNNER_TEMP/nextest.tar.zst" target/nextest
           make nextest-plan-inventory
@@ -930,6 +932,7 @@ jobs:
       - name: Run workspace test partition with ratchet accounting
         env:
           NEXTEST_PLAN: ${{ needs.plan.outputs.nextest }}
+          NEXTEST_LIST_RUNNER: .github/scripts/explain-hang.sh 180
         run: make test-weighted NEXTEST_SHARD=${{ matrix.shard }} NEXTEST_SHARDS=${{ strategy.job-total }}
       - name: Upload test reports
         if: always()

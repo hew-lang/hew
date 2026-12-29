@@ -1,0 +1,14 @@
+[[case]]
+id = "prelude-collision-directory-peers"
+intent = "A protected prelude name redeclared in a peer file of a directory module is refused once, in that file, with no follow-on identity error."
+source = "fixtures/prelude-collision-directory-peers/main.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_PRELUDE_DECL_COLLISION"
+line = 3
+column = 1
+file = "kinds/shadow.hew"

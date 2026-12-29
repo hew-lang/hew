@@ -1,0 +1,43 @@
+import std.encoding.cbor;
+import "orders/records.hew" as orders;
+import "audit/records.hew" as audit;
+
+// A copy of the dependency's type under a name of our own. Converting at
+// the handler keeps `audit.Event` out of the service contract.
+#[wire]
+type AuditEvent {
+    user: string @1;
+    id: i64 @2;
+}
+
+fn mirror(event: audit.Event) -> AuditEvent {
+    AuditEvent { user: event.user, id: event.id }
+}
+
+fn restore(event: AuditEvent) -> audit.Event {
+    audit.Event { user: event.user, id: event.id }
+}
+
+actor Store {
+    #[wire]
+    receive fn record(value: orders.Event) -> i64 {
+        value.id
+    }
+
+    #[wire]
+    receive fn audit_record(value: AuditEvent) -> string {
+        f"{restore(value).user} {value.id}"
+    }
+}
+
+fn main() {
+    let store = spawn Store;
+    let publication = Node.publish("store", store, visibility: .Cluster).expect("publish");
+    let handle = Node.lookup<Store>("store").expect("lookup");
+    println(handle.record(orders.Event { id: 7 }).expect("record"));
+    let event = audit.record("ada", 9);
+    println(handle.audit_record(mirror(event)).expect("audit record"));
+    let back = restore(cbor.decode<AuditEvent>(cbor.encode(mirror(event))).expect("decode"));
+    println(f"{back.user} {back.id}");
+    publication.close();
+}

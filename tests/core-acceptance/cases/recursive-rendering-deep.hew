@@ -1,0 +1,102 @@
+// `{:?}` of values nested through vectors, maps and indirect enums takes no
+// stack for each level and spells them in source order.
+
+type Node {
+    value: i64;
+    rest: Vec<Node>;
+    label: string;
+}
+
+enum Json {
+    Null;
+    Num(i64);
+    List(Vec<Json>);
+    Obj(HashMap<string, Json>);
+}
+
+indirect enum List {
+    Nil;
+    Cons(i64, List);
+}
+
+indirect enum Tree {
+    Leaf(Mark);
+    Fork { left: Tree; mark: Mark; rest: Vec<Tree>; }
+}
+
+type Pair {
+    both: [Vec<Pair>; 2];
+}
+
+type Mark {
+    id: i64;
+}
+
+impl Display for Mark {
+    fn fmt(self) -> string {
+        println(f"mark {self.id}");
+        f"<{self.id}>"
+    }
+}
+
+fn chain(count: i64) -> Node {
+    var node = Node { value: 0, rest: [], label: "end" };
+    for i in 1..count {
+        node = Node { value: 1, rest: [node], label: "link" };
+    }
+    node
+}
+
+fn json(count: i64) -> Json {
+    var value = Json.Num(7);
+    for i in 0..count {
+        if i % 2 == 0 {
+            value = Json.List([Json.Null, value, Json.Num(1)]);
+        } else {
+            var fields: HashMap<string, Json> = HashMap.new();
+            fields.insert("a", value);
+            value = Json.Obj(fields);
+        }
+    }
+    value
+}
+
+fn list(count: i64) -> List {
+    var list = List.Nil;
+    for _ in 0..count {
+        list = List.Cons(1, list);
+    }
+    list
+}
+
+fn leaf(id: i64) -> Tree {
+    Tree.Leaf(Mark { id: id })
+}
+
+actor Printer {
+    receive fn size(node: Node) -> i64 {
+        f"{node:?}".len()
+    }
+}
+
+fn main() {
+    println(f"{chain(2):?}");
+    println(f"{json(3):?}");
+    println(f"{list(2):?}");
+    println(f"{[Option.Some(chain(1)), Option.None]:?}");
+    println(f"{Pair { both: [[Pair { both: [[], []] }], []] }:?}");
+    let left = Tree.Fork { left: leaf(1), mark: Mark { id: 2 }, rest: [leaf(3), leaf(4)] };
+    println(f"{Tree.Fork { left: left, mark: Mark { id: 5 }, rest: [leaf(6)] }:?}");
+    let depth = 150000;
+    let link = f"{chain(3):?}".len() - f"{chain(2):?}".len();
+    println(f"{chain(depth):?}".len() == f"{chain(1):?}".len() + (depth - 1) * link);
+    let pair = f"{json(4):?}".len() - f"{json(2):?}".len();
+    println(f"{json(60000):?}".len() == f"{json(0):?}".len() + 30000 * pair);
+    let cons = f"{list(2):?}".len() - f"{list(1):?}".len();
+    println(f"{list(depth):?}".len() == f"{list(0):?}".len() + depth * cons);
+    let printer = spawn Printer;
+    match printer.size(chain(20000)) {
+        .Ok(size) => println(size == f"{chain(20000):?}".len()),
+        .Err(_) => println("call failed"),
+    }
+}

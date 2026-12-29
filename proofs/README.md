@@ -46,8 +46,10 @@ Every PR compiles each proof host configuration against the runtime source in
 `make lint-rust` (`proofs/check_hosts.py`), and type-checks the Kani harnesses
 of each against a stub of Kani's interface (`kani_stub`). A hosted item that
 moves, is renamed, changes signature or gains an import fails before merge.
-The stub proves nothing: the proofs themselves run in the nightly Formal
-verification workflow, which saves logs, source fingerprints, LLVM graphs and
+The stub proves nothing. A PR that changes proven runtime code, `hew-cabi` or
+the runtime proofs also runs every runtime proof and mutation control
+(`runtime-proofs.yml`). All proofs run in the nightly Formal verification
+workflow, which saves logs, source fingerprints, LLVM graphs and
 certificates. A failing scheduled run opens or comments on the "Nightly
 assurance failing" issue, and the next passing run closes it. Each proof,
 mutation and program runner here runs every selected harness, model, program

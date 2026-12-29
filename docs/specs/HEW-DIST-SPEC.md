@@ -1,21 +1,17 @@
-# Hew Distributed Runtime Specification
+# Hew Cluster Mesh Specification
 
-> Actor-call surface: ordinary calls wait for completion; `fork` creates a task
-> and `await` joins it. Protocol operations below do not introduce a public
-> send keyword or actor-specific await. See [the actor guide](../hew-language-guide.md#actors)
-> for completion, mailbox, admission and sealed request-recovery views. Protocol
-> descriptions are not native cutover acceptance evidence.
-
-
-**Status:** normative for edition 2026. For a released compiler, read this
+**Version:** protocol version 15, protocol epoch 2. Nodes negotiate the
+protocol version when they connect (§4). For a released compiler, read this
 file at that release's tag, such as
-`https://github.com/hew-lang/hew/blob/v0.12.0/docs/specs/HEW-DIST-SPEC.md`.
-**Protocol epoch:** 2
+`https://github.com/hew-lang/hew/blob/vX.Y.Z/docs/specs/HEW-DIST-SPEC.md`.
+**Status:** normative
 **Targets:** native only
 
 This document defines node identity, peer admission, actor locations, routing,
 registry discovery, messaging, monitors, links, and failure handling for Hew's
-distributed runtime.
+distributed runtime. Calls to a remote actor use the syntax, envelopes and error
+rules of the [language specification](HEW-SPEC-2026.md) ("language spec §N"
+below); no protocol operation adds a call form of its own.
 
 **Scale.** The distributed core serves small clusters of long-lived services:
 tens of nodes, with a design bound of about 64. Membership, failure detection,
@@ -143,6 +139,11 @@ NodeConfig {
 }
 ```
 
+The key's public half determines `Node.id()` across transport changes and TLS
+certificate renewals. An empty `cluster` isolates the node. Only a `spiffe:`
+[workload admission policy](../spiffe.md) permits `key = ":ephemeral:"`, which
+creates a new signing identity on every start.
+
 `NodeConfig.at(uri)` selects a single listener.
 Import `std.net` to use `NodeConfig.load() -> Result<NodeConfig, ConfigError>`.
 The loader reads `[cluster]` from `hew.toml` in the working directory or the
@@ -241,6 +242,9 @@ diagnostic detail (`Display` formats `<Variant>: <detail>`):
 - `NodeError.NotRunning(detail)` — `Node.connect` or `Node.peer` called with no
   active node.
 
+`Node.connect(addr) -> Result<(), NodeError>` makes an explicit dial.
+`Node.shutdown()` returns `()`.
+
 `Node.identity_key()` returns the local public credential as lowercase
 hexadecimal for out-of-band exchange. There is no separate `Node.load_keys`,
 `Node.set_transport`, or `Node.allow_peer`: each carried one fact that is now
@@ -308,8 +312,7 @@ once on standard error.
 A new authenticated publication sends the origin's current local name snapshot,
 including names whose transition gossip has aged out. Name updates are accepted
 only from their exact authenticated origin session and publication. Delayed
-outbound name intents read the canonical local map under the connection send
-gate. Relay carriage preserves the selected channel's frame capacity and actor
+outbound name intents read the canonical local map as each frame is written. Relay carriage preserves the selected channel's frame capacity and actor
 request semantics.
 
 The peers exchange a CBOR `NodeHandshake` record of at most 8 KiB after TLS.
@@ -358,6 +361,21 @@ change the schema hash, and peers without bit `6` exchange the base
 Optional feature bit `7` (wait probes) lets a node send wait probes (§8.1) on
 the connection. A node sends one only when the peer's record sets the bit; it
 does not change the schema hash, and a peer without it never receives one.
+
+Feature bit `8` (structural contracts, `HEW_FEATURE_STRUCTURAL_CONTRACTS`) is
+required. A service grant carries a length-delimited structural contract
+(language spec §7.2), and a node MUST refuse a peer whose record lacks the bit,
+once the records are exchanged and before any admission step of §4.1.
+
+Optional feature bit `9` (lookup, `HEW_FEATURE_LOOKUP`) says that the node
+answers `CTRL_LOOKUP_REQUEST` and `CTRL_LOOKUP_RELEASE` (§7). A node sends a
+lookup request only to a peer whose record sets the bit.
+
+Optional feature bit `10` (refusal reasons) lets a refused call's reply carry the
+interceptor's reason (core specification §2.1.4) as UTF-8 text after its reason
+code, at most 4,096 bytes. A node sends the text only when the peer's record sets
+the bit. It does not change the schema hash, and a peer without it receives the
+code alone and reports an empty reason.
 
 ### 4.1 One connection per peer
 
@@ -409,9 +427,10 @@ step costs the initiator half a round trip and the responder a round trip.
 
 The records are bound into the channel transcript, so feature bits cannot be
 altered without failing the handshake. Feature bit `1` advertises gossip, bit
-`2` is reserved, bit `3` is retired and is not reused, bit `4` is required
-(responder commit), and bits `5`–`7` are optional (service sessions, terminal
-fault, wait probes).
+`2` is reserved, bit `3` is retired and is not reused, bits `4` (responder
+commit) and `8` (structural contracts) are required, and bits `5`–`7`, `9` and
+`10` are optional (service sessions, terminal fault, wait probes, lookup,
+refusal reasons).
 
 ## 5. Wire framing and schema
 
@@ -489,7 +508,41 @@ When a connection is superseded, the previous connection loses data-plane and
 control-plane authority immediately. Payload-carried route hints never restore
 that authority.
 
-### 6.1 Message size and route capacity
+### 6.1 Send queue and stalled peers
+
+Each connection has one send queue. Frames leave it in the order they were
+accepted, one writer at a time, and no sender waits for another connection's
+peer. Failure-detector messages use a lane of their own, which is written before
+the next queued frame and holds 16 messages; a new one replaces the oldest. A
+long queue therefore does not make a live peer look dead.
+
+A connection whose peer accepts no byte for 10 seconds is closed, on TCP, Unix
+sockets and QUIC alike. Unsent data is bounded at 64 MiB per connection. At
+that point:
+
+- a new call to the peer waits, as a suspended turn, for room or for its own
+  expiry;
+- a new request from the peer is refused with `WorkerAtCapacity`, while requests
+  already admitted still get their reply;
+- a circuit forwarded to the peer waits at most 1 second and is then closed. That
+  wait can delay the connection it came in on and its other circuits, but does
+  not close them.
+
+Refusals, notices and other control frames, whose senders cannot wait, are
+bounded at 64 MiB of their own. A peer that leaves more than that unread loses
+its connection. That is about 150,000 ordinary notices, so one actor's death
+closes the connection to a node that holds more watchers of it than that. Name
+announcements do not count towards this bound. The bounds are checked as a frame is accepted, so concurrent
+senders can pass one by the frames they were already encoding.
+
+A call that ends before its first byte is written leaves the queue and reports
+that it was not sent, whether it expired, was cancelled or lost its connection.
+Once its write has begun, the outcome is uncertain.
+
+At most 64 connections are written at once on a node. If the peers of that many
+stall together, other queues wait until one of them moves or is closed.
+
+### 6.2 Message size and route capacity
 
 Local actor calls transfer ordinary values without wire serialization or a
 transport-derived size cap. `#[wire]` supplies the portable codec; it does not
@@ -517,33 +570,44 @@ length checks and authenticated decoding rules.
 
 ## 7. Registry and names
 
-`Node.publish(name, actor: A, visibility: ...) -> Result<Publication<A>,
-PublishError>` binds a name to a local actor handle, its type and its service
-contract, with or without a running node. The visibility is local (this
-process only), cluster (every admitted member) or a peer filter
+`Node.publish(name, actor: A, visibility: ...) -> Result<Publication<A>, PublishError>`
+binds a name to a local actor handle, its type and its service contract, with
+or without a running node. The visibility is local (this process only),
+cluster (every admitted member) or a peer filter
 (`Visibility.Filter(fn[nowait, send](PeerInfo) -> bool)`), admitting only the
 members for which the predicate returns `true`. `PeerInfo` carries
 `id: NodeId` (the requesting peer's authenticated node identity) and
 `region: string` (the peer's admitted region, or `""` when admission metadata
-is absent). Only cluster visibility announces a direct or stable-role
-`Location` in the authenticated registry, including for names published
-before startup. A filtered name stays private until lookup admission.
+is absent). Publishing fails with `PublishError.InvalidName` for an empty name,
+one holding a NUL or a cluster-visible name longer than 1,024 bytes of UTF-8,
+and with `PublishError.Dead` for an actor that has ended. Only cluster
+visibility announces a direct or stable-role `Location` in the authenticated
+registry, including for names published before startup. A filtered name is never
+advertised in the registry or in gossip, and only an admitted caller receives a
+grant for it. The name is not secret from the peers a caller asks (below).
 There is no separate registration verb.
 
 `Node.lookup<A>(name) -> Result<A, LookupError>` returns an ordinary actor
-value. A local name returns the local handle. A remote name sends one
+value. A local name returns the local handle. A remote name is resolved by an
 authenticated lookup request, naming the name and the caller's contract for
-`A`, to the publishing node. That node checks the publication's visibility
+`A`. When the caller's registry records the publishing node and that node's
+connection supports lookup, the caller sends one request, to that node.
+Otherwise the caller does not know the publisher, as for every filtered name
+and for a cluster name it has not yet learnt, and it sends the same request to
+every connected, admitted peer that advertises lookup (handshake bit `9`, §4).
+Each of those peers therefore receives the name and the contract, including
+peers that hold no such publication or that the filter excludes. The lookup
+returns the first grant. Without one, it completes when every request has been
+answered or its connection has been lost, or when the caller's deadline
+expires. The publishing node checks the publication's visibility
 against the requesting session and the contract against the published one
 (language spec §7.2), and answers with a grant for the requesting session or a
 refusal. A caller outside the visibility receives `LookupError.NotFound`, the
 same answer as for an unknown name. An incompatible contract receives
 `LookupError.TypeMismatch`. A visible, compatible publication without a free
-grant slot returns `LookupError.AtCapacity`. The per-recipient quota, filter
-budget and local observation of filter failures are defined in the
-[language specification §11](HEW-SPEC-2026.md#11-distributed-computing).
-A grant obtained by lookup has the same authority rules as an export grant
-(§7.1).
+grant slot returns `LookupError.AtCapacity`. A grant obtained by lookup has the
+same authority rules as an export grant (§7.1). `A` must be an actor type or an
+interface, and instantiations of one generic actor are different types.
 
 `CTRL_LOOKUP_REQUEST` carries a request ID, name and required contract.
 `CTRL_LOOKUP_RESULT` echoes that ID and carries status 0 (granted), 1
@@ -581,6 +645,47 @@ Names are discovery aliases, not identity:
 
 Registry gossip from an unauthenticated, unverified, stale, or superseded
 connection MUST be rejected.
+
+### Filter evaluation and grant limits
+
+`Visibility.Filter` is experimental (language spec §1.2). A filter predicate
+runs once per lookup on a bounded admission worker on the publishing node. It
+cannot wait or declare a failure, and every capture must be `Send`. Do any
+waiting before publishing and capture the result. A trap or an evaluation that
+exceeds the node's filter budget denies the lookup with `LookupError.NotFound`.
+The budget is the CPU time the predicate uses, counted from the call. Waiting
+for a processor on a busy host is never charged. A lookup still undecided 30
+seconds plus one budget after it reaches the publisher is denied as an overrun,
+whether its predicate is blocked or it is waiting behind other lookups. The
+publisher queues up to 256 lookups for its admission workers and denies more
+with `LookupError.NotFound`. After a trap or an overrun, it abandons the
+result, records a local publication-filter event and continues serving
+requests. A full queue records one event for each publication it denies, and no
+more for that publication until the queue has emptied. The publisher also
+denies a lookup when it cannot start a thread to run the predicate. It records
+one such event for each publication until a worker runs again.
+`std.net.cluster.watch()` signals the change. The publisher's
+`cluster.snapshot().filter_events` holds the latest 64 events in order. Each
+`PublicationFilterEvent` carries the publication `name`, the requesting `peer`
+in `NodeId.display()` form and a `reason` of `"trap"`, `"budget"`,
+`"queue_full"` or `"no_worker"`.
+
+The node reads these deployment settings once at startup.
+
+- `HEW_NODE_FILTER_BUDGET_MS` sets the per-evaluation budget in milliseconds
+  of CPU time (default 50). Windows measures CPU time in ticks of about
+  16 ms and allows one more tick.
+- `HEW_NODE_GRANT_LIMIT` sets the maximum simultaneous grants per recipient
+  node identity (default 64, capped at 255). Lookup grants and explicit
+  session exports share the node's 256 slots. Opening another connection
+  does not increase a recipient's quota. The end of a recipient's session
+  frees its grants (§7.1).
+
+Both settings accept positive 32-bit unsigned integers. Missing, malformed
+or zero values select the defaults. Only after visibility and type admission
+can a remote lookup return `LookupError.AtCapacity`, meaning the publication
+exists but the recipient or node has no free grant slot. An excluded peer
+still receives only `LookupError.NotFound`.
 
 ### Membership and naming observation
 
@@ -654,8 +759,8 @@ fn offer(peer: net.PeerSession, store: Store, done: Stream<i64>) {
 The recipient's cancellable
 `peer.receive_service<A>()` waits for an offer and returns an ordinary actor
 value `A` inside `Result<A, ActorError<Never, Never>>`. An incompatible offer for the requested service fails
-promptly with `ActorError.Refused` (`ServiceError.Incompatible` through
-`std.net.service`). A receive waits past unrelated
+promptly with `ActorError.Refused("incompatible service contract")`
+(`ServiceError.Incompatible` through `std.net.service`). A receive waits past unrelated
 services under ordinary scope cancellation and deadlines. An exact match
 takes priority among queued offers and among pending receives. Unmatched
 offers stay queued and can be received in a different order from publication.
@@ -669,8 +774,14 @@ authenticated session. The client still needs a compatible grant.
 
 Each operation carries its dotted declaration and its contract: concrete
 type arguments, ordered parameters, reply, declared failure and the graph of
-payload schemas they reach. A tagged field or variant is identified by its
-number, a named payload field by its encoded key. Local dispatch order, actor
+payload schemas they reach. Each payload type is named by its declaration
+name without its module, so one contract cannot reach two types with one name
+(`E_WIRE_SERVICE_CONTRACT`). A tagged field or variant is identified by its
+number and its text key together: the `#[serial(key)]` value or the
+case-converted declared name (language spec §7.2). A key found at another
+number on the other side is a changed number, even when both numbers are
+still in use. A named
+payload field is identified by its encoded key. Local dispatch order, actor
 state and method bodies do not participate. The issuer session and service
 owner select candidates. A provider must offer every operation the client
 requests with a contract structurally compatible with the client's (language
@@ -785,9 +896,9 @@ independent clocks, so this is a relative budget, not a shared-clock deadline.
 
 A caller's expiry or cancellation MUST NOT wait for another sender or for the
 peer to accept bytes. Request submission rechecks its remaining budget after
-acquiring the send channel. Withdrawal is submitted without waiting for network
-completion; a frame already being written finishes in order or faults the
-channel.
+reaching the front of the send queue. Withdrawal is submitted without waiting
+for network completion; a frame already being written finishes in order or
+faults the channel.
 
 An expired request MUST NOT start a handler. On caller abandonment or expiry,
 the sender also attempts one authenticated withdrawal on the original
@@ -812,8 +923,9 @@ thread while waiting. A node admits at most 64 pending inbound asks for one
 exact actor incarnation; saturation returns `WorkerAtCapacity` without
 dispatching the request. Another destination retains its own capacity. A
 declared mailbox bound still refuses full-mailbox admission independently.
-Node shutdown drains completed replies, then cancels remaining observations
-after its bounded drain period and releases their request/reply ownership.
+Node shutdown refuses new requests and waits up to 5 seconds for the requests it
+has admitted to finish and for their replies to be written. It then cancels the
+remaining observations and releases their request/reply ownership.
 
 Pending asks are owned by one reply table. Connection loss, SWIM death, local
 shutdown, cancellation, timeout, version mismatch, stale identity, and explicit

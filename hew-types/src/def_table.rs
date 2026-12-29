@@ -1153,6 +1153,12 @@ impl DefTable {
             (DeclarationKind::SupervisorBootstrap, Some(supervisor)) => {
                 self.path(supervisor).into()
             }
+            // A blanket impl's receiver has no name to write.
+            (DeclarationKind::ImplMethod | DeclarationKind::DefaultImplMethod, None)
+                if self.path(id).starts_with(crate::ANY_RECEIVER) =>
+            {
+                self.name(id).to_string().into()
+            }
             _ => self.path(id).into(),
         }
     }

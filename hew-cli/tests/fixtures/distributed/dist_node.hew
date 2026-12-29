@@ -369,7 +369,7 @@ fn scenario_service_grants(kx: string, port: string) -> i64 {
     let peer = authenticated_peer();
     let _ = wait_for_file(f"{kx}/service.admitted");
     match peer.receive_service<GenericEcho<string>>() {
-        .Err(ActorError.Refused) => {}
+        .Err(ActorError.Refused(_)) => {}
         _ => panic("incompatible generic service admitted"),
     }
     let generic = peer.receive_service<GenericEcho<i64>>().expect("generic service");
@@ -1318,6 +1318,9 @@ actor DeliveryProbe {
         if name == "before" {
             panic("before handler");
         }
+        if name == "refused" {
+            return call.refuse("not from there");
+        }
         let outcome = call.proceed();
         if name == "after" {
             panic("after handler");
@@ -1337,6 +1340,10 @@ actor DeliveryProbe {
     #[wire]
     receive fn records() -> string {
         log
+    }
+    #[wire]
+    receive fn refused() {
+        panic("unexpected entry");
     }
     #[wire]
     receive fn before() {
@@ -1432,6 +1439,11 @@ fn scenario_interceptor_delivery(kx: string) -> i64 {
     assert(service.records().expect("exactly once") == "1:reject;2:drop;3:RETRY;");
     println("PASS interceptor_delivery typed metadata");
     println("PASS interceptor_delivery acknowledged backpressure retry");
+    match service.refused() {
+        .Err(.Refused(reason)) => assert(reason == "not from there"),
+        _ => panic("missing remote refusal"),
+    }
+    println("PASS interceptor_delivery refusal reason");
     match service.before() {
         .Err(.Trapped(info)) => assert(info.stage == .Some(DeliveryStage.BeforeHandler)),
         _ => panic("missing before-handler trap"),
@@ -2475,7 +2487,7 @@ fn scenario_remote_ask(kv: KeyValue) -> i64 {
     }
     let peer = fixture_peer();
     match peer.receive_service<GenericEcho<i64>>() {
-        .Err(ActorError.Refused) => {}
+        .Err(ActorError.Refused(_)) => {}
         _ => panic("wrong generic grant admitted"),
     }
     let number = peer.receive_service<GenericEcho<u64>>().expect("generic number grant");
@@ -3529,21 +3541,10 @@ fn scenario_client_monitor_close_reclaim(kv: KeyValue) -> i64 {
 }
 
 fn scenario_server_monitor_leak(kx: string, scenario: string, expected: i64) {
-    // Registration is derived from the monotonic event counter, not a sampled
-    // live count: each client cycle holds its registration open only briefly,
-    // and a sleep-poll under a coarse host timer tick (default Windows ~15.6ms)
-    // can phase-lock with the cycles and miss every count==1 window. The
-    // cumulative total cannot be missed. The sampled count keeps only its
-    // over-registration tooth (count > 1), which can never false-fail.
+    // The live count is not sampled during the cycles. A close and the next
+    // registration are sent independently, so the next can arrive first.
     var attempts: i64 = 0;
     loop {
-        let count = unsafe {
-            hew_dist_monitor_remote_watcher_count()
-        };
-        if count > 1 {
-            println(f"FAIL {scenario} target-count={count}");
-            return;
-        }
         if fs.exists(f"{kx}/leak.done") {
             break;
         }
@@ -3571,7 +3572,7 @@ fn scenario_server_monitor_leak(kx: string, scenario: string, expected: i64) {
         };
         if count == 0 {
             publish_atomic(kx, "leak.verdict", "target=0");
-            println(f"PASS {scenario} iterations={expected} target=0 max=1");
+            println(f"PASS {scenario} iterations={expected} target=0");
             return;
         }
         cleanup_attempts = cleanup_attempts + 1;

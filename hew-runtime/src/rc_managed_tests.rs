@@ -521,7 +521,7 @@ unsafe fn chain(registry: &Arc<RcAllocations>, leaf: *mut u8, length: usize) -> 
 
 #[test]
 fn a_long_chain_transfers_and_releases_in_constant_stack() {
-    const LENGTH: usize = 200_000;
+    const LENGTH: usize = if cfg!(miri) { 200 } else { 200_000 };
     let destination = ValueOwner::new(Some(1 << 30));
     let registry = Arc::new(RcAllocations::default());
     // SAFETY: the test owns the chain until the destination's typed release.

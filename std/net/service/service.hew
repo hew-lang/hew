@@ -31,7 +31,7 @@ impl Error for ServiceError {}
 
 fn import_error(reason: ActorError<Never, Never>) -> ServiceError {
     match reason {
-        .Refused => .Incompatible,
+        .Refused(_) => .Incompatible,
         _ => .Grant(reason),
     }
 }

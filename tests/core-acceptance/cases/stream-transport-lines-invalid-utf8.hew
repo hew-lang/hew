@@ -1,0 +1,36 @@
+import std.fs;
+import std.stream;
+
+fn transport(chunks: Vec<bytes>) -> Stream<Result<bytes, fs.IoError>> {
+    let (sink, input): (Sink<Result<bytes, fs.IoError>>, Stream<Result<bytes, fs.IoError>>) = stream.pipe(8).expect("pipe");
+    for chunk in chunks {
+        sink.send(.Ok(chunk)).expect("send");
+    }
+    sink.close();
+    input
+}
+
+fn read(label: string, chunks: Vec<bytes>) {
+    println(label);
+    for line in transport(chunks).lines() {
+        match line {
+            .Ok(text) => println(f"  line [{text}]"),
+            .Err(error) => println(f"  error {error}"),
+        }
+    }
+    println("  end");
+}
+
+fn main() {
+    // A bad line is the stream's one error; the line after it is not read.
+    read("invalid byte", [b"ok\n\xff\xfe\n", b"after\n"]);
+    // EOF partway through a character.
+    read("cut character", [b"ok\n\xe2\x82"]);
+    // A character split across chunks still decodes.
+    read("split character", [b"ok\n\xe2\x82", b"\xac\n"]);
+    let collected = transport([b"one\n\xc3\x28\n"]).lines().collect();
+    match collected {
+        .Ok(text) => println(f"collected [{text}]"),
+        .Err(error) => println(f"collect failed: {error}"),
+    }
+}

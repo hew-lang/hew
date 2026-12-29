@@ -1,0 +1,29 @@
+[[case]]
+id = "recursive-rendering-deep"
+intent = "Rendering values nested up to 150,000 deep through vectors, maps and indirect enums takes no stack for each level, on the main stack and an actor's, and authored Display methods inside them run in source order."
+source = "cases/recursive-rendering-deep.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 120
+engines = ["threads", "wasi", "vm"]
+vm_step_budget = 1_000_000_000
+
+[case.expected]
+stdout = """
+Node { value: 1, rest: [Node { value: 0, rest: [], label: end }], label: link }
+List([Null, Obj({a: List([Null, Num(7), Num(1)])}), Num(1)])
+Cons(1, Cons(1, Nil))
+[Some(Node { value: 0, rest: [], label: end }), None]
+Pair { both: [[Pair { both: [[], []] }], []] }
+mark 1
+mark 2
+mark 3
+mark 4
+mark 5
+mark 6
+Fork { left: Fork { left: Leaf(<1>), mark: <2>, rest: [Leaf(<3>), Leaf(<4>)] }, mark: <5>, rest: [Leaf(<6>)] }
+true
+true
+true
+true
+"""
+exit = 0

@@ -10,21 +10,13 @@ on:
   # merge gate could report READY with nothing having run. A stacked branch
   # is exactly where a break is easiest to miss.
   pull_request:
-  # The main merge queue. Branch protection requires `Clippy & format` and
-  # `Build & test (Linux)`; GitHub waits for checks of exactly those names on
-  # the queue's temporary merge commit, so this workflow must run there too or
-  # every queued pull request stalls. The jobs read no pull-request context,
-  # and the queue ref (gh-readonly-queue/main/...) is unique per entry, so the
-  # concurrency group below never cancels a queued run.
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
 
 # A push to a branch makes any run still going for that same ref obsolete:
 # its verdict can no longer gate anything, because a newer commit exists.
 # Those runs were still holding runners, so 15 open pull requests could
-# starve the queue and nothing scheduled at all. Never cancel on main —
-# a push there must complete.
+# starve the queue and nothing scheduled at all. A run on main completes;
+# pushes that arrive meanwhile share one run on the newest of them.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -42,8 +34,8 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────
   # Test plan. A pull request runs the jobs and tests its changes can affect,
   # chosen by hew-testutil/src/test_plan.rs. Pushes to main and release
-  # branches, merge-queue entries, manual runs and pull requests with the
-  # `full-ci` label run everything.
+  # branches, manual runs and pull requests with the `full-ci` label run
+  # everything.
   # ─────────────────────────────────────────────────────────────────────────
   plan:
     name: Test plan
@@ -65,6 +57,7 @@ jobs:
       runtime_checks: ${{ steps.plan.outputs.runtime_checks }}
       compiler: ${{ steps.plan.outputs.compiler }}
       test_programs: ${{ steps.plan.outputs.test_programs }}
+      runtime_proofs: ${{ steps.plan.outputs.runtime_proofs }}
     steps:
       # A pull request's merge commit has the base branch as its first parent.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -425,7 +418,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-03-27
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-12-28
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -503,6 +496,14 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # A pull request that changes proven code runs its proofs before it merges.
+  # Other runs leave them to the nightly formal verification.
+  runtime-proofs:
+    name: Runtime proofs
+    needs: plan
+    if: needs.plan.outputs.runtime_proofs == 'true'
+    uses: ./.github/workflows/runtime-proofs.yml
+
   compiled-hew-aggregate:
     # This aggregate retains the established required-check name while the
     # Rust and compiled-Hew suites execute in parallel. GitHub reports a matrix
@@ -529,6 +530,7 @@ jobs:
         playground,
         shared-runtime-arm64,
         stack-switch-asan,
+        runtime-proofs,
         tooling,
       ]
     if: always()
@@ -685,9 +687,10 @@ jobs:
           WASM_HOST_NODE: ${{ needs.wasm-host-node.result }}/${{ needs.plan.outputs.wasm_host }}
           SHARED_RUNTIME_ARM64: ${{ needs.shared-runtime-arm64.result }}/${{ needs.plan.outputs.arm64 }}
           STACK_SWITCH_ASAN: ${{ needs.stack-switch-asan.result }}/${{ needs.plan.outputs.asan }}
+          RUNTIME_PROOFS: ${{ needs.runtime-proofs.result }}/${{ needs.plan.outputs.runtime_proofs }}
         run: |
           status=0
-          for leg in PLAN TOOLING SUITES NEXTEST COMPILED_HEW ACCEPTANCE DOC_EXAMPLES HEW_CORPUS NEXTEST_BUILD RUNTIME_CHECKS BROWSER_PACKAGE PLAYGROUND SANDBOX_PARITY WASM_CASES WASM_HOST WASM_HOST_NODE SHARED_RUNTIME_ARM64 STACK_SWITCH_ASAN; do
+          for leg in PLAN TOOLING SUITES NEXTEST COMPILED_HEW ACCEPTANCE DOC_EXAMPLES HEW_CORPUS NEXTEST_BUILD RUNTIME_CHECKS BROWSER_PACKAGE PLAYGROUND SANDBOX_PARITY WASM_CASES WASM_HOST WASM_HOST_NODE SHARED_RUNTIME_ARM64 STACK_SWITCH_ASAN RUNTIME_PROOFS; do
             case "${!leg}" in
               success/* | skipped/false) ;;
               *)

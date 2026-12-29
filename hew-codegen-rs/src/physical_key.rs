@@ -9,6 +9,11 @@ use inkwell::types::IntType;
 use super::collection_callbacks::{CollectionCallbacks, CollectionProbe};
 use super::*;
 
+#[path = "physical_key_walk.rs"]
+mod walk;
+
+use walk::{Kept, Nested, Walk};
+
 pub(super) type CallbackTable<'ctx> = BTreeMap<(ResolvedTy, ValueCapability), FunctionValue<'ctx>>;
 
 impl<'ctx> ModuleEmitter<'ctx, '_> {
@@ -35,8 +40,29 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             );
             callbacks.insert(key.clone(), function);
         }
+        let recursive = self.declare_recursive_operations()?;
         for ((ty, capability), selection) in &self.module.value_capabilities {
             let function = callbacks[&(ty.clone(), *capability)];
+            if let Some(forms) = recursive.get(&(ty.clone(), *capability)) {
+                self.emit_recursive_entry(function, forms.nested)?;
+                SelectedValueEmitter::for_nested(
+                    self,
+                    &callbacks,
+                    &recursive,
+                    *forms,
+                    *capability,
+                )?
+                .emit(ty, selection)?;
+                SelectedValueEmitter::for_step(
+                    self,
+                    &callbacks,
+                    &recursive,
+                    forms.step,
+                    *capability,
+                )?
+                .emit(ty, selection)?;
+                continue;
+            }
             SelectedValueEmitter::new(
                 self,
                 &callbacks,
@@ -194,6 +220,9 @@ struct SelectedValueEmitter<'a, 'ctx, 'm> {
     /// A map or set traversal's heap cursor slot and its release symbol. Every
     /// return frees it, so an early verdict or a component fault never leaks it.
     cursor: Option<(PointerValue<'ctx>, &'static str)>,
+    nested: Option<Nested<'a, 'ctx>>,
+    /// Set while emitting one step of a walk over a recursive type.
+    walk: Option<Walk<'a, 'ctx>>,
 }
 
 impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
@@ -246,10 +275,21 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             frame,
             allocations,
             cursor: None,
+            nested: None,
+            walk: None,
         })
     }
 
-    fn emit(self, ty: &ResolvedTy, selection: &PhysicalValueCapability) -> CodegenResult<()> {
+    fn emit(mut self, ty: &ResolvedTy, selection: &PhysicalValueCapability) -> CodegenResult<()> {
+        self.emit_body(ty, selection)?;
+        self.seal_step()
+    }
+
+    fn emit_body(
+        &mut self,
+        ty: &ResolvedTy,
+        selection: &PhysicalValueCapability,
+    ) -> CodegenResult<()> {
         let lhs = self.parameter(0)?;
         let rhs = if self.capability == ValueCapability::Hash {
             None
@@ -346,6 +386,9 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
     }
 
     fn parameter(&self, index: u32) -> CodegenResult<PointerValue<'ctx>> {
+        if let Some(walk) = &self.walk {
+            return Ok(walk.operands[index as usize]);
+        }
         self.function
             .get_nth_param(index)
             .map(BasicValueEnum::into_pointer_value)
@@ -521,8 +564,13 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
 
     fn finish(&self, value: IntValue<'ctx>) -> CodegenResult<()> {
         let value = if self.capability != ValueCapability::Hash {
+            let result = if self.walk.is_some() {
+                self.parent.ctx.i64_type()
+            } else {
+                self.parent.ctx.i8_type()
+            };
             self.builder
-                .build_int_z_extend(self.truth(value)?, self.parent.ctx.i8_type(), "key.bool")
+                .build_int_z_extend(self.truth(value)?, result, "key.bool")
                 .llvm_ctx("store C boolean key result")?
         } else {
             value
@@ -584,6 +632,9 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
         lhs: PointerValue<'ctx>,
         rhs: Option<PointerValue<'ctx>>,
     ) -> CodegenResult<IntValue<'ctx>> {
+        if let Some(answer) = self.enter_component(capability, ty, lhs, rhs)? {
+            return Ok(answer);
+        }
         let selected = self
             .callbacks
             .get(&(ty.clone(), capability))
@@ -603,9 +654,13 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
         }
         args.push(output.into());
         args.push(self.fault.into());
-        let resumable =
-            self.parent.module.value_capabilities[&(ty.clone(), capability)].is_resumable;
-        let status = self.invoke_selected(selected, resumable, &args)?;
+        let status = if let Some(status) = self.nest_component(capability, ty, &args)? {
+            status
+        } else {
+            let resumable =
+                self.parent.module.value_capabilities[&(ty.clone(), capability)].is_resumable;
+            self.invoke_selected(selected, resumable, &args)?
+        };
         self.status(status)?;
         Ok(self.load(result_ty.into(), output)?.into_int_value())
     }
@@ -1078,8 +1133,9 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
         }
         let structure = llvm_type(self.parent.ctx, repr)?.into_struct_type();
         let mut state = seed;
-        let hash = if self.frame.is_some() && self.capability == ValueCapability::Hash {
-            let slot = self.scratch(state.get_type().into(), "key.fields.hash")?;
+        let resumes = self.frame.is_some() || self.walk.is_some();
+        let hash = if resumes && self.capability == ValueCapability::Hash {
+            let slot = self.kept_word(Kept::Hash, "key.fields.hash")?;
             self.builder
                 .build_store(slot, state)
                 .llvm_ctx("initialize field hash")?;
@@ -1281,8 +1337,8 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             self.fields_from(
                 &layout.variants[index].repr,
                 &glue.variants[index].fields,
-                values.variant_payload_ptr(lhs, layout)?,
-                rhs.map(|rhs| values.variant_payload_ptr(rhs, layout))
+                self.in_prelude(|| values.variant_payload_ptr(lhs, layout))?,
+                rhs.map(|rhs| self.in_prelude(|| values.variant_payload_ptr(rhs, layout)))
                     .transpose()?,
                 seed,
             )?;
@@ -1351,18 +1407,20 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
     ) -> CodegenResult<()> {
         let ctx = self.parent.ctx;
         let ptr = ctx.ptr_type(AddressSpace::default());
-        let left = self.handle(lhs)?;
-        let right = rhs.map(|rhs| self.handle(rhs)).transpose()?;
-        let len = self.length("hew_vec_len", left)?;
+        let left = self.in_prelude(|| self.handle(lhs))?;
+        let right = rhs
+            .map(|rhs| self.in_prelude(|| self.handle(rhs)))
+            .transpose()?;
+        let len = self.in_prelude(|| self.length("hew_vec_len", left))?;
         if let Some(right) = right {
             self.continue_equal(self.equal(len, self.length("hew_vec_len", right)?)?)?;
         }
-        let index = self.scratch(ctx.i64_type().into(), "key.vector.index")?;
+        let index = self.kept_word(Kept::Index, "key.vector.index")?;
         self.builder
             .build_store(index, ctx.i64_type().const_zero())
             .llvm_ctx("initialize vector cursor")?;
         let hash = if right.is_none() {
-            let hash = self.scratch(ctx.i64_type().into(), "key.vector.hash")?;
+            let hash = self.kept_word(Kept::Hash, "key.vector.hash")?;
             self.builder
                 .build_store(
                     hash,
@@ -1426,12 +1484,18 @@ impl<'ctx> SelectedValueEmitter<'_, 'ctx, '_> {
     /// is found in the right one through the right map's own probe, with an
     /// equal value for a map. Iteration order never matters.
     fn keyed(
-        mut self,
+        &mut self,
         key: &ResolvedTy,
         value: Option<&ResolvedTy>,
         lhs: PointerValue<'ctx>,
         rhs: PointerValue<'ctx>,
     ) -> CodegenResult<()> {
+        if self.walk.is_some() {
+            return self.keyed_step(key, value, lhs, rhs);
+        }
+        if self.walks_keys(key)? {
+            return Ok(());
+        }
         let ctx = self.parent.ctx;
         let ptr = ctx.ptr_type(AddressSpace::default());
         let (len, begin_iter, next_iter, release, probe_begin) = if value.is_some() {

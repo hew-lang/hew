@@ -1,0 +1,3 @@
+// A peer file. `Left` is declared first, so the cycle is reported here.
+
+pub trait Left: Right {}

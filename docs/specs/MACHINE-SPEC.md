@@ -580,8 +580,8 @@ restored through the ordinary generated `restore` method. Subsequent steps
 use the same transition evaluator as a freshly constructed value.
 
 Generic parameters are schema binders; their concrete arguments determine
-encodability. `#[wire(version = 2, min_version = 1)]` propagates the version
-metadata to generated declarations. Member numbers follow ordinary wire
+encodability. `#[wire(version = 2)]` propagates the version to generated
+declarations. Member numbers follow ordinary wire
 numbering: record fields start at 1 and enum variants at 0. Changing source
 order can change generated member identities. Use `hew wire check` against
 the published source to check the expanded schemas before deploying a change.

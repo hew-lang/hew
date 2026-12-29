@@ -1,0 +1,19 @@
+import "../protocol/shown.hew";
+
+type Crate {
+    items: Vec<i64>;
+}
+
+impl Doubled for Crate {
+    fn doubled(self) -> i64 {
+        0
+    }
+}
+
+impl<T: Clone> Measured for T {
+    fn size(self) -> i64 {
+        1
+    }
+}
+
+fn main() {}

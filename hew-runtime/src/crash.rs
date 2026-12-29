@@ -268,7 +268,7 @@ pub(crate) fn record_logical_crash(
         let mut text = vec![0u8; 16 * 1024];
         let len = crate::failure_record::format_into(&record, &mut text);
         text.truncate(len);
-        text.extend_from_slice(remote_origin(link_target).as_bytes());
+        text.extend_from_slice(link_origin(link_target).as_bytes());
         crate::output::write(crate::output::Stream::Err, &text);
     }
     crate::observe::record_actor_crash(
@@ -278,8 +278,31 @@ pub(crate) fn record_logical_crash(
     push_crash_to(&RECENT_CRASHES, &record);
 }
 
-pub(crate) fn remote_origin(link_target: Option<crate::monitor::HewNotificationTarget>) -> String {
-    crate::platform::host_io::remote_crash_origin(link_target)
+/// The report line of a turn that answers a linked actor's crash.
+pub(crate) fn link_origin(link_target: Option<crate::monitor::HewNotificationTarget>) -> String {
+    let Some(target) = link_target else {
+        return String::new();
+    };
+    if target.kind == crate::monitor::DOWN_TARGET_ROLE {
+        return "hew:   while handling the crash of a linked supervised role\n".to_owned();
+    }
+    if target.kind != crate::monitor::DOWN_TARGET_LOCAL {
+        return crate::platform::host_io::remote_crash_origin(link_target);
+    }
+    let peer = RECENT_CRASHES.access(|crashes| {
+        crashes
+            .iter()
+            .rev()
+            .map(|crash| &crash.actor)
+            .find(|actor| crate::pid::hew_pid_serial(actor.id) == target.slot)
+            .map(|actor| crate::failure_record::padded_str(&actor.actor_type).to_owned())
+            .filter(|name| !name.is_empty())
+    });
+    format!(
+        "hew:   while handling the crash of linked actor {}#{}\n",
+        peer.as_deref().unwrap_or("Actor"),
+        target.slot
+    )
 }
 
 /// Record a fault-injected crash. Deliberately silent: a deterministic

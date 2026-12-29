@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-equality-uncalled"
+intent = "A type without == still implements a trait whose default compares, and has its other methods."
+source = "cases/trait-default-equality-uncalled.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "keyed\nkeyed\n7\ntrue\nfalse\n8\n"
+exit = 0

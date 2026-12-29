@@ -32,15 +32,17 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ## Unreleased
 
-### Behaviour changes
+### Source changes
 
-- **An actor with a tight `#[max_heap]` can need a higher limit for JSON.** A
-  `json.Value` now shares storage with the value it was read or copied from. An
-  actor that receives one is charged for the array capacity the sender reserved,
-  not for a compact copy, and pushing to an array that its sender still holds
-  needs room for the array and the edited copy together. In one test, an actor
-  that receives an array of 40 integers needs 788 bytes instead of 500, and
-  1272 instead of 972 to push to it. Raise the limit if such an actor now traps.
+- The wire field qualifier `since N` and the `min_version` argument of
+  `#[wire(...)]` are removed. Delete them; `hew wire check` decides whether two
+  schemas are compatible from their shapes. `#[wire(version = N)]` stays. Any
+  other argument on a wire type is refused with `E_ATTRIBUTE_ARGUMENT`, where
+  an unknown one used to be ignored.
+- `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. The compiler
+  accepted it and did nothing with it. Remove it, and say in the type's doc
+  comment what to use instead. The `deprecated` modifier on a wire field is
+  unchanged.
 
 ## Hew 0.15.0
 
@@ -166,6 +168,22 @@ hosts and distributed peers.
   `E_RECURSIVE_TYPE`, as in `type N { p: P<i64>; }` where `P<i64>` holds
   `i64.Item` and that is `N`. No value of it could be built. Recursion through
   `Vec`, `HashMap` or `Rc` still compiles.
+- **A trait method's `where` clause binds every method that fills a trait
+  object's slot.** That includes a method that does not come from an impl of
+  the trait. With `impl Holder { fn shout(self) -> i64 { .. } }` or `impl Loud
+for Holder` supplying `shout`, and no `impl Shout for Holder`, `let d: dyn
+Shout = h;` is refused with `E_TRAIT_BOUND` when `Holder` holds an `Rc`.
+  Coerce only types that satisfy the clause.
+- **A method that two traits implemented for an alias both provide is
+  ambiguous on the alias** (`E_AMBIGUOUS_METHOD`), even when the alias's
+  target has a method of that name. With `type Point = (i64, i64);`, impls of
+  `Left` and `Right` for `Point` and of `PairName` for `(i64, i64)`,
+  `point.name()` called `PairName.name`. Name the trait: `Left.name(point)`.
+- **A trait that is its own supertrait is refused** at its declaration with
+  `E_SUPERTRAIT_CYCLE`: `trait A: A`, `trait Left: Right` with `trait Right:
+Left`, and longer or generic cycles such as `trait A<T>: B<T>` with `trait
+B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
+  what the traits share into a trait both extend.
 
 #### Closures and captures
 
@@ -260,6 +278,16 @@ hosts and distributed peers.
 
 #### Actors and concurrency
 
+- A service contract that reaches two payload types with one declaration
+  name, such as `orders.Event` and `audit.Event`, is refused with
+  `E_WIRE_SERVICE_CONTRACT` at `Node.publish`, `Node.lookup`, `peer.export` or
+  `peer.receive_service`. A metadata key whose value reaches two such types is
+  refused with `E_META_SCHEMA`. These compiled, and the contract named both
+  types by module path, so adding the second type renamed the first for every
+  existing client and broke its lookup. Give the types distinct names, such as
+  `AuditEvent`. For a dependency's type, declare a `#[wire]` copy of it under
+  another name and convert where it is used. A `#[serial(skip)]` field's type
+  does not count.
 - **Mailboxes are bounded by default.** An actor without a `mailbox`
   declaration queues at most 1,024 messages and parks at most 1,024 callers;
   both were unbounded. Keep `mailbox 256;` for equal limits or
@@ -325,7 +353,9 @@ hosts and distributed peers.
   (`InvalidName`, `Dead`). Replace `whereis<A>`, untyped `Node.lookup` and
   `std.net.service.acquire<A>` with `Node.lookup<A>(name)`, or use
   `cluster.snapshot()` and `cluster.wait_registered(name)` for location, and
-  handle `LookupError.AtCapacity` on remote lookups. `Visibility.Filter`
+  handle `LookupError.AtCapacity` on remote lookups. A `.Cluster` name over
+  1,024 bytes of UTF-8 is refused with `PublishError.InvalidName`; shorten
+  it, or publish it with `.Local` visibility. `Visibility.Filter`
   takes a `fn[nowait, send](PeerInfo) -> bool` predicate.
 - **`#[offload]` calls return a `Result`.** An extern declared to return `T`
   yields `Result<T, OffloadError>`. Match `OffloadError.TimedOut`,
@@ -451,6 +481,12 @@ hosts and distributed peers.
 
 #### Attributes, imports and syntax
 
+- **Offloaded calls need `Send` values.** An `#[offload]` or `#[blocking_on]`
+  extern function whose parameter or result is not `Send` is refused with
+  `E_OFFLOAD_SIGNATURE` or `E_BLOCKING_ON_SIGNATURE` respectively. This covers `Rc<T>`, `Weak<T>` and any record, enum,
+  tuple or collection holding one. These compiled, and the blocking-pool thread
+  could change the reference count while the caller used it. Pass the values
+  the C function reads, such as the record inside the `Rc`, instead.
 - **Imports of private names are refused.** `import shapes.{area};` is
   `E_VISIBILITY_PRIVATE` when `area` is private to `shapes`, and
   `E_VISIBILITY_PACKAGE` when it is `package`-visible in another package; it
@@ -503,6 +539,23 @@ hosts and distributed peers.
 
 ### Behaviour changes
 
+- Lookup and session-offer admission match each `#[wire]` field and variant
+  by its number and its text key together: the `#[serial(key)]` value or the
+  case-converted name. Two peers that number two same-typed fields, or two
+  unit variants, the other way round are refused with
+  `LookupError.TypeMismatch` or the incompatible-offer error. They used to be
+  admitted, and each side read the other's values in the wrong field. A
+  member whose key changes at the same number is still admitted.
+- A metadata key's schema fingerprint covers each field and variant text key
+  with its number. Renaming a member of the value type, or exchanging two
+  numbers, makes the old and new keys incompatible. Upgrade the peers that
+  share the key together.
+- A node closes a connection whose peer accepts no byte for 10 seconds, and
+  holds at most 64 MiB of unsent data for each peer. When that fills, new calls
+  to the peer wait as suspended turns, and new requests from it are refused
+  with `WorkerAtCapacity`.
+- A remote call that ends before its first byte is written reports that it was
+  not sent. It used to report an uncertain outcome.
 - A remote client that stays unreachable until the cluster forgets it, 30
   seconds after declaring it dead by default, loses its actor handles. Handles
   from `Node.lookup` then answer `ActorError.Dead`. They used to work again
@@ -517,6 +570,18 @@ hosts and distributed peers.
   refuses a second `Host` header. Both refuse control characters in a request
   target or a status line. `codec.build_request` refuses a space in the
   method, host or path. Percent-encode spaces in a path.
+- `codec.parse_request` and `codec.parse_response` return `TooLarge` for more
+  than 256 header lines, and `codec.over_limit` and
+  `codec.response_over_limit` return true for them. Only the 64 KiB limit on
+  the head applied before. Send fewer headers, or join values that belong to
+  one header with commas.
+- `codec.parse_request` and `codec.parse_response` return `TooLarge` for a
+  `Content-Length` of more than 19 digits, leading zeros included, and
+  `codec.over_limit`, `codec.request_complete` and
+  `codec.response_over_limit` return true for it. HTTP allows leading-zero
+  padding, and values up to 19 digits still parse when they fit the body limit.
+  Strip excess leading zeros from `Content-Length` values.
+
 #### Copies, `Clone` and collections
 
 - **An authored `impl Clone` runs for every copy that clones.** Hew 0.14.0
@@ -530,6 +595,10 @@ hosts and distributed peers.
     makes a loop quadratic (about 1.5 million instructions growing to
     140 million at 5,000 calls). Declare the parameter `consume`, as in
     `fn add(consume v: Bag, x: i64)`, to take the caller's value.
+  - A repeat `[x; n]` runs an authored `Clone` once for each element, or one
+    time fewer where `x` moves into an element at its last use. Whether an
+    element is copied from `x` or from another element is not specified, so
+    a `clone` that changes the value may leave the elements different.
   - `Vec`, `HashMap` and `HashSet` are copy-on-write: copies share one
     backing until a write detaches the changed level, so a plain-data
     element's `Clone` runs when a shared copy is first written, not at the
@@ -537,6 +606,29 @@ hosts and distributed peers.
     heap budget counts a retained backing once, and a write to a shared
     collection, including removing an end of a `Vec`, needs room for the
     replacement.
+- `into_iter()` on a vector that is still used afterwards runs the element's
+  authored `Clone` once for each item it yields. 0.14.0 yielded those items
+  without running it.
+- A value that holds an `Rc` or `Weak` and has no authored `Clone`, such as a
+  record with an `Rc` field, is no longer moved out of a variable when the
+  body binds a copy of it at its last read, as in `let b = a;`. `a` stays a
+  holder until its scope ends, so the count is one higher there and a
+  resource it shares closes later. Handing the value to a `consume`
+  parameter, a collection, a `match` on its enum variant or back to its own
+  variable still moves it. A tuple, record, nested-payload or `let` pattern
+  copies the parts it binds, and the variable keeps its value until its
+  scope ends.
+- A record literal's `..base` is evaluated before its fields, wherever it is
+  written. It used to be evaluated after them, so a field that printed or
+  changed the base's variable ran first. A base moved out of a variable,
+  because a field it supplies has no copy, still moves last.
+- An authored `Clone` runs less often in calls: not for an argument that a
+  later argument leaves alone, and not for a variable passed to a `consume`
+  parameter that a later argument reads. Its side effects no longer appear
+  there.
+- A destructuring `for` loop runs an authored `Clone` at most once per item,
+  and not at all over a collection it consumes, where it used to run two or
+  three times.
 - **A resource passed to a `consume self` trait default closes when the
   default returns**, not when the caller's binding leaves scope. Move work
   that needs it open before the call or into the default.
@@ -656,8 +748,60 @@ hosts and distributed peers.
   payload grew by eight bytes, so a generator's
   `Result<i64, CodecError>` output slot costs 24 bytes.
 
+- **`lines()` on a transport reports invalid UTF-8.** `lines()` on a file,
+  socket or child stream yields `.Err(IoError.InvalidUtf8(error))` for a line
+  that is not UTF-8 and then ends. It used to fault the reading task. A loop
+  that relied on the fault to stop must handle the `.Err`.
+- **`f32` decoding refuses out-of-range numbers.** `json.decode<f32>`,
+  `cbor.decode<f32>`, `msgpack.decode<f32>` and the other decoders refuse a
+  finite number past the `f32` range with `.Err(DecodeError.Range)`. They used
+  to return `.Ok` with an infinity. Decode into `f64` to accept such numbers.
+- **Decompression reads every gzip member and refuses trailing bytes.**
+  `compress.gzip_decompress` returns the data of every member of a
+  multi-member file, and the output limit covers their sum. It used to return
+  the first member. `gzip_decompress`, `zlib_decompress` and
+  `deflate_decompress` refuse bytes after the compressed data as corrupt
+  input; they used to ignore them. Zero bytes after the last gzip member,
+  the padding of a block-padded `.tar.gz`, are still accepted, as GNU gzip
+  accepts them.
+- **`string.to_float()` rounds correctly.** Some results differ from 0.14 in
+  the last bit, `"0e400"` is `0.0` rather than NaN, `"5e-324"` is the least
+  subnormal rather than `0.0`, and an exponent of 13 or more digits gives an
+  infinity or zero instead of hanging or trapping.
+- **`stream.forward_io` reports a stopped write.** It returns
+  `IoError.TimedOut` when a write to the destination passes its deadline
+  partway through an item, and `IoError.Cancelled` when the write is
+  cancelled. It used to return success. A destination that closes still ends
+  forwarding without an error.
+- **A QUIC send stopped by a deadline resets the stream.** A `send` or
+  `send_timeout` that a deadline or cancellation stops resets the stream's
+  send side. Later sends on that stream fail and the peer sees a reset. Open a
+  new stream to send again.
+- **`frames(stream.Lines {})` limits a line to 1 MiB.** A line longer than
+  1,048,576 bytes before its newline is `CodecError.FrameTooLarge`, whether
+  or not its newline has arrived. A longer line used to be accepted, and one
+  that never ended was buffered without limit. Use `LengthPrefixed` or your
+  own codec for longer records.
+
 #### Command line and packages
 
+- **Homebrew's `hew` installs finished releases only.** It used to follow
+  release candidates. To keep receiving them, run `brew uninstall hew` and
+  `brew install hew-lang/hew/hew-next`. `hew-stable` still works, with the same
+  releases as `hew`.
+- **`--locked` checks every local package and installed copy.** `hew build`,
+  `hew run` and `hew check` with `--locked` refuse a `hew.lock` whose local
+  packages no longer match their manifests, including a path dependency of a
+  path dependency that moved or changed its requirement. They used to build
+  with the packages the lock had linked. Run `hew pkg install` to update the
+  lock. `--locked` also checksums each registry package in `.hew/packages`
+  against `hew.lock` on every build, and installs again one that differs, so a
+  locked build reads each of those packages in full.
+- **Copied path dependencies refuse links.** On Windows, a path dependency
+  that Hew copies because a junction cannot reach it, on a network share or a
+  FAT or exFAT volume, may no longer hold a symbolic link or junction. The
+  copy used to follow the link; it is now refused, as `hew pkg publish`
+  refuses one. Replace the link with the files it points to.
 - **Commands moved.** The old spellings are refused, and exit with 2:
   - registry and package commands are under `hew pkg`: `hew pkg install`,
     `publish`, `native build`, `key generate`, `outdated`, `search`, `info`,
@@ -695,14 +839,17 @@ hosts and distributed peers.
   the diagnostics array of commands that print one. Match the code, not the
   text. A flag that does not parse keeps its `error: ...` line.
 - **Builds optimize by default.** `hew build`, `hew run`, `hew test` and
-  `hew run --watch` compile at `--opt-level 2`. Pass `-g` for a debugger or
-  `--opt-level 0` for the fastest compile. `[native]` C, C++ and assembly
+  `hew run --watch` compile at `--opt-level 2`. Pass `-g` to `hew build` or
+  `hew run` for a debugger, or `--opt-level 0` to any of them for the fastest
+  compile. `[native]` C, C++ and assembly
   sources follow the same level.
 - **Commands install missing dependencies.** `hew build`, `hew check`,
   `hew run` and `hew test` do what `hew pkg install` does when a dependency is
   missing or `hew.lock` is out of date, and can write `hew.lock` and
   `.hew/packages` or use the network. Pass `--locked` in CI to fail when
   `hew.lock` would change, or `--offline` to fail when the network is needed.
+  `--offline` alone can still write `hew.lock` and install local and cached
+  packages.
   Packages placed by hand still build without a `hew.lock` when they satisfy
   every requirement and Hew has never installed into that `.hew/packages`.
 - **`hew eval` keeps values and has no default time limit.** The prompt runs
@@ -757,6 +904,9 @@ hosts and distributed peers.
 
 #### Distributed peers
 
+- **0.15.0-rc1 and 0.15.0 nodes do not interoperate.** Final nodes refuse
+  service contracts that rc1 nodes admit, and metadata schema fingerprints
+  changed. Upgrade every rc1 node together.
 - **Wire protocol 15.** The distributed wire protocol moves from version 14 to
   15, and older peers are refused during the handshake: upgrade
   communicating nodes together, rebuild native and WASI programs and
@@ -865,6 +1015,27 @@ hosts and distributed peers.
   mutators take `*mut *mut` the owned handle and may replace it: use the
   updated handle after a successful call. Collection headers and the
   `HashSet` representation changed. Rebuild native packages and embedders.
+- **Sender snapshots.** C embedders that declare them update both the
+  declarations and the output storage. The output grows from a 24-byte caller
+  stamp to a 32-byte sender, the stamp followed by a metadata pointer, so a
+  caller that keeps the old allocation is written past its end.
+
+  ```c
+  typedef struct { uint64_t kind, identity_hi, identity_lo; } HewCallerStamp;
+  typedef struct { HewCallerStamp stamp; const void *metadata; } HewSender;
+
+  /* 0.14 */
+  void hew_local_sender(HewCallerStamp *out);
+  void hew_coro_state_sender(const void *state, HewCallerStamp *out);
+
+  /* 0.15 */
+  void hew_local_sender(HewSender *out);
+  void hew_coro_state_sender(const void *state, const void *metadata,
+                             HewSender *out);
+  ```
+
+  Pass `NULL` for `metadata` when there is none.
+
 - **Changed signatures.** Rebuild against the matching runtime:
   - `hew_actor_submit_native*`, `hew_actor_construct_native` (adds the
     waiter bound) and the sender, message, invocation, stream and timer
@@ -891,10 +1062,16 @@ hosts and distributed peers.
 
 #### Rust crates using Hew's libraries
 
+- **`hew-types`:** `service_contract::Payloads::name` is removed; a payload
+  type's contract name is its declaration name.
+- **`hew-codec`:** `contract::Member` equality compares `label`, and a
+  contract whose table has an empty or repeated member label is invalid.
 - **`hew-cabi`:** `HewManagedStorageVisitor` has new `leaf_edges` and
   `pending` fields; set them to `None` and null when you build a visitor. A
   visitor handed to `visit_value` still has everything below the slot
-  visited when the call returns.
+  visited when the call returns. `HewVec` adds an `owners` field, and
+  `hew_runtime`'s `HewLayoutHashMap` adds `owners` and `tombstones`; build
+  both through their constructors.
 - **`hew-auth`:** JWT errors carry `JwtErrorDetail` (`code`, `detail`), and
   validation returns the status with it. `WorkLimit::hash` and
   `WorkLimit::verify` return `Result<_, PasswordAuthError>`; a password
@@ -974,6 +1151,97 @@ hosts and distributed peers.
     `TraitObjectDetach`. `DestroyAction` replaces `PoolRelease` with
     `ChildrenRelease` and adds `EndHandle`, `SharedTraitObject` and
     `StartKeysRelease`.
+  - `hew_lexer`: `Token` adds `With` and `KeywordCategory` adds `Retired`.
+  - `hew_types::actor_protocol`: `MailboxContract` adds `Construction`, for
+    limits that the spawn supplies, and `Bounded` adds `waiters`.
+    `capacity()` returns `None` for a construction-time bound as well as for
+    an unbounded mailbox, and the default is now a bound of 1,024.
+    `ActorProtocolDescriptor` adds `service_contracts`, and
+    `ActorHandlerDescriptor` and `ActorHandlerSpec` rename `wire_identity` to
+    `wire_declaration`.
+  - `hew_runtime`: `ActorErrorRole` adds `Full` and `ExitReason` adds
+    `MetadataLimit`. `RequestKind` replaces `SendWait` and `SendDropNewest`
+    with `SendDeclared`. `EnvelopeFrame` adds `delivery`,
+    `ServiceOfferPayload` drops `handlers`, `HewExecutionContext` adds
+    `deferred_actor_stream` and `incoming`, and `ActorSnapshot` and
+    `hew_observe_protocol`'s `ActorInfo` add `activity`.
+  - `hew_parser::ast`: `Expr` replaces `Race` with `With`,
+    `OverflowFallback` drops `Block`, `SupervisorStrategy` drops
+    `SimpleOneForOne`, `TypeDecl` adds `is_open`, `ChildSpec` replaces
+    `is_pool` with `kind` and `has_template`, and `CallableCapabilities`
+    replaces `suspends` with `wait` and `send`.
+  - `hew_types`: `ActorMethodRefusal` drops `Race`; `Predicate` and `MarkerTrait` drop `Frozen`; `KnownDecl` adds
+    `IoError`, `OffloadError`, `Publication` and `Visibility`;
+    `ValueClass` adds `AffineHandle`; `DiagChannel` adds `Environment`;
+    `SealedFields` adds `MetadataKey` and `TraceIdentity`;
+    `BuiltinEnumPayload` adds `String`; `SendFact` drops
+    `DeferredToClosureFacts`; `VecMethod` adds `CursorRead`;
+    `VecUnsupported` replaces `FunctionGet` and `Layout` with
+    `CloneWithoutCopy`; `CallableCandidate` adds `SequenceItem`;
+    `CodecDirection` adds `MetaGet` and `MetaSet`; `Intrinsic` adds
+    `MathReplacesMin` and `MathReplacesMax`.
+  - `hew_types::runtime_call`: `RuntimeCallFamily` drops the `Vec*`,
+    `Node*` and supervisor pool members and adds `ActorSetStage`,
+    `ActorTrace` and `ChildrenLen`; `RuntimeCallAbiShape` drops
+    `VecBool`, `VecI32GetSet`, `VecLayout`, `VecOwned` and
+    `VecScalarDirect`; `RuntimeValueKind` drops `PoolMember`, `PoolView` and
+    `WhereisResult`; `ServiceOp` adds `Publish`, `Lookup` and
+    `ClosePublication`; `ServiceHandleKind` adds `Publication`; `TcpOp` adds
+    `ReadStream`.
+  - `hew_types` structs: `TypeCheckOutput` drops
+    `impl_method_declaration_ids`, `pool_accessor_sites` and
+    `race_operands` and adds `arithmetic_dispatch`, `children_sites`,
+    `generator_views`, `io_timeouts`, `metadata_keys`,
+    `moves_after_arguments`, `trait_qualified_calls` and
+    `unavailable_default_bodies`. `FnSig` adds `default_supertraits`,
+    `io_timeout` and `variadic`; `SupervisorRestartBudget` replaces
+    `window_secs` with `window_ns`; `ClosureCaptureFact` adds `taken`;
+    `Binding` and `OwnershipState` add `lent_places`; `SuspensionEffects`
+    adds `nonwaiting_generators`; `NormalizedProgram` drops `transitions`;
+    `DeclaredType` adds `is_std_handle`; `TraitObjectLayout` adds `shared`;
+    `DataTable` and `SerialLayout` add `open`, `reserved` and `version`, and
+    `hew_codec`'s `Table` adds `open` and its `property::Node` adds
+    `OpenVariant`.
+  - `hew_hir`: `HirExprKind` replaces `TaskRace` with `ChildrenOperation`,
+    `StartMember` and `With`; `HirSupervisorStrategy` drops
+    `SimpleOneForOne`; `HirSupervisorChild` replaces `is_pool` and
+    `pool_count` with `is_set` and `count`; `HirSupervisorDecl` replaces
+    `window_secs` with `window_ns`; `HirModule` replaces
+    `pool_accessor_sites` with `io_timeouts`; `HirExternFn` adds
+    `is_variadic`, `HirActorDecl` `mailbox_bounds`, `HirTypeDecl`
+    `open_wire`, `HirBlock` `continues` and `exit`, `HirBinaryStep`
+    `dispatch`, `HirLambdaCapture` `acquisition`, `HirBinding` and
+    `HirMatchArmBinding` `origin`, and `HirSourceFacts` `return_sites` and
+    `scope_exit_sites`. `BuiltinTy` adds `OptionalDuration`.
+  - `hew_sir`: `SemOpKind` drops `TaskRace`; `SemRestartStrategy` drops
+    `SimpleOneForOne`; `SirOwnershipError` and `SirDiagnosticKind` drop
+    `InvalidGeneratorSend`; `ManagedLayoutError` drops `MissingFacts`.
+    `SemActorHandler` drops `wire_identity`; `SemActor` adds `lambda_args`,
+    `mailbox_dynamic`, `mailbox_waiters`, `service_contract` and
+    `service_interface`; `SemSupervisor` replaces `window_secs` with
+    `window_ns` and `SemSupervisorChild` `pool_count` with `is_set` and
+    `count`; `SemModule` adds `clone_impls`, `nonwaiting_applications` and
+    `nonwaiting_generators`; `SemGenericTemplate` drops `send_parameters`;
+    `SemClosure` drops `generator_send_sites` and `locally_invoked`;
+    `LoweredModule` drops `generator_send_refusals`; `SirSourceRefusal`
+    drops `generator`; `SemDebugFacts` adds `checked_call_effects`,
+    `return_sites` and `scope_exit_sites`; `Binding` adds `origin`,
+    `ExternSignature` `c_variadic`, `ActorCallProtocol` `metadata`,
+    `CallableTargets` `application` and `SemVtable` `shared`.
+  - `hew_mir`: `PhysicalOp` drops `TaskRace`, `PhysicalOffload` adds `kind`
+    and `observes_deadline`, and `PhysicalVtable` adds `shared`.
+  - `hew_wasm::sandbox`: `RestartStrategy` drops `SimpleOneForOne`; `TrapName` adds `MetadataLimit`; `OffloadDetail`
+    replaces `function` with `endpoint` and adds `observes_deadline`;
+    `ServiceAcquireDetail` adds `operation`; `ManagedType` adds
+    `clone_impl`; `Actor` adds `mailbox_dynamic` and `mailbox_waiters`;
+    `ActorHandler` adds `stage`; `Vtable` adds `shared`; `Supervisor` drops
+    `max_restarts` and `window_secs`; `SupervisorChild` replaces `is_pool`
+    with `set_limit`.
+  - `hew_compile`: `FrontendOptions` adds `handler_order` and `import_dirs`,
+    `ImportResolutionContext` adds `import_dirs` and `live`'s `SourceView`
+    adds `label`. `hew_codegen_rs`'s `ExecutableOptions` replaces
+    `allow_parallel_object` with `link_units` and `reload`, and
+    `hew_pkg`'s `ManifestError` adds `Edit`.
 
 #### Sandbox and browser hosts
 
@@ -1347,7 +1615,7 @@ json`, the language server and the terminal header now report one code per
   `E_*` code and drop it from the message, and the terminal prints it as
   `error[E_ELEMENT_NO_COPY]` instead of `error: E_ELEMENT_NO_COPY: ...`.
   Scripts that match on `code` should match the `E_*` code. `hew explain
-  <CODE>` describes each code.
+<CODE>` describes each code.
 - **Compiler errors that reported a plain kind now have codes.** Type-checker
   and parser errors that printed as a bare `error:` and reported a CamelCase
   kind in JSON, the language server and the playground's `kind` field now

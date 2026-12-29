@@ -203,7 +203,7 @@ pub fn join(a: string, b: string) -> string {
         return b;
     }
     if rooted(b, windows) {
-        if windows && has_volume(a) && !b.starts_with("\\\\") && !b.starts_with("//") {
+        if windows && has_volume(a) {
             return a[0..volume_end(a)] + b;
         }
         return b;
@@ -412,12 +412,22 @@ fn ends_separator(p: string, windows: bool) -> bool {
     p.ends_with("/") || (windows && p.ends_with("\\"))
 }
 
+fn is_separator(ch: char, windows: bool) -> bool {
+    ch == '/' || (windows && ch == '\\')
+}
+
 fn rooted(p: string, windows: bool) -> bool {
     p.starts_with("/") || (windows && p.starts_with("\\"))
 }
 
 fn has_volume(p: string) -> bool {
-    has_drive(p) || p.starts_with("\\\\") || p.starts_with("//")
+    has_drive(p) || has_server(p)
+}
+
+/// Whether a Windows path starts with a server name, such as `\\server\share`.
+/// A longer run of separators is only a repeated root.
+fn has_server(p: string) -> bool {
+    p.len() > 2 && is_separator(p[0], true) && is_separator(p[1], true) && !is_separator(p[2], true)
 }
 
 fn has_drive(p: string) -> bool {
@@ -428,28 +438,19 @@ fn has_drive(p: string) -> bool {
 }
 
 fn first_separator_pos(p: string, start: i64, windows: bool) -> i64 {
-    let rest = p[start..p.len()];
-    let slash = match rest.find("/") {
-        .Some(index) => start + index,
-        .None => p.len(),
-    };
-    if windows {
-        let backslash = match rest.find("\\") {
-            .Some(index) => start + index,
-            .None => p.len(),
-        };
-        if backslash < slash {
-            return backslash;
+    for i in start..p.len() {
+        if is_separator(p[i], windows) {
+            return i;
         }
     }
-    slash
+    p.len()
 }
 
 fn volume_end(p: string) -> i64 {
     if has_drive(p) {
         return 2;
     }
-    if p.starts_with("\\\\") || p.starts_with("//") {
+    if has_server(p) {
         let server = first_separator_pos(p, 2, true);
         if server < p.len() {
             return first_separator_pos(p, server + 1, true);
@@ -461,7 +462,7 @@ fn volume_end(p: string) -> i64 {
 
 fn root_end(p: string, windows: bool) -> i64 {
     let volume = if windows { volume_end(p) } else { 0 };
-    if volume < p.len() && rooted(p[volume..p.len()], windows) {
+    if volume < p.len() && is_separator(p[volume], windows) {
         return volume + 1;
     }
     volume
@@ -470,7 +471,7 @@ fn root_end(p: string, windows: bool) -> i64 {
 fn strip_trailing_separator(p: string, windows: bool) -> string {
     let root = root_end(p, windows);
     var end = p.len();
-    while end > root && ends_separator(p[0..end], windows) {
+    while end > root && is_separator(p[end - 1], windows) {
         end -= 1;
     }
     if end == p.len() {
@@ -480,37 +481,26 @@ fn strip_trailing_separator(p: string, windows: bool) -> string {
 }
 
 fn last_separator_pos(s: string, windows: bool) -> i64 {
-    var last: i64 = -1;
-    var start: i64 = 0;
-    while start < s.len() {
-        let next = first_separator_pos(s, start, windows);
-        if next == s.len() {
-            break;
+    var i = s.len() - 1;
+    while i >= 0 {
+        if is_separator(s[i], windows) {
+            return i;
         }
-        last = next;
-        start = next + 1;
+        i -= 1;
     }
-    last
+    -1
 }
 
 /// Return the index of the last `.` in `s`, or `-1` if none.
 fn last_dot_pos(s: string) -> i64 {
-    let first = match s.find(".") {
-        .Some(i) => i,
-        .None => return -1,
-    };
-    var last = first;
-    var search_from = first + 1;
-    while search_from < s.len() {
-        let rest = s[search_from..s.len()];
-        let next = match rest.find(".") {
-            .Some(i) => i,
-            .None => return last,
-        };
-        last = search_from + next;
-        search_from = last + 1;
+    var i = s.len() - 1;
+    while i >= 0 {
+        if s[i] == '.' {
+            return i;
+        }
+        i -= 1;
     }
-    last
+    -1
 }
 
 // ── FFI bindings (host operations only) ────────────────────────

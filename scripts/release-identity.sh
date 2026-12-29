@@ -10,9 +10,10 @@
 #
 # The checked identities are the workspace version in Cargo.toml, the
 # hew-sandbox-vm and hew-wasm-host package versions, docs/syntax-data.json and
-# the curated notes at docs/releases/<tag>.md. Release validation runs this
-# before building and the release gate runs it on the release branch, so a
-# mismatch fails before a tag exists.
+# the curated notes at docs/releases/<tag>.md. changes/ must be empty, because
+# its entries belong in CHANGELOG.md and BREAKING.md by then. Release
+# validation runs this before building and the release gate runs it on the
+# release branch, so a mismatch fails before a tag exists.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -54,6 +55,15 @@ if [[ ! -s "docs/releases/${tag}.md" ]]; then
         echo "::warning::release notes docs/releases/${tag}.md are missing or empty" >&2
     else
         fail "release notes docs/releases/${tag}.md are missing or empty"
+    fi
+fi
+
+entries="$(find changes -name '*.md' ! -name README.md | sort)"
+if [[ -n "${entries}" ]]; then
+    if [[ "${RELEASE_NOTES_OPTIONAL:-}" == 1 ]]; then
+        echo "::warning::changes/ still has entries; a release runs 'make changes' first" >&2
+    else
+        fail "changes/ still has entries; run 'make changes' to move them into CHANGELOG.md and BREAKING.md: ${entries//$'\n'/ }"
     fi
 fi
 

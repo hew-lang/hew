@@ -1,0 +1,11 @@
+[[case]]
+id = "process-group"
+intent = "A child started in its own process group takes the processes it started with it, whether it is killed, exits by itself or is released."
+source = "cases/process-group.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+platforms = ["linux", "macos", "freebsd"]
+
+[case.expected]
+stdout = "killed group closed its output: true\nSignalled(9)\nExited(3)\ngroup ended with its leader: true\nrelease ended the group: true\n"
+exit = 0

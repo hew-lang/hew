@@ -131,7 +131,8 @@ published Hew release; nothing here pushes into them.
   `@hew-lang/tree-sitter-hew` to npmjs by trusted publishing behind its `npm`
   environment.
 - **homebrew-hew**: driven by `publish-homebrew` above; `update-formula.yml`
-  downloads the release archives and commits the formulae.
+  downloads the release archives and commits the formulae: `hew-next` for a
+  candidate, and `hew` and `hew-stable` too for a final release.
 - **playground-client and playground-sandbox**: publish their package archives
   as immutable GitHub Release assets, with checksum sidecars. The sandbox
   wrapper pins its compiler and VM dependencies; publish a matching wrapper
@@ -256,11 +257,10 @@ new language release or overwrite an existing immutable release.
 
 ## Prerequisites
 
-Use the repository's protected merge queue for integration. A conflicted pull
-request cannot produce a merge ref, so its `pull_request` workflow may never
-start; an empty or unrelated green check set is not a readiness result. Resolve
-the conflict and require the configured checks on the exact candidate and queue
-commit. Preserve a completed check's evidence while its inputs remain unchanged.
+A conflicted pull request cannot produce a merge ref, so its `pull_request`
+workflow may never start; an empty or unrelated green check set is not a
+readiness result. Resolve the conflict and require the configured checks on the
+exact candidate commit. Preserve a completed check's evidence while its inputs remain unchanged.
 
 - [ ] All release PRs merged to `main`
 - [ ] Required protected `main` checks pass; other results have been assessed
@@ -272,6 +272,7 @@ commit. Preserve a completed check's evidence while its inputs remain unchanged.
 - [ ] The Miri gap has been assessed where changed unsafe contracts need that
       evidence; retain applicable prior decisions otherwise
 - [ ] FreeBSD nightly is green or has a known-issue note (check [Actions → FreeBSD CI](https://github.com/hew-lang/hew/actions/workflows/freebsd.yml))
+- [ ] `make changes` has moved every entry out of `changes/`
 - [ ] CHANGELOG.md has either a populated `[Unreleased]` section or the dated
       `[X.Y.Z]` section for the intended release
 - [ ] Curated GitHub release notes are drafted at `docs/releases/vX.Y.Z.md`
@@ -284,6 +285,43 @@ commit. Preserve a completed check's evidence while its inputs remain unchanged.
 - [ ] `workspace.package.version` in `Cargo.toml`, `Cargo.lock`,
       `docs/syntax-data.json`, the intended changelog record, and
       `docs/releases/vX.Y.Z.md` all name the candidate that will be tagged
+
+## Fix branches: main stays open during a release
+
+Once a minor release has a published candidate, `main` moves on to the next
+minor and the release finishes on its own branch.
+
+1. Fold first. One pull request to `main` runs `make changes`, then moves the
+   `[Unreleased]` entries in `CHANGELOG.md` under the next candidate's heading
+   (for example `## [0.15.0-rc2]`) and the `## Unreleased` entries in
+   `BREAKING.md` into `## Hew X.Y.0`. It leaves `changes/` and `[Unreleased]`
+   empty for the next minor.
+2. Cut `vX.Y.Z-fixes` from that commit. Don't name it `release/**` or
+   `release-*`: every push to those runs the release gate, the release dry run
+   and complete CI.
+3. Fixes for the release open against `vX.Y.Z-fixes`, and their entries go
+   straight into `CHANGELOG.md` under the candidate's heading and into
+   `BREAKING.md`, not into `changes/`. The branch has no protection, so
+   merge only with a clean review and green complete CI on the exact head,
+   through `gh api -X PUT repos/hew-lang/hew/pulls/N/merge -f sha=<head>
+-f merge_method=squash`. Don't arm auto-merge there. After each merge, run
+   `gh workflow run ci.yml --ref vX.Y.Z-fixes` and treat a failure as a red
+   `main`: fix or revert it first.
+4. Bring the fixes back to `main` with a pull request from `vX.Y.Z-fixes`,
+   merged with a merge commit, never squashed, whenever it is convenient and
+   once more at the final. Nothing comes from `main` into the branch, except a
+   named fix taken by cherry-pick. `main` itself only has to be green when a
+   release is cut from it.
+5. Nightlies on `main` no longer cover the candidate. Run them on the
+   candidate commit:
+
+   ```bash
+   for wf in nightly-sanitizers nightly-macos-windows nightly-extras freebsd formal-verification; do
+     gh workflow run "$wf.yml" --ref vX.Y.Z-fixes
+   done
+   ```
+
+6. Each candidate is cut from the branch as `release/vX.Y.Z-rcN` (Phase 3).
 
 ## Phase 1 — Assemble the candidate
 
@@ -318,7 +356,7 @@ for `stable` symbols, and compare `WIRE_VERSION` in
 
 1. **In the PR:** describe the changed behaviour and migration. Use `#[non_exhaustive]` when an enum is designed for future extension; adding it to an existing exhaustive enum is itself a change that needs migration instructions.
 2. **In-tree callers:** update all tests, examples, probes, and docs in the same PR — never carry forward compatibility aliases. The break is immediate and clean.
-3. **CHANGELOG entry:** in the `[Unreleased]` section, add a `### Changed (breaking)` entry listing the affected module paths, the old shape, and the new shape with a one-line migration note. Example:
+3. **CHANGELOG entry:** in `changes/<topic>.md`, add a `### Changed (breaking)` entry listing the affected module paths, the old shape, and the new shape with a one-line migration note. Example:
 
    ```
    ### Changed (breaking)
@@ -327,8 +365,8 @@ for `stable` symbols, and compare `WIRE_VERSION` in
      The iterator still yields `char` values.
    ```
 
-4. **BREAKING.md entry:** add the change to the `## Unreleased` section at the
-   top of `BREAKING.md`, creating it if needed, under **Source changes**,
+4. **BREAKING.md entry:** add the change to `changes/<topic>.breaking.md`,
+   in the format of [changes/README.md](../changes/README.md), under **Source changes**,
    **Behaviour changes** or **Native, ABI and wire changes**. Write what the
    reader's code or script does differently and the exact change that
    migrates it, with a short example where one helps. `BREAKING.md` is the
@@ -353,6 +391,10 @@ for `stable` symbols, and compare `WIRE_VERSION` in
 # docs/syntax-data.json and generated editor/baseline files together (leave
 # CARGO_BUILD_TARGET unset so xtask-tool builds for the host target).
 scripts/bump-version.sh X.Y.Z
+
+# Move the entries in changes/ into CHANGELOG.md and BREAKING.md, and read
+# the result as one document: merge entries that describe the same change.
+make changes
 
 # Keep a fresh [Unreleased] heading and stamp its completed entries under the
 # dated [X.Y.Z] heading. Create docs/releases/vX.Y.Z.md at the same time.
@@ -412,14 +454,14 @@ and tests each packaged SDK. `.github/workflows/ci.yml` runs its complete
 suite, which qualifies Linux x86-64. `.github/workflows/release-gate.yml`
 checks the release identity and `make release-checks`, then runs:
 
-| Target / job    | Build scope                             | Test scope                                                         |
-| --------------- | --------------------------------------- | ------------------------------------------------------------------ |
-| Linux aarch64   | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                        |
-| macOS arm64     | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                        |
-| Windows x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance, installer, debugger   |
-| FreeBSD x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, acceptance, Hew suites                      |
-| FreeBSD aarch64 | hew-cli, hew-lib (cross, `release-lib`) | Emulated compile+run smoke test                                    |
-| Sanitizers      | Rust runtime (ASan, Linux x86_64)       | `make asan` (runs under `platforms=all`)                           |
+| Target / job    | Build scope                             | Test scope                                                       |
+| --------------- | --------------------------------------- | ---------------------------------------------------------------- |
+| Linux aarch64   | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                      |
+| macOS arm64     | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                      |
+| Windows x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance, installer, debugger |
+| FreeBSD x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, acceptance, Hew suites                    |
+| FreeBSD aarch64 | hew-cli, hew-lib (cross, `release-lib`) | Emulated compile+run smoke test                                  |
+| Sanitizers      | Rust runtime (ASan, Linux x86_64)       | `make asan` (runs under `platforms=all`)                         |
 
 Linux aarch64, macOS and Windows run `native-suites.yml`: one job builds the
 compiler, another the test programs, and every partition runs those files.
@@ -709,7 +751,8 @@ macOS release notes:
 <asset> --repo hew-lang/hew` passes for a downloaded archive
 - [ ] Download and smoke-test at least one platform archive
 - [ ] `docker run --rm ghcr.io/hew-lang/hew:<version> version` reports the tag
-- [ ] Homebrew formula updated: `brew install hew-lang/hew/hew`
+- [ ] Homebrew formula updated: `brew install hew-lang/hew/hew`, or
+      `hew-lang/hew/hew-next` for a candidate
 - [ ] The GitHub Release contains
       `hew-v<version>-reference-docs.tar.gz`, and docs.hew.sh shows that stable
       release after its publishing pipeline consumes the archive

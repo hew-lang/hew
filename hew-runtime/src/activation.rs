@@ -16,7 +16,7 @@ use std::sync::atomic::Ordering;
 #[cfg(test)]
 use crate::lifetime::poison_safe::PoisonSafe;
 #[cfg(test)]
-use crate::scheduler::{ActivationPreTerminalLockHook, SchedulerQueueHandoffHook};
+use crate::scheduler::{ActivationHook, SchedulerQueueHandoffHook};
 
 use crate::set_last_error;
 
@@ -1486,7 +1486,9 @@ impl Drop for ActivationMetricsGuard {
     fn drop(&mut self) {
         ACTIVATIONS_HERE.with(|here| here.set(here.get() - 1));
         ACTIVE_ACTIVATIONS.fetch_sub(1, Ordering::Relaxed);
-        ACTIVATIONS_COMPLETED.fetch_add(1, Ordering::Relaxed);
+        // Released after the turn published its actor's state: a waiter that
+        // acquires the new count in its stamp also reads that state.
+        ACTIVATIONS_COMPLETED.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -1564,7 +1566,7 @@ pub(crate) fn release_parked_ask_channel(a: &HewActor) {
 ///
 /// `actor` is owned by the calling activation frame, which holds the `Running`
 /// CAS, and its parked continuation just reported `Pending`.
-unsafe fn settle_pending_resume(actor: *mut HewActor) {
+pub(crate) unsafe fn settle_pending_resume(actor: *mut HewActor) {
     // SAFETY: caller owns `actor`.
     let a = unsafe { &*actor };
     let mailbox = a.mailbox.cast::<HewMailbox>();
@@ -1603,7 +1605,15 @@ unsafe fn settle_pending_resume(actor: *mut HewActor) {
             a.dispatch
                 .map_or(std::ptr::null(), |f| f as *const std::ffi::c_void),
         );
-        if crate::coro_exec::take_pending_wake(a)
+        // A stall's turn cancellation asked for while this resume ran found
+        // `Running` and woke nobody: its requester latched, then failed its
+        // own `Suspended -> Runnable`. This side publishes `Suspended`, then
+        // reads the latch, so one of the two requeues the actor. The resume
+        // that follows takes the cancellation, so this does not spin.
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if (crate::coro_exec::take_pending_wake(a)
+            // SAFETY: the activation keeps the mailbox live.
+            || unsafe { mailbox::mailbox_turn_cancel_pending(mailbox) })
             && a.actor_state
                 .compare_exchange(
                     HewActorState::Suspended as i32,
@@ -2098,7 +2108,7 @@ impl<'a> ActivationOwnership<'a> {
 impl Drop for ActivationOwnership<'_> {
     fn drop(&mut self) {
         #[cfg(test)]
-        run_activation_pre_terminal_lock_hook(self.actor);
+        run_activation_hook(&ACTIVATION_PRE_TERMINAL_LOCK_HOOK, self.actor);
 
         // The activation's lifetime reference outlives this guard, so the
         // allocation stays live past `dispatch_active = false` for the
@@ -2134,6 +2144,8 @@ impl Drop for ActivationOwnership<'_> {
                     // cleared flag also observes every write and queued-node
                     // retirement this activation made to the actor box.
                     self.actor.dispatch_active.store(false, Ordering::Release);
+                    #[cfg(test)]
+                    run_activation_hook(&ACTIVATION_RELEASED_HOOK, self.actor);
                 },
             );
         }
@@ -2438,8 +2450,8 @@ fn run_enqueue_resume_cas_fail_hook(actor: *mut HewActor) {
     }
 }
 #[cfg(test)]
-pub(crate) fn run_activation_pre_terminal_lock_hook(actor: &HewActor) {
-    let rendezvous = ACTIVATION_PRE_TERMINAL_LOCK_HOOK.access(|hook| {
+pub(crate) fn run_activation_hook(slot: &PoisonSafe<Option<ActivationHook>>, actor: &HewActor) {
+    let rendezvous = slot.access(|hook| {
         hook.as_ref().and_then(|(actor_id, entered, release)| {
             (*actor_id == actor.id).then(|| (entered.clone(), release.clone()))
         })
@@ -2479,6 +2491,10 @@ pub(crate) static ACTIVATE_PRE_CLAIM_HOOK: PoisonSafe<Option<SchedulerQueueHando
 pub(crate) static ACTIVATE_CLAIM_BUSY_HOOK: PoisonSafe<Option<SchedulerQueueHandoffHook>> =
     PoisonSafe::new(None);
 #[cfg(test)]
-pub(crate) static ACTIVATION_PRE_TERMINAL_LOCK_HOOK: PoisonSafe<
-    Option<ActivationPreTerminalLockHook>,
-> = PoisonSafe::new(None);
+pub(crate) static ACTIVATION_PRE_TERMINAL_LOCK_HOOK: PoisonSafe<Option<ActivationHook>> =
+    PoisonSafe::new(None);
+/// Rendezvous after an activation clears `dispatch_active`, while it still
+/// holds the mailbox's terminal-reclaim lock.
+#[cfg(test)]
+pub(crate) static ACTIVATION_RELEASED_HOOK: PoisonSafe<Option<ActivationHook>> =
+    PoisonSafe::new(None);

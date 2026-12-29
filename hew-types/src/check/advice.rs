@@ -20,8 +20,11 @@ pub(super) fn foreign_method_advice(receiver: &Ty, method: &str) -> Option<&'sta
     ) {
         return Some("put the value into text with `f\"{value}\"`");
     }
-    if receiver.as_option().is_some() || receiver.as_result().is_some() {
+    if receiver.as_option().is_some() {
         return option_advice(method);
+    }
+    if receiver.as_result().is_some() {
+        return result_advice(method);
     }
     match receiver {
         Ty::String => string_advice(method),
@@ -43,6 +46,23 @@ fn option_advice(method: &str) -> Option<&'static str> {
             "`??` supplies a default, as in `value ?? 0`"
         }
         "unwrap_or_else" => "`??` supplies a default and runs its right side only when needed",
+        _ => return None,
+    })
+}
+
+/// How to replace a failed `Result` with a value; `??` takes only an `Option`.
+pub(super) const RESULT_DEFAULT: &str =
+    "`handle` supplies a default for a failed `Result`, as in `value handle _ { fallback }`";
+
+pub(super) const RESULT_RECOVERY: &str =
+    "use `handle` to recover, with the error in hand, as in `value handle error { fallback }`";
+
+fn result_advice(method: &str) -> Option<&'static str> {
+    Some(match method {
+        "unwrap_or" | "getOrElse" | "or_default" | "unwrap_or_default" => RESULT_DEFAULT,
+        "unwrap_or_else" => {
+            "`handle` runs its block only on failure, as in `value handle error { fallback }`"
+        }
         _ => return None,
     })
 }
@@ -144,14 +164,16 @@ impl Checker {
         let refused = &self.refused_import_names;
         self.errors.retain(|error| {
             let undefined = match error.kind {
-                TypeErrorKind::UndefinedFunction => "undefined function",
-                TypeErrorKind::UndefinedVariable => "undefined variable",
-                TypeErrorKind::UndefinedType => "unknown type",
+                TypeErrorKind::UndefinedFunction => &["undefined function"][..],
+                TypeErrorKind::UndefinedVariable => &["undefined variable"],
+                TypeErrorKind::UndefinedType => &["unknown type", "undefined type"],
                 _ => return true,
             };
             !refused.iter().any(|(module, name)| {
                 *module == error.source_module
-                    && (error.message == format!("{undefined} `{name}`")
+                    && (undefined
+                        .iter()
+                        .any(|undefined| error.message == format!("{undefined} `{name}`"))
                         || error
                             .message
                             .starts_with(&format!("type `{name}` is not in scope")))
@@ -187,6 +209,7 @@ impl Checker {
                     | TypeErrorKind::UndefinedVariable
                     | TypeErrorKind::UndefinedType
                     | TypeErrorKind::UnresolvedImport
+                    | TypeErrorKind::ImportBindingCollision
                     | TypeErrorKind::PathMemberNotFound
                     | TypeErrorKind::VisibilityViolationPrivate { .. }
                     | TypeErrorKind::VisibilityViolationPackage { .. }

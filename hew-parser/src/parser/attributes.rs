@@ -90,9 +90,7 @@ fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
 
     Some(match name {
         "open" => &[EnumDecl],
-        "repr" | "resource" | "linear" | "opaque" | "json" | "yaml" | "deprecated" => {
-            &[TypeDecl, EnumDecl]
-        }
+        "repr" | "resource" | "linear" | "opaque" | "json" | "yaml" => &[TypeDecl, EnumDecl],
         "wire" => &[
             TypeDecl,
             EnumDecl,
@@ -164,7 +162,7 @@ impl Parser<'_> {
             | "resource" | "linear" | "opaque" | "open" | "intercept" => {
                 (argument_count == 0, "remove the arguments")
             }
-            "ignore" | "should_panic" | "deprecated" => (
+            "ignore" | "should_panic" => (
                 argument_count <= 1 && quoted_arguments,
                 "use no argument or one quoted string, such as (\"reason\")",
             ),
@@ -255,31 +253,8 @@ impl Parser<'_> {
                 "ignore" | "should_panic" | "real_time" | "timeout"
             ) || (attr.name == "serial" && position == AttrPosition::FreeFn);
             let legal = in_table && (!requires_test || has_test);
-            if legal
-                && attr.name == "wire"
-                && position != AttrPosition::InterfaceDecl
-                && attr
-                    .args
-                    .iter()
-                    .any(|arg| matches!(arg, AttributeArg::KeyValue { key, .. } if key == "owner"))
-            {
-                self.error_at_with_kind_and_hint(
-                    "a wire owner belongs on an interface declaration".into(),
-                    attr.span.clone(),
-                    "move the owner to the interface",
-                    ParseDiagnosticKind::AttributeArgument,
-                );
-            } else if legal
-                && attr.name == "wire"
-                && position == AttrPosition::ActorReceiveFn
-                && !attr.args.is_empty()
-            {
-                self.error_at_with_kind_and_hint(
-                    "invalid arguments for `#[wire]` [E_ATTRIBUTE_ARGUMENT]".into(),
-                    attr.span.clone(),
-                    "remove the arguments; #[wire] on a receive fn takes no arguments",
-                    ParseDiagnosticKind::AttributeArgument,
-                );
+            if legal && attr.name == "wire" {
+                self.validate_wire_arguments(attr, position);
             }
             if legal && attr.name == "serial" {
                 match position {
@@ -299,6 +274,40 @@ impl Parser<'_> {
                 self.reject_attribute_position(attr);
             }
         }
+    }
+
+    fn validate_wire_arguments(&mut self, attr: &Attribute, position: AttrPosition) {
+        let is_owner = |arg: &AttributeArg| matches!(arg, AttributeArg::KeyValue { key, .. } if key == "owner");
+        let (message, hint) = match position {
+            AttrPosition::InterfaceDecl => return,
+            _ if attr.args.iter().any(is_owner) => (
+                "a wire owner belongs on an interface declaration",
+                "move the owner to the interface",
+            ),
+            _ if attr.args.is_empty() => return,
+            AttrPosition::ActorReceiveFn => (
+                "invalid arguments for `#[wire]` [E_ATTRIBUTE_ARGUMENT]",
+                "remove the arguments; #[wire] on a receive fn takes no arguments",
+            ),
+            _ if matches!(
+                attr.args.as_slice(),
+                [AttributeArg::KeyValue { key, value }]
+                    if key == "version" && value.parse::<u32>().is_ok()
+            ) =>
+            {
+                return
+            }
+            _ => (
+                "invalid arguments for `#[wire]` [E_ATTRIBUTE_ARGUMENT]",
+                "use #[wire] or #[wire(version = N)]",
+            ),
+        };
+        self.error_at_with_kind_and_hint(
+            message.into(),
+            attr.span.clone(),
+            hint,
+            ParseDiagnosticKind::AttributeArgument,
+        );
     }
 
     fn reject_attribute_position(&mut self, attr: &Attribute) {
@@ -425,18 +434,16 @@ mod tests {
             !super::is_builtin_attribute("returns_receiver"),
             "retired `#[returns_receiver]` must no longer be a built-in attribute"
         );
+        assert!(!super::is_builtin_attribute("deprecated"));
     }
 
     #[test]
-    fn zero_arg_and_deprecated_attributes_validate_arguments() {
+    fn zero_arg_attributes_validate_arguments() {
         for valid in [
             "#[resource] type Handle {}",
             "#[linear] type Ticket {}",
             "#[opaque] type Blob {}",
             "actor Guard { #[intercept] fn around() {} }",
-            "#[deprecated] type Old { x: i64; }",
-            "#[deprecated(\"use New\")] type Old { x: i64; }",
-            "#[deprecated(r\"use New\")] type Old { x: i64; }",
         ] {
             let parsed = parse(valid);
             assert!(parsed.errors.is_empty(), "{valid}: {:?}", parsed.errors);
@@ -450,11 +457,9 @@ mod tests {
             "#[opaque(1)] type Blob {}",
             "#[opaque(raw)] type Blob {}",
             "actor Guard { #[intercept(1)] fn around() {} }",
-            "#[deprecated(reason)] type Old { x: i64; }",
-            "#[deprecated(1)] type Old { x: i64; }",
-            "#[deprecated(\"a\", \"b\")] type Old { x: i64; }",
-            "#[deprecated(since = \"1.0\")] type Old { x: i64; }",
             "actor Worker { #[wire(version = 2)] receive fn work() {} }",
+            "#[wire(version = 2, min_version = 1)] type Old { x: i64; }",
+            "#[wire(version = next)] enum Old { A; }",
         ] {
             let parsed = parse(invalid);
             assert!(

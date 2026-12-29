@@ -1,0 +1,22 @@
+[[case]]
+id = "clone-last-use-handover"
+intent = "A last use that hands a value holding an Rc to a consume parameter, a collection, a match on its enum variant or the same variable moves it without a Clone; a copy the body binds stays a holder."
+source = "cases/clone-last-use-handover.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+len 3 rc 4
+moved 9 rc 5
+pushed 1 rc 6
+consumed 2
+pushed holder 2
+bound holder 4
+match slot 2
+match option 2
+match literal 2
+after match 1
+"""
+exit = 0

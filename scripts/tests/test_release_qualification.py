@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -54,22 +53,6 @@ class QualificationInputs(unittest.TestCase):
                     self.assertEqual(
                         run.returncode == 0, result == "success", run.stderr
                     )
-
-    def test_freebsd_amd64_packaging_matches_qualified_memory(self) -> None:
-        def guest_memory(workflow: str, job: str) -> int:
-            content = workflow.split(f"\n  {job}:\n", 1)[1]
-            content = re.split(r"^  \S", content, maxsplit=1, flags=re.MULTILINE)[0]
-            for line in content.splitlines():
-                if line.strip().startswith("mem:"):
-                    return int(line.split()[1])
-            self.fail(f"Missing VM memory for {job}")
-
-        packaging = (ROOT / ".github/workflows/release.yml").read_text()
-        suites = (ROOT / ".github/workflows/freebsd-suites.yml").read_text()
-        self.assertEqual(
-            guest_memory(packaging, "build-freebsd"),
-            guest_memory(suites, "build-and-test"),
-        )
 
     def resolve(
         self, source: str = "", platforms: str = ""
@@ -302,6 +285,7 @@ class CandidateGuards(unittest.TestCase):
             "hew-wasm-host/package.json": '{"version":"1.2.3"}\n',
             "docs/syntax-data.json": '{"version":"1.2.3"}\n',
             "docs/releases/v1.2.3.md": "Release notes\n",
+            "changes/README.md": "# Change entries\n",
             "BREAKING.md": "# Breaking changes\n\n## Hew 1.2.3\n\nNo breaking changes.\n",
         }
         for name, content in files.items():
@@ -401,6 +385,15 @@ class CandidateGuards(unittest.TestCase):
             text=True,
             capture_output=True,
         )
+
+    def test_identity_refuses_uncollected_change_entries(self) -> None:
+        (self.repo / "changes/format.md").write_text("### Fixed\n\n- One.\n")
+        released = "## Hew 1.2.3\n"
+        result = self.release_identity(released)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("changes/format.md", result.stderr)
+        result = self.release_identity(released, RELEASE_NOTES_OPTIONAL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_identity_requires_a_breaking_changes_section(self) -> None:
         result = self.release_identity("# Breaking changes\n\n## Hew 1.2.2\n")

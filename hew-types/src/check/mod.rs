@@ -3217,6 +3217,8 @@ impl Checker {
             annotation_types: self.annotation_types.clone(),
             interpolation_display_types: self.interpolation_display_types.clone(),
             unrendered_assertion_operands: self.unrendered_assertion_operands.clone(),
+            structurally_rendered: self.structurally_rendered.clone(),
+            structural_render_visits: self.structural_render_visits,
             unbounded_stops: self.unbounded_stops.clone(),
             user_comparison_dispatch: self.user_comparison_dispatch.clone(),
             arithmetic_dispatch: self.arithmetic_dispatch.clone(),
@@ -3311,6 +3313,7 @@ impl Checker {
             supervisor_restart_budgets: self.supervisor_restart_budgets.clone(),
             supervisor_child_edges: self.supervisor_child_edges.clone(),
             named_argument_calls: self.named_argument_calls.clone(),
+            argument_labels: self.argument_labels.clone(),
             effect_graph: self.effect_graph.clone(),
             direct_call_targets: self.direct_call_targets.clone(),
             indirect_call_candidates: self.indirect_call_candidates.clone(),
@@ -3390,7 +3393,7 @@ impl Checker {
             conformance: self.conformance.clone(),
             provisional_trait_proofs: 0,
             trait_proof_limit_reached: self.trait_proof_limit_reached,
-            assumed_clones: None,
+            assumed_facts: None,
             trait_proof_site: self.trait_proof_site.clone(),
             source_impl_declarations: self.source_impl_declarations.clone(),
             rejected_impl_declarations: self.rejected_impl_declarations.clone(),
@@ -4261,6 +4264,18 @@ impl Checker {
             self.check_machine_payloads(&normalized.payloads, &resolved_expr_types);
         }
         self.finalize_generic_requirements();
+        // A slot whose method has no implementation at this instance was
+        // assumed to wait. The unmet bound is the whole story there.
+        let unmet: HashSet<_> = self
+            .errors
+            .iter()
+            .filter(|error| error.kind == TypeErrorKind::BoundsNotSatisfied)
+            .map(|error| (error.source_module.clone(), error.span.clone()))
+            .collect();
+        self.errors.retain(|error| {
+            !error.message.starts_with("E_DYN_SLOT_SUSPENDS")
+                || !unmet.contains(&(error.source_module.clone(), error.span.clone()))
+        });
         // Different calls can instantiate the same invalid payload. Report
         // each distinct declaration error once at its authored field.
         if normalized_program
@@ -4589,6 +4604,7 @@ impl Checker {
             defs,
             resolutions,
             shorthand_field_labels,
+            argument_labels: std::mem::take(&mut self.argument_labels),
             authored_declarations,
             contexts,
             c_abi: std::mem::take(&mut self.c_abi),

@@ -1,0 +1,24 @@
+// The peer never reads, so a 16 MiB item overflows the loopback buffers and
+// its write passes the 100 ms deadline partway. `forward` reports that
+// instead of returning success.
+import std.fs;
+import std.net;
+import std.stream;
+
+fn main() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let conn = net.connect(f"127.0.0.1:{listener.local_port()}").expect("connect");
+    let peer = listener.accept().expect("accept");
+    conn.set_write_timeout(100ms).expect("write timeout");
+    let (input, output) = conn.split();
+    let (tx, source): (Sink<Result<bytes, fs.IoError>>, Stream<Result<bytes, fs.IoError>>) = stream.pipe(1).expect("pipe");
+    tx.send(.Ok("0123456789abcdef".repeat(1024 * 1024).to_bytes())).expect("queue");
+    tx.close();
+    match stream.forward(source, output) {
+        .Ok(()) => println("forwarded"),
+        .Err(error) => println(f"forward failed: {error}"),
+    }
+    peer.close();
+    input.close();
+    listener.close();
+}

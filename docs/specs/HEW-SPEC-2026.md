@@ -14,11 +14,20 @@ the actors that crash. Its design rests on five pillars:
 Section 1 states the tenets these pillars commit to; the rest of the
 specification is held to them.
 
-This document is the **normative specification for edition 2026**. It
-covers goals, core semantics, type/effects model, module and trait systems,
-memory management, `machine` types, runtime state machines, compilation
-model, and an EBNF grammar sufficient to implement a working compiler and
-runtime.
+This document is the **normative specification of the core language** for
+edition 2026: goals, core semantics, the type and effect model, modules and
+traits, memory management, `machine` types, supervision, wire contracts, the
+compilation and runtime models, and an EBNF grammar sufficient to implement a
+working compiler and runtime.
+
+Two companion specifications have versions of their own:
+
+- The [standard library specification](HEW-STD-SPEC.md) covers the modules
+  under `std/`. Its version is the Hew release that ships it. "Std spec §N"
+  below refers to it.
+- The [cluster mesh specification](HEW-DIST-SPEC.md) covers nodes, membership,
+  publication, lookup and calls between nodes. Its version is the protocol
+  version nodes negotiate. "HEW-DIST-SPEC §N" below refers to it.
 
 ### Editions and release alignment
 
@@ -644,25 +653,6 @@ handler without `fails` cannot produce that variant. A terminal destination
 reports a lifecycle failure, never a successful no-op. Capacity and overflow
 policy do not change these result types (§6).
 
-**Current implementation limitations (informative).**
-
-The following are gaps in the current native cutover, not alternative
-language contracts:
-
-- There is no abandon or unjoin primitive. `fork orders.log(line)` without a
-  later `await` is the one-shot send, and it still joins at the enclosing
-  scope's exit like every fork. Whether Hew needs a true fire-and-forget send
-  is an open question: it would make resources, cleanup and control flow less
-  deterministic, and nothing in this specification promises it.
-- Native supervision supports declared children and pools of them, with a checked
-  runtime `count:` expression.
-- Resource-close checking covers inherent methods; trait-method checking has
-  not yet established the same blanket close rule in every form (§3.7.8).
-- Captured WASI execution can still expose an internal trap tag as its exit
-  status. This does not change the exit-1 rule for unrecovered faults (§5.8).
-
-These limitations do not establish sandbox or cross-platform execution parity.
-
 **Actor instantiation:**
 
 Actors are instantiated with `spawn`. Like a record literal, a spawn names its keys in braces: the actor's state fields that `init` does not initialize, then its `init` parameters.
@@ -1131,11 +1121,15 @@ returns through these layers in reverse order. A member of a `children` set
 layers execute within the receiving actor's turn. Refusal skips all inner
 layers.
 
-A refused completion call returns `Err(ActorError.Refused)` without crashing
-the actor. Its `outcome()` is `CallOutcome.Ran`: the refusing interceptor and
-any outer layers ran, so their effects may have happened (§2.1.1). Mailbox acceptance remains an admission result; a later refusal
-emits an `actor.delivery_refused` event and warning containing the reason.
-A refused stream start delivers one `Err(ActorError.Refused)` followed by
+A refused completion call returns `Err(ActorError.Refused(reason))` without
+crashing the actor. `reason` is the string given to `call.refuse`, shortened to
+4,096 bytes with ` [truncated]` at its end when it is longer. Callers on other
+nodes receive it too, so it should say nothing they may not learn. The error's
+`outcome()` is `CallOutcome.Ran`: the refusing interceptor and any outer layers
+ran, so their effects may have happened (§2.1.1). Mailbox acceptance remains an
+admission result; a later refusal emits an `actor.delivery_refused` event and
+warning containing the reason.
+A refused stream start delivers one `Err(ActorError.Refused(reason))` followed by
 end-of-stream and leaves the producer actor alive. A panic before or
 after `proceed()` follows ordinary actor fault and supervision rules.
 
@@ -1192,7 +1186,8 @@ values and typed values retained by tasks, generators and streams. Collection
 storage is charged by retained capacity, using compiler-defined payload sizes
 that are the same on native and browser execution. Primitive stack locals and
 runtime, allocator and foreign-resource bookkeeping are outside this budget.
-Use host process isolation for a total process memory limit.
+Use host process isolation for a total process memory limit. `#[max_heap]` is
+experimental (§1.2).
 
 Aliases within one actor share a backing-storage charge. If several actors
 retain the same immutable backing, each actor pays for it. Suspended frames
@@ -1729,7 +1724,9 @@ spread operand's length is a run-time value.
 In a record literal, `..base` supplies every field the literal does not name.
 `base` has the literal's own type, a literal takes at most one base, and a
 named field takes precedence over the base regardless of where the base
-appears in the field list. The base written first is the taught spelling:
+appears in the field list. The base is evaluated first, before the fields,
+wherever it appears (§12.11). The base written first is the taught spelling,
+and `hew fmt` writes it there:
 
 ```hew
 type Point {
@@ -1852,12 +1849,12 @@ An open enum needs no catch-all variant of its own: the `_` arm is the
 catch-all, so an open enum does not declare an `Other` variant that overlaps
 future ones. On the wire, an open `#[wire]` enum decodes a tag it does not know
 into a built-in unknown-variant value that a wildcard or binding matches
-(§7.3.1.3). A closed enum refuses an unknown tag.
+(§7.1). A closed enum refuses an unknown tag.
 
-The standard library's open enums include `TrapKind`, `CrashKind`,
+The open enums that programs meet most include `TrapKind`, `CrashKind`,
 `ActorError`, `SendError`, `OffloadError`, `StartError<A>`, `LookupError`,
-`RegisterError`, `LinkError`, `NodeError`, `IoError` and the transport error
-enums. Its closed enums include `DownReason`, `CrashAction`, `LinkPartition`
+`PublishError`, `LinkError`, `NodeError`, `IoError` and the transport error
+enums. The closed ones include `DownReason`, `CrashAction`, `LinkPartition`
 and `CallOutcome`: they are the lifecycle model, and a new variant there is a
 change to the model that every match must see.
 
@@ -1946,25 +1943,8 @@ count; a buffer with one holder is written directly, and a shared one is
 detached first (§3.4.3). These writes are refused on a `let` binding, as every
 place write is.
 
-`HashMap.update(key, f)` takes `f: fn(consume V) -> V`. It moves the entry's
-value into `f` and stores the result back, so `f` receives a value no one else
-holds and may change it in place:
-
-```hew,ignore
-var index: HashMap<string, Vec<i64>> = HashMap.new();
-index.insert("even", Vec.new());
-let _ = index.update("even", |consume list| {
-    var grown = list;   // takes the only reference; no copy
-    grown.push(2);
-    grown
-});
-```
-
-`update` requires `V: Clone` and returns `Option<V>`. If the key is absent,
-it returns `.None` without calling `f`. On success it keeps the replacement
-in the map and returns `.Some` of the replacement. A failure before ownership
-passes to `f` leaves the map unchanged. If `f` faults after taking the value,
-the key is absent when the caller recovers (D661).
+`HashMap.update(key, f)` changes one entry in place through a function (std spec
+§3.2).
 
 A vector can own elements that have no copy operation, including generators.
 `push` and `set` copy copyable elements and consume non-copyable elements.
@@ -2116,73 +2096,58 @@ fn main() {
 }
 ```
 
-**Methods on `bytes`:**
+The methods of `bytes` are listed in std spec §3.4.
 
-| Method | Signature | Description |
-| --- | --- | --- |
-| `bytes.new()` | `() -> bytes` | An empty buffer |
-| `.len()` | `() -> i64` | Number of bytes |
-| `.is_empty()` | `() -> bool` | True if `len()` is 0 |
-| `.get(i)` | `(i64) -> Option<u8>` | Byte at index `i`; `None` out of range |
-| `.contains(b)` | `(u8) -> bool` | True if the buffer holds the byte `b` |
-| `.starts_with(p)` | `(bytes) -> bool` | True if the buffer begins with the run `p` |
-| `.ends_with(s)` | `(bytes) -> bool` | True if the buffer ends with the run `s` |
-| `.push(b)` | `(u8) -> ()` | Append one byte |
-| `.pop()` | `() -> Option<u8>` | Remove and return the last byte; `None` when empty |
-| `.set(i, b)` | `(i64, u8) -> ()` | Overwrite the byte at index `i`; faults out of range |
-| `.append(other)` | `(bytes) -> ()` | Append a copy of `other` |
-| `.clear()` | `() -> ()` | Remove every byte |
-
-Decode text with `std.encoding.utf8.decode`, which returns a `Result`, or
-`decode_lossy`, which replaces invalid sequences with U+FFFD.
-
-`bytes` is an owned heap type and follows the same ownership rules as `Vec<T>` — it is automatically freed when it goes out of scope. It satisfies `Send`. At the runtime level, owned `bytes` values are treated as **immutable-shareable**: the runtime alias-shares them by refcount retain rather than deep-copying on send. A COW write-barrier (`ensure_unique`) forks the backing buffer before any in-place mutation when the refcount is greater than one, so actor isolation is preserved even when two actors hold retained references to the same buffer. The C layout of a `bytes` value at a foreign call is in §3.9.3.
+`bytes` is an owned heap type and follows the same ownership rules as
+`Vec<T>`: it is freed when it goes out of scope. It satisfies `Send`. A send
+shares the buffer by reference count, and a write to a shared buffer detaches
+it first, so actors stay isolated even when two of them hold the same buffer.
+The C layout of a `bytes` value at a foreign call is in §3.9.3.
 
 ### 3.4 Ownership and References
 
-**Design Decision: No Intra-Actor Borrow Checker**
-
-Hew does **not** have a borrow checker within an actor. This is a deliberate design choice, not a simplification to be added later.
+Hew has no borrow checker within an actor and no lifetime annotations. This is
+a deliberate design choice.
 
 #### 3.4.1 Rationale
 
-The Rust borrow checker exists to prevent data races in concurrent code. Data races require:
+A data race needs two threads that access the same memory, at least one of them
+writing, with no synchronization. An actor is single-threaded and processes one
+message at a time, so aliasing inside it cannot cause a race and mutation
+through its `var` state stays serialized. Safety is enforced where it matters,
+at the actor boundary.
 
-1. Two or more threads accessing the same memory
-2. At least one thread writing
-3. No synchronization
+#### 3.4.2 Within an actor and across the boundary
 
-In Hew, actors are **single-threaded** and process **one message at a time**. This means:
+Within an actor, passing a value to a function borrows it unless the parameter
+is `consume`, so the binding stays valid. A second binding of a value-category
+type is a copy, not an alias (§3.4.3). There is no way to obtain two mutable
+names for one value, so the question of aliased mutation does not arise.
+Consuming calls and live collection loans still enforce ownership boundaries:
+the compiler infers local loans and enforces their lifetime.
 
-- There is only ever one thread of execution within an actor
-- Mutable aliasing cannot cause data races
-- Mutation through an actor's `var` state remains serialized
+```hew
+fn process(items: Vec<i64>) {
+    let _ = items.len();
+}
 
-Therefore, within an actor, values behave like a normal single-threaded
-language (Python, JavaScript, single-threaded C). Actor state can be updated
-through `var` bindings without reference or lifetime annotations.
+actor Example {
+    var data: Vec<i64> = Vec.new();
 
-#### 3.4.2 Comparison to Other Languages
+    receive fn demo(incoming: Vec<i64>) {
+        data.push(1);                    // the actor's own state
+        var scratch: Vec<i64> = Vec.new();
+        scratch.push(3);                 // a `var` local; a `let` local cannot (§3.2)
+        process(incoming);
+        process(incoming);               // calls borrow, they do not consume
+    }
+}
+```
 
-| Language         | Approach                                                   | Why                                            |
-| ---------------- | ---------------------------------------------------------- | ---------------------------------------------- |
-| **Rust**         | Full borrow checker everywhere                             | Prevents races in arbitrary threaded code      |
-| **Pony**         | Capability system (iso, ref, val, etc.)                    | Fine-grained control for lock-free concurrency |
-| **Swift actors** | No borrow checker within actor, `Sendable` for cross-actor | Same rationale as Hew                          |
-| **Hew**          | No borrow checker within actor, `Send` for cross-actor     | Single-threaded actors make it unnecessary     |
-
-Rust's approach is overkill for single-threaded code. Pony's capability system is powerful but adds complexity that provides no benefit when each actor is single-threaded. Hew follows Swift's pragmatic approach: enforce safety only where it matters (actor boundaries).
-
-##### Hew vs Rust Ownership
-
-| Scenario                         | Rust                             | Hew                               |
-| -------------------------------- | -------------------------------- | --------------------------------- |
-| Aliasing mutable data            | `&mut` exclusivity is checked    | Value/COW semantics; no refs      |
-| Send non-Send across threads     | ❌ Compile error                 | ❌ Compile error (actor boundary) |
-| Borrow checker overhead          | Always on                        | No ordinary borrow checker        |
-| Lifetime annotations             | Required                         | Never needed                      |
-| Passing state to a helper fn     | Reference rules may be required  | Ordinary value parameter          |
-| Keeping state-derived local data | Lifetime constraints may apply   | Owned/inferred value              |
+Across actors nothing is aliased. A message carries a snapshot or moves an
+owner (§3.4.4). Sending a value, or capturing one in a lambda actor, that is
+not `Send` (`Rc<T>`, `Weak<T>`, a raw handle or any type containing one) is a
+compile error, never a silent copy.
 
 #### 3.4.3 Binding vs. Ownership
 
@@ -2243,32 +2208,39 @@ the program's back; a persistent collection that stays cheap while many
 versions of it are alive is an explicit standard-library or package type. The
 cost of each operation is stated in §1.3.
 
-**Parameter passing (normative).** On a direct call of a named function,
-method or receive handler, the compiler infers for each parameter of ordinary
-data whether the callee borrows the argument or receives the caller's
-reference. At the caller's last use of a value, an argument for a parameter
-that the callee changes, stores or returns hands its reference over, so
-`v = add(v, x)` writes in place inside `add` when `v` was unique, exactly as a
-`consume` parameter would. Inference never lends a value that escapes the call:
-a parameter the callee stores, returns, captures or sends receives a reference
-of its own. The inferred convention changes cost only. A parameter whose type
-runs an authored `Clone` when copied, directly or through a field, variant,
-tuple or array element or closure capture, keeps its declared convention, so
-the `Clone` runs exactly where the body copies; declare it `consume` to take
-the caller's value instead. A receive handler already owns the copy of the
-message it was sent, so its body moves its parameters without a `Clone`;
-sending a value the caller keeps runs that `Clone` once, at the send. For
-such a type the in-place `v = add(v, x)` above therefore holds only when the
-parameter is declared `consume`; a borrowed one copies on every call. This
+**Parameter passing (normative).** On a direct call of a named function, method
+or receive handler, the compiler infers for each parameter of ordinary data
+whether the callee borrows the argument or receives the caller's reference. At
+the caller's last use of a value, an argument for a parameter that the callee
+stores, returns or changes hands its reference over, so `v = add(v, x)` writes
+in place inside `add` when `v` was unique, exactly as a `consume` parameter
+would. The same can hold when the callee reads a part of the parameter, such as
+a vector in a field, into a local and changes it, unless the parameter's type
+reaches a counted reference or an authored `Clone`. Inference never lends a
+value that escapes the call: a parameter the callee stores, returns, captures
+or sends receives a reference of its own. The inferred convention changes cost
+only. A parameter whose type runs an authored `Clone` when copied, directly or
+through a field, variant, tuple or array element or closure capture, keeps its
+declared convention, so the `Clone` runs exactly where the body copies; declare
+it `consume` to take the caller's value instead. A receive handler already owns
+the copy of the message it was sent, so its body moves its parameters without a
+`Clone`; sending a value the caller keeps runs that `Clone` once, at the send.
+For such a type the in-place `v = add(v, x)` above therefore holds only when
+the parameter is declared `consume`; a borrowed one copies on every call. This
 exact placement applies to a value whose static type runs an authored `Clone`.
+A repeat `[x; n]` runs an authored `Clone` once for each element, or one time
+fewer where `x` moves into an element at its last use. Whether an element is
+copied from `x` or from another element is not specified.
 A value held in a copy-on-write container or shared box (`Vec`, `HashMap`,
 `dyn (Trait + Clone)`) is copied with its holder: a copy of the
 holder, including a collection's own `.clone()`, shares the storage, and each
 held value's `Clone` runs once, when a write or consuming call detaches that
-copy. An explicit `.clone()` of a `dyn (Trait + Clone)` is the one exception:
-it runs the implementor's `Clone` at the call (§3.8.2), wherever the `dyn`
-value is reached, so `r.d.clone()`, `v[0].clone()` and a `.clone()` of the
-value `m.get(k)` yields each run it. A copy of a holder still shares: a
+copy. A `VecIter` copies only the items it yields: while another holder is
+alive, each yielded item's `Clone` runs when it is yielded, and items never
+taken are not copied (§3.8.1). An explicit `.clone()` of a
+`dyn (Trait + Clone)` is the one exception: it runs the implementor's `Clone`
+at the call (§3.8.2), wherever the `dyn` value is reached, so `r.d.clone()`,
+`v[0].clone()` and a `.clone()` of the value `m.get(k)` yields each run it. A copy of a holder still shares: a
 derived `r.clone()`, `v.clone()` of a `Vec<dyn (Trait + Clone)>` and
 `.clone()` of an `Option<dyn (Trait + Clone)>` share the box. A
 parameter's declared contract, borrowed or `consume`, is what callers and
@@ -2520,73 +2492,12 @@ fn main() {
 
 Captured types must satisfy the actor boundary's sendability rules. A borrowed
 view cannot outlive its owner by being captured. Writes to a capture make it a
-mutable state field of the actor alone (§2.1.3); the enclosing binding never changes.
-The body may take a capture that has no copy, or the payload of a captured
-enum, only if it stores a replacement before every exit, as for a named actor's
-state field; otherwise it is `E_USE_AFTER_CONSUME` where the value is given
-away. See §3.8.6 for
-ordinary closure capabilities and private mutable captures.
-
-#### 3.4.6 What IS Allowed (Within an Actor)
-
-```hew
-fn process(items: Vec<i64>) {
-    let _ = items.len();
-}
-
-actor Example {
-    var data: Vec<i64> = Vec.new();
-
-    receive fn demo(incoming: Vec<i64>) {
-        // Mutating the actor's own state - ALLOWED, no locks, no ceremony
-        data.push(1);
-        data.push(2);
-
-        // A `var` local mutates in place; a `let` local does not (§3.2)
-        var scratch: Vec<i64> = Vec.new();
-        scratch.push(3);
-
-        // Passing a value to a function borrows it - the binding stays valid
-        process(incoming);
-        process(incoming); // ok - calls borrow, they do not consume
-    }
-}
-```
-
-A second binding of a value-category type is a **copy**, not an alias:
-`var copy = incoming;` gives two independent values, and pushing to one does not
-change the other (§3.4.3). There is no way to obtain two mutable names for one
-value, so the question of aliased mutation does not arise; ordinary borrowing calls preserve their arguments. Consuming calls and live
-collection loans still enforce ownership boundaries. Mutation uses `var`.
-
-#### 3.4.7 What is NOT Allowed
-
-```hew,ignore
-actor Example {
-    receive fn bad_examples(other: Other) {
-        // Sending a non-Send value - ERROR
-        let local_handle: RawPointer = get_handle();
-        let _ = other.process(local_handle);  // compile error: RawPointer is not Send
-
-        // Capturing non-Send value - ERROR
-        let worker = actor |x: i64| {
-            use(local_handle);  // compile error: RawPointer is not Send
-        };
-    }
-}
-```
-
-Sending a non-`Send` value — `Rc<T>`, `Weak<T>`, raw handles, or any type
-containing one — is a fail-closed compile error, never a silent copy.
-
-#### 3.4.8 Summary
-
-| Context       | Aliasing                        | Mutation                          | Boundary rule    |
-| ------------- | ------------------------------- | --------------------------------- | ---------------- |
-| Within actor  | Values copy; handles alias      | Through a `var` binding or `var self` | None         |
-| Across actors | Not allowed                     | N/A                               | Snapshot on send |
-
-**Hew's guarantee:** No data races between actors, enforced at compile time through `Send` and snapshot-on-send semantics. The compiler infers local loans and enforces their lifetime without source lifetime annotations.
+mutable state field of the actor alone (§2.1.3); the enclosing binding never
+changes. The body may take a capture that has no copy, or the payload of a
+captured enum, only if it stores a replacement before every exit, as for a
+named actor's state field; otherwise it is `E_USE_AFTER_CONSUME` where the
+value is given away. See §3.8.6 for ordinary closure capabilities and private
+mutable captures.
 
 ---
 
@@ -2686,20 +2597,7 @@ fn main() {
 }
 ```
 
-This provides clean, namespaced access to stdlib functionality. The module name acts as a qualifier, avoiding verbose function names like `hew_http_server_new()`.
-
-| Module             | Example functions                                                                                                                                            |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `std.net.http.server` | `http.listen`, `http.listen_with`, server `.incoming()`/`.accept()`/`.port()`, `.stop_accepting()`, `.cancel_connections()`, request accessors and consuming `.respond*()` methods |
-| `std.fs`           | `fs.read`, `fs.write`, `fs.append`, `fs.exists`, `fs.delete`, `fs.size`                                                                                     |
-| `std.io`           | `io.read_line`, `io.lines`, `io.write`, `io.write_err`, `io.read_all`                                                                                       |
-| `std.os`           | `os.args_count`, `os.args`, `os.env`, `os.set_env`, `os.has_env`, `os.cwd`, `os.home_dir`, `os.hostname`, `os.pid`                                          |
-| `std.net`          | `net.listen`, `net.connect`, `net.connect_timeout`, `net.parse_endpoint`; `Connection.recv/send/finish/split/close` (§6.4.7)                               |
-| `std.text.regex`   | `regex.new`, `regex.is_match`, `regex.find`, `regex.replace`                                                                                                |
-| `std.net.mime`     | `mime.from_path`, `mime.from_ext`, `mime.is_text`                                                                                                           |
-| `std.process`      | `process.run`, `process.run_argv`, `process.command`, `process.start`                                                                                        |
-
-Predicate functions (`fs.exists`, `path.exists`, `regex.is_match`, `os.has_env`, `mime.is_text`) return `bool`.
+The module name qualifies its functions. Std spec §1 lists the modules.
 
 **Visibility modifiers:**
 
@@ -2971,9 +2869,42 @@ because impl selection treats the two as the same type. An impl for `i64` does
 not serve an `instant`: a bound that only such an impl could meet is refused
 with `E_TRAIT_BOUND`. Hew has no specialization or declaration-order tie
 breaker.
-An impl's receiver must name a type: `impl<T> Trait for T` and `impl<T> T`
-are refused (`E_BLANKET_IMPL`), since a method call selects its impl by the
-receiver's type.
+An inherent impl's receiver must name a type: `impl<T> T` is refused with
+`E_BLANKET_IMPL`.
+
+**Blanket impls.** `impl<T: Bound> Trait for T` implements the trait for every
+type that meets the bounds, function types, `dyn Trait` and other types an impl
+cannot name included:
+
+```hew
+trait Shown {
+    fn shown(self) -> string;
+}
+
+impl<T: Display> Shown for T {
+    fn shown(self) -> string { f"<{self}>" }
+}
+
+fn label<T: Shown>(value: T) -> string { value.shown() }
+
+fn main() {
+    println(5.shown());     // <5>
+    println(label("text")); // <text>
+}
+```
+
+- Only the package that defines the trait may write one (`E_ORPHAN_IMPL`
+  otherwise).
+- Its head overlaps every other head with the same trait arguments, so a trait
+  with a blanket impl has no other impl at those arguments
+  (`E_CONFLICTING_IMPL`), whatever the bounds.
+- Its bounds must supply the trait's supertraits. It implements its own trait
+  alone, never a supertrait.
+- A dot call looks at the type's own methods, its built-in ones included, and
+  then at blanket impls. An own method that comes from another trait's impl is
+  ambiguous with the blanket one. A dot call sees a blanket impl's trait under
+  the visibility rule for tuples below; `Trait.method(value)` and bounds always
+  reach it.
 
 **Tuples and fixed arrays.** A trait may be implemented for a tuple type or a
 fixed array type, whose element types may be the impl's own parameters. The
@@ -3076,11 +3007,7 @@ impl PointRenderer for Point {
 
 **Built-in marker traits:**
 
-- `Send` - Type can safely cross actor boundaries. Satisfied by:
-  - Value types (integers, floats, bool, char)
-  - Owned types transferred by move
-  - Ordinary data whose parts are all `Send` (§3.3)
-  - an actor handle
+- `Send` - Type can safely cross actor boundaries (§3.3).
 
 - `Sync` - Type is safe to share across concurrent actors without synchronisation. Derived structurally from field types; the compiler determines this automatically. A type is `Sync` if all its fields are `Sync`. Value types are always `Sync`; mutable containers (`Vec<T>`, `HashMap<K,V>`) are not.
 
@@ -3116,6 +3043,9 @@ by negating the reverse strict comparison.
   its own slot in any table with at least as many slots as variants. A
   recursive (indirect) enum is neither `Eq` nor `Hash`. An explicit `impl Hash`
   on a record or enum replaces the derived hash and must agree with its `Eq`.
+- Derived comparison and hashing accept values nested to any depth, and so does
+  `{:?}`. An authored `eq`, `hash` or `Display` that calls itself for its own
+  nested values recurses like any other function, and uses stack for each level.
 - `bytes` is ordinary data and carries `Eq` and `Hash` like `string` (D451):
   both are valid `HashMap` keys on their own, and a record or enum with a
   `bytes` field derives `Eq`/`Hash` over it structurally like any other field.
@@ -3463,34 +3393,6 @@ actor Example {
 
 **Shadowing exemptions:** Bindings whose name starts with `_` are silently exempt from all shadowing diagnostics, and so are for-loop induction variables — except over an actor field. A field is in scope under its bare name for the whole actor body, and `self.count` is that same binding spelled through the receiver, so a loop variable that takes the field's name is rejected exactly as a parameter or a local is. Every other name a loop variable may shadow stays exempt.
 
-**Trait bounds on generics:**
-
-```hew,ignore
-type Message {
-    body: string;
-}
-
-actor Receiver {
-    receive fn accept(message: Message) {
-        println(message.body);
-    }
-}
-
-actor Broadcaster {
-    receive fn broadcast(message: Message, first: Receiver, second: Receiver) {
-        let _ = first.accept(message.clone());
-        let _ = second.accept(message.clone());
-    }
-}
-
-fn main() {
-    let first = spawn Receiver;
-    let second = spawn Receiver;
-    let broadcaster = spawn Broadcaster;
-    let _ = broadcaster.broadcast(Message { body: "hello" }, first, second);
-}
-```
-
 **Trait objects (`dyn Trait`):**
 
 `dyn Trait` supports checked instance-method dispatch, associated-type
@@ -3555,21 +3457,9 @@ or moving is the runtime's concern and must preserve these contracts.
 
 **The `Send` trait:**
 
-`Send` is a **marker trait** — it has no methods. A type is `Send` if it is **send-admissible** (can safely cross actor boundaries). The compiler verifies `Send` bounds at compile time.
-
-```hew
-trait Send {}  // Marker trait — no methods
-```
-
-`Send` is satisfied if one of the following holds (see §3.3):
-
-- The value is a value type (integers, floats, bool, char)
-- The value is owned and transferred by move with no remaining aliases
-- The value is an actor handle
-- The value is a type/enum where all fields/variants satisfy `Send`
-
-`Send` describes whether a boundary is safe; it does not prescribe a copy
-strategy. The compiler derives it from the type's fields and capabilities.
+`Send` is a marker trait with no methods. The compiler derives it from a type's
+parts (§3.3) and checks `Send` bounds at compile time. It describes whether a
+boundary is safe; it does not prescribe a copy strategy.
 
 **Local value transfer:**
 
@@ -3776,6 +3666,17 @@ fn eval(e: Expr) -> i64 {
   the composite drop releases, so cloning such an aggregate is balanced. Map and
   set shapes retain their own independent key, value, `Eq`, `Hash`, and ABI
   restrictions
+- A copy of a value that holds `Rc` or `Weak` handles, with no authored
+  `Clone` on the way, is a holder the counts see. When a body binds such a
+  copy, as in `let b = a;`, `a` keeps its own until its scope ends, even if it
+  is never read again, so `strong_count()` counts both and `Weak.upgrade()`
+  still finds the payload. A last use that hands the value over moves it
+  instead: an argument for a `consume` parameter, a value pushed or inserted
+  into a collection, a message, a return, a `match` on its enum variant, or
+  an assignment back to the same variable as in `x = f(x)`. A tuple, record,
+  nested-payload or `let` pattern copies the parts it binds, and the
+  variable keeps its value until its scope ends. A value whose copy runs an
+  authored `Clone` moves at its last use without running it (§3.7)
 
 ```hew
 fn main() {
@@ -3865,19 +3766,11 @@ within-actor aliasing contract.
 | admitted affine/linear `T` | by its transfer contract | ownership move | the sender cannot reuse the consumed owner |
 | `Rc<T>` | No | N/A | Shared within actor only |
 
-#### 3.7.6 Compiler Optimizations (Implementation Details)
+#### 3.7.6 Compiler Optimizations
 
-The compiler may apply memory optimizations that are **invisible to user
-semantics**. Users always see RAII behaviour; optimizations affect only
-performance.
-
-- **Copy elision.** When sending messages, the compiler may optimise away
-  copies if the sender provably does not use the value after send.
-- **Escape analysis.** Values that do not escape their scope may be stack-
-  allocated rather than heap-allocated.
-
-These optimisations do not change program behaviour. A correct program
-produces identical results with or without them.
+The compiler may elide a copy of a value the sender does not use again, and may
+allocate a value that does not escape its scope on the stack. Neither changes
+what a program does.
 
 #### 3.7.7 Memory Safety Guarantees
 
@@ -4372,7 +4265,9 @@ primary over subsequent cleanup failures.
 
 ### 3.8 Generics and Monomorphization
 
-Hew uses **monomorphization** as its primary strategy for generics, generating specialized code for each type instantiation (like Rust). This ensures zero runtime overhead for generic code while enabling compile-time verification of `Send` constraints.
+Hew **monomorphizes** generics: each instantiation is compiled to its own code,
+so a generic call has no runtime overhead and its bounds, `Send` included, are
+checked at compile time.
 
 #### 3.8.1 Monomorphization Strategy
 
@@ -4391,17 +4286,6 @@ fn main() {
 }
 ```
 
-**Benefits:**
-
-- Zero runtime overhead (no vtable dispatch)
-- Full inlining and optimization per instantiation
-- Compile-time verification of trait bounds
-
-**Trade-offs:**
-
-- Increased binary size (N instantiations → N copies)
-- Longer compile times for heavily generic code
-
 **Generic collection elements.** In an unbounded generic `Vec<T>` body,
 `for element in values` and `values[index]` borrow each element at every
 instantiation. The body cannot move such a loan out, mutate its owner while
@@ -4417,8 +4301,10 @@ semantics: a copyable vector stays usable when needed again, while a vector
 of affine elements moves. The iterator owns its remaining elements, including
 cleanup on early termination. `VecIter` takes ownership of the vector's live
 range in O(1) time without an additional element buffer. Either end advances
-in O(1) time and moves the yielded item without cloning it. Copying a source
-or cursor retains its buffer and copies no element (§3.4.3).
+in O(1) time. While the cursor is the only holder, either end moves the item
+without cloning it. While another holder is alive, the yielded item is a copy,
+and an authored `Clone` runs once for each item yielded, when it is yielded.
+Copying a source or cursor retains its buffer and copies no element (§3.4.3).
 Taking an end element changes only the cursor's header; writing shared storage
 detaches it as needed.
 Untaken elements are released in their original index order. A `Clone` bound
@@ -4521,20 +4407,25 @@ A default method may use what its trait declares of an abstract type: the
 bounds on the trait's own parameters (`trait Holder<K: Clone>`), on an
 associated type (`type Item: Display`) and on `Self` through supertraits. An
 impl whose trait arguments do not meet the parameter bounds is refused.
-Equality needs no declared bound in a default, as in any generic body: each
-impl that inherits a default using `==` or `!=` on an abstract type must supply
-a type with `Eq`, and is refused otherwise.
+Equality needs no declared bound in a default, as in any generic body: a call of
+a default that uses `==` or `!=` on an abstract type is refused when the
+receiver's impl supplies a type without `Eq` (`E_NOT_COMPARABLE`). The impl
+itself is accepted, and its other methods can be called.
 
 A `where` clause on a trait method can ask more of `Self`, of an associated type
 or of the trait's own parameters
 (`fn less(self, other: Self) -> bool where Self: PartialOrd`). The clause holds
-of every receiver the method is called on and of every type coerced to a `dyn` of
-the trait, whether the impl inherits the trait's body or writes its own. An
-impl's body is checked without the clause, so it can rely only on what the
-impl's own bounds give it. A call through a type parameter, or from another default, needs the
-bound where the call is written: `fn f<T: Compare + PartialOrd>(a: T, b: T)` may
-call `a.less(b)`, and `fn f<T: Compare>(a: T, b: T)` may not. A type that does
-not satisfy the clause still implements the trait's other methods.
+of every receiver the method is called on, whether the impl inherits the trait's
+body or writes its own. An impl's body is checked without the clause, so it can
+rely only on what the impl's own bounds give it. A call through a type
+parameter, or from another default, needs the bound where the call is written:
+`fn f<T: Compare + PartialOrd>(a: T, b: T)` may call `a.less(b)`, and
+`fn f<T: Compare>(a: T, b: T)` may not. A type that does not satisfy the clause
+still implements the trait's other methods, and can still become a `dyn` of the
+trait. A call through `dyn` needs the clause to hold for the `dyn` type itself:
+with `fn shout(self) -> string where Self: Display` in `Named`, a
+`dyn (Named + Display)` can call `shout`, and a `dyn Named` cannot
+(`E_TRAIT_BOUND`), whichever value it holds.
 
 An impl's bounds on its own parameters hold in every body it encloses, trait
 defaults it inherits included, so `impl<T: Display> Show for Wrap<T>` renders
@@ -4550,33 +4441,24 @@ each of its instances, and `Wrap<i64>` is accepted. A concrete `Wrap<Plain>`
 does not meet an impl condition `U: Shown`, so `Holder<Wrap<Plain>>` is not
 `Display` under `impl<U: Shown> Display for Holder<U>`.
 
+Supertraits form no cycle. A trait that is its own supertrait, directly as in
+`trait A: A` or through others as in `trait A: B` with `trait B: A`, is
+refused (`E_SUPERTRAIT_CYCLE`). Each group of traits that reach one another
+is reported once, at its earliest-declared member, and the error names a
+cycle through that member in order (`A → B → A`). Trait arguments do not break a cycle:
+`trait A<T>: B<T>` with `trait B<T>: A<T>` is refused the same way.
+
 #### 3.8.3 Trait Bounds
 
 **Inline bounds:**
 
-```hew,ignore
-type Message {
-    body: string;
-}
-
-actor Receiver {
-    receive fn accept(message: Message) {
-        println(message.body);
-    }
-}
-
-actor Broadcaster {
-    receive fn broadcast(message: Message, first: Receiver, second: Receiver) {
-        let _ = first.accept(message.clone());
-        let _ = second.accept(message.clone());
-    }
+```hew
+fn describe<T: Display + Send>(value: T) -> string {
+    f"value: {value}"
 }
 
 fn main() {
-    let first = spawn Receiver;
-    let second = spawn Receiver;
-    let broadcaster = spawn Broadcaster;
-    let _ = broadcaster.broadcast(Message { body: "hello" }, first, second);
+    println(describe(42));
 }
 ```
 
@@ -4651,38 +4533,20 @@ impl Sequence for RangeIter {
 
 Traits with associated types do not participate in structural trait satisfaction checks (the "E1 guard"). A type can only satisfy a trait with associated types through an explicit `impl` block that provides each required associated type. Equality bindings (`where T: Iterator<Item = i64>`) and projection bounds (`where T.Item: Display`) are supported.
 
-#### 3.8.5 Send Specialization for Actors
+#### 3.8.5 `Send` for Generic Types
 
-The `Send` marker trait has special rules for generic types:
-
-**Automatic derivation:**
+`Send` is derived for a generic type from its parts at each instantiation
+(§3.3.1):
 
 ```hew
-// Compiler derives: Point is Send + Copy (all fields are)
-type Point {
-    x: f64;
-    y: f64;
-}
-
-// Compiler derives: Container<T> is Send if T is Send
+// Container<T> is Send if T is Send.
 type Container<T> {
-    value: T;
-}
-
-// MutableContainer has a mutable binding semantics determined by usage
-type MutableContainer<T> {
     value: T;
 }
 ```
 
-**Conditional implementations:**
-
-`Vec<T>` is `Send` when `T` is `Send`.
-These implementations belong to the standard library; application code cannot
-redeclare an implementation of a foreign trait for a foreign type.
-
-Internal atomic reference counts do not introduce another source type or relax
-the checked `Send` rule.
+`Vec<T>` is `Send` when `T` is `Send`. Application code cannot implement a
+foreign trait for a foreign type.
 
 **Actor boundary enforcement:**
 
@@ -4700,15 +4564,10 @@ fn forward<T: Send>(message: T, target: Handler<T>) {
 
 #### 3.8.6 Type Inference
 
-Hew employs **bidirectional type inference** to minimize explicit type annotations while maintaining compile-time type safety. Types flow from calling contexts into lambda expressions, making generic code elegant and natural to write.
-
-**Core principle**: Hew remains **strongly typed** — all types are known at compile time. Inference simply reduces the annotation burden without sacrificing safety.
-
-**Bidirectional inference strategy:**
-
-- **Context flows inward**: Function signatures and explicit annotations provide typing context
-- **Lambda parameters infer from context**: When a lambda appears where a specific function type is expected, parameter types are inferred
-- **Explicit annotations when ambiguous**: If types cannot be inferred, the compiler requires explicit annotations
+Hew infers types **bidirectionally**. Every type is known at compile time.
+Function signatures and annotations give an expression its context, a closure
+passed where a function type is expected takes its parameter types from that
+type, and an expression whose type stays ambiguous needs an annotation.
 
 Write `-> _` to infer a function’s result from its body. A generic result can
 refer to the function’s own type parameters. Each call substitutes its own
@@ -4747,14 +4606,6 @@ fn main() {
     println(f"{sum} {product} {total}");
 }
 ```
-
-`Vec.reduce` takes the combining closure first and the seed second
-(`numbers.reduce(|acc, x| acc + x, 0)`). It is `fold` with the argument
-order flipped for chain readability — `fold` takes the seed first
-(`numbers.fold(0, |acc, x| acc + x)`); both fold left over the elements
-with an explicit seed. A seedless `reduce` (first element as the
-accumulator) is not provided: it would need an empty-vector answer, and
-Hew refuses to invent one.
 
 **Closure syntax:**
 
@@ -5063,36 +4914,7 @@ reference type: identity comparison has no universal value-type contract.
 A context such as `fn(Worker, Worker) -> bool` lets the literal infer its
 parameters. The retired `<T>(params) => body` spelling remains invalid.
 
-**Constraint solving for complex bounds:**
-
-The type system generates and solves constraints for complex generic hierarchies:
-
-```hew
-fn process<T: Send + Clone>(items: Vec<T>, transform: fn(T) -> T) -> Vec<T>
-where
-    T: Display,
-{
-    var result: Vec<T> = Vec.new();
-    for item in items {
-        result.push(transform(item.clone()));
-    }
-    result
-}
-
-fn main() {
-    // All constraints automatically verified:
-    // - i64: Send ✓, Clone ✓, Display ✓
-    let results = process([1, 2, 3], |x| {
-        print(f"Processing: {x}");  // Display bound allows this
-        x * 2
-    });
-    println(f"{results.len()}");
-}
-```
-
-**Error messages with inference context:**
-
-When inference fails, the compiler provides clear, actionable errors:
+When inference fails, the error names the operation and the fix:
 
 ```text
 main.hew:2:20: error[E_TYPE_ANNOTATION_NEEDED]: this operation does not determine a unique generic parameter type
@@ -5100,8 +4922,6 @@ main.hew:2:20: error[E_TYPE_ANNOTATION_NEEDED]: this operation does not determin
    |                    ^^^^^
   = help: annotate the closure parameter with the intended concrete type
 ```
-
-**Practical elegance**: This system achieves the design goal of "elegant simplicity" — minimal annotations paired with maximum type safety. Types propagate naturally from function signatures and calling contexts, while the monomorphization backend generates specialized, optimized code for each concrete instantiation.
 
 ---
 
@@ -5179,11 +4999,11 @@ instantiation site, naming the argument and the bound it fails, never at a
 later send. A message to the wrong instantiation is a type error at the send
 or ask site.
 
-A generic supervisor's child specs name the instantiated actor, so a restarted
-child has the same instantiation and `workers.worker` has type
-`Worker<Job>`. Construction arguments can infer the supervisor's type
-arguments and the type arguments of its children. Each instance retains its own
-typed configuration and restart budget:
+Generic supervisors are experimental (§1.2). A generic supervisor's child specs
+name the instantiated actor, so a restarted child has the same instantiation
+and `workers.worker` has type `Worker<Job>`. Construction arguments can infer
+the supervisor's type arguments and the type arguments of its children. Each
+instance retains its own typed configuration and restart budget:
 
 ```hew
 actor Worker<Job: Send> {
@@ -5235,7 +5055,6 @@ extern "C" {
 **Calling convention:**
 
 - `extern "C"` specifies the C calling convention (default)
-- Future: `extern "stdcall"`, `extern "fastcall"` for platform-specific conventions
 
 **Variadic functions:** a C function that takes a variable argument list is
 declared with C's `...` as the last entry of its parameter list, after a comma
@@ -5313,11 +5132,13 @@ The pool job owns a copy of every argument and its result until it finishes.
 Cancelling the caller, for example by a `scope within` deadline, resumes it at
 once; the call already running in C finishes on the pool, and its result is
 released there. Cancellation abandons the result, not the effect. Because the
-job must own its inputs, every parameter and the result must be a value the
-compiler can copy into the job: scalars, `string`, `bytes`, and collections and
-records of those. `consume` parameters, variadic functions, single-owner
-types, and `#[opaque]` handles and raw pointers, including those held inside a
-record, enum, tuple or collection, are refused with `E_OFFLOAD_SIGNATURE`. The runtime's
+job must own its inputs and uses them on another thread, every parameter and
+the result must be `Send` (§3.6) and a value the compiler can copy into the
+job: scalars, `string`, `bytes`, and collections and records of those.
+`consume` parameters, variadic functions, single-owner types, types that are
+not `Send` such as `Rc<T>` and `Weak<T>` (§3.7.5), and `#[opaque]` handles and raw
+pointers, including those held inside a record, enum, tuple or collection, are
+refused with `E_OFFLOAD_SIGNATURE`. The runtime's
 I/O error slot set by the function travels back to the caller with the result;
 other thread-local state of the C library does not.
 
@@ -5476,10 +5297,6 @@ status-returning host interface in §8.3.1.
 
 #### 3.9.5 Safety Rules
 
-> Unsafe foreign calls and `#[resource]` wrappers (§3.7.8) are shipped. The
-> C-string helper (`to_c_string`) used by the safe-wrapper pattern below is
-> planned.
-
 **All FFI calls are `unsafe`:**
 
 ```hew,ignore
@@ -5505,38 +5322,8 @@ but a dereference is refused with `E_RAW_POINTER_OP` and a cast to another
 pointer or integer type is refused with `E_TYPE_MISMATCH`. Read and write the
 memory they point to through `extern` functions.
 
-**Safe wrapper pattern:**
-
-```hew,ignore
-// Raw FFI (internal, unsafe)
-extern "C" {
-    fn open(path: *const u8, flags: i32) -> i32;
-    fn close(fd: i32) -> i32;
-}
-
-// Safe wrapper (public API)
-#[resource]
-pub type File {
-    fd: i32;
-}
-
-impl File {
-    pub fn open(path: string) -> Result<File, string> {
-        let c_path = path.to_c_string();
-        let fd = unsafe { open(c_path.as_ptr(), O_RDONLY) };
-        if fd < 0 {
-            .Err("open failed")
-        } else {
-            .Ok(File { fd })
-        }
-    }
-
-    fn close(consume self) {
-        unsafe { close(self.fd); }
-    }
-}
-```
-
+A safe wrapper keeps the foreign handle in a `#[resource]` type, whose `close`
+releases it (§3.7.8).
 #### 3.9.6 `#[opaque]` handle types
 
 `#[opaque]` marks a type that is a **handle to something the FFI owns**. Its
@@ -5660,48 +5447,17 @@ symbols. `docs/package-manifest.md` is the field reference.
 
 ---
 
-### 3.10 Standard Library Architecture
+### 3.10 Prelude Types and Formatting
 
-Hew ships its standard library as Hew source under `std/`. Modules are imported
-by path (`import std.math;`, `import std.fs;`) and most high-level APIs are
-defined in those source modules rather than by a separate metadata system.
+#### 3.10.1 The Standard Library
 
-#### 3.10.1 Edition 2026 normative stdlib surface
-
-Hew does **not** expose a user-visible `core`/`alloc`/`std` tier split in
-source. The standard library is organised by module path. Edition 2026 makes
-normative guarantees about a deliberately narrow core; broader modules exist
-in `std/` and compile, but their surface is informative.
-
-Normative in edition 2026:
-
-- Core types and builtins: `Option<T>`, `Result<T, E>`, `Vec<T>`, `string`,
-  `HashMap<string, V>`, `print`, `println`, `panic`.
-- Concurrency: `Task<T>`, `Stream<T>`, `Sink<T>`, `ScopeFailure`, actor
-  completion and submission envelopes (§2.1.1), `scope`, `fork`, `await`,
-  `select` (§4); `after` is a select timer arm (§4.11.3).
-- System and I/O: `std.fs`, `std.io`, `std.path`, `std.os`,
-  `std.time`.
-- Formatting: `std.fmt`.
-- Encoding: `std.encoding.json`, `std.encoding.msgpack`.
-- HTTP: `std.net.http.server` and `std.net.http.client`, at the
-  request/response level.
-- Utilities: `std.math`.
-
-Modules in `std/` that are not normative include `std.net.dns`,
-`std.net.tls`, `std.net.quic`,
-`std.net.websocket`, `std.encoding.xml`/`yaml`/`toml`/`csv`,
-`std.text.regex`, `std.process`, `std.encoding.compress`.
-
-**Nothing is a grab-bag.** There is no `misc` namespace and no module whose
-job is "the rest": a module that cannot be named for what it holds is deleted,
-or its contents move to a module that can. `std.crypto.hash` names the hashing
-module; `std.log` and `std.uuid` sit at the top level. `std.deque` and
-`std.arena` are handle types (§3.4.3) rather than collections, so they stay at
-the top level and never move under a `collections/` path. Modules with no
-consumer are deleted rather than kept for symmetry. Retired spellings are
-recorded in [`docs/migrations/v0.6.0.md`](../migrations/v0.6.0.md) and nowhere
-else.
+The standard library is Hew source under `std/`, imported by path
+(`import std.math;`, `import std.fs;`). The [standard library
+specification](HEW-STD-SPEC.md) states which modules are normative, their
+conventions, and the methods of `Vec<T>`, `HashMap<K, V>`, `HashSet<T>`,
+`string` and `bytes`. This section specifies what the language itself relies
+on: the core traits, `Option` and `Result`, literals and indexing, formatting,
+regular-expression patterns and the prelude.
 
 #### 3.10.2 Core Traits
 
@@ -5709,14 +5465,13 @@ The language supports user-defined traits, associated types, and the three
 receivers of §3.6. `std/builtins.hew` declares `Iterator`,
 `DoubleEndedIterator: Iterator`, and `IntoIterator`; built-in collections
 (`Vec`, `HashMap`, `HashSet`, `string`) implement them, and `std.iter` provides
-lazy `Iterator` combinators (`Map`, `Filter`, `Rev`, `Take`, `Skip`) and
-terminal helpers (`fold`, `count`, `collect`, `any`, `all`, `sum`, `product`).
+lazy combinators and terminal helpers over any `Iterator` (std spec §3.5).
 
 `Eq`, `Ord`, `PartialOrd`, and `Hash` are derived by default and may be
 overridden by a user `impl`, which `==`, the ordering operators, and hashing
 then dispatch to (§3.6).
 
-The following traits are representative of the current trait style:
+A trait declares its receivers in its method signatures:
 
 ```hew
 trait Printable {
@@ -5735,20 +5490,17 @@ trait Releasable {
 trait Error: Display {}
 ```
 
-Every public error enum in `std` and in a `hew.` package implements `Error`.
-An error type that cannot print itself is not a finished error type:
-`f"{e}"`, `println(e)`, a log line, and a JSON error body all reach the same
-`Display` text, and `dyn Error` (§2.2.1) is the type that composes errors
-across modules.
+`dyn Error` (§2.2.1) is the type that composes errors across modules. Std spec
+§2.2 states the style of an error's `Display` text.
 
 **`impl Error` supplies `Display` (normative).** A type that implements
-`Error` and declares no `Display` receives one that renders the style below:
-a unit variant is its name; a variant with payloads is its name, `": "`, and
-the payloads separated by `", "`, a struct variant's as `field: value`; a
-record is its type name, `": "`, and its fields as `field: value`. Each
-payload renders through its own `Display` when it has one and structurally
-otherwise, so a wrapped error reads outermost first. A declared `Display` is
-the one used.
+`Error` and declares no `Display` receives one that renders as follows: a unit
+variant is its name; a variant with payloads is its name, `": "`, and the
+payloads separated by `", "`, a struct variant's as `field: value`; a record
+is its type name, `": "`, and its fields as `field: value`. Each payload
+renders through its own `Display` when it has one and structurally otherwise,
+so a wrapped error reads outermost first. A declared `Display` is the one
+used.
 
 ```hew
 import std.fs;
@@ -5768,13 +5520,6 @@ fn main() {
     println(f"{StoreError.Closed}");                                     // Closed
 }
 ```
-
-**`Display` style for errors (normative).** An error's `Display` text names its
-variant first, then the detail, separated by `": "` — for example
-`Partition: the route to the monitored peer is unavailable or the peer is
-suspect`. A log line or a JSON error body is then searchable by the same name
-the program matches on in a `match`. Prose-only text that omits the variant
-name is not conforming.
 
 #### 3.10.3 Core Types and Error Handling
 
@@ -5804,93 +5549,12 @@ Both types carry their methods in every program, with no import, like
 `is_err`, `expect`, `ok`, `err`, `map`, `map_err`, `and_then` and `or_else`.
 The predicates borrow their receiver; `take` mutates it; the others consume
 it. `ok_or` also consumes its error argument. A default for an absent
-`Option` is `??`; a fallback for a failed `Result` is `handle` (see Local
-recovery).
+`Option` is `??`; a fallback for a failed `Result` is `handle` (§2.2.1).
 
 User-authored functions fail through `fails E` or return `Option<T>`, and use
-`?` to propagate (§2.2.1). Any error type `E` may be a failure type. Each module defines its own structured error enum, as demonstrated by the canonical `std.fs.IoError`:
+`?` to propagate (§2.2.1). Any error type `E` may be a failure type.
 
-```hew,ignore
-#[open]
-pub enum IoError {
-    NotFound(i64);
-    PermissionDenied(i64);
-    AlreadyExists(i64);
-    TimedOut(i64);
-    Cancelled(i64);
-    Unsupported(i64);
-    InvalidUtf8(utf8.Utf8Error);
-    Message(string);
-}
-```
-
-Each stdlib module defines its own error type following this shape (`std.io` and `std.io.scanner` share `std.fs.IoError`): an `#[open]` enum (§3.1), so the module can report a new kind of failure without breaking its callers, and with no `Other` catch-all variant. OS errnos in `fs.IoError`, `net.NetError`, and `process.ProcessError.System` format human-readable OS descriptions via `hew_errno_message`. There is no single cross-module error enum. A function that composes errors from several modules names `dyn Error` as its error type (§2.2.1) rather than declaring a union enum.
-
-**Fallible means `Result` (normative).** A standard-library function reports
-failure in the type system or not at all. Three rules cover the whole surface:
-
-1. **Fallible is `fails E` with `E: Error`.** The bare name fails through its
-   edge and its call is a `Result<T, E>`; there is no `try_`-prefixed twin
-   beside it. A caller that wants a
-   crash on failure writes `expect(reason)` at the call site, where the
-   decision and its reason are both visible.
-2. **Absence is `Option<T>`.** A lookup that can miss returns `None`, never a
-   zero value, an empty string, or a designated "not found" variant of the
-   success type.
-3. **Nothing returns a status integer or a sentinel.** A negative `i64`, a
-   zero-length string standing for "unset", and an error enum variant meaning
-   "no error" are all fail-open shapes: the caller who forgets to test them
-   runs on with wrong data. `ActorError` has no `NoError` variant.
-
-The one stated exception is **indexing**. `v[i]`, `m[k]`, and `Vec.set` out of
-bounds trap ("Bracket indexing" below), because a bounds failure is a
-program error rather than a fallible operation. `Vec.get` and `HashMap.get`
-remain the `Option`-returning forms for the case where a miss is expected.
-
-Signatures the rules fix:
-
-| Function | Signature |
-| --- | --- |
-| `os.env(name)` | `-> Option<string>` |
-| `os.args()` | `-> Vec<string>` |
-| `os.set_env(name, value)` | `-> Result<(), EnvError>` (`InvalidName` / `InvalidValue`) |
-| `os.cwd()`, `os.hostname()` | `-> Result<string, fs.IoError>` |
-| `os.home_dir()` | `-> Option<string>` |
-| `fs.read(path)` | `-> Result<string, IoError>` (`InvalidUtf8` on bad UTF-8) |
-| `stream.pipe(capacity)` | `-> Result<(Sink<T>, Stream<T>), PipeError>` |
-| `stream.open(path)` | `-> Result<Stream<Result<bytes, fs.IoError>>, fs.IoError>` |
-| `dns.resolve(host)`, `dns.resolve(host, timeout: d)` | `-> Result<Vec<string>, NetError>` |
-| `observe.read(key)` | `-> Option<i64>` |
-| `observe.barrier()` | `-> Result<(), ObserveError>` |
-| `http.Server.accept()` | `-> Result<Request, NetError>` |
-| `Request.respond(…)`, `.respond_text(…)`, `.respond_json(…)` | consume the request; `-> Result<(), NetError>` |
-| `Request.respond_stream(…)` | consumes the request; `-> Result<Sink<string>, NetError>` |
-| `json.decode<T>(text)` | `-> Result<T, wire.DecodeError>` |
-
-**No error is reported by a side channel.** A module does not expose a
-`*_message(e) -> string` function beside its error type — `Display` is the one
-rendering authority (§3.10.2). A module does not expose a `last_error()` poll
-backed by a thread-local slot: an error that is returned cannot be missed,
-while an error that must be fetched can. Runtime FFI may use internal status
-channels, but wrappers capture their detail in the returned error before another
-operation can replace it. These channels are not the public recovery API.
-
-**`string` and Vec** are built-in generic/runtime-backed types with dot-syntax
-methods. Available `Vec<T>` methods:
-
-| Method                    | Returns    | Description                    |
-| ------------------------- | ---------- | ------------------------------- |
-| `Vec.new()`               | `Vec<T>`   | Create empty vector             |
-| `v.push(item)`            | `()`       | Append an element               |
-| `v.pop()`                 | `T`        | Remove and return the last element; traps on empty vec |
-| `v.len()`                 | `i64`      | Number of elements              |
-| `v.get(index)`            | `Option<T>`| Look up an element by index     |
-| `v.set(index, item)`      | `()`       | Overwrite an element; traps out of bounds |
-| `v.contains(item)`        | `bool`     | Test membership                 |
-| `v.clear()`               | `()`       | Remove all elements             |
-| `v.append(other)`         | `()`       | Copy all elements of `other` onto the end |
-
-**Collection element contracts.** A vector may own ordinary data, resource
+**Collection elements.** A vector may own ordinary data, resource
 handles, generators, tasks and supported callable values. Each admitted element
 needs its exact layout and lifetime contract; a clone recipe is required only
 for operations that copy it. A borrowed read and an owning removal are distinct
@@ -5898,15 +5562,9 @@ operations (§3.8.1).
 
 Fixed-size arrays retain their exact element type and length on the native
 path, including when stored in a collection. They use the element's ordinary
-copy and cleanup contracts. Native storage currently uses a heap buffer;
-allocation geometry must fit the target address space and runtime length
-representation. There is no source size cap derived from a stack budget.
-
-Commonly used string operations include `+`, `==`, `!=`, `.len()`,
-`.contains()`, `.trim()`, `.replace()`, `.split()`, `.lines()`,
-`.is_digit()`, `.is_alpha()`, and `.is_alphanumeric()`.
-
-`HashMap<K, V>` is also built in. `HashMap.get()` returns `Option<V>`.
+copy and cleanup contracts. Allocation geometry must fit the target address
+space and runtime length representation. There is no source size cap derived
+from a stack budget.
 
 **Bracket indexing** — a `HashMap<K, V>` supports `m[k]` subscript syntax keyed
 by the same `K: Hash + Eq` bound every HashMap method enforces. A read `m[k]`
@@ -5936,17 +5594,8 @@ equal to another of the same length whose every element it contains. A record,
 tuple, `Option`, `Vec` or enum holding a map or set compares through it. Maps
 and sets have no hash and no ordering, so neither is a map key or set element.
 
-**HashMap value ownership.** Keys must satisfy `Hash` and `Eq` as well as the
-supported layout contract. Values need a release contract. `get` may borrow a
-clone-free value, and `remove` transfers it; operations that return independent
-copies require a clone contract. `insert` releases the value a present key
-held, while `replace(key, value) -> Option<V>` returns it, so a map of linear
-values is filled with `replace`. A map containing an affine value cannot be
-implicitly copied. Admission is checked per operation, not by a fixed list of
-scalar value types.
-
 **Map literal syntax** — a `HashMap<K, V>` can be constructed inline with
-brace-colon syntax.  The parser disambiguates `{` as a map literal when the
+brace-colon syntax. The parser disambiguates `{` as a map literal when the
 first token after `{` is a `StringLit` followed by `:`:
 
 ```hew
@@ -5984,107 +5633,17 @@ Rules:
 - Map literals compile to a `HashMap.new()` followed by one `insert` call per
   entry; no heap-coalescing is performed at compile time.
 
-Available `HashMap` methods:
+#### 3.10.4 Assertions
 
-| Method                    | Returns         | Description                      |
-| ------------------------- | --------------- | -------------------------------- |
-| `HashMap.new()`           | `HashMap<K,V>`  | Create empty map                 |
-| `m.get(key)`              | `Option<V>`     | Look up a key                    |
-| `m.insert(key, value)`    | `()`            | Insert or overwrite              |
-| `m.remove(key)`           | `Option<V>`     | Remove a key; `Some(value)` if present, else `None` |
-| `m.contains_key(key)`     | `bool`          | Test membership                  |
-| `m.len()`                 | `i64`           | Number of entries                |
-| `m.is_empty()`            | `bool`          | True if no entries               |
-| `m.keys()`                | `Vec<string>`   | Snapshot of all keys             |
-| `m.values()`              | `Vec<V>`        | Snapshot of all values, same order as `keys()` |
-| `m.clear()`               | `()`            | Remove all entries               |
-
-Available `HashSet<T>` methods (supported element types: `i64` and
-`string`):
-
-| Method                    | Returns         | Description                      |
-| ------------------------- | --------------- | -------------------------------- |
-| `HashSet.new()`           | `HashSet<T>`    | Create empty set                 |
-| `s.insert(item)`          | `()`            | Insert; duplicate inserts are a no-op |
-| `s.contains(item)`        | `bool`          | Test membership                  |
-| `s.remove(item)`          | `bool`          | Remove an item; true if present  |
-| `s.len()`                 | `i64`           | Number of entries                |
-
-#### 3.10.4 Collections, I/O, and Utility Modules
-
-The standard library exposes concrete modules rather than a large trait
-hierarchy. Representative APIs include:
-
-```hew,no_run
-import std.deque;
-import std.fmt;
-import std.io;
-import std.iter;
-import std.math;
-import std.sort;
-
-fn main() {
-    let ints: Vec<i64> = Vec.new();
-    let set: HashSet<i64> = HashSet.new();
-    let dq = deque.new();
-
-    println(math.abs(-5));
-    println(fmt.to_hex(255));
-    println(iter.sum(ints.into_iter()));
-    assert(set.len() == 0);
-    println(io.read_all().expect("standard input"));
-}
-```
-
-Important current details:
-
-- `std.io` currently provides plain functions (`read_line`, `write`,
-  `write_err`, `read_all`), not `Read`/`Write`/`BufRead` traits
-- Built-in `HashSet<T>` admits any element type that is `Hash` and `Eq`
-  (§3.6): scalars, `string`, `bytes`, tuples, `Vec`s and records of such
-  values. Any other element type is refused during type checking, including
-  in nested annotations, function signatures and `#[wire] enum` payloads
-- `std.iter` exposes lazy adapters (`map`, `filter`, `take`, `skip`) over
-  any `Iterator`, driven by terminal helpers (`fold`, `count`, `collect`,
-  `any`, `all`, `sum`, `product`); drive a
-  `Vec<T>` through it via `.iter()` or `.into_iter()`. These adapters and
-  terminal helpers consume the iterator: constructors store it, and terminal
-  operations finish or release it. Ordinary iterator values copy when reused;
-  affine iterators move and cannot be reused after the call. Callable arguments
-  retain their own declared consume/borrow contract.
-  The same adapters and terminals are methods on `VecIter<T>` and on each
-  adapter, available without an import:
-  `v.into_iter().filter(p).map(f).collect()`
-- `std.sort` exposes `sort<T: Ord>` and `reverse<T>` over `Vec<T>`,
-  preserving an independent input value. `sort_by<T>` accepts an explicit strict
-  ordering and consumes its comparator, which may keep private mutable state.
-  Floats retain
-  their partial ordering and use `sort_by(values, |a, b| math.total_cmp(a, b) < 0)`
-  for IEEE 754 total order, preserving signed zeros and NaN payloads
-- Assertions are one prelude builtin, `assert(condition)` or
-  `assert(condition, message)`, desugared once in HIR. A failure reports the
-  condition's source text; a comparison condition (`==`, `!=`, `<`, `<=`, `>`,
-  `>=`) binds each operand once and reports both as `{:?}` renders them, and
-  the message is evaluated only on failure. `assert_eq`, `assert_ne` and the
-  `std.testing` assertion family are deleted
-
-**One form per operation (normative).** Where a generic form compiles, the
-monomorphic twins beside it do not exist: `std.vec`, `std.option`,
-`std.result`, and `std.sort` expose the generic function and
-nothing per element type. A module exposes an operation once — a method or a
-free function, never both. Iterator adapters and terminals are the explicit
-exception: free generic functions support every `Iterator`, and receiver
-methods provide chaining through the same implementation. A `#[resource]`
-type's release is its `close`
-method, so there is no `Closable` trait and no per-type `free` function
-(`csv.Table.free`, `semver.Version.free`, `json.Value.free` are all deleted;
-scope-exit drop glue and an early `close()` are the two ways a resource ends,
-§3.7.8).
+`assert(condition)` and `assert(condition, message)` are the assertion forms. A
+failure reports the condition's source text; a comparison condition (`==`,
+`!=`, `<`, `<=`, `>`, `>=`) binds each operand once and reports both as `{:?}`
+renders them. The message is evaluated only on failure.
 
 #### 3.10.5 Printing, Formatting, and Strings
 
-`print` and `println` are builtins. The current compiler lowers them through
-type-specific runtime intrinsics; that lowering is an implementation detail.
+`print` and `println` are builtins. A type renders itself through `Display`
+(§3.10.2), never through a per-type `to_string`.
 
 F-strings support arbitrary expressions inside `{}`:
 
@@ -6128,52 +5687,12 @@ fn main() {
 // inf -inf nan
 ```
 
-**One string surface (normative).** String operations are methods on `string`.
-The `string_*` builtin family — the `string_*`-prefixed names, `substring`,
-the free `len`, and the four `*_to_string` conversions — is deleted, together
-with the free-function twins in `std.string` that shadowed the same methods
-and the aliases in `std.fmt` that shadowed them again. `s.len()`,
-`s[a..b]`, `s.contains(t)`, and `f"{v}"` are the spellings; there is no
-second name for any of them. A type renders itself through `Display`
-(§3.10.2), never through a per-type `to_string` builtin.
-
 **Indexing and slicing (normative).** `string`, `bytes` and `Vec<T>` share one
 index and range-slice surface. `s[i]` reads the `i`th codepoint of a string,
-the `i`th byte of a `bytes` value, and the `i`th element of a vector.
-String `len()` counts Unicode scalars; `byte_len()` counts encoded UTF-8 bytes.
-Both lengths and scalar indexing take O(1) time, including on non-ASCII text.
-`get(i)`, `first()` and `last()` return `Option<char>` in O(1) time. A range
-such as `s[a..=b]` copies the selected scalars in O(result length) time;
-`get(range)` returns `None` for invalid bounds and `Some("")` for a valid empty
-range. Negative bounds, reversed ranges and inclusive endpoints that cannot
-name a scalar are invalid; an inclusive maximum integer is a bounds failure,
-not an arithmetic overflow. An index or range bound narrower than `i64` widens
-as §3.1 (Tuples, fixed arrays and vectors) describes; an unsigned index
-needs `as i64`.
-
-Strings have value semantics. `s += suffix` and `s.push(c)` update a writable
-string and preserve earlier copies and iterators as snapshots. Unique storage
-grows in amortized O(added length) time; `s + suffix` creates a new string.
-`clear()` empties a writable string. Indexed assignment is refused with
-`E_STRING_INDEX_ASSIGN`. `s.iter()` yields scalars in linear time without
-first building a vector. `find(needle)` and `find_from(needle, start)` return
-scalar positions; the latter searches from `start` without copying the tail.
-The clamping `slice`, `char_at`, `chars`, `char_count_utf8`,
-`codepoint_at_utf8` and whole-string classification aliases are absent.
-
-Character classification belongs to `char`: `is_digit` means ASCII digits,
-`is_letter` means Unicode Alphabetic, and `is_alphanumeric` is their union.
-`is_whitespace`, `is_upper`, `is_lower`, `is_punctuation`, `is_control` and
-`is_ascii` expose their Unicode or ASCII properties. `to_upper`, `to_lower`
-and `to_title` return a single scalar, leaving it unchanged when the full
-mapping expands; string case conversion performs full mapping. `to_digit`
-accepts radices 2 through 36 and returns `Option<i64>`. `len_utf8` reports a
-scalar's encoded width. `as u32`, `as i64`, `as_u32()` and `as_i64()` preserve
-the scalar value. Casts to 8-bit or 16-bit integers are refused; use an exact
-integer conversion such as `(c as u32).try_to_u8()`. Every integer type has
-`try_to_char()`, returning `None` for a negative value, surrogate or value
-above U+10FFFF. Integer `as char` casts remain refused. `std.text.unicode`
-is replaced by these character methods and string scalar access.
+the `i`th byte of a `bytes` value, and the `i`th element of a vector. An index
+or range bound narrower than `i64` widens as §3.1 (Tuples, fixed arrays and
+vectors) describes; an unsigned index needs `as i64`. A string is not a place
+of characters: indexed assignment is refused with `E_STRING_INDEX_ASSIGN`.
 
 `x[a..b]`, `x[a..]`, `x[..b]` and `x[..]` select a range: a string slice is a
 fresh owned string of codepoints, a bytes slice is an independent handle onto
@@ -6200,9 +5719,61 @@ its fields is refused when the method names that field, directly or through
 another of the actor's methods, since it may change the field; a method that
 names only other fields may run. An owning removal moves
 elements out. An element type with a clone keeps the per-iteration
-independent copy, so existing loops are unchanged.
+independent copy.
 
-#### 3.10.6 Prelude (Automatically Imported)
+#### 3.10.6 Regular-Expression Patterns
+
+A `re"..."` literal is a match-arm pattern (normative). Each literal in a
+module compiles once, in that module's entry prologue, into a private
+compiled-pattern table; a match arm tests the scrutinee — a borrowed `string`
+— against its compiled handle. A module using a regex-literal arm must have an
+entry callable (`main` or an exported entry point) to host that prologue. An
+arm written `re"..." as m` binds `m`, the match object, in its arm, guard
+included; each named group `(?P<name>...)` is the field `m.name`. The field is
+a `string` when every match fills the group, and `Option<string>` when an
+enclosing alternative or repetition can skip it; a present but empty capture
+is `""`. A group name must be a Hew identifier. Only the object's name enters
+scope, so a group name never shadows or collides with another binding, and an
+arm without `as` binds nothing.
+
+A pattern with zero named groups still accepts `as m`, binding an empty
+match record with no fields. Each `as m` arm synthesizes a private anonymous
+record type for that arm: its capture fields (`string` or `Option<string>`)
+can be returned or passed to other functions, while the whole match record has
+no public nominal type name outside the arm. In an OR-pattern of regex
+alternatives (`re"..." as m | re"..." as m`), every alternative must bind the
+same match name and produce the same set of named capture fields with matching
+field types (`string` vs `Option<string>`), regardless of group order or
+unnamed groups in each alternative.
+
+```hew,ignore
+fn greet(line: string) -> string {
+    match line {
+        re"^hello (?P<name>[A-Za-z]+)$" as m => f"Hello, {m.name}!",
+        _ => "Hello!",
+    }
+}
+```
+
+```hew
+fn classify(s: string) -> i64 {
+    match s {
+        re"^[0-9]+$" => 0,
+        re"^[a-zA-Z]+$" => 1,
+        _ => 2,
+    }
+}
+
+fn main() {
+    println(classify("123"));
+    println(classify("abc"));
+    println(classify("a1b2"));
+}
+```
+
+`std.text.regex` matches, replaces and captures outside a `match` (std spec §7).
+
+#### 3.10.7 Prelude (Automatically Imported)
 
 The following are automatically available in every Hew module (see
 `std/prelude.hew` and `std/builtins.hew`):
@@ -6235,105 +5806,6 @@ panic, assert, abandon
 sleep, sleep_until, deadline_remaining, exit, shutdown
 stop, terminate, stopped, restarted
 link, unlink, monitor, mailbox, policy, shed
-```
-
-#### 3.10.7 Typed Handles
-
-Standard library functions return opaque typed handle objects. A handle is
-released by its `close()` method or by scope-exit drop glue, whichever comes
-first: a `#[resource]` handle is closed at scope exit (§3.7.8), and `close()`
-is the way to release one early. A handle that is neither `#[resource]` nor
-closed is a leak, so a new handle type carries the attribute.
-
-Every acquisition and every operation that can fail reports it as a `Result`
-(§3.10.3); there is no `try_`-prefixed twin beside any of these names.
-
-| Type             | Created by                                 | Methods                                                                                                                              |
-| ---------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `http.Server`    | `http.listen(addr)` or `http.listen_with(addr, limits)` → `Result<Server, NetError>` | `.incoming()` → `Stream<http.Request>` (consumes the server; ends on a shutdown request), `.accept()` → `Result<http.Request, NetError>`, `.stop_accepting()`, `.cancel_connections()`, `.close()` |
-| `http.Request` | `server.accept()` | `.path()`/`.method()` → `string`, `.body(encoding)` → `Result<string, NetError>`, `.header(name)` → `Result<Option<string>, NetError>`, `.headers()` → `Result<Vec<(string, string)>, NetError>`; `.respond*()` consumes the request; `.close()` abandons it |
-| `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()` → `Result<Vec<(string, string)>, HttpError>`, `.close()` |
-| `net.Listener`   | `net.listen(addr) -> Result<Listener, NetError>` | `.accept()` → `Result<net.Connection, NetError>`, `.close()` |
-| `net.Connection` | `listener.accept()` or `net.connect(addr)` | `.recv()` → `Option<bytes> fails fs.IoError`, `.send(data)` → `Result<(), SendError>`, `.finish()`, `.split()` → `(Stream<Result<bytes, fs.IoError>>, Sink<bytes>)`, `.set_read_timeout(timeout)`, `.set_write_timeout(timeout)`, `.close()` |
-| `process.Child`  | `process.start(command) -> Result<Child, ProcessError>` | `.id()`, `.stdin()` → `Result<Sink<bytes>, ProcessError>`, `.stdout()`/`.stderr()` → `Result<Stream<Result<bytes, fs.IoError>>, ProcessError>`, `.wait()` → `Result<ExitStatus, ProcessError>`, `.try_wait()` → `Result<Option<ExitStatus>, ProcessError>`, `.terminate()`, `.kill()` → `Result<(), ProcessError>`, `.close()` (§6.4.7) |
-
-Handle types are opaque — their internal representation is not accessible.
-They can be stored in variables, passed as function arguments, and
-returned from functions. Opaque resource handles are affine: a second binding
-transfers ownership rather than creating another closer. `is` compares handle
-identity, and each method's declared receiver controls borrowing, mutation or
-consumption. The actor ownership rules of §3.9.6 still apply.
-
-`net.Listener.accept()` and `net.Connection.recv()` are plain suspending
-calls (§4.0): they park the calling execution context rather than blocking
-its thread, and they carry no `await`. Each ends at the earlier of the
-socket's own read or write timeout and the ambient deadline (§4.5.1); there
-is no expression timeout combinator.
-
-#### 3.10.8 Regular Expressions
-
-`std.text.regex` is shipped. It compiles patterns and supports matching,
-replacement, indexed and named captures, and multi-match capture tables.
-In a match arm, a regex binds one visible match object with `as`. Its named
-groups are fields of that object, in scope in the guard and the arm body. A
-group that participates on every path is a `string` field. A group inside an
-alternative or a possibly empty repetition is an `Option<string>` field. A
-participating group can capture an empty string.
-
-```hew,ignore
-fn greet(line: string) -> string {
-    match line {
-        re"^hello (?P<name>[A-Za-z]+)$" as m => f"Hello, {m.name}!",
-        _ => "Hello!",
-    }
-}
-```
-
-Capture names must be valid Hew field names. Only the object's name enters
-scope, so a group name never shadows or collides with another binding.
-A pattern with zero named groups still accepts `as m`, binding an empty
-match record with no fields. Each `as m` arm synthesizes a private anonymous
-record type for that arm: its capture fields (`string` or `Option<string>`)
-can be returned or passed to other functions, while the whole match record has
-no public nominal type name outside the arm. In an OR-pattern of regex
-alternatives (`re"..." as m | re"..." as m`), every alternative must bind the
-same match name and produce the same set of named capture fields with matching
-field types (`string` vs `Option<string>`), regardless of group order or
-unnamed groups in each alternative.
-
-`regex.Pattern` is a `#[resource]`-annotated type with RAII handles (§3.7.8):
-`close()` releases early, and the implicit scope-exit drop covers the rest.
-`regex.new(pattern)` returns a checked `Result<Pattern, RegexError>`. Invalid
-patterns return `RegexError.InvalidPattern`; `expect` is an explicit caller
-choice. `Pattern.find(input)` returns `Option<string>`, distinguishing no
-match from a matched empty string.
-
-**A `re"..."` literal is also a match-arm pattern (normative, D469).** Each
-literal in a module compiles once, in that module's entry prologue, into a
-private compiled-pattern table; a match arm tests the scrutinee — a borrowed
-`string` — against its compiled handle. A module using a regex-literal arm
-must have an entry callable (`main` or an exported entry point) to host that
-prologue. An arm written `re"..." as m` binds `m`, the match object, in its
-arm, guard included; each named group `(?P<name>...)` is the field `m.name`.
-The field is a `string` when every match fills the group, and
-`Option<string>` when an enclosing alternative or repetition can skip it; a
-present but empty capture is `""`. A group name must be a Hew identifier. An
-arm without `as` binds nothing, and no group name is ever bound on its own.
-
-```hew
-fn classify(s: string) -> i64 {
-    match s {
-        re"^[0-9]+$" => 0,
-        re"^[a-zA-Z]+$" => 1,
-        _ => 2,
-    }
-}
-
-fn main() {
-    println(classify("123"));
-    println(classify("abc"));
-    println(classify("a1b2"));
-}
 ```
 
 ---
@@ -7285,7 +6757,6 @@ the earlier of the socket's timeout and the ambient deadline.
 There are no cancellation tokens. To stop waiting when some other event
 happens, wait for both in a `select` (§4.11.1).
 
-
 ### 4.6 Error Handling in Tasks
 
 Application errors and structured failures are different:
@@ -7367,33 +6838,14 @@ acquires the resources it needs and supplies them when constructing an actor
 or component. Ordinary methods and helpers operate on those values; a separate
 permission key is not passed beside each call.
 
-`std.fs.open_read(path)` returns an owning `ReadFile`, and
-`std.fs.open_write(path)` returns an owning `WriteFile`. These resources
-retain the opened file, not its path. `ReadFile.read()` reads the remaining
-bytes; `WriteFile.write(bytes)` advances the write cursor. Neither resource can
-open another path or perform the other direction's operation. Moving or
-replacing the original path does not redirect an already supplied resource.
-Their ordinary consuming `close` methods also run through required cleanup.
-
-`std.fs.open_read_dir(path)` and `std.fs.open_write_dir(path)` acquire
-`ReadDir` and `WriteDir` resources over existing directories. A root retains
-the opened directory object. Child operations accept relative paths beneath
-that object; traversal above the root, absolute paths and escaping symlinks are refused.
-Relative symlinks that stay within the supplied root are permitted. Renaming a
-root does not redirect its authority to a replacement at the original path;
-an operating system may refuse the rename while the root is open.
-
-`ReadDir.read(path)` reads a child file's bytes, and `WriteDir.write(path, bytes)`
-creates or truncates a child file. `subdir(path)` narrows either resource to an
-existing child directory without changing its direction. `ReadDir.open_read`
-and `WriteDir.open_write` return the ordinary directional file resources above.
-Narrowed roots and opened files own independent handles and remain valid after
-the parent closes. No directory operation grants the other direction or ambient
-path access. Required cleanup consumes these resources just as it consumes
-opened files; acquisition and narrowing do not suspend.
+`std.fs.open_read(path)` returns an owning `ReadFile` and
+`std.fs.open_write(path)` an owning `WriteFile`; `open_read_dir` and
+`open_write_dir` do the same for directories. Each grants one direction on the
+object it opened and nothing else (std spec §5).
 
 `#[confined]` on an actor or free function forbids transitive ambient authority
-acquisition and opaque raw escapes. It takes no arguments. The compiler follows
+acquisition and opaque raw escapes. It takes no arguments and is experimental
+(§1.2). The compiler follows
 checked calls, imported helpers, callable origins, selected trait
 implementations, implicit iterator and value callbacks, constructed actors and
 required cleanup. A generic library can be checked without its clients:
@@ -7451,26 +6903,6 @@ Confinement is independent of suspension and deterministic execution. Existing
 introduced. An in-memory implementation can satisfy the same ordinary domain
 trait as a native resource adapter.
 
-On WASI, `std.fs.read`, `std.fs.open_read`, `std.fs.open_write` and
-`std.stream.open` resolve guest paths under directories explicitly preopened by
-the host. The default CLI runner supplies no such grant. An inaccessible path
-returns an error at acquisition. Regular file streams support chunk reads, line
-decoding, EOF and `select`. As on native targets, construction restrictions and
-generator policy apply independently of the host's filesystem grants.
-
-On WASI and in the browser VM, `std.os.temp_dir()` reads the guest's
-`TMPDIR`, defaulting to `/tmp` when absent or empty. Naming a directory
-confers no permission to read or write it.
-
-A browser host can supply origin-private filesystem (OPFS) directory handles
-through its execution options. The browser grants no directory authority by
-default. Both hosts use the ordinary `ReadDir`, `WriteDir` and child file APIs.
-Browser picker-backed directories are refused because their symlink confinement
-is not standardized. Browser file writes are visible before returning, and
-cancellation drains or aborts pending host operations before releasing their
-borrowed resources. WASI preview1 host syscalls are synchronous and cannot be
-interrupted after entry.
-
 Application source roots and the configured standard library remain trusted.
 This is a checked source boundary, not an operating-system sandbox or a
 mechanism for treating arbitrary native code as untrusted. Unclassified native
@@ -7478,14 +6910,15 @@ operations remain unavailable inside a confined boundary until their owning
 contract supplies an authority summary.
 
 Distributed delegation requires an authenticated narrowed service reference,
-not a serialized native handle, path or forgeable identifier. Its contract must
-bind issuer, recipient, incarnation and rights, and define whether and how
-rights may be delegated onward or discovered through a registry.
+not a serialized native handle, path or forgeable identifier. Its contract
+must bind issuer, recipient, incarnation and rights, and define whether and
+how rights may be delegated onward or discovered through a registry.
 `Node.lookup<A>` returns a handle only to a caller that the name's publication
-admits (§11), and session exports grant one session; both provide ordinary
-actor handles with narrowed rights. Confinement admits invocation through these supplied authenticated actor
-handles independently of their placement. Acquiring peers or discovering service
-authority through ambient registries remains unavailable inside confinement.
+admits (HEW-DIST-SPEC §7), and session exports grant one session; both provide
+ordinary actor handles with narrowed rights. Confinement admits invocation
+through these supplied authenticated actor handles independently of their
+placement. Acquiring peers or discovering service authority through ambient
+registries remains unavailable inside confinement.
 
 ### 4.8 Interaction with Actor Messages
 
@@ -7527,10 +6960,6 @@ frames. A longer nested `scope within` cannot extend that request budget.
 | Lifetime | bounded by its parent | independent actor lifetime |
 | Request expiry | bounds outgoing calls | prevents queued dispatch; claimed handlers retain ownership |
 | Termination wait | task join | `stopped(actor)` |
-
-**Historical note.** Earlier drafts exposed a scope handle with separate task
-launch methods. Those drafts are not source syntax for this edition. There is
-one `fork` operation; scheduling choices are not public aliases.
 
 ### 4.10 Actor Completion and Termination
 
@@ -7629,7 +7058,7 @@ consumes that classification:
   expression. The receiver and handler identify a completion call; no `ask`
   marker is used.
 - `<stream-expr>.recv()` — a receive on a `Stream<T>`, or a direct
-  `net.Connection.recv()` (§6.4.5, §6.4.7). A direct socket receive arm
+  `net.Connection.recv()` (§6.4.4, std spec §4.5). A direct socket receive arm
   observes descriptor readiness rather than starting an eager call during
   preparation, so a losing arm leaves pending bytes and socket errors intact.
 - `<task-expr>` — an expression of type `Task<T>`, the handle `fork`
@@ -7659,9 +7088,6 @@ An arm source never writes `await`: the `select` is what waits (§4.0). The
 spelling is refused at check time with a fix-it that deletes it, and a
 `select` with no arms at all is refused the same way.
 
-Current native realization of the specified forms is listed in
-§2.1.1.
-
 **The five forms (closed set).** Each form is fully specified by four
 columns: what the winning arm binds, how the winning arm propagates a
 non-success outcome at the source, how the runtime cleans up *that* arm
@@ -7673,7 +7099,7 @@ cleanup columns; the difference is which side initiates the teardown.
 | Form                       | Winning bind / type             | Winning error or trap at the source                                                                                                                                                                                       | Loser cleanup (a different arm won)                                                                                                                                                                       | Outer-cancellation cleanup (enclosing scope cancelled, `select` still pending)                                                                              |
 | -------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `<id> from <actor>.<method>(<args>)` | `id: Result<R, ActorError<E, Req>>` for a reply type `R` | `ActorError` per HEW-DIST-SPEC §6 — including `TimedOut`, `Partition`, `Dead`, `Refused`, `Full`, `Rejected`, `Failed(E)` and `Trapped(CrashInfo)` as observed by the caller. A callee trap is delivered as `Err(ActorError.Trapped(info))` rather than crashing the caller directly. | If the envelope has **not yet been dispatched**, withdraw it from the target actor's mailbox by correlation id — no `OrphanedAsk` is observed on either side. If it **has been dispatched**, the reply sink is tombstoned; a late reply arriving at the tombstoned sink is classified as `OrphanedAsk` and discarded silently (no caller-visible failure). | Same as loser cleanup: withdraw-or-tombstone by correlation id, late reply classified as `OrphanedAsk` and discarded.                                       |
-| `<id> from <rx>.recv()`    | `id: Option<T>` for `Stream<T>`, or `Result<Option<bytes>, fs.IoError>` for `net.Connection` | `None` (or `Ok(None)`) is a normal winning value indicating end of data; `Some(value)` (or `Ok(Some(bytes))`) carries the received item. Transport read failures deliver a typed `fs.IoError` (§6.4.4, §6.4.7); a faulted ordinary pipe traps the winner exactly as a plain `recv` would (§6.4.4). | Pending receive or socket readiness watch is withdrawn without consuming bytes or clearing pending errors; the stream or connection binding remains usable in the enclosing scope. | Same as loser cleanup: pending receive or readiness watch withdrawn, binding remains usable for the cancellation handler. |
+| `<id> from <rx>.recv()`    | `id: Option<T>` for `Stream<T>`, or `Result<Option<bytes>, fs.IoError>` for `net.Connection` | `None` (or `Ok(None)`) is a normal winning value indicating end of data; `Some(value)` (or `Ok(Some(bytes))`) carries the received item. Transport read failures deliver a typed `fs.IoError` (std spec §4.2); a faulted ordinary pipe traps the winner exactly as a plain `recv` would (§6.4.3). | Pending receive or socket readiness watch is withdrawn without consuming bytes or clearing pending errors; the stream or connection binding remains usable in the enclosing scope. | Same as loser cleanup: pending receive or readiness watch withdrawn, binding remains usable for the cancellation handler. |
 | `<id> from <task>`         | `id: T` for `Task<T>`             | The task's own outcome, exactly as `await` would deliver it.                                                                                                                                                | The handle is not consumed: the losing task keeps running and its handle stays owned by the enclosing scope, which must still join it. Its registration is disarmed, never cancelled.                     | The registration is disarmed; the task takes the enclosing scope's ordinary cancellation.                                                                  |
 | `<id> from <call>` | The call's ordinary return type | A selected fault propagates as an ordinary call fault. | The select-local invocation is cancelled and drained before entering the winning arm. | The invocation is cancelled and drained before releasing its inputs. |
 | `after <duration>`         | no binding; arm type is `()`-shaped at the source | Timer expiry selects this arm; evaluating its duration follows ordinary expression rules.                                                                                                                                                                          | The timer is cancelled. No effect propagates.                                                                                                                                                            | The timer is cancelled. No effect propagates.                                                                                                              |
@@ -7761,7 +7187,7 @@ fn main() {
 }
 ```
 
-For a listener, `listener.incoming()` (§6.4.5) is also a select source and
+For a listener, `listener.incoming()` (std spec §4.3) is also a select source and
 accepts nothing when it loses.
 
 **Semantics:**
@@ -7959,7 +7385,7 @@ as a `gen fn ... fails E`. Across an actor boundary,
 `Stream<Result<Y, ActorError<E>>>`. Omitting `fails E` sets `E` to `Never`.
 Each yield produces `.Ok(y)`. A declared
 failure produces `.Err(.Failed(e))` and a producer crash produces
-`.Err(.Trapped(info))`. Either ends the stream after that item (§6.4.4).
+`.Err(.Trapped(info))`. Either ends the stream after that item (§6.4.3).
 The actor that crashed remains subject to supervision (§5.7).
 
 ```hew,ignore
@@ -8029,7 +7455,7 @@ parameter with a `Send` bound, as in `fn hand_off<G: Send>(consume g: G)`.
 fills a plain `dyn Iterator<Item = Y>`, the owned box of §3.8.2; a generator
 is affine, so it never fills `dyn (Iterator + Clone)`. A generator that waits
 cannot fill `dyn Iterator`, whose `next` does not wait. Such a sequence is
-erased as a `Stream<Y>` with `stream.from_generator(g)` (§6.4.1): an owned
+erased as a `Stream<Y>` with `stream.from_generator(g)` (std spec §4.1): an owned
 stream, `Send` when `Y` is, and usable as a `select` source. The generator
 itself must be `Send` to pass to `stream.from_generator`.
 
@@ -8076,10 +7502,6 @@ local owners; closing the consumer does not itself join that cleanup. Writes
 performed before the producer finishes or observes cancellation remain in the
 actor. An ordinary `gen { ... }` created inside the turn still owns independent
 captured snapshots.
-
-> There is no `async gen fn` form: a generator
-> whose body suspends carries no marker, because suspension is inferred from
-> the body rather than declared on the signature (§12).
 
 ---
 
@@ -8756,6 +8178,12 @@ waits for the peer's acknowledgement, and a value of a local actor type can
 name a remote pid, so `link` and `monitor` may suspend and a deferred action
 cannot call them. `unlink` and `MonitorRef.close()` return at once.
 
+A linked crash takes effect between handlers. A handler that is running, or
+parked at a wait, finishes first, and unless it removed the link the linked
+actor then crashes without starting the next one. To act on a failure while a
+handler waits, make that wait depend on the other actor's reply or on a
+deadline.
+
 Once `unlink(pid)` returns, no link the caller had to `pid` can crash it or run
 its `#[on(link)]` hook, even if the target crashed first and the notice is still
 queued. For a supervised role this covers every occupant the caller linked to
@@ -8863,7 +8291,9 @@ role is the path of supervisors from the outermost inwards, each written the
 same way, then the child's name, which for a member of a `children` set is
 the set's name. A supervisor takes its number once its children are
 constructed; until then it is written as its type alone. A third line names
-the incarnation that last failed in the same role, when there was one. Native
+the incarnation that last failed in the same role, when there was one. An
+actor that ends because a linked actor crashed has a last line that names the
+linked actor, `hew:   while handling the crash of linked actor Peer#1`. Native
 runs add the source location to the failure line when the build carries it,
 and the worker thread to the actor line; the sandbox has neither. Everything
 else in these lines is the same on every engine. The actor named is the one
@@ -9365,8 +8795,10 @@ when one was running.
 SIGTERM and SIGINT on Unix, and Ctrl-C and console close on Windows, are
 termination requests. By default a request is a shutdown request (§5.9.2);
 `main` keeps running and observes it only through refused calls and cancelled
-waits. A program with no actors keeps the platform default and ends without
-cleanup. SIGQUIT, SIGINFO and Ctrl-Break are not requests: they print the
+waits. A program that never starts the actor runtime keeps the platform
+default and ends without cleanup. Actors and tasks start it, and so do library
+operations that wait on I/O, offload work or read a stream, such as
+`io.read_line`. SIGQUIT, SIGINFO and Ctrl-Break are not requests: they print the
 held-open report (§5.9.5) and the program carries on.
 
 **Operator deadline.** `HEW_SHUTDOWN_WITHIN=<duration>` in the environment
@@ -9418,7 +8850,7 @@ do, by calling `shutdown`, by returning from `main`, or by carrying on. An
 open subscription is not work, but an actor or `main` parked on its `recv` is.
 Closing every subscription restores the default. The stream never ends on its
 own: only a shutdown request that the program makes ends it (§5.9.3). It is a
-`select` source (§6.4.5):
+`select` source (std spec §4.3):
 
 ```hew,no_run
 import std.os;
@@ -9538,30 +8970,8 @@ fn main() {
 **A server with a graceful SIGTERM.** Closing listener admission ends
 `incoming`. Each echo session selects between the next chunk and Close.
 Once the session takes a chunk, it finishes writing it before waiting again.
-The deadline bounds the time allowed for that write.
-
-The standard HTTP server releases idle keep-alive connections at Close.
-It finishes admitted requests, including reading their bodies and delivering
-their responses, and sends `connection: close` when the response headers
-are still open. It declines the next request.
-
-`server.stop_accepting()` starts this drain for one HTTP listener. Pending
-and subsequent accepts return `NetError.Cancelled`. The address is released
-before the method returns. `server.cancel_connections()` also stops admission
-and interrupts open connections. Both methods borrow the server. Releasing
-the handle through `close()` or scope exit stops admission and lets accepted
-requests finish.
-
-`http.listen_with(addr, limits)` applies `http.Limits` from the first TCP
-connection. It closes connections beyond `max_connections` (1 to 1024).
-`request_timeout` bounds each request head and body separately.
-`max_connection_age: .Some(age)` sets one deadline from TCP acceptance through
-all requests and responses, including the drain. `.None` omits this deadline.
-Durations must be positive and round up to whole milliseconds.
-
-A WebSocket server begins
-the closing handshake at a message boundary. If a message has started,
-the session finishes receiving it first.
+The deadline bounds the time allowed for that write. Std spec §6 states how the
+standard HTTP and WebSocket servers drain.
 
 ```hew,no_run
 import std.net;
@@ -10061,10 +9471,11 @@ pub fn shed<Req>(consume outcome: Result<Delivery, ActorError<Never, Req>>)
     -> Result<Delivery, ActorError<Never, Req>>
 ```
 
-`shed` consumes `outcome`. When `outcome` is `Err(ActorError.Rejected(failure))`
-with `failure.reason == SendError.Full`, `shed` disposes of the rejected
-request payload and returns `Ok(Delivery.Discarded)`. Every other outcome,
-including `Dead` and any other rejected request, passes through unchanged.
+`shed` is experimental (§1.2). It consumes `outcome`. When `outcome` is
+`Err(ActorError.Rejected(failure))` with `failure.reason == SendError.Full`,
+`shed` disposes of the rejected request payload and returns
+`Ok(Delivery.Discarded)`. Every other outcome, including `Dead` and any other
+rejected request, passes through unchanged.
 
 ```hew,ignore
 shed(mailbox(gauge, on_full: .Reject).set(reading))?;
@@ -10135,38 +9546,17 @@ resource or single-owner item moves: a successful send gives it to the pipe,
 the receiver owns each one it receives, and a stream that closes or is
 released with items still queued closes or drops those items with it. A
 listener's `incoming()` stream yields each accepted `Connection` the same
-way and buffers none (§6.4.5). A half is itself a
+way and buffers none (std spec §4.3). A half is itself a
 handle. It moves between actors as a message payload or a state field,
 and it is `Send` exactly when `T` is `Send`. `sink.clone()` adds a
 producer on the same pipe and a `Stream<T>` has one consumer. Neither
 half has a structural copy, so a record, tuple or collection holding
 one is not cloneable.
 
-#### 6.4.1 Constructors (`std.stream`)
+`std.stream` provides the constructors, codecs, and the sources that turn other
+waits into streams (std spec §4).
 
-```
-stream.pipe<T>(capacity: i64) -> Result<(Sink<T>, Stream<T>), PipeError>
-stream.open(path: string)     -> Result<Stream<Result<bytes, fs.IoError>>, fs.IoError>
-stream.forward<T>(consume from: Stream<T>, consume to: Sink<T>)
-stream.forward_io<T>(consume from: Stream<Result<T, fs.IoError>>, consume to: Sink<T>) fails fs.IoError
-stream.from_generator<T>(consume g: Generator<T, ()>) -> Stream<T>
-conn.split()                  -> (Stream<Result<bytes, fs.IoError>>, Sink<bytes>)   // std.net
-```
-
-The element type of `pipe` comes from use or from the binding's
-annotation. `open` reads a file as chunks of bytes. `forward` drains
-`from` into `to` and finishes `to` at EOF; it stops early once `to` takes
-no more. `forward_io` forwards successful items and propagates a read error.
-Bytes already read are forwarded even if Close takes effect while
-either end is waiting. A deadline cut still aborts an unfinished transfer.
-
-`split` consumes a `Connection` and gives its two directions
-separate owners. The `Generator<T, ()>` in the signature of the
-`from_generator` intrinsic describes the required yield and return types.
-The compiler checks `Send` on the generator supplied at the call (§4.12).
-The generator may wait. The stream supplies its items on demand.
-
-#### 6.4.2 Operations
+#### 6.4.1 Operations
 
 | Half        | Operation                              | Meaning                                                            |
 | ----------- | -------------------------------------- | ------------------------------------------------------------------ |
@@ -10211,7 +9601,7 @@ fn main() {
 }
 ```
 
-#### 6.4.3 Lifecycle
+#### 6.4.2 Lifecycle
 
 - A pipe reaches end of data when its last sink finishes or is released.
   A clone keeps the pipe open until it finishes too.
@@ -10223,7 +9613,7 @@ fn main() {
 - Resource users finish or are cancelled and drained before their owning
   half is released (§3.7.8).
 
-#### 6.4.4 Failure disclosure (normative)
+#### 6.4.3 Failure disclosure (normative)
 
 A read distinguishes three outcomes: an item, a clean end of data, and a
 transport error. On an in-memory pipe only the first two occur, and `recv`
@@ -10234,20 +9624,6 @@ typed error value, as a write failure is; it never traps the reading actor.
 A `for` loop over a stream that can fail binds `Result` items: `Ok` items,
 then at most one `Err` with the transport error, the producer's declared
 failure or the reader's deadline, then the end (§4.12).
-
-A file opened with `stream.open`, a socket read half and a child output pipe
-yield `Result<bytes, fs.IoError>`. A receive gives `Some(Ok(chunk))` for
-data, `None` at clean EOF and `Some(Err(error))` on failure. The reader's
-deadline gives `IoError.TimedOut` when the read would wait. Ready data or
-EOF wins over an expired deadline. If a synchronous file read crosses its
-deadline after reading a chunk, the chunk arrives first and the next read
-reports the timeout. Taking the error ends the stream. Later
-reads return `None` without polling the transport. An in-memory pipe carrying
-the same item type can send more items after an `Err`.
-
-On these transports, `lines()` yields `Result<string, fs.IoError>` and
-`chunks(n)` yields `Result<bytes, fs.IoError>`. Only clean EOF flushes
-a partial line or chunk. Collecting the lines returns `string fails fs.IoError`.
 
 Every actor stream reports errors in the same domain as
 a completion call. Its final `Err` carries `ActorError<E>`. The producer's
@@ -10262,14 +9638,10 @@ For an ordinary pipe with no failure edge, a sink released by a crashing
 actor faults the pipe. Reading past its accepted items traps the reader.
 A sink released by a normal return, a stop or `close` publishes a clean
 end of data. A `send` never traps for a missing reader; it reports
-`SendError.Closed`. A socket `send` whose peer reset or closed the
-connection also reports `SendError.Closed`, and one whose write timeout
-passes reports `SendError.WriteTimedOut(n)`, where `n` is how many bytes of the
-item reached the operating system first; the peer's view of the stream is
-then unknown, so the caller retires the stream rather than resending. Any
-other socket write failure traps.
+`SendError.Closed`. Std spec §4.2 states how file, socket and child-process
+failures appear.
 
-#### 6.4.5 Selection
+#### 6.4.4 Selection
 
 `Stream<T>` is a select source. `item from input.recv() => ...` binds
 `Option<T>` and `None` is a normal winning value (§4.11.1). Observing a
@@ -10281,193 +9653,14 @@ once, since its next read never waits.
 
 `_ from os.wait_for_shutdown() => ...` observes Close (§5.9.3) and binds unit.
 
-Runtime sources give waits on things other than data the same stream
-shape:
+The set of select sources only grows: admitting another stream kind refuses no
+program that compiles today and changes the meaning of none. Std spec §4.3
+lists the library's sources.
 
-```
-listener.incoming(consume)  -> Stream<Connection>                 // std.net
-io.watch_readable(fd: i32)  -> Result<Stream<()>, io.WatchError>  // std.io
-io.watch_writable(fd: i32)  -> Result<Stream<()>, io.WatchError>
-os.shutdown_signal()        -> Stream<()>                         // std.os, §5.9
-```
-
-`incoming` owns the listener and accepts one connection per receive, so a
-losing arm accepts nothing and a pending client waits for the next receive.
-Each `Connection` it yields is owned by the receiver, and it buffers none:
-`try_recv` accepts a connection already waiting and otherwise returns
-`None` at once. It ends once a shutdown request
-(§5.9.3) closes listener admission, so `for conn in listener.incoming()` stops
-cleanly; an accept failure traps the accepting actor.
-
-`watch_readable` and `watch_writable` observe foreign descriptors on Unix.
-Each returns a `Stream<()>` that yields when a read or write could make
-progress, including an end-of-stream or error. A receive leaves the data
-transfer to the caller. `try_recv` checks the current state immediately.
-A losing `select` arm withdraws its wait.
-
-For example, when a nonblocking pipe is full, wait for `watch_writable`
-before retrying the write. Another writer can take the available space
-between notification and the retry.
-
-Keep the original descriptor open until watch construction returns. Each
-watch holds a close-on-exec duplicate, so the program and any watches can
-close their handles independently. `WatchError.NotOpen` identifies a closed
-descriptor. `Unsupported` covers an incompatible access mode, a regular
-file or directory, or a platform without descriptor readiness, including
-Windows. `System(detail)` carries an operating-system error such as
-descriptor exhaustion.
-
-```hew,ignore
-import std.io;
-import std.net;
-import std.os;
-
-fn serve(radio_fd: i32) {
-    let listener = net.listen("0.0.0.0:7000").expect("listen");
-    let clients = listener.incoming();
-    let radio = io.watch_readable(radio_fd).expect("watch the radio");
-    let stop = os.shutdown_signal();
-    loop {
-        select {
-            next from clients.recv() => match next {
-                .Some(conn) => greet(conn),
-                .None => break,
-            }
-            ready from radio.recv() => read_frame(radio_fd),
-            request from stop.recv() => break,
-        }
-    }
-}
-```
-
-A child process's stdout or stderr stream (§6.4.7) is a select source on
-every native host, for data, EOF or an I/O failure. A losing selection leaves
-the next item available, and a cancelled receive returns without waiting for
-the child to produce data. A line, chunk or take adapter over a socket or child
-pipe stream is also a select source: its checked producer advances without
-discarding a partial buffer when another arm wins. A file stream over a pipe,
-device or terminal, whose next read can wait, is not a select source in edition
-2026 (§2.1.1). The set of select sources only grows: admitting another stream
-kind refuses no program that compiles today and changes the meaning of none.
-
-#### 6.4.6 Codecs
-
-`trait Codec<T>` frames bytes into items and back:
-
-```hew,ignore
-enum Decoded<T> {
-    Frame(T, bytes);
-    Incomplete(bytes);
-}
-
-trait Codec<T> {
-    fn decode(self, buf: bytes) -> Result<Decoded<T>, CodecError>;
-    fn encode(self, item: T) -> bytes;
-}
-```
-
-`decode` returns the first complete frame with the bytes that follow it,
-or `Incomplete` with the bytes to keep when more bytes are needed (the
-buffer unchanged unless the codec discarded a malformed record); `encode`
-returns one item's frame. The shape follows value semantics: a `var`
-parameter is the callee's own copy, so a codec hands the remaining bytes
-back instead of advancing the caller's buffer in place. `std.stream` ships
-`Lines` (`Codec<string>`) and three `Codec<bytes>` framings:
-`FixedWidth.new(width)`, records of exactly `width` bytes;
-`LengthPrefixed { width, order, max }`, a 1-, 2- or 4-byte length in
-either byte order whose declared length above `max` is
-`FrameTooLarge { declared, max }` (a length-prefixed stream cannot
-resynchronize; `CodecError` also distinguishes `InvalidConfig(string)`,
-`UnexpectedEof`, and `Malformed(string)`), and `Slip { max }` (RFC
-1055), which skips an empty, malformed or oversized record to the next
-END and never errors. Because `encode` returns `bytes`, an item past a
-codec's bound panics and names the codec. The `lines()` convenience
-retains its existing line-normalization and EOF behaviour; `frames(Lines {})`
-delivers typed codec errors. If real EOF arrives partway through a UTF-8
-character, `lines()` faults. A character split across Close decodes normally.
-
-`input.frames(codec)` consumes a `Stream<bytes>` and a `Codec<T> + Send`
-value, returning `Stream<Result<T, CodecError>>` for `T: Send`. The adapter
-buffers across chunk boundaries and yields every complete frame in order.
-On a `Stream<Result<bytes, fs.IoError>>` the same adapter reports a read
-failure as one terminal `Err(CodecError.Io(error))` and preserves the
-underlying `fs.IoError` even when a frame is incomplete.
-Malformed input, a complete frame that consumes no buffered bytes, or EOF
-with an incomplete frame produces one terminal `Err`, then EOF. Input and
-codec cleanup finishes before that error is delivered. A clean EOF with no
-buffered bytes produces EOF directly. Decode never suspends: `Codec` is a
-runtime-called hook (§3.6), so an impl whose `decode` or `encode` could
-suspend is refused at the impl. Closing or cancelling the adapter drains any active poll
-and releases its input, buffered bytes and codec. `try_recv()` performs one
-nonblocking poll; pending work belongs to the retained stream after the
-calling function returns.
-
-`output.framed(codec)` consumes a `Sink<bytes>` and a `Codec<T> + Send`
-value, returning `Sink<T>` for `T: Send`. Encode never suspends (§3.6).
-Encode is infallible, so send retains the
-ordinary `SendError` admission contract. Accepted partial-write remainders
-are flushed before another item is admitted.
-
-Encoding retains ordinary cooperative compute polling. `try_send()` never
-waits for sink readiness and does not report `Full` because encoding is
-unfinished; after encoding it makes one capacity attempt.
-
-Cloning a sink shares one sender owner. Framed clones share its codec,
-pending frame and underlying sink without requiring `C: Clone`; concurrent
-admission is serialized and `try_send()` returns `Full` when that owner is
-busy. Finishing an endpoint retires that producer, and the last open
-endpoint finishes the underlying sink. The final endpoint release closes
-the codec exactly once through ordinary affine cleanup.
-
-```hew
-import std.stream;
-
-fn main() {
-    let (output, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(2).expect("pipe");
-    let sender: Sink<string> = output.framed(stream.Lines {});
-    let frames: Stream<Result<string, stream.CodecError>> = input.frames(stream.Lines {});
-    sender.send("hello").expect("send");
-    sender.close();
-    assert(frames.recv().expect("frame").expect("decode") == "hello");
-    assert(frames.recv().is_none());
-    frames.close();
-}
-```
-
-#### 6.4.7 Sockets
-
-`std.net.Connection` provides `recv() -> Option<bytes> fails IoError`,
-`send(bytes) -> Result<(), SendError>`, `finish()`, `close()` and
-`split()`. A direct receive returns `Ok(Some(chunk))` for data, `Ok(None)`
-for clean EOF and `Err(error)` for a read failure. The error type is
-`std.fs.IoError` (§6.4.4). A receive across Close waits for data or peer EOF (§5.9.3). A peer that has gone away is `SendError.Closed` and a passed write
-timeout is `SendError.WriteTimedOut(n)` on `send`, on the connection and on its
-split sink alike (§6.4.4). The write timeout is `set_write_timeout` on the connection before `split()`.
-A socket send cancelled by `scope within` also leaves the stream position
-unknown. See `std/net/net.hew` for the full API.
-
-A child process started by `std.process.start` with `Stdio.Piped` hands its
-pipes out once each: `child.stdin()` is a `Sink<bytes>` whose `finish()`
-gives the child end of input, and `child.stdout()` and `child.stderr()` are
-`Stream<Result<bytes, fs.IoError>>` values. A second take, or a take of a stream that was not
-piped, is `Err(ProcessError.NotPiped)`. A child that closed its stdin makes
-`send` report `SendError.Closed`. `child.wait()` suspends the calling task
-and yields `ExitStatus.Exited(code)` or `ExitStatus.Signalled(signal)`.
-While the child runs, a wait holds no thread: neither a scheduler worker
-nor a blocking-pool thread. It holds one exit watch registered for that
-wait alone, which the I/O reactor observes like a pipe (a pidfd on Linux,
-a kqueue `EVFILT_PROC` filter on FreeBSD and macOS), and on Windows a
-registration with the system thread pool's wait on the process handle. The
-`Child` owns the process until it is reaped and keeps the status, so a
-second `wait` returns it again and a later `terminate()` or `kill()`
-signals nothing. A wait cancelled by `scope within` releases its watch and
-leaves the child running and unreaped. Releasing a `Child` that is still
-running kills and reaps it.
-
-#### 6.4.8 Actor streams
+#### 6.4.5 Actor streams
 
 `receive gen fn f() -> Y` produces a `Stream<Result<Y, ActorError<Never>>>`.
-Adding `fails E` changes the error type to `ActorError<E>` (§6.4.4).
+Adding `fails E` changes the error type to `ActorError<E>` (§6.4.3).
 Each yield delivers `Ok(y)`. When `Y` is itself a `Result`, yielding
 `Err(e)` delivers `Ok(Err(e))` and the producer can continue.
 An outer `Err` ends the stream after that item.
@@ -10513,11 +9706,25 @@ parameter positions, preserving alpha-renaming but rejecting changes of
 arity or rebinding a member to a different parameter. Nested `Option` values
 remain ambiguous under null encoding and are rejected after substitution.
 
-`#[wire] machine M` applies this policy to every generated ordinary declaration:
-state configurations, events, outputs, reports, regions, remembered history,
-scopes, subtrees and snapshots. `version` and `min_version` metadata propagate
-to those declarations. `hew wire check` expands machines and compares the
-resulting schemas; there is no separate machine codec or numbering policy.
+`#[wire] machine M` applies this policy to every generated ordinary
+declaration: state configurations, events, outputs, reports, regions,
+remembered history, scopes, subtrees and snapshots. `version` propagates to
+those declarations. `hew wire check` expands machines and compares the
+resulting schemas; there is no separate machine codec or numbering policy. Wire
+machines are experimental (§1.2).
+
+A closed wire enum refuses a tag it does not know. An `#[open]` wire enum
+decodes an unknown tag, with whatever payload it carries, into the enum's
+built-in unknown-variant value instead. The value retains the tag and any
+payload bytes. Unknowns with different tags or payloads are distinct values,
+including as map keys and set elements. A program cannot name or construct
+that variant. A wildcard or an irrefutable binding matches the value at any
+pattern depth. The final unguarded `_` arm remains mandatory for a direct
+match outside the declaring package (§3.1). Inside the declaring package,
+a match covering only known variants faults on this value. Encoding the
+value also raises a recoverable fault.
+
+Only the binary wire format carries unknown tags (std spec §8).
 
 ### 7.2 Compatibility rules (normative)
 
@@ -10529,6 +9736,11 @@ Hew adopts Protobuf-style invariants:
 - Changing an existing field between required and `optional` is rejected in
   either direction. It changes both map-key emission and missing-key decode
   behaviour; no directional compatibility is assumed.
+
+`#[wire(version = N)]` numbers a schema, and is optional. When two nodes meet
+with different numbers for the same type, the higher one is the newer schema,
+so admission also refuses a field it removed without reserving the number, a
+reserved number it reuses and a reservation it drops. Without different numbers, admission compares the shapes alone.
 
 Hew tooling provides:
 
@@ -10561,6 +9773,19 @@ Every other change to a contract a peer uses is breaking: changing a field's
 type or number, adding a required field, changing a field between required
 and `optional`, removing an operation the peer calls, changing an operation's
 parameters, reply or declared failure, and adding a variant to a closed enum.
+A field or variant is matched by its number and its text key together. The
+text key is the `#[serial(key = "...")]` value, or else the declared name
+after any `#[serial(case = "...")]` convention (std spec §8.4), so it is the key that
+must keep its number. A key found at another number on the other side is a
+changed number, even when both numbers are still in use, as when two fields of
+one type exchange numbers. Changing a member's key while it keeps its number
+is compatible at admission;
+`hew wire check --against` still reports it. A payload type is named by its
+declaration name, without its module and whatever other operations the
+service has, and one contract cannot reach two types with the same name:
+a contract that reaches both `orders.Event` and `audit.Event` is refused at
+compile time (`E_WIRE_SERVICE_CONTRACT`). A `#[serial(skip)]` field never
+reaches the contract, so the types only it names are not counted.
 A breaking difference is refused with a typed error before any handler or
 interceptor runs: `LookupError.TypeMismatch` at lookup, and the
 incompatible-offer error at a session offer (HEW-DIST-SPEC §7.1). A handle
@@ -10568,390 +9793,13 @@ that lookup or an offer produced has passed this check, so its calls are not
 refused for their contract. Compatibility does not establish that the
 implementation keeps its business promises.
 
-### 7.3 Encoding Formats
-
-Hew supports multiple encoding formats. The runtime envelope (actor-to-actor transport) uses CBOR (ratified in R62; the CBOR path is the sole internode encoding, HBF retired and migration complete). The `std.encoding` surface provides user-level wire type serialization for cross-service and file I/O use cases.
-
-#### 7.3.1 CBOR — Default Binary Encoding
-
-CBOR is the shipped binary encoding for Hew wire types and actor transport.
-`#[wire]` record bodies are maps keyed by unsigned field tags; enum bodies are
-bare tags or map-of-one payloads. The exact schema is
-`hew-runtime/schemas/wire-body.cddl`.
-
-Design goals: compact representation, fast encode/decode, language interoperability, forward/backward compatibility.
-
-**Implementation reference:** The canonical type descriptor is defined in `hew-types/src/type_descriptor.rs` (`TypeDescriptor = ResolvedTy`). Wire codec consumers use `TypeDescriptor::canonical_string()` and the wire-kind surface in `hew-types`.
-
-##### 7.3.1.1 Wire Type–to–CBOR Mapping
-
-Hew wire types map to CBOR values as follows:
-
-| Hew type | CBOR representation | Notes |
-| --- | --- | --- |
-| integers, floats, `bool` | corresponding CBOR scalar | fixed-width integer decoders reject out-of-range values |
-| `string` | text string | UTF-8 |
-| `bytes` | byte string | raw bytes |
-| `#[wire] type` | map | unsigned field-tag keys |
-| `#[wire] enum` | unsigned tag or map-of-one | unit variant: bare tag `N`; payload variant: `{ N: value }` (one positional field), `{ N: [...] }` (several), or `{ N: { "field": ... } }` (named fields) |
-| `Option<T>` | null or `T` value | value shape only; field presence is separate |
-| `Vec<T>` | array | element-wise encoding |
-| `HashMap<K, V>` | map | recursively encoded keys and values in canonical key order |
-| `HashSet<T>` | array | elements in canonical order |
-
-##### 7.3.1.2 Wire Type Map Encoding
-
-A `#[wire]` type is encoded as a CBOR **map**. Field numbers are unsigned
-integer keys, and values use the table above.
-
-```hew
-#[wire]
-type User {
-    id: u64 @1;
-    name: string @2;
-    email: Option<string> @3 optional;
-}
-
-// User { id: 42, name: "alice", email: Some("alice@example.com") } encodes as:
-// CBOR map: {
-//   1 (uint): 42 (uint),
-//   2 (uint): "alice" (text),
-//   3 (uint): "alice@example.com" (text)
-// }
-
-// User { id: 42, name: "alice", email: None } encodes as:
-// CBOR map: {
-//   1 (uint): 42 (uint),
-//   2 (uint): "alice" (text)
-// }
-// (optional field 3 omitted)
-```
-
-##### 7.3.1.3 Wire Enum Encoding
-
-Unit wire enum variants are encoded as bare unsigned CBOR tags. Payload
-variants use a single-entry map from the variant's tag to its payload: the
-value itself for one positional field, a CBOR array for several positional
-fields, or a text-keyed CBOR map for named fields.
-
-`#[wire] enum` codec lowering is fully implemented: encode and decode are
-emitted alongside the wire type codec path, unified on the CBOR body format.
-
-```hew
-#[wire]
-enum Status {
-    Pending @0;
-    Active @1;
-    Completed @2;
-}
-
-// Status.Pending   -> CBOR integer: 0
-// Status.Active    -> CBOR integer: 1
-// Status.Completed -> CBOR integer: 2
-```
-
-A closed wire enum refuses a tag it does not know. An `#[open]` wire enum
-decodes an unknown tag, with whatever payload it carries, into the enum's
-built-in unknown-variant value instead. The value retains the tag and any
-payload bytes. Unknowns with different tags or payloads are distinct values,
-including as map keys and set elements. A program cannot name or construct
-that variant. A wildcard or an irrefutable binding matches the value at any
-pattern depth. The final unguarded `_` arm remains mandatory for a direct
-match outside the declaring package (§3.1). Inside the declaring package,
-a match covering only known variants faults on this value. Encoding the
-value also raises a recoverable fault.
-
-Only the binary wire format carries unknown tags. Text formats such as JSON
-and YAML name variants, so decoding an unknown name fails with
-`UnknownVariant` for open and closed enums alike.
-
-##### 7.3.1.4 Optional Field Handling
-
-Field presence is independent of `Option<T>`'s null/value representation:
-
-```hew
-#[wire]
-type Config {
-    timeout_ms: u64 @1;
-    proxy_url: Option<string> @2 optional;
-}
-
-// Config { timeout_ms: 5000, proxy_url: None } encodes as:
-// CBOR map: { 1: 5000 }
-
-// Config { timeout_ms: 5000, proxy_url: Some("http://proxy:8080") } encodes as:
-// CBOR map: { 1: 5000, 2: "http://proxy:8080" }
-```
-
-| Field declaration | Encode | Absent key | Present null |
-| --- | --- | --- | --- |
-| required `T` | emit key and value | reject | reject |
-| required `Option<T>` | emit key; `None` is null | reject | `None` |
-| `optional Option<T>` | omit `None`; emit `Some` | `None` | `None` |
-
-The text codecs use the same table. Their compiler descriptor carries explicit
-required/optional presence for every field and is rejected if that metadata is
-missing. It never derives presence from an `Option<T>` value descriptor.
-
-##### 7.3.1.5 List (Array) Encoding
-
-Lists are encoded as CBOR **arrays**. Each element is encoded according to the element type:
-
-```hew
-#[wire]
-type Data {
-    values: [i64] @1;
-    tags: [string] @2;
-}
-
-// Data { values: [1, 2, 3], tags: ["a", "b"] } encodes as:
-// CBOR map: {
-//   1: [1, 2, 3] (array of 3 ints),
-//   2: ["a", "b"] (array of 2 strings)
-// }
-```
-
-##### 7.3.1.6 Nested Structure Encoding
-
-Nested `#[wire]` types are encoded recursively as CBOR maps:
-
-```hew
-#[wire]
-type Inner {
-    x: i32 @1;
-}
-
-#[wire]
-type Outer {
-    inner: Inner @1;
-    nested_list: [Inner] @2;
-}
-
-// Outer { inner: Inner { x: 150 }, nested_list: [Inner { x: 200 }] } encodes as:
-// CBOR map: {
-//   1: { 1: 150 } (nested map),
-//   2: [{ 1: 200 }] (array of nested maps)
-// }
-```
-
-##### 7.3.1.7 Forward and Backward Compatibility
-
-Unknown fields are tolerated and discarded by the decoder. This lets an older
-reader accept a newer sender without pretending that a decoded Hew value owns
-data for fields absent from its type. Re-encoding that value does not preserve
-unknown fields.
-
-##### 7.3.1.8 Field Ordering and Determinism
-
-To enable deterministic encoding (important for hashing, signatures, and comparison):
-
-- **Encoding:** Fields SHOULD be written in ascending field-number order.
-- **Decoding:** Decoders MUST accept fields in any order.
-- **Duplicate fields:** Duplicate CBOR map keys are rejected as ambiguous.
-
-##### 7.3.1.9 Versioning Guarantees
-
-Wire types produced by the current compiler are compatible with any decoder that implements this §7.3.1 specification. Future versions may increment the descriptor version to signal breaking changes.
-
-#### 7.3.2 JSON Encoding — External Interop
-
-JSON encoding provides human-readable serialization for HTTP APIs, debugging, and external system integration.
-
-##### 7.3.2.1 Mapping Rules
-
-| Hew Type                               | JSON Representation                                         |
-| -------------------------------------- | ----------------------------------------------------------- |
-| `bool`                                 | JSON boolean                                                |
-| integers (`i8`..`i64`, `u8`..`u64`)    | JSON number; decode refuses a fraction or an out-of-range value |
-| `f32`, `f64`                           | JSON number (special: `"NaN"`, `"Infinity"`, `"-Infinity"`) |
-| `string`                               | JSON string                                                 |
-| `bytes`                                | JSON string (base64-encoded)                                |
-| Lists                                  | JSON array                                                  |
-| `#[wire] type`                         | JSON object with field names as keys                        |
-| `#[wire] enum`                         | JSON string (variant name)                                  |
-| required `Option<T>` `None`            | present JSON key with `null`                                |
-| `optional Option<T>` `None`            | field omitted                                                |
-| any `Option<T>` `Some(v)`              | JSON value of `v`                                            |
-
-A JSON integer literal beyond 128 bits decodes as a float, so decoding it
-into an integer field reports a type error rather than a range error.
-
-##### 7.3.2.2 Field Names
-
-JSON field names are determined by the following rules, in priority order:
-
-1. **Per-field override** — `#[serial(key = "name")]` on the field sets the exact text key.
-2. **Type-level convention** — `#[serial(case = "convention")]` on the type declaration transforms all field names. Valid conventions: `camelCase`, `PascalCase`, `snake_case`, `SCREAMING_SNAKE`, `kebab-case`.
-3. **Default** — field name is used as-is (no transformation).
-
-Per-field override always wins over the type-level convention.
-
-```hew
-#[serial(case = "camelCase")]
-#[wire]
-type User {
-    user_name: string @1; // JSON: "userName"
-    email_address: string @2; // JSON: "emailAddress"
-    #[serial(key = "id")]
-    internal_id: string @3; // JSON: "id"  (override wins)
-}
-```
-
-JSON representation:
-
-```json
-{
-  "userName": "alice",
-  "emailAddress": "alice@example.com",
-  "id": "u-42"
-}
-```
-
-Without the type-level attribute, names are preserved exactly:
-
-```hew
-#[wire]
-type User {
-    user_name: string @1;
-    email_address: string @2;
-}
-```
-
-```json
-{
-  "user_name": "alice",
-  "email_address": "alice@example.com"
-}
-```
-
-##### 7.3.2.3 Enum Encoding
-
-Wire enums encode as the string name of the variant:
-
-```hew
-#[wire]
-enum Status {
-    Pending @0;
-    Active @1;
-    Completed @2;
-}
-```
-
-```json
-"Active"
-```
-
-Payload variants encode as a single-key JSON object mapping the variant name to
-its payload (the value itself for one positional field, a JSON array for
-several positional fields, or a JSON object for named fields):
-
-```json
-{ "Error": { "code": 500, "message": "Internal error" } }
-```
-
-##### 7.3.2.4 Unknown Fields in JSON
-
-JSON decoders SHOULD ignore unknown fields (permissive parsing). This enables forward compatibility when newer services send fields unknown to older clients.
-
-##### 7.3.2.5 Enum Variant Names in JSON
-
-Enum variant names are used as-is by default. Apply `#[serial(case = "camelCase")]` (or another convention) to the enum declaration to transform variant names consistently.
-
-```hew
-#[serial(case = "camelCase")]
-#[wire]
-enum Status {
-    PendingReview @0;
-    ActiveNow @1;
-    Completed @2;
-}
-```
-
-```json
-"activeNow"
-```
-
-#### 7.3.2a YAML Encoding
-
-`std.encoding.yaml` is shipped for parsing, constructing, inspecting, and
-stringifying YAML values. Wire types can also serialize to and from YAML using
-`yaml.encode` and `yaml.decode<T>` (the codec surface below).
-
-YAML follows the JSON mapping and the same required/optional presence table in
-§7.3.1.4. Missing required fields and null for bare required fields are errors;
-an absent or explicitly-null `optional Option<T>` reconstructs `None`.
-
-#### 7.3.4 Encoding Selection
-
-Encoders select format based on context:
-
-| Context                 | Default Format |
-| ----------------------- | -------------- |
-| Actor-to-actor (local)  | Direct in-memory transfer (unserialized) |
-| Actor-to-actor (remote) | CBOR           |
-| HTTP API response       | JSON           |
-| File storage            | user choice (`std.encoding`) |
-| Debugging/logging       | JSON           |
-
-Explicit format selection:
-
-```hew
-import std.encoding.cbor;
-import std.encoding.json;
-import std.encoding.yaml;
-
-#[wire]
-type MyMessage {
-    id: u64 @1;
-    text: string @2;
-}
-
-fn main() {
-    let msg = MyMessage { id: 1, text: "hello" };
-    let binary = cbor.encode(msg); // CBOR bytes
-    let json_str = json.encode(msg); // JSON string
-    let yaml_str = yaml.encode(msg); // YAML string
-    println(f"{binary.len()} {json_str} {yaml_str}");
-}
-```
-
-Decoding:
-
-```hew
-import std.encoding.cbor;
-import std.encoding.json;
-import std.encoding.yaml;
-
-#[wire]
-type MyMessage {
-    id: u64 @1;
-    text: string @2;
-}
-
-fn main() {
-    let msg = MyMessage { id: 1, text: "hello" };
-    let msg1 = cbor.decode<MyMessage>(cbor.encode(msg)); // Result<MyMessage, wire.DecodeError>
-    let msg2 = json.decode<MyMessage>(json.encode(msg));
-    let msg3 = yaml.decode<MyMessage>(yaml.encode(msg));
-    println(f"{msg1.expect("cbor").id} {msg2.expect("json").id} {msg3.expect("yaml").id}");
-}
-```
-
-Codec surface:
-
-- Each of `std.encoding.cbor`, `json`, `yaml`, `toml` and `msgpack` offers
-  `encode<T: Serializable>(value: T)` and
-  `decode<T: Serializable>(document) -> Result<T, wire.DecodeError>`. The
-  document is `string` for the text formats and `bytes` for `cbor` and
-  `msgpack`.
-- `T` must be named by the call or its context; an unsettled value type is
-  `E_TYPE_ANNOTATION_NEEDED`.
-- A `#[wire]` type has no codec methods of its own; `#[wire]` supplies the
-  `@N` schema every format module reads.
-- `wire.DecodeError` names the path of the value that failed. A malformed
-  document returns `Err`; it does not trap.
-- `toml.encode` and `toml.decode` refuse a non-record root and a `#[wire]`
-  record with a required `Option` field (`E_FORMAT_CANNOT_REPRESENT`).
+### 7.3 Encoding
+
+Messages between nodes are encoded as CBOR; messages within a node are not
+serialized. A program encodes a `#[wire]` value itself with a format module of
+`std.encoding`, such as `cbor`, `json` or `yaml`. Std spec §8 specifies the
+documents they produce, including field presence and the `#[serial(...)]` names
+of the text formats.
 
 ---
 
@@ -11020,10 +9868,7 @@ parity is complete.
   sequence in the right order, and `#[resource]` types' implicit `close()`
   calls are emitted here. MIR verifies its own contract against the
   ownership facts it is given rather than deciding ownership itself.
-- **LLVM IR.** Produced via the `inkwell` Rust binding to LLVM. LLVM's
-  coroutine intrinsics handle generator state machines; LLVM's target
-  machine handles native and WASM emission; LLVM's pass manager
-  handles standard optimisations.
+- **LLVM IR.** Lowers physical MIR to native and WASM object code.
 
 The compiler may collapse adjacent stages into a single in-memory
 representation as an implementation detail, but the **responsibilities**
@@ -11187,19 +10032,6 @@ Message traffic between other actors never starves a runnable actor: the
 actor a turn has just woken runs next on that worker, every other runnable
 actor waits in arrival order, and actors woken from outside the worker pool
 get a turn at a bounded interval.
-
-**Memory management:**
-
-- Per-actor ownership of mutable state; immutable storage may be retained safely
-- RAII with deterministic destruction (no garbage collector)
-- User-facing `Rc<T>` and `Weak<T>` provide single-actor shared ownership and
-  cycle-breaking; neither can cross an actor boundary
-- Terminal cleanup releases state and resources before their storage is reclaimed
-
-**I/O integration:**
-
-- Platform-specific event loops (epoll/kqueue/IOCP)
-- Timer wheels for supervision windows and timeouts
 
 ### 9.1 Actor lifecycle state machine
 
@@ -11416,162 +10248,19 @@ setting `hew.inlayHints.costs` (default `false`).
 
 ## 11. Distributed computing
 
-The distributed contract is specified in
-[`HEW-DIST-SPEC.md`](./HEW-DIST-SPEC.md). The intended source surface below
-uses the same calls and error rules as local actors. Runtime transport support
-does not by itself establish final-core source support or execution parity.
+A call to an actor on another node uses the same syntax, envelopes and error
+rules as a local call (§2.1.1). There is no remote-only call operator, and in a
+`select`, `reply from actor.method()` is a completion source wherever the actor
+runs. Contracts are compared by the structural rule of §7.2, and links and
+monitors observe remote actors as they do local ones (§5.7.1).
 
-**Node setup (normative).** Starting a node is one call, and it reports failure
-in the type system:
+The [cluster mesh specification](HEW-DIST-SPEC.md) defines the rest: starting
+and connecting nodes (`Node.start`, `Node.connect`), publishing and looking up
+actors (`Node.publish`, `Node.lookup<A>`), session grants (`peer.export`),
+membership, partitions and the wire protocol. A call to another node needs a
+grant: a publication whose visibility admits the caller, or a session export.
 
-- `Node.start(config: NodeConfig) -> Result<(), NodeError>` is the only start.
-  `NodeConfig { listen: Vec<string>, key: string, cluster: string,
-  seeds: Vec<string> }` is a prelude record, and
-  `NodeConfig.at(uri)` creates a single listener. Set `key`
-  before starting. A file path loads or creates the node's stable Ed25519
-  signing key. Its public key determines `Node.id()` across transport changes
-  and TLS certificate renewals. `Node.identity_key()` returns that public key
-  in lowercase hexadecimal.
-- An empty `cluster` isolates the node. An enrolment file binds the local
-  signing key to a cluster authority. A `spiffe:/absolute/path` selector
-  instead names a [workload admission policy](../spiffe.md). Only this mode
-  permits `key = ":ephemeral:"` for a new signing identity on every start.
-  Unix domain sockets, TCP and QUIC require TLS 1.3
-  with `X25519MLKEM768` and a node signature bound to the connection.
-- `listen` accepts concrete endpoint URIs with schemes `unix`, `tcp` and
-  `quic`. Empty means dial only. A dial or seed can use a concrete endpoint
-  or a deployment-resolved `hew://` name. All listeners start atomically.
-  The effective transport set intersects the compiled capabilities with the
-  deployment restriction. See [node endpoints](HEW-DIST-SPEC.md).
-- `Node.start` validates identity and admission before supervising configured
-  `seeds`. It skips its own listeners and duplicate targets.
-  For an absent seed, refused handshake or lost connection, the node retries
-  with capped exponential backoff until shutdown. A node can start while
-  seeds are unavailable. Rejoin never replays actor calls.
-- `NodeError` carries eight distinct typed variants, each with an owned `string`
-  diagnostic detail (`Display` formats `<Variant>: <detail>`): `Config(string)`
-  (invalid configuration, URI syntax, or `HEW_ROUTES`), `Key(string)` (invalid
-  identity, journal, enrolment, or workload policy), `BindFailed(string)`
-  (listener bind failure), `Unreachable(string)` (failed dial or no active peer
-  session), `Refused(string)` (denied admission or refusal),
-  `TransportUnavailable(string)` (disabled or uncompiled carrier on `start` or
-  `connect`), `AlreadyRunning(string)` (`Node.start` while active), and
-  `NotRunning(string)` (`Node.connect`/`Node.peer` without an active node).
-- `Node.connect(addr) -> Result<(), NodeError>` makes an explicit dial.
-  `Node.shutdown()` returns `()`.
-
-**Publishing and lookup (normative).** One verb names an actor for others to
-find:
-
-```hew,ignore
-let publication = Node.publish("counter", counter, visibility: .Cluster)?;
-// ...
-publication.close();
-```
-
-`Node.publish(name, actor: A, visibility: ...) -> Result<Publication<A>, PublishError>`
-returns a `Publication<A>` resource on success. The visibility says who may
-look the name up: this process only (local), every admitted member of the
-cluster, or the members a peer filter admits. Publishing works whether or not
-a node has started; a name published before `Node.start` becomes visible to
-the cluster when the node starts. It fails with `PublishError.InvalidName` for
-an empty name or one holding a NUL, and `PublishError.Dead` for an actor that
-has ended. There is no separate registration verb.
-
-Each `Node.publish` call returns an independent lease. Publishing the same
-name again for the same live actor, type and non-filtered visibility (`.Local`
-or `.Cluster`) keeps both independent leases and selects the newest entry for
-future lookups; closing one duplicate lease leaves the name available while
-another lease stays open. Publishing the same name with a different actor, a
-different visibility or `.Filter(...)` replaces the active binding for future
-lookups while existing leases remain live until closed or the actor ends.
-
-`Node.lookup<A>(name) -> Result<A, LookupError>` is the one lookup. It returns
-an ordinary actor value of type `A`, whether the publication is on this node
-or another, and works the same for both. It enforces the publication's
-visibility: a caller outside it gets `LookupError.NotFound`, exactly as for a
-name that does not exist, so lookup never reveals more than the publisher
-chose. The registry records `A`'s contract beside the name; a lookup whose
-`A` is incompatible with it (§7.2) answers `LookupError.TypeMismatch`.
-Instantiations of one generic actor are different types. `A` must be an actor
-type or an interface.
-
-`Visibility.Filter` takes a `fn[nowait, send](PeerInfo) -> bool` predicate,
-where `PeerInfo { id: NodeId; region: string; }` carries the requesting peer's
-authenticated node identity and admitted region (`""` when admission metadata
-is absent).
-It runs once per lookup on a bounded admission worker on the publishing
-node. It cannot wait or declare a failure, and every capture must be
-`Send`. Do any waiting before publishing and capture the result.
-A trap or an evaluation that exceeds the node's filter budget denies
-the lookup with `LookupError.NotFound`. The budget is the CPU time the
-predicate uses, counted from the call. Waiting for a processor on a busy
-host is never charged. A lookup still undecided 30 seconds plus one budget
-after it reaches the publisher is denied as an overrun, whether its predicate
-is blocked or it is waiting behind other lookups. The publisher queues up to
-256 lookups for its admission workers and denies more with
-`LookupError.NotFound`. After a trap or an overrun, it abandons the result,
-records a local publication-filter event and continues serving requests. A
-full queue records one event for each publication it denies, and no more for
-that publication until the queue has emptied. The publisher also denies a
-lookup when it cannot start a thread to run the predicate. It records one
-such event for each publication until a worker runs again.
-`std.net.cluster.watch()` signals the change. The publisher's
-`cluster.snapshot().filter_events` holds the latest 64 events in order.
-Each `PublicationFilterEvent` carries the publication `name`, the requesting
-`peer` in `NodeId.display()` form and a `reason` of `"trap"`, `"budget"`,
-`"queue_full"` or `"no_worker"`.
-
-The node reads these deployment settings once at startup.
-
-- `HEW_NODE_FILTER_BUDGET_MS` sets the per-evaluation budget in milliseconds
-  of CPU time (default 50). Windows measures CPU time in ticks of about
-  16 ms and allows one more tick.
-- `HEW_NODE_GRANT_LIMIT` sets the maximum simultaneous grants per recipient
-  node identity (default 64, capped at 255). Lookup grants and explicit
-  session exports share the node's 256 slots. Opening another connection
-  does not increase a recipient's quota. The end of a recipient's session
-  frees its grants.
-
-Both settings accept positive 32-bit unsigned integers. Missing, malformed
-or zero values select the defaults. Only after visibility and type admission
-can a remote lookup return `LookupError.AtCapacity`, meaning the publication
-exists but the recipient or node has no free grant slot. An excluded peer
-still receives only `LookupError.NotFound`.
-
-The `Publication` is the publisher's control over what it granted. Closing it,
-or letting it leave scope, withdraws the name and revokes every handle that
-lookups through it produced: their later calls answer `ActorError.Dead`. An
-actor that ends withdraws its publications. `peer.export` remains the grant to
-one authenticated session (HEW-DIST-SPEC §7.1); it is not a second way to
-publish.
-
-**Distributed operations:**
-
-- Remote actor completion calls and explicit mailbox submissions use the
-  envelopes of §2.1.1; there is no remote-only call operator. In a select,
-  `reply from actor.method()` is a completion source.
-- Cross-node actor monitoring (`monitor` / `MonitorRef.close()`) with exactly-once
-  `DOWN` delivery; pruning on watcher-node death.
-- Explicit cross-node links that crash together, with a per-link partition
-  choice (`LinkPartition`).
-- Fail-fast and partition-detected-dead resolution for pending remote asks.
-- SWIM-based membership with quarantine and incarnation-gated readmission.
-- Two-process CI harness covering cross-node send/ask, monitor/link
-  semantics, partition handling, and SWIM membership as the distributed
-  proving gate.
-
-Peers prove possession of their node signing keys and satisfy the configured
-admission policy. Actor calls across nodes also need a grant: a publication
-whose visibility admits the caller, or a session export (HEW-DIST-SPEC.md §3,
-§7 and §7.1). The transport's own evidence must be distinguished from
-source-language execution evidence.
-
-**Scale (normative).** The distributed core serves small clusters of
-long-lived services: tens of nodes, with a design bound of about 64. Its
-membership, failure detection and lookup are specified and tested at that
-scale. Larger meshes, service discovery systems and virtual-actor platforms
-are packages built on these primitives (§1.1).
+The distributed core serves small clusters of long-lived services (§1.1).
 
 ---
 
@@ -11579,8 +10268,7 @@ are packages built on these primitives (§1.1).
 
 **Accepted syntax and intended semantics.** `hew-parser` defines the syntax
 accepted by the current compiler. This specification states the edition's
-intended contracts; explicitly labelled implementation limitations remain
-pending even when their design is settled. A parser limitation is not permission to implement a
+intended contracts. A parser limitation is not permission to implement a
 superseded spelling as the language's permanent public surface.
 
 Grammar fragments illustrate the source forms beside their semantic rules.
@@ -11854,7 +10542,7 @@ an ordinary name is legal everywhere else:
 | `wired_to` | a supervisor child spec's sibling-handle clause (§5.1) |
 | `expr`, `items`, `method` | macro rule categories and fragment kinds (§12.9) |
 | `private` | a module-private record field (§3.5) |
-| `repeated`, `since` | wire field qualifiers (§7) |
+| `repeated` | wire field qualifier (§7) |
 
 **Words that are not keywords.** `try`, `catch`, `join`, `cooperate`,
 `foreign`, `super`, `send`, and `async` are ordinary identifiers. Each was reserved
@@ -12143,7 +10831,7 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 11. Equality: `==`, `!=`, `is` (`is` is **handle identity only** — it admits the pid, counted, opaque, and resource handle categories of §3.4.3 and answers whether two names denote the same actor, count, or resource. Every value-category and callable-category operand is rejected with `E_IS_VALUE_TYPE`, including scalars, `string`, `bytes`, tuples, records, enums, `Vec`, `HashMap`, and `HashSet`: these are copy-on-write values with no identity to compare, so `==` is their comparison. Two `HashMap`s are equal when they have the same length and every key of one is present in the other with an equal value, which needs `V: Eq`; two `HashSet`s are equal when they have the same length and every element of one is in the other. Iteration and insertion order never matter. A fixed array has no `==`; compare its elements. On an actor reference `==` and `!=` compare that same handle identity, so `a == b` agrees with `a is b`, and a record, option, tuple or result that carries actor references compares them by identity; an actor's state is never compared. There is no `expr is TypeName` form; regex matching is via `Pattern.is_match`)
 12. Logical AND: `&&`
 13. Logical OR: `||`
-14. Range: `..`, `..=`. A range's bounds are integers, which meet at one type as an arithmetic operator's operands do (§12.1, Numeric conversions); a `char`, float, generic type parameter or other bound is an error, so `'a'..='e'` and `1.0..2.5` are not range values, although `'a'..='z'` is a range pattern (§12.12). Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
+14. Range: `..`, `..=`. A range's bounds are integers, which meet at one type as an arithmetic operator's operands do (§12.1, Numeric conversions); a `char`, float, generic type parameter or other bound is an error, so `'a'..='e'` and `1.0..2.5` are not range values, although `'a'..='z'` is a range pattern (§12.12). Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. `.into_iter()` gives that sequence as an `Iterator`, for a function that takes one. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
 15. Coalescing: `??`
 16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` stores `x op v` in `x`: its operands meet as an operator's do (§12.1, Numeric conversions), so `v` may be a narrower integer of `x`'s signedness, or an `f32` where `x` is an `f64`, and the result must have `x`'s type. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=`, `/=` and `%=` to a float; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. On a `duration`, `instant` or `timestamp` an operator applies when `x op v` is defined for the two types (§12.3) and gives `x`'s type: `d += 1s`, `d %= 1s`, `d *= 2` and `d /= 2` on a `duration`, and `t += 5ms` and `t -= 5ms` on an `instant` or `timestamp`; `d *= 2s` and `d /= 2s` are refused, since `d * 2s` has no meaning and `d / 2s` is an `i64`. On a type that implements the arithmetic traits (§3.6), `+=`, `-=`, `*=`, `/=` and `%=` apply when the matching operator does; the target place is evaluated once and may be updated in place. Any other target is refused at compile time
 
@@ -12356,6 +11044,11 @@ fn main() {
   includes `b`, also when `b` is the largest value of its type.
 - `for x in values` visits the items `values` held when the loop started;
   changing the collection in the body does not change the items visited.
+- A destructuring binding such as `for (k, v) in pairs` takes each item apart
+  without copying its parts. An item is copied at most once, when the loop
+  reads it from a collection that another holder keeps, so an authored
+  `Clone` runs at most once per item and not at all when the loop consumes
+  the collection.
 - `while condition` evaluates its condition before every iteration, the
   first included.
 - Each iteration binds a fresh variable, so a closure that captures it keeps
@@ -12599,11 +11292,10 @@ refuses the name it does not know rather than dropping it.
 | --- | --- | --- |
 | `#[resource]` | type declaration | Affine handle: drop glue closes it at scope exit (§3.7.8). |
 | `#[linear]` | record type declaration | Linear value: must be consumed by a `consume self` method before every normal exit; implicit release runs its `#[on(abandon)]` method (§3.7.8.2). Not combinable with `#[resource]`. |
-| `#[opaque]` | type declaration | Opaque handle whose internal representation is not accessible (§3.10.7). |
-| `#[wire]`, `#[wire(...)]` | type declaration, enum, machine, field, actor receive handler, interface | Wire contract and per-field tag/naming metadata (§7.1, §7.3). An interface accepts only `#[wire(owner = "...")]` (§2.1.1). |
-| `#[serial(...)]` | type declaration, field | Text-key case (`case = ".."`) on a type; text key (`key = ".."`) or `skip` on a field (§7.3.2). On a `#[test]` fn, runs it alone. |
-| `#[open]` | enum declaration | The enum may gain variants: a `match` outside its package must end with `_`, and on the wire an unknown tag decodes to the unknown-variant value (§3.1, §7.3.1.3). |
-| `#[deprecated]`, `#[deprecated("reason")]` | type declaration | Accepted (with an optional single quoted reason string; invalid or extra arguments produce `E_ATTRIBUTE_ARGUMENT`); no phase consumes it today. Wire field deprecation is the `deprecated` field modifier of §7.2, not this attribute. |
+| `#[opaque]` | type declaration | Opaque handle whose internal representation is not accessible (§3.9.6). |
+| `#[wire]`, `#[wire(...)]` | type declaration, enum, machine, field, actor receive handler, interface | Wire contract and per-field tag/naming metadata (§7.1). An interface accepts only `#[wire(owner = "...")]` (§2.1.1). |
+| `#[serial(...)]` | type declaration, field | Text-key case (`case = ".."`) on a type; text key (`key = ".."`) or `skip` on a field (std spec §8.4). On a `#[test]` fn, runs it alone. |
+| `#[open]` | enum declaration | The enum may gain variants: a `match` outside its package must end with `_`, and on the wire an unknown tag decodes to the unknown-variant value (§3.1, §7.1). |
 | `#[test]` | free function | Test entry point (the language guide's Testing chapter). Exempt from the dead-code lint. |
 | `#[bench]` | free function | Optimized host-clock benchmark taking one `std.bench.Bencher`; run with `hew bench`. Exempt from the dead-code lint. |
 | `#[ignore]` | `#[test]` function | Discovered but not run; accepts an optional reason string. |
@@ -12678,9 +11370,13 @@ one, that the call takes by `consume` moves after the other arguments are
 evaluated. They can read it wherever they stand, so `keep(t.id, t)`,
 `keep(t, t.id)` and `req.respond_text(200, req.path())` are valid. Another
 argument that changes or moves a value after reading it, or a closure that
-captures it, is refused (`E_OWN_USE_AFTER_MOVE`). The receiver of a
-`consume self` call through a `dyn` object moves first. When a later argument
-faults, the owners that earlier arguments produced are released. Every
+captures it, is refused (`E_OWN_USE_AFTER_MOVE`). A copyable variable that
+another argument may change is passed where it is written instead, so the
+call receives the value the variable had: `eat(v, v.pop())` passes `v` as it
+was before the `pop`. This holds for the receiver of a `consume self` call
+through a generic bound or a `dyn` object too, so `d.consume_it(d.label())`
+is valid. Actor state, which a call may change without naming it, is passed
+where it is written. When a later argument faults, the owners that earlier arguments produced are released. Every
 parameter without a default must be supplied exactly once. A parameter with
 `= expression` may be omitted; a name alone does not make it optional.
 
@@ -12913,7 +11609,11 @@ operands; it does not reorder them, so `a() + b() * c()` calls `a`, `b` and
   before `note`. A variable that the call consumes moves last.
 - Tuple, array and `Vec` literal elements, record literal fields and the
   parts of an `f"..."` string are evaluated left to right as written, whatever
-  order the record type declares its fields in.
+  order the record type declares its fields in. A record literal's `..base`
+  is evaluated before its fields, wherever it is written, so `R { a: f(), ..r }`
+  reads `r` before calling `f`. A base that the literal moves out of a
+  variable, because a field it supplies has no copy, moves last, as a
+  consumed argument does.
 - An assignment evaluates the target's index and field expressions, then the
   right-hand side, then stores. A compound assignment reads its target before
   the right-hand side, as its expansion does: `v[i] += x` evaluates `i`, reads
@@ -13025,7 +11725,7 @@ fn main() {
 - an or-pattern `p | q`, which matches when either side does; both sides
   bind the same names;
 - a regex literal `re"..."` against a `string`, optionally followed by
-  `as name` to bind its match object (§3.10.8).
+  `as name` to bind its match object (§3.10.6).
 
 ```hew
 fn grade(score: u8) -> string {

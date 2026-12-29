@@ -1,0 +1,61 @@
+[[case]]
+id = "trait-blanket-impl-reject"
+intent = "A blanket impl covers only types that meet its bounds, needs its trait's supertraits from those bounds, and shares a method name with another trait only through a qualified call."
+source = "cases/trait-blanket-impl-reject.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 36
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 48
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 78
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 79
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 80
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TYPE_MISMATCH"
+line = 81
+column = 29
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 82
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_AMBIGUOUS_METHOD"
+line = 83
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 85
+column = 21

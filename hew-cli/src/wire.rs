@@ -21,7 +21,6 @@ struct VersionedWireSchema {
     parameters: usize,
     shape: Shape,
     version: Option<u32>,
-    min_version: Option<u32>,
     deprecated: BTreeSet<u64>,
 }
 
@@ -353,42 +352,45 @@ fn service_signatures(
         if !local && (protocol.is_interface || protocol.wire_owner.is_none()) {
             continue;
         }
+        let decl = facts
+            .context()
+            .declarations()
+            .get(&nominal)
+            .ok_or("missing service declaration")?;
+        let args = protocol
+            .service_interface
+            .as_ref()
+            .map_or(&[][..], |(_, args)| args.as_slice());
+        // A concrete service is named by what its contract emits; a generic
+        // family by the members it encodes.
         let mut payloads = Payloads::default();
         for handler in protocol.handlers.iter().filter(|h| h.wire) {
-            for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
-                payloads.collect(ty, &facts);
-            }
-        }
-        for handler in protocol.handlers.iter().filter(|h| h.wire) {
-            if published
-                .is_some_and(|operations| !operations.contains_key(&handler.wire_declaration))
-            {
-                continue;
-            }
-            for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
-                module.payloads.collect(ty, &facts);
-            }
-            let decl = facts
-                .context()
-                .declarations()
-                .get(&nominal)
-                .ok_or("missing service declaration")?;
-            let signature = if decl.type_params.is_empty() {
-                let args = protocol
-                    .service_interface
-                    .as_ref()
-                    .map_or(&[][..], |(_, args)| args.as_slice());
-                let operation = facts.service_operation(
+            let mut reached = Payloads::default();
+            let operation = if decl.type_params.is_empty() {
+                Some(facts.service_operation(
                     handler,
                     args,
                     &handler.param_tys,
                     &handler.return_ty,
                     hew_types::PointerWidth::Bits64,
-                    &payloads,
-                )?;
-                ServiceSignature::new(handler, Some(operation), &[], module)?
+                    &mut reached,
+                )?)
             } else {
-                ServiceSignature::new(handler, None, &decl.type_params, module)?
+                for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
+                    reached.collect(ty, &facts);
+                }
+                None
+            };
+            payloads.extend(&reached);
+            if published
+                .is_some_and(|operations| !operations.contains_key(&handler.wire_declaration))
+            {
+                continue;
+            }
+            module.payloads.extend(&reached);
+            let signature = match operation {
+                Some(operation) => ServiceSignature::new(handler, Some(operation), &[], module)?,
+                None => ServiceSignature::new(handler, None, &decl.type_params, module)?,
             };
             let key = handler.wire_declaration.clone();
             if operations
@@ -398,6 +400,9 @@ fn service_signatures(
                 return Err(format!("ambiguous service operation `{key}`"));
             }
             operations.insert(key, signature);
+        }
+        if decl.type_params.is_empty() {
+            payloads.require_flat(defs)?;
         }
     }
     Ok(operations)
@@ -618,6 +623,7 @@ fn wire_data_program(
             projected_type(ty, defs, data.type_params.as_deref().unwrap_or_default())
         };
         let ty = declaration_type(id, facts)?;
+        let skipped = |index| skipped_member(facts, id, index);
         match data.kind {
             TypeDeclKind::Struct => {
                 let (_, fields) = facts.record_fields(&ty)?;
@@ -640,14 +646,15 @@ fn wire_data_program(
                     *doc_comment = None;
                     *ty = project(&resolved)?;
                 }
+                drop_skipped_fields(&mut data, &skipped)?;
             }
             TypeDeclKind::Enum => {
                 let variants = facts.data_variants(&ty)?;
                 if variants.len() != data.body.len() {
                     return Err(format!("missing checked variants of `{name}`"));
                 }
-                for (member, resolved) in data.body.iter_mut().zip(variants) {
-                    let TypeBodyItem::Variant(variant) = member else {
+                for (item, resolved) in data.body.iter_mut().zip(variants) {
+                    let TypeBodyItem::Variant(variant) = item else {
                         return Err(format!("expected variant in `{name}`"));
                     };
                     if variant.name.name.as_str() != resolved.name {
@@ -680,6 +687,48 @@ fn wire_data_program(
         output.items.push((Item::TypeDecl(data), 0..0));
     }
     Ok(output)
+}
+
+/// Drop each skipped field with its wire metadata, and write every remaining
+/// number out so the fields after a gap keep theirs. The gap stays open, as
+/// in the provider's contract.
+fn drop_skipped_fields(data: &mut TypeDecl, skipped: &dyn Fn(usize) -> bool) -> Result<(), String> {
+    let mut meta = data
+        .wire
+        .as_mut()
+        .map(|wire| std::mem::take(&mut wire.field_meta).into_iter());
+    if meta
+        .as_ref()
+        .is_some_and(|meta| meta.len() != data.body.len())
+    {
+        return Err(format!("missing wire numbers of `{}`", data.name));
+    }
+    let mut kept = Vec::new();
+    for (index, item) in std::mem::take(&mut data.body).into_iter().enumerate() {
+        let field = meta.as_mut().and_then(Iterator::next);
+        if skipped(index) {
+            continue;
+        }
+        data.body.push(item);
+        kept.extend(field.map(|mut field| {
+            field.field_number_explicit = true;
+            field
+        }));
+    }
+    if let Some(wire) = &mut data.wire {
+        wire.field_meta = kept;
+    }
+    Ok(())
+}
+
+/// A `#[serial(skip)]` member never crosses the wire, so the public copy
+/// leaves it out with whatever types it names.
+fn skipped_member(facts: &TypeFactService, id: hew_types::NominalId, index: usize) -> bool {
+    facts
+        .context()
+        .serial_layout(id)
+        .and_then(|layout| layout.members.get(index))
+        .is_some_and(|member| member.flags & hew_codec::Member::SKIP != 0)
 }
 
 // Preserve generic binders and construct local references from the checked
@@ -790,8 +839,23 @@ fn public_interface(
                 handler.wire_declaration
             ));
         }
-        for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
-            needed.collect(ty, facts);
+        if actor.type_params.is_empty() {
+            let args = protocol
+                .service_interface
+                .as_ref()
+                .map_or(&[][..], |(_, args)| args.as_slice());
+            facts.service_operation(
+                handler,
+                args,
+                &handler.param_tys,
+                &handler.return_ty,
+                hew_types::PointerWidth::Bits64,
+                needed,
+            )?;
+        } else {
+            for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
+                needed.collect(ty, facts);
+            }
         }
         let project = |ty: &ResolvedTy| projected_type(ty, facts.defs(), &actor.type_params);
         let mut signature = method.clone();
@@ -993,11 +1057,10 @@ fn schema_from_declaration(
         }
     };
     Ok(VersionedWireSchema {
-        name: local.payloads.name(&local.checked.defs, identity),
+        name: local.checked.defs.name(identity.declaration()).to_string(),
         parameters: parameters.len(),
         shape,
         version: wire.version,
-        min_version: wire.min_version,
         deprecated: wire
             .field_meta
             .iter()
@@ -1043,9 +1106,6 @@ fn compare_wire_schemas(
                     report
                         .warnings
                         .push(format!("wire `{name}` version advanced from {bv} to {v}"));
-                }
-                if let Some(min_v) = schema.min_version.filter(|v| *v > bv) {
-                    report.errors.push(format!("wire `{name}`: min_version {min_v} is higher than baseline version {bv} — old clients cannot decode"));
                 }
             }
             if old.parameters != schema.parameters {
@@ -1112,7 +1172,7 @@ fn schema_type_identity(
                     let id = identity.id.declaration();
                     let defs = &local.checked.defs;
                     if local.owns(identity.id) || local.payloads.contains(defs, identity.id) {
-                        local.payloads.name(defs, identity.id)
+                        defs.name(id).to_string()
                     } else {
                         defs.path(id).to_string()
                     }
@@ -1306,7 +1366,7 @@ mod tests {
     }
 
     #[test]
-    fn wire_schema_incompatible_struct_and_version_cases() {
+    fn wire_schema_incompatible_struct_cases() {
         let cases: &[(&str, &str, &str, &[&str])] = &[
             (
                 "changed_serial_key",
@@ -1349,12 +1409,6 @@ mod tests {
                 "#[wire]\ntype Msg {\n    id: string @1;\n}\n",
                 "#[wire]\ntype Msg {\n    id: string @1;\n    count: i32 @2;\n}\n",
                 &["Msg.count @2"],
-            ),
-            (
-                "min_version_higher_than_baseline",
-                "#[wire(version = 3, min_version = 3)]\ntype Config {\n    host: string @1;\n}\n",
-                "#[wire(version = 1)]\ntype Config {\n    host: string @1;\n}\n",
-                &["Config"],
             ),
             (
                 "struct_to_enum_kind_change",
@@ -1540,14 +1594,6 @@ mod tests {
         assert!(
             reordered_report.errors.iter().any(|e| e.contains("Switch")),
             "{reordered_report:?}"
-        );
-
-        let versioned_baseline = baseline.replace("#[wire]", "#[wire(version = 1)]");
-        let raised_minimum = renamed.replace("#[wire]", "#[wire(version = 2, min_version = 2)]");
-        let min_ver_report = check_wire_sources(&raised_minimum, &versioned_baseline).unwrap();
-        assert!(
-            min_ver_report.errors.iter().any(|e| e.contains("Switch")),
-            "{min_ver_report:?}"
         );
     }
 }

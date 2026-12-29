@@ -277,3 +277,51 @@ fn wire_decode_malformed_bytes_is_a_recoverable_err() {
         "a recoverable decode failure must not raise a fault"
     );
 }
+
+/// `hew env --link-args` is all a C program needs beside a Hew object.
+#[test]
+#[cfg(unix)]
+fn printed_link_args_link_a_c_program_with_a_hew_object() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    write(
+        "lib.hew",
+        "#[export]\npub fn report(n: i64) -> i64 { println(f\"hew got {n}\"); n * 2 }\n",
+    );
+    write(
+        "main.c",
+        "#include <stdint.h>\nextern int64_t report(int64_t);\nint main(void) { return (int)report(21); }\n",
+    );
+    let run = |program: &std::path::Path, args: &[&str]| {
+        Command::new(program)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap_or_else(|error| panic!("run {}: {error}", program.display()))
+    };
+
+    let build = run(
+        &hew_binary(),
+        &["build", "lib.hew", "--emit-obj", "-o", "lib.o"],
+    );
+    assert!(build.status.success(), "{}", describe_output(&build));
+    let printed = run(&hew_binary(), &["env", "--link-args"]);
+    assert!(printed.status.success(), "{}", describe_output(&printed));
+    let printed = String::from_utf8(printed.stdout).expect("link arguments are UTF-8");
+    let mut args = vec!["main.c", "lib.o"];
+    args.extend(printed.split_whitespace());
+    args.extend(["-o", "main"]);
+    let link = run("cc".as_ref(), &args);
+    assert!(link.status.success(), "{}", describe_output(&link));
+
+    let output = run(&dir.path().join("main"), &[]);
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "{}",
+        describe_output(&output)
+    );
+    assert_eq!(output.stdout, b"hew got 21\n");
+}

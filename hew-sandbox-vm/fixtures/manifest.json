@@ -368,6 +368,20 @@
     ]
   },
   {
+    "id": "linked-actor-crash",
+    "category": "concurrency",
+    "name": "Linked Actor Crash",
+    "description": "Covers the crash report of an actor that a linked actor's crash ends.",
+    "source_path": "28-linked-actor-crash/main.hew",
+    "expected_trace_path": "28-linked-actor-crash/expected.trace.json",
+    "status": "executable",
+    "features": [
+      "actor",
+      "crash",
+      "link"
+    ]
+  },
+  {
     "id": "mixed-scalar-compare-rejected",
     "category": "diagnostics",
     "name": "Mixed Scalar Compare Rejected",

@@ -267,7 +267,7 @@ impl InstanceService<'_> {
                 .count();
             if generic_actors >= SIR_GENERIC_INSTANCE_CAP {
                 return Err(SirLoweringError::Limit(format!(
-                    "SIR generic actor specialization cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded while specializing `{actor_name}`; refuse unbounded semantic specialization"
+                    "the program needs more than {SIR_GENERIC_INSTANCE_CAP} versions of its generic actors, one of them `{actor_name}`"
                 )));
             }
         }
@@ -690,8 +690,8 @@ impl InstanceService<'_> {
             .count();
         if instances >= SIR_GENERIC_INSTANCE_CAP {
             return Err(SirLoweringError::Limit(format!(
-                "SIR generic instance cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded while specializing \
-                 `{name}`; refuse unbounded semantic specialization"
+                "the program needs more than {SIR_GENERIC_INSTANCE_CAP} versions of its generic actor \
+                 methods, one of them `{name}`"
             )));
         }
         for (index, argument) in type_args.iter().enumerate() {
@@ -1012,7 +1012,8 @@ impl Builder<'_, '_> {
         // Ordinary completion keeps a receiver loan until it settles. A select
         // stores its addressed target beyond preparation, so it takes a snapshot.
         let (target, _) = if let Some(loans) = loans.as_deref_mut() {
-            let stable_tail = args.iter().all(Self::stable_argument_read);
+            let stable_tail =
+                self.later_arguments_leave(receiver, args.iter().map(|arg| (arg, false)))?;
             self.borrow_delivery_target(receiver, loans, stable_tail)?
         } else {
             self.delivery_target(receiver)?

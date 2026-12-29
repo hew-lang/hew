@@ -345,6 +345,8 @@ type SystemMessage =
       crashKind: CrashKindRole;
       /** The role the receiver linked through, so `unlink` can match it. */
       linkedRole: bigint | undefined;
+      /** The crashed peer, as the receiver's own crash report names it. */
+      peer: string;
     }
   | {
       kind: "down";
@@ -421,6 +423,8 @@ interface ActorInstance {
   mailboxDrained: Array<() => void>;
   closingFault: Fault | null;
   crashing: Fault | null;
+  /// Why an interceptor refused the current delivery, until its turn ends.
+  refusal?: VmValue;
   active: FrameContext | null;
   /// The handler whose turn `active` runs, for the end-of-program reports.
   turn: ActorShape["handlers"][number] | null;
@@ -733,10 +737,14 @@ class Halt extends Error {
 /// Page stdin travels as a replay input and is handed out one line per read at
 /// run time, so a loop sees successive lines. A line keeps its terminator and
 /// the unterminated tail is returned as it is, matching native
-/// `hew_stdin_read_line`; `null` is end of input.
+/// `hew_stdin_read_line`; `null` is end of input. Bytes the program returns
+/// with `hew_stdin_unread` are read again first. They were recorded when first
+/// read, so `fresh` leaves them out and the records still concatenate to the
+/// input the program consumed.
 class StdinReader {
-  private readonly bytes: Uint8Array;
+  private bytes: Uint8Array;
   private offset = 0;
+  private returned = 0;
 
   constructor(stdin: string) {
     this.bytes = new TextEncoder().encode(stdin);
@@ -753,14 +761,27 @@ class StdinReader {
     );
   }
 
-  readLine(): Uint8Array | null {
+  readLine(): { line: Uint8Array; fresh: Uint8Array } | null {
     if (this.offset >= this.bytes.length) {
       return null;
     }
     const start = this.offset;
     const newline = this.bytes.indexOf(0x0a, start);
     this.offset = newline < 0 ? this.bytes.length : newline + 1;
-    return this.bytes.slice(start, this.offset);
+    const line = this.bytes.slice(start, this.offset);
+    const reread = Math.min(this.returned, line.length);
+    this.returned -= reread;
+    return { line, fresh: line.subarray(reread) };
+  }
+
+  unread(bytes: Uint8Array): void {
+    const rest = this.bytes.subarray(this.offset);
+    const joined = new Uint8Array(bytes.length + rest.length);
+    joined.set(bytes);
+    joined.set(rest, bytes.length);
+    this.bytes = joined;
+    this.offset = 0;
+    this.returned += bytes.length;
   }
 }
 
@@ -1122,6 +1143,7 @@ class ExecutorV1 {
           : this.pipes.cloneSink(value);
       },
       newPipe: (capacity) => this.newPipe(capacity),
+      unreadStdin: (bytes) => this.stdin.unread(bytes),
       writeStdout: (text) => this.trace.writeStdout(text, null),
       writeStderr: (text) => this.trace.writeStderr(text, null),
       prng: new Mt19937(),
@@ -3330,6 +3352,11 @@ class ExecutorV1 {
               message: toJsonValue(message!),
               reason: toJsonValue(reason!),
             });
+            // The interceptor releases its string before the turn ends.
+            if (act.context.actor)
+              act.context.actor.refusal = stringValue(
+                boundedFailureMessage(asString(reason!)),
+              );
             if (!act.context.reply && !act.context.actor?.stream)
               this.trace.writeStderr(
                 `WARN actor.delivery_refused actor=${act.context.actor?.identity ?? 0n} handler=${asString(handler!)} reason=${JSON.stringify(asString(reason!))}\n`,
@@ -5590,10 +5617,14 @@ class ExecutorV1 {
         }
         // The record is the raw line,
         // so the records concatenate to the stdin the program consumed.
-        const line = this.stdin.readLine() ?? new Uint8Array();
+        const read = this.stdin.readLine();
+        const line = read?.line ?? new Uint8Array();
         act.context.fileError = null;
         this.trace.recordReplayInput(
-          { kind: "stdin", data: new TextDecoder().decode(line) },
+          {
+            kind: "stdin",
+            data: new TextDecoder().decode(read?.fresh ?? line),
+          },
           false,
         );
         this.park(act, term)(bytesValue(line));
@@ -7328,6 +7359,12 @@ class ExecutorV1 {
         this.trappedError(errorShape!, fault, budget),
       ]);
     }
+    if (error === "Refused")
+      return this.variant(result, "ResultErr", [
+        this.variant(errorShape, "ActorErrorRefused", [
+          this.refusalReason(errorShape!, value, budget),
+        ]),
+      ]);
     return error
       ? this.variant(result, "ResultErr", [
           this.variant(
@@ -7339,6 +7376,26 @@ class ExecutorV1 {
           ),
         ])
       : this.variant(result, "ResultOk", [value ?? UNIT]);
+  }
+
+  /// A caller without the budget for the reason gets an empty one, as on
+  /// native.
+  private refusalReason(
+    errorShape: number,
+    reason: VmValue | null,
+    budget?: ManagedBudget,
+  ): VmValue {
+    if (!reason) throw new Error("refused delivery lost its reason");
+    const type = this.errorPayloadType(errorShape, "ActorErrorRefused");
+    const value = stringValue(asString(reason));
+    try {
+      this.managed.stampGraph({ value, type });
+      budget?.check([{ value, type }]);
+      return value;
+    } catch (error) {
+      if (!(error instanceof HeapExceeded)) throw error;
+      return stringValue("");
+    }
   }
 
   // Only active incarnations belong to the scheduler. A retained handle can
@@ -9126,6 +9183,7 @@ class ExecutorV1 {
     reason: string,
     fault?: Fault,
     budget?: ManagedBudget,
+    value: VmValue | null = null,
   ): VmValue {
     const row = (this.pkg.managed_types ?? []).find(
       (row) => row.kind === "variant" && row.shape === result,
@@ -9138,7 +9196,7 @@ class ExecutorV1 {
     const error = this.managed.row(type);
     if (error.kind !== "variant")
       throw new Error("actor stream error must be a variant");
-    return this.completion(result, error.shape, null, reason, fault, budget);
+    return this.completion(result, error.shape, value, reason, fault, budget);
   }
 
   private prepareStreamResult(
@@ -9165,6 +9223,7 @@ class ExecutorV1 {
     sink: VmValue,
     handler?: ActorMessage["handler"],
     fault?: Fault,
+    refusal: VmValue | null = null,
   ): void {
     let item: VmValue | undefined;
     if (handler?.streams && fault) {
@@ -9181,7 +9240,13 @@ class ExecutorV1 {
       const stream = this.actorStreams.get(this.pipes.identity(sink));
       const reader = stream?.reader;
       const budget = reader && "layout" in reader ? reader.budget : undefined;
-      item = this.streamResult(handler.result_shape!, reason, fault, budget);
+      item = this.streamResult(
+        handler.result_shape!,
+        reason,
+        fault,
+        budget,
+        refusal,
+      );
     }
     this.pipes.finishStreamResult(sink, item);
   }
@@ -9423,7 +9488,7 @@ class ExecutorV1 {
         if (sys.kind === "exit") {
           if (actor.layout.exit == null) {
             actor.busy = false;
-            this.crashActor(actor, sys.fault);
+            this.crashActor(actor, sys.fault, undefined, sys.peer);
             return;
           }
           const note = this.buildCrashNotification(
@@ -9456,7 +9521,7 @@ class ExecutorV1 {
                 if (fault.kind === "panic" && fault.cancelled) {
                   this.dispatchActor(actor);
                 } else {
-                  this.crashActor(actor, fault);
+                  this.crashActor(actor, fault, undefined, sys.peer);
                 }
               },
             }),
@@ -9745,7 +9810,10 @@ class ExecutorV1 {
           failed: (fault) => {
             this.host.observe.completedTurn();
             unwatchStream();
-            if (sink) this.finishStreamResult(sink, message.handler, fault);
+            const refusal = actor.refusal ?? null;
+            actor.refusal = undefined;
+            if (sink)
+              this.finishStreamResult(sink, message.handler, fault, refusal);
             actor.stream = undefined;
             actor.active = null;
             actor.turn = null;
@@ -9756,7 +9824,7 @@ class ExecutorV1 {
               !fault.secondary?.length
             ) {
               actor.crashing = null;
-              message.complete(null, "Refused");
+              message.complete(refusal, "Refused");
               this.dispatchActor(actor);
             } else if (fault.kind === "panic" && fault.cancelled) {
               message.complete(null, "Dead");
@@ -9782,6 +9850,7 @@ class ExecutorV1 {
   private crashContext(
     actor: ActorInstance,
     handler?: ActorShape["handlers"][number],
+    peer?: string,
   ): string {
     let text = `hew:   in actor ${actor.layout.name}#${actor.identity}`;
     if (handler) text += ` handler ${actor.layout.name}.${handler.name}`;
@@ -9801,6 +9870,7 @@ class ExecutorV1 {
         text += `hew:   restarted from actor #${previous}\n`;
       owner.crashedIncarnations.set(child, actor.identity);
     }
+    if (peer) text += `hew:   while handling the crash of ${peer}\n`;
     return text;
   }
 
@@ -9829,8 +9899,9 @@ class ExecutorV1 {
     actor: ActorInstance,
     fault: Fault,
     handler?: ActorShape["handlers"][number],
+    peer?: string,
   ): void {
-    this.reportFault(fault, this.crashContext(actor, handler));
+    this.reportFault(fault, this.crashContext(actor, handler, peer));
     actor.budget?.beginTerminalCleanup();
     const debt = this.openFaultDebt(actor.supervisor, fault);
     // The role's ruling is published before the caller's `Trapped` or any
@@ -10891,6 +10962,10 @@ class ExecutorV1 {
     this.dispatchActor(actor);
   }
 
+  private linkedPeer(actor: ActorInstance): string {
+    return `linked actor ${actor.layout.name}#${actor.identity}`;
+  }
+
   private propagateExitToLinks(actor: ActorInstance): void {
     const linked = [...actor.links.keys()];
     actor.links.clear();
@@ -10907,6 +10982,7 @@ class ExecutorV1 {
           fault: this.linkedExitFault(end.fault),
           crashKind: end.crashKind,
           linkedRole,
+          peer: this.linkedPeer(actor),
         });
       }
     }
@@ -11186,6 +11262,7 @@ class ExecutorV1 {
             fault: this.linkedExitFault(observed.end.fault),
             crashKind: observed.end.crashKind,
             linkedRole,
+            peer: "a linked supervised role",
           });
         }
       } else if (observed.actor.id !== current.id) {
@@ -11197,6 +11274,7 @@ class ExecutorV1 {
             fault: this.linkedExitFault(targetActor.crashing),
             crashKind: faultCrashKindRole(targetActor.crashing),
             linkedRole,
+            peer: this.linkedPeer(targetActor),
           });
         } else if (targetActor.endOutcome) {
           if (targetActor.endOutcome.reason === "Crashed") {
@@ -11206,6 +11284,7 @@ class ExecutorV1 {
               fault: this.linkedExitFault(targetActor.endOutcome.fault),
               crashKind: targetActor.endOutcome.crashKind,
               linkedRole,
+              peer: this.linkedPeer(targetActor),
             });
           }
         } else {

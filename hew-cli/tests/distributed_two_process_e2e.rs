@@ -1392,6 +1392,16 @@ fn independent_service_refuses_changed_nested_reply_tag_at_import() {
 }
 
 #[test]
+fn typed_lookup_refuses_same_typed_fields_with_exchanged_numbers() {
+    independent_peers("swapped_lookup");
+}
+
+#[test]
+fn service_offer_refuses_variants_with_exchanged_numbers() {
+    independent_peers("swapped_offer");
+}
+
+#[test]
 fn qualified_service_grants_bind_the_projected_owner_across_aliases() {
     use std::fs;
 
@@ -1602,6 +1612,7 @@ fn interceptor_delivery_preserves_remote_admission_and_trap_stages() {
         "PASS interceptor_delivery binding limit",
         "PASS interceptor_delivery typed metadata",
         "PASS interceptor_delivery acknowledged backpressure retry",
+        "PASS interceptor_delivery refusal reason",
         "PASS interceptor_delivery before inside after",
     ] {
         assert!(stdout.lines().any(|line| line == expected), "{stdout}");
@@ -2210,8 +2221,8 @@ fn cross_node_monitor_close_reclaims_watcher_entry() {
 fn repeated_cross_node_monitor_close_keeps_tables_empty() {
     let server_out = run_server_verdict_scenario("monitor_leak_low");
     assert!(
-        server_out.contains("PASS monitor_leak_low iterations=3 target=0 max=1"),
-        "server must observe one live registration at a time and exact zero cleanup; \
+        server_out.contains("PASS monitor_leak_low iterations=3 target=0"),
+        "server must observe one registration per cycle and exact zero cleanup; \
          server out:\n{server_out}"
     );
     assert!(

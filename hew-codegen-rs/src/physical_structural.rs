@@ -58,6 +58,16 @@ impl FunctionEmitter<'_, '_> {
                 thunk,
                 &arguments,
             )?
+        } else if structural_glue(self.module, glue)?.is_recursive {
+            let walk = runtime_abi::declare(self.ctx, self.llvm, "hew_render_walk")?;
+            let arguments = [
+                thunk.as_global_value().as_pointer_value().into(),
+                self.slots[source.0 as usize].into(),
+                builder.into(),
+                self.active_fault.into(),
+            ];
+            self.runtime_call_value(walk, &arguments, "structural.render")?
+                .into_int_value()
         } else {
             self.runtime_call_value(thunk, &arguments, "structural.render")?
                 .into_int_value()
@@ -106,7 +116,8 @@ impl FunctionEmitter<'_, '_> {
 
 impl<'ctx> ValueEmitter<'_, 'ctx> {
     /// Each recipe retains its checked suspension demand. Pure recipes use
-    /// the same traversal and finish synchronously; resumable ones return a
+    /// the same traversal and finish synchronously, a recursive one by queuing
+    /// its parts on the walk it gets in place of the builder. Resumable ones return a
     /// scheduler-owned continuation and preserve the caller's task context.
     fn structural_thunk(&self, id: PhysicalStructuralId) -> CodegenResult<FunctionValue<'ctx>> {
         let glue = structural_glue(self.module, id)?;
@@ -156,6 +167,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
                     finish,
                     status,
                     map_iter,
+                    queues: glue.is_recursive,
                 };
                 let builder = function.get_nth_param(0).unwrap().into_pointer_value();
                 let value = function.get_nth_param(1).unwrap().into_pointer_value();
@@ -227,6 +239,8 @@ struct StructuralEmitter<'a, 'b, 'ctx> {
     finish: BasicBlock<'ctx>,
     status: PointerValue<'ctx>,
     map_iter: Option<PointerValue<'ctx>>,
+    /// The builder parameter is a walk, which takes the parts of the value.
+    queues: bool,
 }
 
 impl<'a, 'b, 'ctx> std::ops::Deref for StructuralEmitter<'a, 'b, 'ctx> {
@@ -261,7 +275,11 @@ impl<'ctx> StructuralEmitter<'_, '_, 'ctx> {
             .llvm_ctx("stage structural literal")?;
         let append = get_or_declare_external(
             self.llvm,
-            "hew_string_builder_append_literal",
+            if self.queues {
+                "hew_render_walk_text"
+            } else {
+                "hew_string_builder_append_literal"
+            },
             self.ctx
                 .void_type()
                 .fn_type(&[ptr.into(), ptr.into(), self.ctx.i32_type().into()], false),
@@ -321,9 +339,39 @@ impl<'ctx> StructuralEmitter<'_, '_, 'ctx> {
         value: PointerValue<'ctx>,
     ) -> CodegenResult<()> {
         let thunk = self.structural_thunk(member)?;
+        let recipe = structural_glue(self.module, member)?;
+        let step = thunk.as_global_value().as_pointer_value();
+        if self.queues {
+            let queue = runtime_abi::declare(self.ctx, self.llvm, "hew_render_walk_member")?;
+            let nests = self
+                .ctx
+                .bool_type()
+                .const_int(u64::from(recipe.is_recursive), false);
+            self.builder
+                .build_call(
+                    queue,
+                    &[builder.into(), step.into(), value.into(), nests.into()],
+                    "",
+                )
+                .llvm_ctx("queue structural member")?;
+            return Ok(());
+        }
+        if recipe.is_recursive {
+            let walk = runtime_abi::declare(self.ctx, self.llvm, "hew_render_walk")?;
+            return self.render_call(
+                walk,
+                false,
+                &[
+                    step.into(),
+                    value.into(),
+                    builder.into(),
+                    self.structural_fault()?.into(),
+                ],
+            );
+        }
         self.render_call(
             thunk,
-            structural_glue(self.module, member)?.is_resumable,
+            recipe.is_resumable,
             &[
                 builder.into(),
                 value.into(),
@@ -556,10 +604,23 @@ impl<'ctx> StructuralEmitter<'_, '_, 'ctx> {
                 .bool_type()
                 .fn_type(&[ptr.into(), i64_ty.into(), ptr.into()], false),
         )?;
-        self.builder
-            .build_call(borrow, &[vector.into(), index.into(), slot.into()], "")
-            .llvm_ctx("borrow structural vector element")?;
-        self.render_member(element, builder, slot)?;
+        let member = if self.queues {
+            // A queued element outlives this frame, so it stays in the vector.
+            let get = runtime_abi::declare(self.ctx, self.llvm, "hew_vec_get_owned")?;
+            suspend::call_value(
+                self.builder,
+                get,
+                &[vector.into(), index.into()],
+                "structural.element",
+            )?
+            .into_pointer_value()
+        } else {
+            self.builder
+                .build_call(borrow, &[vector.into(), index.into(), slot.into()], "")
+                .llvm_ctx("borrow structural vector element")?;
+            slot
+        };
+        self.render_member(element, builder, member)?;
         let index = self
             .builder
             .build_load(i64_ty, index_slot, "structural.current.index")

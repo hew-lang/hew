@@ -211,6 +211,7 @@ pub const NATIVE_ONLY_WASM_FUNCTION_REJECTIONS: &[WasmFunctionRejection] = &[
     WasmFunctionRejection { module: "std.process", function: "run_argv", feature: WasmUnsupportedFeature::ProcessExecution },
     WasmFunctionRejection { module: "std.process", function: "start", feature: WasmUnsupportedFeature::ProcessExecution },
     WasmFunctionRejection { module: "std.process", function: "start_with_options", feature: WasmUnsupportedFeature::ProcessExecution },
+    WasmFunctionRejection { module: "std.process", function: "start_group", feature: WasmUnsupportedFeature::ProcessExecution },
     WasmFunctionRejection { module: "std.process.Command", function: "output", feature: WasmUnsupportedFeature::ProcessExecution },
     WasmFunctionRejection { module: "std.process.Command", function: "output_with_options", feature: WasmUnsupportedFeature::ProcessExecution },
     WasmFunctionRejection { module: "std.net.tls", function: "connect", feature: WasmUnsupportedFeature::Tls },
@@ -285,6 +286,7 @@ pub const DETERMINISTIC_FUNCTION_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "std.process.run_argv", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.start", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.start_with_options", capability: WasmCapabilityId("process-execution") },
+    HostOperation { identity: "std.process.start_group", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.Command.output", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.Command.output_with_options", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.Child.wait", capability: WasmCapabilityId("process-execution") },
@@ -396,6 +398,7 @@ pub const DETERMINISTIC_ENDPOINT_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "hew_remote_call_poll", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_remote_call_take", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_stdin_read_line", capability: WasmCapabilityId("stdin-input") },
+    HostOperation { identity: "hew_stdin_unread", capability: WasmCapabilityId("stdin-input") },
 ];
 
 /// Manifest-owned GENERATE FUNCTION refusals.
@@ -420,6 +423,7 @@ pub const GENERATE_FUNCTION_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "std.process.run_argv", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.start", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.start_with_options", capability: WasmCapabilityId("process-execution") },
+    HostOperation { identity: "std.process.start_group", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.Command.output", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.Command.output_with_options", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.Child.wait", capability: WasmCapabilityId("process-execution") },
@@ -562,6 +566,7 @@ pub const GENERATE_ENDPOINT_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "hew_remote_call_poll", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_remote_call_take", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_stdin_read_line", capability: WasmCapabilityId("stdin-input") },
+    HostOperation { identity: "hew_stdin_unread", capability: WasmCapabilityId("stdin-input") },
     HostOperation { identity: "hew_random_bytes_hew", capability: WasmCapabilityId("crypto-random") },
     HostOperation { identity: "hew_random_bytes", capability: WasmCapabilityId("crypto-random") },
     HostOperation { identity: "hew_encrypt_try_seal_base64_hew", capability: WasmCapabilityId("crypto-encrypt") },

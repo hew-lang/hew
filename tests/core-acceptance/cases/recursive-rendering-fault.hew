@@ -1,0 +1,41 @@
+// A fault in an authored Display method deep inside a recursive value ends
+// the rendering: later formatters don't run and the partial text is released.
+
+type Share {
+    label: string;
+    parts: i64;
+}
+
+impl Display for Share {
+    fn fmt(self) -> string {
+        let label = self.label.to_upper();
+        println(label);
+        f"{label}:{12 / self.parts}"
+    }
+}
+
+type Group {
+    named: HashMap<string, Group>;
+    rest: Vec<Group>;
+    share: Share;
+}
+
+fn group(depth: i64, parts: i64) -> Group {
+    var group = Group { named: HashMap.new(), rest: [], share: Share { label: "inner", parts: parts } };
+    for id in 0..depth {
+        var named: HashMap<string, Group> = HashMap.new();
+        var rest: Vec<Group> = [];
+        if id % 2 == 0 {
+            named.insert("first".to_upper(), group);
+        } else {
+            rest.push(group);
+        }
+        group = Group { named: named, rest: rest, share: Share { label: f"outer {id}", parts: 3 } };
+    }
+    group
+}
+
+fn main() {
+    println(f"{group(2, 4):?}");
+    println(f"{group(6, 0):?}");
+}

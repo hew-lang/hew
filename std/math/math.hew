@@ -80,7 +80,8 @@ pub enum MathError {
 
 impl Error for MathError {}
 
-/// Clamp `x` to the range [`lo`, `hi`].
+/// Clamp `x` to the range [`lo`, `hi`]. For other numeric types, write
+/// `math.max(lo, math.min(x, hi))`.
 pub fn clamp(x: i64, lo: i64, hi: i64) -> i64 fails MathError {
     if lo > hi {
         return error MathError.ReversedBounds { lower: lo, upper: hi };

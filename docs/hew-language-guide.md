@@ -3,7 +3,9 @@
 A guide to Hew's language surface. See the
 [published releases](https://github.com/hew-lang/hew/releases) for released
 toolchains and [Unreleased](releases/UNRELEASED.md) for changes in development.
-The [language specification](specs/HEW-SPEC-2026.md) has the full contract.
+The [language specification](specs/HEW-SPEC-2026.md), the
+[standard library specification](specs/HEW-STD-SPEC.md) and the
+[cluster mesh specification](specs/HEW-DIST-SPEC.md) have the full contract.
 
 An actor gets its own handle by writing `self`, so it can hand another actor a way to call back:
 
@@ -288,7 +290,8 @@ fn main() {
 ```
 
 `{value:?}` renders a value from its own parts: scalars, strings, tuples,
-records, enums, `Vec` and `HashMap`, nested to any depth. A type with an
+fixed arrays, records, enums, `Vec` and `HashMap`, nested to any depth. A fixed
+array renders like a `Vec`, as `[1, 2, 3]`. A type with an
 `impl Display` renders through that instead at every depth, including inside
 records, enum payloads and collections. A struct-like enum case preserves its
 field names (`Circle { radius: 3 }`); a tuple case renders positionally
@@ -300,9 +303,12 @@ without disclosing its contents. Anything else -- a callable, an actor
 handle, a task -- has no parts to spell, and `:?` on one is an error that
 names the type.
 
-The compiler currently reports an unrenderable nested field, such as a task
-inside a record, during native lowering. Supply a `Display` implementation for
-the enclosing type when its public spelling should omit such a field.
+The same holds at any depth: `:?` on a record that holds a callable or a task
+is an error that names the record and the part. A generic function that
+renders a type parameter this way is checked at each call: the call that
+chooses such a type is the error. Supply a `Display`
+implementation for the enclosing type when its public spelling should omit
+such a field.
 
 ### Numeric conversion via `as`
 
@@ -1441,6 +1447,31 @@ fn main() {
 When `v` is unique, each call can reuse its storage. The same applies to
 `s = s + t`, which grows a unique string like `s += t`. A later read, even
 from a deferred action or a later argument, preserves the value it needs.
+
+The same holds for a part of a value. A function that takes a vector out of a
+record or an enum payload, changes it and builds the value again reuses that
+vector when the caller is finished with the old value. Changing a string field
+with `+` still copies the string.
+
+```hew
+type Log {
+    lines: Vec<string>;
+    count: i64;
+}
+
+fn added(log: Log, line: string) -> Log {
+    var lines = log.lines;
+    lines.push(line);
+    Log { lines: lines, count: log.count + 1 }
+}
+
+fn main() {
+    var log = Log { lines: [], count: 0 };
+    for i in 0..1000 { log = added(log, f"line {i}"); }
+    println(log.count);
+}
+```
+
 Inference leaves callable types and explicit `consume` contracts unchanged.
 
 ### Avoid repeated copies in a loop
@@ -2322,6 +2353,33 @@ Both actor and supervisor interceptors may wait only through `call.proceed()`.
 A helper or callback that waits also triggers `E_INTERCEPT_WAIT`. Keep the
 policy in actor state, or move work that needs a reply into a receive handler.
 Use `call.refuse(reason)` to finish the delivery without running the handler.
+The caller receives the reason, on this node or another:
+
+```hew
+actor Store {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        if call.handler_name() == "erase" {
+            call.refuse("read-only store")
+        } else {
+            call.proceed()
+        }
+    }
+
+    receive fn erase(key: string) {
+        println(f"erased {key}");
+    }
+}
+
+fn main() {
+    let store = spawn Store;
+    match store.erase("notes") {
+        .Ok(_) => println("erased"),
+        .Err(.Refused(reason)) => println(f"refused: {reason}"),
+        .Err(error) => println(f"{error}"),
+    }
+}
+```
 
 A one-way send written directly in an interceptor uses immediate admission
 when the receiver's declaration never waits for room or when you specify
@@ -5322,6 +5380,40 @@ your own. Leave out `pub` and the methods stay inside the module; with `pub`,
 another package sees them once it imports the trait or its module. If two
 imported traits give a tuple the same method name, call `Area.area(value)`.
 
+### Trait impl for every type with a trait
+
+An impl can target its own type parameter. It then covers every type that meets
+the bounds:
+
+```hew
+trait Named {
+    fn name(self) -> string;
+}
+
+trait Greeter {
+    fn greet(self) -> string;
+}
+
+impl<T: Named> Greeter for T {
+    fn greet(self) -> string { f"hello, {self.name()}" }
+}
+
+type User { handle: string; }
+
+impl Named for User {
+    fn name(self) -> string { self.handle }
+}
+
+fn main() {
+    println(User { handle: "ada" }.greet());   // hello, ada
+}
+```
+
+Only the package that declares the trait can write such an impl, and it is then
+the trait's only impl: another one for a single type conflicts with it, even
+where the bounds are not met. Another package sees the methods once it imports
+the trait.
+
 ### Builtin Option/Result via match (no import)
 
 ```hew
@@ -5424,7 +5516,7 @@ fn main() {
 }
 ```
 
-`std.iter` builds lazy adapters (`map`, `filter`, `take`, `skip`) over any `Iterator`; terminal helpers (`fold`, `count`, `collect`, `any`, `all`, `sum`, `product`) drive an adapter chain to completion. Drive a `Vec<T>` through the lazy surface via `v.iter()` (takes an independent snapshot, keeping `v` live) or `v.into_iter()` (accepts ownership, copying an ordinary `v` if it is reused).
+`std.iter` builds lazy adapters (`map`, `filter`, `take`, `skip`) over any `Iterator`; terminal helpers (`fold`, `count`, `collect`, `any`, `all`, `sum`, `product`) drive an adapter chain to completion. Drive a `Vec<T>` through the lazy surface via `v.iter()` (takes an independent snapshot, keeping `v` live) or `v.into_iter()` (accepts ownership, copying an ordinary `v` if it is reused). A range becomes an iterator the same way: `iter.sum((1..=100).into_iter())`.
 
 A `VecIter` holds the vector and its own positions at both ends. Creating
 a cursor takes constant time. A step from either end moves the element when
@@ -5808,6 +5900,17 @@ hew query symbols --name parse      # declarations by name
 ```
 
 Both take `--format json`.
+
+`refs` and `calls` also list the places that could be a use but that the
+compiler cannot confirm, such as a method call on a value with a type error or
+a call through a trait. In JSON they are in `unresolved`; an empty list there
+means that the compiler could explain every place with that name.
+
+An editor rename changes the name in every place that uses it, or refuses and
+says why. It does not look at names that a running program shows: after a
+field is renamed, `{value:?}` prints the new name, and a type written as JSON
+uses it as the key. To keep reading JSON that is already stored, give the field
+its old key with `#[serial(key = "old_name")]`.
 
 ### Applying diagnostic fixes
 
@@ -6496,7 +6599,8 @@ normal return or stop ends the pipe cleanly.
 
 `Stream<bytes>` re-frames with `lines()` (text lines), `chunks(n)` (byte
 frames) and `take(n)`; each consumes the stream it adapts. `stream.forward(from, to)`
-drains one stream into a sink and finishes it. A `Stream<T>` is also a
+drains a stream of `Result` items into a sink, finishes it and returns the
+first error. A `Stream<T>` is also a
 `select` source: `item from input.recv() => ...` binds `Option<T>`. Full
 example: [`examples/pipe/`](../examples/pipe).
 
@@ -6536,7 +6640,7 @@ fn main() {
 
 Both `lines()` and `chunks(n)` propagate the read error. Only clean EOF
 flushes a partial line or chunk. Use `file.lines().collect()?` to join
-the lines, or `stream.forward_io(file, output)?` to copy the bytes.
+the lines, or `stream.forward(file, output)?` to copy the bytes.
 A framed stream reports a read failure as `stream.CodecError.Io(error)`
 so you can distinguish it from an incomplete frame at clean EOF.
 
@@ -7018,8 +7122,11 @@ request, even with the same `compute` signature. If the provider already
 implements a named interface, the generated module preserves that
 interface's identity.
 
-The generated module has one namespace. If the service needs both
+A service contract names each payload type by its declaration name alone, and
+the generated module has one namespace. If the service needs both
 `events.Event` and `audit.Event`, give the types distinct declaration names.
+The compiler refuses a service that reaches both, so adding a handler never
+renames a type an existing client uses.
 Changing an import alias leaves the declaration name unchanged. The compiler
 also rejects private imported types and names hidden by a generic parameter
 before writing any output.
@@ -7080,7 +7187,7 @@ granting a handle.
 An incompatible lookup returns `LookupError.TypeMismatch` before an
 interceptor or handler runs. For session offers, the receiving peer gives
 priority to an identical contract, followed by the earliest compatible one.
-A mismatch returns `ActorError.Refused` or `ServiceError.Incompatible`.
+A mismatch returns `ActorError.Refused(_)` or `ServiceError.Incompatible`.
 
 The compiler checks the encoded contract used for remote access.
 The descriptor may list up to 256 operations and must fit in 65,408 bytes so the complete offer fits in 64 KiB.
@@ -7285,9 +7392,17 @@ it must look its actors up again. Excluded callers receive only
 `LookupError.NotFound`. Filtered names stay out of the registration list. Use typed lookup directly
 once the provider signals that the publication is ready.
 
+A filtered name is not a secret. A caller cannot know which node publishes it,
+so `Node.lookup` sends the name and the contract of `A` to every connected peer,
+including peers that do not publish it. The same happens for a cluster name the
+caller has not yet learnt. A successful lookup returns with the first grant. An
+unsuccessful one waits until every peer has answered or disconnected, or until
+the caller's deadline expires.
+
 Publishing works before `Node.start`. The node advertises existing cluster
 publications when it starts. Empty names and names containing NUL return
-`PublishError.InvalidName`. Publishing an actor that has ended returns
+`PublishError.InvalidName`, as does a `.Cluster` name longer than 1,024 bytes
+of UTF-8. Publishing an actor that has ended returns
 `PublishError.Dead`. Use an actor or interface as the type argument to
 `Node.lookup<A>(name)`. If you publish a local `Counter` that implements
 `Reader`, callers can look it up as either `Counter` or `Reader`. A
@@ -7854,10 +7969,10 @@ fn report(rows: Vec<string>) -> string fails OffloadError {
 The job gets its own copy of each argument, so a deadline or cancellation
 resumes the caller immediately while the C call finishes on the pool and its
 result is discarded there. The call can still have side effects. Parameters
-and the result must be copyable values
-(scalars, `string`, `bytes`, collections and records of them); a `consume`
-parameter, a variadic function, or an `#[opaque]` handle or raw pointer,
-even one held inside a record or collection, is `E_OFFLOAD_SIGNATURE`. The standard library's file system and DNS calls are
+and the result must be copyable `Send` values (scalars, `string`, `bytes`,
+collections and records of them); a `consume` parameter, a variadic function,
+an `Rc` or `Weak`, or an `#[opaque]` handle or raw pointer, even one held
+inside a record or collection, is `E_OFFLOAD_SIGNATURE`. The standard library's file system and DNS calls are
 declared this way.
 
 ### Blocking on a connection — `#[blocking_on]`

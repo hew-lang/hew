@@ -1,0 +1,7 @@
+[[case]]
+id = "wire-payload-names-distinct"
+intent = "Payload types with distinct declaration names from different modules share one service contract."
+source = "fixtures/wire-payload-names/distinct.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"

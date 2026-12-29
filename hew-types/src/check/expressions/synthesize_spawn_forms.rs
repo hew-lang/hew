@@ -2165,6 +2165,9 @@ impl Checker {
                     .position(|name| name == field_name.name.as_str())
                     .map(|index| signature.params[index].ty.clone())
             });
+            if let Some(label) = declared_init_param.as_ref().and(labels.get(index)) {
+                self.record_spawn_label(actor, *field_name, label);
+            }
             let declared = declared_init_param.as_ref().or_else(|| {
                 actor_fields
                     .as_ref()
@@ -2189,13 +2192,7 @@ impl Checker {
             } else {
                 match declared {
                     Some(declared_ty) => {
-                        let is_bare_actor = if let Ty::Named { head, .. } = declared_ty {
-                            self.head_type_def(*head)
-                                .is_some_and(|td| td.kind == TypeDefKind::Actor)
-                        } else {
-                            false
-                        };
-                        if is_bare_actor {
+                        if self.is_bare_actor(declared_ty) {
                             self.synthesize(arg, as_)
                         } else {
                             self.check_against(arg, as_, declared_ty)
@@ -2205,6 +2202,33 @@ impl Checker {
                 }
             };
             self.enforce_spawn_transfer(arg, as_, &ty_raw);
+        }
+    }
+
+    fn is_bare_actor(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Named { head, .. }
+            if self
+                .head_type_def(*head)
+                .is_some_and(|td| td.kind == TypeDefKind::Actor))
+    }
+
+    /// Record that a spawn key names a parameter of the actor's `init`, or of
+    /// the supervisor.
+    fn record_spawn_label(&mut self, actor: crate::NominalId, name: Ident, label: &FieldLabel) {
+        let constructor = [
+            ("init", crate::DeclarationKind::ActorInit),
+            ("bootstrap", crate::DeclarationKind::SupervisorBootstrap),
+        ]
+        .into_iter()
+        .find_map(|(member, kind)| {
+            self.defs
+                .member_of_kind(actor.declaration(), Symbol::intern(member), kind)
+        });
+        if let Some(constructor) = constructor {
+            self.argument_labels.insert(
+                SpanKey::in_module(&label.span, self.current_module_idx),
+                (constructor, name.to_string()),
+            );
         }
     }
 

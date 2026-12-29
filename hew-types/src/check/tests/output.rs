@@ -2137,7 +2137,7 @@ fn main() {
     assert!(output.imported_impl_body_facts.is_empty());
     // Editor/LSP tables remain populated on rejected programs.
     assert!(!output.expr_types.is_empty());
-    assert!(!output.for_loop_plans.is_empty());
+    assert!(output.for_loop_plans.keys().any(|key| key.module_idx == 0));
     assert!(!output.resolved_annotation_types.is_empty());
     assert!(!output.resolved_binding_types.is_empty());
     assert!(!output.pattern_resolutions.is_empty());

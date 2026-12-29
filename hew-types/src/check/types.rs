@@ -178,12 +178,28 @@ pub(super) struct TraitMethodSelections {
 
 /// Whether a settled type satisfies a bound, and whether the answer
 /// outlives the root proof that found it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct ConformanceAnswer {
     pub(super) holds: bool,
     /// Kept by a selection snapshot across its queries; otherwise dropped
     /// when the next root proof starts.
     pub(super) lasting: bool,
+    /// What the proof took for granted, owed again by each use of the answer.
+    pub(super) assumed: Vec<AssumedFact>,
+}
+
+/// A fact about a type that names parameters, which a proof relies on and
+/// only an instance can decide.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AssumedFact {
+    /// The type has a copy operation.
+    Clone(Ty),
+    /// The type's own impl of `supertrait`, which `declaring` lists, applies.
+    Supertrait {
+        declaring: crate::DefId,
+        supertrait: super::TraitRef,
+        ty: Ty,
+    },
 }
 
 /// A pool function awaiting signature validation, which
@@ -800,6 +816,9 @@ pub struct TypeCheckOutput {
     /// by the label's token. That token is also the value expression, whose
     /// binding `resolutions` holds; tooling reads both for one occurrence.
     pub shorthand_field_labels: HashMap<SpanKey, (crate::NominalId, u32)>,
+    /// The callable whose parameter each argument label (`area(side: 2)`)
+    /// names, with the parameter's declared name, keyed by the label's token.
+    pub argument_labels: HashMap<SpanKey, (crate::DefId, String)>,
     /// The authored declaration a compiler-generated machine variant stands
     /// for, in its declaring file: the `state`, compound or `events` entry
     /// whose name it carries. The variant's own occurrence is generated.
@@ -2678,6 +2697,18 @@ pub enum ActorMethodKind {
     StreamProducer(crate::DefId, Ty),
 }
 
+impl ActorMethodKind {
+    /// The handler's declaration, or a lambda actor's `call` protocol row.
+    #[must_use]
+    pub fn method(&self) -> crate::DefId {
+        match self {
+            Self::Message { method, .. }
+            | Self::Ask { method, .. }
+            | Self::StreamProducer(method, _) => *method,
+        }
+    }
+}
+
 /// Checker-authoritative machine method dispatch discriminator.
 ///
 /// Keyed by the method-call span in `machine_method_dispatch`.
@@ -2899,6 +2930,29 @@ pub(super) struct GenericRequirement {
     pub(super) source_module: Option<String>,
 }
 
+impl GenericRequirement {
+    /// Every type an instance must fix before the requirement can be decided.
+    pub(super) fn types(&self) -> Vec<&Ty> {
+        std::iter::once(&self.ty)
+            .chain(self.kind.trait_types())
+            .collect()
+    }
+}
+
+impl GenericRequirementKind {
+    /// The types that the kind itself names, besides the constrained one.
+    pub(super) fn trait_types(&self) -> Vec<&Ty> {
+        match self {
+            Self::Supertrait { supertrait, .. } => supertrait
+                .args
+                .iter()
+                .chain(supertrait.assoc.iter().map(|(_, ty)| ty))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GenericRequirementKind {
     /// `Clone` for a type that has it when its parameters do. A written impl
@@ -2929,6 +2983,9 @@ pub(super) enum GenericRequirementKind {
         bounded: bool,
     },
     ResourceClose,
+    /// A value of this type is rendered with `:?` or as a failed `assert`
+    /// operand, so each instance needs a structural rendering.
+    StructuralRender,
     /// The operand of a structural actor builtin, still an inference variable
     /// where the call was checked: a closure parameter passed to `monitor`,
     /// `link`, `stop` and the like.
@@ -3035,9 +3092,6 @@ pub(super) struct GenericCallEdge {
     /// The start and end of the call in its caller's source, when one is
     /// written there.
     pub(super) call: Option<(usize, usize)>,
-    /// The caller is a default inherited by an impl for concrete types, which
-    /// answers for the comparisons this call reaches where it is written.
-    pub(super) settled: bool,
     /// The call names none of its caller's parameters, so it is an application
     /// of its own. Its caller only counts the instances it reaches.
     pub(super) counted: bool,
@@ -3101,10 +3155,8 @@ pub(super) struct PendingInstantiation {
     pub(super) report_span: Span,
     pub(super) report_module: Option<String>,
     /// Reached from an impl that inherits a default rather than from a call,
-    /// so only comparisons are checked.
+    /// so it bounds the instances and demands nothing of them.
     pub(super) inherited: bool,
-    /// An impl answers for this instance's comparisons.
-    pub(super) settled: bool,
     /// Callee declarations from the concrete root to here, so a chain that
     /// outruns a specialization bound can be named in the diagnostic.
     pub(super) chain: Vec<crate::DefId>,
@@ -3995,6 +4047,11 @@ pub struct Checker {
     pub(super) annotation_types: HashMap<SpanKey, (Ty, Option<String>)>,
     pub(super) interpolation_display_types: HashMap<SpanKey, Ty>,
     pub(super) unrendered_assertion_operands: HashSet<SpanKey>,
+    /// Declaration instances already proven to render under `:?`, so each
+    /// is walked once per check however many paths reach it.
+    pub(super) structurally_rendered: HashSet<Ty>,
+    /// Declaration instances the structural render walk has entered.
+    pub(super) structural_render_visits: usize,
     /// Checker-side accumulator for [`TypeCheckOutput::unbounded_stops`].
     pub(super) unbounded_stops: HashSet<SpanKey>,
     /// Checker-side accumulator for
@@ -4240,6 +4297,8 @@ pub struct Checker {
     /// call with named arguments outside this set reached a callee that
     /// takes positional arguments only.
     pub(super) named_argument_calls: HashSet<SpanKey>,
+    /// See [`TypeCheckOutput::argument_labels`].
+    pub(super) argument_labels: HashMap<SpanKey, (crate::DefId, String)>,
     pub(super) effect_graph: super::effects::EffectGraph,
     pub(super) direct_call_targets: HashMap<SpanKey, crate::check::dispatch::CallTarget>,
     pub(super) indirect_call_candidates: HashMap<SpanKey, IndirectCallCandidates>,
@@ -4466,9 +4525,9 @@ pub struct Checker {
     pub(super) provisional_trait_proofs: usize,
     /// Abort remaining candidates after this root proof exhausts its budget.
     pub(super) trait_proof_limit_reached: bool,
-    /// The types that the bound being proved takes for `Clone` because their
-    /// parameters are; see `prove_with_clones`.
-    pub(super) assumed_clones: Option<Vec<Ty>>,
+    /// What the bound being proved takes for granted; see
+    /// `prove_at_instances`.
+    pub(super) assumed_facts: Option<Vec<AssumedFact>>,
     /// The call or application whose proofs run now, where a proof that
     /// exhausts its budget is reported.
     pub(super) trait_proof_site: Option<Span>,
@@ -5194,6 +5253,8 @@ impl Checker {
             annotation_types: HashMap::new(),
             interpolation_display_types: HashMap::new(),
             unrendered_assertion_operands: HashSet::new(),
+            structurally_rendered: HashSet::new(),
+            structural_render_visits: 0,
             unbounded_stops: HashSet::new(),
             user_comparison_dispatch: HashMap::new(),
             arithmetic_dispatch: HashMap::new(),
@@ -5284,6 +5345,7 @@ impl Checker {
             supervisor_restart_budgets: HashMap::new(),
             supervisor_child_edges: std::collections::BTreeMap::new(),
             named_argument_calls: HashSet::new(),
+            argument_labels: HashMap::new(),
             effect_graph: super::effects::EffectGraph::default(),
             direct_call_targets: HashMap::new(),
             indirect_call_candidates: HashMap::new(),
@@ -5364,7 +5426,7 @@ impl Checker {
             conformance: HashMap::new(),
             provisional_trait_proofs: 0,
             trait_proof_limit_reached: false,
-            assumed_clones: None,
+            assumed_facts: None,
             trait_proof_site: None,
             source_impl_declarations: HashMap::new(),
             rejected_impl_declarations: HashSet::new(),

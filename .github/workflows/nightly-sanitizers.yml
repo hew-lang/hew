@@ -38,7 +38,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-03-27
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-12-28
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -74,7 +74,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-03-27
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-12-28
           # -Zbuild-std instruments std and libtest from source.
           components: rust-src
 
@@ -124,7 +124,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-03-27
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-12-28
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -166,7 +166,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-03-27
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-12-28
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -174,16 +174,22 @@ jobs:
             ~/.cargo/registry/
             ~/.cargo/git/
             target/core-safety/
-          key: core-safety-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: core-safety-${{ runner.os }}-
+          key: core-safety-stress-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: core-safety-stress-${{ runner.os }}-
 
       # Supervisor, actor, link and monitor cases, each run ten times with
       # twice as many jobs as cores: a restart or shutdown race that hangs
       # one run in twenty shows up here before it shows up in a single pass.
+      # This runtime alone is built with the stall dump, so a run that stalls
+      # shows what each supervisor held.
       - name: Repeat runtime cases under ASan/LSan
         env:
           SANITIZER_RUST_TARGET: x86_64-unknown-linux-gnu
-        run: make core-safety-stress STRESS_REPEAT=10 CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/4"
+        run: make core-safety-stress STRESS_REPEAT=10 HOST_BUILD_ARGS="--features hew-runtime/stall-dump" CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/4"
+
+      - name: Check the stall dump
+        if: matrix.shard == 0
+        run: make test-stall-dump
 
   # ─────────────────────────────────────────────────────────────────────────
   # C extern byte ownership and compiled Hew host-client ownership are
@@ -210,7 +216,7 @@ jobs:
         run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev libssl-dev pkg-config
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-03-27
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-12-28
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -248,7 +254,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-03-27
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-12-28
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

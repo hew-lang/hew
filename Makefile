@@ -930,6 +930,15 @@ LINT_GATES += diagnostics-docs-check
 diagnostics-docs-check: $(XTASK_PREREQ) ## Check: docs/diagnostics/README.md matches compiler diagnostic enums
 	"$(XTASK)" diagnostics-docs --check
 
+# Each pull request writes its changelog entries in files of its own.
+.PHONY: changes changes-check
+changes: $(XTASK_PREREQ) ## Release: move the entries in changes/ into CHANGELOG.md and BREAKING.md
+	"$(XTASK)" changes --write
+
+LINT_GATES += changes-check
+changes-check: $(XTASK_PREREQ) ## Check: validate the entries in changes/
+	"$(XTASK)" changes --check
+
 editor-syntax: syntax-data
 	node tools/downstream/generate-nano.mjs
 	HEW_TEXTMATE_TEMPLATE="$(MAKEFILE_ROOT)/editors/sublime/Hew.tmLanguage.json" node tools/downstream/generate-tmgrammar.mjs
@@ -1612,12 +1621,14 @@ test-host-client: test-host-client-c ## Test: execute C11 and C++17 clients and 
 # CARGO_TARGET_DIR (or a build.target-dir in any .cargo/config.toml) keeps the
 # sanitizer build out of the checkout instead of writing a second multi-gigabyte
 # tree into it.
+# The dated nightly the sanitizer, Miri and fuzz builds use.
+RUST_NIGHTLY ?= $(shell sed -n 's/^RUST_NIGHTLY=\([^[:space:]]*\).*/\1/p' tools/toolchain.env)
 CORE_SAFETY_TARGET_DIR ?= $(CARGO_TARGET_ROOT)/core-safety
 .PHONY: core-safety core-safety-build
 core-safety-build:
 	@test "$$(uname -s)" = Linux || { echo "core-safety requires Linux ASan/LSan" >&2; exit 1; }
 	$(MAKE) hew-native TARGET_TRIPLE="$(SANITIZER_RUST_TARGET)" \
-		RUSTUP_TOOLCHAIN=nightly CARGO_TARGET_DIR="$(call _abspath,$(CORE_SAFETY_TARGET_DIR))" \
+		RUSTUP_TOOLCHAIN=$(RUST_NIGHTLY) CARGO_TARGET_DIR="$(call _abspath,$(CORE_SAFETY_TARGET_DIR))" \
 		RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes -Cunsafe-allow-abi-mismatch=sanitizer"
 
 # The safety compiler is itself a debug build under ASan, and it instruments
@@ -1647,6 +1658,12 @@ core-safety-stress: core-safety-build $(XTASK_PREREQ) ## Test: repeat runtime ca
 		--compile-timeout-seconds $(CORE_SAFETY_COMPILE_TIMEOUT) \
 		$(foreach part,$(STRESS_MATCH),--match $(part)) --repeat $(STRESS_REPEAT) \
 		--jobs $(STRESS_JOBS) $(CORE_ACCEPTANCE_ARGS)
+
+# The stress run builds its runtime with the stall dump: a restart that never
+# finishes then shows the supervisors' state after its report.
+.PHONY: test-stall-dump
+test-stall-dump: ## Test: a forced stall writes the stall dump after its report
+	$(TEST_RUN_ENV) cargo test -p hew-runtime --features stall-dump --lib stall_dump
 
 .PHONY: test-host-safety
 test-host-safety: core-safety-build ## Test: instrument compiled Hew, C/C++ clients and Rust host runtime
@@ -1837,7 +1854,7 @@ asan: ## Test: the nightly Rust runtime ASan command
 	ASAN_OPTIONS="detect_leaks=1:use_sigaltstack=0" \
 	ASAN_SYMBOLIZER_PATH=$(ASAN_SYMBOLIZER) \
 	LSAN_OPTIONS="$(ASAN_LSAN_OPTIONS)" \
-	cargo +nightly test --target $(SANITIZER_RUST_TARGET) -p hew-runtime $(ASAN_TEST_ARGS) -- $(ASAN_TEST_FILTER) --test-threads=1
+	cargo +$(RUST_NIGHTLY) test --target $(SANITIZER_RUST_TARGET) -p hew-runtime $(ASAN_TEST_ARGS) -- $(ASAN_TEST_FILTER) --test-threads=1
 
 # Runtime TSan requires nightly rust-src to instrument std and libtest. The
 # nightly sanitizer workflow runs it over the unit and integration tests with
@@ -1858,7 +1875,7 @@ tsan: ## Test: the nightly Rust runtime TSan command
 		CARGO_TARGET_DIR="$(RUNTIME_TSAN_TARGET_DIR)" \
 		RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes -Cdebuginfo=1" \
 		TSAN_OPTIONS="suppressions='$(CURDIR)/hew-runtime/tsan.supp' $${TSAN_OPTIONS:-halt_on_error=1 exitcode=66}" \
-		cargo +nightly test \
+		cargo +$(RUST_NIGHTLY) test \
 			--target $(SANITIZER_RUST_TARGET) \
 			-Zbuild-std=std,test \
 			-Zbuild-std-features=backtrace,panic-unwind \
@@ -1879,21 +1896,22 @@ tsan: ## Test: the nightly Rust runtime TSan command
 # test dependencies. Socket, syscall and subprocess cases are outside this scope.
 #
 # One-time setup:  rustup component add --toolchain $(MIRI_TOOLCHAIN) miri rust-src
-# No current CI workflow runs this target. The default uses the host `nightly`;
-# select MIRI_TOOLCHAIN explicitly when collecting release evidence.
+# No current CI workflow runs this target. The default is the pinned
+# nightly; set MIRI_TOOLCHAIN to try another.
 #
 # MIRIFLAGS:
 #   -Zmiri-disable-isolation       — timer/clock/random reads need host time/entropy.
 #
 # The filters select module test names. MIRI_JOBS is the number of interpreter
 # processes, of about 1.5 GB each.
-MIRI_TOOLCHAIN ?= nightly
+MIRI_TOOLCHAIN ?= $(RUST_NIGHTLY)
 MIRI_JOBS ?= $(shell echo $$(( ($$(getconf _NPROCESSORS_ONLN) + 1) / 2 )))
 MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vecdeque:: vec:: cont:: mailbox:: reply_channel:: await_cancel:: read_slot:: string:: hashmap:: blocking_pool:: link:: hashset:: iter:: random:: layout_intrinsics:: timer_wheel::entry::index:: \
 	profiler::actor_registry::tests:: profiler::allocator::tests::zeroed_growth_shrink_and_same_size_reallocation_keep_accounting_balanced \
 	actor_native::wait_graph::tests:: runtime::tests::test_runtime_waits_for_scheduler_readers_before_drop \
 	channel_core::typed::tests::accepted_writes_wake_blocked_peers_but_not_their_own_next_wait \
 	actor_call_native::tests::unanswered_dispatch_releases_the_sender_and_request_once \
+	cancel_token::wake::tests \
 	channel_core::typed::tests::receiver_close_aborts_unpublished_pending_provider_and_reserved_capacity \
 	owned_value_budget::transfer_histories::unchanged_or_unbounded_ownership_does_not_read_value_metadata \
 	util::tests::a_full_pool_hands_batches_to_other_threads_through_its_depot

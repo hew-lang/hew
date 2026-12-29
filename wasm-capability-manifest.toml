@@ -544,6 +544,7 @@ generate_functions = [
   "std.process.run_argv",
   "std.process.start",
   "std.process.start_with_options",
+  "std.process.start_group",
   "std.process.Command.output",
   "std.process.Command.output_with_options",
   "std.process.Child.wait",
@@ -565,6 +566,7 @@ deterministic_functions = [
   "std.process.run_argv",
   "std.process.start",
   "std.process.start_with_options",
+  "std.process.start_group",
   "std.process.Command.output",
   "std.process.Command.output_with_options",
   "std.process.Child.wait",
@@ -582,7 +584,7 @@ deterministic_endpoints = [
 ]
 enum_variant = "ProcessExecution"
 label = "Process execution operations"
-prose_label = "`process.run`, `process.run_argv`, `process.start`, `process.start_with_options`, `Command.output`, `Command.output_with_options`, `process.Child.*`"
+prose_label = "`process.run`, `process.run_argv`, `process.start`, `process.start_with_options`, `process.start_group`, `Command.output`, `Command.output_with_options`, `process.Child.*`"
 reason = "hew_process_start_shell / hew_process_start require the native OS process model; the process runtime module is not compiled for wasm32"
 checker = "reject"
 runtime = "native-only"
@@ -594,6 +596,7 @@ native_only_functions = [
   "std.process.run_argv",
   "std.process.start",
   "std.process.start_with_options",
+  "std.process.start_group",
   "std.process.Command.output",
   "std.process.Command.output_with_options",
 ]
@@ -859,7 +862,7 @@ generate_functions = [
   "std.io.read_all",
   "std.io.scanner.from_stdin",
 ]
-generate_endpoints = ["hew_stdin_read_line"]
+generate_endpoints = ["hew_stdin_read_line", "hew_stdin_unread"]
 label = "Standard input reads"
 checker = "pass"
 runtime = "implemented"
@@ -871,7 +874,7 @@ deterministic_functions = [
   "std.io.read_all",
   "std.io.scanner.from_stdin",
 ]
-deterministic_endpoints = ["hew_stdin_read_line"]
+deterministic_endpoints = ["hew_stdin_read_line", "hew_stdin_unread"]
 
 [[feature]]
 id = "crypto-random"

@@ -682,11 +682,13 @@ impl Checker {
             crate::check::dispatch_table::MethodSelection::Missing => None,
         };
         let type_def = self.ty_type_def(&receiver).cloned();
-        let (declaration, raw_sig) = source_method.or_else(|| {
+        let Some((declaration, raw_sig)) = source_method.or_else(|| {
             let sig = type_def.as_ref()?.methods.get(method)?.clone();
             let declaration = sig.impl_method.as_ref().map(|method| method.declaration);
             Some((declaration, sig))
-        })?;
+        }) else {
+            return self.check_blanket_associated_call(head, method, args, span);
+        };
         let type_params = type_def
             .as_ref()
             .map_or(&[][..], |td| td.type_params.as_slice());
@@ -746,6 +748,68 @@ impl Checker {
             MethodCallRewrite::RewriteModuleQualifiedToFunction {
                 target,
                 c_symbol: internal_member,
+            },
+        );
+        Some(self.subst.resolve(&applied.return_type))
+    }
+
+    /// `i64.make()` where a blanket impl gives every type `make`.
+    fn check_blanket_associated_call(
+        &mut self,
+        head: &ResolvedDottedTypeHead,
+        method: &str,
+        args: &[CallArg],
+        span: &Span,
+    ) -> Option<Ty> {
+        let owner_args = head.type_args.as_ref().map_or_else(Vec::new, |arguments| {
+            arguments
+                .iter()
+                .map(|argument| self.resolve_type_expr(argument))
+                .collect()
+        });
+        let receiver = head.receiver_type(owner_args);
+        let methods = self.blanket_methods(&receiver, Symbol::intern(method), None);
+        let (declaration, impl_arguments) = match methods.as_slice() {
+            [] => return None,
+            [(_, declaration, impl_arguments)] => (*declaration, impl_arguments),
+            _ => {
+                self.synthesize_call_arguments(args);
+                let traits: Vec<_> = methods
+                    .iter()
+                    .map(|(trait_id, declaration, _)| (*trait_id, *declaration))
+                    .collect();
+                self.report_ambiguous_method(&receiver, method, &traits, span);
+                return Some(Ty::Error);
+            }
+        };
+        let sig = self.fn_sigs.get(&declaration)?.clone();
+        if !sig.associated {
+            return None;
+        }
+        let applied = self.apply_instantiated_call_signature_with_assoc(
+            &sig,
+            None,
+            args,
+            span,
+            SignatureArgApplication::FunctionLike {
+                param_names: &sig.param_names,
+                arity_context: format!("associated function `{method}`"),
+            },
+            true,
+            Some(GenericCallee::Method {
+                declaration: Some(declaration),
+                type_name: &head.canonical_type,
+                method,
+                receiver: crate::check::types::MethodReceiver::ImplArguments(impl_arguments),
+            }),
+        );
+        let target = CallTarget::ImplMethod(declaration);
+        self.record_direct_call_target(span, target.clone());
+        self.record_method_call_rewrite(
+            span,
+            MethodCallRewrite::RewriteModuleQualifiedToFunction {
+                target,
+                c_symbol: self.defs.path(declaration).to_string(),
             },
         );
         Some(self.subst.resolve(&applied.return_type))

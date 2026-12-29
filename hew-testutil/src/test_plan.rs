@@ -1,13 +1,17 @@
 //! Which tests a change needs before it can merge.
 //!
 //! Pull requests and `make test-affected` run the plan for the files they
-//! change. Pushes to `main`, release branches and manual runs use
-//! [`Plan::full`], so every merged revision still gets the complete suite.
-//! A path without a rule selects the full plan.
+//! change: the tests of the changed code and the programs it compiles or
+//! runs. Repeating those programs in the browser hosts and the sandbox VM is
+//! left to `main`, unless the change is to those engines.
+//!
+//! Pushes to `main` and release branches and manual runs use [`Plan::full`].
+//! Merges that land while a run on `main` is going share the next one. A path
+//! without a rule selects the full plan.
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// A group of CI jobs that a change can select.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -92,41 +96,17 @@ use Lane::{
 };
 
 /// The frontend decides which programs compile and what they mean.
-const FRONTEND: &[Lane] = &[
-    Acceptance,
-    Suites,
-    Corpus,
-    Docs,
-    WasmHost,
-    Playground,
-    SandboxParity,
-];
+const FRONTEND: &[Lane] = &[Acceptance, Suites, Corpus, Docs];
 /// Code generation and the runtime decide how a compiled program behaves.
-const BACKEND: &[Lane] = &[
-    Acceptance,
-    Suites,
-    Docs,
-    WasmHost,
-    Asan,
-    Arm64,
-    SandboxParity,
-    RuntimeChecks,
-];
+const BACKEND: &[Lane] = &[Acceptance, Suites, Asan, Arm64, RuntimeChecks];
 /// Crates linked into both the compiler and compiled programs.
-const SHARED: &[Lane] = &[
-    Acceptance,
-    Suites,
-    Corpus,
-    Docs,
-    WasmHost,
-    Asan,
-    Arm64,
-    Playground,
-    SandboxParity,
-    RuntimeChecks,
-];
+const SHARED: &[Lane] = &[Acceptance, Suites, Corpus, Docs, Asan, Arm64, RuntimeChecks];
 /// Crates whose tests read the shared Hew sources.
 const SOURCE_READERS: Tests = Tests::Filter("rdeps(hew-types)");
+/// The planner's own tests.
+const PLANNER: Tests = Tests::Filter("package(hew-testutil)");
+/// Crates that build from the lists of runtime exports.
+const EXPORT_READERS: Tests = Tests::Filter("package(hew-types) | package(hew-mir)");
 
 const fn rule(prefix: &'static str, lanes: &'static [Lane], tests: Tests) -> Rule {
     Rule {
@@ -149,14 +129,19 @@ const RULES: &[Rule] = &[
     rule("hew-compile/", FRONTEND, Tests::Owner),
     rule("hew-codegen-rs/", BACKEND, Tests::Owner),
     rule("hew-debug-abi/", BACKEND, Tests::Owner),
-    rule(
-        "hew-cli/",
-        &[Acceptance, Suites, Docs, WasmHost],
-        Tests::Owner,
-    ),
+    rule("hew-cli/", &[Acceptance, Suites, Docs], Tests::Owner),
     // Runtime and libraries.
     rule("hew-runtime/fuzz/", &[], Tests::None),
-    rule("hew-runtime/", BACKEND, Tests::Owner),
+    rule(
+        "hew-runtime/",
+        BACKEND,
+        // The compiler and the language server link the runtime, but their own
+        // tests do not depend on how it behaves.
+        Tests::Filter(
+            "rdeps(hew-runtime) - package(hew-types) - package(hew-compile) \
+             - package(hew-analysis) - package(hew-lsp)",
+        ),
+    ),
     rule("hew-std/fuzz/", &[], Tests::None),
     rule("hew-std/", BACKEND, Tests::Owner),
     rule("hew-lib/", BACKEND, Tests::Filter("rdeps(hew-cli)")),
@@ -210,11 +195,17 @@ const RULES: &[Rule] = &[
              | binary(~wire) | binary(test_runner_e2e) | binary(lsp_protocol))",
         ),
     ),
-    rule("hew-testutil/", &[Acceptance, WasmHost], Tests::Owner),
-    rule("xtask/", &[Acceptance, WasmHost, Playground], Tests::Owner),
+    // Every crate's tests link the rest of this one, but not the planner.
+    rule("hew-testutil/src/bin/", &[], PLANNER),
+    rule("hew-testutil/src/push_plan.rs", &[], PLANNER),
+    rule("hew-testutil/src/test_plan.rs", &[], PLANNER),
+    rule("hew-testutil/", &[Acceptance], Tests::Owner),
+    rule("xtask/", &[Acceptance, Playground], Tests::Owner),
     rule("hew-capability-gen/", &[], Tests::Owner),
     rule("hew-parity-gen/", &[], Tests::Owner),
     rule("hew-wasm/", &[Playground, SandboxParity], Tests::None),
+    // Recordings that a compiler change regenerates.
+    rule("hew-sandbox-vm/fixtures/", &[Playground], Tests::None),
     rule("hew-sandbox-vm/", &[Playground, SandboxParity], Tests::None),
     rule("hew-wasm-host/", &[WasmHost], Tests::None),
     // Hew sources used as test inputs.
@@ -225,8 +216,9 @@ const RULES: &[Rule] = &[
     ),
     rule(
         "tests/core-acceptance/",
-        &[Acceptance, Corpus, WasmHost, Playground],
-        SOURCE_READERS,
+        &[Acceptance, Corpus],
+        // Most changes here add a case. The compiler stages below reuse a few.
+        Tests::Filter("package(hew-hir) | package(hew-sir) | package(hew-mir) | package(xtask)"),
     ),
     rule("tests/host/", &[Acceptance], Tests::Filter("rdeps(hew-cli)")),
     rule("tests/extern-bytes/", &[Acceptance], Tests::None),
@@ -239,7 +231,7 @@ const RULES: &[Rule] = &[
         &[Corpus, Docs, Playground],
         Tests::Filter("rdeps(hew-types) | rdeps(hew-observe) | package(hew-live)"),
     ),
-    // Proofs run in formal-verification.yml. Runtime tests share its models.
+    // Runtime tests share the proofs' models.
     rule("proofs/", &[], Tests::Filter("package(hew-runtime)")),
     // `hew explain` embeds these pages and a test runs their examples.
     rule(
@@ -255,14 +247,73 @@ const RULES: &[Rule] = &[
     rule("licenses/", &[], Tests::None),
     rule("installers/", &[], Tests::None),
     rule("tools/downstream/", &[], Tests::None),
+    rule(".devcontainer/", &[], Tests::None),
+    rule(".dockerignore", &[], Tests::None),
+    rule(".gitattributes", &[], Tests::None),
+    rule(".gitignore", &[], Tests::None),
+    rule(".prettierignore", &[], Tests::None),
+    rule(".secretsignore", &[], Tests::None),
+    rule(".taplo.toml", &[], Tests::None),
+    rule("THIRD-PARTY-LICENSES", &[], Tests::None),
+    rule("about.", &[], Tests::None),
+    rule("deny.toml", &[], Tests::None),
+    rule("scripts/bump-version.sh", &[], Tests::None),
     rule("scripts/tests/", &[], Tests::None),
+    rule("scripts/coverage-runtime-e2e.sh", &[], Tests::None),
+    rule("scripts/dev-setup.sh", &[], Tests::None),
+    rule("scripts/release-", &[], Tests::None),
     rule("scripts/miri-tests.sh", &[], Tests::None),
+    rule("scripts/pre-commit-fmt.sh", &[], Tests::None),
+    rule("scripts/pre-push-ci-preflight.sh", &[], Tests::None),
     rule("scripts/check-reference-links.py", &[Docs], Tests::None),
     rule("scripts/check-", &[], Tests::None),
+    // Lists of the runtime's exports that the compiler reads.
+    rule("scripts/cabi-surface.json", &[Acceptance], EXPORT_READERS),
+    rule(
+        "scripts/runtime-export-classification.toml",
+        &[Acceptance],
+        EXPORT_READERS,
+    ),
+    rule(
+        "wasm-capability-manifest.toml",
+        &[],
+        Tests::Filter(
+            "package(hew-capability-gen) | package(hew-types) \
+             | package(hew-cli) & binary(artifact_platform_neutrality_selftest)",
+        ),
+    ),
+    rule(
+        "scripts/debug/",
+        &[],
+        Tests::Filter(
+            "package(hew-codegen-rs) | package(hew-cli) \
+             & (kind(lib) | binary(dwarf_debugger_locals_e2e) | binary(lldb_paths_e2e))",
+        ),
+    ),
+    rule(
+        "protocol/",
+        &[RuntimeChecks],
+        Tests::Filter("rdeps(hew-observe-protocol) - package(hew-cli) | package(hew-cli) & kind(lib)"),
+    ),
+    // Every job calls Make. The short ones show that its targets still work.
+    rule(
+        "Makefile",
+        &[Suites, Corpus, Docs, RuntimeChecks],
+        Tests::Filter("package(hew-testutil) | package(xtask)"),
+    ),
+    rule("scripts/corpus-ratchet.sh", &[Suites, Corpus], Tests::None),
+    // The FreeBSD guests and the other platforms' suites use these alone.
+    rule(".github/actions/freebsd-guest/", &[], Tests::None),
+    rule(".github/actions/setup-native-suites/", &[], Tests::None),
+    rule(".github/scripts/cross-build-freebsd", &[], Tests::None),
+    rule(".github/scripts/freebsd-suites.sh", &[], Tests::None),
+    rule(".github/scripts/pack-compiler.sh", &[], Tests::None),
     rule(".github/ISSUE_TEMPLATE/", &[], Tests::None),
     rule(".github/workflows/advisories.yml", &[], Tests::None),
+    rule(".github/workflows/ci-upkeep.yml", &[], Tests::None),
     rule(".github/workflows/coverage.yml", &[], Tests::None),
     rule(".github/workflows/formal-", &[], Tests::None),
+    rule(".github/workflows/runtime-proofs.yml", &[], Tests::None),
     rule(".github/workflows/freebsd", &[], Tests::None),
     rule(".github/workflows/native-suites.yml", &[], Tests::None),
     rule(".github/workflows/nightly-", &[], Tests::None),
@@ -278,6 +329,9 @@ pub struct Plan {
     filters: BTreeSet<String>,
     /// Paths that selected the full plan because no rule names them.
     unknown: Vec<String>,
+    /// The change touches code that a runtime proof verifies. The full plan
+    /// leaves the proofs to the nightly run.
+    runtime_proofs: bool,
 }
 
 impl Plan {
@@ -289,6 +343,7 @@ impl Plan {
             lanes: Lane::ALL.into(),
             filters: BTreeSet::new(),
             unknown: Vec::new(),
+            runtime_proofs: false,
         }
     }
 
@@ -299,13 +354,17 @@ impl Plan {
             lanes: BTreeSet::new(),
             filters: BTreeSet::new(),
             unknown: Vec::new(),
+            runtime_proofs: false,
         };
+        let proven = proven_sources();
         for path in paths {
+            plan.runtime_proofs |= is_proven(path, &proven);
             plan.add(path);
         }
         if !plan.unknown.is_empty() {
             plan = Self {
                 unknown: plan.unknown,
+                runtime_proofs: plan.runtime_proofs,
                 ..Self::full()
             };
         }
@@ -328,6 +387,16 @@ impl Plan {
         // Fixtures and helpers beside a crate's tests serve that crate.
         if let Some((package, _)) = path.split_once("/tests/") {
             if package.starts_with("hew-") && !package.contains('/') && package != "hew-wasm" {
+                self.filters.insert(format!("package({package})"));
+                return;
+            }
+        }
+        // `mod tests` is compiled only for its own crate's tests.
+        if let Some((package, module)) = path.split_once("/src/") {
+            let test_module = module.contains("/tests/")
+                || module.starts_with("tests/")
+                || module.rsplit('/').next() == Some("tests.rs");
+            if test_module && !package.contains('/') && package != "hew-wasm" {
                 self.filters.insert(format!("package({package})"));
                 return;
             }
@@ -368,6 +437,12 @@ impl Plan {
         self.lanes.contains(&lane)
     }
 
+    /// Whether to run the runtime proofs and their mutation controls.
+    #[must_use]
+    pub fn runs_runtime_proofs(&self) -> bool {
+        self.runtime_proofs
+    }
+
     /// The nextest filterset, `None` when no workspace test is needed.
     #[must_use]
     pub fn nextest(&self) -> Option<String> {
@@ -396,6 +471,84 @@ impl Plan {
 /// here may contain `$`, because Make would expand it.
 const NODE_HOST: &str = r"test(/^wasi_manifest_shard_\d+::host_/)";
 
+/// Everything `proofs/runtime_protocols/run_shard.py` checks, apart from the
+/// runtime files that the proofs include by path.
+const PROOF_INPUTS: &[&str] = &[
+    "proofs/runtime_protocols/",
+    "proofs/ready_gate/",
+    "proofs/request_deadline/",
+    "proofs/linear_cleanup/",
+    "hew-cabi/src/",
+    ".github/workflows/runtime-proofs.yml",
+];
+
+fn is_proven(path: &str, proven: &BTreeSet<PathBuf>) -> bool {
+    let prose = Path::new(path).extension().is_some_and(|ext| ext == "md");
+    !prose
+        && (PROOF_INPUTS.iter().any(|prefix| path.starts_with(prefix))
+            || proven.contains(Path::new(path)))
+}
+
+/// The runtime files that the proofs verify: those the proof hosts name in a
+/// `#[path]`, with every module those files declare.
+fn proven_sources() -> BTreeSet<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root");
+    let mut proven = BTreeSet::new();
+    let mut pending: Vec<_> = std::fs::read_dir(root.join("proofs/runtime_protocols/src"))
+        .expect("read the proof hosts")
+        .map(|entry| entry.expect("read a proof host").path())
+        .filter(|path| path.is_file())
+        .map(|path| path.strip_prefix(root).expect("below the root").to_owned())
+        .collect();
+    while let Some(file) = pending.pop() {
+        let Ok(source) = std::fs::read_to_string(root.join(&file)) else {
+            continue;
+        };
+        let directory = file.parent().expect("a file has a directory");
+        let children = file.with_extension("");
+        for line in source.lines().map(str::trim) {
+            let quoted = line
+                .strip_prefix("#[path = \"")
+                .and_then(|rest| rest.strip_suffix("\"]"));
+            let declared = line
+                .strip_suffix(';')
+                .and_then(|line| line.rsplit_once("mod "))
+                .map(|(_, name)| name);
+            let named = quoted.map(|path| normalize(&directory.join(path)));
+            let nested = declared.into_iter().flat_map(|name| {
+                [
+                    children.join(format!("{name}.rs")),
+                    children.join(name).join("mod.rs"),
+                ]
+            });
+            for path in named.into_iter().chain(nested) {
+                if path.starts_with("hew-runtime")
+                    && root.join(&path).is_file()
+                    && proven.insert(path.clone())
+                {
+                    pending.push(path);
+                }
+            }
+        }
+    }
+    proven
+}
+
+/// Resolve each `..` in a repository-relative path.
+fn normalize(path: &Path) -> PathBuf {
+    let mut resolved = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            resolved.pop();
+        } else {
+            resolved.push(part);
+        }
+    }
+    resolved
+}
+
 /// `CRATE/tests/NAME.rs` as `(CRATE, NAME)`.
 fn integration_test(path: &str) -> Option<(&str, &str)> {
     let mut parts = path.split('/');
@@ -421,6 +574,7 @@ impl fmt::Display for Plan {
         let compiler = test_programs || self.lanes.iter().any(|lane| lane.needs_compiler());
         writeln!(f, "test_programs={test_programs}")?;
         writeln!(f, "compiler={compiler}")?;
+        writeln!(f, "runtime_proofs={}", self.runtime_proofs)?;
         writeln!(f, "nextest={}", nextest.unwrap_or_default())
     }
 }
@@ -436,11 +590,66 @@ mod tests {
     }
 
     #[test]
+    fn a_change_to_proven_code_runs_the_runtime_proofs() {
+        for path in [
+            // Included by a proof host, and declared by a file that is.
+            "hew-runtime/src/read_slot.rs",
+            "hew-runtime/src/vec/bounds.rs",
+            "hew-runtime/src/timer_index.rs",
+            "hew-cabi/src/mem.rs",
+            "proofs/runtime_protocols/src/vector.rs",
+        ] {
+            assert!(Plan::for_paths([path]).runs_runtime_proofs(), "{path}");
+        }
+        for path in [
+            "hew-runtime/src/string.rs",
+            "hew-sir/src/lower.rs",
+            "proofs/runtime_protocols/README.md",
+            "proofs/supervision/Supervision.tla",
+        ] {
+            assert!(!Plan::for_paths([path]).runs_runtime_proofs(), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_runtime_proofs_survive_a_path_that_runs_everything_else() {
+        let plan = Plan::for_paths(["a/path/nothing/names", "hew-runtime/src/semaphore.rs"]);
+        assert!(plan.is_full() && plan.runs_runtime_proofs());
+        assert!(!Plan::full().runs_runtime_proofs());
+    }
+
+    #[test]
     fn a_compiler_change_runs_the_programs_and_its_dependents() {
         let plan = Plan::for_paths(["hew-sir/src/lower.rs"]);
         assert!(plan.runs(Lane::Acceptance) && plan.runs(Lane::Suites));
         assert!(!plan.runs(Lane::Arm64) && !plan.is_full());
         assert!(plan.nextest().unwrap().contains("rdeps(hew-sir)"));
+    }
+
+    #[test]
+    fn only_changes_to_the_browser_engines_run_them_before_a_merge() {
+        for path in ["hew-types/src/check/mod.rs", "hew-runtime/src/actor.rs"] {
+            let plan = Plan::for_paths([path]);
+            assert!(!plan.runs(Lane::WasmHost), "{path}");
+            assert!(!plan.runs(Lane::SandboxParity), "{path}");
+        }
+        assert!(Plan::for_paths(["hew-sandbox-vm/src/vm.ts"]).runs(Lane::SandboxParity));
+        assert!(Plan::for_paths(["hew-wasm-host/index.js"]).runs(Lane::WasmHost));
+    }
+
+    #[test]
+    fn a_unit_test_module_selects_only_its_crate() {
+        for path in [
+            "hew-runtime/src/hew_node/tests/api.rs",
+            "hew-runtime/src/supervisor/tests.rs",
+        ] {
+            let plan = Plan::for_paths([path]);
+            assert!(Lane::ALL.iter().all(|&lane| !plan.runs(lane)), "{path}");
+            assert!(plan
+                .nextest()
+                .unwrap()
+                .starts_with("((package(hew-runtime)))"));
+        }
     }
 
     #[test]

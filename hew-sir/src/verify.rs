@@ -599,6 +599,8 @@ impl VerifiedModule {
         crate::canonicalize_module_constant_cfg(&mut self.lowered.module)?;
         crate::element_loans::lend_module_elements(&mut self.lowered.module);
         crate::transfer_module_dead_local_reads(&mut self.lowered.module);
+        crate::optimize::transfer_module_matched_locals(&mut self.lowered.module);
+        crate::optimize::transfer_module_dead_field_reads(&mut self.lowered.module);
         self.functions = check_module_impl(
             &self.lowered.module,
             &self.lowered.module.release_effects,
@@ -767,7 +769,8 @@ fn verify_vtables(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
             refuse("the same erasure is published twice".into());
         }
         let mut methods = HashSet::new();
-        for (position, slot) in vtable.slots.iter().enumerate() {
+        let mut previous = None;
+        for slot in &vtable.slots {
             if !methods.insert(&slot.method) {
                 refuse(format!(
                     "slot {} repeats trait method `{}`",
@@ -775,15 +778,15 @@ fn verify_vtables(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
                     module.defs.path(slot.method)
                 ));
             }
-            let expected_slot = u32::try_from(position).expect("SIR vtable slot exceeds u32");
-            if slot.slot != expected_slot {
+            if previous.is_some_and(|previous| slot.slot <= previous) {
                 refuse(format!(
-                    "slot {} for `{}` is out of emitted order; expected {expected_slot}",
+                    "slot {} for `{}` is out of layout order",
                     slot.slot,
                     module.defs.path(slot.method)
                 ));
                 continue;
             }
+            previous = Some(slot.slot);
             let Some(callee) = module.callable(slot.callee) else {
                 refuse(format!(
                     "slot {} for `{}` names no callable",
@@ -1134,6 +1137,7 @@ fn verify_structural_rendering(
     }
     let expected: Vec<ResolvedTy> = match &key.value {
         ResolvedTy::Tuple(fields) => fields.clone(),
+        ResolvedTy::Array(element, _) => vec![(**element).clone()],
         ResolvedTy::Named {
             is_opaque: true, ..
         } => Vec::new(),
@@ -1520,26 +1524,71 @@ pub(crate) fn verify_function_with_context(
     .0
 }
 
-/// Every check of its module that one rewritten body fails.
-pub(crate) fn verify_body(
-    defs: &hew_types::DefTable,
-    function: &SemFunction,
-    callables: &CallableContext<'_>,
-    facts: &TypeFactTable,
-    aggregate_shapes: &[SemAggregateShape],
-    variant_shapes: &[SemVariantShape],
-    resources: &BTreeMap<ResolvedTy, crate::ResourceRelease>,
-) -> Vec<SirDiagnostic> {
-    check_function_with_context(
-        defs,
-        function,
-        Some(callables),
-        facts,
-        aggregate_shapes,
-        variant_shapes,
-        resources,
-    )
-    .0
+/// What verifying a rewritten body needs from the rest of its module.
+pub(crate) struct BodyChecks<'a> {
+    pub(crate) defs: &'a hew_types::DefTable,
+    pub(crate) facts: &'a TypeFactTable,
+    pub(crate) aggregates: &'a [SemAggregateShape],
+    pub(crate) variants: &'a [SemVariantShape],
+    pub(crate) resources: &'a BTreeMap<ResolvedTy, crate::ResourceRelease>,
+    pub(crate) clone_impls: &'a BTreeMap<ResolvedTy, CallableId>,
+    context: CallableContext<'a>,
+}
+
+impl<'a> BodyChecks<'a> {
+    /// Separate the bodies a pass rewrites from the facts that judge them.
+    pub(crate) fn split(module: &'a mut SemModule) -> (Self, &'a mut [SemFunction]) {
+        let context = callable_context(
+            &module.defs,
+            &module.callables,
+            &module.closures,
+            &module.callable_specializations,
+            &module.actors,
+            &module.supervisors,
+            &module.vtables,
+            &module.offloads,
+            &module.release_effects,
+        );
+        let checks = Self {
+            defs: &module.defs,
+            facts: &module.type_facts,
+            aggregates: &module.aggregate_shapes,
+            variants: &module.variant_shapes,
+            resources: &module.resources,
+            clone_impls: &module.clone_impls,
+            context,
+        };
+        (checks, &mut module.functions)
+    }
+
+    /// Which types a program cannot observe being copied or released.
+    pub(crate) fn silent_types(&self) -> crate::element_loans::SilentTypes<'a> {
+        crate::element_loans::SilentTypes::new(
+            self.facts,
+            self.aggregates,
+            self.variants,
+            self.clone_impls,
+        )
+    }
+
+    /// Whether a rewritten body still passes every check of its module.
+    pub(crate) fn accept(&self, function: &SemFunction) -> bool {
+        self.refusals(function).is_empty()
+    }
+
+    /// Every check of its module that a rewritten body fails.
+    pub(crate) fn refusals(&self, function: &SemFunction) -> Vec<SirDiagnostic> {
+        check_function_with_context(
+            self.defs,
+            function,
+            Some(&self.context),
+            self.facts,
+            self.aggregates,
+            self.variants,
+            self.resources,
+        )
+        .0
+    }
 }
 
 #[allow(
@@ -3061,16 +3110,105 @@ fn verify_capture_operation(
     })())
 }
 
+/// Where the receiver walk of [`callable_mutation_permitted`] settles.
+#[derive(Clone, Copy)]
+enum MutationRoot {
+    Admitted,
+    Refused,
+    /// A block argument: admitted exactly when every incoming edge passes an
+    /// admitted operand.
+    BlockArg(ValueId),
+}
+
 fn callable_mutation_permitted(
     function: &SemFunction,
     value: ValueId,
     context: Option<&CallableContext<'_>>,
 ) -> bool {
+    let arg = match mutation_root(function, value, context) {
+        MutationRoot::Admitted => return true,
+        MutationRoot::Refused => return false,
+        MutationRoot::BlockArg(arg) => arg,
+    };
+    // Greatest fixed point over the function's block arguments: assume every
+    // argument admitted, then refuse any argument some incoming edge feeds a
+    // refused operand, until nothing changes. A loop's back edge that only
+    // forwards the argument it started from therefore stays admitted exactly
+    // when the other incoming edges are.
+    let mut incoming = Vec::new();
+    for block in &function.blocks {
+        block.terminator.visit_successors(|edge| {
+            let Some(target) = function.blocks.iter().find(|block| block.id == edge.target) else {
+                return;
+            };
+            for (param, operand) in target.args.iter().zip(&edge.args) {
+                incoming.push((param.value, mutation_root(function, operand.value, context)));
+            }
+        });
+    }
+    let mut refused = HashSet::new();
+    loop {
+        let mut changed = false;
+        for (param, root) in &incoming {
+            let admitted = match root {
+                MutationRoot::Admitted => true,
+                MutationRoot::Refused => false,
+                MutationRoot::BlockArg(source) => !refused.contains(source),
+            };
+            if !admitted && refused.insert(*param) {
+                changed = true;
+            }
+        }
+        if !changed {
+            return !refused.contains(&arg);
+        }
+    }
+}
+
+/// Whether `place` is a closure capture the running body may mutate: a
+/// `var` field of a closure that is not read-only.
+fn capture_grants_mutation(
+    function: &SemFunction,
+    place: crate::PlaceId,
+    context: Option<&CallableContext<'_>>,
+) -> bool {
+    let Ok(closure) = closure_for_body(function, context) else {
+        return false;
+    };
+    function
+        .places
+        .iter()
+        .find(|decl| decl.id == place)
+        .is_some_and(|decl| {
+            let crate::PlaceOrigin::Capture { field, .. } = decl.origin else {
+                return false;
+            };
+            closure
+                .fields
+                .get(field as usize)
+                .is_some_and(|field| field.access == hew_types::ClosureCaptureAccess::Var)
+                && crate::callable_parts(&closure.ty)
+                    .is_ok_and(|(_, _, caps)| caps.call != hew_types::CallableCallMode::Read)
+        })
+}
+
+fn mutation_root(
+    function: &SemFunction,
+    value: ValueId,
+    context: Option<&CallableContext<'_>>,
+) -> MutationRoot {
+    let verdict = |admitted: bool| {
+        if admitted {
+            MutationRoot::Admitted
+        } else {
+            MutationRoot::Refused
+        }
+    };
     let mut value = value;
     let mut visited = HashSet::new();
     loop {
         if !visited.insert(value) {
-            return false;
+            return MutationRoot::Refused;
         }
         if let Some((index, _)) = function
             .params
@@ -3078,14 +3216,16 @@ fn callable_mutation_permitted(
             .enumerate()
             .find(|(_, param)| param.value == value)
         {
-            return context
-                .and_then(|context| context.param_passing(function.callable, index))
-                .is_some_and(|passing| {
-                    matches!(
-                        passing,
-                        SemParamPassing::BorrowMut | SemParamPassing::Consume
-                    )
-                });
+            return verdict(
+                context
+                    .and_then(|context| context.param_passing(function.callable, index))
+                    .is_some_and(|passing| {
+                        matches!(
+                            passing,
+                            SemParamPassing::BorrowMut | SemParamPassing::Consume
+                        )
+                    }),
+            );
         }
         if function
             .blocks
@@ -3093,7 +3233,7 @@ fn callable_mutation_permitted(
             .flat_map(|block| &block.args)
             .any(|arg| arg.value == value)
         {
-            return true;
+            return MutationRoot::BlockArg(value);
         }
         let Some(operation) = function
             .blocks
@@ -3102,13 +3242,13 @@ fn callable_mutation_permitted(
             .find(|operation| operation.results.iter().any(|result| result.id == value))
         else {
             // Call results are fresh owned values on their normal continuation.
-            return function.blocks.iter().any(|block| {
+            return verdict(function.blocks.iter().any(|block| {
                 let mut found = false;
                 block.terminator.visit_results(|result| {
                     found |= result.id == value && result.own == OwnKind::Owned;
                 });
                 found
-            });
+            }));
         };
         if let SemOpKind::LoadBorrow { place, .. } = operation.kind {
             if let Ok((root, _)) = crate::projection::place_path(&function.places, place) {
@@ -3117,36 +3257,38 @@ fn callable_mutation_permitted(
                         value = root;
                         continue;
                     }
-                    crate::OwnerRoot::Local(_) | crate::OwnerRoot::Session(_) => return true,
+                    crate::OwnerRoot::Local(_) | crate::OwnerRoot::Session(_) => {
+                        return MutationRoot::Admitted;
+                    }
                 }
             }
-            return closure_for_body(function, context)
-                .ok()
-                .is_some_and(|closure| {
-                    function
-                        .places
-                        .iter()
-                        .find(|decl| decl.id == place)
-                        .is_some_and(|decl| {
-                            let crate::PlaceOrigin::Capture { field, .. } = decl.origin else {
-                                return false;
-                            };
-                            closure.fields.get(field as usize).is_some_and(|field| {
-                                field.access == hew_types::ClosureCaptureAccess::Var
-                            }) && crate::callable_parts(&closure.ty).is_ok_and(|(_, _, caps)| {
-                                caps.call != hew_types::CallableCallMode::Read
-                            })
-                        })
-                });
+            return verdict(capture_grants_mutation(function, place, context));
         }
         if let Some(crate::PlaceBase::Value(parent)) = operation.kind.borrow_parent() {
             value = parent;
             continue;
         }
-        return operation
-            .results
-            .iter()
-            .any(|result| result.id == value && result.own == OwnKind::Owned);
+        // A bit-copy part taken apart from an aggregate is admitted exactly
+        // when the aggregate is, such as an element an indexed write opened.
+        if let SemOpKind::Destructure { aggregate, .. } = &operation.kind {
+            if operation
+                .results
+                .iter()
+                .any(|result| result.id == value && result.own == OwnKind::None)
+            {
+                value = aggregate.value;
+                continue;
+            }
+        }
+        // An owned value: no other holder shares it. A copy read from a
+        // place is not admitted: calling it would change the copy and leave
+        // the place unchanged.
+        return verdict(
+            operation
+                .results
+                .iter()
+                .any(|result| result.id == value && result.own == OwnKind::Owned),
+        );
     }
 }
 
@@ -3314,7 +3456,8 @@ fn verify_dyn_call(
         let ty = &types[&receiver.operand.value];
         if context
             .vtables_for(ty)
-            .filter_map(|table| table.slots.get(*slot as usize))
+            .flat_map(|table| &table.slots)
+            .filter(|published| published.slot == *slot)
             .any(|published| published.effect != *effect)
         {
             return Err("dynamic dispatch effect differs from the declared slot".into());
@@ -7672,5 +7815,142 @@ mod binding_table_tests {
             )),
             "{diagnostics:#?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod mutation_root_tests {
+    use super::callable_mutation_permitted;
+    use crate::ownership::{OwnKind, PlaceDecl, PlaceId, PlaceOrigin};
+    use crate::{
+        BlockArg, BlockId, CallableId, Edge, FunctionSourceOrigin, Operand, SemBlock, SemFunction,
+        SemOp, SemOpKind, SemTerminator, ValueDef, ValueId,
+    };
+    use hew_hir::ItemId;
+    use hew_types::{DefId, ResolvedTy};
+
+    const LOAN: ValueId = ValueId(0);
+    const COPY: ValueId = ValueId(1);
+    const HEADER: ValueId = ValueId(2);
+
+    fn edge(target: u32, value: ValueId) -> Edge {
+        Edge {
+            target: BlockId(target),
+            args: vec![Operand { value }],
+        }
+    }
+
+    fn block(id: u32, args: Vec<BlockArg>, ops: Vec<SemOp>, terminator: SemTerminator) -> SemBlock {
+        SemBlock {
+            id: BlockId(id),
+            args,
+            ops,
+            terminator,
+            terminator_provenance: crate::Provenance::Synthesized,
+        }
+    }
+
+    fn load(id: u32, value: ValueId, own: OwnKind, kind: SemOpKind) -> SemOp {
+        SemOp {
+            id: crate::OpId(id),
+            results: vec![ValueDef {
+                id: value,
+                ty: ResolvedTy::I64,
+                own,
+            }],
+            kind,
+            provenance: crate::Provenance::Synthesized,
+        }
+    }
+
+    /// A loop whose header argument is the value a mutable call would
+    /// receive: the entry edge passes `entry` and the back edge `back`. The
+    /// entry block holds a loan of the local place and a copy read from it.
+    fn looped(entry: ValueId, back: ValueId) -> SemFunction {
+        let place = PlaceId(0);
+        SemFunction {
+            id: ItemId(0),
+            callable: CallableId(0),
+            declaration: DefId::for_test("looped"),
+            name: "looped".to_string(),
+            span: 0..0,
+            source_origin: FunctionSourceOrigin::Unknown,
+            terminal_receiver: None,
+            params: Vec::new(),
+            return_ty: ResolvedTy::Unit,
+            entry: BlockId(0),
+            places: vec![PlaceDecl {
+                id: place,
+                ty: ResolvedTy::I64,
+                origin: PlaceOrigin::Local,
+            }],
+            bindings: Vec::new(),
+            blocks: vec![
+                block(
+                    0,
+                    Vec::new(),
+                    vec![
+                        load(
+                            0,
+                            LOAN,
+                            OwnKind::Guaranteed,
+                            SemOpKind::LoadBorrow { place },
+                        ),
+                        load(1, COPY, OwnKind::None, SemOpKind::LoadCopy { place }),
+                    ],
+                    SemTerminator::Goto(edge(1, entry)),
+                ),
+                block(
+                    1,
+                    vec![BlockArg {
+                        value: HEADER,
+                        ty: ResolvedTy::I64,
+                        own: OwnKind::None,
+                    }],
+                    Vec::new(),
+                    SemTerminator::Branch {
+                        condition: Operand { value: COPY },
+                        then_target: edge(1, back),
+                        else_target: Edge {
+                            target: BlockId(2),
+                            args: Vec::new(),
+                        },
+                    },
+                ),
+                block(
+                    2,
+                    Vec::new(),
+                    Vec::new(),
+                    SemTerminator::Return { value: None },
+                ),
+            ],
+        }
+    }
+
+    #[test]
+    fn a_loop_argument_every_edge_feeds_a_place_loan_is_admitted() {
+        assert!(callable_mutation_permitted(
+            &looped(LOAN, HEADER),
+            HEADER,
+            None
+        ));
+    }
+
+    #[test]
+    fn a_loop_argument_the_entry_feeds_a_copy_is_refused() {
+        assert!(!callable_mutation_permitted(
+            &looped(COPY, HEADER),
+            HEADER,
+            None
+        ));
+    }
+
+    #[test]
+    fn a_loop_argument_the_back_edge_feeds_a_copy_is_refused() {
+        assert!(!callable_mutation_permitted(
+            &looped(LOAN, COPY),
+            HEADER,
+            None
+        ));
     }
 }

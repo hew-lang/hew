@@ -10,7 +10,7 @@
 //! projects, so rendering and `-g` cannot disagree and rendering does not
 //! depend on a debug build.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hew_sir::{CallableId, SemModule, SemVariantKind, StructuralType};
 use hew_types::{BuiltinType, ResolvedTy};
@@ -74,7 +74,8 @@ pub enum PhysicalStructuralShape {
     Enum {
         cases: Vec<PhysicalStructuralCase>,
     },
-    /// `[a, b]` through the runtime's borrowed element walk.
+    /// `[a, b]` through the runtime's borrowed element walk, for a `Vec` and
+    /// for a fixed array, which shares its runtime storage.
     Vector {
         element: PhysicalStructuralId,
     },
@@ -93,15 +94,17 @@ pub struct PhysicalStructuralGlue {
     pub shape: PhysicalStructuralShape,
     /// A selected formatter can suspend, directly or through another member.
     pub is_resumable: bool,
+    /// A value can nest this recipe to any depth, so its parts are queued.
+    pub is_recursive: bool,
 }
 
 pub(super) fn display_callees(
     glue: &[PhysicalStructuralGlue],
     root: PhysicalStructuralId,
-) -> Result<std::collections::BTreeSet<CallableId>, PhysicalError> {
+) -> Result<BTreeSet<CallableId>, PhysicalError> {
     let mut pending = vec![root];
-    let mut seen = std::collections::BTreeSet::new();
-    let mut callees = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut callees = BTreeSet::new();
     while let Some(id) = pending.pop() {
         if !seen.insert(id) {
             continue;
@@ -110,26 +113,55 @@ pub(super) fn display_callees(
             .get(id.0 as usize)
             .filter(|recipe| recipe.id == id)
             .ok_or_else(|| PhysicalError::new("structural call graph names an unknown recipe"))?;
-        match &recipe.shape {
-            PhysicalStructuralShape::Display { callable } => {
-                callees.insert(*callable);
-            }
-            PhysicalStructuralShape::Tuple { fields } => pending.extend(fields),
-            PhysicalStructuralShape::Record { fields, .. } => {
-                pending.extend(fields.iter().map(|field| field.recipe));
-            }
-            PhysicalStructuralShape::Enum { cases } => pending.extend(
-                cases
-                    .iter()
-                    .flat_map(|case| &case.fields)
-                    .map(|field| field.recipe),
-            ),
-            PhysicalStructuralShape::Vector { element } => pending.push(*element),
-            PhysicalStructuralShape::Map { key, value } => pending.extend([*key, *value]),
-            _ => {}
+        if let PhysicalStructuralShape::Display { callable } = &recipe.shape {
+            callees.insert(*callable);
         }
+        pending.extend(recipe.shape.members());
     }
     Ok(callees)
+}
+
+impl PhysicalStructuralShape {
+    /// The recipes this one renders its parts with.
+    fn members(&self) -> Vec<PhysicalStructuralId> {
+        match self {
+            Self::Tuple { fields } => fields.clone(),
+            Self::Record { fields, .. } => fields.iter().map(|field| field.recipe).collect(),
+            Self::Enum { cases } => cases
+                .iter()
+                .flat_map(|case| &case.fields)
+                .map(|field| field.recipe)
+                .collect(),
+            Self::Vector { element } => vec![*element],
+            Self::Map { key, value } => vec![*key, *value],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Recipes that reach themselves, or one that does, so a value can nest them
+/// to any depth. A resumable recipe keeps its own frame and is left out.
+pub(super) fn recursive_recipes(glue: &[PhysicalStructuralGlue]) -> BTreeSet<PhysicalStructuralId> {
+    let graph = glue
+        .iter()
+        .filter(|recipe| !recipe.is_resumable)
+        .map(|recipe| (recipe.id, recipe.shape.members().into_iter().collect()))
+        .collect();
+    super::capability::reaching_cycles(&graph)
+}
+
+/// Check that every recipe says whether its values can nest without end.
+pub(super) fn verify_recursion(glue: &[PhysicalStructuralGlue]) -> Result<(), PhysicalError> {
+    let recursive = recursive_recipes(glue);
+    if glue
+        .iter()
+        .any(|recipe| recipe.is_recursive != recursive.contains(&recipe.id))
+    {
+        return Err(PhysicalError::new(
+            "structural rendering has an inconsistent recursion plan",
+        ));
+    }
+    Ok(())
 }
 
 /// Interning builder over the types reached by structural rendering.
@@ -183,6 +215,7 @@ impl StructuralGlue {
             ty: key.value.clone(),
             shape,
             is_resumable: false,
+            is_recursive: false,
         });
         Ok(id)
     }
@@ -232,6 +265,14 @@ impl StructuralGlue {
                     .map(|member| self.intern_source(module, member))
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(PhysicalStructuralShape::Tuple { fields })
+            }
+            ResolvedTy::Array(..) => {
+                let [element] = members else {
+                    return Err(refusal(ty));
+                };
+                Ok(PhysicalStructuralShape::Vector {
+                    element: self.intern_source(module, element)?,
+                })
             }
             ResolvedTy::Named {
                 head, is_opaque, ..

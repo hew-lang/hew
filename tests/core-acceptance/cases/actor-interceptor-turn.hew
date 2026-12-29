@@ -56,7 +56,7 @@ fn main() {
     let worker = spawn Worker;
     println(worker.echo("hello").expect("echo"));
     match worker.blocked("unused owned payload") {
-        .Err(.Refused) => println("refused"),
+        .Err(.Refused(reason)) => println(f"refused: {reason}"),
         _ => assert(false),
     }
     assert(worker.count().expect("same actor survives") == 1);

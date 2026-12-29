@@ -187,6 +187,9 @@ impl Builder<'_, '_> {
                 value_ty,
             } => self.lower_wire_codec(expr, *codec, operand, value_ty),
             HirExprKind::RecordCloneCall { src, .. } => {
+                if let Some(cloned) = self.lower_authored_clone(expr, src)? {
+                    return Ok(cloned);
+                }
                 let mut loans = Vec::new();
                 let source = self.lower_borrowed_read(src, &mut loans)?;
                 // A record whose fields all copy by value carries no ownership,

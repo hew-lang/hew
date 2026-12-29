@@ -382,7 +382,7 @@ pub enum AttributeArg {
     Tokens(crate::macro_syntax::MacroCall),
     /// Positional argument, e.g. `camelCase` in `#[json(camelCase)]`.
     Positional(String),
-    /// Key-value argument, e.g. `since = 1` in `#[wire(since = 1)]`.
+    /// Key-value argument, e.g. `version = 1` in `#[wire(version = 1)]`.
     KeyValue { key: String, value: String },
     /// Duration argument in nanoseconds, e.g. `5s` in `#[every(5s)]`.
     Duration(i64),
@@ -415,7 +415,7 @@ impl AttributeArg {
 pub struct Attribute {
     /// Attribute name, e.g. `"test"`, `"ignore"`, `"should_panic"`.
     pub name: String,
-    /// Optional parenthesised arguments, e.g. `#[json(camelCase)]` or `#[wire(since = 1)]`.
+    /// Optional parenthesised arguments, e.g. `#[json(camelCase)]` or `#[wire(version = 1)]`.
     pub args: Vec<AttributeArg>,
     /// Source span of the attribute (from `#` through `]`).
     pub span: Span,
@@ -1810,9 +1810,6 @@ pub struct WireMetadata {
     /// Schema version from `#[wire(version = N)]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u32>,
-    /// Minimum version that can decode this schema, from `#[wire(min_version = N)]`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_version: Option<u32>,
 }
 
 /// One `reserved @N, @M;` clause of a wire type body. The span places the
@@ -1839,9 +1836,6 @@ pub struct WireFieldMeta {
     pub is_optional: bool,
     pub is_deprecated: bool,
     pub is_repeated: bool,
-    /// Schema version that introduced this field, from `since N` modifier.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub since: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

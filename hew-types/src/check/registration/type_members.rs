@@ -552,6 +552,7 @@ impl Checker {
         }
 
         self.report_recursive_alias_declarations();
+        self.report_supertrait_cycles();
         self.collect_declared_type_param_names(program);
         self.impls_registered = true;
     }
@@ -1273,8 +1274,15 @@ impl Checker {
     pub(super) fn pre_register_type_decl_in_scope(&mut self, td: &TypeDecl) {
         let Some(declaration) = self.type_declaration_identity(td) else {
             let name = td.name.name.as_str();
-            let span = self.type_def_spans.get(name).cloned().unwrap_or_default();
-            self.require_declaration_path(name, &span);
+            // A declaration refused for its prelude name has no identity and
+            // is already reported.
+            if !self
+                .protected_prelude_declaration_collisions
+                .contains(&(self.current_module.clone(), name.to_string()))
+            {
+                let span = self.type_def_spans.get(name).cloned().unwrap_or_default();
+                self.require_declaration_path(name, &span);
+            }
             return;
         };
         let canonical_name = self.defs.path(declaration).to_string();
@@ -1574,8 +1582,15 @@ impl Checker {
     pub(super) fn register_type_decl_in_scope(&mut self, td: &TypeDecl) {
         let Some(declaration) = self.type_declaration_identity(td) else {
             let name = td.name.name.as_str();
-            let span = self.type_def_spans.get(name).cloned().unwrap_or_default();
-            self.require_declaration_path(name, &span);
+            // A declaration refused for its prelude name has no identity and
+            // is already reported.
+            if !self
+                .protected_prelude_declaration_collisions
+                .contains(&(self.current_module.clone(), name.to_string()))
+            {
+                let span = self.type_def_spans.get(name).cloned().unwrap_or_default();
+                self.require_declaration_path(name, &span);
+            }
             return;
         };
         if td.origin == hew_parser::ast::DeclarationOrigin::MachineReport {
@@ -1783,10 +1798,8 @@ impl Checker {
         self.handle_bearing_dirty = true;
 
         self.register_serial_layout(td);
-        // A wire type registers its qualified alias and has its version constraints checked.
-        if let Some(ref wire) = td.wire {
+        if td.wire.is_some() {
             self.register_wire_methods(td);
-            self.validate_wire_version_constraints(td.name.name.as_str(), wire);
         }
     }
 
@@ -1925,100 +1938,6 @@ impl Checker {
     pub(in crate::check) fn register_wire_methods(&mut self, td: &hew_parser::ast::TypeDecl) {
         if let Some(module_owner) = self.current_module_identity().map(str::to_string) {
             self.register_qualified_type_alias(&module_owner, td.name.name.as_str());
-        }
-    }
-
-    /// Validate version constraints on a wire type.
-    pub(in crate::check) fn validate_wire_version_constraints(
-        &mut self,
-        type_name: &str,
-        wire: &hew_parser::ast::WireMetadata,
-    ) {
-        use crate::error::Severity;
-
-        let decl_span = self.type_def_spans.get(type_name).cloned().unwrap_or(0..0);
-        let version = wire.version;
-        let min_version = wire.min_version;
-
-        // min_version cannot exceed version
-        if let (Some(min_v), Some(v)) = (min_version, version) {
-            if min_v > v {
-                self.errors.push(TypeError {
-                    fixes: Vec::new(),
-                    severity: Severity::Error,
-                    kind: TypeErrorKind::InvalidOperation,
-                    span: decl_span.clone(),
-                    message: format!(
-                        "wire `{type_name}`: min_version ({min_v}) cannot exceed version ({v})"
-                    ),
-                    notes: vec![],
-                    suggestions: vec![],
-                    source_module: self.current_module.clone(),
-                });
-            }
-        }
-
-        // Per-field `since` constraints
-        for fm in &wire.field_meta {
-            if let Some(since) = fm.since {
-                if version.is_none() {
-                    // since has no effect without a schema version
-                    self.warnings.push(TypeError {
-                        fixes: Vec::new(),
-                        severity: Severity::Warning,
-                        kind: TypeErrorKind::StyleSuggestion,
-                        span: decl_span.clone(),
-                        message: format!(
-                            "wire `{type_name}.{}`: field has `since {since}` but type \
-                             has no #[wire(version = N)] attribute",
-                            fm.field_name
-                        ),
-                        notes: vec![],
-                        suggestions: vec![],
-                        source_module: self.current_module.clone(),
-                    });
-                }
-
-                // since cannot exceed version
-                if let Some(v) = version {
-                    if since > v {
-                        self.errors.push(TypeError {
-                            fixes: Vec::new(),
-                            severity: Severity::Error,
-                            kind: TypeErrorKind::InvalidOperation,
-                            span: decl_span.clone(),
-                            message: format!(
-                                "wire `{type_name}.{}`: since ({since}) cannot exceed \
-                                 schema version ({v})",
-                                fm.field_name
-                            ),
-                            notes: vec![],
-                            suggestions: vec![],
-                            source_module: self.current_module.clone(),
-                        });
-                    }
-                }
-            }
-
-            // Warn if version > 1 and a non-optional field lacks `since`
-            if let Some(v) = version {
-                if v > 1 && fm.since.is_none() && !fm.is_optional {
-                    self.warnings.push(TypeError {
-                        fixes: Vec::new(),
-                        severity: Severity::Warning,
-                        kind: TypeErrorKind::StyleSuggestion,
-                        span: decl_span.clone(),
-                        message: format!(
-                            "wire `{type_name}.{}`: non-optional field has no `since` annotation \
-                             (schema version is {v})",
-                            fm.field_name
-                        ),
-                        notes: vec![],
-                        suggestions: vec![],
-                        source_module: self.current_module.clone(),
-                    });
-                }
-            }
         }
     }
 

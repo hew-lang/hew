@@ -17,7 +17,7 @@ fn after_close() {
 }
 
 fn after_forward() {
-    let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(4) {
+    let (tx, rx): (stream.Sink<Result<i64, string>>, stream.Stream<Result<i64, string>>) = match stream.pipe(4) {
         .Ok(pair) => pair,
         .Err(error) => panic(to_string(error)),
     };
@@ -26,7 +26,7 @@ fn after_forward() {
         .Err(error) => panic(to_string(error)),
     };
     tx.close();
-    stream.forward(rx, out);
+    let _ = stream.forward(rx, out);
     let _again = rx.recv();
     drained.close();
 }

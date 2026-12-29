@@ -91,6 +91,18 @@ impl DispatchTable {
         );
     }
 
+    /// The traits whose blanket impls give every type a method of this name.
+    pub(super) fn blanket_traits(&self, name: Symbol) -> impl Iterator<Item = DefId> + '_ {
+        self.by_head
+            .get(&(ReceiverHead::Any, name))
+            .into_iter()
+            .flatten()
+            .filter_map(|(owner, _)| match owner {
+                MethodOwner::Trait(trait_id) => Some(*trait_id),
+                MethodOwner::Inherent => None,
+            })
+    }
+
     pub(super) fn instances(
         &self,
         head: impl Into<ReceiverHead>,

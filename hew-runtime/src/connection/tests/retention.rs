@@ -67,6 +67,7 @@ impl Harness {
                 published_at: 0,
                 commit_order: 0,
                 superseding: None,
+                predecessor: None,
             },
         );
         // SAFETY: the harness owns the live routing table.

@@ -516,7 +516,7 @@ impl Parser<'_> {
         };
         let append_separator = (!body_looks_like_block && self.peek() == Some(&Token::RightBrace))
             .then_some(self.last_token_end);
-        self.expect_arm_separator(body_looks_like_block);
+        self.expect_arm_separator(body_looks_like_block, body.1.start);
 
         Some(MatchArm {
             append_separator,
@@ -552,7 +552,7 @@ impl Parser<'_> {
         } else {
             self.parse_expr()?
         };
-        self.expect_arm_separator(body_looks_like_block);
+        self.expect_arm_separator(body_looks_like_block, body.1.start);
 
         Some(ParsedSelectArm::Arm(Box::new(SelectArm {
             binding,

@@ -861,6 +861,7 @@ pub(super) fn verify_callables(module: &PhysicalModule) -> Result<(), PhysicalEr
             }
         }
     }
+    super::structural::verify_recursion(&module.structural_glue)?;
     for glue in &module.structural_glue {
         let may_suspend = super::structural::display_callees(&module.structural_glue, glue.id)?
             .iter()

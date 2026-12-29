@@ -35,7 +35,7 @@ pub(crate) trait CommandDispatcher {
     fn playground_verify(&mut self, args: &args::PlaygroundVerifyArgs);
     fn completions(&mut self, args: &args::CompletionsArgs);
     fn version(&mut self, args: args::VersionArgs);
-    fn env(&mut self);
+    fn env(&mut self, args: args::EnvArgs);
     fn help(&mut self);
     fn observe(&mut self, args: &args::ObserveArgs);
     fn symbolize(&mut self, args: &crate::symbolize::SymbolizeArgs);
@@ -160,8 +160,8 @@ impl CommandDispatcher for MainCommandDispatcher {
         crate::cmd_version(args);
     }
 
-    fn env(&mut self) {
-        crate::cmd_env();
+    fn env(&mut self, args: args::EnvArgs) {
+        crate::cmd_env(args);
     }
 
     fn help(&mut self) {
@@ -341,7 +341,7 @@ pub(crate) fn dispatch_command(command: Option<&Command>, dispatcher: &mut impl 
         },
         Some(Command::Completions(args)) => dispatcher.completions(args),
         Some(Command::Version(args)) => dispatcher.version(*args),
-        Some(Command::Env) => dispatcher.env(),
+        Some(Command::Env(args)) => dispatcher.env(*args),
         Some(Command::Observe(args)) => dispatcher.observe(args),
         Some(Command::Lsp(args)) => dispatcher.lsp(args),
         Some(Command::Agent(args)) => dispatcher.agent(args),
@@ -799,7 +799,7 @@ mod tests {
             self.calls.push("version".to_string());
         }
 
-        fn env(&mut self) {
+        fn env(&mut self, _args: crate::args::EnvArgs) {
             self.calls.push("env".to_string());
         }
 

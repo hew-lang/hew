@@ -338,6 +338,32 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&wasi.stdout), "done\n");
 }
 
+/// An actor that crashes because a linked actor did names that actor in its
+/// report, the same on WASI as natively.
+#[test]
+fn linked_crash_report_names_the_failed_actor_on_native_and_wasi() {
+    require_wasi_runner();
+    support::require_codegen();
+
+    let source = repo_root().join("tests/core-acceptance/cases/actor-linked-exit-plain.hew");
+    let dir = support::tempdir();
+    for output in [
+        support::run_bounded_hew_run(&source, dir.path()),
+        run_wasi_example(&source),
+    ] {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let links: Vec<_> = stderr
+            .lines()
+            .filter(|line| line.starts_with("hew:   while handling"))
+            .collect();
+        assert_eq!(
+            links,
+            ["hew:   while handling the crash of linked actor Peer#1"],
+            "{stderr}"
+        );
+    }
+}
+
 /// An actor's `default`/`init`/`#[on(start)]`/`receive`/`#[on(stop)]` state
 /// writes produce the same stdout and the same exit status on both targets.
 #[test]
@@ -2110,6 +2136,17 @@ fn main() {
     let zl_out = compress.zlib_decompress(zl, 1024).expect("zlib decompress");
     println(gz_out.len() == raw.len() && def_out.len() == raw.len() && zl_out.len() == raw.len());
     println(compress.gzip_decompress(gz, 4).is_err());
+    // Every gzip member under one limit; bytes after the data are refused.
+    var members = gz;
+    members.append(gz);
+    println(compress.gzip_decompress(members, 1024).expect("two members").len() == 2 * raw.len());
+    println(compress.gzip_decompress(members, raw.len() + 1).is_err());
+    var padded = members;
+    padded.append(b"\x00\x00\x00\x00");
+    println(compress.gzip_decompress(padded, 1024).expect("zero padding").len() == 2 * raw.len());
+    var trailing = zl;
+    trailing.append(b"junk");
+    println(compress.zlib_decompress(trailing, 1024).is_err());
 
     // std.encoding.markdown (raw + sanitized XSS stripping)
     println(markdown.to_html("# Hi **WASI**").trim());
@@ -2157,7 +2194,7 @@ fn main() {
     );
     assert_eq!(
         native_stdout,
-        "true\ntrue\n<h1>Hi <strong>WASI</strong></h1>\n<p><a href=\"https://example.test\">ok</a> <a href=\"about:blank#refused\">bad</a></p>\n{\"n\":7}\nwasi:9\ntrue:42:hew\n7|<root id=\"7\"><item>ok</item></root>\nfalse\n"
+        "true\ntrue\ntrue\ntrue\ntrue\ntrue\n<h1>Hi <strong>WASI</strong></h1>\n<p><a href=\"https://example.test\">ok</a> <a href=\"about:blank#refused\">bad</a></p>\n{\"n\":7}\nwasi:9\ntrue:42:hew\n7|<root id=\"7\"><item>ok</item></root>\nfalse\n"
     );
     assert_eq!(
         wasi_stdout, native_stdout,

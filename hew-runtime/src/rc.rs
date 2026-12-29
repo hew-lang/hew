@@ -169,7 +169,7 @@ impl IntrusiveRcList {
 /// Actor-owned membership only; the release walker owns payload destruction.
 #[derive(Debug, Default)]
 pub(crate) struct RcAllocations {
-    inner: parking_lot::Mutex<Allocations>,
+    inner: crate::runtime_sync::InlineMutex<Allocations>,
     waiters: crate::wake::ReadinessRegistrations,
 }
 

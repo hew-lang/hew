@@ -101,7 +101,9 @@ impl Checker {
     }
 
     /// The type whose methods answer a call on an alias that has no such method
-    /// of its own. `None` when the receiver is no alias or answers itself.
+    /// of its own. `None` when the receiver is no alias or answers itself. An
+    /// alias whose own trait methods are ambiguous answers itself, so the
+    /// ambiguity is reported rather than settled by the target's methods.
     pub(in crate::check) fn method_alias_target(
         &mut self,
         receiver: &Ty,
@@ -135,9 +137,9 @@ impl Checker {
                     method,
                 )
                 .is_some()
-                    || matches!(
+                    || !matches!(
                         self.select_method(&current, method),
-                        MethodSelection::Unique(..)
+                        MethodSelection::Missing
                     )
             };
             if answers {
@@ -227,7 +229,8 @@ impl Checker {
     }
 
     /// The receiver declaration a dot call dispatches on and, when the
-    /// receiver's arguments are known, its exact instance.
+    /// receiver's arguments are known, its exact instance. A type parameter
+    /// has none: its bounds give it its methods.
     pub(in crate::check) fn dispatch_receiver(
         &self,
         receiver: &Ty,
@@ -243,6 +246,9 @@ impl Checker {
             .ok()?
             .impl_receiver_instance()?
             .head;
+        if head == crate::ReceiverHead::Any {
+            return None;
+        }
         let instance = ResolvedTy::from_ty(&resolved.materialize_literal_defaults())
             .ok()
             .and_then(|ty| ty.impl_receiver_instance());
@@ -710,7 +716,7 @@ impl Checker {
                 match self.record_clone_admissibility(*head, type_args, span) {
                     RecordCloneAdmissibility::Admissible => {
                         let record_ty = receiver_ty.clone();
-                        self.require_element_copy("clone", "value", receiver_ty, span);
+                        self.require_value_clone(receiver_ty, span);
                         self.record_method_call_rewrite(
                             span,
                             MethodCallRewrite::RecordCloneInplace {
@@ -795,7 +801,7 @@ impl Checker {
                         // The concrete copy path is selected per-mono in MIR
                         // (`subst_ty(T)` → value-class dispatch).
                         let param_ty = receiver_ty.clone();
-                        self.require_element_copy("clone", "value", receiver_ty, span);
+                        self.require_value_clone(receiver_ty, span);
                         self.record_method_call_rewrite(
                             span,
                             MethodCallRewrite::RecordCloneInplace {
@@ -815,7 +821,7 @@ impl Checker {
                         // keyed by the monomorphized layout, so a generic
                         // instantiation never registers a dead bare key.
                         let enum_ty = receiver_ty.clone();
-                        self.require_element_copy("clone", "value", receiver_ty, span);
+                        self.require_value_clone(receiver_ty, span);
                         self.record_method_call_rewrite(
                             span,
                             MethodCallRewrite::RecordCloneInplace {
@@ -838,8 +844,16 @@ impl Checker {
             let (expr, sp) = arg.expr();
             self.synthesize(expr, sp);
         }
-        let mut suggestions = self.similar_methods(receiver_ty, method_name);
-        suggestions.extend(self.conditional_method_help(receiver_ty, method_name));
+        let suggestions = self.similar_methods(receiver_ty, method_name);
+        if let Some((refusal, help)) = self.conditional_method_refusal(receiver_ty, method_name) {
+            self.report_error_with_suggestions(
+                TypeErrorKind::BoundsNotSatisfied,
+                span,
+                refusal,
+                vec![help],
+            );
+            return Ty::Error;
+        }
         self.report_error_with_suggestions(
             TypeErrorKind::UndefinedMethod,
             span,

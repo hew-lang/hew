@@ -218,6 +218,19 @@ pub(crate) fn with_hew_exit_terminator_for_test<R>(terminate: fn(i32), f: impl F
     f()
 }
 
+/// Record a supervisor event for the stall dump. Without the `stall-dump`
+/// feature this expands to nothing, and its arguments are not evaluated.
+#[cfg(feature = "stall-dump")]
+macro_rules! stall_note {
+    ($($event:tt)*) => {
+        crate::stall_dump::note(|| format!($($event)*))
+    };
+}
+#[cfg(not(feature = "stall-dump"))]
+macro_rules! stall_note {
+    ($($event:tt)*) => {};
+}
+
 macro_rules! cabi_guard {
     ($cond:expr) => {
         if $cond {
@@ -235,6 +248,8 @@ macro_rules! cabi_guard {
 
 mod abandoned_release;
 pub(crate) mod lifetime;
+#[cfg(feature = "stall-dump")]
+pub(crate) mod stall_dump;
 pub(crate) mod util;
 
 /// Exit status of an isolated test child that ends its own process instead of
@@ -486,8 +501,10 @@ pub mod random;
 pub mod rc;
 pub(crate) mod recycle;
 pub mod release_walker;
+pub mod render_walk;
 pub mod string;
 pub mod trait_object;
+pub mod value_walk;
 pub mod variant_walk;
 pub mod vec;
 pub mod vecdeque;

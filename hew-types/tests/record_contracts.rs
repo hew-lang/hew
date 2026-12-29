@@ -658,8 +658,9 @@ fn main() -> i64 {
                 .map(|selection| selection.plan().clone()),
             Some(User { .. })
         ));
-        assert!(service.capability_plan(&bad, capability).is_err());
-        assert!(service.require(&bad).is_err());
+        assert_eq!(service.capability_plan(&bad, capability), Ok(None));
+        let row = service.require(&bad).unwrap();
+        assert!(!(if capability == Eq { row.eq } else { row.hash }));
     }
     let custom = root_type(&service, "Custom", vec![ResolvedTy::I64]);
     let selected = service.capability_plan(&custom, Hash).unwrap().unwrap();

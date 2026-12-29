@@ -1,0 +1,34 @@
+import std.stream;
+
+const LIMIT: i64 = 1048576;
+
+// Send `chunks` through a pipe, then print each frame `Lines` decodes.
+fn show(label: string, chunks: Vec<bytes>) {
+    let (output, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(chunks.len() + 1).expect("pipe");
+    for chunk in chunks {
+        output.send(chunk).expect("send");
+    }
+    output.close();
+    println(label);
+    for item in input.frames(stream.Lines {}) {
+        match item {
+            .Ok(text) => println(f"  line of {text.len()} bytes"),
+            .Err(error) => println(f"  error {error}"),
+        }
+    }
+}
+
+fn line(length: i64, newline: bool) -> bytes {
+    var out = "a".repeat(length).to_bytes();
+    if newline {
+        out.push(10);
+    }
+    out
+}
+
+fn main() {
+    show("exactly the limit", [line(LIMIT, true), b"next\n"]);
+    show("the limit across chunks", [line(LIMIT / 2, false), line(LIMIT / 2, true)]);
+    show("over the limit with its newline", [line(LIMIT + 1, true), b"next\n"]);
+    show("over the limit without a newline", [line(LIMIT + 1, false)]);
+}

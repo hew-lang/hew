@@ -1,8 +1,8 @@
 //! Process-wide node API: connect, start/shutdown, registry and identity FFI.
 
 use super::{
-    hew_node_free, hew_node_new, hew_node_set_auth_snapshot, start_node, with_current_node,
-    with_current_node_read, with_current_node_snapshot, HewNode,
+    hew_node_free, hew_node_new, hew_node_set_auth_snapshot, start_node, with_current_node_read,
+    with_current_node_snapshot, HewNode,
 };
 use crate::node_identity::{HewLocation, HewNodeId, Location};
 use crate::peer_binding::{PeerAuthConfig, PeerAuthSnapshot, TransportSelection as PeerTransport};
@@ -567,17 +567,13 @@ pub unsafe extern "C" fn hew_node_api_shutdown() -> c_int {
     let _transaction = NODE_CONFIG_TRANSACTION
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Claim CURRENT_NODE under the write lock so exactly one caller owns the
-    // stop/free sequence.
-    let Some(ptr) = with_current_node(|guard| {
+    // The transaction makes this the only caller that stops and frees the node.
+    // It stays current until its stop has drained the replies it owes.
+    let Some(ptr) = with_current_node_read(|guard| {
         let ptr = *guard as *mut HewNode;
-        // SAFETY: the write guard pins this slot until ownership transfers.
+        // SAFETY: the read guard pins the node for this check.
         if ptr.is_null() || !unsafe { (*ptr).api_owned } {
             return None;
-        }
-        *guard = 0;
-        if let Some(table) = super::reply_table_opt() {
-            table.fail_all();
         }
         Some(ptr)
     }) else {

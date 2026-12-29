@@ -18,8 +18,16 @@ use std::sync::Arc;
 use std::sync::{Condvar, Mutex};
 use std::thread;
 
-/// One admitted observation in this manager's shutdown drain.
+/// One admitted observation, or a reply not yet written, in this manager's
+/// shutdown drain.
 pub(super) struct InboundAskGuard(pub(super) Arc<AtomicUsize>);
+
+impl InboundAskGuard {
+    fn admit(active: &Arc<AtomicUsize>) -> Self {
+        active.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(active))
+    }
+}
 
 impl Drop for InboundAskGuard {
     fn drop(&mut self) {
@@ -143,6 +151,16 @@ pub(super) static NODE_STOP_BEFORE_CONNMGR_FREE_HOOK: std::sync::LazyLock<TestGa
 #[cfg(test)]
 pub(super) static NODE_CONNECT_AFTER_DIAL_HOOK: std::sync::LazyLock<TestGate> =
     std::sync::LazyLock::new(TestGate::default);
+/// Parks node stop once it has closed admission, before it drains the
+/// requests it accepted.
+#[cfg(test)]
+pub(super) static NODE_STOP_INBOUND_DRAIN_HOOK: std::sync::LazyLock<TestGate> =
+    std::sync::LazyLock::new(TestGate::default);
+/// Parks node stop once it has announced its leave, while its connections
+/// still carry peer replies.
+#[cfg(test)]
+pub(super) static NODE_STOP_AFTER_LEAVE_HOOK: std::sync::LazyLock<TestGate> =
+    std::sync::LazyLock::new(TestGate::default);
 /// Parks node stop once it refuses new work, before it cancels I/O.
 #[cfg(test)]
 pub(super) static NODE_STOP_BEFORE_CANCEL_HOOK: std::sync::LazyLock<TestGate> =
@@ -243,6 +261,10 @@ pub(super) unsafe extern "C" fn node_inbound_router(
     reason = "keeps authenticated request and caller metadata together at admission"
 )]
 #[expect(
+    clippy::too_many_lines,
+    reason = "each admission check refuses with its own reason, in order"
+)]
+#[expect(
     clippy::needless_pass_by_value,
     reason = "the retained reply operation owns the shutdown flag clone"
 )]
@@ -272,18 +294,21 @@ pub(super) fn handle_inbound_ask(
         }
         // SAFETY: the barrier and shutdown flag keep this manager live.
         let manager = unsafe { &*conn_mgr.0 };
+        // A peer that leaves its replies unread gets no more work done.
+        let backlog = connection::claim_send_to_route(manager, source_node_id, Some(publication))
+            .is_some_and(|claim| claim.queue_full());
         Some((
+            backlog,
             Arc::clone(&manager.inbound_asks),
             Arc::clone(&manager.inbound_ask_active),
             // SAFETY: the same barrier pins this manager for the flag clone.
             unsafe { connection::hew_connmgr_inbound_spawn_closed_flag(conn_mgr.0) }?,
         ))
     });
-    let Some((pending, active, gate)) = admission else {
+    let Some((backlog, pending, active, gate)) = admission else {
         return;
     };
-    active.fetch_add(1, Ordering::SeqCst);
-    let guard = InboundAskGuard(active);
+    let guard = InboundAskGuard::admit(&active);
     #[cfg(test)]
     INBOUND_ROUTER_AFTER_INCREMENT_HOOK.hit();
     if gate.load(Ordering::SeqCst) || shutdown_started.load(Ordering::SeqCst) {
@@ -303,6 +328,10 @@ pub(super) fn handle_inbound_ask(
     };
     if deadline.expired() {
         reject(AskError::Timeout);
+        return;
+    }
+    if backlog {
+        reject(AskError::WorkerAtCapacity);
         return;
     }
     // Resolve target lifetime before validating its codec: a dead actor is
@@ -421,11 +450,13 @@ pub(super) fn send_refusal_reply(
     );
 }
 
-/// Report an accepted handler trap with its immutable, wire-safe diagnostic.
-pub(super) fn send_trap_reply(
+/// Report an accepted handler trap with its immutable, wire-safe diagnostic,
+/// or an interceptor's refusal with its reason.
+pub(super) fn send_diagnosed_reply(
     target_node_id: u16,
     request_id: u64,
     publication: u64,
+    reason: AskError,
     failure: Option<&crate::failure_snapshot::FailureSnapshot>,
     conn_mgr: *mut connection::HewConnMgr,
     shutdown_started: &AtomicBool,
@@ -434,12 +465,31 @@ pub(super) fn send_trap_reply(
         target_node_id,
         request_id,
         publication,
-        AskError::HandlerTrapped,
+        reason,
         conn_mgr,
         shutdown_started,
         crate::envelope::EnvelopeMessage::Rejected,
         failure,
     );
+}
+
+/// A rejection's reason code, then its diagnostic. A peer that does not read
+/// refusal reasons would drop the whole reply, so it gets the code alone.
+pub(super) fn rejection_payload(
+    reason: AskError,
+    failure: Option<&crate::failure_snapshot::FailureSnapshot>,
+    refusal_reasons: bool,
+) -> Vec<u8> {
+    let mut payload = vec![
+        AskRejectionReasonCode::encode(reason).unwrap_or(AskRejectionReasonCode::Refused as u8)
+    ];
+    if let Some(detail) = failure
+        .filter(|_| reason != AskError::Refused || refusal_reasons)
+        .and_then(crate::failure_snapshot::FailureSnapshot::encode_rejection)
+    {
+        payload.extend_from_slice(&detail);
+    }
+    payload
 }
 
 #[expect(
@@ -459,6 +509,7 @@ fn send_failure_reply(
     if conn_mgr.is_null() {
         return;
     }
+    let refusal = matches!(message, crate::envelope::EnvelopeMessage::NotAdmitted);
 
     with_current_node_read(|guard| {
         if *guard == 0 {
@@ -475,14 +526,7 @@ fn send_failure_reply(
             return;
         };
 
-        let mut reason_payload =
-            vec![AskRejectionReasonCode::encode(reason)
-                .unwrap_or(AskRejectionReasonCode::Refused as u8)];
-        if let Some(encoded) =
-            failure.and_then(crate::failure_snapshot::FailureSnapshot::encode_wire)
-        {
-            reason_payload.extend_from_slice(&encoded);
-        }
+        let reason_payload = rejection_payload(reason, failure, send_claim.refusal_reasons());
         // Encode the rejection envelope: request_id identifies the pending ask;
         // explicit rejection status distinguishes it from a successful reply.
         // SAFETY: `reason_payload` is a stack byte array valid for its length.
@@ -504,8 +548,28 @@ fn send_failure_reply(
                 return;
             }
         };
-        send_claim.send(&bytes);
+        // SAFETY: the current-node guard pins this manager.
+        let owed = InboundAskGuard::admit(unsafe { &(*conn_mgr).inbound_ask_active });
+        queue_reply(send_claim, bytes, owed, refusal);
     });
+}
+
+/// Queue the answer to a request. A caller that never hears it would wait for
+/// nothing, so a connection that cannot carry it is closed. Refusals are
+/// bounded apart from the replies of admitted requests.
+fn queue_reply(claim: connection::SendClaim, bytes: Vec<u8>, owed: InboundAskGuard, refusal: bool) {
+    let connection = claim.clone();
+    let size = bytes.len();
+    let queued = if refusal {
+        claim.submit(size, move || Some(bytes), move |_| drop(owed))
+    } else {
+        claim
+            .submit_admitted(size, move || Some(bytes), move |_, _| drop(owed))
+            .map(|_| ())
+    };
+    if queued.is_err() {
+        connection.interrupt();
+    }
 }
 
 /// Encode and send a reply envelope back to the source node.
@@ -572,10 +636,13 @@ pub(super) fn send_reply_envelope(
             }
         };
 
-        matches!(
-            send_claim.send_prepared_result(|| Some(bytes)),
-            Err(connection::ChannelError::FrameTooLarge { .. })
-        )
+        if bytes.len() > crate::transport::MAX_FRAME_SIZE {
+            return true;
+        }
+        // SAFETY: the current-node guard pins this manager.
+        let owed = InboundAskGuard::admit(unsafe { &(*conn_mgr).inbound_ask_active });
+        queue_reply(send_claim, bytes, owed, false);
+        false
     });
     if oversized {
         // The handler has already run. Report a bounded terminal failure, never

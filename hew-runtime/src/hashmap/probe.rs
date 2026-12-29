@@ -690,6 +690,25 @@ pub unsafe extern "C" fn hew_hashmap_probe_contains(probe: *mut HewLayoutMapProb
     unsafe { ready(probe).found }
 }
 
+/// The stored value a ready lookup probe found, or null when the key is absent.
+///
+/// # Safety
+/// `probe` is live and ready. The result borrows the map, not the probe, and
+/// ends before any map mutation or release.
+#[no_mangle]
+pub unsafe extern "C" fn hew_hashmap_probe_value(probe: *const HewLayoutMapProbe) -> *const c_void {
+    cabi_guard!(probe.is_null(), ptr::null());
+    // SAFETY: the caller lends a live probe over a live map.
+    unsafe {
+        (*probe).require_ready();
+        if (*probe).found {
+            (*probe).value().cast_const().cast()
+        } else {
+            ptr::null()
+        }
+    }
+}
+
 /// # Safety
 /// Consume a ready lookup probe. If present, `out` is aligned writable storage
 /// for the map's value, disjoint from the map and key, and acquires one clone.

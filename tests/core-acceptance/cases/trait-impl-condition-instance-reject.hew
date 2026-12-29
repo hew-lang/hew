@@ -1,0 +1,111 @@
+// A generic caller's instance that leaves an impl condition unmet is refused at
+// the call that chose it, and a method behind an unmet condition is refused for
+// that condition.
+type Plain {
+    x: i64;
+}
+
+trait Shown: Display {
+    fn sh(self) -> string {
+        f"s{self}"
+    }
+}
+
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Display> Display for Wrap<T> {
+    fn fmt(self) -> string {
+        f"W({self.v})"
+    }
+}
+
+impl<T> Shown for Wrap<T> {}
+
+type Holder<U> {
+    u: U;
+}
+
+impl<U: Shown> Display for Holder<U> {
+    fn fmt(self) -> string {
+        f"H({self.u})"
+    }
+}
+
+impl<U> Shown for Holder<U> {}
+
+fn render<D: Display>(d: D) -> string {
+    d.fmt()
+}
+
+fn text<T>(t: T) -> string {
+    f"{Holder { u: Wrap { v: t } }}"
+}
+
+fn bound<T>(t: T) -> string {
+    render(Holder { u: Wrap { v: t } })
+}
+
+fn nested<T>(t: T) -> string {
+    Holder { u: Holder { u: Wrap { v: t } } }.fmt()
+}
+
+fn closure<T>(t: T) -> string {
+    let f = |w: Wrap<T>| f"{Holder { u: w }}";
+    f(Wrap { v: t })
+}
+
+trait Say<K> {
+    fn say(self, k: K) -> string;
+}
+
+trait Tell<K>: Say<K> {
+    fn tell(self, k: K) -> string {
+        f"<{self.say(k)}>"
+    }
+}
+
+type Teller {
+    x: i64;
+}
+
+impl<K: Display> Say<K> for Teller {
+    fn say(self, k: K) -> string {
+        f"{self.x}:{k}"
+    }
+}
+
+impl<K> Tell<K> for Teller {}
+
+fn need<K, S: Tell<K>>(s: S, k: K) -> string {
+    s.say(k)
+}
+
+fn through<X>(x: X) -> string {
+    need(Teller { x: 1 }, x)
+}
+
+fn captured<X>(x: X) -> string {
+    let f = |k: X| need(Teller { x: 2 }, k);
+    f(x)
+}
+
+// The default is a slot of its own, and calls the supertrait's at `X`.
+fn erased<X>(x: X) -> string {
+    let d: dyn Tell<X> = Teller { x: 3 };
+    d.tell(x)
+}
+
+fn main() {
+    let p = Plain { x: 1 };
+    println(text(p));
+    println(bound(p));
+    println(nested(p));
+    println(closure(p));
+    println(through(p));
+    println(captured(p));
+    println(erased(p));
+    println(Wrap { v: p }.fmt());
+    println(Holder { u: Wrap { v: p } }.fmt());
+}

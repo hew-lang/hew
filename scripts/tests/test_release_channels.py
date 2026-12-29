@@ -489,13 +489,17 @@ class OciDelivery(unittest.TestCase):
 
 class HomebrewDelivery(unittest.TestCase):
     def setUp(self):
+        self.release(VERSION)
+
+    def release(self, version):
+        self.version = version
         self.checksums = {
             target: str(i) * 64
             for i, target in enumerate(
                 ("darwin-aarch64", "linux-x86_64", "linux-aarch64"), 1
             )
         }
-        self.formula = f'  version "{VERSION}"\n' + "\n".join(
+        self.formula = f'  version "{version}"\n' + "\n".join(
             f'url "https://github.com/hew-lang/hew/releases/download/v#{{version}}/hew-v#{{version}}-{target}.tar.gz"\nsha256 "{value}"'
             for target, value in self.checksums.items()
         )
@@ -511,7 +515,7 @@ class HomebrewDelivery(unittest.TestCase):
         self.terminal = {
             "status": "completed",
             "conclusion": "success",
-            "displayTitle": f"Update Hew {VERSION}",
+            "displayTitle": f"Update Hew {version}",
         }
 
     def test_unavailable_macos_keeps_homebrew_unpublished_without_credentials(self):
@@ -565,7 +569,7 @@ class HomebrewDelivery(unittest.TestCase):
                         "conclusion": None if self.active else "success",
                         "displayTitle": "Update Formula"
                         if self.ambiguous
-                        else f"Update Hew {VERSION}",
+                        else f"Update Hew {self.version}",
                     }
                 ]
             )
@@ -619,33 +623,36 @@ class HomebrewDelivery(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             contextlib.chdir(tmp),
-            patch.dict(os.environ, VERSION=VERSION, GH_TOKEN="test"),
+            patch.dict(os.environ, VERSION=self.version, GH_TOKEN="test"),
             patch.object(channel, "command", self.fake),
         ):
             Path("dist").mkdir()
-            Path(f"dist/hew-v{VERSION}-checksums.txt").write_text(
+            Path(f"dist/hew-v{self.version}-checksums.txt").write_text(
                 "\n".join(
-                    f"{value}  hew-v{VERSION}-{target}.tar.gz"
+                    f"{value}  hew-v{self.version}-{target}.tar.gz"
                     for target, value in self.checksums.items()
                 )
             )
             channel.publish_homebrew()
 
-    def test_terminal_success_and_exact_both_formulas_required(self):
-        self.execute()
-        self.assertTrue(any(args[1:3] == ("run", "watch") for args in self.calls))
-        formula_paths = {
-            args[2].split("?", 1)[0]
+    def verified_formulas(self):
+        return {
+            args[2].split("?", 1)[0].rsplit("/", 1)[1]
             for args in self.calls
             if args[1] == "api" and "/contents/Formula/" in args[2]
         }
+
+    def test_a_final_release_requires_every_formula(self):
+        self.execute()
+        self.assertTrue(any(args[1:3] == ("run", "watch") for args in self.calls))
         self.assertEqual(
-            formula_paths,
-            {
-                "repos/hew-lang/homebrew-hew/contents/Formula/hew.rb",
-                "repos/hew-lang/homebrew-hew/contents/Formula/hew-stable.rb",
-            },
+            self.verified_formulas(), {"hew.rb", "hew-next.rb", "hew-stable.rb"}
         )
+
+    def test_a_candidate_requires_only_hew_next(self):
+        self.release(f"{VERSION}-rc2")
+        self.execute()
+        self.assertEqual(self.verified_formulas(), {"hew-next.rb"})
 
     def test_existing_completion_and_exact_formula_skip_dispatch(self):
         self.existing = True

@@ -82,6 +82,10 @@ pub unsafe extern "C" fn hew_managed_visit_string(
     cabi_guard!(slot.is_null(), 0);
     // SAFETY: the descriptor supplies the concrete string slot.
     unsafe {
+        // Text holds no provider, so a transfer has nothing to freeze or rebind.
+        if (*visitor).kind.is_transfer() {
+            return 0;
+        }
         let value = slot.cast::<*const hew_cabi::string::HewString>().read();
         // Null and immortal literals own no heap storage.
         if value.is_null() || hew_cabi::string::string_is_immortal(value) {
@@ -109,6 +113,10 @@ pub unsafe extern "C" fn hew_managed_visit_bytes(
     cabi_guard!(slot.is_null(), 0);
     // SAFETY: slices retain the original backing and its complete capacity.
     unsafe {
+        // Bytes hold no provider, so a transfer has nothing to freeze or rebind.
+        if (*visitor).kind.is_transfer() {
+            return 0;
+        }
         let value = &*slot.cast::<crate::bytes::BytesTriple>();
         if value.ptr.is_null() {
             return 0;
@@ -524,6 +532,33 @@ mod tests {
             assert_eq!(status, if kind.is_transfer() { 0 } else { UNDESCRIBED });
         }
         assert!(walk.retained.is_empty());
+    }
+
+    #[test]
+    fn transfers_pass_over_text_and_bytes() {
+        let text = hew_cabi::string::string_from_str("abc");
+        // SAFETY: both values stay live through every visit and are released once.
+        unsafe {
+            let bytes = crate::bytes::hew_bytes_from_static(b"abc".as_ptr(), 3);
+            for (kind, blocks) in [
+                (HewManagedWalkKind::Retain, 2),
+                (HewManagedWalkKind::PrepareTransfer, 0),
+                (HewManagedWalkKind::CommitTransfer, 0),
+                (HewManagedWalkKind::AbortTransfer, 0),
+                (HewManagedWalkKind::ResumeTransfer, 0),
+            ] {
+                let mut walk = Walk::default();
+                let sink = visitor(&mut walk, kind);
+                let text_status =
+                    hew_managed_visit_string((&raw const text).cast(), &raw const sink);
+                let bytes_status =
+                    hew_managed_visit_bytes((&raw const bytes).cast(), &raw const sink);
+                assert_eq!((text_status, bytes_status), (0, 0));
+                assert_eq!(walk.retained.len(), blocks, "{kind:?}");
+            }
+            crate::bytes::hew_bytes_drop(bytes.ptr);
+            hew_cabi::string::string_release(text);
+        }
     }
 
     #[test]

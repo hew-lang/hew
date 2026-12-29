@@ -113,9 +113,7 @@ fn ambient_remaining_clamps_after_the_earliest_expiry() {
         let state = hew_coro_state_new(waker.descriptor(), std::ptr::null_mut());
         let previous = publish_invocation(state);
         assert_eq!(hew_deadline_remaining(), -1);
-        (*hew_coro_state_token(state))
-            .deadline_ns
-            .store(180_000_000, std::sync::atomic::Ordering::Release);
+        (*hew_coro_state_token(state)).set_deadline(RequestDeadline::from_raw(180_000_000));
         assert_eq!(hew_deadline_remaining(), 80_000_000);
         (*state).execution_mut().request_deadline = RequestDeadline::from_raw(150_000_000);
         let outer = hew_io_deadline_enter(90_000_000);

@@ -1,11 +1,11 @@
 //! Deterministic allocation and copy budgets for request-shaped programs.
 //!
 //! The corpus in `fixtures/request_costs` holds complete steady-state loops:
-//! JSON parse and transform, HTTP routing, frame relay between actors, a
-//! database-shaped query loop, loops that read, move and edit rows, and
-//! asks with a deadline or a failing handler. Each test holds one workload to
-//! counts per round, where a round is the fixed request mix its fixture
-//! documents.
+//! JSON parse and transform, HTTP routing, a refused flood of header lines,
+//! frame relay between actors, a database-shaped query loop, loops that read,
+//! move and edit rows, and asks with a deadline or a failing handler. Each test
+//! holds one workload to counts per round, where a round is the fixed request
+//! mix its fixture documents.
 //!
 //! The runtime counts come from the difference between a long and a short
 //! window, so start-up cost cancels. A driver actor on one worker measures
@@ -346,6 +346,29 @@ fn http_routing_stays_within_its_budget() {
 }
 
 #[test]
+fn a_flood_of_header_lines_is_refused_without_reading_them_all() {
+    // One check of a head with 16,000 lines per round. Reading a line as text
+    // costs a string, so refusing the head must cost none. A check may
+    // share the whole text with a helper once or twice.
+    let refused = |string_retains| RoundBudget {
+        allocations: 0,
+        string_bytes: 0,
+        string_retains,
+        slots: 0,
+        retains: 0,
+        detaches: 0,
+    };
+    assert_rounds(
+        "http_header_flood",
+        &[
+            ("open_head", 1, refused(1)),
+            ("whole_head", 1, refused(1)),
+            ("parse", 1, refused(2)),
+        ],
+    );
+}
+
+#[test]
 fn frame_relay_stays_within_its_budget() {
     // Four frames and seven deliveries per round.
     assert_rounds(
@@ -366,7 +389,7 @@ fn frame_relay_stays_within_its_budget() {
     assert_sites(
         "frame_relay",
         &SiteBudget {
-            copies: 19,
+            copies: 17,
             detaches: 14,
         },
     );
@@ -393,32 +416,47 @@ fn query_loop_stays_within_its_budget() {
     assert_sites(
         "query_loop",
         &SiteBudget {
-            copies: 12,
+            copies: 11,
             detaches: 18,
         },
     );
 }
+
+/// Ratchet: the measured cost of one ask made inside `scope within`, not a
+/// figure from HEW-SPEC-2026 §1.3, whose 2 allocations cover a plain ask. The
+/// scope and the scope it opens for its body each make a task scope, an
+/// invocation context, a wait and a release driver (8). The deadline makes a
+/// sleep, a timer entry and a wake target for the scope (3), and the ask its
+/// request record (1) and its own deadline sleep with a timer-index node (4).
+/// Cancellation observers that outgrow their inline slot (3) and the turn's
+/// span stack (1) make up the rest.
+const DEADLINE_MET_RATCHET: i64 = 20;
+
+/// Ratchet: the measured cost of spawning an actor, asking it once while its
+/// handler traps, and waiting for it to stop. The round pays for the actor's
+/// record, mailbox, completion, Rc ledgers, invocation and construction
+/// state; the fault, its failure record, source site and frame names; the
+/// worker's crash handling and the fault's report; the failure snapshot the
+/// caller's `ActorError.Trapped` copies; and the wait for the stop.
+const HANDLER_TRAPPED_RATCHET: i64 = 44;
 
 #[test]
 fn asks_with_a_deadline_or_a_trapped_handler_stay_within_their_budgets() {
     if !stackful_host() {
         return;
     }
-    // Starting, failing and stopping an actor boxes 19 std mutexes on Apple
-    // targets. The asks cost the same everywhere.
-    let actor_mutexes = if cfg!(target_vendor = "apple") { 19 } else { 0 };
     for opt_level in ["0", "2"] {
         // A program whose actors crashed exits with 1.
         let measured = measure_until_exit("ask_endings", opt_level, 1);
-        for (label, budget) in [
-            ("deadline_met", 20),
-            ("handler_trapped", 44 + actor_mutexes),
+        for (label, ratchet) in [
+            ("deadline_met", DEADLINE_MET_RATCHET),
+            ("handler_trapped", HANDLER_TRAPPED_RATCHET),
         ] {
             let counts = &measured[label];
             assert_eq!(counts["checksum"], 1, "{label} O{opt_level} outcome");
             assert!(
-                counts["allocations"] <= budget,
-                "{label} O{opt_level} costs {} allocations per ask; the budget is {budget}",
+                counts["allocations"] <= ratchet,
+                "{label} O{opt_level} costs {} allocations per ask; the ratchet is {ratchet}",
                 counts["allocations"]
             );
         }
@@ -443,6 +481,35 @@ fn row_loops_stay_within_their_budgets() {
             ("read_rows", 48, budget(0, 17)),
             ("move_rows", 16, budget(40, 0)),
             ("edit_rows", 4, budget(40, 0)),
+        ],
+    );
+}
+
+#[test]
+fn rebuilding_a_value_changes_its_parts_in_place() {
+    // Sixteen steps per round. A step that copied the collection it changes
+    // would show here as a detach, and would make the loop quadratic.
+    let budget = |allocations| RoundBudget {
+        allocations,
+        string_bytes: 0,
+        string_retains: 0,
+        slots: 0,
+        retains: 0,
+        detaches: 0,
+    };
+    assert_rounds(
+        "value_rebuilds",
+        &[
+            ("field", 16, budget(4)),
+            ("parameter", 16, budget(4)),
+            ("chained", 16, budget(4)),
+            ("nested", 16, budget(5)),
+            ("enum_parameter", 16, budget(4)),
+            ("matched_local", 16, budget(4)),
+            ("field_store", 16, budget(4)),
+            ("destructured", 16, budget(4)),
+            ("numbered_arm", 16, budget(4)),
+            ("matched_generic", 16, budget(4)),
         ],
     );
 }

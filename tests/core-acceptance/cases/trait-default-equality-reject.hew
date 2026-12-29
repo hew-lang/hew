@@ -1,5 +1,5 @@
-// An impl answers for the equality its trait's defaults demand of the types
-// it supplies.
+// A call of an inherited default answers for the equality its body demands of the
+// types the impl supplies.
 
 trait Source<K> {
     type Item;

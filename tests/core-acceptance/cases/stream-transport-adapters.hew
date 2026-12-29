@@ -29,7 +29,7 @@ fn main() {
     assert(frames.recv() == .Some(.Err(.Io(.TimedOut(9)))));
     assert(frames.recv().is_none());
     let (sink, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(3).expect("output");
-    assert(stream.forward_io(scripted(true), sink) == .Err(.TimedOut(9)));
+    assert(stream.forward(scripted(true), sink) == .Err(.TimedOut(9)));
     assert(input.recv() == .Some(b"a\n"));
     assert(input.recv() == .Some(b"b"));
     assert(input.recv().is_none());

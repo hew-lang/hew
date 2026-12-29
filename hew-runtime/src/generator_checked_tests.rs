@@ -29,15 +29,39 @@ fn nested_generator_relays_wake_without_recursive_native_frames() {
             // SAFETY: every relay remains live throughout notification.
             unsafe { (first.wake)(first.context) };
             for relay in &relays {
-                let mut inner = relay.inner.lock_or_recover();
+                let inner = relay.inner.lock_or_recover();
                 assert!(inner.0, "every nested consumer receives readiness");
-                // Keep teardown independent of the wake-path stack bound.
-                inner.1.take();
+                // Teardown is independent of the wake-path stack bound.
+                assert!(inner.1.is_none(), "a registration is woken once");
             }
         })
         .expect("start relay thread")
         .join()
         .expect("notify nested generator consumers");
+}
+
+#[test]
+fn a_relay_wakes_each_registration_once_and_keeps_readiness() {
+    let (ready, waker) = crate::wake::blocking::Readiness::new();
+    // SAFETY: the readiness descriptor is live for this copy.
+    let consumer = unsafe { OwnedWaker::retain(waker.descriptor()) };
+    let relay = Arc::new(WakeRelay::default());
+    let descriptor = WakeRelay::descriptor(&relay);
+    // SAFETY: the relay outlives every notification.
+    let wake = || unsafe { (descriptor.wake)(descriptor.context) };
+    wake();
+    assert!(
+        relay.inner.lock_or_recover().0,
+        "kept until a consumer polls"
+    );
+    relay.observe(&consumer);
+    wake();
+    assert!(ready.take_ready());
+    wake();
+    assert!(!ready.take_ready());
+    relay.observe(&consumer);
+    wake();
+    assert!(ready.take_ready());
 }
 
 unsafe extern "C-unwind" fn drop_capture(slot: *mut c_void) {

@@ -22,6 +22,8 @@ SPEC = ROOT / "docs/specs/HEW-SPEC-2026.md"
 SYNTAX = ROOT / "docs/syntax-data.json"
 CODE_DOCS = [
     SPEC,
+    ROOT / "docs/specs/HEW-STD-SPEC.md",
+    ROOT / "docs/specs/HEW-DIST-SPEC.md",
     ROOT / "docs/hew-language-guide.md",
     *sorted((ROOT / "docs/language").glob("*.hew")),
     *sorted((ROOT / "docs/guides").glob("*.md")),

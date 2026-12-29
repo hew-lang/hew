@@ -1,0 +1,45 @@
+// A call through `dyn` needs a guarded method's `where` clause to hold for the
+// `dyn` type itself: the value it holds could be any implementor.
+trait Named {
+    fn name(self) -> string;
+
+    fn shout(self) -> string where Self: Display {
+        f"{self}!"
+    }
+}
+
+type Shown {
+    x: i64;
+}
+
+impl Display for Shown {
+    fn fmt(self) -> string {
+        f"S{self.x}"
+    }
+}
+
+impl Named for Shown {
+    fn name(self) -> string {
+        "shown"
+    }
+}
+
+trait Keyed<K> {
+    fn show(self, k: K) -> string where K: Display {
+        f"key {k}"
+    }
+}
+
+type Plain {
+    x: i64;
+}
+
+impl<K> Keyed<K> for Plain {}
+
+fn main() {
+    let d: dyn Named = Shown { x: 1 };
+    println(d.shout());
+    println(Named.shout(d));
+    let k: dyn Keyed<Plain> = Plain { x: 2 };
+    println(k.show(Plain { x: 3 }));
+}

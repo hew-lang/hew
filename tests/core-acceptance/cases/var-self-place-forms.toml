@@ -1,0 +1,23 @@
+[[case]]
+id = "var-self-place-forms"
+intent = "A var self call writes back to a variable, parameter, field, element, map value or nested element receiver, in a plain call and in a select arm."
+source = "cases/var-self-place-forms.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+variable 2 2
+parameter 122
+field 2 2
+element 12 12 0
+map value 22 22
+nested 32 32
+machine element Acc
+resource key 1 3
+close key 1
+end
+close key 1
+"""
+exit = 0

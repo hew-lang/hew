@@ -1321,6 +1321,8 @@ pub enum TypeErrorKind {
     LambdaActorSend,
     /// A `close` method or `#[on(abandon)]` action may suspend.
     ResourceCloseSuspends,
+    /// Code that promised not to wait may suspend.
+    NowaitSuspends,
     /// A trait impl supplies a reserved `close` method.
     ResourceTraitClose,
     /// A method called by the runtime may suspend.
@@ -1405,6 +1407,8 @@ pub enum TypeErrorKind {
     DerivedPredicateImpl,
     /// An impl whose receiver is a bare type parameter
     BlanketImpl,
+    /// A trait that is, directly or through others, its own supertrait
+    SupertraitCycle,
     /// Feature is not available on the selected compilation target
     PlatformLimitation,
     /// A declaration whose members reach it at a growing instantiation, so
@@ -1967,6 +1971,7 @@ impl TypeErrorKind {
             Self::ResourceGenericUnsupported => "E_RESOURCE_GENERIC_UNSUPPORTED",
             Self::LambdaActorSend => "E_LAMBDA_ACTOR_SEND",
             Self::ResourceCloseSuspends => "E_RESOURCE_CLOSE_SUSPENDS",
+            Self::NowaitSuspends => "E_NOWAIT_SUSPENDS",
             Self::ResourceTraitClose => "E_RESOURCE_TRAIT_CLOSE",
             Self::RuntimeHookSuspends => "E_RUNTIME_HOOK_SUSPENDS",
             Self::LinearMissingAbandon => "E_LINEAR_MISSING_ABANDON",
@@ -1997,6 +2002,7 @@ impl TypeErrorKind {
             Self::ImplReceiver => "E_IMPL_RECEIVER",
             Self::DerivedPredicateImpl => "E_DERIVED_PREDICATE_IMPL",
             Self::BlanketImpl => "E_BLANKET_IMPL",
+            Self::SupertraitCycle => "E_SUPERTRAIT_CYCLE",
             Self::PlatformLimitation => "E_TARGET_UNSUPPORTED",
             Self::ClassRecursion => "E_LIMIT_CLASS_RECURSION",
             Self::SpecializationLimit => "E_LIMIT_SPECIALIZATION",
@@ -2170,7 +2176,9 @@ impl TypeErrorKind {
             Self::ConstInitializer => {
                 "Module `const` initializer uses an unsupported expression, forms a dependency cycle, or fails compile-time evaluation."
             }
-            Self::WireServiceContract => "A service descriptor cannot be sent in a bounded offer.",
+            Self::WireServiceContract => {
+                "A service descriptor names two payload types alike or does not fit a bounded offer."
+            }
             Self::WireOptionalFieldRequiresOption => {
                 "`#[wire]` field marked `optional` must have type `Option<T>`."
             }
@@ -2203,7 +2211,9 @@ impl TypeErrorKind {
             Self::TraceContext => "Trace contexts are read-only and their identifiers are opaque.",
             Self::MetaKey => "Metadata requires a constant declared with `MetaKey.new()`.",
             Self::MetaDuplicate => "A metadata scope binds the same key twice.",
-            Self::MetaSchema => "A metadata key needs a value type that is `Send` and wire-encodable.",
+            Self::MetaSchema => {
+                "A metadata key needs a value type that is `Send`, wire-encodable and free of two payload types with one name."
+            }
             Self::InterceptWait => "An interceptor may wait only through `call.proceed()`.",
             Self::OwnMutateBorrowed => {
                 "Mutating a borrowed place requires ownership or an independent copy."
@@ -2225,6 +2235,9 @@ impl TypeErrorKind {
             }
             Self::LambdaActorSend => "A lambda actor handle was called with `.send(msg)`.",
             Self::ResourceCloseSuspends => "A `close` method or `#[on(abandon)]` action may suspend.",
+            Self::NowaitSuspends => {
+                "A `#[nowait]` function, or a callback that must not wait, may suspend."
+            }
             Self::ResourceTraitClose => "A trait impl supplies a reserved `close` method.",
             Self::RuntimeHookSuspends => "A method called by the runtime may suspend.",
             Self::LinearMissingAbandon => {
@@ -2284,7 +2297,8 @@ impl TypeErrorKind {
             Self::DerivedPredicateImpl => {
                 "`Send`, `Sync` or `Num` was implemented by hand; the compiler decides them."
             }
-            Self::BlanketImpl => "An impl targets a bare type parameter.",
+            Self::BlanketImpl => "An inherent impl targets a bare type parameter.",
+            Self::SupertraitCycle => "A trait is, directly or through others, its own supertrait.",
             Self::PlatformLimitation => {
                 "Feature is unavailable or restricted on the selected compilation target."
             }
@@ -2522,6 +2536,7 @@ impl TypeErrorKind {
             Self::ResourceGenericUnsupported,
             Self::LambdaActorSend,
             Self::ResourceCloseSuspends,
+            Self::NowaitSuspends,
             Self::ResourceTraitClose,
             Self::RuntimeHookSuspends,
             Self::LinearMissingAbandon,
@@ -2555,6 +2570,7 @@ impl TypeErrorKind {
             Self::ImplReceiver,
             Self::DerivedPredicateImpl,
             Self::BlanketImpl,
+            Self::SupertraitCycle,
             Self::PlatformLimitation,
             Self::ClassRecursion,
             Self::SpecializationLimit,
@@ -3129,6 +3145,7 @@ mod tests {
                 TypeErrorKind::ResourceCloseSuspends,
                 "E_RESOURCE_CLOSE_SUSPENDS",
             ),
+            (TypeErrorKind::NowaitSuspends, "E_NOWAIT_SUSPENDS"),
             (TypeErrorKind::ResourceTraitClose, "E_RESOURCE_TRAIT_CLOSE"),
             (
                 TypeErrorKind::RuntimeHookSuspends,

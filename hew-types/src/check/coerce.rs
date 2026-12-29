@@ -973,7 +973,7 @@ impl Checker {
             // entirely copyable fields and still have only one owner.
             let satisfied = if predicate == crate::Predicate::Clone {
                 let clone = TraitRef::from_object_bound(bound)?;
-                self.prove_with_clones(span, |checker| {
+                self.prove_at_instances(span, |checker| {
                     checker.type_satisfies_bound(concrete_type, &clone)
                 })
             } else {
@@ -1017,7 +1017,7 @@ impl Checker {
         // match path so a bare `impl T { fn ... }` that structurally
         // satisfies a trait also fills the table.
         let predicate = TraitRef::from_object_bound(bound)?;
-        let nominal_impl = self.prove_with_clones(span, |checker| {
+        let nominal_impl = self.prove_at_instances(span, |checker| {
             checker.type_implements_trait_ref(concrete_type, &predicate)
         });
         let structural_ok =
@@ -1097,6 +1097,9 @@ impl Checker {
         // that SIR queries when it builds a vtable.
         let layout = self.dyn_layout(traits, span)?;
         let mut fillers = Vec::new();
+        let object = Ty::TraitObject {
+            traits: traits.to_vec(),
+        };
         if let Ok(receiver) = ResolvedTy::from_ty(
             &self
                 .intern_associated_schema_type(concrete_type)
@@ -1122,41 +1125,45 @@ impl Checker {
                 else {
                     continue;
                 };
+                // The table leaves out a method the object cannot call. An
+                // instance of a generic body can still fill the slot.
+                let callable = self
+                    .unmet_dyn_clause(
+                        &object,
+                        slot.declaring_trait,
+                        &application.args,
+                        slot.method,
+                    )
+                    .is_none();
+                if !callable && !object.has_type_parameters() {
+                    continue;
+                }
                 if let Some(selection) = self.select_trait_method(
                     slot.declaring_trait,
                     slot.method,
                     &receiver,
                     &trait_args,
                 ) {
-                    // The vtable builds every slot, called or not.
+                    // The vtable builds every other slot, called or not.
                     self.record_selected_implementation(
                         selection.declaration,
                         selection.impl_arguments.iter().map(ResolvedTy::to_ty),
                         span,
                     );
-                    fillers.push((slot.method, selection.declaration));
                     // The object's table holds this body, so it is
                     // instantiated here whether or not a call reaches it.
-                    let substitution = self
-                        .impl_method_binders
-                        .get(&selection.declaration)
-                        .map(|binders| {
-                            binders
-                                .impl_params
-                                .iter()
-                                .copied()
-                                .zip(selection.impl_arguments.iter().map(ResolvedTy::to_ty))
-                                .collect::<HashMap<_, _>>()
-                        })
-                        .unwrap_or_default();
+                    let substitution = self.selected_impl_substitution(&selection);
                     // The table holds the body whether or not a call reaches
-                    // it, so its `where Self: ..` must hold of this type.
+                    // it, so the body's own clauses must hold of this type, as
+                    // must the slot's wherever the object can call it.
                     // A refusal is reported here; the coercion itself stands so
                     // no second mismatch is reported for it.
                     if !self.dyn_slot_clauses_hold(
                         selection.declaration,
+                        &application,
                         concrete_type,
                         &substitution,
+                        callable,
                         span,
                     ) {
                         continue;
@@ -1164,13 +1171,14 @@ impl Checker {
                     self.record_generic_instantiation_site(
                         self.current_callable_declaration(),
                         selection.declaration,
-                        substitution,
+                        substitution.clone(),
                         span,
                     );
+                    fillers.push((slot.method, selection.declaration, substitution));
                 }
             }
         }
-        self.record_dyn_slot_obligations(traits, &fillers, concrete_type, span);
+        self.record_dyn_slot_obligations(traits, fillers, concrete_type, span);
         let target = self.dyn_coercion_target(traits, span)?;
         Some(DynCoercion {
             target,
@@ -1180,23 +1188,61 @@ impl Checker {
 }
 
 impl Checker {
+    /// The arguments a selected impl method's own parameters take.
+    fn selected_impl_substitution(
+        &self,
+        selection: &crate::type_facts::SelectedTraitMethod,
+    ) -> HashMap<crate::ParamHead, Ty> {
+        self.impl_method_binders
+            .get(&selection.declaration)
+            .map(|binders| {
+                binders
+                    .impl_params
+                    .iter()
+                    .copied()
+                    .zip(selection.impl_arguments.iter().map(ResolvedTy::to_ty))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Prove the clauses of the method `body` for `concrete`, which is coerced
-    /// at `span` to a trait object whose table holds `body`.
+    /// at `span` to a trait object whose `applied` table holds `body`.
+    ///
+    /// A trait impl's method carries its trait declaration's clauses as
+    /// receiver obligations. A method from anywhere else that fills the slot,
+    /// an inherent method or another trait's impl, carries only its own, so the
+    /// slot trait's are added here. The slot trait's clauses are left out when
+    /// the object is not `callable` for this method: no call reaches the body.
     fn dyn_slot_clauses_hold(
         &mut self,
         body: crate::DefId,
+        applied: &TraitRef,
         concrete: &Ty,
         substitution: &HashMap<crate::ParamHead, Ty>,
+        callable: bool,
         span: &Span,
     ) -> bool {
         let Some(signature) = self.fn_sigs.get(&body) else {
             return true;
         };
-        let obligations = signature.receiver_obligations.clone();
+        let mut obligations = signature.receiver_obligations.clone();
         let method = signature.impl_method.as_ref().map_or_else(
             || self.defs.name(body).to_string(),
             |implementation| implementation.name.clone(),
         );
+        let from_slot_trait = self
+            .impl_method_binders
+            .get(&body)
+            .and_then(|binders| binders.implemented_trait.as_ref())
+            .is_some_and(|implemented| implemented.trait_id == applied.trait_id);
+        if from_slot_trait {
+            if !callable {
+                return true;
+            }
+        } else if callable {
+            obligations.extend(self.written_method_trait_obligations(applied, concrete, &method));
+        }
         for obligation in obligations {
             let subject = obligation.arg.substitute_type_params_parallel(substitution);
             let subject = self.normalize_for_use(&subject);

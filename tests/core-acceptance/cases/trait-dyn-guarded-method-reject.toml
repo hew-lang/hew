@@ -1,0 +1,25 @@
+[[case]]
+id = "trait-dyn-guarded-method-reject"
+intent = "A call through dyn is refused unless the method's where clause holds for the dyn type itself."
+source = "cases/trait-dyn-guarded-method-reject.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 41
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 42
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 44
+column = 13

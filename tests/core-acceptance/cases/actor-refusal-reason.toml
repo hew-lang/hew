@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-refusal-reason"
+intent = "The reason given to call.refuse reaches direct, forked, selected, supervised and streaming callers, bounded in length, and never outlives its delivery."
+source = "cases/actor-refusal-reason.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "entered: 5\nrefused: 'no entry for bird'\nrefused: ''\nlong: true true\nRefused: no entry for cat\nrefused: 'no entry for fork two'\nrefused: 'no entry for fork one'\nrefused: 'no entry for select'\nentered: 5\nrefused: 'no entry for fox'\nstream: no visitors\n"
+exit = 0

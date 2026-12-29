@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::util::MutexExt;
 
@@ -21,14 +22,13 @@ const POOL_DEPTH: usize = 8;
 /// Untouched bytes below each stack's usable memory. Generated code stops
 /// [`stack_limit`]'s reserves above the usable floor, so only runtime code
 /// running past them reaches the moat, and it would have to cross all of it
-/// to reach the stack beneath. Its first page is a guard where the kernel
-/// installs one without a mapping of its own.
+/// to reach the stack beneath. Its first page is a guard, so such code faults
+/// there; see [`guard`] for the one exception.
 const MOAT_BYTES: usize = 1024 * 1024;
 
 /// Stacks carved from one reservation. Reserving them together keeps the
-/// process's mapping count proportional to reservations, not stacks: a
-/// guard page per stack would split one mapping per stack, and the kernel's
-/// mapping limit would bound how many turns may wait at once.
+/// process's mapping count proportional to reservations, not stacks, on
+/// kernels whose guard pages need no mapping.
 const REGION_STACKS: usize = 64;
 
 static PAGE_SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -88,7 +88,7 @@ impl Drop for Stack {
         // SAFETY: no frame lives on a stack that has been released, so its
         // usable memory may read back as zero pages.
         unsafe { libc::madvise(self.low() as *mut libc::c_void, STACK_BYTES, RELEASE) };
-        SHARED.lock_or_recover().push(self.base as usize);
+        SHARED.lock_or_recover().released.push(self.base as usize);
     }
 }
 
@@ -97,16 +97,89 @@ const RELEASE: libc::c_int = libc::MADV_DONTNEED;
 #[cfg(not(target_os = "linux"))]
 const RELEASE: libc::c_int = libc::MADV_FREE;
 
-/// Linux's guard regions (6.13 and later): a guard page that needs no
-/// mapping of its own. Older kernels refuse it and keep only the moat.
+/// Stacks any thread may take, by base address.
+struct Shared {
+    /// Used before and given back, each with its guard in place.
+    released: Vec<usize>,
+    /// The part of the newest reservation no stack has been carved from.
+    fresh: std::ops::Range<usize>,
+}
+
+static SHARED: std::sync::Mutex<Shared> = std::sync::Mutex::new(Shared {
+    released: Vec::new(),
+    fresh: 0..0,
+});
+
+/// Make the first page of a new stack's moat fault. The guard outlives every
+/// run on the stack, since releasing a stack's memory leaves its moat alone.
+///
+/// Linux 6.13 and later install a guard that needs no mapping of its own.
+/// Elsewhere it takes a protected page, which splits the reservation. Linux
+/// limits a process's mappings, and a turn that cannot wait is worse than one
+/// that waits on an unguarded stack, so there protected pages stop at
+/// [`mapped_guard_limit`] and later stacks keep only their moat.
+fn guard(base: usize) {
+    #[cfg(target_os = "linux")]
+    if guard_region(base) {
+        return;
+    }
+    guard_mapping(base, &MAPPED_GUARDS, mapped_guard_limit());
+}
+
 #[cfg(target_os = "linux")]
-const MADV_GUARD_INSTALL: libc::c_int = 102;
+fn guard_region(base: usize) -> bool {
+    const MADV_GUARD_INSTALL: libc::c_int = 102;
+    // SAFETY: the page is the moat's first, inside a live reservation, and
+    // nothing has used it.
+    unsafe { libc::madvise(base as *mut libc::c_void, page_size(), MADV_GUARD_INSTALL) == 0 }
+}
 
-/// Released stacks any thread may take, by base address.
-static SHARED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+/// Guard pages that hold a mapping of their own.
+static MAPPED_GUARDS: AtomicUsize = AtomicUsize::new(0);
 
-/// Reserve [`REGION_STACKS`] more stacks and share all but the one returned.
-fn reserve() -> Stack {
+fn guard_mapping(base: usize, count: &AtomicUsize, limit: usize) -> bool {
+    if count
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            (count < limit).then_some(count + 1)
+        })
+        .is_err()
+    {
+        return false;
+    }
+    // SAFETY: as in `guard_region`.
+    let guarded =
+        unsafe { libc::mprotect(base as *mut libc::c_void, page_size(), libc::PROT_NONE) == 0 };
+    if !guarded {
+        count.fetch_sub(1, Ordering::Relaxed);
+    }
+    guarded
+}
+
+/// How many stacks may hold a mapped guard page: each adds two mappings, the
+/// page and what lies above it, and together they may take a quarter of the
+/// process's allowance.
+#[cfg(target_os = "linux")]
+fn mapped_guard_limit() -> usize {
+    /// The kernel's default `vm.max_map_count`.
+    const DEFAULT_MAPPINGS: usize = 65_530;
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        std::fs::read_to_string("/proc/sys/vm/max_map_count")
+            .ok()
+            .and_then(|count| count.trim().parse().ok())
+            .unwrap_or(DEFAULT_MAPPINGS)
+            / 8
+    })
+}
+
+/// These systems do not limit a process's mappings by number.
+#[cfg(not(target_os = "linux"))]
+fn mapped_guard_limit() -> usize {
+    usize::MAX
+}
+
+/// Reserve [`REGION_STACKS`] more stacks and return where they lie.
+fn reserve() -> std::ops::Range<usize> {
     let guard = page_size();
     let len = guard + REGION_STACKS * SLOT_BYTES;
     #[cfg(target_os = "linux")]
@@ -143,16 +216,7 @@ fn reserve() -> Stack {
         std::process::abort();
     }
     let first = region as usize + guard;
-    let bases = (0..REGION_STACKS).map(|index| first + index * SLOT_BYTES);
-    #[cfg(target_os = "linux")]
-    for base in bases.clone() {
-        // SAFETY: the page is the moat's first, inside the reservation.
-        unsafe { libc::madvise(base as *mut libc::c_void, guard, MADV_GUARD_INSTALL) };
-    }
-    let mut bases = bases.collect::<Vec<_>>();
-    let own = bases.pop().expect("a reservation holds stacks");
-    SHARED.lock_or_recover().extend(bases);
-    Stack::carve(own)
+    first..first + REGION_STACKS * SLOT_BYTES
 }
 
 thread_local! {
@@ -161,8 +225,22 @@ thread_local! {
 
 fn take() -> Stack {
     POOL.with(|pool| pool.borrow_mut().pop())
-        .or_else(|| SHARED.lock_or_recover().pop().map(Stack::carve))
-        .unwrap_or_else(reserve)
+        .unwrap_or_else(take_shared)
+}
+
+fn take_shared() -> Stack {
+    let mut shared = SHARED.lock_or_recover();
+    if let Some(base) = shared.released.pop() {
+        return Stack::carve(base);
+    }
+    if shared.fresh.is_empty() {
+        shared.fresh = reserve();
+    }
+    let base = shared.fresh.start;
+    shared.fresh.start += SLOT_BYTES;
+    drop(shared);
+    guard(base);
+    Stack::carve(base)
 }
 
 fn give(stack: Stack) {
@@ -985,6 +1063,48 @@ mod tests {
         assert_eq!(on_pooled_stack(|| walk(10_000)), 10_000);
     }
 
+    /// Whether the kernel can read the byte at `address` for this process.
+    fn readable(address: usize) -> bool {
+        let mut ends = [0; 2];
+        // SAFETY: `pipe` fills both descriptors; `write` reports an address
+        // it cannot read instead of faulting.
+        unsafe {
+            assert_eq!(libc::pipe(ends.as_mut_ptr()), 0);
+            let written = libc::write(ends[1], address as *const libc::c_void, 1);
+            for end in ends {
+                libc::close(end);
+            }
+            written == 1
+        }
+    }
+
+    #[test]
+    fn every_stack_has_a_guard_page_that_outlives_its_release() {
+        // More than one reservation's worth.
+        let stacks: Vec<_> = (0..=REGION_STACKS).map(|_| take_shared()).collect();
+        let bases: Vec<_> = stacks.iter().map(|stack| stack.base as usize).collect();
+        let guarded = |base: &usize| {
+            !readable(*base)
+                && !readable(base + page_size() - 1)
+                && readable(base + page_size())
+                && readable(base + MOAT_BYTES)
+        };
+        assert!(bases.iter().all(guarded));
+        drop(stacks);
+        assert!(bases.iter().all(guarded));
+    }
+
+    #[test]
+    fn mapped_guards_stop_at_their_limit() {
+        let region = reserve();
+        let bases = [region.start, region.start + SLOT_BYTES];
+        let count = AtomicUsize::new(0);
+        assert!(guard_mapping(bases[0], &count, 1));
+        assert!(!guard_mapping(bases[1], &count, 1));
+        assert!(!readable(bases[0]) && readable(bases[1]));
+        assert_eq!(count.into_inner(), 1);
+    }
+
     #[test]
     fn page_size_matches_sysconf_and_populates_cache() {
         // SAFETY: sysconf has no preconditions.
@@ -1110,8 +1230,9 @@ mod park_tests {
         .unwrap();
     }
 
-    /// Waiting turns cost the process mappings per reservation, not per
-    /// stack, so the kernel's mapping limit does not bound how many wait.
+    /// Beyond their guard pages, waiting turns cost the process mappings per
+    /// reservation, not per stack, so the kernel's mapping limit does not
+    /// bound how many wait.
     /// Under `TSan` each announced fiber maps its own `ThreadState`, which says
     /// nothing about the runtime's own mappings.
     #[cfg(all(target_os = "linux", not(hew_tsan)))]
@@ -1136,7 +1257,9 @@ mod park_tests {
                     }
                 })
                 .collect();
-            let grown = mappings().saturating_sub(before);
+            // A guard page that needs a mapping splits the one it lies in.
+            let guards = 2 * MAPPED_GUARDS.load(Ordering::Relaxed);
+            let grown = mappings().saturating_sub(before + guards);
             assert!(
                 grown < TURNS / 16,
                 "{TURNS} parked turns added {grown} mappings"

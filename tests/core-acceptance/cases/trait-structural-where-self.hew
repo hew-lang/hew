@@ -1,0 +1,37 @@
+// An inherent method, or another trait's method of the same name, fills a
+// trait object's slot when the type meets the trait method's
+// `where Self: Send`, and a trait object that names the bound can call it.
+trait Shout {
+    fn shout(self) -> i64 where Self: Send;
+}
+
+type Plain {
+    x: i64;
+}
+
+impl Plain {
+    fn shout(self) -> i64 {
+        self.x + 1
+    }
+}
+
+trait Loud {
+    fn shout(self) -> i64;
+}
+
+type Other {
+    y: i64;
+}
+
+impl Loud for Other {
+    fn shout(self) -> i64 {
+        self.y * 2
+    }
+}
+
+fn main() {
+    let d: dyn (Shout + Send) = Plain { x: 41 };
+    println(d.shout());
+    let e: dyn (Shout + Send) = Other { y: 4 };
+    println(e.shout());
+}

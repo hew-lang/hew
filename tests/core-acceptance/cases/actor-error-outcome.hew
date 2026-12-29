@@ -36,7 +36,7 @@ fn report<E, Req>(label: string, result: Result<i64, ActorError<E, Req>>) {
 }
 
 fn main() {
-    let refused: ActorError<Never, Never> = ActorError.Refused;
+    let refused: ActorError<Never, Never> = ActorError.Refused("denied");
     println(f"refused: {outcome(refused)}");
     let direct = spawn Worker;
     report("declared error", direct.fail());

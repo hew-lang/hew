@@ -125,7 +125,7 @@ pub enum Command {
     /// Print resolved package-manager environment (`HEW_HOME`,
     /// `HEW_REGISTRY`, `HEW_CC`), naming which are set and which fall back
     /// to their default.
-    Env,
+    Env(EnvArgs),
     /// Inspect running actors, messages and crashes in the terminal.
     Observe(ObserveArgs),
     /// Serve the Language Server Protocol over stdin/stdout.
@@ -219,6 +219,16 @@ fn process_entry_admission(deterministic: bool) -> hew_compile::HostAdmission {
     } else {
         hew_compile::HostAdmission::Off
     }
+}
+
+/// `hew env`.
+#[derive(Debug, Args, Clone, Copy, Default)]
+pub struct EnvArgs {
+    /// Print only the linker arguments that a C program needs beside an
+    /// object from `hew build --emit-obj`: the runtime library and the system
+    /// libraries it uses. For example, `cc main.c lib.o $(hew env --link-args)`.
+    #[arg(long)]
+    pub link_args: bool,
 }
 
 /// `hew version` / `hew --version`.

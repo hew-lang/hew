@@ -123,7 +123,7 @@ fn send_registry_flush(
 ) {
     let mut sent = 0;
     while let Some(intent) = intents.get(sent) {
-        if send_registry_intent(mgr, conn_id, publication_token, intent, false) != 0 {
+        if send_registry_intent(mgr, conn_id, publication_token, intent) != 0 {
             // Re-park AT FRONT: a concurrent broadcast may have appended newer
             // frames to the entry while this drain ran; the unsent remainder
             // predates them, so it must go back ahead of them (FIFO).
@@ -215,20 +215,19 @@ pub(super) fn send_registry_intent(
     conn_id: c_int,
     publication: u64,
     intent: &RegistryGossipIntent,
-    defer: bool,
 ) -> c_int {
     let Some(claim) = claim_send(manager, conn_id, Some(publication)) else {
         return -1;
     };
     // SAFETY: the caller pins this manager and its borrowed registry.
     let Some(registry) = (unsafe { manager.registry.as_ref() }) else {
-        return claim.send_gossip(|| {
-            encode_registry_gossip_control(
-                &intent.payload.name,
-                intent.payload.location,
-                intent.payload.op == REGISTRY_GOSSIP_OP_ADD,
-            )
-        });
+        let sent = encode_registry_gossip_control(
+            &intent.payload.name,
+            intent.payload.location,
+            intent.payload.op == REGISTRY_GOSSIP_OP_ADD,
+        )
+        .is_some_and(|bytes| claim.queue(bytes));
+        return if sent { 0 } else { -1 };
     };
     let session = NodeSessionIdentity {
         node_id: intent.payload.location.node(),
@@ -242,7 +241,7 @@ pub(super) fn send_registry_intent(
     let current = registry.local_name_reader(session);
     let name = intent.payload.name.clone();
     let fallback_remove = intent.fallback_remove;
-    // Recheck visibility under the channel's send lock. Only cluster
+    // Recheck visibility as the frame is written. Only cluster
     // publications enter the registry, so repointing to local or filtered
     // visibility or closing a replacement turns a delayed add into an exact
     // removal of the last location the peer could still hold.
@@ -250,17 +249,18 @@ pub(super) fn send_registry_intent(
         let latest = current(&name);
         encode_registry_gossip_control(&name, latest.unwrap_or(fallback_remove), latest.is_some())
     };
-    if defer {
-        // A synchronous publish/close cannot wait on a peer while pinning
-        // the node. A failed write retires the channel, and the successor
-        // takes a fresh snapshot. Failure to schedule is parked for retry.
-        return if claim.submit(prepare, |_| {}).is_ok() {
-            0
-        } else {
-            -1
-        };
+    // The names published here bound these frames, so a large snapshot does not
+    // count as a peer that fails to read. A failed write retires the channel,
+    // and the successor takes a fresh snapshot. Failure to schedule is parked
+    // for retry.
+    if claim
+        .submit_admitted(intent.payload.name.len(), prepare, |_, _| {})
+        .is_ok()
+    {
+        0
+    } else {
+        -1
     }
-    claim.send_gossip(prepare)
 }
 
 /// Retry a parked registry-gossip flush on inbound traffic from `conn_id`.
@@ -365,7 +365,7 @@ pub(crate) unsafe fn hew_connmgr_broadcast_registry_gossip_displaced(
             park_pending_registry_flush(mgr_ref, conn_id, token, vec![intent.clone()], 0, false);
             continue;
         }
-        if send_registry_intent(mgr_ref, conn_id, token, &intent, true) == 0 {
+        if send_registry_intent(mgr_ref, conn_id, token, &intent) == 0 {
             success_count += 1;
         } else {
             park_pending_registry_flush(mgr_ref, conn_id, token, vec![intent.clone()], 0, false);

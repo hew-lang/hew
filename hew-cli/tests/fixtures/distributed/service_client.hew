@@ -160,6 +160,26 @@ interface Exchange {
     receive fn count(request: InputBag) -> OutputBag;
 }
 
+#[wire]
+type Pair {
+    first: string @1;
+    second: string @2;
+}
+
+#[wire]
+enum Level {
+    Low @0;
+    High @1;
+}
+
+interface PairProbe {
+    receive fn pair(value: Pair) -> string;
+}
+
+interface LevelProbe {
+    receive fn level(value: Level) -> i64;
+}
+
 fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
     let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
@@ -194,6 +214,22 @@ fn main() {
             .A => panic("expected a fresh tag"),
             _ => {}
         }
+    } else if scenario == "swapped_lookup" {
+        let _ = cluster.wait_registered("swap").expect("swap publication");
+        match Node.lookup<PairProbe>("swap") {
+            .Err(.TypeMismatch) => {}
+            .Ok(probe) => {
+                let first = probe.pair(Pair { first: "Alice", second: "Bob" }).expect("reply");
+                panic(f"admitted swapped field numbers: first is {first}");
+            }
+            .Err(error) => panic(f"unexpected lookup refusal: {error}"),
+        }
+    } else if scenario == "swapped_offer" {
+        match peer.receive_service<LevelProbe>() {
+            .Err(ActorError.Refused(_)) => {}
+            .Ok(_) => panic("admitted swapped variant numbers"),
+            .Err(error) => panic(f"unexpected offer refusal: {error}"),
+        }
     } else if scenario == "Reverse" {
         let ledger = peer.receive_service<ReverseLedger>().expect("compatible ledger");
         let receipt = ledger.post(ReverseEntry { amount: ReverseValue { value: 5, memo: Option.Some("request") } }).expect("deposit");
@@ -209,7 +245,7 @@ fn main() {
             .Err(error) => {
                 assert(f"{error}".contains("incompatible service contract"));
                 match error {
-                    .Refused => {}
+                    .Refused(_) => {}
                     _ => panic("expected typed refusal for Open"),
                 }
             }
@@ -217,7 +253,7 @@ fn main() {
         }
     } else if scenario == "Closed" {
         match peer.receive_service<ClosedProbe>() {
-            .Err(ActorError.Refused) => {}
+            .Err(ActorError.Refused(_)) => {}
             _ => panic("expected typed refusal for Closed"),
         }
         match service.receive_from<ClosedProbe>(server.node_id()) {
@@ -226,28 +262,28 @@ fn main() {
         }
     } else if scenario == "Presence" {
         match peer.receive_service<PresenceProbe>() {
-            .Err(ActorError.Refused) => {}
+            .Err(ActorError.Refused(_)) => {}
             _ => panic("expected typed refusal for Presence"),
         }
     } else if scenario == "Failure" {
         match peer.receive_service<FailureProbe>() {
-            .Err(ActorError.Refused) => {}
+            .Err(ActorError.Refused(_)) => {}
             _ => panic("expected typed refusal for Failure"),
         }
     } else if scenario == "Specialized" {
         match peer.receive_service<SpecializedProbe<string>>() {
-            .Err(ActorError.Refused) => {}
+            .Err(ActorError.Refused(_)) => {}
             _ => panic("expected typed refusal for Specialized"),
         }
     } else if scenario == "request" {
         match peer.receive_service<RequestProbe>() {
-            .Err(ActorError.Refused) => {}
+            .Err(ActorError.Refused(_)) => {}
             .Ok(_) => panic("admitted incompatible request"),
             .Err(error) => panic(f"unexpected request refusal: {error}"),
         }
     } else if scenario == "reply" {
         match peer.receive_service<ReplyProbe>() {
-            .Err(ActorError.Refused) => {}
+            .Err(ActorError.Refused(_)) => {}
             .Ok(_) => panic("admitted incompatible reply"),
             .Err(error) => panic(f"unexpected reply refusal: {error}"),
         }

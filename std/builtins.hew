@@ -538,7 +538,7 @@ impl Error for LookupError {}
 /// Error returned when `Node.publish` cannot bind a name.
 #[open]
 pub enum PublishError {
-    /// The name is empty or contains a NUL character.
+    /// The name is empty, holds a NUL or is a `.Cluster` name over 1,024 bytes.
     InvalidName;
     /// The actor has ended, so the name would answer nothing.
     Dead;
@@ -547,7 +547,7 @@ pub enum PublishError {
 impl Display for PublishError {
     fn fmt(self) -> string {
         match self {
-            PublishError.InvalidName => "InvalidName: an actor name must be non-empty and contain no NUL",
+            PublishError.InvalidName => "InvalidName: an actor name must be non-empty, contain no NUL and, for cluster visibility, be at most 1,024 bytes",
             PublishError.Dead => "Dead: the actor has ended",
         }
     }
@@ -640,9 +640,10 @@ pub enum ActorError<E, Req> {
     Rejected(SendFailure<Req>);
     /// The handler ran and returned its declared error.
     Failed(E);
-    /// A peer offered an incompatible service contract, or an interceptor
-    /// refused delivery before the handler ran.
-    Refused;
+    /// An interceptor refused delivery before the handler ran, or a peer
+    /// offered an incompatible service contract. The payload is the reason
+    /// given to `call.refuse`, or names the contract mismatch.
+    Refused(string);
     /// The handler faulted; the result carries its owned diagnostic.
     Trapped(CrashInfo);
     /// The destination actor is gone and will not come back.
@@ -699,7 +700,7 @@ impl<E: Display, Req> Display for ActorError<E, Req> {
         match self {
             ActorError.Rejected(failure) => f"Rejected: {failure.reason}",
             ActorError.Failed(e) => f"Failed: {e}",
-            ActorError.Refused => "Refused: incompatible service contract during acquisition, or interceptor refusal during delivery",
+            ActorError.Refused(reason) => f"Refused: {reason}",
             ActorError.Trapped(_) => "Trapped: the handler faulted before replying",
             ActorError.Dead => "Dead: the destination actor is gone and will not come back",
             ActorError.Restarting => "Restarting: the supervised destination role is restarting",
@@ -738,7 +739,7 @@ impl<E, Req> ActorError<E, Req> {
             .Failed(error) => .Ok(error),
             .Rejected(failure) => .Err(.Rejected(failure)),
             .Trapped(info) => .Err(.Trapped(info)),
-            .Refused => .Err(.Refused),
+            .Refused(reason) => .Err(.Refused(reason)),
             .Dead => .Err(.Dead),
             .TimedOut => .Err(.TimedOut),
             .NodeNotRunning => .Err(.NodeNotRunning),
@@ -759,7 +760,7 @@ impl<E, Req> ActorError<E, Req> {
             ActorError.Restarting => CallOutcome.NotRun,
             ActorError.Full => CallOutcome.NotRun,
             ActorError.NodeNotRunning => CallOutcome.NotRun,
-            ActorError.Refused => CallOutcome.Ran,
+            ActorError.Refused(_) => CallOutcome.Ran,
             ActorError.Failed(_) => CallOutcome.Ran,
             ActorError.Trapped(_) => CallOutcome.Ran,
             ActorError.Dead => CallOutcome.Unknown,
@@ -1033,6 +1034,18 @@ impl<T> IntoIterator for Vec<T> {
     }
 }
 
+impl<T> IntoIterator for Range<T> {
+    type Item = T;
+    type IntoIter = Generator<T, ()>;
+    fn into_iter(consume self) -> Generator<T, ()> {
+        gen {
+            for value in self {
+                yield value;
+            }
+        }
+    }
+}
+
 impl<T> Vec<T> {
     /// Create an independent cursor using the ordinary value-copy rules.
     pub fn iter(self) -> VecIter<T> {
@@ -1199,13 +1212,11 @@ pub type HashMapIter<K: Hash + Eq, V> {
 impl<K: Hash + Eq + Clone, V: Clone> Iterator for HashMapIter<K, V> {
     type Item = (K, V);
     fn next(var self) -> Option<(K, V)> {
-        match self.entries.cursor_next(self.idx) {
-            .Some((slot, key, value)) => {
-                self.idx = slot;
-                .Some((key, value))
-            }
-            .None => .None,
-        }
+        let .Some((slot, key, value)) = self.entries.cursor_next(self.idx) else {
+            return .None;
+        };
+        self.idx = slot;
+        .Some((key, value))
     }
 }
 

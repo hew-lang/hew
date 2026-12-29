@@ -22,7 +22,7 @@ fn probes_that_overtake_their_ask_follow_its_publication_once() {
     route.forward(own);
     let mut delivered = Vec::new();
     route.request_sent(|bytes| {
-        let WireFrame::Envelope(frame) = decode_wire_frame(bytes).unwrap() else {
+        let WireFrame::Envelope(frame) = decode_wire_frame(&bytes).unwrap() else {
             panic!("expected a probe envelope");
         };
         assert_eq!(frame.request_id, id);
@@ -181,7 +181,7 @@ fn reply_table_fail_all_wakes_all_pending() {
     let (id_a, pending_a) = reply_table().register(key_a);
     let (id_b, pending_b) = reply_table().register(key_b);
 
-    reply_table().fail_all();
+    ReplyRoutingTable::fail_taken(reply_table().take_all());
 
     for (id, pending) in [(id_a, &pending_a), (id_b, &pending_b)] {
         let guard = pending
@@ -633,6 +633,42 @@ fn remote_trap_retains_validated_failure_only_from_its_connection() {
     }
 }
 
+/// A refusal carries its reason to a peer that reads one. An older peer drops
+/// a refusal with a payload and waits out its deadline, so it gets none.
+#[test]
+fn remote_refusal_carries_its_reason_to_a_peer_that_reads_it() {
+    let _guard = crate::runtime_test_guard();
+    let refusal = crate::failure_snapshot::FailureSnapshot::refusal("no entry for évé");
+    let key = ConnectionKey {
+        conn_mgr: 91,
+        conn_id: 14,
+    };
+    for (reads_reasons, expected) in [(true, "no entry for évé"), (false, "")] {
+        let payload = crate::hew_node::inbound::rejection_payload(
+            AskError::Refused,
+            Some(&refusal),
+            reads_reasons,
+        );
+        assert_eq!(payload[1..], *expected.as_bytes());
+        let (id, _readiness, call) = remote_call_for_test(key);
+        let mut invalid = payload.clone();
+        invalid.push(0xFF);
+        let manager = std::ptr::without_provenance(91);
+        assert!(!fail_remote_reply(manager, 14, 0, id, &invalid));
+        assert!(fail_remote_reply(manager, 14, 0, id, &payload));
+        // SAFETY: this test uniquely owns the ready call and releases it once.
+        unsafe {
+            assert_eq!(
+                hew_remote_call_take(call, ptr::null_mut()),
+                AskError::Refused as i32
+            );
+            let failure = (*call).failure.clone().expect("refusal");
+            hew_remote_call_free(call);
+            assert_eq!(failure.message.as_deref(), Some(expected));
+        }
+    }
+}
+
 #[test]
 fn remote_reply_payload_length_mismatch_fails_closed_not_overread() {
     // A peer's reply payload whose length differs from the caller's static
@@ -741,7 +777,8 @@ fn reply_table_fail_all_wakes_waiter() {
         conn_mgr: 1,
         conn_id: 17,
     });
-    let outcome = wait_for_table_reply(&pending, || table.fail_all());
+    let outcome =
+        wait_for_table_reply(&pending, || ReplyRoutingTable::fail_taken(table.take_all()));
     assert_eq!(outcome.status, ReplyStatus::Failed);
     assert!(outcome.data.is_empty());
 }
@@ -834,8 +871,8 @@ fn remote_call_setup_expiry_and_cancel_do_not_wait_for_a_blocked_sender() {
         let (release, released) = std::sync::mpsc::channel();
         let (done, finished) = std::sync::mpsc::channel();
         thread::scope(|scope| {
-            scope.spawn(move || {
-                // SAFETY: both nodes outlive the scoped sender and its lease.
+            {
+                // SAFETY: both nodes outlive the held sender and its lease.
                 let claim = connection::claim_send_to_location(
                     unsafe { &*(manager as *const connection::HewConnMgr) },
                     conn_id,
@@ -843,14 +880,20 @@ fn remote_call_setup_expiry_and_cancel_do_not_wait_for_a_blocked_sender() {
                 )
                 .expect("authenticated send claim");
                 let publication = claim.publication_token;
-                let _ = claim.send_prepared(|| {
-                    entered.send(publication).unwrap();
-                    released
-                        .recv_timeout(Duration::from_secs(10))
-                        .expect("sender release");
-                    None::<Vec<u8>>
-                });
-            });
+                claim
+                    .submit(
+                        0,
+                        move || {
+                            entered.send(publication).unwrap();
+                            released
+                                .recv_timeout(Duration::from_secs(10))
+                                .expect("sender release");
+                            None
+                        },
+                        |_| {},
+                    )
+                    .expect("queued sender");
+            }
             let publication = held.recv_timeout(Duration::from_secs(5)).unwrap();
             scope.spawn(move || {
                 let (readiness, waker) = crate::wake::blocking::Readiness::new();
@@ -922,4 +965,138 @@ fn remote_call_setup_expiry_and_cancel_do_not_wait_for_a_blocked_sender() {
         completed.iter().all(|(_, ready)| *ready),
         "caller completion must precede releasing the blocked sender: {completed:?}"
     );
+}
+
+/// A call that finds its connection full waits as a suspended operation. Until
+/// its first byte leaves, every way it can end reports that it was not sent.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "each ending runs against the same authenticated connection"
+)]
+fn a_call_that_never_left_reports_that_it_was_not_sent() {
+    use crate::request_state::RequestOutcome;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Ending {
+        Room,
+        Expiry,
+        ExpiryInQueue,
+        Disconnect,
+    }
+
+    let _guard = crate::runtime_test_guard();
+    let _clock = SimulatedNodeClock::for_process_wheel();
+    let _real_sched;
+    let (node_a, _, node_b, port_b) = start_authorized_tcp_pair(742, 743);
+    _real_sched = init_real_scheduler();
+    let address = CString::new(format!("127.0.0.1:{port_b}")).unwrap();
+    connect_started_nodes(&node_a, &node_b, &address);
+    let saved = with_current_node(|current| std::mem::replace(current, node_a.as_ptr() as usize));
+    let _reset = ResetCurrentNode(saved);
+    // SAFETY: the test owns both running nodes.
+    let (manager, target, conn_id) = unsafe {
+        let peer = &*node_b.as_ptr();
+        let manager = (*node_a.as_ptr()).conn_mgr;
+        (
+            manager,
+            Location::direct(
+                peer.auth.node_identity().unwrap(),
+                99,
+                peer.auth.session_incarnation().unwrap(),
+            )
+            .unwrap(),
+            connection::first_active_connection_for_test(manager, 743),
+        )
+    };
+    let dispatch = dispatch_key(backpressure_dispatch);
+    register_test_u32_codec(dispatch, 7, c"tests.Backpressure.request");
+    for ending in [
+        Ending::Room,
+        Ending::Expiry,
+        Ending::ExpiryInQueue,
+        Ending::Disconnect,
+    ] {
+        // SAFETY: the node keeps its manager until it stops below.
+        let claim = connection::claim_send_to_location(unsafe { &*manager }, conn_id, target)
+            .expect("authenticated send claim");
+        let (entered, held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        if ending == Ending::ExpiryInQueue {
+            claim
+                .clone()
+                .submit(
+                    0,
+                    move || {
+                        entered.send(()).unwrap();
+                        let _ = released.recv();
+                        None
+                    },
+                    |_| {},
+                )
+                .unwrap();
+            held.recv().unwrap();
+        } else {
+            claim.fill_queue_for_test(true);
+        }
+        let (readiness, waker) = crate::wake::blocking::Readiness::new();
+        let deadline = crate::request_deadline::RequestDeadline::after(
+            i64::try_from(TEST_REMOTE_ASK_TIMEOUT_MS * 1_000_000).unwrap(),
+        );
+        // SAFETY: empty request, registered codec and live waker.
+        let call = unsafe {
+            remote_call::start_granted_call(
+                Ok((target, 1)),
+                dispatch,
+                7,
+                ptr::null_mut(),
+                0,
+                0,
+                deadline.raw(),
+                waker.descriptor(),
+                crate::request_state::RequestKind::CallWait,
+                crate::call_metadata::DeliveryContext::default(),
+            )
+        };
+        // SAFETY: this thread exclusively drives the call.
+        assert_eq!(unsafe { hew_remote_call_poll(call) }, -1);
+        let expected = match ending {
+            Ending::Room => {
+                claim.fill_queue_for_test(false);
+                // The peer hosts no such actor, which only it can report.
+                AskError::StaleRef
+            }
+            Ending::Expiry | Ending::ExpiryInQueue => {
+                SimulatedNodeClock::advance_wheel(TEST_REMOTE_ASK_TIMEOUT_MS);
+                AskError::Timeout
+            }
+            Ending::Disconnect => {
+                crate::hew_node::fail_remote_replies_for_connection(manager, conn_id);
+                AskError::ConnectionDropped
+            }
+        };
+        // SAFETY: this thread exclusively drives the call.
+        while unsafe { hew_remote_call_poll(call) } == -1 {
+            assert!(readiness.wait_until(std::time::Instant::now() + Duration::from_mins(1)));
+        }
+        // SAFETY: the call is ready, is taken once and is freed once.
+        let outcome = unsafe {
+            let outcome = remote_call::take_imported_request(call, ptr::null_mut());
+            hew_remote_call_free(call);
+            outcome
+        };
+        assert!(
+            matches!(outcome, RequestOutcome::Refused(reason) if reason == expected),
+            "{ending:?} ended as {outcome:?}"
+        );
+        drop(release);
+        if matches!(ending, Ending::Expiry | Ending::Disconnect) {
+            claim.fill_queue_for_test(false);
+        }
+    }
+    // SAFETY: no call can still use the nodes.
+    unsafe {
+        assert_eq!(hew_node_stop(node_a.as_ptr()), 0);
+        assert_eq!(hew_node_stop(node_b.as_ptr()), 0);
+    }
 }

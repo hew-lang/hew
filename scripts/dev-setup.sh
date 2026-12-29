@@ -59,7 +59,10 @@ aarch64 | arm64) arch=ARM64 rust_arch=aarch64 short_arch=arm64 go_arch=arm64 ;;
     exit 1
     ;;
 esac
-digest() { local name="$1_SHA256_LINUX_${arch}"; printf '%s' "${!name}"; }
+digest() {
+    local name="$1_SHA256_LINUX_${arch}"
+    printf '%s' "${!name}"
+}
 
 sudo=()
 if [ "$(id -u)" -ne 0 ]; then
@@ -151,6 +154,7 @@ fi
 # ── LLVM ────────────────────────────────────────────────────────────────────
 llvm_root="${prefix}/llvm-${LLVM_VERSION}"
 # shellcheck source=scripts/llvm-files.sh
+# shellcheck disable=SC1091
 . "${repo}/scripts/llvm-files.sh"
 install_llvm() {
     local top="LLVM-${LLVM_VERSION}-Linux-${arch}" members=()
@@ -232,7 +236,8 @@ if [ "${do_rust}" = 1 ]; then
     # rust-toolchain.toml selects the channel inside the repository; install
     # it with its components and targets now so the first cargo call is not a
     # download. llvm-tools serves the coverage targets.
-    read -r channel components targets < <(python3 - "${repo}/rust-toolchain.toml" <<'EOF'
+    read -r channel components targets < <(
+        python3 - "${repo}/rust-toolchain.toml" <<'EOF'
 import sys, tomllib
 t = tomllib.load(open(sys.argv[1], "rb"))["toolchain"]
 print(t["channel"], ",".join(t.get("components", []) + ["llvm-tools"]), ",".join(t.get("targets", [])))

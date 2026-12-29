@@ -1,0 +1,34 @@
+// One request at the top of a deep nest of scopes wakes the waits in every
+// one of them: the actor stops only when all of its forks have ended.
+fn wait_forever() -> i64 {
+    sleep(1h);
+    0
+}
+
+fn nest(owner: Nest, depth: i64) -> i64 {
+    if depth == 0 {
+        terminate(owner);
+        sleep(1h);
+        println("unreachable");
+        return 0;
+    }
+    scope {
+        let waiting = fork wait_forever();
+        nest(owner, depth - 1) + await waiting
+    }
+}
+
+actor Nest {
+    receive fn go(depth: i64) -> i64 {
+        nest(self, depth)
+    }
+}
+
+fn main() {
+    let nest = spawn Nest;
+    match nest.go(60) {
+        .Ok(n) => println(f"finished {n}"),
+        .Err(e) => println(f"err {e}"),
+    }
+    println(f"down {stopped(nest):?}");
+}

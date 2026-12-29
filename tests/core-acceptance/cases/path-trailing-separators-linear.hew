@@ -1,0 +1,24 @@
+import std.path;
+
+fn main() {
+    let n = 50000;
+    let slashes = "/".repeat(n);
+    let deep = slashes + "dir" + slashes + "name.tar.gz" + slashes;
+    println(path.basename(deep));
+    println(path.dirname(deep).len() == n + 3 + n - 1);
+    println(path.extension(deep));
+    println(path.stem(deep));
+    let dots = "a" + ".".repeat(n) + "b";
+    println(path.extension(dots));
+    println(path.stem(dots).len());
+    let segments = "a/".repeat(n) + "leaf";
+    println(path.basename(segments));
+    println(path.dirname(segments).len());
+    println(path.basename(slashes));
+    println(path.dirname(slashes));
+    println(path.basename("/usr/lib/"));
+    println(path.dirname("/usr/lib/"));
+    println(path.dirname("file"));
+    println(path.extension(".gitignore"));
+    println(path.stem(".gitignore"));
+}

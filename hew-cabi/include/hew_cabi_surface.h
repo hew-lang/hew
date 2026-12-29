@@ -5152,7 +5152,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1399] = {
     {"hew_process_start_with_options",
      "{\"native\": \"fn hew_process_start_with_options( *const HewString, *mut "
      "HewVec, i32, i32, i32, bool, *mut HewVec, *mut HewVec, bool, *const "
-     "HewString, ) -> *mut HewProcess\"}",
+     "HewString, bool, ) -> *mut HewProcess\"}",
      "native", "stable", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_FRESH, "hew_process_drop"},
     {"hew_process_status",

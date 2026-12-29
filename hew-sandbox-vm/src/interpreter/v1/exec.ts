@@ -345,6 +345,8 @@ type SystemMessage =
       crashKind: CrashKindRole;
       /** The role the receiver linked through, so `unlink` can match it. */
       linkedRole: bigint | undefined;
+      /** The crashed peer, as the receiver's own crash report names it. */
+      peer: string;
     }
   | {
       kind: "down";
@@ -9491,7 +9493,7 @@ class ExecutorV1 {
         if (sys.kind === "exit") {
           if (actor.layout.exit == null) {
             actor.busy = false;
-            this.crashActor(actor, sys.fault);
+            this.crashActor(actor, sys.fault, undefined, sys.peer);
             return;
           }
           const note = this.buildCrashNotification(
@@ -9524,7 +9526,7 @@ class ExecutorV1 {
                 if (fault.kind === "panic" && fault.cancelled) {
                   this.dispatchActor(actor);
                 } else {
-                  this.crashActor(actor, fault);
+                  this.crashActor(actor, fault, undefined, sys.peer);
                 }
               },
             }),
@@ -9853,6 +9855,7 @@ class ExecutorV1 {
   private crashContext(
     actor: ActorInstance,
     handler?: ActorShape["handlers"][number],
+    peer?: string,
   ): string {
     let text = `hew:   in actor ${actor.layout.name}#${actor.identity}`;
     if (handler) text += ` handler ${actor.layout.name}.${handler.name}`;
@@ -9872,6 +9875,7 @@ class ExecutorV1 {
         text += `hew:   restarted from actor #${previous}\n`;
       owner.crashedIncarnations.set(child, actor.identity);
     }
+    if (peer) text += `hew:   while handling the crash of ${peer}\n`;
     return text;
   }
 
@@ -9900,8 +9904,9 @@ class ExecutorV1 {
     actor: ActorInstance,
     fault: Fault,
     handler?: ActorShape["handlers"][number],
+    peer?: string,
   ): void {
-    this.reportFault(fault, this.crashContext(actor, handler));
+    this.reportFault(fault, this.crashContext(actor, handler, peer));
     actor.budget?.beginTerminalCleanup();
     const debt = this.openFaultDebt(actor.supervisor, fault);
     // The role's ruling is published before the caller's `Trapped` or any
@@ -10962,6 +10967,10 @@ class ExecutorV1 {
     this.dispatchActor(actor);
   }
 
+  private linkedPeer(actor: ActorInstance): string {
+    return `linked actor ${actor.layout.name}#${actor.identity}`;
+  }
+
   private propagateExitToLinks(actor: ActorInstance): void {
     const linked = [...actor.links.keys()];
     actor.links.clear();
@@ -10978,6 +10987,7 @@ class ExecutorV1 {
           fault: this.linkedExitFault(end.fault),
           crashKind: end.crashKind,
           linkedRole,
+          peer: this.linkedPeer(actor),
         });
       }
     }
@@ -11257,6 +11267,7 @@ class ExecutorV1 {
             fault: this.linkedExitFault(observed.end.fault),
             crashKind: observed.end.crashKind,
             linkedRole,
+            peer: "a linked supervised role",
           });
         }
       } else if (observed.actor.id !== current.id) {
@@ -11268,6 +11279,7 @@ class ExecutorV1 {
             fault: this.linkedExitFault(targetActor.crashing),
             crashKind: faultCrashKindRole(targetActor.crashing),
             linkedRole,
+            peer: this.linkedPeer(targetActor),
           });
         } else if (targetActor.endOutcome) {
           if (targetActor.endOutcome.reason === "Crashed") {
@@ -11277,6 +11289,7 @@ class ExecutorV1 {
               fault: this.linkedExitFault(targetActor.endOutcome.fault),
               crashKind: targetActor.endOutcome.crashKind,
               linkedRole,
+              peer: this.linkedPeer(targetActor),
             });
           }
         } else {

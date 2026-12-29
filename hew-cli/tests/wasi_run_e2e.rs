@@ -338,6 +338,32 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&wasi.stdout), "done\n");
 }
 
+/// An actor that crashes because a linked actor did names that actor in its
+/// report, the same on WASI as natively.
+#[test]
+fn linked_crash_report_names_the_failed_actor_on_native_and_wasi() {
+    require_wasi_runner();
+    support::require_codegen();
+
+    let source = repo_root().join("tests/core-acceptance/cases/actor-linked-exit-plain.hew");
+    let dir = support::tempdir();
+    for output in [
+        support::run_bounded_hew_run(&source, dir.path()),
+        run_wasi_example(&source),
+    ] {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let links: Vec<_> = stderr
+            .lines()
+            .filter(|line| line.starts_with("hew:   while handling"))
+            .collect();
+        assert_eq!(
+            links,
+            ["hew:   while handling the crash of linked actor Peer#1"],
+            "{stderr}"
+        );
+    }
+}
+
 /// An actor's `default`/`init`/`#[on(start)]`/`receive`/`#[on(stop)]` state
 /// writes produce the same stdout and the same exit status on both targets.
 #[test]

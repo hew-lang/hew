@@ -1,7 +1,18 @@
 //! Implicit loop calls have their own checker identity and ordinary HIR calls.
 use crate::support;
 use hew_hir::{HirExprKind, HirItem, HirStmtKind, HirVarSelfMethodTarget};
-use hew_types::{CallTarget, CheckedForLoopKind, ResolvedTy, Ty};
+use hew_types::{
+    CallTarget, CheckedForLoop, CheckedForLoopKind, ResolvedTy, SpanKey, Ty, TypeCheckOutput,
+};
+
+/// The loops of the test's own source, without the prelude's.
+fn source_loops(checked: &TypeCheckOutput) -> Vec<(&SpanKey, &CheckedForLoop)> {
+    checked
+        .for_loop_plans
+        .iter()
+        .filter(|(key, _)| key.module_idx == 0)
+        .collect()
+}
 
 #[test]
 fn checker_publishes_a_plan_at_each_loop_node() {
@@ -27,7 +38,7 @@ fn checker_publishes_a_plan_at_each_loop_node() {
     source.push('}');
     let (parsed, checked) = support::checker_pipeline::typecheck_source(&source);
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
-    assert_eq!(checked.for_loop_plans.len(), loops.len());
+    assert_eq!(source_loops(&checked).len(), loops.len());
     let plans: Vec<_> = loops
         .iter()
         .map(|(statement, item)| {
@@ -71,7 +82,7 @@ fn erased_iterator_publishes_its_checked_vtable_slot() {
     let source = "fn walk(consume it: dyn Iterator<Item = i64>) { for x in it { println(x); } }";
     let (parsed, checked) = support::checker_pipeline::typecheck_source(source);
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
-    let plan = checked.for_loop_plans.values().next().unwrap();
+    let plan = source_loops(&checked)[0].1;
     assert!(matches!(
         &plan.kind,
         CheckedForLoopKind::Iterator(iterator)
@@ -93,7 +104,7 @@ fn total<I>(input: I) -> i64 where I: IntoIterator<Item = i64> {
 ";
     let (parsed, checked) = support::checker_pipeline::typecheck_source(source);
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
-    let plans: Vec<_> = checked.for_loop_plans.iter().collect();
+    let plans = source_loops(&checked);
     let [(key, plan)] = plans.as_slice() else {
         panic!("one ordinary checked loop plan required");
     };
@@ -177,7 +188,7 @@ fn checked_for_loop_binds_selected_impl_to_the_literal_width() {
          fn walk() { for item in [1, 2] { narrow(item); } }",
     );
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
-    let plan = checked.for_loop_plans.values().next().unwrap();
+    let plan = source_loops(&checked)[0].1;
     assert_eq!(plan.item_type, Ty::I32);
     let CheckedForLoopKind::Iterator(plan) = &plan.kind else {
         panic!("ordinary iterator plan");
@@ -196,7 +207,7 @@ fn checked_for_loops_refuse_a_missing_bound_without_boundary_diagnostics() {
         .errors
         .iter()
         .any(|error| error.message.contains("cannot go over a value")));
-    assert!(checked.for_loop_plans.is_empty());
+    assert!(source_loops(&checked).is_empty());
 }
 
 #[test]
@@ -207,7 +218,8 @@ fn checked_for_loops_diagnose_unresolved_plan_types() {
              var sum = 0; for value in input { sum += value; } sum }",
         );
         assert!(checked.errors.is_empty(), "{:?}", checked.errors);
-        let plan = checked.for_loop_plans.values_mut().next().unwrap();
+        let key = source_loops(&checked)[0].0.clone();
+        let plan = checked.for_loop_plans.get_mut(&key).unwrap();
         let unresolved = hew_types::Ty::Var(hew_types::ty::TypeVar::fresh());
         if role == "item" {
             plan.item_type = unresolved;

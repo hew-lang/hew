@@ -20,6 +20,7 @@ impl Builder<'_, '_> {
         target: BlockId,
         exit_site: Option<hew_hir::SiteId>,
     ) -> Result<Edge, SirLoweringError> {
+        self.check_loop_loans(scope)?;
         let saved = self.control_state();
         let recovery = self.recovery_bodies.clone();
         let preserved = self
@@ -43,6 +44,27 @@ impl Builder<'_, '_> {
         self.recovery_bodies = recovery;
         self.current = terminal;
         Ok(Edge { target, args })
+    }
+
+    /// A binding borrowed as the loop starts is still borrowed on every edge
+    /// back to its header or out of it.
+    fn check_loop_loans(&self, scope: &LoopScope) -> Result<(), SirLoweringError> {
+        for binding in &scope.borrowed {
+            if matches!(self.bindings.get(binding), Some(BindingTarget::Value(_))) {
+                continue;
+            }
+            let declaration = &self.source_bindings[self.binding_declarations[binding]];
+            return Err(SirLoweringError::Ownership {
+                kind: crate::SirOwnershipError::ConsumeBorrowed,
+                message: format!(
+                    "`{}` is borrowed when a loop starts and replaced inside it; add `consume` to the parameter, or assign its owning replacement before the loop",
+                    declaration.name,
+                ),
+                span: Some(declaration.span.clone()),
+                detail: None,
+            });
+        }
+        Ok(())
     }
 
     pub(super) fn lower_loop_exit_at(
@@ -174,6 +196,7 @@ impl Builder<'_, '_> {
             header: header.block,
             exit: exit.block,
             carried,
+            borrowed: self.borrowed_mutable_bindings(),
             preserved: self.owned_live.keys().copied().collect(),
             scope_floor: self.scopes.len(),
             loan_depth: self.argument_receiver_loans.len(),
@@ -279,6 +302,7 @@ impl Builder<'_, '_> {
             header: increment.block,
             exit: exit.block,
             carried,
+            borrowed: self.borrowed_mutable_bindings(),
             preserved: self.owned_live.keys().copied().collect(),
             scope_floor: self.scopes.len(),
             loan_depth: self.argument_receiver_loans.len(),

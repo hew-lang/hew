@@ -1282,13 +1282,25 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         Ok(())
     }
 
+    /// The mutable bindings held as SSA values, whose versions meet at a join.
     pub(super) fn mutable_bindings(&self) -> Vec<BindingId> {
+        self.mutable_values(false)
+    }
+
+    /// The `var` bindings that still read a caller's loan. Replacing one moves
+    /// it to its own place, so the loan itself has a single version.
+    pub(super) fn borrowed_mutable_bindings(&self) -> Vec<BindingId> {
+        self.mutable_values(true)
+    }
+
+    fn mutable_values(&self, borrowed: bool) -> Vec<BindingId> {
         let mut bindings = self
             .binding_declarations
             .iter()
             .filter_map(|(binding, &index)| {
                 (self.source_bindings[index].mutable
-                    && matches!(self.bindings.get(binding), Some(BindingTarget::Value(_))))
+                    && matches!(self.bindings.get(binding), Some(BindingTarget::Value(value))
+                        if (self.value_own_kind(*value) == Some(OwnKind::Guaranteed)) == borrowed))
                 .then_some(*binding)
             })
             .collect::<Vec<_>>();

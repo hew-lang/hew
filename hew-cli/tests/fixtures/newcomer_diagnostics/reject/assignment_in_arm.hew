@@ -1,0 +1,9 @@
+fn main() {
+    let o: Option<i64> = .Some(1);
+    var total = 0;
+    match o {
+        .Some(n) => total += n,
+        .None => total = 1,
+    }
+    println(total);
+}

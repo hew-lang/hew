@@ -1286,6 +1286,29 @@ fn if_as_non_tail_statement_stays_statement() {
 }
 
 #[test]
+fn assignment_arm_is_reported_once_with_a_fix_that_parses() {
+    for source in [
+        "fn f() { match n { 0 => x += 1, _ => {} } }",
+        "fn f() { match n { _ => {} 0 => x = y * 2 } }",
+        "fn f() { select { v from s => x -= v, after 1s => x = 0, } }",
+    ] {
+        let errors = parse(source).errors;
+        assert_eq!(
+            errors.len(),
+            source.matches("=> x").count(),
+            "{source}: {errors:?}"
+        );
+        let mut fixed = source.to_string();
+        let mut edits: Vec<_> = errors.iter().flat_map(|e| &e.fixes[0].edits).collect();
+        edits.sort_by_key(|edit| std::cmp::Reverse(edit.span.start));
+        for edit in edits {
+            fixed.insert_str(edit.span.start, &edit.new_text);
+        }
+        assert!(parse(&fixed).errors.is_empty(), "{fixed}");
+    }
+}
+
+#[test]
 fn arm_separator_keeps_expression_and_member_rules() {
     for (source, kind) in [
         (

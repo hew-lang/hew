@@ -608,3 +608,43 @@ fn test_claims_ledger_filter_collect_keeps_non_terminal_claims() {
     assert(active[1].run_id == "last");
     assert(active[1].amount == 30);
 }
+
+fn total<I: Iterator<Item = i64>>(consume source: I) -> i64 {
+    var sum = 0;
+    for value in source {
+        sum += value;
+    }
+    sum
+}
+
+#[test]
+fn test_range_becomes_an_iterator() {
+    assert(total((0..5).into_iter()) == 10);
+    assert(total((0..=9).rev().step_by(3).into_iter()) == 18);
+    assert(total((5..0).into_iter()) == 0);
+    let doubled = iter.collect(iter.map((1..4).into_iter(), |value: i64| value * 2));
+    assert(doubled == [2, 4, 6]);
+    var seen: Vec<u8> = [];
+    let last: Range<u8> = 253..=255;
+    for value in last.into_iter() {
+        seen.push(value);
+    }
+    assert(seen == [253, 254, 255]);
+}
+
+fn drain(var source: Generator<i64, ()>, announce: bool) -> i64 {
+    var sum = 0;
+    if announce {
+        sum += 100;
+    }
+    while let .Some(value) = source.next() {
+        sum += value;
+    }
+    sum
+}
+
+#[test]
+fn test_var_generator_parameter_is_read_across_branches_and_loops() {
+    let source = gen { yield 1; yield 2; };
+    assert(drain(source, true) == 103);
+}

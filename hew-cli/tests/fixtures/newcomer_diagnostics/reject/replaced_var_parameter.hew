@@ -1,0 +1,13 @@
+gen fn count(from: i64) -> i64 {
+    yield from;
+}
+
+fn drain(var source: Generator<i64, ()>) {
+    for start in 0..3 {
+        source = count(start);
+    }
+}
+
+fn main() {
+    drain(count(0));
+}

@@ -157,6 +157,25 @@ pub(crate) fn native_requirements() -> (Result<String, String>, Result<String, S
     (driver, runtime)
 }
 
+/// What a C program needs on its link line beside a Hew object: the host's
+/// runtime archive, then the system libraries the archive uses.
+pub(crate) fn host_link_args() -> Result<Vec<String>, String> {
+    let target = TargetSpec::from_requested(None)?;
+    let mut args = vec![find_hew_lib(
+        target.hew_lib_name(),
+        target.normalized_triple(),
+        true,
+    )?];
+    args.extend(
+        target
+            .native_link_plan()
+            .platform_libs
+            .iter()
+            .map(ToString::to_string),
+    );
+    Ok(args)
+}
+
 /// The C compiler that links for `target`.
 #[cfg(unix)]
 pub(crate) fn native_driver(target: &TargetSpec) -> Result<String, String> {

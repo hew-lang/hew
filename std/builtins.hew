@@ -1034,6 +1034,18 @@ impl<T> IntoIterator for Vec<T> {
     }
 }
 
+impl<T> IntoIterator for Range<T> {
+    type Item = T;
+    type IntoIter = Generator<T, ()>;
+    fn into_iter(consume self) -> Generator<T, ()> {
+        gen {
+            for value in self {
+                yield value;
+            }
+        }
+    }
+}
+
 impl<T> Vec<T> {
     /// Create an independent cursor using the ordinary value-copy rules.
     pub fn iter(self) -> VecIter<T> {

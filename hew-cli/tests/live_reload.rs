@@ -185,10 +185,16 @@ fn an_edit_replaces_code_and_keeps_state() {
     assert!(count(&live.wait("second ")) > before);
 
     // A handler, now through the second generation's slots.
-    live.edit("app.hew", "count = count + 1;", "count = count + 1000000;");
+    live.edit(
+        "app.hew",
+        "count = count + 1;",
+        "count = count + 1000000000;",
+    );
     live.wait("hew live: applied Counter.next in");
-    let next = count(&live.wait("second 1"));
-    assert!(next > 1_000_000 && next % 1_000_000 != 0, "{next}");
+    // The program's lines and the command's take separate pipes, so lines from
+    // before the edit can follow the report. Their counts are far smaller.
+    let next = count(&live.wait("second 1000000"));
+    assert!(next % 1_000_000_000 != 0, "{next}");
 }
 
 #[test]

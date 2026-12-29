@@ -164,13 +164,18 @@ checks; PRs are squash-merged.
 and `Build & test (Linux)`, the aggregate of the Linux build, nextest,
 acceptance, documentation-example, corpus and sandbox-parity jobs.
 
-A pull request runs only the jobs and tests its changes can affect. The
-rules are in `hew-testutil/src/test_plan.rs`, `make test-affected` shares
-them, and a path without a rule runs everything. Main, the merge queue,
-`release/` branches and pull requests labelled `full-ci` always run
-everything. Whoever merges a pull request watches main's run and fixes or
-reverts a failure there first. A new crate or top-level directory needs a
-rule.
+A pull request runs the tests of the code it changes and the programs that
+code compiles or runs, and merges on those. The rules are in
+`hew-testutil/src/test_plan.rs`, `make test-affected` shares them, and a path
+without a rule runs everything. A new crate or top-level directory needs a
+rule. Leave the `full-ci` label for a change whose effect the rules can't see;
+the next push then runs everything, once.
+
+Main runs everything on its newest commit, so merges that land close together
+share a run. A failure there opens or updates the issue "CI is failing on
+main" with the failed jobs and the merges since main last passed; fix it or
+revert its cause. `release/` and `release-` branches also run everything,
+because a release needs a passing run on the exact commit it tags.
 
 Nightly workflows (sanitizers, coverage, FreeBSD, macOS and Windows tests
 and Clippy, formal verification) run on main only; `dev-image.yml` rebuilds

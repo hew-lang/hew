@@ -308,8 +308,7 @@ once on standard error.
 A new authenticated publication sends the origin's current local name snapshot,
 including names whose transition gossip has aged out. Name updates are accepted
 only from their exact authenticated origin session and publication. Delayed
-outbound name intents read the canonical local map under the connection send
-gate. Relay carriage preserves the selected channel's frame capacity and actor
+outbound name intents read the canonical local map as each frame is written. Relay carriage preserves the selected channel's frame capacity and actor
 request semantics.
 
 The peers exchange a CBOR `NodeHandshake` record of at most 8 KiB after TLS.
@@ -498,7 +497,41 @@ When a connection is superseded, the previous connection loses data-plane and
 control-plane authority immediately. Payload-carried route hints never restore
 that authority.
 
-### 6.1 Message size and route capacity
+### 6.1 Send queue and stalled peers
+
+Each connection has one send queue. Frames leave it in the order they were
+accepted, one writer at a time, and no sender waits for another connection's
+peer. Failure-detector messages use a lane of their own, which is written before
+the next queued frame and holds 16 messages; a new one replaces the oldest. A
+long queue therefore does not make a live peer look dead.
+
+A connection whose peer accepts no byte for 10 seconds is closed, on TCP, Unix
+sockets and QUIC alike. Unsent data is bounded at 64 MiB per connection. At
+that point:
+
+- a new call to the peer waits, as a suspended turn, for room or for its own
+  expiry;
+- a new request from the peer is refused with `WorkerAtCapacity`, while requests
+  already admitted still get their reply;
+- a circuit forwarded to the peer waits at most 1 second and is then closed. That
+  wait can delay the connection it came in on and its other circuits, but does
+  not close them.
+
+Refusals, notices and other control frames, whose senders cannot wait, are
+bounded at 64 MiB of their own. A peer that leaves more than that unread loses
+its connection. That is about 150,000 ordinary notices, so one actor's death
+closes the connection to a node that holds more watchers of it than that. Name
+announcements do not count towards this bound. The bounds are checked as a frame is accepted, so concurrent
+senders can pass one by the frames they were already encoding.
+
+A call that ends before its first byte is written leaves the queue and reports
+that it was not sent, whether it expired, was cancelled or lost its connection.
+Once its write has begun, the outcome is uncertain.
+
+At most 64 connections are written at once on a node. If the peers of that many
+stall together, other queues wait until one of them moves or is closed.
+
+### 6.2 Message size and route capacity
 
 Local actor calls transfer ordinary values without wire serialization or a
 transport-derived size cap. `#[wire]` supplies the portable codec; it does not
@@ -689,8 +722,14 @@ authenticated session. The client still needs a compatible grant.
 
 Each operation carries its dotted declaration and its contract: concrete
 type arguments, ordered parameters, reply, declared failure and the graph of
-payload schemas they reach. A tagged field or variant is identified by its
-number, a named payload field by its encoded key. Local dispatch order, actor
+payload schemas they reach. Each payload type is named by its declaration
+name without its module, so one contract cannot reach two types with one name
+(`E_WIRE_SERVICE_CONTRACT`). A tagged field or variant is identified by its
+number and its text key together: the `#[serial(key)]` value or the
+case-converted declared name (language spec §7.2). A key found at another
+number on the other side is a changed number, even when both numbers are
+still in use. A named
+payload field is identified by its encoded key. Local dispatch order, actor
 state and method bodies do not participate. The issuer session and service
 owner select candidates. A provider must offer every operation the client
 requests with a contract structurally compatible with the client's (language
@@ -805,9 +844,9 @@ independent clocks, so this is a relative budget, not a shared-clock deadline.
 
 A caller's expiry or cancellation MUST NOT wait for another sender or for the
 peer to accept bytes. Request submission rechecks its remaining budget after
-acquiring the send channel. Withdrawal is submitted without waiting for network
-completion; a frame already being written finishes in order or faults the
-channel.
+reaching the front of the send queue. Withdrawal is submitted without waiting
+for network completion; a frame already being written finishes in order or
+faults the channel.
 
 An expired request MUST NOT start a handler. On caller abandonment or expiry,
 the sender also attempts one authenticated withdrawal on the original
@@ -832,8 +871,9 @@ thread while waiting. A node admits at most 64 pending inbound asks for one
 exact actor incarnation; saturation returns `WorkerAtCapacity` without
 dispatching the request. Another destination retains its own capacity. A
 declared mailbox bound still refuses full-mailbox admission independently.
-Node shutdown drains completed replies, then cancels remaining observations
-after its bounded drain period and releases their request/reply ownership.
+Node shutdown refuses new requests and waits up to 5 seconds for the requests it
+has admitted to finish and for their replies to be written. It then cancels the
+remaining observations and releases their request/reply ownership.
 
 Pending asks are owned by one reply table. Connection loss, SWIM death, local
 shutdown, cancellation, timeout, version mismatch, stale identity, and explicit

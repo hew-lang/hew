@@ -1,0 +1,26 @@
+import std.stream;
+
+fn main() {
+    var burst = b"first\r\n\n";
+    burst.append("\n".repeat(20000).to_bytes());
+    burst.append(b"mid");
+    let (output, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(4).expect("pipe");
+    output.send(burst).expect("burst");
+    output.send(b"dle\nlast\n").expect("tail");
+    output.close();
+    let frames: Stream<Result<string, stream.CodecError>> = input.frames(stream.Lines {});
+    var count = 0;
+    var empty = 0;
+    var texts: Vec<string> = Vec.new();
+    for item in frames {
+        let text = item.expect("frame");
+        count += 1;
+        if text.is_empty() {
+            empty += 1;
+        } else {
+            texts.push(text);
+        }
+    }
+    println(f"{count} frames, {empty} empty");
+    println(texts.join("|"));
+}

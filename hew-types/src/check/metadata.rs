@@ -132,7 +132,16 @@ impl Checker {
                 }
             }
             Err(reason) => {
-                self.report_error(TypeErrorKind::MetaSchema, &decl.ty.1, reason);
+                if reason.starts_with(crate::service_contract::AMBIGUOUS_NAME) {
+                    self.report_error_with_suggestions(
+                        TypeErrorKind::MetaSchema,
+                        &decl.ty.1,
+                        reason,
+                        vec![crate::service_contract::AMBIGUOUS_NAME_HELP.to_owned()],
+                    );
+                } else {
+                    self.report_error(TypeErrorKind::MetaSchema, &decl.ty.1, reason);
+                }
                 self.failed_constants.insert(id);
             }
         }

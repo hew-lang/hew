@@ -276,6 +276,7 @@ pub(super) fn reserve_identity_claim(
                 Commit::Initiator(order) => order,
             },
             superseding: None,
+            predecessor: None,
         };
         // A peer back at the session this node buried is admitted to refute
         // the burial over SWIM, and is published only once it has.
@@ -346,6 +347,10 @@ pub(super) fn reserve_identity_claim(
             superseding: existing
                 .carrier()
                 .filter(|_| existing.session_incarnation == session_incarnation),
+            predecessor: existing
+                .state
+                .holds_connection()
+                .then_some((existing.conn_id, existing.publication_token)),
             ..claim
         };
         let superseded = map.insert(node_id, claim);
@@ -398,9 +403,15 @@ pub(super) fn replacing_owner(
     }
 }
 
-/// Abort a reservation on install failure. If
-/// `claims[node_id]` is still our exact `Reserved` claim, restore the superseded
-/// claim (if any) or remove it, then wake any waiter.
+/// Abort a reservation that will not publish. If `claims[node_id]` is still
+/// our exact `Reserved` claim, restore the superseded claim (if any) or remove
+/// it, then wake any waiter.
+///
+/// A replaced connection that dropped while this reservation was in flight
+/// found no claim of its own to retire. Its claim comes back retired, keeping
+/// its session as the replay fence, so a seed or reconnect supervisor dials a
+/// successor instead of waiting on a connection that is gone; what the
+/// publication owned settles here, as its own retirement would have.
 pub(super) fn abort_identity_claim(
     mgr: &HewConnMgr,
     node_id: NodeId,
@@ -410,13 +421,24 @@ pub(super) fn abort_identity_claim(
 ) {
     let (lock, condvar) = &mgr.claims;
     let mut map = lock.lock_or_recover();
+    let mut lost = None;
     if let Some(current) = map.get(&node_id) {
         if current.state == ClaimState::Reserved
             && current.conn_id == conn_id
             && current.publication_token == publication_token
         {
             match superseded {
-                Some(prev) => {
+                Some(mut prev) => {
+                    if prev.state.holds_connection()
+                        && current.predecessor != Some((prev.conn_id, prev.publication_token))
+                    {
+                        prev.state = ClaimState::Retired;
+                        lost = Some((
+                            prev.route_slot,
+                            prev.session_incarnation,
+                            prev.publication_token,
+                        ));
+                    }
                     map.insert(node_id, prev);
                 }
                 None => {
@@ -427,6 +449,9 @@ pub(super) fn abort_identity_claim(
     }
     drop(map);
     condvar.notify_all();
+    if let Some((route_slot, session_incarnation, token)) = lost {
+        settle_retired_publication(mgr, node_id, route_slot, session_incarnation, token);
+    }
 }
 
 /// Transition our reservation `Reserved → Published`.
@@ -496,11 +521,13 @@ fn notify_claim(mgr: &HewConnMgr, result: Option<bool>) -> bool {
     result.is_some()
 }
 
-/// Retire our published claim. Removes `claims[node_id]`
+/// Retire our published claim. Marks `claims[node_id]` retired
 /// iff it exactly matches this connection's `(conn_id, publication_token)`,
 /// then wakes any waiter. Returns `true` iff this connection was the exact owner
 /// (drives the real route removal / `MonitorLost` fan-out). A non-matching /
-/// superseded connection removes nothing and reports "not owner".
+/// superseded connection removes nothing and reports "not owner"; when the
+/// claim is a reservation replacing this connection, it records that the
+/// connection is gone, so an abort cannot restore it as connected.
 pub(super) fn retire_identity_claim(
     mgr: &HewConnMgr,
     node_id: NodeId,
@@ -509,12 +536,15 @@ pub(super) fn retire_identity_claim(
 ) -> bool {
     let (lock, condvar) = &mgr.claims;
     let mut map = lock.lock_or_recover();
-    let is_owner = map
-        .get(&node_id)
-        .is_some_and(|c| c.conn_id == conn_id && c.publication_token == publication_token);
-    if is_owner {
-        if let Some(claim) = map.get_mut(&node_id) {
+    let mut is_owner = false;
+    if let Some(claim) = map.get_mut(&node_id) {
+        if claim.conn_id == conn_id && claim.publication_token == publication_token {
             claim.state = ClaimState::Retired;
+            is_owner = true;
+        } else if claim.state == ClaimState::Reserved
+            && claim.predecessor == Some((conn_id, publication_token))
+        {
+            claim.predecessor = None;
         }
     }
     drop(map);
@@ -1259,6 +1289,22 @@ pub(super) fn retire_identity_connection_publication(
     if !is_owner {
         return;
     }
+    #[cfg(test)]
+    {
+        let origin = mgr
+            .claims
+            .0
+            .lock_or_recover()
+            .get(&peer_identity)
+            .map(|claim| claim.origin);
+        if let Some(origin) = origin {
+            super::admission_script::reach(
+                mgr,
+                super::admission_script::Point::Retired(conn_id),
+                origin,
+            );
+        }
+    }
 
     {
         let _publication = publication_sync.lock_or_recover();
@@ -1274,6 +1320,24 @@ pub(super) fn retire_identity_connection_publication(
             };
         }
     }
+    settle_retired_publication(
+        mgr,
+        peer_identity,
+        peer_route_slot,
+        peer_session_incarnation,
+        publication_token,
+    );
+}
+
+/// Settle the membership and observations of a publication whose claim has
+/// retired with no successor taking it over.
+fn settle_retired_publication(
+    mgr: &HewConnMgr,
+    peer_identity: NodeId,
+    peer_route_slot: u16,
+    peer_session_incarnation: u32,
+    publication_token: u64,
+) {
     if !mgr.cluster.is_null() {
         // SAFETY: pointer validity is checked by the callee.
         let _ = unsafe {
@@ -1289,7 +1353,10 @@ pub(super) fn retire_identity_connection_publication(
     // detector still counts the peer live at this session, hold the
     // observations this publication owns until the peer comes back or is
     // ruled DEAD (HEW-DIST-SPEC §9). The second check catches a ruling that
-    // landed before the hold, which then found nothing to settle.
+    // landed before the hold, which then found nothing to settle. A
+    // same-session successor that published before the hold resumed only
+    // what was held then, so it takes these over here; one that publishes
+    // later resumes them itself.
     let suspicion = || {
         // SAFETY: the cluster is owned by the live manager.
         !mgr.cluster.is_null()
@@ -1304,6 +1371,19 @@ pub(super) fn retire_identity_connection_publication(
         );
         if !suspicion() {
             crate::hew_node::settle_held_observations(peer_identity, peer_session_incarnation);
+        } else if let Some((conn_id, successor)) = published_successor(
+            mgr,
+            peer_identity,
+            peer_session_incarnation,
+            publication_token,
+        ) {
+            crate::hew_node::resume_held_observations(
+                mgr,
+                peer_identity,
+                peer_session_incarnation,
+                conn_id,
+                successor,
+            );
         }
         return;
     }
@@ -1317,6 +1397,26 @@ pub(super) fn retire_identity_connection_publication(
         publication_token,
     );
     crate::hew_node::settle_held_observations(peer_identity, peer_session_incarnation);
+}
+
+/// The connection, as `(conn_id, publication_token)`, that published `peer`
+/// at `session` after the publication `own_token` retired.
+fn published_successor(
+    mgr: &HewConnMgr,
+    peer: NodeId,
+    session: u32,
+    own_token: u64,
+) -> Option<(c_int, u64)> {
+    mgr.claims
+        .0
+        .lock_or_recover()
+        .get(&peer)
+        .filter(|claim| {
+            claim.state == ClaimState::Published
+                && claim.session_incarnation == session
+                && claim.publication_token != own_token
+        })
+        .map(|claim| (claim.conn_id, claim.publication_token))
 }
 
 #[cfg(test)]
@@ -1375,4 +1475,63 @@ pub(crate) fn peer_connection_view(mgr: &HewConnMgr, peer: NodeId) -> PeerConnec
         }),
         owner,
     }
+}
+
+/// Install a connection to `peer` at `session` on its own `transport` and
+/// publish its claim, standing in for a fully admitted peer that answers
+/// however a test needs. It copies the lookup features of the connection
+/// already installed as `like`. Returns its publication token.
+#[cfg(test)]
+pub(crate) fn install_published_peer_for_test(
+    mgr: &HewConnMgr,
+    conn_id: c_int,
+    peer: crate::envelope::NodeSessionIdentity,
+    route_slot: u16,
+    like: c_int,
+    transport: *mut crate::transport::HewTransport,
+) -> u64 {
+    let token = next_publication_token(mgr).expect("the publication token space is not exhausted");
+    let feature_flags = mgr.connections.access(|connections| {
+        connections
+            .iter()
+            .find(|connection| connection.conn_id == like)
+            .map(|connection| connection.peer_feature_flags)
+            .expect("template connection installed")
+    });
+    let mut actor = super::ConnectionActor::new(
+        conn_id,
+        Arc::new(super::channel::ChannelProtection::test_transport()),
+    );
+    actor.transport = super::ConnectionTransport::borrowed(transport);
+    actor.peer_node_id = route_slot;
+    actor.peer_identity = Some(peer.node_id);
+    actor.peer_session_incarnation = peer.session_incarnation;
+    actor.peer_feature_flags = feature_flags;
+    actor.publication_token = token;
+    actor
+        .state
+        .store(super::CONN_STATE_ACTIVE, Ordering::Release);
+    // SAFETY: hew_now_ms has no preconditions.
+    let now = unsafe { crate::clock::hew_now_ms() };
+    actor.last_activity_ms.store(now, Ordering::Release);
+    mgr.connections
+        .access(|connections| connections.push(actor));
+    mgr.claims.0.lock_or_recover().insert(
+        peer.node_id,
+        LiveClaim {
+            credential: None,
+            route_slot,
+            session_incarnation: peer.session_incarnation,
+            conn_id,
+            publication_token: token,
+            state: ClaimState::Published,
+            origin: ConnectionOrigin::Dialled,
+            published_at: 0,
+            commit_order: 0,
+            superseding: None,
+            predecessor: None,
+        },
+    );
+    mgr.claims.1.notify_all();
+    token
 }

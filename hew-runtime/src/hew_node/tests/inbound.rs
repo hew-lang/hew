@@ -388,6 +388,75 @@ fn node_stop_drains_inbound_ask_active() {
     crate::registry::hew_registry_clear();
 }
 
+/// `Node.shutdown()` drains accepted requests, so the reply of one that
+/// finishes during the drain reaches its caller.
+#[test]
+fn api_shutdown_sends_the_reply_of_a_request_that_finishes_while_it_drains() {
+    let _guard = crate::runtime_test_guard();
+    let (client, _, mut server, port) = start_authorized_tcp_pair(355, 356);
+    let address = CString::new(format!("127.0.0.1:{port}")).unwrap();
+    connect_started_nodes(&client, &server, &address);
+    // SAFETY: both nodes are live; shutdown takes over the server's allocation.
+    let (client_manager, server_manager, client_id, server_id) = unsafe {
+        (*server.as_ptr()).api_owned = true;
+        (
+            &*(*client.as_ptr()).conn_mgr,
+            (*server.as_ptr()).conn_mgr,
+            (*client.as_ptr()).auth.node_identity().unwrap(),
+            (*server.as_ptr()).auth.node_identity().unwrap(),
+        )
+    };
+    with_current_node(|current| *current = server.as_ptr() as usize);
+    server.0 = ptr::null_mut();
+    let asked = connection::claim_send_by_identity(client_manager, server_id, None).unwrap();
+    let (request, reply) = reply_table().register_with_waker(
+        ConnectionKey::new(client_manager, asked.connection_id()),
+        None,
+        PendingReplyKind::Ask(asked.publication_token),
+    );
+    drop(asked);
+    // SAFETY: the server's manager lives until the drain below completes.
+    let (publication, active, closed) = unsafe {
+        (
+            connection::claim_send_by_identity(&*server_manager, client_id, None)
+                .unwrap()
+                .publication_token,
+            connection::hew_connmgr_inbound_ask_active(server_manager).unwrap(),
+            connection::hew_connmgr_inbound_spawn_closed_flag(server_manager).unwrap(),
+        )
+    };
+
+    active.fetch_add(1, Ordering::SeqCst);
+    // SAFETY: the API owns the current node installed above.
+    let shutdown = thread::spawn(|| unsafe { hew_node_api_shutdown() });
+    poll_until(|_| {
+        thread::yield_now();
+        closed.load(Ordering::SeqCst)
+    });
+    send_reply_envelope(
+        355,
+        request,
+        publication,
+        b"finished",
+        server_manager,
+        &AtomicBool::new(false),
+    );
+    active.fetch_sub(1, Ordering::SeqCst);
+
+    assert_eq!(shutdown.join().unwrap(), 0);
+    let outcome = reply
+        .cond
+        .wait_while(reply.outcome.lock().unwrap(), |outcome| outcome.is_none())
+        .unwrap()
+        .take()
+        .unwrap();
+    assert_eq!(outcome.status, ReplyStatus::Success);
+    assert_eq!(outcome.data, b"finished");
+    with_current_node_read(|current| assert_eq!(*current, 0));
+    // SAFETY: the client is still live.
+    unsafe { assert_eq!(hew_node_stop(client.as_ptr()), 0) };
+}
+
 #[test]
 fn node_stop_waits_to_free_connmgr_until_inbound_ask_error_worker_drains() {
     struct HookResetGuard;
@@ -840,6 +909,13 @@ fn assert_metadata_refusal(
     manager: &connection::HewConnMgr,
     route: impl Fn(crate::call_metadata::DeliveryContext),
 ) {
+    // An admitted request would stay active, because no worker serves it.
+    let refused = || {
+        poll_until(|_| {
+            thread::yield_now();
+            manager.inbound_ask_active.load(Ordering::Acquire) == 0
+        });
+    };
     crate::call_metadata::register_i64_fixture(1, 2);
     let mut mismatch = crate::call_metadata::fixture(7);
     mismatch.metadata =
@@ -850,7 +926,7 @@ fn assert_metadata_refusal(
         }])
         .unwrap();
     route(mismatch);
-    assert_eq!(manager.inbound_ask_active.load(Ordering::Acquire), 0);
+    refused();
     // Well-formed CBOR text, with the right declaration and fingerprint,
     // still cannot be decoded as the registered integer.
     let mut wrong_value = crate::call_metadata::fixture(7);
@@ -862,11 +938,7 @@ fn assert_metadata_refusal(
         }])
         .unwrap();
     route(wrong_value);
-    assert_eq!(
-        manager.inbound_ask_active.load(Ordering::Acquire),
-        0,
-        "a malformed metadata value reached inbound admission"
-    );
+    refused();
 }
 
 #[test]
@@ -1676,6 +1748,122 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
         hew_actor_handle_release(token);
         hew_actor_handle_release(same);
         hew_actor_handle_release(other);
+        crate::actor::hew_actor_free(watcher);
+        crate::actor::hew_actor_free(target);
+        assert_eq!(hew_node_stop(server.as_ptr()), 0);
+        assert_eq!(hew_node_stop(client.as_ptr()), 0);
+    }
+}
+
+/// A close that overtakes the setup a returned session sends again must not
+/// leave the peer with a watcher that nothing retracts.
+#[test]
+fn a_closed_monitor_is_not_registered_again_when_its_session_returns() {
+    close_overtakes_repeated_setup(false);
+}
+
+#[test]
+fn a_closed_link_is_not_registered_again_when_its_session_returns() {
+    close_overtakes_repeated_setup(true);
+}
+
+fn close_overtakes_repeated_setup(link: bool) {
+    use crate::lifetime::local_handles::{
+        hew_actor_handle_release, register_current_imported_actor,
+    };
+    let _guard = crate::runtime_test_guard();
+    let _scheduler = init_real_scheduler();
+    let (client, _, server, port) = start_authorized_tcp_pair(375, 376);
+    crate::pid::hew_pid_set_local_node(376);
+    let target = spawn_remote_test_actor(noop_dispatch);
+    inbound_test_codec(noop_dispatch, 0);
+    crate::pid::hew_pid_set_local_node(375);
+    let watcher = spawn_remote_test_actor(noop_dispatch);
+    let address = CString::new(format!("127.0.0.1:{port}")).unwrap();
+    // SAFETY: both nodes and actor allocations remain live through the monitor.
+    unsafe {
+        connect_started_nodes(&client, &server, &address);
+        let client_manager = &*(*client.as_ptr()).conn_mgr;
+        let server_manager = &*(*server.as_ptr()).conn_mgr;
+        let client_identity = (*client.as_ptr()).auth.node_identity().unwrap();
+        let claim =
+            connection::claim_send_by_identity(server_manager, client_identity, None).unwrap();
+        let location = connection::local_location_for_actor(server_manager, (*target).id).unwrap();
+        let (export, offer) = server_manager
+            .service_exports
+            .export(
+                claim.peer_session(),
+                1,
+                location,
+                super::service_contract("tests.Counter.handle"),
+            )
+            .unwrap();
+        drop(claim);
+        let token = register_current_imported_actor(service_api::ImportedService::from_offer(
+            Arc::downgrade(&client_manager.service_exports),
+            offer,
+        ))
+        .unwrap();
+        let (readiness, waker) = crate::wake::blocking::Readiness::new();
+        let mut context = crate::execution_context::HewExecutionContext {
+            actor: watcher,
+            actor_id: (*watcher).id,
+            ..Default::default()
+        };
+        let previous = crate::execution_context::set_current_context(&raw mut context);
+        let monitor = crate::actor_observe::hew_native_actor_observe_new(
+            token,
+            u8::from(link),
+            waker.descriptor(),
+        );
+        await_observation_setup(monitor, &readiness);
+        let mut monitor_id = 0;
+        assert_eq!(
+            crate::actor_observe::hew_native_actor_observe_take(monitor, &raw mut monitor_id),
+            0
+        );
+        crate::actor_observe::hew_native_actor_observe_free(monitor);
+
+        let rt = crate::runtime::rt_current();
+        let monitors = &rt.monitors;
+        // A link's peer watches this end in turn.
+        assert_eq!(monitors.remote_watcher_count(), 1 + usize::from(link));
+        let to_server =
+            connection::claim_send_by_identity(client_manager, location.node(), None).unwrap();
+        let (connection, publication) = (to_server.connection_id(), to_server.publication_token);
+        drop(to_server);
+        // Stand the monitor on an earlier publication of the session that
+        // dropped and is held, then resume it onto the live one.
+        let (node, session, dropped) = (location.node(), location.incarnation(), !publication);
+        monitors.hold_owner(node, session, publication);
+        assert_eq!(monitors.resume_held_owner(node, session, dropped).len(), 1);
+        monitors.hold_owner(node, session, dropped);
+        let resumed = monitors.resume_held_owner(node, session, publication);
+        assert_eq!(resumed.len(), 1);
+        if link {
+            crate::link::hew_native_actor_unlink(token);
+        } else {
+            crate::monitor::hew_actor_demonitor(monitor_id);
+        }
+        let _ = crate::execution_context::set_current_context(previous);
+        wait_for("the peer to drop the closed observation", || {
+            monitors.remote_watcher_count() == 0
+        });
+        for observation in resumed {
+            monitor_link::resume_observation(
+                (*client.as_ptr()).conn_mgr,
+                connection,
+                publication,
+                observation,
+            );
+        }
+        wait_for("the repeated setup to settle", || {
+            reply_table().pending.lock_or_recover().is_empty()
+        });
+        assert_eq!(monitors.remote_watcher_count(), 0);
+
+        drop(export);
+        hew_actor_handle_release(token);
         crate::actor::hew_actor_free(watcher);
         crate::actor::hew_actor_free(target);
         assert_eq!(hew_node_stop(server.as_ptr()), 0);

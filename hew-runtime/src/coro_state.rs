@@ -60,6 +60,18 @@ struct InvocationRare {
     construction: Option<std::sync::Arc<Construction>>,
     /// Only the construction root restores the stage of its spawning caller.
     spawning_stage: Option<crate::actor_caller::DeliveryStage>,
+    /// The supervisor adoption this invocation's actor waits for.
+    adoption: Option<Adoption>,
+}
+
+/// Where an invocation stands toward a supervisor that adopts its actor.
+#[derive(Debug)]
+enum Adoption {
+    /// A member start: the one actor it constructs is the member.
+    Awaited(std::sync::Arc<crate::actor::AdoptionHold>),
+    /// That member's construction: publication leaves its first turn to the
+    /// adopting supervisor.
+    Held(std::sync::Arc<crate::actor::AdoptionHold>),
 }
 
 /// Owned only at an execution or lexical cancellation boundary. Ordinary calls
@@ -128,6 +140,20 @@ impl InvocationContext {
             self.rare.get_or_insert_with(Box::default).construction = Some(construction);
         } else if let Some(rare) = &mut self.rare {
             rare.construction = None;
+        }
+    }
+
+    /// Leave the first turn of the one actor this invocation constructs to
+    /// the supervisor that adopts it.
+    pub(crate) fn await_adoption(&mut self, hold: std::sync::Arc<crate::actor::AdoptionHold>) {
+        self.rare.get_or_insert_with(Box::default).adoption = Some(Adoption::Awaited(hold));
+    }
+
+    /// The hold a publication from this construction leaves its actor under.
+    pub(crate) fn adoption_hold(&self) -> Option<&std::sync::Arc<crate::actor::AdoptionHold>> {
+        match self.rare.as_ref()?.adoption.as_ref()? {
+            Adoption::Held(hold) => Some(hold),
+            Adoption::Awaited(_) => None,
         }
     }
 
@@ -604,6 +630,17 @@ pub unsafe extern "C" fn hew_coro_state_init_construction(
         context.rare.get_or_insert_with(Box::default).spawning_stage = Some(stage);
     }
     context.set_construction(Some(construction));
+    // A member start constructs its member and nothing else. An actor that
+    // the member's own `init` spawns is constructed from this context, which
+    // holds, and so awaits nobody.
+    if let Some(Adoption::Awaited(hold)) = execution.rare.as_ref().and_then(|r| r.adoption.as_ref())
+    {
+        // Whatever the start published before this construction was for an
+        // argument, which this construction's `init` may wait on.
+        hold.release();
+        context.rare.get_or_insert_with(Box::default).adoption =
+            Some(Adoption::Held(std::sync::Arc::clone(hold)));
+    }
     context.resumed_by_operation = execution.resumed_by_operation;
     context.actor_message_type = execution.actor_message_type;
     context.set_actor_link_target(execution.actor_link_target());

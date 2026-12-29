@@ -1,0 +1,17 @@
+// The cycle's earliest-declared member reports it. `X` only extends the
+// cycle; `A` is declared before `B`, so the error names `A → B → A` at `A`.
+trait X: B {}
+trait A: B {}
+trait B: A {}
+
+// One error for each group of traits that reach each other, however many
+// edges close a cycle in it.
+trait P: Q + R {}
+trait Q: R {}
+trait R: P {}
+
+trait M: N {}
+trait N: M + O {}
+trait O: N {}
+
+fn main() {}

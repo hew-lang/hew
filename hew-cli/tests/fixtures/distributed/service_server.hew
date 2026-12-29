@@ -275,6 +275,43 @@ actor Exchange {
     }
 }
 
+// The client numbers both fields and both variants the other way round.
+#[wire]
+type Pair {
+    first: string @2;
+    second: string @1;
+}
+
+#[wire]
+enum Level {
+    Low @1;
+    High @0;
+}
+
+actor PairProbe {
+    var calls: i64 = 0;
+    #[wire]
+    receive fn pair(value: Pair) -> string {
+        calls += 1;
+        value.first
+    }
+    receive fn count() -> i64 {
+        calls
+    }
+}
+
+actor LevelProbe {
+    var calls: i64 = 0;
+    #[wire]
+    receive fn level(value: Level) -> i64 {
+        calls += 1;
+        0
+    }
+    receive fn count() -> i64 {
+        calls
+    }
+}
+
 fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
     let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
@@ -335,6 +372,20 @@ fn main() {
         assert(required.read().expect("V3") == 37);
         incompatible.close();
         compatible.close();
+    } else if scenario == "swapped_lookup" || scenario == "swapped_offer" {
+        if scenario == "swapped_lookup" {
+            let probe = spawn PairProbe;
+            let publication = Node.publish("swap", probe, visibility: .Cluster).expect("publish");
+            wait_done(kx);
+            publication.close();
+            assert(probe.count().expect("dispatches") == 0);
+        } else {
+            let probe = spawn LevelProbe;
+            let grant = peer.export(probe).expect("offer probe");
+            wait_done(kx);
+            grant.close();
+            assert(probe.count().expect("dispatches") == 0);
+        }
     } else if scenario == "Reverse" {
         let target = spawn ReverseLedger;
         let grant = peer.export(target).expect("offer ledger");

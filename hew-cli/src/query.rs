@@ -141,34 +141,53 @@ fn definition(args: &PositionArgs) -> Result<(), Failure> {
 
 fn references(args: &PositionArgs) -> Result<(), Failure> {
     let (session, cursor) = open(args)?;
-    let places = session.references(&cursor).map_err(outside)?;
+    let found = session.references(&cursor).map_err(outside)?;
     answer(
         args,
         &session,
         &cursor,
         "refs",
-        json!({ "references": shown(&places) }),
-        || place_lines(&places),
+        json!({
+            "references": shown(&found.places),
+            "unresolved": shown(&found.unresolved),
+        }),
+        || place_lines(&found.places),
     );
+    if !args.format.is_json() {
+        note_unresolved(&found.unresolved, "use it");
+    }
     Ok(())
 }
 
 fn calls(args: &PositionArgs) -> Result<(), Failure> {
     let (session, cursor) = open(args)?;
     let calls = session.calls(&cursor).map_err(outside)?;
+    let unresolved = calls
+        .as_ref()
+        .map_or(&[][..], |calls| calls.unresolved.as_slice());
     answer(
         args,
         &session,
         &cursor,
         "calls",
-        json!({ "function": shown(&calls) }),
+        json!({
+            "function": shown(&calls),
+            "unresolved": shown(&unresolved),
+        }),
         || {
             let calls = calls.as_ref()?;
             let mut out = format!("{}  {}\n", at(&calls.place), calls.name);
-            for (title, peers) in [("Callers", &calls.callers), ("Callees", &calls.callees)] {
+            for (title, peers, unsure) in [
+                ("Callers", &calls.callers, !unresolved.is_empty()),
+                ("Callees", &calls.callees, false),
+            ] {
                 let _ = writeln!(out, "\n{title}");
                 if peers.is_empty() {
-                    out.push_str("  none\n");
+                    out.push_str(if unsure {
+                        "  none that the compiler can confirm\n"
+                    } else {
+                        "  none\n"
+                    });
                 }
                 for peer in peers {
                     write_peer(&mut out, peer);
@@ -177,7 +196,22 @@ fn calls(args: &PositionArgs) -> Result<(), Failure> {
             Some(out)
         },
     );
+    if !args.format.is_json() {
+        note_unresolved(unresolved, "call it");
+    }
     Ok(())
+}
+
+/// Say which places an answer leaves out because the compiler cannot tell what
+/// they do.
+fn note_unresolved(places: &[Place], action: &str) {
+    if let Some(lines) = place_lines(places) {
+        let (count, plural) = (places.len(), if places.len() == 1 { "" } else { "s" });
+        eprint!(
+            "note: this answer can be incomplete: {count} more place{plural} could {action}, but \
+             the compiler cannot confirm it\n{lines}"
+        );
+    }
 }
 
 fn write_peer(out: &mut String, peer: &CallPeer) {

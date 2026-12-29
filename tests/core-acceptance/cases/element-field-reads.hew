@@ -1,0 +1,79 @@
+// Reading a field of `a[i]` or `m[k]`, or calling a borrowing method on it,
+// copies no element, so an authored `Clone` does not run, however many
+// other reads and writes the body has. Binding the element copies it once.
+
+type Token {
+    id: i64;
+}
+
+impl Clone for Token {
+    fn clone(self) -> Token {
+        println(f"clone {self.id}");
+        Token { id: self.id + 100 }
+    }
+}
+
+impl Token {
+    fn plus(self, n: i64) -> i64 {
+        self.id + n
+    }
+}
+
+type Pair {
+    token: Token;
+    n: i64;
+}
+
+fn bound_returned(tokens: Vec<Token>) -> Token {
+    let x = tokens[0];
+    x
+}
+
+fn main() {
+    let tokens = [Token { id: 1 }, Token { id: 2 }];
+    var by_name: HashMap<string, Token> = HashMap.new();
+    by_name.insert("k", Token { id: 3 });
+    let pairs = [Pair { token: Token { id: 4 }, n: 5 }];
+    let fixed: [Token; 1] = [Token { id: 6 }];
+    println(f"element field {tokens[0].id}");
+    println(f"map value field {by_name["k"].id}");
+    println(f"nested field {pairs[0].token.id}");
+    println(f"element method {tokens[1].plus(0)}");
+    println(f"array field {fixed[0].id}");
+    let x = tokens[0];
+    println(f"bound read {x.id}");
+    var store: Vec<Token> = Vec.new();
+    let y = tokens[1];
+    store.push(y);
+    println(f"bound stored {store[0].id}");
+    println(f"bound returned {bound_returned(tokens).id}");
+
+    // Many reads around one write give the same counts.
+    var many = [Token { id: 7 }, Token { id: 8 }];
+    var total = 0;
+    total += many[0].id;
+    total += many[1].id;
+    total += many[0].plus(1);
+    total += many[1].plus(1);
+    total += many[0].id;
+    total += many[1].id;
+    total += many[0].plus(1);
+    total += many[1].plus(1);
+    total += many[0].id;
+    total += many[1].id;
+    many.push(Token { id: 9 });
+    total += many[2].id;
+    total += many[0].plus(1);
+    total += many[1].plus(1);
+    total += many[2].plus(1);
+    total += many[0].id;
+    total += many[1].id;
+    total += many[2].id;
+    total += many[0].plus(1);
+    total += many[1].plus(1);
+    total += many[2].plus(1);
+    many[0] = Token { id: 10 };
+    total += many[0].id;
+    println(f"many reads {total}");
+    println(f"end {tokens.len() + by_name.len() + pairs.len() + store.len() + many.len()}");
+}

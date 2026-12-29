@@ -1,0 +1,69 @@
+// Where a resource closes. Each line names a shape and the strong count seen
+// inside; `close` lines show when the resource closed.
+
+#[resource]
+type File {
+    id: i64;
+}
+
+impl File {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+type Holder {
+    f: Rc<File>;
+}
+
+fn keep(h: Holder) -> Holder {
+    h
+}
+
+fn report(label: string, weak: Weak<File>) {
+    match weak.upgrade() {
+        .Some(r) => println(f"{label} after: alive {r.strong_count()}"),
+        .None => println(f"{label} after: gone"),
+    }
+}
+
+fn main() {
+    // A copy of a record that holds an `Rc` stays a holder until its scope
+    // ends, however the copy is made.
+    let a = Holder { f: Rc.new(File { id: 1 }) };
+    let weak_a = a.f.downgrade();
+    {
+        let b = a;
+        println(f"bind count {b.f.strong_count()}");
+    };
+    report("bind", weak_a.clone());
+    let p = Holder { f: Rc.new(File { id: 2 }) };
+    let weak_p = p.f.downgrade();
+    {
+        let q = keep(p);
+        println(f"pass count {q.f.strong_count()}");
+    };
+    report("pass", weak_p.clone());
+    let d = Holder { f: Rc.new(File { id: 4 }) };
+    let weak_d = d.f.downgrade();
+    {
+        let e = Holder { ..d };
+        println(f"spread count {e.f.strong_count()}");
+    };
+    report("spread", weak_d.clone());
+    let g = (Rc.new(File { id: 5 }), 7);
+    let weak_g = g.0.downgrade();
+    {
+        let h = g;
+        println(f"tuple count {h.0.strong_count()} {h.1}");
+    };
+    report("tuple", weak_g.clone());
+    let items = [Holder { f: Rc.new(File { id: 6 }) }];
+    let weak_i = items[0].f.downgrade();
+    {
+        let first = items[0];
+        println(f"element count {first.f.strong_count()}");
+    };
+    report("element", weak_i.clone());
+    println("end");
+}

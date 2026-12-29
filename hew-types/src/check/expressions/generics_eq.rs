@@ -1424,6 +1424,9 @@ impl Checker {
             GenericRequirementKind::Service(operation) => {
                 self.check_service_contract(concrete, *operation, span, service)?
             }
+            GenericRequirementKind::StructuralRender => {
+                self.instance_render_error(requirement, concrete, span, pending)?
+            }
             GenericRequirementKind::Supertrait {
                 declaring,
                 supertrait,
@@ -1457,6 +1460,29 @@ impl Checker {
         };
         error.source_module.clone_from(module);
         Some(error)
+    }
+
+    /// The refusal of an instance that renders `concrete` with `:?` where a
+    /// part of it has no structural rendering.
+    fn instance_render_error(
+        &mut self,
+        requirement: &GenericRequirement,
+        concrete: &Ty,
+        span: &Span,
+        pending: Option<&PendingInstantiation>,
+    ) -> Option<TypeError> {
+        let error = self.structural_render_error(concrete, span)?;
+        Some(match pending {
+            Some(_) => error.with_note_source(
+                requirement.span.clone(),
+                format!(
+                    "this instantiation renders a `{}` here",
+                    concrete.user_facing()
+                ),
+                requirement.source_module.clone(),
+            ),
+            None => error,
+        })
     }
 
     /// The refusal for an instance whose closure can run again but would leave
@@ -1863,6 +1889,7 @@ impl Checker {
             }
             GenericRequirementKind::ElementCopy { .. } => self.instance_lacks_copy(&concrete),
             GenericRequirementKind::Clone => !self.instance_is_clone(&concrete),
+            GenericRequirementKind::StructuralRender => !self.renders_structurally(&concrete),
             GenericRequirementKind::ResourceClose => {
                 !self.resource_close_instances(&concrete).is_empty()
             }
@@ -2413,7 +2440,9 @@ impl Checker {
         let mut relevant = HashMap::new();
         // One bound settles every copy a call owes for a type, so a call
         // reports the first operation that lacks it.
-        let mut refused_copies: HashSet<(Span, Option<String>, Ty)> = HashSet::new();
+        // A call refuses each type once for a copy and once for a rendering,
+        // however many places in the callee demand it.
+        let mut refused: HashSet<(bool, Span, Option<String>, Ty)> = HashSet::new();
         let mut visited: HashSet<(GenericInstantiation, bool, Span, Option<String>)> =
             HashSet::new();
         for root in roots {
@@ -2467,15 +2496,19 @@ impl Checker {
                         service,
                         Some(&pending),
                     ) {
-                        let repeated = matches!(
-                            requirement.kind,
-                            GenericRequirementKind::ElementCopy { .. }
-                                | GenericRequirementKind::Clone
-                        ) && !refused_copies.insert((
-                            pending.report_span.clone(),
-                            pending.report_module.clone(),
-                            concrete.clone(),
-                        ));
+                        let render = requirement.kind == GenericRequirementKind::StructuralRender;
+                        let repeated = (render
+                            || matches!(
+                                requirement.kind,
+                                GenericRequirementKind::ElementCopy { .. }
+                                    | GenericRequirementKind::Clone
+                            ))
+                            && !refused.insert((
+                                render,
+                                pending.report_span.clone(),
+                                pending.report_module.clone(),
+                                concrete.clone(),
+                            ));
                         if !repeated {
                             new_errors.push(error);
                         }

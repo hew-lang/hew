@@ -131,7 +131,8 @@ published Hew release; nothing here pushes into them.
   `@hew-lang/tree-sitter-hew` to npmjs by trusted publishing behind its `npm`
   environment.
 - **homebrew-hew**: driven by `publish-homebrew` above; `update-formula.yml`
-  downloads the release archives and commits the formulae.
+  downloads the release archives and commits the formulae: `hew-next` for a
+  candidate, and `hew` and `hew-stable` too for a final release.
 - **playground-client and playground-sandbox**: publish their package archives
   as immutable GitHub Release assets, with checksum sidecars. The sandbox
   wrapper pins its compiler and VM dependencies; publish a matching wrapper
@@ -285,6 +286,41 @@ commit. Preserve a completed check's evidence while its inputs remain unchanged.
       `docs/syntax-data.json`, the intended changelog record, and
       `docs/releases/vX.Y.Z.md` all name the candidate that will be tagged
 
+## Fix branches: main stays open during a release
+
+Once a minor release has a published candidate, `main` moves on to the next
+minor and the release finishes on its own branch.
+
+1. Fold first. One pull request to `main` moves the `[Unreleased]` entries in
+   `CHANGELOG.md` under the next candidate's heading (for example
+   `## [0.15.0-rc2]`) and leaves an empty `[Unreleased]` for the next minor.
+   `BREAKING.md` entries already go straight into `## Hew X.Y.0`.
+2. Cut `vX.Y.Z-fixes` from that commit. Don't name it `release/**` or
+   `release-*`: every push to those runs the release gate, the release dry run
+   and complete CI.
+3. Fixes for the release open against `vX.Y.Z-fixes`, and their changelog
+   entries go under the candidate's heading. The branch has no protection, so
+   merge only with a clean review and green complete CI on the exact head,
+   through `gh api -X PUT repos/hew-lang/hew/pulls/N/merge -f sha=<head>
+-f merge_method=squash`. Don't arm auto-merge there. After each merge, run
+   `gh workflow run ci.yml --ref vX.Y.Z-fixes` and treat a failure as a red
+   `main`: fix or revert it first.
+4. Bring the fixes back to `main` with a pull request from `vX.Y.Z-fixes`,
+   merged with a merge commit, never squashed, whenever it is convenient and
+   once more at the final. Nothing comes from `main` into the branch, except a
+   named fix taken by cherry-pick. `main` itself only has to be green when a
+   release is cut from it.
+5. Nightlies on `main` no longer cover the candidate. Run them on the
+   candidate commit:
+
+   ```bash
+   for wf in nightly-sanitizers nightly-macos-windows nightly-extras freebsd formal-verification; do
+     gh workflow run "$wf.yml" --ref vX.Y.Z-fixes
+   done
+   ```
+
+6. Each candidate is cut from the branch as `release/vX.Y.Z-rcN` (Phase 3).
+
 ## Phase 1 — Assemble the candidate
 
 ```bash
@@ -412,14 +448,14 @@ and tests each packaged SDK. `.github/workflows/ci.yml` runs its complete
 suite, which qualifies Linux x86-64. `.github/workflows/release-gate.yml`
 checks the release identity and `make release-checks`, then runs:
 
-| Target / job    | Build scope                             | Test scope                                                         |
-| --------------- | --------------------------------------- | ------------------------------------------------------------------ |
-| Linux aarch64   | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                        |
-| macOS arm64     | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                        |
-| Windows x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance, installer, debugger   |
-| FreeBSD x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, acceptance, Hew suites                      |
-| FreeBSD aarch64 | hew-cli, hew-lib (cross, `release-lib`) | Emulated compile+run smoke test                                    |
-| Sanitizers      | Rust runtime (ASan, Linux x86_64)       | `make asan` (runs under `platforms=all`)                           |
+| Target / job    | Build scope                             | Test scope                                                       |
+| --------------- | --------------------------------------- | ---------------------------------------------------------------- |
+| Linux aarch64   | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                      |
+| macOS arm64     | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance                      |
+| Windows x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, O0 and O2 acceptance, installer, debugger |
+| FreeBSD x86_64  | hew-cli, hew-lib, WASM runtime          | Rust workspace, C ABI, acceptance, Hew suites                    |
+| FreeBSD aarch64 | hew-cli, hew-lib (cross, `release-lib`) | Emulated compile+run smoke test                                  |
+| Sanitizers      | Rust runtime (ASan, Linux x86_64)       | `make asan` (runs under `platforms=all`)                         |
 
 Linux aarch64, macOS and Windows run `native-suites.yml`: one job builds the
 compiler, another the test programs, and every partition runs those files.
@@ -709,7 +745,8 @@ macOS release notes:
 <asset> --repo hew-lang/hew` passes for a downloaded archive
 - [ ] Download and smoke-test at least one platform archive
 - [ ] `docker run --rm ghcr.io/hew-lang/hew:<version> version` reports the tag
-- [ ] Homebrew formula updated: `brew install hew-lang/hew/hew`
+- [ ] Homebrew formula updated: `brew install hew-lang/hew/hew`, or
+      `hew-lang/hew/hew-next` for a candidate
 - [ ] The GitHub Release contains
       `hew-v<version>-reference-docs.tar.gz`, and docs.hew.sh shows that stable
       release after its publishing pipeline consumes the archive

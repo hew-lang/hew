@@ -9,12 +9,14 @@ mod generation;
 mod handlers;
 mod hierarchy;
 mod navigation;
+mod progress;
 mod project_rename;
 pub mod query;
 mod test_runner;
 mod testing;
 #[cfg(test)]
 mod tests;
+mod unexplained;
 mod uri;
 mod workspace;
 mod workspace_index;
@@ -202,6 +204,7 @@ pub struct HewLanguageServer {
     /// One CPU-heavy rename job per server, including cancelled requests whose
     /// blocking computation is still running.
     rename_jobs: Arc<tokio::sync::Semaphore>,
+    progress: progress::Progress,
     /// Per-URI generation counters used by the debounced analysis path.
     analysis_versions: AnalysisVersions,
     /// A document remains pending until its importers have also been refreshed.
@@ -243,6 +246,7 @@ impl HewLanguageServer {
                 extra_pkg_paths.clone(),
             ),
             rename_jobs: Arc::new(tokio::sync::Semaphore::new(1)),
+            progress: progress::Progress::default(),
             analysis_versions: Arc::new(DashMap::new()),
             pending_analysis: tokio::sync::watch::channel(HashSet::new()).0,
             analysis_jobs: Arc::new(tokio::sync::Mutex::new(())),

@@ -1,0 +1,21 @@
+import orders;
+import audit;
+
+// Adding a handler must not rename the payload an existing client uses.
+actor Store {
+    #[wire]
+    receive fn record(value: orders.Event) -> i64 {
+        value.value
+    }
+
+    #[wire]
+    receive fn audit_record(value: audit.Event) -> i64 {
+        value.value
+    }
+}
+
+fn main() {
+    let store = spawn Store;
+    let publication = Node.publish("store", store, visibility: .Cluster).expect("publish");
+    publication.close();
+}

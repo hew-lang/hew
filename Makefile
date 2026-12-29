@@ -1648,6 +1648,12 @@ core-safety-stress: core-safety-build $(XTASK_PREREQ) ## Test: repeat runtime ca
 		$(foreach part,$(STRESS_MATCH),--match $(part)) --repeat $(STRESS_REPEAT) \
 		--jobs $(STRESS_JOBS) $(CORE_ACCEPTANCE_ARGS)
 
+# The stress run builds its runtime with the stall dump: a restart that never
+# finishes then shows the supervisors' state after its report.
+.PHONY: test-stall-dump
+test-stall-dump: ## Test: a forced stall writes the stall dump after its report
+	$(TEST_RUN_ENV) cargo test -p hew-runtime --features stall-dump --lib stall_dump
+
 .PHONY: test-host-safety
 test-host-safety: core-safety-build ## Test: instrument compiled Hew, C/C++ clients and Rust host runtime
 	python3 tests/host/run.py \

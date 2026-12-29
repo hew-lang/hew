@@ -1,0 +1,15 @@
+// A field moved out of its record before a panic is released once, and the
+// rest of the record once, as the panic unwinds.
+
+type Outer {
+    c: string;
+    d: string;
+}
+
+fn main() {
+    defer println("unwound");
+    let r = Outer { c: "taken".to_upper(), d: "left".to_upper() };
+    let c = r.c;
+    let empty: Vec<string> = [];
+    println(f"{c} {empty[1]}");
+}

@@ -573,7 +573,7 @@ fn closed_grant_is_not_retracted_to_a_peer_without_service_sessions() {
         payload: crate::envelope::encode_service_offer_payload(&fence).unwrap(),
     })
     .unwrap();
-    assert!(claim.submit(move || Some(bytes), |_| {}).is_ok());
+    assert!(claim.queue(bytes));
     assert!(eventually(|| exports.holds_offer(issuer, fence.grant_id)));
 
     assert!(exports.holds_offer(issuer, offer.grant_id));
@@ -841,9 +841,8 @@ fn send_without_a_pool_worker_reports_local_capacity() {
     // SAFETY: the runtime outlives the entered scope, which ends below.
     let entered = unsafe { crate::runtime::enter(&runtime) };
     // SAFETY: the entered runtime owns its live pool.
-    unsafe { &*crate::blocking_pool::shared_blocking_pool_opt().unwrap() }
-        .fail_thread_starts_for_test(true);
-    let refused = claim.submit(|| None, |_| {}).unwrap_err();
+    unsafe { &*crate::blocking_pool::writer_pool_opt().unwrap() }.fail_thread_starts_for_test(true);
+    let refused = claim.submit(0, || None, |_| {}).unwrap_err();
     drop(entered);
     assert_eq!(refused, AskError::WorkerAtCapacity);
     assert_eq!(
@@ -1415,6 +1414,117 @@ fn cancelling_a_lookup_releases_the_in_flight_grant() {
     pair.stop();
 }
 
+/// A filtered lookup asks every enrolled peer. One that answers with a grant
+/// that does not decode or verify counts as declining, so the lookup waits
+/// for the publisher's own grant. Counterfactual: the first granted reply
+/// ended the lookup with that peer's decode failure.
+#[test]
+fn an_invalid_grant_from_one_peer_waits_for_the_publisher() {
+    unsafe extern "C" fn accept(
+        _: *mut c_void,
+        _: std::ffi::c_int,
+        _: *const c_void,
+        len: usize,
+    ) -> std::ffi::c_int {
+        std::ffi::c_int::try_from(len).unwrap_or(std::ffi::c_int::MAX)
+    }
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(711, 712);
+    let held = publish_held(&pair);
+    let recipient = pair.recipient_manager();
+    let ops = Box::new(crate::transport::HewTransportOps {
+        connect: None,
+        listen: None,
+        accept: None,
+        send: Some(accept),
+        recv: None,
+        close_conn: None,
+        destroy: None,
+    });
+    let mut stand_in = StandIn {
+        // SAFETY: the pair keeps its recipient live past this guard.
+        manager: unsafe { (*pair.recipient.as_ptr()).conn_mgr },
+        conn: 9_001,
+        transport: Box::new(crate::transport::HewTransport {
+            ops: &raw const *ops,
+            r#impl: ptr::null_mut(),
+        }),
+        _ops: ops,
+    };
+    // A second enrolled peer that answers every lookup with an empty grant.
+    let faulty = NodeSessionIdentity {
+        node_id: crate::node_identity::NodeId::from_bytes([0x5a; 16]),
+        session_incarnation: 1,
+    };
+    let publisher = connection::claim_send_by_identity(recipient, pair.issuer_id(), None)
+        .unwrap()
+        .connection_id();
+    let conn = stand_in.conn;
+    let token = connection::install_published_peer_for_test(
+        recipient,
+        conn,
+        faulty,
+        4_001,
+        publisher,
+        &raw mut *stand_in.transport,
+    );
+    FILTER.arm(true);
+    let release = ReleaseGate(Arc::clone(&FILTER));
+    let (ready, waker) = crate::wake::blocking::Readiness::new();
+    let operation =
+        lookup::RemoteLookup::start(recipient, "held", Some(service_contract(HANDLER)), &waker)
+            .unwrap();
+    let requests = operation.requests_for_test();
+    assert_eq!(requests.len(), 2, "a filtered lookup asks both peers");
+    // The publisher is inside its filter; the faulty peer grants first.
+    assert!(FILTER.wait_until_entered());
+    for request_id in requests {
+        let control = crate::envelope::ControlFrame {
+            version: crate::envelope::WIRE_VERSION,
+            ctrl_kind: crate::envelope::CTRL_LOOKUP_RESULT,
+            payload: crate::node_protocol_generated::LookupResult {
+                request_id,
+                status: 0,
+                grant: Vec::new(),
+            }
+            .encode(hew_codec::Format::Cbor),
+        };
+        lookup::handle_frame(recipient, conn, token, faulty, &control);
+    }
+    assert!(
+        !operation.ready(),
+        "an invalid grant must not end the lookup while the publisher can answer"
+    );
+    drop(release);
+    while !operation.ready() {
+        ready.wait();
+    }
+    let handle = lookup::Lookup::Remote(operation)
+        .take()
+        .expect("the publisher's grant admits the lookup");
+    crate::lifetime::local_handles::hew_actor_handle_release(handle);
+    drop(stand_in);
+    // SAFETY: the test owns this lease.
+    unsafe { names::hew_publication_close(held) };
+    pair.stop();
+}
+
+/// A stand-in peer connection on its own transport, removed from its manager
+/// before that transport is freed, whether or not the test passes.
+struct StandIn {
+    manager: *mut HewConnMgr,
+    conn: std::ffi::c_int,
+    transport: Box<crate::transport::HewTransport>,
+    _ops: Box<crate::transport::HewTransportOps>,
+}
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        // SAFETY: the manager outlives this guard.
+        unsafe { connection::hew_connmgr_remove(self.manager, self.conn) };
+    }
+}
+
 #[test]
 fn revoked_lookup_preserves_an_independent_session_grant() {
     let _guard = crate::runtime_test_guard();
@@ -1731,6 +1841,7 @@ fn remote_lookup_preserves_connection_drop_and_timeout_errors() {
         msg_type: 0,
         reply_size: 0,
         failure: None,
+        blocked: None,
     };
     let mut out_handle: usize = 0;
     // SAFETY: `call` and `out_handle` are valid for this call.

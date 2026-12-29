@@ -160,6 +160,26 @@ interface Exchange {
     receive fn count(request: InputBag) -> OutputBag;
 }
 
+#[wire]
+type Pair {
+    first: string @1;
+    second: string @2;
+}
+
+#[wire]
+enum Level {
+    Low @0;
+    High @1;
+}
+
+interface PairProbe {
+    receive fn pair(value: Pair) -> string;
+}
+
+interface LevelProbe {
+    receive fn level(value: Level) -> i64;
+}
+
 fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
     let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
@@ -193,6 +213,22 @@ fn main() {
         match worker.next().expect("new reply") {
             .A => panic("expected a fresh tag"),
             _ => {}
+        }
+    } else if scenario == "swapped_lookup" {
+        let _ = cluster.wait_registered("swap").expect("swap publication");
+        match Node.lookup<PairProbe>("swap") {
+            .Err(.TypeMismatch) => {}
+            .Ok(probe) => {
+                let first = probe.pair(Pair { first: "Alice", second: "Bob" }).expect("reply");
+                panic(f"admitted swapped field numbers: first is {first}");
+            }
+            .Err(error) => panic(f"unexpected lookup refusal: {error}"),
+        }
+    } else if scenario == "swapped_offer" {
+        match peer.receive_service<LevelProbe>() {
+            .Err(ActorError.Refused) => {}
+            .Ok(_) => panic("admitted swapped variant numbers"),
+            .Err(error) => panic(f"unexpected offer refusal: {error}"),
         }
     } else if scenario == "Reverse" {
         let ledger = peer.receive_service<ReverseLedger>().expect("compatible ledger");

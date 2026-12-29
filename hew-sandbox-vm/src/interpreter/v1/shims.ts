@@ -150,6 +150,8 @@ export interface ShimHost extends WasmBridgeOptions {
   generatorStream?(generator: VmValue): VmValue;
   encoderSink?(sink: VmValue, encoder: VmValue): VmValue;
   cloneSink?(sink: VmValue): VmValue;
+  /// Return bytes to the front of standard input, ahead of unread input.
+  unreadStdin(bytes: Uint8Array): void;
   /// Write to the program's standard output.
   writeStdout(text: string): void;
   /// Write to the program's standard error.
@@ -266,9 +268,7 @@ export type RuntimeContinuation =
       >;
     };
 export type RuntimeRegistration =
-  | Ordinary
-  | Refused
-  | ({ kind: "resumable" } & RuntimeContinuation);
+  Ordinary | Refused | ({ kind: "resumable" } & RuntimeContinuation);
 
 type ExternRegistration =
   | Ordinary
@@ -1944,6 +1944,9 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   },
   hew_float_to_fixed: (_host, args) =>
     str(formatFloatFixed(real(args, 0), integer(args, 1))),
+  // `to_float` has already held the text to its grammar, which `Number`
+  // accepts in full; like Rust's parser it rounds to the nearest double.
+  hew_string_parse_float: (_host, args) => num(Number(text(args, 0))),
   hew_arena_instance_id_new: (host) => ({
     kind: "i64",
     value: host.arenaInstanceId(),
@@ -1967,6 +1970,14 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     return UNIT;
   },
   hew_path_separator: () => str("/"),
+  hew_stdin_unread: (host, args) => {
+    host.unreadStdin(
+      Uint8Array.from(vectorItems(vec(args, 0)), (item) =>
+        Number(integer([item], 0)),
+      ),
+    );
+    return UNIT;
+  },
   hew_calendar_format: {
     kind: "ordinary",
     bridge: "calendarBridge",

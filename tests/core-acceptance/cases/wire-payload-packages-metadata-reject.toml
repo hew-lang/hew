@@ -1,0 +1,13 @@
+[[case]]
+id = "wire-payload-packages-metadata-reject"
+intent = "A metadata key whose value reaches two dependency packages' types named `Event` is refused, like a service contract that reaches both."
+source = "fixtures/wire-payload-packages/metadata-collide.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_META_SCHEMA"
+line = 10
+column = 13

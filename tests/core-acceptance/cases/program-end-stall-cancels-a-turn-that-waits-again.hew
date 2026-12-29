@@ -1,0 +1,35 @@
+// Two turns stall. Cancelling the first drops the sink the second waits on,
+// so the second resumes and waits again, on a stream nothing feeds, while the
+// stall asks for its cancellation too. Both turns are cancelled: the second
+// never returns from its second wait, and its actor stops with the program.
+import std.stream;
+
+actor First {
+    receive fn hold(done: stream.Sink<i64>, keep: stream.Sink<i64>, never: stream.Stream<i64>) {
+        never.recv();
+    }
+}
+
+actor Second {
+    receive fn two_waits(from_first: stream.Stream<i64>, keep: stream.Sink<i64>, never: stream.Stream<i64>) {
+        let _ = from_first.recv();
+        let _ = never.recv();
+        println("second wait returned");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("second stop");
+    }
+}
+
+fn main() {
+    let (h1, n1): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("n1");
+    let (h2, n2): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("n2");
+    let (done_tx, done_rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("done");
+    let a = spawn First;
+    let b = spawn Second;
+    mailbox(a).hold(done_tx, h1, n1).expect("a");
+    mailbox(b).two_waits(done_rx, h2, n2).expect("b");
+    println("main done");
+}

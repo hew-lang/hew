@@ -288,7 +288,8 @@ fn main() {
 ```
 
 `{value:?}` renders a value from its own parts: scalars, strings, tuples,
-records, enums, `Vec` and `HashMap`, nested to any depth. A type with an
+fixed arrays, records, enums, `Vec` and `HashMap`, nested to any depth. A fixed
+array renders like a `Vec`, as `[1, 2, 3]`. A type with an
 `impl Display` renders through that instead at every depth, including inside
 records, enum payloads and collections. A struct-like enum case preserves its
 field names (`Circle { radius: 3 }`); a tuple case renders positionally
@@ -300,9 +301,12 @@ without disclosing its contents. Anything else -- a callable, an actor
 handle, a task -- has no parts to spell, and `:?` on one is an error that
 names the type.
 
-The compiler currently reports an unrenderable nested field, such as a task
-inside a record, during native lowering. Supply a `Display` implementation for
-the enclosing type when its public spelling should omit such a field.
+The same holds at any depth: `:?` on a record that holds a callable or a task
+is an error that names the record and the part. A generic function that
+renders a type parameter this way is checked at each call: the call that
+chooses such a type is the error. Supply a `Display`
+implementation for the enclosing type when its public spelling should omit
+such a field.
 
 ### Numeric conversion via `as`
 
@@ -5809,6 +5813,17 @@ hew query symbols --name parse      # declarations by name
 
 Both take `--format json`.
 
+`refs` and `calls` also list the places that could be a use but that the
+compiler cannot confirm, such as a method call on a value with a type error or
+a call through a trait. In JSON they are in `unresolved`; an empty list there
+means that the compiler could explain every place with that name.
+
+An editor rename changes the name in every place that uses it, or refuses and
+says why. It does not look at names that a running program shows: after a
+field is renamed, `{value:?}` prints the new name, and a type written as JSON
+uses it as the key. To keep reading JSON that is already stored, give the field
+its old key with `#[serial(key = "old_name")]`.
+
 ### Applying diagnostic fixes
 
 Preview safe edits with `hew fix --dry-run main.hew`, then apply them
@@ -7018,8 +7033,11 @@ request, even with the same `compute` signature. If the provider already
 implements a named interface, the generated module preserves that
 interface's identity.
 
-The generated module has one namespace. If the service needs both
+A service contract names each payload type by its declaration name alone, and
+the generated module has one namespace. If the service needs both
 `events.Event` and `audit.Event`, give the types distinct declaration names.
+The compiler refuses a service that reaches both, so adding a handler never
+renames a type an existing client uses.
 Changing an import alias leaves the declaration name unchanged. The compiler
 also rejects private imported types and names hidden by a generic parameter
 before writing any output.
@@ -7862,10 +7880,10 @@ fn report(rows: Vec<string>) -> string fails OffloadError {
 The job gets its own copy of each argument, so a deadline or cancellation
 resumes the caller immediately while the C call finishes on the pool and its
 result is discarded there. The call can still have side effects. Parameters
-and the result must be copyable values
-(scalars, `string`, `bytes`, collections and records of them); a `consume`
-parameter, a variadic function, or an `#[opaque]` handle or raw pointer,
-even one held inside a record or collection, is `E_OFFLOAD_SIGNATURE`. The standard library's file system and DNS calls are
+and the result must be copyable `Send` values (scalars, `string`, `bytes`,
+collections and records of them); a `consume` parameter, a variadic function,
+an `Rc` or `Weak`, or an `#[opaque]` handle or raw pointer, even one held
+inside a record or collection, is `E_OFFLOAD_SIGNATURE`. The standard library's file system and DNS calls are
 declared this way.
 
 ### Blocking on a connection — `#[blocking_on]`

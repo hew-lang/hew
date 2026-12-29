@@ -1,0 +1,38 @@
+// A type meets a trait bound with a `#[nowait]` method of its own, so only
+// the bound call builds the instance that waits.
+trait Walk {
+    fn walk(self) -> i64;
+}
+
+trait Go {
+    fn go(self) -> i64;
+}
+
+type Slow {
+}
+
+impl Go for Slow {
+    fn go(self) -> i64 {
+        sleep(1ms);
+        1
+    }
+}
+
+type Holder<T> {
+    x: T;
+}
+
+impl<T: Go> Holder<T> {
+    #[nowait]
+    fn walk(self) -> i64 {
+        self.x.go()
+    }
+}
+
+fn through<W: Walk>(w: W) -> i64 {
+    w.walk()
+}
+
+fn main() {
+    println(through(Holder { x: Slow {} }));
+}

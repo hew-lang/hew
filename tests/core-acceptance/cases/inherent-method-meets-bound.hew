@@ -1,0 +1,143 @@
+// A generic method that a trait bound reaches is checked in the instances the
+// program builds. A default that no impl inherits builds none.
+trait Walk {
+    fn walk(self) -> i64;
+    fn twice(self) -> i64 {
+        self.walk() * 2
+    }
+}
+
+type Direct<T> {
+    x: T;
+}
+
+impl<T: Clone> Direct<T> {
+    fn walk(self) -> i64 {
+        let x = self.x.clone();
+        total(gen { let _kept = x; yield 1; })
+    }
+
+    fn twice(self) -> i64 {
+        2
+    }
+}
+
+type Forwarded<T> {
+    x: T;
+}
+
+impl<T: Clone> Forwarded<T> {
+    fn walk(self) -> i64 {
+        let x = self.x.clone();
+        total(gen { let _kept = x; yield 1; })
+    }
+
+    fn twice(self) -> i64 {
+        2
+    }
+}
+
+// An impl that replaces the default is checked through the bound as well.
+type Declared<T> {
+    x: T;
+}
+
+impl<T: Clone> Walk for Declared<T> {
+    fn walk(self) -> i64 {
+        let x = self.x.clone();
+        total(gen { let _kept = x; yield 1; })
+    }
+
+    fn twice(self) -> i64 {
+        2
+    }
+}
+
+fn total<G: Iterator<Item = i64> + Send>(consume items: G) -> i64 {
+    var sum: i64 = 0;
+    for item in items {
+        sum += item;
+    }
+    sum
+}
+
+fn through<W: Walk>(w: W) -> i64 {
+    w.walk()
+}
+
+fn outer<W: Walk>(w: W) -> i64 {
+    through(w)
+}
+
+fn main() {
+    println(through(Direct { x: 7 }));
+    println(outer(Forwarded { x: 7 }));
+    println(through(Declared { x: 7 }));
+    println(through(Quick { x: Fast {} }));
+    println(replaced(Declared { x: 7 }));
+}
+
+trait Go {
+    fn go(self) -> i64;
+}
+
+type Fast {
+}
+
+impl Go for Fast {
+    fn go(self) -> i64 {
+        3
+    }
+}
+
+type Slow {
+}
+
+impl Go for Slow {
+    fn go(self) -> i64 {
+        sleep(1ms);
+        4
+    }
+}
+
+type Quick<T> {
+    x: T;
+}
+
+impl<T: Go> Quick<T> {
+    #[nowait]
+    fn walk(self) -> i64 {
+        self.x.go()
+    }
+
+    fn twice(self) -> i64 {
+        Slow {}.go()
+    }
+}
+
+trait Later {
+    fn walk(self) -> i64;
+    fn later(self) -> i64 {
+        let again = move || self.walk();
+        relay(self) + again()
+    }
+}
+
+impl<T: Clone> Later for Declared<T> {
+    fn walk(self) -> i64 {
+        let x = self.x.clone();
+        total(gen { let _kept = x; yield 5; })
+    }
+
+    fn later(self) -> i64 {
+        6
+    }
+}
+
+fn relay<L: Later>(value: L) -> i64 {
+    value.walk()
+}
+
+fn replaced<L: Later>(value: L) -> i64 {
+    relay(value) + value.later()
+}

@@ -8592,6 +8592,8 @@ budget is also exhausted, the
 escalation propagates further up the tree. A crash below a supervisor that
 has escalated, or that a parent's group restart is stopping, is the parent's
 restart to answer: it settles with the failure that restart answers (§5.8).
+A fault in a stop hook while that subtree stops is not such a crash: it
+counts toward the exit status on its own (§5.10.3 rule 4).
 
 A stop requested of a child supervisor is not a failure, also when it
 arrives while that supervisor is restarting one of its own children: a

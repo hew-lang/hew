@@ -2,10 +2,10 @@
 //! taking it apart.
 //!
 //! The tree is `Root` over the `temporary` role `Inner`, with `Inner` over
-//! `leaf` and no restarts to spend. `Root` stops; its teardown takes
-//! `Inner`'s slot and is held there, before it claims `Inner`. `leaf` then
-//! crashes, so `Inner` gives up and escalates to a parent that is stopping.
-//! The role was declared to stay down, so the run must not fail.
+//! `leaf` and no restarts to spend. `leaf` crashes and its end is held; then
+//! `Root` stops, and its teardown is held at a point of taking `Inner` apart
+//! while `Inner` hears of the crash and gives up. The role was declared to
+//! stay down, so in every order the run must not fail.
 
 use super::order_hooks::{self as order, Point};
 use super::*;
@@ -173,8 +173,17 @@ unsafe extern "C-unwind" fn spawn_inner(
     ptr::null_mut()
 }
 
-#[test]
-fn a_temporary_role_that_gives_up_while_its_slot_is_taken_stays_down() {
+/// Where `Root`'s teardown is held while `Inner` gives up.
+#[derive(Clone, Copy)]
+enum Held {
+    /// `Inner`'s slot is taken and `Inner` not yet claimed: `Inner` still
+    /// escalates to `Root`.
+    SlotTaken,
+    /// `Inner` is claimed and detached: it has no parent to escalate to.
+    Detached,
+}
+
+fn a_temporary_role_that_gives_up_while_root_stops(held: Held) {
     let _rt = crate::runtime_test_guard();
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(4);
     let _hooks = order::Reset::install();
@@ -186,12 +195,14 @@ fn a_temporary_role_that_gives_up_while_its_slot_is_taken_stays_down() {
         RESTART_TEMPORARY,
         spawn_inner,
     )];
-    // SAFETY: this test owns the tree until its stop, and reads only the
-    // root, which the stop keeps live while it is held.
+    // SAFETY: this test owns the tree until its stop, and reads `Inner` only
+    // while `Root`'s held teardown keeps it live.
     let root = unsafe { spawn_supervisor(5, &roles, waker.descriptor()) };
     let who = local_handles::pin_current_supervisor(root)
         .expect("the root is live")
-        .supervisor() as usize;
+        .supervisor();
+    // SAFETY: as above.
+    let inner = unsafe { (*who).roster.lock_or_recover().child_supervisors[0] };
     let leaf = *LEAVES.lock_or_recover().last().expect("the leaf was built");
     let leaf_id = {
         let pin = crate::lifetime::live_actors::pin_actor(leaf).expect("the leaf is live");
@@ -207,18 +218,37 @@ fn a_temporary_role_that_gives_up_while_its_slot_is_taken_stays_down() {
     drop(pin);
     order::wait_held(Point::ActorEnd);
 
-    // `Root` stops, and its teardown takes `Inner`'s slot.
-    order::hold(Point::NestedSlotTaken, who);
+    // `Root` stops, and its teardown goes as far as the row's point.
+    let point = match held {
+        Held::SlotTaken => {
+            order::hold(Point::NestedSlotTaken, who as usize);
+            Point::NestedSlotTaken
+        }
+        Held::Detached => {
+            order::hold(Point::NestedDetached, inner as usize);
+            Point::NestedDetached
+        }
+    };
     let stop = std::thread::spawn(move || {
         let _ = stop_local_supervisor(root);
     });
-    order::wait_held(Point::NestedSlotTaken);
+    order::wait_held(point);
 
-    // `Inner` gives up and escalates while the slot is taken and unclaimed.
+    // `Inner` gives up while `Root` is held.
     order::release(Point::ActorEnd);
-    order::wait_hits(Point::EscalationSent, who, 1);
+    match held {
+        Held::SlotTaken => order::wait_hits(Point::EscalationSent, who as usize, 1),
+        // With no parent, nothing is sent; `Inner` has given up once it no
+        // longer runs, and the claim's stop has not yet begun.
+        // SAFETY: the held claim keeps `Inner` live.
+        Held::Detached => unsafe {
+            while (*inner).running.load(Ordering::Acquire) != 0 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        },
+    }
 
-    order::release(Point::NestedSlotTaken);
+    order::release(point);
     stop.join().expect("the stop thread");
     crate::supervisor::lifecycle::tests::wait_for_published_stops();
     let code = crate::exit_status::final_exit_code(0);
@@ -227,4 +257,14 @@ fn a_temporary_role_that_gives_up_while_its_slot_is_taken_stays_down() {
         code, 0,
         "the temporary role stays down without failing the run"
     );
+}
+
+#[test]
+fn a_temporary_role_that_gives_up_while_its_slot_is_taken_stays_down() {
+    a_temporary_role_that_gives_up_while_root_stops(Held::SlotTaken);
+}
+
+#[test]
+fn a_temporary_role_that_gives_up_once_detached_stays_down() {
+    a_temporary_role_that_gives_up_while_root_stops(Held::Detached);
 }

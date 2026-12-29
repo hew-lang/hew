@@ -11662,9 +11662,17 @@ class ExecutorV1 {
 
   private escalateSupervisor(owner: SupervisorInstance, debts: number[]): void {
     // A supervisor already stopping escalates nothing more: its own stop, or
-    // the escalation it made, answers what fails below it.
+    // the escalation it made, answers what fails below it. A `temporary`
+    // role was declared to stay down, so its give-up is ruled as the program
+    // declared (matching native).
     if (!owner.alive) {
-      for (const debt of debts) this.settleFault(debt);
+      const role = owner.supervisor;
+      const declared =
+        !!role &&
+        role.owner.book[role.child]!.declaration.spec.restart === "temporary";
+      for (const debt of debts)
+        if (declared) this.recoverFault(debt);
+        else this.settleFault(debt);
       return;
     }
     const parent = owner.supervisor;

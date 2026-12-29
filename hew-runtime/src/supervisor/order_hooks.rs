@@ -38,6 +38,9 @@ pub(crate) enum Point {
     /// This supervisor's teardown took a nested role's slot and has not yet
     /// claimed the nested supervisor's teardown.
     NestedSlotTaken,
+    /// A nested supervisor's teardown was claimed and its parent link cut;
+    /// it is not yet stopping. `who` is the nested supervisor.
+    NestedDetached,
     /// A sweep of settled hand-overs read one of its two tables and is about
     /// to read the other. `who` is [`thread_mark`].
     HandOverSweep,

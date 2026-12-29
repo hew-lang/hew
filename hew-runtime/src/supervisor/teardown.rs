@@ -120,8 +120,11 @@ pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
             hook();
         }
     }
-    // A pending group restart will never run. Its stopped incarnations stay
-    // with the roster until teardown frees them; its records settle now.
+    // Cancellation comes from a `terminate`, a shutdown, a give-up or a held
+    // stop once its restart has settled; a stop held behind a group restart
+    // is not cancelled until then (spec 5.3). A group restart still pending
+    // here will never run. Its stopped incarnations stay with the roster
+    // until teardown frees them; its records settle now.
     let (records, construction_events, starts) = {
         // SAFETY: callers keep `sup` live; no roster reference is held here.
         let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
@@ -284,6 +287,8 @@ pub(crate) unsafe fn claim_nested_supervisor_for_detach(
     // On the cleanup fallback, the exact control proves access is closed and
     // fully drained while the parent roster retains allocation ownership.
     unsafe { (*sup).parent = ptr::null_mut() };
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::NestedDetached, sup as usize);
     // SAFETY: the claimed detached allocation remains live through stop or a
     // fail-closed handoff back to canonical cleanup.
     unsafe { roots::hew_shutdown_register_supervisor(sup) };

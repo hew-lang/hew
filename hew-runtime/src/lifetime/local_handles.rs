@@ -586,6 +586,12 @@ impl SupervisorControl {
         self.pins.teardown_is_claimed()
     }
 
+    /// Whether a teardown has closed stable access to the supervisor.
+    #[cfg(test)]
+    pub(crate) fn is_closing(&self) -> bool {
+        !self.pins.accepts_pins()
+    }
+
     /// Whether stable access is closed and every admitted operation drained.
     pub(crate) fn is_closed_and_drained(&self) -> bool {
         self.pins.is_closed_and_drained()
@@ -627,6 +633,9 @@ impl SupervisorControl {
     }
 }
 
+/// Stable access to a live supervisor. A pin lives only within the runtime
+/// call that took it and waits on nothing a teardown waits on, so a teardown
+/// waiting for pins to drain is never stuck.
 pub(crate) struct SupervisorPin(Arc<SupervisorControl>);
 
 impl SupervisorPin {

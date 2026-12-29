@@ -395,6 +395,8 @@ fn has_wake_source() -> bool {
         || crate::program_end::waking_parked()
         || (scheduler::actor_progress_available()
             && (scheduler::worker_awake() || has_runnable_actor()))
+        // Read last: a teardown parks before the worker that ran it does.
+        || crate::program_end::parked_wait_ends_by_itself()
 }
 
 /// Whether an actor is queued or running. It is a wake source only while a

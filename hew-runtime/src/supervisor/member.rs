@@ -78,6 +78,8 @@ pub struct HewMemberStart {
     waker: Option<Arc<OwnedWaker>>,
     reservation: Option<SupervisorPin>,
     invocation: Option<Box<native::NativeInvocation>>,
+    /// The actor `init` returned, held undispatched until publication.
+    built: Option<HewLocalPidId>,
     result: HewLocalPidId,
     failure: Option<Arc<FailureSnapshot>>,
     outcome: Option<Outcome>,
@@ -177,6 +179,7 @@ pub unsafe extern "C" fn hew_supervisor_member_new(
         waker: Some(Arc::new(unsafe { OwnedWaker::retain(&*waker) })),
         reservation: None,
         invocation: None,
+        built: None,
         result: HewLocalPidId::INVALID,
         failure: None,
         outcome: None,
@@ -211,6 +214,18 @@ impl SupervisorRoster {
             || sup.book.end.outermost().is_some()
             || self.stop_held.is_some()
     }
+}
+
+/// Whether this poll carries a cancellation, or the code that waits for the
+/// start was cancelled.
+fn start_cancelled(
+    cancellation: i32,
+    caller: *mut crate::cancel_token::HewCancellationToken,
+) -> bool {
+    cancellation != 0
+        || (!caller.is_null()
+            // SAFETY: the outer invocation owns the token throughout this poll.
+            && unsafe { crate::cancel_token::hew_cancel_token_is_requested(caller) } != 0)
 }
 
 impl HewMemberStart {
@@ -248,25 +263,14 @@ impl HewMemberStart {
         Ok(())
     }
 
-    /// A dispatch that may begin reconstruction and a start cannot both
-    /// claim the single child invocation. Register before releasing the lock
-    /// guarding that decision so no completion notification can be missed.
-    fn begin(&mut self, sup: &HewSupervisor) -> Result<bool, Outcome> {
+    /// Run the member's `init` beside the supervisor's turns and its other
+    /// starts. The reservation alone holds the set's capacity meanwhile;
+    /// nothing supervisor-wide waits for `init`.
+    fn begin(&mut self, sup: &HewSupervisor) -> Result<(), Outcome> {
         let waker = self.waker.as_ref().expect("polling a start");
-        let roster = sup.roster.lock_or_recover();
-        if roster.refuses_starts(sup) {
+        if sup.roster.lock_or_recover().refuses_starts(sup) {
             return Err(Outcome::Stopping);
         }
-        if roster.dispatching
-            || roster.pending_group_restart.is_some()
-            || sup.constructing.load(Ordering::Acquire)
-        {
-            roster.starts.register(waker);
-            return Ok(false);
-        }
-        roster.starts.unregister(waker);
-        sup.constructing.store(true, Ordering::Release);
-        drop(roster);
         let config = self.config.as_ref().expect("owned keys");
         // SAFETY: the reservation retains this parent, and the operation
         // owns its config and invocation until the frame drains.
@@ -277,9 +281,47 @@ impl HewMemberStart {
                 config.data.cast_const(),
                 waker,
                 native::caller_token(),
+                true,
             )
         });
-        Ok(true)
+        Ok(())
+    }
+
+    /// Publication joins the serialized section: no supervisor turn,
+    /// construction or group restart runs beside it, and lifecycle events
+    /// that arrive meanwhile are buffered as during construction. Register
+    /// before releasing the lock guarding that decision so no completion
+    /// notification can be missed. A supervisor that is stopping is not
+    /// waited for: the publication it refuses stops the member.
+    ///
+    /// A start made from an `init` that the supervisor's own turn runs, as a
+    /// restart's replacement, can publish only once that construction ends,
+    /// so it waits until the construction is cancelled, which wakes the code
+    /// that polls it. It is not registered: the end of that same turn would
+    /// wake it and poll it again at once, without end.
+    fn acquire_publication(&self, sup: &HewSupervisor) -> Option<bool> {
+        let waker = self.waker.as_ref().expect("polling a start");
+        let own_turn = crate::turn_wait::turn_actor()
+            .is_some_and(|actor| ptr::eq(ptr::from_ref(actor), sup.self_actor.cast_const()));
+        let roster = sup.roster.lock_or_recover();
+        if roster.refuses_starts(sup) {
+            roster.starts.unregister(waker);
+            return Some(false);
+        }
+        if roster.dispatching
+            || roster.pending_group_restart.is_some()
+            || sup.constructing.load(Ordering::Acquire)
+        {
+            if own_turn {
+                roster.starts.unregister(waker);
+            } else {
+                roster.starts.register(waker);
+            }
+            return None;
+        }
+        roster.starts.unregister(waker);
+        sup.constructing.store(true, Ordering::Release);
+        Some(true)
     }
 
     fn publish(&mut self, sup: &HewSupervisor, token: HewLocalPidId) -> Option<HewLocalPidId> {
@@ -388,57 +430,75 @@ impl HewMemberStart {
             if cancellation != 0 {
                 return Some(Outcome::Cancelled);
             }
-            match self.begin(sup) {
-                Ok(true) => {}
-                Ok(false) => return None,
-                Err(outcome) => return Some(outcome),
+            if let Err(outcome) = self.begin(sup) {
+                return Some(outcome);
             }
-        }
-        let invocation = self.invocation.as_mut().expect("constructor acquired");
-        if cancellation != 0 {
-            invocation.cancel(cancellation);
         }
         let caller = native::caller_token();
-        // SAFETY: this poll exclusively owns the boxed invocation and config.
-        let outcome = unsafe { invocation.poll(Some(through)) }?;
-        let invocation = self.invocation.take().expect("constructor acquired");
-        // A stackful init can park and observe cancellation before this
-        // same poll returns. Recheck before publishing a member or fault.
-        let cancelled = cancellation != 0
-            || (!caller.is_null()
-                // SAFETY: the outer invocation owns the token throughout this poll.
-                && unsafe { crate::cancel_token::hew_cancel_token_is_requested(caller) } != 0);
-        let outcome = match outcome {
-            Ok(token) => self.complete(sup, &invocation, token, cancelled),
-            Err(fault) => {
-                // SAFETY: the invocation transferred its owned fault, while
-                // the config still retains the diagnostic's code image.
-                let fault = unsafe { Box::from_raw(fault) };
-                if cancelled {
-                    Outcome::Cancelled
-                } else {
-                    let roster = sup.roster.lock_or_recover();
-                    if roster.refuses_starts(sup) {
-                        self.stopped_during_init(&roster)
-                    } else {
-                        drop(roster);
-                        // SAFETY: the defining image is retained until cleanup.
-                        self.failure = unsafe { fault.snapshot() }.or_else(|| {
-                            Some(Arc::new(FailureSnapshot::without_detail(
-                                fault.code(),
-                                fault.message(),
-                                fault.stage(),
-                            )))
-                        });
-                        Outcome::Faulted
-                    }
+        let invocation = self.invocation.as_mut().expect("constructor acquired");
+        if self.built.is_none() {
+            if cancellation != 0 {
+                invocation.cancel(cancellation);
+            }
+            // SAFETY: this poll exclusively owns the boxed invocation and config.
+            match unsafe { invocation.poll(Some(through)) }? {
+                Ok(token) => self.built = Some(token),
+                Err(fault) => {
+                    self.invocation.take();
+                    return Some(self.init_faulted(sup, fault, caller, cancellation));
                 }
             }
+        }
+        #[cfg(test)]
+        super::order_hooks::hit(super::order_hooks::Point::MemberBuilt, raw as usize);
+        // A stackful init can park and observe cancellation before its poll
+        // returns, and a cancellation may arrive while publication waits.
+        // Recheck before publishing a member.
+        let cancelled = start_cancelled(cancellation, caller);
+        let serialized = if cancelled {
+            false
+        } else {
+            self.acquire_publication(sup)?
         };
-        // SAFETY: the reservation retains both the parent and its dispatch
-        // actor until the buffered messages have been handed off.
-        unsafe { flush_construction_events(raw, sup.self_actor) };
+        let token = self.built.take().expect("built member");
+        let invocation = self.invocation.take().expect("constructor acquired");
+        let outcome = self.complete(sup, &invocation, token, cancelled);
+        if serialized {
+            // SAFETY: the reservation retains both the parent and its dispatch
+            // actor until the buffered messages have been handed off.
+            unsafe { flush_construction_events(raw, sup.self_actor) };
+        }
         Some(outcome)
+    }
+
+    fn init_faulted(
+        &mut self,
+        sup: &HewSupervisor,
+        fault: *mut crate::fault::HewFault,
+        caller: *mut crate::cancel_token::HewCancellationToken,
+        cancellation: i32,
+    ) -> Outcome {
+        let cancelled = start_cancelled(cancellation, caller);
+        // SAFETY: the invocation transferred its owned fault, while the
+        // config still retains the diagnostic's code image.
+        let fault = unsafe { Box::from_raw(fault) };
+        if cancelled {
+            return Outcome::Cancelled;
+        }
+        let roster = sup.roster.lock_or_recover();
+        if roster.refuses_starts(sup) {
+            return self.stopped_during_init(&roster);
+        }
+        drop(roster);
+        // SAFETY: the defining image is retained until cleanup.
+        self.failure = unsafe { fault.snapshot() }.or_else(|| {
+            Some(Arc::new(FailureSnapshot::without_detail(
+                fault.code(),
+                fault.message(),
+                fault.stage(),
+            )))
+        });
+        Outcome::Faulted
     }
 
     fn finish(&mut self, outcome: Outcome) {

@@ -509,6 +509,12 @@ interface SupervisorInstance {
   /// The roles a group restart still stopping its siblings has taken.
   groupRoles: Set<number> | null;
   constructor: FrameContext | null;
+  /// The init frames of member starts under way beside `constructor`.
+  memberStarts: Set<FrameContext>;
+  /// Member starts that have not finished: in `init` or awaiting publication.
+  startsUnderway: number;
+  /// Its children's stop has begun, once every construction ended.
+  stopSettled?: boolean;
   /// Crashes queued behind a busy restart, with the incarnation that crashed.
   pendingRestarts: Array<{
     child: number;
@@ -1708,6 +1714,8 @@ class ExecutorV1 {
     for (const owner of this.supervisors.values()) {
       if (owner.constructor?.activeFrame)
         frames.add(owner.constructor.activeFrame);
+      for (const start of owner.memberStarts)
+        if (start.activeFrame) frames.add(start.activeFrame);
       for (const { replay } of Object.values(owner.book)) {
         if (!replay) continue;
         for (const [index, type] of replay.types.entries())
@@ -8426,6 +8434,8 @@ class ExecutorV1 {
           ending: null,
           restarting: [],
           constructor: null,
+          memberStarts: new Set(),
+          startsUnderway: 0,
           pendingRestarts: [],
           joinRestart: null,
           groupRoles: null,
@@ -10272,125 +10282,124 @@ class ExecutorV1 {
     ++declaration.reserved;
     const replay = declaration.spec.restart !== "temporary";
     let cancel: ((fault: Fault | null) => void) | undefined;
-    let started = false;
-    const run = () => {
-      owner.pendingStarts.delete(run);
-      if (stopping()) {
-        --declaration.reserved;
-        wake(() => refusal("StartErrorStopping"));
+    // The member's init runs beside the supervisor's restarts and its other
+    // starts. Only publication joins the serialized section.
+    let frame: FrameContext | null = null;
+    let built: VmValue | null = null;
+    let initDone = false;
+    let publish: (() => void) | null = null;
+    const finish = () => {
+      --declaration.reserved;
+      --owner.startsUnderway;
+      if (frame) owner.memberStarts.delete(frame);
+      frame = null;
+      if (owner.alive) this.resumeConstruction(owner);
+      else this.settleSupervisorStop(owner);
+    };
+    const fail = (fault: Fault) => {
+      initDone = true;
+      // Before the first instruction the frame has not taken its inputs.
+      const retained = replay || !frame?.activeFrame;
+      if (!cancel && stopping()) {
+        finish();
+        wake(() => refusal("StartErrorStopping", retained));
         return;
       }
-      started = true;
-      owner.restarting = [];
-      const finish = () => {
-        --declaration.reserved;
-        owner.constructor = null;
-        owner.restarting = null;
-        if (owner.alive) this.resumeConstruction(owner);
-        else this.finishSupervisorStop(owner);
-      };
-      const fail = (fault: Fault) => {
-        // Before the first instruction the frame has not taken its inputs.
-        const retained = replay || !owner.constructor?.activeFrame;
-        if (!cancel && stopping()) {
-          finish();
-          wake(() => refusal("StartErrorStopping", retained));
-          return;
-        }
-        const done = (closeFault: Fault | null) => {
-          finish();
-          if (cancel) cancel(closeFault);
-          else
-            wake(() =>
-              this.completeShim(
-                act,
-                term,
-                this.variant(term.result_shape, "ResultErr", [
-                  this.trappedError(
-                    term.error_shape!,
-                    combineFaults(fault, closeFault)!,
-                    act.accountActor?.budget,
-                    "StartErrorFaulted",
-                  ),
-                ]),
-              ),
-            );
-        };
-        if (retained)
-          this.closeValueAsync(
-            keys,
-            this.faultText(fault),
-            done,
-            act.context.actor,
-            act.rcOwner,
-          );
-        else done(null);
-      };
-      owner.constructor = this.invokeFrame(
-        null,
-        keys.spawn,
-        [{ kind: "supervisor", id: owner.id }, ...keys.keys],
-        (value) => {
-          if (value.kind !== "actor")
-            throw new Error("member constructor did not return an actor");
-          if (cancel || stopping()) {
-            this.stopChild(
-              value,
-              () =>
-                fail({
-                  kind: "panic",
-                  message: "supervised start cancelled",
-                  cancelled: true,
-                }),
-              true,
-            );
-            return;
-          }
-          const child = owner.nextRole++;
-          const state = newRoleState(declaration);
-          owner.book[child] = state;
-          if (replay) {
-            state.replay = keys;
-            state.token = { kind: "actor", id: `${owner.id}:role:${child}` };
-            this.roles.set(state.token.id, { ownerId: owner.id, child });
-          }
-          this.install(owner, child, value);
-          this.trace.snapshot("supervisor.child", {
-            supervisor_id: owner.id,
-            child,
-          });
-          finish();
+      const done = (closeFault: Fault | null) => {
+        finish();
+        if (cancel) cancel(closeFault);
+        else
           wake(() =>
             this.completeShim(
               act,
               term,
-              this.variant(term.result_shape, "ResultOk", [
-                state.token ?? value,
+              this.variant(term.result_shape, "ResultErr", [
+                this.trappedError(
+                  term.error_shape!,
+                  combineFaults(fault, closeFault)!,
+                  act.accountActor?.budget,
+                  "StartErrorFaulted",
+                ),
               ]),
             ),
           );
-        },
-        fail,
-      );
-    };
-    owner.pendingStarts.add(run);
-    const wake = this.parkCall(act, term, (done) => {
-      if (!started) {
-        owner.pendingStarts.delete(run);
-        --declaration.reserved;
+      };
+      if (retained)
         this.closeValueAsync(
           keys,
-          this.pipeFault(act),
+          this.faultText(fault),
           done,
           act.context.actor,
           act.rcOwner,
         );
-      } else {
-        cancel = done;
-        if (owner.constructor) this.cancelConstruction(owner.constructor);
+      else done(null);
+    };
+    const adopt = () => {
+      publish = null;
+      owner.pendingStarts.delete(adopt);
+      const value = built!;
+      if (cancel || stopping()) {
+        // The built member runs its own stop, within its declaration's
+        // bound, as natively.
+        this.stopUnadopted(
+          value,
+          declaration.stopBound ?? declaration.spec.stop_ns ?? null,
+          () =>
+            fail({
+              kind: "panic",
+              message: "supervised start cancelled",
+              cancelled: true,
+            }),
+        );
+        return;
       }
+      const child = owner.nextRole++;
+      const state = newRoleState(declaration);
+      owner.book[child] = state;
+      if (replay) {
+        state.replay = keys;
+        state.token = { kind: "actor", id: `${owner.id}:role:${child}` };
+        this.roles.set(state.token.id, { ownerId: owner.id, child });
+      }
+      this.install(owner, child, value);
+      this.trace.snapshot("supervisor.child", {
+        supervisor_id: owner.id,
+        child,
+      });
+      finish();
+      wake(() =>
+        this.completeShim(
+          act,
+          term,
+          this.variant(term.result_shape, "ResultOk", [state.token ?? value]),
+        ),
+      );
+    };
+    const wake = this.parkCall(act, term, (done) => {
+      cancel = done;
+      if (publish) publish();
+      else if (frame) this.cancelConstruction(frame);
     });
-    this.resumeConstruction(owner);
+    ++owner.startsUnderway;
+    frame = this.invokeFrame(
+      null,
+      keys.spawn,
+      [{ kind: "supervisor", id: owner.id }, ...keys.keys],
+      (value) => {
+        if (value.kind !== "actor")
+          throw new Error("member constructor did not return an actor");
+        initDone = true;
+        built = value;
+        if (frame) owner.memberStarts.delete(frame);
+        // A restart or another publication under way publishes first.
+        if (!cancel && !stopping() && (owner.constructor || owner.restarting)) {
+          publish = adopt;
+          owner.pendingStarts.add(adopt);
+        } else adopt();
+      },
+      fail,
+    );
+    if (!initDone) owner.memberStarts.add(frame);
   }
 
   /// Keep a retired role's end reachable from its handle, without retaining
@@ -10463,7 +10472,7 @@ class ExecutorV1 {
               cancelled: true,
             },
           );
-          this.finishSupervisorStop(owner);
+          this.settleSupervisorStop(owner);
           return;
         }
         owner.recovering.delete(child);
@@ -10485,7 +10494,7 @@ class ExecutorV1 {
         // The initial caller still needs one terminal notification if the
         // supervisor was stopped directly rather than through caller cancel.
         failed(fault);
-        if (stopped) this.finishSupervisorStop(owner);
+        if (stopped) this.settleSupervisorStop(owner);
       },
     );
     if (declaration.spec.set_limit && !declaration.members.has(child))
@@ -11891,6 +11900,32 @@ class ExecutorV1 {
     this.requestEnd(value, force ? "terminate" : "stop");
   }
 
+  /// Stop an actor built for a set that never joined it: its stop hooks
+  /// run, and a positive `stopNs` cuts them when it passes; zero ends it at
+  /// once.
+  private stopUnadopted(
+    value: VmValue,
+    stopNs: number | null,
+    done: () => void,
+  ): void {
+    const end = (cause: EndCause) => {
+      if (value.kind === "actor") this.beginEnd(this.actorFor(value), cause);
+      else this.stopSupervisor(this.supervisorFor(value), cause !== "stop");
+    };
+    const subject =
+      value.kind === "actor" ? this.actorFor(value) : this.supervisorFor(value);
+    if (subject.completed) {
+      done();
+      return;
+    }
+    subject.closed.push(done);
+    end(stopNs === 0 ? "bound" : "stop");
+    if (stopNs === null || stopNs <= 0 || subject.completed) return;
+    subject.closed.push(
+      this.scheduler.after(BigInt(stopNs), () => end("bound")),
+    );
+  }
+
   private childStopBudget(
     owner: SupervisorInstance,
     child: number,
@@ -11972,11 +12007,29 @@ class ExecutorV1 {
     if (!owner.alive) return;
     this.beginOwnerEnding(owner, force ? "terminate" : "stop");
     owner.alive = false;
+    const constructing = owner.constructor !== null;
+    // A terminate cuts the construction first, as natively: an init waiting
+    // on a start of this supervisor ends cancelled, not answered `Stopping`.
+    if (force) this.cancelConstructions(owner);
     for (const refuse of owner.pendingStarts) refuse();
     for (const child of [...owner.restartTimers.keys()])
       this.cancelArmedRestart(owner, child);
+    if (!force) this.cancelConstructions(owner);
+    if (!constructing) this.settleSupervisorStop(owner);
+  }
+
+  private cancelConstructions(owner: SupervisorInstance): void {
+    for (const start of owner.memberStarts) this.cancelConstruction(start);
     if (owner.constructor) this.cancelConstruction(owner.constructor);
-    else this.finishSupervisorStop(owner);
+  }
+
+  /// Every construction under way finishes before the children stop: the
+  /// last one to end begins the stop.
+  private settleSupervisorStop(owner: SupervisorInstance): void {
+    if (owner.stopSettled || owner.constructor || owner.startsUnderway > 0)
+      return;
+    owner.stopSettled = true;
+    this.finishSupervisorStop(owner);
   }
 
   private finishSupervisorStop(owner: SupervisorInstance): void {
@@ -12337,7 +12390,8 @@ class ExecutorV1 {
           [...owner.restartTimers.keys()].some(
             (child) => !this.backgroundChild(owner, child),
           ) ||
-          owner.constructor !== null)
+          owner.constructor !== null ||
+          owner.startsUnderway > 0)
       )
         return true;
     return false;
@@ -12413,6 +12467,7 @@ class ExecutorV1 {
     for (const actor of cut) this.beginEnd(actor, "terminate");
     for (const owner of this.supervisors.values()) {
       this.cancelBackoffs(owner);
+      for (const start of owner.memberStarts) this.cancelConstruction(start);
       if (owner.constructor) this.cancelConstruction(owner.constructor);
     }
   }
@@ -12515,10 +12570,14 @@ class ExecutorV1 {
         this.dispatchActor(actor);
       });
     for (const owner of this.supervisors.values())
-      if (owner.constructor && !owner.constructor.pendingCancellation) {
-        this.cancelConstruction(owner.constructor);
-        cancelled = true;
-      }
+      for (const start of [
+        ...(owner.constructor ? [owner.constructor] : []),
+        ...owner.memberStarts,
+      ])
+        if (!start.pendingCancellation) {
+          this.cancelConstruction(start);
+          cancelled = true;
+        }
     if (cancelled) return true;
     for (const actor of stuck)
       if (!actor.terminating) {

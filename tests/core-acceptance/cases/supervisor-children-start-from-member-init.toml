@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-children-start-from-member-init"
+intent = "A set member's init completes when it starts a member of another set or of its own set of the same supervisor, and when it waits for that supervisor to restart a crashed sibling."
+source = "cases/supervisor-children-start-from-member-init.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+
+[case.expected]
+stdout = "other set from init: 2 leaves=1\nown set from init: depth=2 nests=3\nruling from init: 7\n"
+exit = 0

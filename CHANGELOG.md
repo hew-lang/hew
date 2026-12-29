@@ -6,6 +6,8 @@
 
 ### Changed (breaking)
 
+- Set members started together join their set, and so take their stop order,
+  in the order their `init` finishes rather than the order their starts began.
 - `frames(stream.Lines {})` refuses a line longer than 1 MiB as
   `CodecError.FrameTooLarge`.
 - The `where` clause of a trait method binds any method that fills a trait
@@ -146,6 +148,23 @@
   message back in its budget. The cancelled message stayed counted, so a later
   string of a different length could trap with `HeapExceeded`, and one of the
   same length went uncounted.
+- A set member's `init` no longer holds up the rest of its supervisor. While
+  one member's `init` waited, every other start in the supervisor waited too,
+  and a crashed sibling was not restarted: calls to it answered `Restarting`
+  until that `init` returned. A member whose `init` started another member of
+  the same supervisor, or waited for a sibling's restart, never finished.
+  Members now join their set as their own `init` returns, in that order,
+  natively and in the playground.
+- A restart whose replacement's `init` waits, through a call to another
+  actor, on work that cannot arrive is reported as a stall at the program's
+  end. The program kept running with no report.
+- A replacement's `init` that starts a member of its own supervisor directly
+  now waits idle and is reported as a stall at the program's end. The
+  supervisor kept rerunning its turn, using the processor, and the program
+  never ended.
+- In the playground, a member built while its supervisor stops runs its own
+  stop hooks within its declaration's `stop:` bound, as natively. It ended
+  without them.
 - `stop(sup.role)` of a transient role whose restart delay had just passed no
   longer stops the whole supervisor. When the restart was still waiting for
   the supervisor, for example behind a sibling's restart, the supervisor took

@@ -8362,6 +8362,35 @@ handle is a stable role, like a `child`'s, and a member that is `Gone`
 (§5.10.1) leaves the set. `stop(member)` and `terminate(member)` retire a
 `temporary` or `transient` member for good.
 
+**Member starts and construction (normative).** A member's `init` runs
+beside the rest of its supervisor. Its start holds only a place in the set,
+so another start, in any set, and the supervisor's restarts and lifecycle
+rulings go on while it runs. A member's `init` may itself start members of
+its own supervisor, in its own set or another, and may wait on that
+supervisor, as with `restarted(sup.child)`. The member joins the set only
+between the supervisor's turns, never during the supervisor's initial
+construction or a restart's construction of replacements: a member whose
+`init` returns meanwhile joins once that construction ends, into the group
+it built. A stop that arrives between the end of `init` and joining stops
+the initialized member, which runs its own stop. Members whose `init` returns
+together join one at a time, in the order their starts resume; that order
+is their start order in the set, which their stop reverses (§5.9.4).
+
+Initial construction and a restart's construction stay serialized, so a
+member start that the `init` of a declared child or initial member waits
+on, directly or through another actor, cannot join until that `init`
+returns, and neither can finish. The supervisor waits without running.
+A `stop(sup)` of that supervisor itself requested before the start begins
+to wait answers it `Stopping`: the `init` finishes, the restart settles and
+the held stop (§5.3) then applies. A `stop(sup)` requested once the start
+waits is held behind the restart and waits with it. So does a stop of a
+nested supervisor, by `stop(parent.role)` or by a stop of an ancestor,
+whenever it arrives. A `terminate` of the supervisor or of an ancestor, or
+a shutdown request, cuts the construction and cancels that `init`. The program's end reports a start that the `init`
+awaits directly or through another actor as a stall (§5.9.5); one awaited
+through a task the `init` forked waits the same way, but may not be
+reported.
+
 ```hew,ignore
 actor Job {
     let id: i64;
@@ -8496,7 +8525,9 @@ A stop requested of a supervisor while it restarts children to answer a
 crash, whether `stop(sup)` of a top-level supervisor or `stop(parent.role)`
 of a nested one, is held until that restart settles: the replacements start,
 the crash counts as recovered, and the stop then takes every child within its
-own bound (§5.5). A restart waiting out a backoff delay or an open circuit
+own bound (§5.5). A restart whose replacement's `init` waits on a member start
+of the same supervisor does not settle; §5.1 says which ends meet it. A
+restart waiting out a backoff delay or an open circuit
 does not hold it. `terminate` is never held: it cuts the restart, the
 replacements that have not started never run, and the crash stays
 unrecovered. A shutdown request or a termination signal (§5.9) does not

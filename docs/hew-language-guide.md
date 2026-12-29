@@ -2991,6 +2991,24 @@ the keys. A fault in the member's own `init` gives `Faulted(info)` and
 frees the slot. A sink held by that member faults its pipe after any
 queued values drain.
 
+A member's `init` does not hold up its supervisor. While it runs, other
+starts complete and crashed siblings restart, and the `init` can start
+other members of the same supervisor or wait for a sibling's restart. The
+member joins the set between the supervisor's turns; one whose `init`
+returns during a group restart joins the rebuilt group afterwards. A
+declared child's `init` is different: the supervisor builds declared
+children one at a time, so a member start that such an `init` waits for
+cannot join until the `init` returns. The supervisor then waits, idle. A
+`stop` of that supervisor itself that arrives before the start begins to
+wait answers it `Stopping`, and the `init` finishes; one that arrives later
+waits with the restart. A stop of a nested supervisor, through its parent's
+role or an ancestor, always waits with the restart. Terminating the
+supervisor or an ancestor, or shutting the program down, cancels the
+`init`. If nothing ends the wait, the program cannot finish and reports a
+stall at its end, when the `init` waits on the start itself or through
+another actor; a start awaited through a forked task waits the same way but
+may not be reported.
+
 Set members default to `temporary`. A temporary handle names one incarnation.
 A `permanent` or `transient` handle follows replacements, so all its keys must
 support copying. Stopping or terminating a transient member retires it.

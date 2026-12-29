@@ -146,7 +146,7 @@ the Hew language edition; it governs how the compiler's own source compiles.
   `CARGO_PKG_VERSION` as its `version`; `make syntax-data-check` fails when the
   file is stale. The bump script updates it together with lockfiles, npm
   identities and generated fixtures.
-- **`CHANGELOG.md`** — `[Unreleased]` becomes `[X.Y.Z]` at tag time.
+- **`CHANGELOG.md`** — `make changes` fills `[Unreleased]`, which becomes `[X.Y.Z]` at tag time.
 - **`docs/releases/vX.Y.Z.md`** — curated narrative release notes
   (when the release warrants them; PATCH releases may skip this).
 - **Git tag** `vX.Y.Z` — the trigger for the release workflow.

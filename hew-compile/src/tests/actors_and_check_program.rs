@@ -1033,3 +1033,60 @@ fn import_cycle_across_directories_recommends_a_shared_module() {
         "move the shared declarations into a module both sides import"
     );
 }
+
+/// An imported module's generic function sends a generator, and the root
+/// file's call builds the instance that cannot be sent. The error belongs to
+/// the imported file and its note to the root file.
+#[test]
+fn note_on_a_root_call_routes_to_the_root_file_from_an_imported_error() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    write_package_manifest(dir.path());
+    let main = write_source(
+        dir.path(),
+        "main.hew",
+        "import lib;\n\nfn main() {\n    println(lib.drain(Rc.new(1)));\n}\n",
+    );
+    write_source(
+        dir.path(),
+        "lib.hew",
+        "fn need<T: Send>(consume g: T) -> T { g }\n\npub fn drain<T: Clone>(x: T) -> i64 {\n    let y = x.clone();\n    var t: i64 = 0;\n    for v in need(gen { let _k = y; yield 1; }) { t += v; }\n    t\n}\n",
+    );
+
+    let err = check_file(&main, &FrontendOptions::default())
+        .expect_err("a generator holding an Rc cannot be sent");
+    let refused = err
+        .diagnostics
+        .iter()
+        .find(|d| match &d.kind {
+            FrontendDiagnosticKind::Type(t) => {
+                t.kind == hew_types::error::TypeErrorKind::InvalidSend
+            }
+            _ => false,
+        })
+        .expect("Send diagnostic present");
+    assert!(
+        refused
+            .filename
+            .as_deref()
+            .is_some_and(|f| f.ends_with("lib.hew")),
+        "the error belongs to the imported file, got {:?}",
+        refused.filename
+    );
+    let FrontendDiagnosticKind::Type(error) = &refused.kind else {
+        unreachable!("selected as a type diagnostic");
+    };
+    let root_call =
+        error
+            .notes
+            .iter()
+            .zip(&refused.note_sources)
+            .find_map(|((span, _, _), source)| {
+                let (text, file) = source.as_ref()?;
+                (text.get(span.clone()) == Some("lib.drain(Rc.new(1))")).then_some(file)
+            });
+    assert!(
+        root_call.is_some_and(|file| file.ends_with("main.hew")),
+        "the note on the root call must be drawn in main.hew, got {:?}",
+        refused.note_sources
+    );
+}

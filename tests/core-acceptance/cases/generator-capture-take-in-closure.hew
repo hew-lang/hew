@@ -1,0 +1,44 @@
+// A generator inside a closure or a task takes a value the outer body
+// captured, so the outer body can run only once.
+import std.stream;
+
+#[resource]
+type R {
+    n: i64;
+}
+
+impl R {
+    fn close(consume self) {
+        println(f"close {self.n}");
+    }
+}
+
+fn eat(consume r: R) -> i64 {
+    println(f"eat {r.n}");
+    r.n
+}
+
+fn main() {
+    let r = R { n: 1 };
+    let f = move || {
+        let g = gen { yield eat(r); };
+        for x in g { println(x); }
+    };
+    f();
+
+    let s = R { n: 2 };
+    let t = fork {
+        let g = gen { yield eat(s); };
+        for x in g { println(x); }
+    };
+    let _ = await t;
+
+    let (tx, rx) = stream.pipe<i64>(4).expect("pipe");
+    let _ = tx.send(1);
+    let _ = tx.close();
+    let h = move || {
+        let g = gen { for x in rx { yield x + 1; } };
+        for x in g { println(x); }
+    };
+    h();
+}

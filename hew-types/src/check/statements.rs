@@ -1477,6 +1477,13 @@ impl Checker {
         span: &Span,
         expected: Option<&Ty>,
     ) -> Ty {
+        let statement = self.enter_generator_statement();
+        let ty = self.check_stmt_as_expr_inner(stmt, span, expected);
+        self.exit_generator_statement(statement, matches!(stmt, Stmt::Defer { .. }));
+        ty
+    }
+
+    fn check_stmt_as_expr_inner(&mut self, stmt: &Stmt, span: &Span, expected: Option<&Ty>) -> Ty {
         match stmt {
             Stmt::If {
                 condition,
@@ -1587,7 +1594,9 @@ impl Checker {
     }
 
     pub(super) fn check_stmt(&mut self, stmt: &Stmt, span: &Span) {
+        let statement = self.enter_generator_statement();
         self.check_stmt_inner(stmt, span);
+        self.exit_generator_statement(statement, matches!(stmt, Stmt::Defer { .. }));
         match stmt {
             Stmt::Loop { body, .. }
             | Stmt::For { body, .. }

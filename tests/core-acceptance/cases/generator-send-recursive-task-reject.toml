@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-send-recursive-task-reject"
+intent = "A recursive instance over a type holding an Rc cannot hand its generator to a fork task."
+source = "cases/generator-send-recursive-task-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 38
+column = 5

@@ -1,0 +1,31 @@
+// A recursion that wraps its callback at every level builds a new closure
+// each time. None of them waits, so a Display hook and a `#[nowait]`
+// function may both run it.
+type K {
+    n: i64;
+}
+
+fn fold(n: i64, consume k: fn(i64) -> i64) -> i64 {
+    if n == 0 { k(0) } else { fold(n - 1, move |acc: i64| k(acc + n)) }
+}
+
+impl Display for K {
+    fn fmt(self) -> string {
+        f"{fold(self.n, |a: i64| a)}"
+    }
+}
+
+#[nowait]
+fn go(n: i64, consume f: fn() -> i64) -> i64 {
+    if n == 0 { f() } else { go(n - 1, move || f() + 1) }
+}
+
+fn count(n: i64, consume f: fn() -> i64) -> i64 {
+    if n == 0 { f() } else { count(n - 1, move || f() + 1) }
+}
+
+fn main() {
+    println(count(3, || 1));
+    println(K { n: 4 });
+    println(go(3, || 1));
+}

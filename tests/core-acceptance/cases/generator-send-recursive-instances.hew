@@ -1,0 +1,56 @@
+// The same recursions over types that are all Send stay accepted and run.
+fn need<T: Send>(consume g: T) -> T { g }
+
+type Holder<T> {
+    x: T;
+}
+
+fn direct<T: Send>(consume x: T, n: i64) -> i64 {
+    var total: i64 = 0;
+    for v in need(gen { let _k = x; yield 1; }) { total += v; }
+    if n > 0 { total += direct("text", n - 1); }
+    total
+}
+
+fn first<T: Send>(consume x: T, n: i64) -> i64 {
+    var total: i64 = 0;
+    for v in need(gen { let _k = x; yield 1; }) { total += v; }
+    if n > 0 { total += second(1.5, n - 1); }
+    total
+}
+
+fn second<U: Send>(consume _u: U, n: i64) -> i64 {
+    first(Holder { x: 2 }, n)
+}
+
+fn through_closure<T: Send>(consume x: T, n: i64) -> i64 {
+    var total: i64 = 0;
+    for v in need(gen { let _k = x; yield 1; }) { total += v; }
+    let again = move || through_closure("again", n - 1);
+    if n > 0 { total += again(); }
+    total
+}
+
+trait Walk {
+    fn walk(consume self, n: i64) -> i64;
+}
+
+impl<T: Send> Walk for Holder<T> {
+    fn walk(consume self, n: i64) -> i64 {
+        var total: i64 = 0;
+        for v in need(gen { let _k = self.x; yield 1; }) { total += v; }
+        if n > 0 { total += Holder { x: "held" }.walk(n - 1); }
+        total
+    }
+}
+
+fn through_trait<W: Walk>(consume w: W, n: i64) -> i64 {
+    w.walk(n)
+}
+
+fn main() {
+    println(direct(1, 3));
+    println(first(1, 3));
+    println(through_closure(1, 3));
+    println(through_trait(Holder { x: 1 }, 3));
+}

@@ -1,0 +1,590 @@
+// Each generator ends the scope of its value that is not Send before the
+// `yield`, so it crosses a `Send` bound, a `fork` task and an actor message.
+#[resource]
+type Local {
+    r: Rc<i64>;
+}
+
+impl Local {
+    fn close(consume self) {}
+}
+
+trait Peek {
+    fn peek(self) -> i64;
+}
+
+impl Peek for Local {
+    fn peek(self) -> i64 {
+        self.r.get()
+    }
+}
+
+fn local(n: i64) -> Local {
+    Local { r: Rc.new(n) }
+}
+
+fn locals() -> Vec<Local> {
+    var all: Vec<Local> = Vec.new();
+    all.push(local(1));
+    all
+}
+
+fn eat(consume l: Local) -> i64 {
+    l.r.get()
+}
+
+fn eat_dyn(consume d: dyn Peek) -> i64 {
+    d.peek()
+}
+
+fn look(l: Local) -> i64 {
+    l.r.get()
+}
+
+fn maybe(l: Local) -> Option<i64> {
+    if l.r.get() > 100 { .Some(1) } else { .None }
+}
+
+fn some_local() -> Option<Local> {
+    .Some(local(1))
+}
+
+fn both(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn flag() -> bool {
+    true
+}
+
+actor Sink {
+    receive fn run(job: fn[send, once]() -> i64) -> i64 {
+        job()
+    }
+}
+
+fn need<G: Send>(consume g: G) -> G {
+    g
+}
+
+// Moved before the loop and stored again after the yield.
+gen fn loop_store() -> i64 {
+    for i in 0..3 {
+        yield i;
+        {
+            let l = local(i);
+            let _n = eat(l);
+        }
+    }
+}
+
+// Moved, then stored again on one branch.
+gen fn branch_store() -> i64 {
+    {
+        var l = local(1);
+        let _n = eat(l);
+        if flag() {
+            l = local(2);
+        }
+    }
+    yield 1;
+}
+
+// Moved on one branch only.
+gen fn branch_move() -> i64 {
+    {
+        let l = local(1);
+        if !flag() {
+            let _n = eat(l);
+        }
+    }
+    yield 1;
+}
+
+// Moved in one match arm only.
+gen fn match_move() -> i64 {
+    {
+        let l = local(1);
+        match flag() {
+            false => {
+                let _n = eat(l);
+            }
+            true => {}
+        }
+    }
+    yield 1;
+}
+
+// Moved on the path that returns early.
+gen fn early_return() -> i64 {
+    let stop = {
+        let l = local(1);
+        !flag() && eat(l) > 0
+    };
+    if stop {
+        return;
+    }
+    yield 1;
+}
+
+// A temporary of the statement the yield is inside.
+gen fn operand_temp() -> i64 {
+    let first = {
+        let l = local(1);
+        look(l)
+    };
+    let n = first + {
+        yield 1;
+        2
+    };
+    yield n;
+}
+
+// A temporary of an argument of an outer call.
+gen fn nested_call_temp() -> i64 {
+    let first = {
+        let l = local(1);
+        look(l)
+    };
+    let n = both(first, {
+        yield 1;
+        2
+    });
+    yield n;
+}
+
+// A temporary on the left of `??`.
+gen fn coalesce_temp() -> i64 {
+    let first = {
+        let l = local(1);
+        maybe(l)
+    };
+    let n = first ?? {
+        yield 1;
+        2
+    };
+    yield n;
+}
+
+// A temporary of a match scrutinee.
+gen fn match_temp() -> i64 {
+    let first = {
+        let l = local(3);
+        look(l)
+    };
+    let n = match first {
+        3 => {
+            yield 1;
+            2
+        }
+        _ => 3,
+    };
+    yield n;
+}
+
+// A temporary of the yielded value.
+gen fn yield_temp() -> i64 {
+    let first = {
+        let l = local(1);
+        look(l)
+    };
+    yield first;
+    yield 2;
+}
+
+// A value a deferred body reads.
+gen fn defer_owner() -> i64 {
+    {
+        let l = local(1);
+        defer {
+            let _n = look(l);
+        }
+    }
+    yield 1;
+}
+
+// A closure that owns the value, called on one branch.
+gen fn closure_owner() -> i64 {
+    {
+        let l = local(1);
+        let c = move || eat(l);
+        if !flag() {
+            let _n = c();
+        }
+    }
+    yield 1;
+}
+
+// A trait object that owns the value, moved on one branch.
+gen fn dyn_owner() -> i64 {
+    {
+        let d: dyn Peek = local(1);
+        if !flag() {
+            let _n = eat_dyn(d);
+        }
+    }
+    yield 1;
+}
+
+// A pattern binding moved on one branch.
+gen fn pattern_binding() -> i64 {
+    if let .Some(l) = some_local() {
+        if !flag() {
+            let _n = eat(l);
+        }
+    }
+    yield 1;
+}
+
+// The iterator of the loop around the yield.
+gen fn loop_cursor() -> i64 {
+    var seen: i64 = 0;
+    for l in locals() {
+        seen += look(l);
+    }
+    yield seen;
+}
+
+// The result of a call leaves the frame when it is yielded.
+gen fn yielded() -> Local {
+    yield local(5);
+}
+
+fn main() {
+    let sink = spawn Sink;
+    var a_loop_store: i64 = 0;
+    for v in need(loop_store()) {
+        a_loop_store += v;
+    }
+    let g_loop_store = loop_store();
+    let t_loop_store = fork {
+        var total: i64 = 0;
+        for v in g_loop_store {
+            total += v;
+        }
+        total
+    };
+    let b_loop_store = await t_loop_store;
+    let m_loop_store = loop_store();
+    let c_loop_store = sink.run(move || {
+        var total: i64 = 0;
+        for v in m_loop_store {
+            total += v;
+        }
+        total
+    }).expect("run");
+    println(f"loop_store {a_loop_store} {b_loop_store} {c_loop_store}");
+    var a_branch_store: i64 = 0;
+    for v in need(branch_store()) {
+        a_branch_store += v;
+    }
+    let g_branch_store = branch_store();
+    let t_branch_store = fork {
+        var total: i64 = 0;
+        for v in g_branch_store {
+            total += v;
+        }
+        total
+    };
+    let b_branch_store = await t_branch_store;
+    let m_branch_store = branch_store();
+    let c_branch_store = sink.run(move || {
+        var total: i64 = 0;
+        for v in m_branch_store {
+            total += v;
+        }
+        total
+    }).expect("run");
+    println(f"branch_store {a_branch_store} {b_branch_store} {c_branch_store}");
+    var a_branch_move: i64 = 0;
+    for v in need(branch_move()) {
+        a_branch_move += v;
+    }
+    let g_branch_move = branch_move();
+    let t_branch_move = fork {
+        var total: i64 = 0;
+        for v in g_branch_move {
+            total += v;
+        }
+        total
+    };
+    let b_branch_move = await t_branch_move;
+    let m_branch_move = branch_move();
+    let c_branch_move = sink.run(move || {
+        var total: i64 = 0;
+        for v in m_branch_move {
+            total += v;
+        }
+        total
+    }).expect("run");
+    println(f"branch_move {a_branch_move} {b_branch_move} {c_branch_move}");
+    var a_match_move: i64 = 0;
+    for v in need(match_move()) {
+        a_match_move += v;
+    }
+    let g_match_move = match_move();
+    let t_match_move = fork {
+        var total: i64 = 0;
+        for v in g_match_move {
+            total += v;
+        }
+        total
+    };
+    let b_match_move = await t_match_move;
+    let m_match_move = match_move();
+    let c_match_move = sink.run(move || {
+        var total: i64 = 0;
+        for v in m_match_move {
+            total += v;
+        }
+        total
+    }).expect("run");
+    println(f"match_move {a_match_move} {b_match_move} {c_match_move}");
+    var a_early_return: i64 = 0;
+    for v in need(early_return()) {
+        a_early_return += v;
+    }
+    let g_early_return = early_return();
+    let t_early_return = fork {
+        var total: i64 = 0;
+        for v in g_early_return {
+            total += v;
+        }
+        total
+    };
+    let b_early_return = await t_early_return;
+    let m_early_return = early_return();
+    let c_early_return = sink.run(move || {
+        var total: i64 = 0;
+        for v in m_early_return {
+            total += v;
+        }
+        total
+    }).expect("run");
+    println(f"early_return {a_early_return} {b_early_return} {c_early_return}");
+    var a_operand_temp: i64 = 0;
+    for v in need(operand_temp()) {
+        a_operand_temp += v;
+    }
+    let g_operand_temp = operand_temp();
+    let t_operand_temp = fork {
+        var total: i64 = 0;
+        for v in g_operand_temp {
+            total += v;
+        }
+        total
+    };
+    let b_operand_temp = await t_operand_temp;
+    let m_operand_temp = operand_temp();
+    let c_operand_temp = sink.run(move || {
+        var total: i64 = 0;
+        for v in m_operand_temp {
+            total += v;
+        }
+        total
+    }).expect("run");
+    println(f"operand_temp {a_operand_temp} {b_operand_temp} {c_operand_temp}");
+    var a_nested_call_temp: i64 = 0;
+    for v in need(nested_call_temp()) {
+        a_nested_call_temp += v;
+    }
+    let g_nested_call_temp = nested_call_temp();
+    let t_nested_call_temp = fork {
+        var total: i64 = 0;
+        for v in g_nested_call_temp {
+            total += v;
+        }
+        total
+    };
+    let b_nested_call_temp = await t_nested_call_temp;
+    let m_nested_call_temp = nested_call_temp();
+    let c_nested_call_temp = sink.run(move || {
+        var total: i64 = 0;
+        for v in m_nested_call_temp {
+            total += v;
+        }
+        total
+    }).expect("run");
+    println(f"nested_call_temp {a_nested_call_temp} {b_nested_call_temp} {c_nested_call_temp}");
+    var a_coalesce_temp: i64 = 0;
+    for v in need(coalesce_temp()) {
+        a_coalesce_temp += v;
+    }
+    let g_coalesce_temp = coalesce_temp();
+    let t_coalesce_temp = fork {
+        var total: i64 = 0;
+        for v in g_coalesce_temp {
+            total += v;
+        }
+        total
+    };
+    let b_coalesce_temp = await t_coalesce_temp;
+    let m_coalesce_temp = coalesce_temp();
+    let c_coalesce_temp = sink.run(move || {
+        var total: i64 = 0;
+        for v in m_coalesce_temp {
+            total += v;
+        }
+        total
+    }).expect("run");
+    println(f"coalesce_temp {a_coalesce_temp} {b_coalesce_temp} {c_coalesce_temp}");
+    var a_match_temp: i64 = 0;
+    for v in need(match_temp()) {
+        a_match_temp += v;
+    }
+    let g_match_temp = match_temp();
+    let t_match_temp = fork {
+        var total: i64 = 0;
+        for v in g_match_temp {
+            total += v;
+        }
+        total
+    };
+    let b_match_temp = await t_match_temp;
+    let m_match_temp = match_temp();
+    let c_match_temp = sink.run(move || {
+        var total: i64 = 0;
+        for v in m_match_temp {
+            total += v;
+        }
+        total
+    }).expect("run");
+    println(f"match_temp {a_match_temp} {b_match_temp} {c_match_temp}");
+    var a_yield_temp: i64 = 0;
+    for v in need(yield_temp()) {
+        a_yield_temp += v;
+    }
+    let g_yield_temp = yield_temp();
+    let t_yield_temp = fork {
+        var total: i64 = 0;
+        for v in g_yield_temp {
+            total += v;
+        }
+        total
+    };
+    let b_yield_temp = await t_yield_temp;
+    let m_yield_temp = yield_temp();
+    let c_yield_temp = sink.run(move || {
+        var total: i64 = 0;
+        for v in m_yield_temp {
+            total += v;
+        }
+        total
+    }).expect("run");
+    println(f"yield_temp {a_yield_temp} {b_yield_temp} {c_yield_temp}");
+    var a_defer_owner: i64 = 0;
+    for v in need(defer_owner()) {
+        a_defer_owner += v;
+    }
+    let g_defer_owner = defer_owner();
+    let t_defer_owner = fork {
+        var total: i64 = 0;
+        for v in g_defer_owner {
+            total += v;
+        }
+        total
+    };
+    let b_defer_owner = await t_defer_owner;
+    let m_defer_owner = defer_owner();
+    let c_defer_owner = sink.run(move || {
+        var total: i64 = 0;
+        for v in m_defer_owner {
+            total += v;
+        }
+        total
+    }).expect("run");
+    println(f"defer_owner {a_defer_owner} {b_defer_owner} {c_defer_owner}");
+    var a_closure_owner: i64 = 0;
+    for v in need(closure_owner()) {
+        a_closure_owner += v;
+    }
+    let g_closure_owner = closure_owner();
+    let t_closure_owner = fork {
+        var total: i64 = 0;
+        for v in g_closure_owner {
+            total += v;
+        }
+        total
+    };
+    let b_closure_owner = await t_closure_owner;
+    let m_closure_owner = closure_owner();
+    let c_closure_owner = sink.run(move || {
+        var total: i64 = 0;
+        for v in m_closure_owner {
+            total += v;
+        }
+        total
+    }).expect("run");
+    println(f"closure_owner {a_closure_owner} {b_closure_owner} {c_closure_owner}");
+    var a_dyn_owner: i64 = 0;
+    for v in need(dyn_owner()) {
+        a_dyn_owner += v;
+    }
+    let g_dyn_owner = dyn_owner();
+    let t_dyn_owner = fork {
+        var total: i64 = 0;
+        for v in g_dyn_owner {
+            total += v;
+        }
+        total
+    };
+    let b_dyn_owner = await t_dyn_owner;
+    let m_dyn_owner = dyn_owner();
+    let c_dyn_owner = sink.run(move || {
+        var total: i64 = 0;
+        for v in m_dyn_owner {
+            total += v;
+        }
+        total
+    }).expect("run");
+    println(f"dyn_owner {a_dyn_owner} {b_dyn_owner} {c_dyn_owner}");
+    var a_pattern_binding: i64 = 0;
+    for v in need(pattern_binding()) {
+        a_pattern_binding += v;
+    }
+    let g_pattern_binding = pattern_binding();
+    let t_pattern_binding = fork {
+        var total: i64 = 0;
+        for v in g_pattern_binding {
+            total += v;
+        }
+        total
+    };
+    let b_pattern_binding = await t_pattern_binding;
+    let m_pattern_binding = pattern_binding();
+    let c_pattern_binding = sink.run(move || {
+        var total: i64 = 0;
+        for v in m_pattern_binding {
+            total += v;
+        }
+        total
+    }).expect("run");
+    println(f"pattern_binding {a_pattern_binding} {b_pattern_binding} {c_pattern_binding}");
+    var a_loop_cursor: i64 = 0;
+    for v in need(loop_cursor()) {
+        a_loop_cursor += v;
+    }
+    let g_loop_cursor = loop_cursor();
+    let t_loop_cursor = fork {
+        var total: i64 = 0;
+        for v in g_loop_cursor {
+            total += v;
+        }
+        total
+    };
+    let b_loop_cursor = await t_loop_cursor;
+    let m_loop_cursor = loop_cursor();
+    let c_loop_cursor = sink.run(move || {
+        var total: i64 = 0;
+        for v in m_loop_cursor {
+            total += v;
+        }
+        total
+    }).expect("run");
+    println(f"loop_cursor {a_loop_cursor} {b_loop_cursor} {c_loop_cursor}");
+    var last: i64 = 0;
+    for l in need(yielded()) {
+        last += look(l);
+    }
+    println(f"yielded {last}");
+}

@@ -66,6 +66,61 @@
   manifests and checksums each installed registry package on every build. On
   Windows, a path dependency copied instead of linked may no longer hold a
   symbolic link or junction.
+- A generator is `Send` only if every value alive at a `yield` is, a binding
+  moved away earlier in its scope included, and so is the first value of a
+  `_`-prefixed name that the same scope binds again; declare that value in
+  an inner block. Generic recursion is checked
+  for `Send` and waiting in every instance it builds; when the instances
+  cannot all be listed, the call is refused.
+- A generic function that forks a block over a generator holding a value of
+  its type parameter, as in `fork { g.next() }`, is refused in each instance
+  whose type is not `Send`, such as an `Rc`. It compiled before.
+- A generic closure, such as `|<T> consume x: T| { ... }`, that forks or
+  sends a generator holding `x` is refused whatever it is called with,
+  because a generic closure's instances are not listed. It compiled, with an
+  `Rc` too. Write it as a generic function.
+
+### Fixed
+
+- A generic function that calls itself with a type that is not `Send` can no
+  longer send a generator, or start a task over one, that holds a value of
+  that type. Every instance the recursion builds is checked, through one
+  function, two, a closure or a trait method, and so is a callback passed
+  where a `fn[nowait]` is expected.
+- A generic impl method that a trait object's table holds is checked for
+  `Send` and waiting in the instance each coercion builds. When `Holder<T>`'s
+  `walk` sends a generator holding `x`, this coercion is refused, whether or
+  not a call names that method:
+  `let w: dyn Walk = Holder { x: Rc.new(1) };`.
+- A generic call or a coercion to `dyn Trait` inside a generator block or a
+  `gen fn` is checked in the instance that made the generator, and one inside
+  a trait's default method in each impl that inherits it. A generic call in
+  a generator block over `Send` types was refused with "captured `T` is not
+  proven Send". A default
+  method that erases its receiver, as in `let d: dyn Walk = Holder { x: self };`,
+  compiles; the compiler used to stop with an internal error.
+- A closure passed as `fn[send, once]`, and a lambda actor, can capture a
+  generator whose frame holds a type parameter of the enclosing function.
+  Each instance is checked on its own, so `run(5)` compiles and
+  `run(Rc.new(1))` is refused. Both were refused with "captured `T` is not
+  proven Send", and that error now names the instance's type, as in
+  `Rc<i64>`. This holds for a generator the closure captures itself; one
+  inside a captured tuple or another closure is still refused in every
+  instance.
+- A `Send` error for a generator that a `fork` body or an actor callback
+  captures names the value alive at the `yield` and how to release it. The
+  note for a generic instance points at the call or coercion that brings in
+  the type that is not `Send`, in the file that holds it.
+- A generator that keeps a value alive at a `yield` on some path only, or in
+  a temporary of the statement around the `yield`, is no longer `Send` when
+  that value is not. The error names the binding, its type and the `yield`.
+- A recursive function that wraps its callback at each call, such as
+  `fold(n - 1, move |acc| k(acc + n))`, can be called from a `Display` impl,
+  a `close` method and a `#[nowait]` function when no callback waits. It was
+  refused as waiting.
+- A generator inside a closure or a `fork` body that takes a captured value,
+  or loops over a captured stream, compiles. The compiler used to stop with
+  an internal error.
 - A transport stream's `lines()` reports invalid UTF-8 as
   `.Err(IoError.InvalidUtf8(error))` and ends, where it used to fault.
 - Decoding a finite number past the `f32` range into `f32` is

@@ -171,6 +171,64 @@ Left`, and longer or generic cycles such as `trait A<T>: B<T>` with `trait
 B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   what the traits share into a trait both extend.
 
+- **A generator is `Send` only if everything alive at a `yield` is.** That
+  covers each parameter, each binding whose scope contains the `yield`, and
+  each temporary of a statement that has not finished there. A binding whose
+  value was moved away before the `yield`, on every path or on one, was
+  refused already; its error (`E_NOT_SEND`) now names the binding, its type
+  and the `yield`, and says how to end the binding's scope first. Three
+  shapes that compiled are now refused with `E_NOT_SEND`:
+  - The first value of a name bound again in the same scope. Only a name
+    that starts with `_` can be bound twice in one scope; other names are
+    refused there with `E_DUPLICATE_DEFINITION`. The first value stays in
+    the frame until the scope ends, so after `let _r = Rc.new(1);`,
+    `let _r = 5;` does not make the generator `Send`. Declare the first
+    value in an inner block that ends before the `yield`.
+  - A generic function that forks a block over a generator holding a value
+    of its type parameter, as in `fork { g.next() }` where `g` holds a `T`,
+    in each instance whose `T` is not `Send`. The task ran with the value
+    on another thread. Keep the generator on the task that made it, or call
+    the function only with `Send` types.
+  - A generic closure, such as `|<T> consume x: T| { ... }`, that forks or
+    sends a generator holding `x`. The instances of a generic closure are
+    not listed, so it is refused whatever it is called with, `f(5)`
+    included. Write it as a generic function, which is checked in each
+    instance, or give the parameter a concrete type.
+
+  A temporary of the statement around a `yield`, and a binding that
+  `yield r;` reads, count as well: yield the result of a call instead, as in
+  `yield Rc.new(1);`.
+
+  ```hew
+  // Before: the first `_r` stays in the frame until `counts` ends.
+  gen fn counts() -> i64 {
+      let _r = Rc.new(1);
+      let _r = 5;
+      yield 1;
+  }
+
+  // After: the scope of the first `_r` ends with the block.
+  gen fn counts() -> i64 {
+      { let _r = Rc.new(1); }
+      let _r = 5;
+      yield 1;
+  }
+  ```
+
+- **Generic recursion is checked in every instance it builds.** A generic
+  function that calls itself, directly or through another function, is
+  checked for `Send` and for waiting in each instance. A function declared as
+  `fn f<T>(consume x: T, n: i64)` that sends a generator holding `x` and then
+  calls `f(Rc.new(1), n - 1)` is refused with `E_NOT_SEND`, and a callback
+  that waits in one such instance is refused where a `fn[nowait]` is
+  expected. The same holds for a generic impl method that a coercion to
+  `dyn Trait` puts in the object's table. When `Holder<T>`'s `walk` sends a
+  generator holding `x`, this coercion is refused:
+  `let w: dyn Walk = Holder { x: Rc.new(1) };`.
+  When the instances cannot all be listed, the call is refused. Give the
+  recursive call a type that is `Send`, or move the part that sends or must
+  not wait into a function the recursion does not reach.
+
 #### Closures and captures
 
 - **A closure that takes a value with no copy out of its capture can run

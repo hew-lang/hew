@@ -681,7 +681,16 @@ impl LowerCtx<'_> {
                 let checked_constructor = self
                     .dyn_trait_coercions
                     .get(&self.mk_key(&span))
-                    .map(|coercion| Cow::Borrowed(&coercion.concrete_type))
+                    .map(|coercion| {
+                        let ty = &coercion.concrete_type;
+                        if self.default_bindings.parameters.is_empty() {
+                            Cow::Borrowed(ty)
+                        } else {
+                            Cow::Owned(
+                                ty.substitute_type_params_parallel(&self.default_bindings.checker),
+                            )
+                        }
+                    })
                     .or_else(|| self.checked_expr_type(&self.mk_key(&span)));
                 let checker_ctor_ty = match checked_constructor.map(|ty| ResolvedTy::from_ty(&ty)) {
                     Some(Ok(ty)) => Some(ty),

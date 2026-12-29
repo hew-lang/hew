@@ -1,0 +1,19 @@
+// Each call wraps the type argument once more, so the instances have no end
+// and the generator's frame cannot be checked in all of them.
+fn need<T: Send>(consume _x: T) {}
+
+type Holder<T> {
+    x: T;
+}
+
+fn growing<T>(consume x: T, n: i64) {
+    if n > 0 {
+        growing(Holder { x: x }, n - 1);
+    } else {
+        need(gen { let _k = x; yield 1; });
+    }
+}
+
+fn main() {
+    growing(1, 1);
+}

@@ -1,0 +1,235 @@
+// Each generator keeps a value that is not Send alive at a `yield`, and
+// a `Send` bound needs it to be Send.
+#[resource]
+type Local {
+    r: Rc<i64>;
+}
+
+impl Local {
+    fn close(consume self) {}
+}
+
+trait Peek {
+    fn peek(self) -> i64;
+}
+
+impl Peek for Local {
+    fn peek(self) -> i64 {
+        self.r.get()
+    }
+}
+
+fn local(n: i64) -> Local {
+    Local { r: Rc.new(n) }
+}
+
+fn locals() -> Vec<Local> {
+    var all: Vec<Local> = Vec.new();
+    all.push(local(1));
+    all
+}
+
+fn eat(consume l: Local) -> i64 {
+    l.r.get()
+}
+
+fn eat_dyn(consume d: dyn Peek) -> i64 {
+    d.peek()
+}
+
+fn look(l: Local) -> i64 {
+    l.r.get()
+}
+
+fn maybe(l: Local) -> Option<i64> {
+    if l.r.get() > 100 { .Some(1) } else { .None }
+}
+
+fn some_local() -> Option<Local> {
+    .Some(local(1))
+}
+
+fn both(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn flag() -> bool {
+    true
+}
+
+fn need<T: Send>(consume _g: T) {}
+
+// Moved before the loop and stored again after the yield.
+gen fn loop_store() -> i64 {
+    var l = local(1);
+    let _n = eat(l);
+    for i in 0..3 {
+        yield i;
+        l = local(i);
+    }
+}
+
+// Moved, then stored again on one branch.
+gen fn branch_store() -> i64 {
+    var l = local(1);
+    let _n = eat(l);
+    if flag() {
+        l = local(2);
+    }
+    yield 1;
+}
+
+// Moved on one branch only.
+gen fn branch_move() -> i64 {
+    let l = local(1);
+    if !flag() {
+        let _n = eat(l);
+    }
+    yield 1;
+}
+
+// Moved in one match arm only.
+gen fn match_move() -> i64 {
+    let l = local(1);
+    match flag() {
+        false => {
+            let _n = eat(l);
+        }
+        true => {}
+    }
+    yield 1;
+}
+
+// Moved on the path that returns early.
+gen fn early_return() -> i64 {
+    let l = local(1);
+    if !flag() {
+        let _n = eat(l);
+        return;
+    }
+    yield 1;
+}
+
+// A temporary of the statement the yield is inside.
+gen fn operand_temp() -> i64 {
+    let n = look(local(1)) + {
+        yield 1;
+        2
+    };
+    yield n;
+}
+
+// A temporary of an argument of an outer call.
+gen fn nested_call_temp() -> i64 {
+    let n = both(look(local(1)), {
+        yield 1;
+        2
+    });
+    yield n;
+}
+
+// A temporary on the left of `??`.
+gen fn coalesce_temp() -> i64 {
+    let n = maybe(local(1)) ?? {
+        yield 1;
+        2
+    };
+    yield n;
+}
+
+// A temporary of a match scrutinee.
+gen fn match_temp() -> i64 {
+    let n = match look(local(3)) {
+        3 => {
+            yield 1;
+            2
+        }
+        _ => 3,
+    };
+    yield n;
+}
+
+// A temporary of the yielded value.
+gen fn yield_temp() -> i64 {
+    yield look(local(1));
+    yield 2;
+}
+
+// A value a deferred body reads.
+gen fn defer_owner() -> i64 {
+    let l = local(1);
+    defer {
+        let _n = look(l);
+    }
+    yield 1;
+}
+
+// A closure that owns the value, called on one branch.
+gen fn closure_owner() -> i64 {
+    let l = local(1);
+    let c = move || eat(l);
+    if !flag() {
+        let _n = c();
+    }
+    yield 1;
+}
+
+// A trait object that owns the value, moved on one branch.
+gen fn dyn_owner() -> i64 {
+    let d: dyn Peek = local(1);
+    if !flag() {
+        let _n = eat_dyn(d);
+    }
+    yield 1;
+}
+
+// A pattern binding moved on one branch.
+gen fn pattern_binding() -> i64 {
+    if let .Some(l) = some_local() {
+        if !flag() {
+            let _n = eat(l);
+        }
+        yield 1;
+    }
+}
+
+// The iterator of the loop around the yield.
+gen fn loop_cursor() -> i64 {
+    for l in locals() {
+        yield look(l);
+    }
+}
+
+// A parameter moved on one branch only.
+gen fn parameter(consume l: Local) -> i64 {
+    if !flag() {
+        let _n = eat(l);
+    }
+    yield 1;
+}
+
+// A binding the `yield` reads its value from.
+gen fn yielded_binding() -> Local {
+    let l = local(5);
+    yield l;
+}
+
+fn main() {
+    need(loop_store());
+    need(branch_store());
+    need(branch_move());
+    need(match_move());
+    need(early_return());
+    need(operand_temp());
+    need(nested_call_temp());
+    need(coalesce_temp());
+    need(match_temp());
+    need(yield_temp());
+    need(defer_owner());
+    need(closure_owner());
+    need(dyn_owner());
+    need(pattern_binding());
+    need(loop_cursor());
+    need(parameter(local(1)));
+    need(yielded_binding());
+}

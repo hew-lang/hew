@@ -244,7 +244,9 @@ impl ReadyWork for TaskExecution {
             actor_id: driver.actor_turn.actor_id(),
             // SAFETY: the execution reference retains task and its token/scope.
             cancel_token: unsafe { (*driver.task).cancel_token },
-            // SAFETY: structured drain keeps scope alive through completion.
+            // SAFETY: the scope outlives this child only until its handle
+            // settles it or it reports completion; the context carries the
+            // pointer, and nothing may dereference it after either.
             task_scope: unsafe { (*driver.task).scope },
             request_deadline: driver.request_deadline,
             trace: driver.trace,

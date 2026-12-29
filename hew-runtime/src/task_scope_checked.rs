@@ -279,7 +279,10 @@ unsafe fn complete(
         // settled the child and taken it out of its scope.
         checked(task).lock_or_recover().fault = fault;
         let (waiters, failed_scope, owned) = {
-            // The scope outlives every child that has not reported completion.
+            // The scope outlives a child only until its handle settles it or
+            // it reports completion here, and a settled child's scope may
+            // already have ended: only a discarded cleanup fault or a failure
+            // reaches the scope, so the status-0 path must not dereference it.
             let mut children = discarded.map(|cleanup| {
                 let mut children = (*(*task).scope).children.lock_or_recover();
                 children.cleanup_fault = hew_fault_combine(children.cleanup_fault, cleanup);

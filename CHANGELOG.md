@@ -105,6 +105,10 @@
 
 ### Fixed
 
+- A program with a nested supervisor that its parent stops during a group
+  restart no longer ends, rarely, with "program cannot finish".
+- A nested supervisor stopped by its parent no longer reads one of its own
+  actors after another thread has freed it.
 - A generic function that calls itself with a type that is not `Send` can no
   longer send a generator, or start a task over one, that holds a value of
   that type. Every instance the recursion builds is checked, through one

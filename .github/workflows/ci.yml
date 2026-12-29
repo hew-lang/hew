@@ -339,10 +339,11 @@ jobs:
           make hew-native HOST_BUILD_ARGS="--config .github/ci-compiler.toml -p xtask"
           make wasm-runtime-debug XTASK_BIN=target/debug/xtask
           mkdir -p compiled-hew/debug compiled-hew/wasm32-wasip1/debug
-          cp target/debug/hew target/debug/xtask target/debug/libhew_native.a \
-            target/debug/libhew_native.so target/debug/libhew_runtime.a compiled-hew/debug/
-          # The versioned name the shared runtime records (a link to libhew_native.so).
-          cp -P target/debug/libhew.so.* compiled-hew/debug/
+          # Every program and library built above: tests and `hew` itself
+          # start the ones they find beside the compiler.
+          find target/debug -maxdepth 1 \( -type f -o -type l \) \
+            ! -name '.*' ! -name '*.d' ! -name '*.rlib' \
+            -exec cp -P -t compiled-hew/debug {} +
           while IFS= read -r file; do
             cp "target/wasm32-wasip1/debug/$file" compiled-hew/wasm32-wasip1/debug/
           done < scripts/wasi-sdk-files.txt

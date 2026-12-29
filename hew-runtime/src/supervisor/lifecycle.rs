@@ -193,10 +193,9 @@ unsafe fn defer_construction_event(
 }
 
 /// Rule on an elapsed restart delay for one stable role. The restart is
-/// taken only while its arming is still the role's: a stop, a group restart,
-/// a retirement or a newer arming that overtook it already settled its crash
-/// record, and it neither restarts the role nor charges the budget (spec 5.4,
-/// 5.10.3 rule 5).
+/// taken only while its arming is still the role's: a stop, a group restart
+/// or a retirement that overtook it already settled its crash record, and it
+/// neither restarts the role nor charges the budget (spec 5.4, 5.10.3 rule 5).
 ///
 /// # Safety
 ///
@@ -1961,58 +1960,6 @@ pub(crate) mod tests {
     #[test]
     fn a_retirement_drops_a_fired_restart_behind_a_construction() {
         check_retirement_drops_a_fired_restart(true);
-    }
-
-    /// A newer arming of a role overtakes the restart its earlier delay
-    /// already sent: the role came back, so the earlier crash is recovered
-    /// once, and only the newer restart stays armed.
-    fn check_newer_arming_overtakes_a_fired_restart(buffered: bool) {
-        let _rt = crate::runtime_test_guard();
-        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
-        crate::exit_status::reset_process_exit_status();
-        // SAFETY: the test owns the fresh supervisor and drives its turns.
-        unsafe {
-            let (sup, _child, _self_actor) = make_supervisor_with_child();
-            let identity = locked_roster!(sup).child_specs[0].identity;
-            let earlier = marked_fault();
-            assert!(schedule_delayed_restart(
-                sup,
-                identity,
-                LONG_BACKOFF,
-                earlier
-            ));
-            queue_fired_restart(sup, &sched, buffered);
-            let newer = marked_fault();
-            assert!(schedule_delayed_restart(sup, identity, LONG_BACKOFF, newer));
-            deliver_fired_restart(sup, &sched, buffered);
-            assert_eq!(
-                (
-                    timer_state(sup),
-                    crate::exit_status::supervised_fault_is_open(earlier),
-                    crate::exit_status::supervised_fault_is_open(newer),
-                ),
-                ((1, 0, 1), false, true),
-                "((running, restarts charged, armed), earlier open, newer open)"
-            );
-            hew_supervisor_stop(sup);
-            while sched.activate_one_global() || sched.poll_one_task() {}
-            assert_eq!(
-                crate::exit_status::final_exit_code(0),
-                1,
-                "the earlier crash was recovered and the cancelled newer one was not"
-            );
-        }
-        crate::exit_status::reset_process_exit_status();
-    }
-
-    #[test]
-    fn a_newer_arming_overtakes_a_fired_restart_in_the_mailbox() {
-        check_newer_arming_overtakes_a_fired_restart(false);
-    }
-
-    #[test]
-    fn a_newer_arming_overtakes_a_fired_restart_behind_a_construction() {
-        check_newer_arming_overtakes_a_fired_restart(true);
     }
 
     /// Cancelling a supervisor settles a restart whose timer has fired and

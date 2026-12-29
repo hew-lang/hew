@@ -1637,8 +1637,8 @@ struct ArmedRestart {
 /// it fires, so nothing a timer holds outlives the supervisor and teardown
 /// never waits for one. The control alone owns each armed crash record until
 /// one owner takes it under its lock: the restart the timer sends, or the
-/// stop, group restart, retirement, newer arming or cancellation that
-/// overtakes it. A restart that was overtaken finds nothing to take.
+/// stop, group restart, retirement or cancellation that overtakes it. A
+/// restart that was overtaken finds nothing to take.
 pub(crate) struct RestartTimerControl {
     state: Mutex<RestartTimerState>,
 }
@@ -2660,8 +2660,9 @@ unsafe extern "C" fn restart_wheel_elapsed(data: *mut c_void) {
 }
 
 /// Arm a delayed restart on `wheel`, transferring `record` to the timer. A
-/// restart the role's earlier arming still owes is overtaken: the role came
-/// back since, so its crash was recovered.
+/// role is armed only while it has no restart armed: the role must have come
+/// back, through the restart a stop, a group or the take settled, to crash
+/// again.
 fn arm_restart_timer(
     control: &Arc<RestartTimerControl>,
     wheel: *mut HewTimerWheel,
@@ -2699,10 +2700,13 @@ fn arm_restart_timer(
         drop(unsafe { Box::from_raw(data) });
         return false;
     }
-    let (overtaken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.armed)
-        .into_iter()
-        .partition(|armed| armed.identity == child_identity);
-    state.armed = kept;
+    debug_assert!(
+        !state
+            .armed
+            .iter()
+            .any(|armed| armed.identity == child_identity),
+        "role {child_identity} is armed twice"
+    );
     state.armed.push(ArmedRestart {
         record,
         identity: child_identity,
@@ -2713,12 +2717,6 @@ fn arm_restart_timer(
         generation: handle.generation,
     });
     drop(state);
-    for armed in overtaken {
-        crate::exit_status::settle_supervised_fault(armed.record, FaultRuling::Handled);
-        if !armed.fired {
-            armed.remove_from_wheel();
-        }
-    }
     true
 }
 

@@ -8313,11 +8313,13 @@ Initial construction and a restart's construction stay serialized, so a
 member start that the `init` of a declared child or initial member waits
 on, directly or through another actor, cannot join until that `init`
 returns, and neither can finish. The supervisor waits without running.
-A stop requested before the start begins to wait answers it `Stopping`: the
-`init` finishes, the restart settles and the held stop (§5.3) then applies.
-A stop requested once the start waits is held behind the restart and waits
-with it. A `terminate` or a shutdown request cuts the construction and
-cancels that `init`. The program's end reports a start that the `init`
+A `stop(sup)` of that supervisor itself requested before the start begins
+to wait answers it `Stopping`: the `init` finishes, the restart settles and
+the held stop (§5.3) then applies. A `stop(sup)` requested once the start
+waits is held behind the restart and waits with it. So does a stop of a
+nested supervisor, by `stop(parent.role)` or by a stop of an ancestor,
+whenever it arrives. A `terminate` of the supervisor or of an ancestor, or
+a shutdown request, cuts the construction and cancels that `init`. The program's end reports a start that the `init`
 awaits directly or through another actor as a stall (§5.9.5); one awaited
 through a task the `init` forked waits the same way, but may not be
 reported.
@@ -8456,7 +8458,9 @@ A stop requested of a supervisor while it restarts children to answer a
 crash, whether `stop(sup)` of a top-level supervisor or `stop(parent.role)`
 of a nested one, is held until that restart settles: the replacements start,
 the crash counts as recovered, and the stop then takes every child within its
-own bound (§5.5). A restart waiting out a backoff delay or an open circuit
+own bound (§5.5). A restart whose replacement's `init` waits on a member start
+of the same supervisor does not settle; §5.1 says which ends meet it. A
+restart waiting out a backoff delay or an open circuit
 does not hold it. `terminate` is never held: it cuts the restart, the
 replacements that have not started never run, and the crash stays
 unrecovered. A shutdown request or a termination signal (§5.9) does not

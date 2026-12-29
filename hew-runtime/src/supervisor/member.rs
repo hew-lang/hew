@@ -293,8 +293,16 @@ impl HewMemberStart {
     /// before releasing the lock guarding that decision so no completion
     /// notification can be missed. A supervisor that is stopping is not
     /// waited for: the publication it refuses stops the member.
+    ///
+    /// A start made from an `init` that the supervisor's own turn runs, as a
+    /// restart's replacement, can publish only once that construction ends,
+    /// so it waits until the construction is cancelled, which wakes the code
+    /// that polls it. It is not registered: the end of that same turn would
+    /// wake it and poll it again at once, without end.
     fn acquire_publication(&self, sup: &HewSupervisor) -> Option<bool> {
         let waker = self.waker.as_ref().expect("polling a start");
+        let own_turn = crate::turn_wait::turn_actor()
+            .is_some_and(|actor| ptr::eq(ptr::from_ref(actor), sup.self_actor.cast_const()));
         let roster = sup.roster.lock_or_recover();
         if roster.refuses_starts(sup) {
             roster.starts.unregister(waker);
@@ -304,7 +312,11 @@ impl HewMemberStart {
             || roster.pending_group_restart.is_some()
             || sup.constructing.load(Ordering::Acquire)
         {
-            roster.starts.register(waker);
+            if own_turn {
+                roster.starts.unregister(waker);
+            } else {
+                roster.starts.register(waker);
+            }
             return None;
         }
         roster.starts.unregister(waker);

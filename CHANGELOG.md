@@ -82,6 +82,10 @@
 - A restart whose replacement's `init` waits, through a call to another
   actor, on work that cannot arrive is reported as a stall at the program's
   end. The program kept running with no report.
+- A replacement's `init` that starts a member of its own supervisor directly
+  now waits idle and is reported as a stall at the program's end. The
+  supervisor kept rerunning its turn, using the processor, and the program
+  never ended.
 - A set member that ends on its first turn, for example one whose `init`
   queues its own work, still reports its start. `spawn sup.set { ... }`
   returned `.Err(.Stopping(..))` for it, so a caller using `retry()` ran the

@@ -268,7 +268,9 @@ export type RuntimeContinuation =
       >;
     };
 export type RuntimeRegistration =
-  Ordinary | Refused | ({ kind: "resumable" } & RuntimeContinuation);
+  | Ordinary
+  | Refused
+  | ({ kind: "resumable" } & RuntimeContinuation);
 
 type ExternRegistration =
   | Ordinary

@@ -191,7 +191,8 @@ type Fault = (
 };
 
 type CallerStamp =
-  { kind: "Task" | "Timer" } | { kind: "Actor"; identity: bigint };
+  | { kind: "Task" | "Timer" }
+  | { kind: "Actor"; identity: bigint };
 
 /// How a cut or a stall ends `main`.
 const CANCELLED_MAIN: Fault = {
@@ -333,7 +334,8 @@ interface ActorMessage {
 const CRASH_ACTION_ROLES = Object.values(CRASH_ACTION_ROLE_BY_LEGACY_NAME);
 
 type NotificationTargetPayload =
-  { kind: "local"; serial: bigint } | { kind: "role"; roleId: bigint };
+  | { kind: "local"; serial: bigint }
+  | { kind: "role"; roleId: bigint };
 
 type SystemMessage =
   | {
@@ -8506,7 +8508,7 @@ class ExecutorV1 {
   /// The chain of makers is walked in a loop: a recursion through Clone
   /// nests one maker per level, as deep as the frame limit.
   private pollsSuppressed(context: FrameContext): boolean {
-    for (let at: FrameContext | undefined = context; at;) {
+    for (let at: FrameContext | undefined = context; at; ) {
       if (at.pollSuppression) return true;
       at = at.copiedFor?.context;
     }
@@ -8929,7 +8931,12 @@ class ExecutorV1 {
     actor: ActorInstance,
     message: ActorMessage,
   ):
-    "accepted" | "discarded" | "would_wait" | "refused" | "closed" | "trapped" {
+    | "accepted"
+    | "discarded"
+    | "would_wait"
+    | "refused"
+    | "closed"
+    | "trapped" {
     if (!actor.alive || actor.closing) return "closed";
     const full = this.mailboxFull(actor);
     let declared = full ? actor.layout.overflow : null;
@@ -11941,11 +11948,13 @@ class ExecutorV1 {
             },
             (fault) => {
               actor.terminalHook = null;
-              if (!(
-                actor.terminating &&
-                fault.kind === "panic" &&
-                fault.cancelled
-              ))
+              if (
+                !(
+                  actor.terminating &&
+                  fault.kind === "panic" &&
+                  fault.cancelled
+                )
+              )
                 actor.closingFault = combineFaults(actor.closingFault, fault);
               hooks.length = 0;
               next();

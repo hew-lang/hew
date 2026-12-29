@@ -637,7 +637,10 @@ fn next_timer() -> Option<crate::timer_deadline::Deadline> {
         return None;
     }
     // SAFETY: the live process-owned wheel; the query takes its own lock.
-    unsafe { crate::timer_wheel::timer_wheel_next_deadline(global_wheel()) }
+    let next = unsafe { crate::timer_wheel::timer_wheel_next_deadline(global_wheel()) };
+    #[cfg(not(target_arch = "wasm32"))]
+    let next = next.filter(|&next| !crate::program_end::is_moot_deadline(next));
+    next
 }
 
 /// Move the clock to the earliest pending timer and fire what is due there.

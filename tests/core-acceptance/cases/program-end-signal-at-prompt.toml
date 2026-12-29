@@ -1,0 +1,11 @@
+[[case]]
+id = "program-end-signal-at-prompt"
+intent = "One SIGINT or SIGTERM ends a program that only waits for standard input in main, a joined task or a handler: the wait is cancelled, cleanup and stop hooks run, and the run does not fail. A program that called os.wait_for_shutdown() still gets the answer to a question it asks."
+source = "cases/program-end-signal-at-prompt.hew"
+platforms = ["linux", "macos", "freebsd"]
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "prompt INT: ready\n  deferred\n  released db\n  Signalled(2)\njoined INT: ready\n  deferred\n  released db\n  Signalled(2)\nhandler INT: ready\n  turn unwound\n  reader stopped\n  Signalled(2)\nask INT: ready\n  save?\n  answer yes\n  Signalled(2)\nprompt TERM: ready\n  deferred\n  released db\n  Exited(0)\njoined TERM: ready\n  deferred\n  released db\n  Exited(0)\nhandler TERM: ready\n  turn unwound\n  reader stopped\n  Exited(0)\nask TERM: ready\n  save?\n  answer yes\n  Exited(0)\n"
+exit = 0

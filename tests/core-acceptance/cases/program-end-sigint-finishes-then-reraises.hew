@@ -4,16 +4,14 @@
 // re-raising SIGINT so shells and make stop too.
 //
 // The harness runs itself as the child under the deterministic driver. The
-// child's handler parks on stdin, which holds the program open on the host
-// clock without moving virtual time; the parent releases it only after the
-// stopping line, so the request always lands while the turn is in flight.
+// child's handler waits for a `cat` of its own that reads the child's stdin,
+// which holds the program open on the host clock without moving virtual time;
+// the parent closes that stdin only after the stopping line, so the request always lands while the turn is in flight.
 // The line is matched on its fixed parts; only the actor count's plural is
 // left open.
 //
 // Negative control: a runtime with a fixed drain window prints no stopping
 // line and never finishes the handler.
-import std.io;
-
 import std.os;
 
 import std.process;
@@ -22,8 +20,16 @@ actor Reader {
     var started: instant = instant.now();
 
     receive fn hold() {
+        let command = process.Command {
+            program: "cat",
+            args: [],
+            stdin: .Inherit,
+            stdout: .Null,
+            stderr: .Null,
+        };
+        let cat = process.start(command).expect("start cat");
         println("ready");
-        let _ = io.read_line();
+        let _ = cat.wait();
         sleep(10s);
         println(f"reader woke at {instant.now().duration_since(started).millis()}ms");
     }

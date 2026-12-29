@@ -149,7 +149,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     .into_pointer_value();
                 self.check_shared_budget_status(status, failure)?;
                 self.clear_moved(transfers)?;
-                release::drain(&self.value_emitter(), self.frame.as_ref(), cursor)
+                let frame = self
+                    .displaced_drain_frame(&[&self.module.shared_glue[glue_id.0 as usize].payload]);
+                release::drain(&self.value_emitter(), frame, cursor)
             }
             other => Err(CodegenError::FailClosed(format!(
                 "runtime operation `{other:?}` has no shared-allocation emission"

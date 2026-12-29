@@ -50,6 +50,27 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .any(|action| values.calls_clone(action))
     }
 
+    /// Caller suspension frame for draining a bounded number of displaced
+    /// owners. Non-suspending, non-faulting drops with no user code drain
+    /// synchronously even inside a resumable caller, matching
+    /// `publish_managed_result`. Bulk clears keep `self.frame` so the release
+    /// walker can still split large counts across turns.
+    pub(super) fn displaced_drain_frame(
+        &self,
+        recipes: &[&PhysicalValueRecipe],
+    ) -> Option<&coro::Frame<'ctx>> {
+        let effects = &self.module.releases;
+        self.frame.as_ref().filter(|_| {
+            recipes.iter().any(|recipe| {
+                recipe.destroy.is_some_and(|action| {
+                    effects.suspends(action)
+                        || effects.raises_fault(action)
+                        || effects.runs_user_code(action)
+                })
+            })
+        })
+    }
+
     fn make_vector_unique(
         &self,
         copies: bool,
@@ -826,7 +847,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     self.clear_owned(source(2)?)?;
                 }
                 self.publish_collection(receiver, result)?;
-                release::drain(&self.value_emitter(), self.frame.as_ref(), cursor)?;
+                release::drain(
+                    &self.value_emitter(),
+                    self.displaced_drain_frame(&[&glue.element]),
+                    cursor,
+                )?;
                 if let Some(done) = done {
                     self.builder
                         .build_unconditional_branch(done)
@@ -1407,7 +1432,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 self.store(result, contains.into())?;
             }
             PhysicalMapOp::Insert | PhysicalMapOp::Clear => {
-                let cursor = if operation == PhysicalMapOp::Insert {
+                let (cursor, frame) = if operation == PhysicalMapOp::Insert {
                     // An operand that does not move owns nothing, so the entry
                     // that takes the other one may copy its bits.
                     let moved = [1, 2].map(|index| {
@@ -1440,13 +1465,16 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                             self.clear_owned(source(index)?)?;
                         }
                     }
-                    cursor.expect("map insertion detaches displaced owners")
+                    (
+                        cursor.expect("map insertion detaches displaced owners"),
+                        self.displaced_drain_frame(&[&recipes.key, &recipes.value]),
+                    )
                 } else {
                     let slot = self.slots[receiver.0 as usize];
-                    self.clear_table(slot, failure)?
+                    (self.clear_table(slot, failure)?, self.frame.as_ref())
                 };
                 self.publish_collection(receiver, result)?;
-                release::drain(&self.value_emitter(), self.frame.as_ref(), cursor)?;
+                release::drain(&self.value_emitter(), frame, cursor)?;
             }
             PhysicalMapOp::Keys | PhysicalMapOp::Values => {
                 let symbol = if operation == PhysicalMapOp::Keys {
@@ -1659,7 +1687,13 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             self.store_receiver_pair(result, receiver, record)?;
         }
         if let Some(cursor) = cursor {
-            release::drain(&self.value_emitter(), self.frame.as_ref(), cursor)?;
+            // `hew_hashmap_probe_remove_take_checked` moves the value out into
+            // the caller's option and detaches only the removed key.
+            release::drain(
+                &self.value_emitter(),
+                self.displaced_drain_frame(&[&glue.key]),
+                cursor,
+            )?;
         }
         self.emit_result_edge(Some(result), normal)
     }
@@ -1754,7 +1788,13 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     self.store_receiver_pair(result, receiver, present.into())?;
                 }
                 if let Some(cursor) = cursor {
-                    release::drain(&self.value_emitter(), self.frame.as_ref(), cursor)?;
+                    release::drain(
+                        &self.value_emitter(),
+                        self.displaced_drain_frame(&[
+                            &self.module.set_glue[glue.0 as usize].element
+                        ]),
+                        cursor,
+                    )?;
                 }
             }
             PhysicalSetOp::Clear => {

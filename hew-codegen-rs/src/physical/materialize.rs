@@ -61,17 +61,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .into_pointer_value();
         // Refusal transfers only this result into the cursor. A non-observable
         // drop can drain synchronously even inside a resumable caller.
-        let effects = &self.module.releases;
-        let frame = self.frame.as_ref().filter(|_| {
-            self.module.managed_types[ty]
-                .recipe
-                .destroy
-                .is_some_and(|action| {
-                    effects.suspends(action)
-                        || effects.raises_fault(action)
-                        || effects.runs_user_code(action)
-                })
-        });
+        let frame = self.displaced_drain_frame(&[&self.module.managed_types[ty].recipe]);
         release::drain(&self.value_emitter(), frame, cursor)?;
         self.emit_edge(failure)?;
         self.builder.position_at_end(accepted);

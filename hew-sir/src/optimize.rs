@@ -996,6 +996,17 @@ fn copy_transfers(facts: &TypeFactTable, ty: &hew_types::ResolvedTy) -> bool {
         })
 }
 
+/// Whether a copy of `ty` runs no authored `Clone` and makes no holder a
+/// program can count.
+pub(crate) fn copies_silently(
+    facts: &TypeFactTable,
+    shapes: Shapes<'_>,
+    ty: &hew_types::ResolvedTy,
+) -> bool {
+    crate::ownership::holders_are_silent(class_of(facts, ty))
+        && !copy_runs_authored_clone(facts, shapes, ty)
+}
+
 fn class_of(facts: &TypeFactTable, ty: &hew_types::ResolvedTy) -> hew_types::ValueClass {
     facts
         .get(&hew_types::TypeInstanceKey(ty.clone()))

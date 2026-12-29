@@ -1,0 +1,24 @@
+[[case]]
+id = "match-aggregate-copies"
+intent = "A record or tuple match copies each part once, for the arm that binds it, and the arm's body may write the matched variable."
+source = "cases/match-aggregate-copies.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+clone 1
+once 101
+kept 1
+clone 2
+selected 102
+not bound
+clone 4
+nested 104 a
+counted 2
+n0 was empty 0
+clone 7
+n7 took 107 7
+"""
+exit = 0

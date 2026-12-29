@@ -1453,6 +1453,17 @@ pub unsafe extern "C" fn hew_quic_stream_send_timeout(
     send_within(stream, &bytes, deadline_ms)
 }
 
+/// Reset the send side after a send stopped partway. `write_all` may have
+/// committed a prefix of the item that the caller cannot see, so continuing
+/// would hand the peer a corrupt byte stream; later sends fail as closed.
+fn retire_send(stream: &HewQuicStream) {
+    let _ = stream
+        .send
+        .blocking_lock()
+        .reset(quinn::VarInt::from_u32(0));
+    update_stream(stream, |state| state.send_closed = true);
+}
+
 /// Send `bytes`, within `deadline_ms` when it is positive.
 fn send_within(stream: &HewQuicStream, bytes: &[u8], deadline_ms: i32) -> c_int {
     let send_outcome = if deadline_ms <= 0 {
@@ -1482,6 +1493,7 @@ fn send_within(stream: &HewQuicStream, bytes: &[u8], deadline_ms: i32) -> c_int 
         })
     };
     let Some(send_outcome) = send_outcome else {
+        retire_send(stream);
         set_last_error_meta(QUIC_ERR_KIND_CANCELLED, 0);
         update_stream(stream, |state| CANCELLED.clone_into(&mut state.last_error));
         return HEW_QUIC_ERR_CANCELLED;
@@ -1497,6 +1509,9 @@ fn send_within(stream: &HewQuicStream, bytes: &[u8], deadline_ms: i32) -> c_int 
             0
         }
         Err((timed_out, kind, msg)) => {
+            if timed_out {
+                retire_send(stream);
+            }
             set_last_error_meta(kind, 0);
             update_stream(stream, |state| state.last_error = msg);
             if !timed_out {
@@ -2933,7 +2948,7 @@ mod tests {
     /// past the initial window. The client's `send_timeout` must return
     /// -2 well within 2 s.
     #[test]
-    fn quic_stream_send_timeout_fires() {
+    fn quic_stream_send_timeout_retires_the_send_side() {
         let addr = ManagedString::new(":0");
         // SAFETY: `addr` owns a live managed string for this call.
         let server_ep_ptr = unsafe { hew_quic_new_server(addr.as_ptr()) };
@@ -2986,6 +3001,16 @@ mod tests {
         };
 
         assert_eq!(status, -2, "expected send timeout (-2), got {status}");
+        // Part of the payload may have been committed, so the stream cannot
+        // carry another item: it is reset, and a later send fails.
+        // SAFETY: stream_ptr is valid; the triple is freed in this scope.
+        unsafe {
+            assert!(hew_quic_stream_send_closed(stream_ptr));
+            let suffix = bytes_triple_from_slice(b"end");
+            let after = hew_quic_stream_send_timeout(stream_ptr, &raw const suffix, 0);
+            hew_bytes_drop(suffix.ptr);
+            assert_eq!(after, -1, "a send after the timeout must fail, got {after}");
+        }
 
         barrier.wait();
         // SAFETY: stream_ptr, conn_ptr, client_ep_ptr are valid.

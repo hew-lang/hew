@@ -65,12 +65,17 @@
 //! }
 //! ```
 
-import std.iter;
+import std.encoding.utf8;
 
 // ── Hardening limits (fail-closed DoS / injection bounds) ─────────────
 /// Maximum bytes accepted in the request head (request line + headers). A head
 /// larger than this fails closed with `413` rather than buffering unbounded.
 pub const MAX_HEADER_BYTES: i64 = 65536;
+
+/// Maximum header lines accepted in a request or a response. A read loop looks
+/// through the head after every read, so this bounds what a peer can make each
+/// read cost.
+const HEADER_LINE_LIMIT: i64 = 256;
 
 /// Maximum bytes accepted in the request body — also the `Content-Length`
 /// ceiling. A declared or buffered body larger than this fails closed with `413`.
@@ -88,12 +93,14 @@ pub const MAX_READS: i64 = 4096;
 /// A fully-buffered HTTP/1.1 request parsed from the bytes read off an accepted
 /// connection. `verb` is the method (`GET`/`POST`/…), `target` the request path,
 /// `header_section` the raw header block (CRLF-separated lines after the request
-/// line), and `body_text` the request body. Parsing returns only validated requests.
+/// line), `body_text` the request body and `rest_text` what followed it.
+/// Parsing returns only validated requests.
 pub type Request {
     verb: string;
     target: string;
     header_section: string;
     body_text: string;
+    rest_text: string;
 }
 
 /// A malformed or oversized buffered HTTP request.
@@ -145,88 +152,103 @@ impl RequestMethods for Request {
     }
 }
 
+impl Request {
+    /// The text buffered after this request, such as the start of a pipelined
+    /// request. Empty when the buffer ended with the body.
+    ///
+    /// Start the next read with it: `raw = request.remaining();`. A request
+    /// without `Content-Length` has no body, so everything after its head is
+    /// here.
+    pub fn remaining(self) -> string {
+        self.rest_text
+    }
+}
+
 // ── Request framing + parsing ─────────────────────────────────────────
 /// Whether `raw` holds a complete HTTP/1.1 request: the header terminator
 /// (CRLF-CRLF) is present AND, when a `Content-Length` header is declared, the
-/// buffered body is at least that long. Drives the acceptor's read loop so it
-/// stops reading as soon as the request is fully buffered (rather than waiting
-/// for the peer to close).
+/// buffered body is at least that long. Also true for a message over a limit,
+/// which `parse_request` refuses. Drives the acceptor's read loop so it stops
+/// reading as soon as the request is fully buffered (rather than waiting for
+/// the peer to close).
 pub fn request_complete(raw: string) -> bool {
-    let sep = match raw.find("\r\n\r\n") {
-        .Some(i) => i,
-        .None => return false,
-    };
-    let head = raw[0..sep];
-    let have_body = raw.byte_len() - head.byte_len() - 4;
-    let want_body = content_length_of(header_section_after_request_line(head));
-    have_body >= want_body
+    match scan_head(raw, MAX_REQUEST_BYTES, MAX_HEADER_BYTES, MAX_BODY_BYTES, .Complete) {
+        .Closed(head) => raw.byte_len() - head.head_bytes - 4 >= head.cl_value,
+        .Open => false,
+        .TooLarge => true,
+    }
 }
 
 /// Whether `raw` has exceeded a size bound and the read loop must STOP and fail
 /// closed (F2). True when the buffered bytes exceed the total ceiling, the head
-/// exceeds the header ceiling (even before a terminator is seen), or the declared
-/// `Content-Length` exceeds the body ceiling. The acceptor's read loop checks
-/// this before [`request_complete`](#fn.request_complete) so a malicious peer
-/// cannot exhaust the worker's buffer by
-/// streaming an unbounded head/body or declaring an enormous `Content-Length`.
+/// exceeds the header ceiling or 256 header lines (even before a terminator is
+/// seen), or the declared `Content-Length` exceeds the body ceiling. The
+/// acceptor's read loop checks this before
+/// [`request_complete`](#fn.request_complete) so a malicious peer cannot exhaust
+/// the worker's buffer by streaming an unbounded head/body or declaring an
+/// enormous `Content-Length`.
 pub fn over_limit(raw: string) -> bool {
-    if raw.byte_len() > MAX_REQUEST_BYTES {
-        return true;
+    match scan_head(raw, MAX_REQUEST_BYTES, MAX_HEADER_BYTES, MAX_BODY_BYTES, .Limit) {
+        .TooLarge => true,
+        _ => false,
     }
-    let sep = match raw.find("\r\n\r\n") {
-        .Some(i) => i,
-        // No header terminator yet: bound the head we are willing to buffer.
-        .None => return raw.byte_len() > MAX_HEADER_BYTES,
-    };
-    let head = raw[0..sep];
-    if head.byte_len() > MAX_HEADER_BYTES {
-        return true;
-    }
-    let declared = content_length_of(header_section_after_request_line(head));
-    return declared > MAX_BODY_BYTES;
 }
 
 /// Parse a buffered request. `None` means more header or declared body bytes
 /// are needed. Malformed framing and size limits return a checked error;
 /// `RequestError.status()` supplies the rejection status for the response.
+///
+/// The body is exactly `Content-Length` bytes, and
+/// [`Request.remaining`](#method.Request.remaining) holds what follows it.
+/// Control characters, a space before a header's colon and folded header lines
+/// are malformed, because another HTTP server could read them as a different
+/// set of headers. So is a second `Host` header, because servers differ in
+/// which one they use.
 pub fn parse_request(raw: string) -> Option<Request> fails RequestError {
-    if over_limit(raw) {
-        return error RequestError.TooLarge;
-    }
-    let sep = match raw.find("\r\n\r\n") {
-        .Some(index) => index,
-        .None => return .None,
+    let head = match scan_head(raw, MAX_REQUEST_BYTES, MAX_HEADER_BYTES, MAX_BODY_BYTES, .Validate) {
+        .Closed(info) => info,
+        .Open => return .None,
+        .TooLarge => return error RequestError.TooLarge,
     };
-    let head = raw[0..sep];
-    let body = raw[sep + 4 .. raw.len()];
-    if body.byte_len() > MAX_BODY_BYTES {
-        return error RequestError.TooLarge;
-    }
-    let request_line = first_line(head);
-    if !valid_request_line(request_line) {
-        return error RequestError.Malformed("invalid request line");
-    }
-    let header_section = header_section_after_request_line(head);
-    if !headers_have_colons(header_section) || header_count(header_section, "Transfer-Encoding") > 0 {
+    let (sp1, sp2) = match parse_request_line_bounds(raw, head.start_end) {
+        .Some(bounds) => bounds,
+        .None => return error RequestError.Malformed("invalid request line"),
+    };
+    if !head.headers_valid || head.te_count > 0 {
         return error RequestError.Malformed("invalid or unsupported request headers");
     }
-    let count = header_count(header_section, "Content-Length");
-    if count > 1 {
+    if head.host_count > 1 {
+        return error RequestError.Malformed("duplicate Host");
+    }
+    if head.cl_count > 1 {
         return error RequestError.Malformed("duplicate Content-Length");
     }
-    if count == 1 {
-        let length = match find_header(header_section, "Content-Length") {
-            .Some(value) => value,
-            .None => "",
-        };
-        if length.is_empty() || !iter.all(length.iter(), |c: char| c.is_digit()) {
+    let after_head_bytes = raw.byte_len() - head.head_bytes - 4;
+    var length_in_bytes = 0;
+    if head.cl_count == 1 {
+        if !head.cl_valid {
             return error RequestError.Malformed("invalid Content-Length");
         }
-        if body.byte_len() < content_length_of(header_section) {
+        length_in_bytes = head.cl_value;
+        if after_head_bytes < length_in_bytes {
             return .None;
         }
     }
-    .Some(Request { verb: token_at(request_line, 0), target: token_at(request_line, 1), header_section: header_section, body_text: body })
+    let (body, rest) = split_body_from_raw(raw, head.sep, length_in_bytes) handle _ {
+        return error RequestError.Malformed("Content-Length ends inside a character");
+    };
+    let header_section = if head.header_start < head.sep {
+        raw[head.header_start..head.sep]
+    } else {
+        ""
+    };
+    .Some(Request {
+        verb: raw[0..sp1],
+        target: raw[sp1 + 1 .. sp2],
+        header_section: header_section,
+        body_text: body,
+        rest_text: rest,
+    })
 }
 
 // ── Response building ─────────────────────────────────────────────────
@@ -252,7 +274,7 @@ pub fn build_response(status: i64, content_type: string, body: string) -> string
     if status < 100 || status > 599 {
         return error BuildError.InvalidStatus(status);
     }
-    if has_control_char(content_type) {
+    if !is_field_text(content_type) {
         return error BuildError.InvalidField("content_type contains a control character");
     }
     let nl = "\r\n";
@@ -283,198 +305,392 @@ fn status_text(status: i64) -> string {
     }
 }
 
-// ── Internal parsing helpers ──────────────────────────────────────────
-/// The `index`-th space-separated token of `line`, or the empty string.
-fn token_at(line: string, index: i64) -> string {
-    if (line).is_empty() {
-        return "";
-    }
-    let parts = (line).split(" ");
-    if parts.len() > index { parts[index] } else { "" }
+// ── Internal single-pass header scanner & helpers ─────────────────────
+/// Result of walking an HTTP head once, stopping at the CRLF-CRLF boundary.
+type HeadScan {
+    sep: i64;
+    head_bytes: i64;
+    start_end: i64;
+    header_start: i64;
+    headers_valid: bool;
+    te_count: i64;
+    host_count: i64;
+    cl_count: i64;
+    cl_valid: bool;
+    cl_value: i64;
 }
 
-/// The header lines of a head block (everything after the request/status line),
-/// re-joined with CRLF for header lookups + Content-Length framing.
-fn header_section_after_request_line(head: string) -> string {
-    match head.find("\r\n") {
-        .Some(first) => head[first + 2 .. head.len()],
-        .None => "",
-    }
+/// Framing outcome of [`scan_head`]: incomplete head, size/line ceiling
+/// exceeded, or a closed head within limits.
+enum HeadState {
+    Open;
+    TooLarge;
+    Closed(HeadScan);
 }
 
-/// The declared `Content-Length` of a header section, or `0` when absent/invalid.
-///
-/// The value is parsed into a BOUNDED integer (SF1): an all-digit value that
-/// OVERFLOWS i64 saturates to `MAX_BODY_BYTES + 1` — a sentinel guaranteed to
-/// exceed the body ceiling — so an overflowing `Content-Length` fails closed
-/// (`over_limit`/`parse_request` → `TooLarge`) rather than `string.to_int`
-/// returning `0` and the huge body bypassing the cap.
-fn content_length_of(header_section: string) -> i64 {
-    let value = match find_header(header_section, "Content-Length") {
-        .Some(value) => value,
-        .None => "",
+/// What [`scan_head`] checks on each call.
+enum ScanMode {
+    Complete;
+    Limit;
+    Validate;
+}
+
+/// Walk the head of `raw` once, stopping at the `\r\n\r\n` terminator.
+/// Checks total, header-byte, header-line and declared `Content-Length` limits.
+/// `.Complete` skips open-head line counting (the caller already checked limits);
+/// `.Validate` additionally checks header syntax and counts `Transfer-Encoding`
+/// and `Host`.
+fn scan_head(raw: string, max_total_bytes: i64, max_header_bytes: i64, max_body_bytes: i64, mode: ScanMode) -> HeadState {
+    if raw.byte_len() > max_total_bytes {
+        return .TooLarge;
+    }
+    let sep = match raw.find("\r\n\r\n") {
+        .Some(i) => i,
+        .None => match mode {
+            .Complete => return .Open,
+            _ => {
+                if raw.byte_len() > max_header_bytes || open_head_has_too_many_lines(raw) {
+                    return .TooLarge;
+                }
+                return .Open;
+            }
+        }
     };
-    if (value).is_empty() {
-        return 0;
+    let head_bytes = if raw.byte_len() == raw.len() { sep } else { raw[0..sep].byte_len() };
+    if head_bytes > max_header_bytes {
+        return .TooLarge;
     }
-    if !(!value.is_empty() && iter.all(value.iter(), |c: char| c.is_digit())) {
-        return 0;
-    }
-    match value.to_int() {
-        .Ok(n) => n,
-        .Err(_) => MAX_BODY_BYTES + 1,
-    }
-}
-
-/// Case-insensitive header lookup over a CRLF-separated header section.
-fn find_header(header_section: string, name: string) -> Option<string> {
-    if (header_section).is_empty() {
-        return .None;
-    }
-    let target = name.to_lower();
-    let lines = (header_section).split("\r\n");
-    let n = lines.len();
-    var found: Option<string> = .None;
-    for i in 0..n {
-        let line = lines[i];
-        // A colon at index 0 is an empty header name — skip it, exactly as
-        // the old `colon > 0` guard did.
-        match line.find(":") {
-            .Some(colon) if colon > 0 => {
-                let key = (line[0..colon]).trim().to_lower();
-                if key == target {
-                    found = .Some((line[colon + 1 .. line.len()]).trim());
+    let start_end = match raw.find("\r\n") {
+        .Some(i) if i < sep => i,
+        _ => sep,
+    };
+    let header_start = if start_end < sep { start_end + 2 } else { sep };
+    let validate = match mode {
+        .Validate => true,
+        _ => false,
+    };
+    var lines = 0;
+    var headers_valid = true;
+    var te_count = 0;
+    var host_count = 0;
+    var cl_count = 0;
+    var cl_valid = false;
+    var cl_value = 0;
+    var pos = header_start;
+    while pos < sep {
+        lines += 1;
+        if lines > HEADER_LINE_LIMIT {
+            return .TooLarge;
+        }
+        let line_end = match raw.find_from("\r\n", pos) {
+            .Some(i) if i < sep => i,
+            _ => sep,
+        };
+        if validate {
+            let colon = find_colon_in(raw, pos, line_end);
+            if colon < 0 {
+                headers_valid = false;
+            } else {
+                if headers_valid {
+                    if !is_token_range(raw, pos, colon) || !is_field_text_range(raw, colon + 1, line_end) {
+                        headers_valid = false;
+                    }
+                }
+                if colon > pos {
+                    let name_len = colon - pos;
+                    if name_len == 14 && eq_ascii_ci(raw, pos, colon, "content-length") {
+                        cl_count += 1;
+                        let (ok, val) = parse_decimal_range(raw, colon + 1, line_end, max_body_bytes);
+                        cl_valid = ok;
+                        cl_value = val;
+                    } else if name_len == 17 && eq_ascii_ci(raw, pos, colon, "transfer-encoding") {
+                        te_count += 1;
+                    } else if name_len == 4 && eq_ascii_ci(raw, pos, colon, "host") {
+                        host_count += 1;
+                    }
                 }
             }
-            _ => {}
+        } else if pos + 15 <= line_end && eq_ascii_ci(raw, pos, pos + 14, "content-length") && char_code_at(raw, pos + 14) == 58 {
+            cl_count += 1;
+            let (ok, val) = parse_decimal_range(raw, pos + 15, line_end, max_body_bytes);
+            cl_valid = ok;
+            cl_value = val;
         }
+        pos = line_end + 2;
     }
-    found
+    if cl_value > max_body_bytes {
+        return .TooLarge;
+    }
+    .Closed(HeadScan {
+        sep: sep,
+        head_bytes: head_bytes,
+        start_end: start_end,
+        header_start: header_start,
+        headers_valid: headers_valid,
+        te_count: te_count,
+        host_count: host_count,
+        cl_count: cl_count,
+        cl_valid: cl_valid,
+        cl_value: cl_value,
+    })
 }
 
-/// Number of header lines whose name (case-insensitive) equals `name`. Used to
-/// reject duplicate/conflicting `Content-Length` and any `Transfer-Encoding`.
-fn header_count(header_section: string, name: string) -> i64 {
-    if (header_section).is_empty() {
-        return 0;
-    }
-    let target = name.to_lower();
-    let lines = (header_section).split("\r\n");
-    let n = lines.len();
-    var count: i64 = 0;
-    for i in 0..n {
-        let line = lines[i];
-        match line.find(":") {
-            .Some(colon) if colon > 0 => {
-                let key = (line[0..colon]).trim().to_lower();
-                if key == target {
-                    count = count + 1;
-                }
+/// Whether a head without its blank line already holds too many header lines.
+/// The start line and every header line received whole have a line end.
+fn open_head_has_too_many_lines(raw: string) -> bool {
+    var start = 0;
+    for _ in 0 .. HEADER_LINE_LIMIT + 2 {
+        match raw.find_from("\r\n", start) {
+            .Some(end) => {
+                start = end + 2;
             }
-            _ => {}
-        }
-    }
-    count
-}
-
-/// Whether every non-empty line of a header section carries a ':' name/value
-/// separator (with a non-empty name). The fail-closed gate for SF3: a request
-/// with any non-empty header line lacking a `:` (e.g. a bare `BadHeader`) is
-/// malformed and must be rejected with `400` rather than silently skipped.
-fn headers_have_colons(header_section: string) -> bool {
-    if (header_section).is_empty() {
-        return true;
-    }
-    let lines = (header_section).split("\r\n");
-    let n = lines.len();
-    for i in 0..n {
-        let line = lines[i];
-        if !(line).is_empty() {
-            // Both a MISSING colon and a colon at index 0 (empty header name)
-            // are malformed — the old `<= 0` guard covered both; a blind
-            // `is_some()` here would wrongly accept `:value`.
-            match line.find(":") {
-                .Some(colon) if colon > 0 => {}
-                _ => return false,
-            }
+            .None => return false,
         }
     }
     true
 }
 
-/// The first CRLF-terminated line of a head block (the request line).
-fn first_line(head: string) -> string {
-    match head.find("\r\n") {
-        .Some(nl) => head[0..nl],
-        .None => head,
+/// Case-insensitive header lookup over a CRLF-separated header section.
+/// Returns the last matching header's trimmed value, matching prior behaviour.
+fn find_header(header_section: string, name: string) -> Option<string> {
+    let total = header_section.len();
+    if total == 0 || name.is_empty() {
+        return .None;
+    }
+    var found_start = -1;
+    var found_end = -1;
+    var pos = 0;
+    while pos <= total {
+        let line_end = match header_section.find_from("\r\n", pos) {
+            .Some(i) => i,
+            .None => total,
+        };
+        let colon = find_colon_in(header_section, pos, line_end);
+        if colon > pos && eq_ascii_ci(header_section, pos, colon, name) {
+            var vs = colon + 1;
+            var ve = line_end;
+            while vs < ve && is_blank_at(header_section, vs) {
+                vs += 1;
+            }
+            while ve > vs && is_blank_at(header_section, ve - 1) {
+                ve -= 1;
+            }
+            found_start = vs;
+            found_end = ve;
+        }
+        if line_end == total {
+            break;
+        }
+        pos = line_end + 2;
+    }
+    if found_start < 0 { .None } else { .Some(header_section[found_start..found_end]) }
+}
+
+fn char_code_at(s: string, index: i64) -> i64 {
+    match s.get(index) {
+        .Some(c) => c as i64,
+        .None => -1,
     }
 }
 
-/// Whether a request line is a well-formed `method SP target SP HTTP/1.1`
-/// (origin-form `/path` or asterisk-form `*` target). The fail-closed framing
-/// gate for F3: anything else (wrong token count, non-alphabetic method, a
-/// non-origin target, a version other than HTTP/1.1) is rejected.
-fn valid_request_line(line: string) -> bool {
-    if (line).is_empty() {
-        return false;
-    }
-    let parts = (line).split(" ");
-    if parts.len() != 3 {
-        return false;
-    }
-    let method = parts[0];
-    let target = parts[1];
-    let version = parts[2];
-    if !is_alpha_token(method) {
-        return false;
-    }
-    if (target).is_empty() {
-        return false;
-    }
-    if !((target).starts_with("/") || target == "*") {
-        return false;
-    }
-    version == "HTTP/1.1"
+fn is_blank_at(s: string, index: i64) -> bool {
+    let b = char_code_at(s, index);
+    b == 32 || b == 9
 }
 
-/// Whether `s` is a non-empty run of ASCII letters (a valid method token).
-fn is_alpha_token(s: string) -> bool {
-    let n = s.len();
-    if n == 0 {
+fn find_colon_in(s: string, start: i64, end: i64) -> i64 {
+    for i in start..end {
+        if char_code_at(s, i) == 58 {
+            return i;
+        }
+    }
+    -1
+}
+
+fn eq_ascii_ci(s: string, start: i64, end: i64, target: string) -> bool {
+    let n = end - start;
+    if n != target.len() {
         return false;
     }
     for i in 0..n {
-        // In-bounds loop: char_at(i) is always Some; the unreachable None
-        // fails CLOSED (not a valid method token).
-        let b = match s.get(i) {
-            .Some(c) => c as i64,
-            .None => return false,
-        };
-        let upper = b >= 65 && b <= 90;
-        let lower = b >= 97 && b <= 122;
-        if !upper && !lower {
+        let a = char_code_at(s, start + i);
+        let al = if a >= 65 && a <= 90 { a + 32 } else { a };
+        let b = char_code_at(target, i);
+        let bl = if b >= 65 && b <= 90 { b + 32 } else { b };
+        if al != bl {
             return false;
         }
     }
     true
 }
 
-/// Whether `s` contains an ASCII control character (`< 0x20` or `0x7F`),
-/// including CR/LF. The fail-closed gate for F4 header smuggling: caller-provided
-/// header values carrying such bytes are rejected so they cannot inject extra
-/// CRLF-delimited headers into the framed output.
-fn has_control_char(s: string) -> bool {
-    let n = s.len();
-    for i in 0..n {
-        // In-bounds loop: char_at(i) is always Some; the unreachable None
-        // fails CLOSED (treat as a control character -> reject).
-        let b = match s.get(i) {
-            .Some(c) => c as i64,
-            .None => return true,
-        };
-        if b < 32 || b == 127 {
-            return true;
+/// Parse a trimmed non-empty decimal integer in `raw_start..raw_end`.
+/// Returns `(false, 0)` if empty or a non-digit appears before the limit;
+/// returns `(true, max_body + 1)` at the 20th digit (leading zeros included)
+/// or the first digit that overflows `i64`.
+fn parse_decimal_range(s: string, raw_start: i64, raw_end: i64, max_body: i64) -> (bool, i64) {
+    var src = s;
+    var start = raw_start;
+    var end = raw_end;
+    if end - start > 32 {
+        let slice = s[start..end];
+        if slice.byte_len() != slice.len() || slice.contains("\n") || slice.contains("\r") || slice.contains("\u{0b}") || slice.contains("\u{0c}") {
+            return (false, 0);
+        }
+        src = slice.trim();
+        start = 0;
+        end = src.len();
+    } else {
+        while start < end && is_blank_at(src, start) {
+            start += 1;
+        }
+        while end > start && is_blank_at(src, end - 1) {
+            end -= 1;
         }
     }
-    false
+    if start == end {
+        return (false, 0);
+    }
+    var value = 0;
+    var digits = 0;
+    for i in start..end {
+        let b = char_code_at(src, i);
+        if b < 48 || b > 57 {
+            return (false, 0);
+        }
+        digits += 1;
+        let digit = b - 48;
+        if digits > 19 || value > 922337203685477580 || (value == 922337203685477580 && digit > 7) {
+            return (true, max_body + 1);
+        }
+        value = value * 10 + digit;
+    }
+    (true, value)
+}
+
+/// Whether `b` is an RFC 9110 `tchar` byte.
+fn is_token_byte(b: i64) -> bool {
+    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+        return true;
+    }
+    b == 33 || b == 35 || b == 36 || b == 37 || b == 38 || b == 39 || b == 42 || b == 43 || b == 45 || b == 46 || b == 94 || b == 95 || b == 96 || b == 124 || b == 126
+}
+
+fn is_token_range(s: string, start: i64, end: i64) -> bool {
+    if start >= end {
+        return false;
+    }
+    for i in start..end {
+        if !is_token_byte(char_code_at(s, i)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `s` is a non-empty HTTP token, such as a method or header name.
+fn is_token(s: string) -> bool {
+    is_token_range(s, 0, s.len())
+}
+
+fn is_field_text_range(s: string, start: i64, end: i64) -> bool {
+    for i in start..end {
+        let b = char_code_at(s, i);
+        if !(b == 9 || (b >= 32 && b != 127)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `s` holds no control character except tab, as a header value or a
+/// reason phrase must.
+fn is_field_text(s: string) -> bool {
+    is_field_text_range(s, 0, s.len())
+}
+
+fn is_unbroken_range(s: string, start: i64, end: i64) -> bool {
+    if start >= end {
+        return false;
+    }
+    for i in start..end {
+        let b = char_code_at(s, i);
+        if !(b > 32 && b != 127) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `s` is a non-empty request target or host without spaces or control
+/// characters, either of which would split the line that carries it.
+fn is_unbroken(s: string) -> bool {
+    is_unbroken_range(s, 0, s.len())
+}
+
+/// Split the body (`length` UTF-8 bytes starting at `sep + 4`) and trailing
+/// pipelined text directly from `raw`. Fails if `length` ends inside a character.
+fn split_body_from_raw(raw: string, sep: i64, length: i64) -> (string, string) fails utf8.Utf8Error {
+    let body_start = sep + 4;
+    let total_chars = raw.len();
+    if raw.byte_len() == total_chars {
+        if length == 0 {
+            let rest = if body_start == total_chars { "" } else { raw[body_start..total_chars] };
+            return ("", rest);
+        }
+        let body_end = body_start + length;
+        let rest = if body_end == total_chars { "" } else { raw[body_end..total_chars] };
+        return (raw[body_start..body_end], rest);
+    }
+    let after_head = raw[body_start..total_chars];
+    let total = after_head.byte_len();
+    if length == total {
+        return (after_head, "");
+    }
+    if length == 0 {
+        return ("", after_head);
+    }
+    if total == after_head.len() {
+        return (after_head[0..length], after_head[length..total]);
+    }
+    let encoded = after_head.to_bytes();
+    (utf8.decode(encoded[0..length])?, utf8.decode(encoded[length..total])?)
+}
+
+/// Validate `method SP target SP HTTP/1.1` in `raw[0..line_end]` and return
+/// the two space indices `(sp1, sp2)` when valid.
+fn parse_request_line_bounds(raw: string, line_end: i64) -> Option<(i64, i64)> {
+    if line_end <= 0 {
+        return .None;
+    }
+    let sp1 = match raw.find(" ") {
+        .Some(i) if i > 0 && i < line_end => i,
+        _ => return .None,
+    };
+    let sp2 = match raw.find_from(" ", sp1 + 1) {
+        .Some(i) if i > sp1 + 1 && i < line_end => i,
+        _ => return .None,
+    };
+    match raw.find_from(" ", sp2 + 1) {
+        .Some(i) if i < line_end => return .None,
+        _ => {}
+    }
+    for i in 0..sp1 {
+        let b = char_code_at(raw, i);
+        if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122)) {
+            return .None;
+        }
+    }
+    if !is_unbroken_range(raw, sp1 + 1, sp2) {
+        return .None;
+    }
+    let first_target = char_code_at(raw, sp1 + 1);
+    let target_ok = first_target == 47 || (sp2 - (sp1 + 1) == 1 && first_target == 42);
+    if !target_ok {
+        return .None;
+    }
+    if line_end - (sp2 + 1) != 8 || raw[sp2 + 1 .. line_end] != "HTTP/1.1" {
+        return .None;
+    }
+    .Some((sp1, sp2))
 }

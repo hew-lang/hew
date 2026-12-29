@@ -257,6 +257,8 @@ const RULES: &[Rule] = &[
     rule("tools/downstream/", &[], Tests::None),
     rule("scripts/tests/", &[], Tests::None),
     rule("scripts/miri-tests.sh", &[], Tests::None),
+    rule("scripts/pre-commit-fmt.sh", &[], Tests::None),
+    rule("scripts/pre-push-ci-preflight.sh", &[], Tests::None),
     rule("scripts/check-reference-links.py", &[Docs], Tests::None),
     rule("scripts/check-", &[], Tests::None),
     rule(".github/ISSUE_TEMPLATE/", &[], Tests::None),
@@ -264,8 +266,10 @@ const RULES: &[Rule] = &[
     rule(".github/workflows/coverage.yml", &[], Tests::None),
     rule(".github/workflows/formal-", &[], Tests::None),
     rule(".github/workflows/freebsd", &[], Tests::None),
+    rule(".github/workflows/native-suites.yml", &[], Tests::None),
     rule(".github/workflows/nightly-", &[], Tests::None),
     rule(".github/workflows/observe-desktop-mac.yml", &[], Tests::None),
+    rule(".github/workflows/release", &[], Tests::None),
 ];
 
 /// The tests to run for one change.

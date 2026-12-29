@@ -38,12 +38,12 @@ fn run_tcp(source: &str, expected: &str) {
 #[test]
 fn listener_borrows_preserve_ownership_and_both_close_paths_release_the_port() {
     run_tcp(
-        r#"
+        &r#"
 import std.net;
 
 fn inspect(listener: net.Listener) -> i64 { listener.local_port() }
 fn open_and_release() -> i64 {
-    match net.listen("127.0.0.1:0") {
+    match net.listen("127.0.0.1:PORT") {
         .Ok(listener) => {
             let port = inspect(listener);
             println(listener.local_port() == port);
@@ -64,7 +64,11 @@ fn main() {
         .Err(_) => panic("explicit close retained the port"),
     }
 }
-"#,
+"#
+        .replace(
+            "PORT",
+            &hew_testutil::port::reserve_loopback_port().to_string(),
+        ),
         "true\nexplicit close\ntrue\n",
     );
 }
@@ -72,13 +76,13 @@ fn main() {
 #[test]
 fn listener_failure_cleanup_releases_the_port_and_invalid_addresses_are_values() {
     run_tcp(
-        r#"
+        &r#"
 import std.net;
 
 fn main() {
     var port = 0;
     scope {
-        match net.listen("127.0.0.1:0") {
+        match net.listen("127.0.0.1:PORT") {
             .Ok(listener) => {
                 port = listener.local_port();
                 panic("close before recovery");
@@ -95,7 +99,11 @@ fn main() {
         .Err(_) => println("invalid address"),
     }
 }
-"#,
+"#
+        .replace(
+            "PORT",
+            &hew_testutil::port::reserve_loopback_port().to_string(),
+        ),
         "recovered\ntrue\ninvalid address\n",
     );
 }

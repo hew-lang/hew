@@ -1,0 +1,40 @@
+import std.encoding.cbor;
+import orders;
+import audit;
+
+// A skipped field never crosses the wire, so `audit.Event` stays out of the
+// contract and its name cannot clash with `orders.Event`.
+#[wire]
+type Carrier {
+    order: orders.Event @1;
+    #[serial(skip)]
+    cache: Option<audit.Event> @2;
+}
+
+fn carrier() -> Carrier {
+    Carrier { order: orders.Event { value: 7 }, cache: .Some(audit.Event { value: 9 }) }
+}
+
+fn describe(value: Carrier) -> string {
+    match value.cache {
+        .Some(_) => f"{value.order.value} cached",
+        .None => f"{value.order.value} uncached",
+    }
+}
+
+actor Store {
+    #[wire]
+    receive fn put(value: Carrier) -> i64 {
+        value.order.value
+    }
+}
+
+fn main() {
+    let store = spawn Store;
+    let publication = Node.publish("store", store, visibility: .Cluster).expect("publish");
+    let handle = Node.lookup<Store>("store").expect("lookup");
+    println(handle.put(carrier()).expect("put"));
+    println(describe(carrier()));
+    println(describe(cbor.decode<Carrier>(cbor.encode(carrier())).expect("decode")));
+    publication.close();
+}

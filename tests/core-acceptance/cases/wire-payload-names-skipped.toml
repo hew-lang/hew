@@ -1,0 +1,10 @@
+[[case]]
+id = "wire-payload-names-skipped"
+intent = "A `#[serial(skip)]` field's type never reaches the service contract, so it may share a name with a payload type. A typed lookup calls the service, and a CBOR round trip leaves the skipped field empty."
+source = "fixtures/wire-payload-names/skipped.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "7\n7 cached\n7 uncached\n"
+exit = 0

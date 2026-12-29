@@ -1,0 +1,25 @@
+[[case]]
+id = "element-field-reads"
+intent = "A field read or borrowing call on an indexed element runs no authored Clone however many reads and writes surround it, and binding the element runs it once."
+source = "cases/element-field-reads.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+element field 1
+map value field 3
+nested field 4
+element method 2
+array field 6
+clone 1
+bound read 101
+clone 2
+bound stored 102
+clone 1
+bound returned 101
+many reads 176
+end 8
+"""
+exit = 0

@@ -1,0 +1,25 @@
+// A method that declares its own type parameter cannot fill a trait slot
+// that declares none: a call through the trait would supply no argument.
+trait Tag {
+    fn tag(self) -> i64;
+}
+
+type Point {
+    x: i64;
+}
+
+impl Point {
+    fn tag<U>(self) -> i64 {
+        self.x
+    }
+}
+
+fn read<T: Tag>(value: T) -> i64 {
+    value.tag()
+}
+
+fn main() {
+    println(read(Point { x: 7 }));
+    let d: dyn Tag = Point { x: 8 };
+    println(d.tag());
+}

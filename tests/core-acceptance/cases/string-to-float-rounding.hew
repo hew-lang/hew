@@ -1,0 +1,109 @@
+import std.encoding.json;
+import std.string;
+
+fn show(text: string) {
+    match text.to_float() {
+        .Ok(value) => println(f"{text} -> {spelled(value)}"),
+        .Err(error) => println(f"{text} -> {error}"),
+    }
+}
+
+// JSON spells a finite value as the shortest text that reads back as the
+// same f64.
+fn spelled(value: f64) -> string {
+    if value - value == 0.0 { json.encode(value) } else { f"{value}" }
+}
+
+// A decimal in JSON's number grammar, drawn from a fixed-seed generator.
+fn decimal(var seed: i64) -> (string, i64) {
+    var text = "";
+    seed = next(seed);
+    if draw(seed, 2) == 0 {
+        text += "-";
+    }
+    seed = next(seed);
+    let whole = 1 + draw(seed, 20);
+    seed = next(seed);
+    text += f"{1 + draw(seed, 9)}";
+    for _ in 1..whole {
+        seed = next(seed);
+        text += f"{draw(seed, 10)}";
+    }
+    seed = next(seed);
+    if draw(seed, 3) != 0 {
+        text += ".";
+        seed = next(seed);
+        let fraction = 1 + draw(seed, 25);
+        for _ in 0..fraction {
+            seed = next(seed);
+            text += f"{draw(seed, 10)}";
+        }
+    }
+    seed = next(seed);
+    if draw(seed, 2) == 0 {
+        // Exponents from -340 to 280 keep every value inside the f64 range,
+        // which JSON requires, while reaching the subnormals.
+        seed = next(seed);
+        let exponent = draw(seed, 621) - 340;
+        seed = next(seed);
+        let sign = if exponent >= 0 && draw(seed, 2) == 0 { "+" } else { "" };
+        text += f"e{sign}{exponent}";
+    }
+    (text, seed)
+}
+
+fn next(seed: i64) -> i64 {
+    (seed &* 6364136223846793005) &+ 1442695040888963407
+}
+
+fn draw(seed: i64, bound: i64) -> i64 {
+    ((seed >> 33) & 1073741823) % bound
+}
+
+fn main() {
+    // Large and long exponents finish at once.
+    show("1e9999999999999");
+    show("-1e9999999999999");
+    show("1e99999999999999999999");
+    show("1e-99999999999999999999");
+    show("0e400");
+    show("0e99999999999999999999");
+    // The extremes of the f64 range, and ordinary values that rounding in
+    // steps used to miss.
+    show("5e-324");
+    show("2e-324");
+    show("1.7976931348623157e308");
+    show("1.7976931348623159e308");
+    show("1.1038");
+    show("0.1");
+    // Long digit strings.
+    show("0." + "1".repeat(320));
+    show("1".repeat(400) + "e-399");
+    show("0." + "0".repeat(400) + "1e400");
+    // The accepted grammar.
+    show("42");
+    show("-.5");
+    show("5.");
+    show("+6.02e+23");
+    show("1E5");
+    show("-0");
+    // Text outside it.
+    for text in ["", ".", "+", "-", "e5", "1e", "1e+", "1e+-5", "1.0.0", "1e5.5", " 1", "1 ", "1_0", "0x10", "inf", "-inf", "Infinity", "infinity", "nan", "NaN", "1e5e5", "١"] {
+        show(text);
+    }
+    // Every generated decimal parses to the same f64 as JSON's decoder gives.
+    var seed = 20261227;
+    var differ = 0;
+    let count = 4000;
+    for _ in 0..count {
+        let (text, after) = decimal(seed);
+        seed = after;
+        let parsed = text.to_float().expect(text);
+        let decoded = json.decode<f64>(text).expect(text);
+        if parsed != decoded {
+            differ += 1;
+            println(f"differs: {text}");
+        }
+    }
+    println(f"{count} generated decimals, {differ} differ");
+}

@@ -502,6 +502,7 @@ impl SupervisorControl {
         if let Some((parent, slot)) = parent {
             crate::supervisor::notify_child_supervisor_stopped(parent, slot, self.direct_id);
         }
+        stall_note!("supervisor {:?} finishes", self.direct_id);
         self.completion.finish(0);
     }
 

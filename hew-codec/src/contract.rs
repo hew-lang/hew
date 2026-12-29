@@ -60,22 +60,15 @@ pub enum Payload {
     Record(Vec<Member<String>>),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member<T> {
-    /// Tagged labels are for diagnostics. Text members carry their encoded key.
+    /// The declared name. Admission pairs tagged members by number and name.
+    /// Text members carry their encoded key.
     pub label: String,
     pub key: Key,
     pub flags: u32,
     pub value: T,
 }
-
-impl<T: PartialEq> PartialEq for Member<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key && self.flags == other.flags && self.value == other.value
-    }
-}
-
-impl<T: Eq> Eq for Member<T> {}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Key {
@@ -84,7 +77,12 @@ pub enum Key {
 }
 
 fn valid_members<T>(members: &[Member<T>], tagged: bool, reserved: &[u64]) -> bool {
+    // Admission pairs tagged members by name as well as by number.
+    let mut labels = BTreeSet::new();
     members.windows(2).all(|pair| pair[0].key < pair[1].key)
+        && members
+            .iter()
+            .all(|member| !member.label.is_empty() && labels.insert(member.label.as_str()))
         && members.iter().all(|member| match &member.key {
             Key::Tag(tag) => {
                 tagged && u32::try_from(*tag).is_ok() && reserved.binary_search(tag).is_err()
@@ -382,6 +380,31 @@ fn removed_kind(variant: bool, flags: u32) -> &'static str {
     }
 }
 
+/// A tagged member is identified by its number and its name together. A
+/// name found at another number moved, even when both numbers are still in
+/// use on each side, as when two same-typed fields exchange numbers.
+fn moved_member<T>(name: &str, old: &Table<T>, new: &Table<T>) -> Result<(), Difference> {
+    for before in &old.members {
+        let (Key::Tag(from), Some(Key::Tag(to))) = (
+            &before.key,
+            new.members
+                .iter()
+                .find(|m| m.label == before.label)
+                .map(|m| &m.key),
+        ) else {
+            continue;
+        };
+        if from != to {
+            let label = &before.label;
+            return Err(Difference::new(
+                vec![name.into(), label.clone()],
+                format!("changed tag of `{name}.{label}` from @{from} to @{to}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn missing_member<T>(
     name: &str,
     before: &Member<T>,
@@ -393,16 +416,6 @@ fn missing_member<T>(
     let issue = |reason| Difference::new(vec![name.into(), label.clone()], reason);
     let tag = match before.key {
         Key::Tag(from) => {
-            if let Some(Key::Tag(to)) = new
-                .members
-                .iter()
-                .find(|m| m.label == *label)
-                .map(|m| &m.key)
-            {
-                return Err(issue(format!(
-                    "changed tag of `{name}.{label}` from @{from} to @{to}"
-                )));
-            }
             let reserved = new.reserved.binary_search(&from).is_ok();
             if before.flags & crate::Member::OMIT_NULL != 0 && (reserved || unordered)
                 || new.open && unordered && !reserved
@@ -441,6 +454,7 @@ fn compare_table<T: PartialEq>(
     };
     let unordered =
         mode == Comparison::Admission && old.version.zip(new.version).is_none_or(|(a, b)| a == b);
+    moved_member(name, old, new)?;
     for before in &old.members {
         let label = &before.label;
         let path = format!("{name}.{label}");

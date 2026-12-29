@@ -8,16 +8,16 @@ engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = """
-door first++ 2
+door first+ 2
 refused true
 -1
-door first++ 2
+door first+ 2
 refused true
 -1
-door first++ 2
+door first+ 2
 refused true
 -1
-door first++ 2
+door first+ 2
 refused true
 -1
 """

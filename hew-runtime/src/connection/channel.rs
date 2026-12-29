@@ -28,8 +28,12 @@ enum Carriage {
     #[cfg(feature = "quic")]
     Quic(Box<dyn Fn() + Send + Sync>),
     Relay(Arc<super::relay::transport::Endpoint>),
+    /// A script stands in for the peer. Unless it is `queued`, its frames are
+    /// written by whoever sends them.
     #[cfg(any(test, feature = "fuzzing"))]
-    Test,
+    Test {
+        queued: bool,
+    },
 }
 
 pub(super) struct ChannelProtection {
@@ -38,6 +42,7 @@ pub(super) struct ChannelProtection {
     /// Serialize writers without blocking the reader on a backpressured send.
     writer: Mutex<()>,
     faulted: AtomicBool,
+    pub(super) outbox: super::outbox::Outbox,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,11 +92,28 @@ impl ChannelProtection {
     #[cfg(any(test, feature = "fuzzing"))]
     pub(super) fn test_transport() -> Self {
         Self {
-            carriage: Carriage::Test,
+            carriage: Carriage::Test { queued: false },
             workload: None,
             writer: Mutex::new(()),
             faulted: AtomicBool::new(false),
+            outbox: super::outbox::Outbox::default(),
         }
+    }
+
+    /// A scripted peer whose frames go through the queue as a real one's do.
+    #[cfg(test)]
+    pub(super) fn queued_test_transport() -> Self {
+        Self {
+            carriage: Carriage::Test { queued: true },
+            ..Self::test_transport()
+        }
+    }
+
+    /// Whether senders write to this connection's script themselves, and so
+    /// see the effect at once.
+    #[cfg(any(test, feature = "fuzzing"))]
+    pub(super) fn scripted(&self) -> bool {
+        matches!(self.carriage, Carriage::Test { queued: false })
     }
 
     pub(super) fn valid(&self) -> bool {
@@ -103,7 +125,7 @@ impl ChannelProtection {
 
     /// Use handles acquired at admission. The reader owns manager cleanup,
     /// including reconnection, once the blocked receive returns.
-    fn interrupt(&self) {
+    pub(super) fn interrupt(&self) {
         if self.faulted.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -113,7 +135,7 @@ impl ChannelProtection {
             Carriage::Quic(interrupt) => interrupt(),
             Carriage::Relay(endpoint) => endpoint.close(),
             #[cfg(any(test, feature = "fuzzing"))]
-            Carriage::Test => {}
+            Carriage::Test { .. } => {}
         }
     }
 
@@ -345,6 +367,7 @@ pub(super) unsafe fn establish(
             workload,
             writer: Mutex::new(()),
             faulted: AtomicBool::new(false),
+            outbox: super::outbox::Outbox::default(),
         },
         exporter,
         id,

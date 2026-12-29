@@ -3071,7 +3071,11 @@ impl NativeReservation<'_> {
         }
         update_high_water_mark(mb);
         MESSAGES_SENT.fetch_add(1, Ordering::Relaxed);
-        if mb.use_slow_path && !self.promoted {
+        // A promoted caller already holds its FIFO turn, so its publication
+        // admits nobody under `Block`. Under every other policy a one-way
+        // sender that met the unpublished slot waits on readiness to decide
+        // its policy, and no vacancy will announce this publication to it.
+        if mb.use_slow_path && (!self.promoted || mb.overflow != HewOverflowPolicy::Block) {
             mb.capacity_readiness().notify();
         }
         SendOutcome::Enqueued
@@ -7800,6 +7804,98 @@ mod tests {
                 hew_msg_node_free(original);
                 hew_msg_envelope_release(arriving);
                 hew_mailbox_free(mailbox);
+            }
+        }
+    }
+
+    /// A parked caller's promoted slot is counted before it is queued. A
+    /// one-way sender that meets it cannot decide its policy yet, and must
+    /// hear the publication: the receiver may never dequeue again.
+    #[test]
+    fn promoted_publication_wakes_the_one_way_sender_that_met_its_slot() {
+        // SAFETY: the fixture pins the mailbox and both registrations until
+        // every reservation is published or rolled back.
+        unsafe {
+            for policy in [HewOverflowPolicy::DropOld, HewOverflowPolicy::Coalesce] {
+                let mb = hew_mailbox_new_with_policy(1, policy);
+                let mailbox = &*mb;
+                mailbox.set_waiters(1);
+                hew_mailbox_set_coalesce_config(
+                    mb,
+                    Some(first_u64_same_key),
+                    HewOverflowPolicy::DropOld,
+                );
+                assert!(matches!(
+                    try_admit_native_request(
+                        mailbox,
+                        1,
+                        keyed_envelope(7),
+                        ptr::null_mut(),
+                        false,
+                        crate::actor_caller::local_sender()
+                    ),
+                    SendOutcome::Enqueued
+                ));
+                let (caller_woken, waker) = crate::wake::blocking::Readiness::new();
+                let mut asker = CapacityRegistration::new(Arc::new(waker));
+                asker.subscribe(mailbox);
+                let request = keyed_envelope(8);
+                let ask = |entry: &mut CapacityRegistration| {
+                    reserve_registered_request(
+                        mailbox,
+                        1,
+                        request,
+                        ptr::null_mut(),
+                        true,
+                        false,
+                        crate::actor_caller::local_sender(),
+                        Some(entry),
+                    )
+                };
+                assert!(matches!(ask(&mut asker), Err(SendOutcome::WouldWait)));
+                hew_msg_node_free(hew_mailbox_try_recv(mb));
+                assert!(
+                    caller_woken.take_ready(),
+                    "the dequeue wakes the parked caller"
+                );
+                let promoted = ask(&mut asker).unwrap();
+
+                let (told, waker) = crate::wake::blocking::Readiness::new();
+                let mut teller = CapacityRegistration::new(Arc::new(waker));
+                teller.subscribe(mailbox);
+                let notice = keyed_envelope(7);
+                let tell = |entry: &mut CapacityRegistration| {
+                    reserve_registered_request(
+                        mailbox,
+                        1,
+                        notice,
+                        ptr::null_mut(),
+                        false,
+                        false,
+                        crate::actor_caller::local_sender(),
+                        Some(entry),
+                    )
+                };
+                assert!(matches!(
+                    tell(&mut teller),
+                    Err(SendOutcome::TransferPending)
+                ));
+                assert!(!told.take_ready());
+                assert!(matches!(promoted.publish(), SendOutcome::Enqueued));
+                assert!(
+                    told.take_ready(),
+                    "{policy:?}: the publication must wake the pending one-way sender"
+                );
+                // The queue is whole again, so the policy now decides.
+                let decided = tell(&mut teller);
+                assert!(!matches!(
+                    decided,
+                    Err(SendOutcome::TransferPending | SendOutcome::WouldWait)
+                ));
+                drop(decided);
+                hew_msg_envelope_release(notice);
+                hew_msg_node_free(hew_mailbox_try_recv(mb));
+                hew_mailbox_free(mb);
             }
         }
     }

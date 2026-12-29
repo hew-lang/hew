@@ -381,3 +381,46 @@ fn a_missing_edge_fix_it_is_a_clause_that_compiles() {
         error.suggestions
     );
 }
+
+/// The help for a missing default or recovery on a `Result` is code that
+/// checks as written, whatever type the `Result` holds.
+#[test]
+fn result_recovery_advice_compiles_as_written() {
+    let program = |expression: &str| {
+        format!(
+            "fn read(value: Result<string, i64>, fallback: string) -> string {{\n    \
+             {expression}\n}}\nfn main() {{}}"
+        )
+    };
+    for (mistake, first_help) in [
+        ("value.unwrap_or(fallback)", None),
+        ("value.unwrap_or_else(fallback)", None),
+        ("value ?? fallback", None),
+        ("value.unwrap()", Some(".expect(")),
+    ] {
+        let refused = check_source(&program(mistake));
+        let [error] = refused.errors.as_slice() else {
+            panic!("{mistake}: expected one error: {:#?}", refused.errors);
+        };
+        assert!(
+            !error.suggestions.iter().any(|help| help.contains("`??`")),
+            "{mistake}: {:?}",
+            error.suggestions
+        );
+        if let Some(first) = first_help {
+            assert!(error.suggestions[0].contains(first), "{mistake}");
+        }
+        let advised = error
+            .suggestions
+            .iter()
+            .flat_map(|help| help.split('`'))
+            .find(|code| code.starts_with("value handle "))
+            .unwrap_or_else(|| panic!("{mistake}: {:?}", error.suggestions));
+        let fixed = check_source(&program(advised));
+        assert!(
+            fixed.errors.is_empty(),
+            "{mistake} -> {advised}: {:#?}",
+            fixed.errors
+        );
+    }
+}

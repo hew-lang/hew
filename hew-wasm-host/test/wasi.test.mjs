@@ -734,6 +734,62 @@ test('worker startup does not spend the guest time budget', async (t) => {
   }
 });
 
+// Two runs of programs that print one byte each. The first has no limit; the
+// second has a one-minute limit and waits behind it.
+async function queuedPair() {
+  const id = 'hew-runtime queued';
+  const runtime = await WebAssembly.compile(buildFakeRuntime({ id, mallocReturn: 256 }));
+  const say = (ch) =>
+    WebAssembly.compile(
+      buildSideModule({ id, importSay: true, startBody: [0, 0x41, ...sleb(ch.charCodeAt(0)), 0x10, 0, 0x0b] }),
+    );
+  const [a, b] = await Promise.all([say('A'), say('B')]);
+  return [
+    { runtime, program: a },
+    { runtime, program: b, timeLimitMs: 60_000 },
+  ];
+}
+
+test('a queued run is not charged for the run ahead of it on the same thread', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const [first, second] = await queuedPair();
+  const results = await Promise.all([
+    // Printing stands in for two minutes of guest work.
+    run({ ...first, stdout: () => { now += 120_000; } }),
+    run(second),
+  ]);
+  assert.deepEqual(results.map((r) => r.status), ['exited', 'exited']);
+});
+
+test('run can be passed straight to map', async () => {
+  const pair = await queuedPair();
+  const results = await Promise.all(pair.map(run));
+  assert.deepEqual(results.map((r) => r.status), ['exited', 'exited']);
+});
+
+test("a queued worker run's time limit starts when the worker starts it", async (t) => {
+  const [first, second] = await queuedPair();
+  const worker = new Worker(new URL('queued-worker.mjs', import.meta.url));
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const output = [];
+    const ahead = runInWorker(worker, first, {
+      stdout(bytes) {
+        output.push(...bytes);
+        // Fires the watchdog of every run the worker has reported as started.
+        t.mock.timers.runAll();
+      },
+    });
+    const queued = runInWorker(worker, second, { stdout: (bytes) => output.push(...bytes) });
+    const results = await Promise.all([ahead.result, queued.result]);
+    assert.deepEqual(results.map((r) => r.status), ['exited', 'exited']);
+    assert.deepEqual(output, [0x41, 0x42]);
+  } finally {
+    await worker.terminate();
+  }
+});
+
 test('runInWorker cleans up listeners on reuse, isolates stale cancel(), and preserves RuntimeMismatch', async () => {
   const id = 'hew-runtime worker 01';
   const runtime = await WebAssembly.compile(buildFakeRuntime({ id, mallocReturn: 256 }));

@@ -1445,8 +1445,15 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
                         return self.mark(output, true);
                     }
                     ResolvedTy::F32 | ResolvedTy::F64 => {
+                        // `hew_de_f32` refuses a number past the f32 range
+                        // and returns one the narrowing below keeps exactly.
+                        let symbol = if plan.ty == ResolvedTy::F32 {
+                            "hew_de_f32"
+                        } else {
+                            "hew_de_f64"
+                        };
                         let value = self
-                            .read("hew_de_f64", ctx.f64_type().into(), &[])?
+                            .read(symbol, ctx.f64_type().into(), &[])?
                             .into_float_value();
                         if plan.ty == ResolvedTy::F32 {
                             builder

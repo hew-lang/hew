@@ -1,0 +1,22 @@
+[[case]]
+id = "element-rc-reads"
+intent = "A field read or borrowing call on a vector element or map value that holds an Rc lends the element, so the strong count stays where the holders put it."
+source = "cases/element-rc-reads.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+local 2
+field read 2
+method 2
+plain field 1
+map local 3
+map field read 3
+map method 3
+bound copy 4
+weak true 5
+after 4 1 1 1
+"""
+exit = 0

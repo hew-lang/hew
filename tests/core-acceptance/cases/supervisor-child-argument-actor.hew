@@ -1,0 +1,111 @@
+// A child's arguments may spawn an actor, and anything may wait on that actor
+// before the supervisor has adopted the child: the child's own `init`, the
+// argument expression itself, or an actor outside the tree that was handed
+// it. The supervisor starts in each case.
+actor Tally {
+    var runs: i64 = 0;
+    receive fn ran() -> i64 {
+        runs += 1;
+        runs
+    }
+}
+
+// Asks, in `init`, the actor spawned for its argument.
+actor Asker {
+    let seen: i64;
+    init(t: Tally) {
+        seen = t.ran().expect("ask in init");
+    }
+    receive fn get() -> i64 {
+        seen
+    }
+}
+
+actor Holder {
+    let held: i64;
+    init(n: i64) {
+        held = n;
+    }
+    receive fn get() -> i64 {
+        held
+    }
+}
+
+actor Registry {
+    var seen: i64 = 0;
+    receive fn register(t: Tally) {
+        seen += t.ran().expect("registered tally");
+    }
+    receive fn count() -> i64 {
+        seen
+    }
+}
+
+// Hands the actor spawned for its argument to the registry, which asks it.
+actor Reporter {
+    init(t: Tally, r: Registry) {
+        r.register(t).expect("register");
+    }
+}
+
+// A later sibling that waits on the registry's answer.
+actor Waiter {
+    let seen: i64;
+    init(r: Registry) {
+        seen = r.count().expect("count");
+    }
+    receive fn get() -> i64 {
+        seen
+    }
+}
+
+fn ask_a_new_tally() -> i64 {
+    let tally = spawn Tally;
+    tally.ran().expect("ask in a helper")
+}
+
+supervisor InitAsks {
+    child one: Asker { t: spawn Tally };
+}
+
+supervisor MemberAsks {
+    children few: Asker { t: spawn Tally } count: 2;
+}
+
+supervisor ArgumentAsks {
+    child block: Holder { n: {
+        let tally = spawn Tally;
+        tally.ran().expect("ask in an argument")
+    } };
+    child helper: Holder { n: ask_a_new_tally() };
+}
+
+supervisor OutsideAsks(r: Registry) {
+    child reporter: Reporter { t: spawn Tally, r: r };
+    child waiter: Waiter { r: r };
+}
+
+fn main() {
+    let first = spawn InitAsks;
+    println(f"init asked: {first.one.get().expect("asker")}");
+    stop(first);
+    stopped(first);
+
+    let second = spawn MemberAsks;
+    println(f"members: {second.few.len()}");
+    stop(second);
+    stopped(second);
+
+    let third = spawn ArgumentAsks;
+    println(f"arguments asked: {third.block.get().expect("block")} {third.helper.get().expect("helper")}");
+    stop(third);
+    stopped(third);
+
+    let registry = spawn Registry;
+    let fourth = spawn OutsideAsks { r: registry };
+    println(f"registry asked: {fourth.waiter.get().expect("waiter")}");
+    stop(fourth);
+    stopped(fourth);
+    stop(registry);
+    stopped(registry);
+}

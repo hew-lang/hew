@@ -1,0 +1,7 @@
+// A peer file of a directory module that redeclares a protected prelude type
+// is refused once, in that file.
+import probe.kinds;
+
+fn main() {
+    println(kinds.first());
+}

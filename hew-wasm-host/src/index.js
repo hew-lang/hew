@@ -175,7 +175,28 @@ const isGuestTrap = (error) =>
     typeof error === "object" &&
     error.name === "InternalError");
 
-export async function run(options) {
+// A guest holds its thread until it returns, so runs sharing a thread take turns:
+// a run that overlapped another would spend its time budget waiting for it.
+let lastTurn = Promise.resolve();
+const takeTurn = (fn) => {
+  const turn = lastTurn.then(fn);
+  lastTurn = turn.then(
+    () => {},
+    () => {},
+  );
+  return turn;
+};
+
+/** Runs a program. */
+export function run(options) {
+  return runWithStart(options);
+}
+
+/**
+ * `run` for the worker: `onStart` is called when this run's time budget
+ * begins. Not part of the public API.
+ */
+export async function runWithStart(options, onStart) {
   validateTimeLimit(options.timeLimitMs);
   const [runtimeModule, programModule] = await Promise.all([
     compile(options.runtime),
@@ -189,6 +210,13 @@ export async function run(options) {
     );
   }
 
+  return takeTurn(() => {
+    onStart?.();
+    return execute(options, runtimeModule, programModule);
+  });
+}
+
+async function execute(options, runtimeModule, programModule) {
   let sinkError = null;
   const wrapSink = (sink) =>
     sink
@@ -352,8 +380,8 @@ export function runInWorker(worker, options, sinks = {}) {
   add("message", (message) => {
     if (!message || message.runId !== runId) return;
     if (message.started) {
-      // Worker startup and queueing precede the guest's time budget. Allow
-      // the WASI deadline to report first if the guest makes a host call.
+      // Worker startup, loading and earlier runs on this worker precede the
+      // guest's time budget. Allow the WASI deadline to report first if the guest makes a host call.
       if (Number.isFinite(timeLimitMs) && timeLimitMs + 50 <= MAX_TIMEOUT_MS) {
         timer = setTimeout(() => stop("budget"), timeLimitMs + 50);
       }

@@ -228,6 +228,25 @@ pub(crate) fn has_waking_armed_restarts() -> bool {
     })
 }
 
+/// Each armed restart, with whether a supervisor on its fault chain still
+/// holds a group restart the program waits on.
+#[cfg(feature = "stall-dump")]
+pub(crate) fn describe_armed_restarts(out: &mut String) {
+    use std::fmt::Write as _;
+    for record in pending_restarts() {
+        let label = fault_label(record).map(|label| label.path);
+        for supervisor in fault_chain(record) {
+            let waits = crate::lifetime::local_handles::pin_current_supervisor(supervisor)
+                .map(|pin| crate::supervisor::group_waits_on_program(pin.supervisor()));
+            let _ = writeln!(
+                out,
+                "armed restart record={} role={label:?} supervisor_group_waits={waits:?}",
+                record.as_raw()
+            );
+        }
+    }
+}
+
 /// Whether a restart of a child that is not `#[background]` is armed and has
 /// yet to take effect. A `#[background]` child's backoff is not work
 /// (HEW-SPEC-2026 §5.9.1).

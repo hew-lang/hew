@@ -64,8 +64,6 @@
 //! }
 //! ```
 
-import std.iter;
-
 // ── Hardening limits (fail-closed DoS bounds) ─────────────────────────
 /// Maximum bytes accepted in the response head (status line + headers). A head
 /// larger than this returns `ResponseError.TooLarge` before further buffering.
@@ -92,6 +90,16 @@ pub type Response {
     code: i64;
     body_text: string;
     header_section: string;
+    rest_text: string;
+}
+
+impl Response {
+    /// The text buffered after this response, such as a second response on the
+    /// same connection. Empty when the buffer ended with the body, and always
+    /// when the body runs until the server closes.
+    pub fn remaining(self) -> string {
+        self.rest_text
+    }
 }
 
 /// A request or response that cannot be serialized safely.
@@ -156,19 +164,20 @@ pub fn build_get(host: string, path: string) -> string fails BuildError {
 /// FAILS CLOSED on header smuggling (F4): a `method`, `host`, `path`, or
 /// `content_type` carrying a `\r`/`\n` or other control character would inject
 /// extra headers (or split the request line), so any such value is rejected and
-/// a checked error is returned before any request bytes are emitted.
+/// a checked error is returned before any request bytes are emitted. So is a
+/// space in `method`, `host` or `path`; percent-encode it in a path.
 pub fn build_request(method: string, host: string, path: string, body: string, content_type: string) -> string fails BuildError {
     let req_path = if (path).is_empty() { "/" } else { path };
-    if contains_control_char(method) {
-        return error BuildError.InvalidField("method contains a control character");
+    if !is_token(method) {
+        return error BuildError.InvalidField("method is not an HTTP token");
     }
-    if contains_control_char(host) {
-        return error BuildError.InvalidField("host contains a control character");
+    if !is_unbroken(host) {
+        return error BuildError.InvalidField("host is empty or contains a space or control character");
     }
-    if contains_control_char(req_path) {
-        return error BuildError.InvalidField("req_path contains a control character");
+    if !is_unbroken(req_path) {
+        return error BuildError.InvalidField("path contains a space or control character");
     }
-    if contains_control_char(content_type) {
+    if !is_field_text(content_type) {
         return error BuildError.InvalidField("content_type contains a control character");
     }
     let nl = "\r\n";
@@ -284,171 +293,99 @@ fn authority_with_port(authority: string, scheme: string) -> string {
 // ── Response parsing ──────────────────────────────────────────────────
 /// Whether `raw` has exceeded a size bound and the read loop must STOP and fail
 /// closed (F2). True when the buffered bytes exceed the total ceiling, the head
-/// exceeds the header ceiling (even before a terminator is seen), or the declared
-/// `Content-Length` exceeds the body ceiling. The response read loop checks this
-/// each iteration so a malicious server cannot OOM the client with an unbounded
-/// head/body or an enormous `Content-Length`.
+/// exceeds the header ceiling or 256 header lines (even before a terminator is
+/// seen), or the declared `Content-Length` exceeds the body ceiling. The response
+/// read loop checks this each iteration so a malicious server cannot OOM the
+/// client with an unbounded head/body or an enormous `Content-Length`.
 pub fn response_over_limit(raw: string) -> bool {
-    if raw.byte_len() > CLIENT_MAX_RESPONSE_BYTES {
-        return true;
+    match scan_head(raw, CLIENT_MAX_RESPONSE_BYTES, CLIENT_MAX_HEADER_BYTES, CLIENT_MAX_BODY_BYTES, .Limit) {
+        .TooLarge => true,
+        _ => false,
     }
-    let sep = match raw.find("\r\n\r\n") {
-        .Some(i) => i,
-        .None => return raw.byte_len() > CLIENT_MAX_HEADER_BYTES,
-    };
-    let head = raw[0..sep];
-    if head.byte_len() > CLIENT_MAX_HEADER_BYTES {
-        return true;
-    }
-    let declared = declared_content_length(header_section_of(head));
-    return declared > CLIENT_MAX_BODY_BYTES;
 }
 
 /// Parse a buffered HTTP response. `None` means more header or declared body
 /// bytes are needed; malformed framing and size limits return an error.
-/// Responses without `Content-Length` use the caller's read-to-close framing.
+/// Responses without `Content-Length` use the caller's read-to-close framing,
+/// except that a 1xx, 204 or 304 response never has a body.
+/// [`Response.remaining`](#method.Response.remaining) holds what follows the
+/// body. Header lines follow the rules of
+/// [`parse_request`](std.net.http.codec.request.html#fn.parse_request).
 pub fn parse_response(raw: string) -> Option<Response> fails ResponseError {
-    if response_over_limit(raw) {
-        return error ResponseError.TooLarge;
-    }
-    let sep = match raw.find("\r\n\r\n") {
-        .Some(i) => i,
-        .None => return .None,
+    let head = match scan_head(raw, CLIENT_MAX_RESPONSE_BYTES, CLIENT_MAX_HEADER_BYTES, CLIENT_MAX_BODY_BYTES, .Validate) {
+        .Closed(info) => info,
+        .Open => return .None,
+        .TooLarge => return error ResponseError.TooLarge,
     };
-    let head = raw[0..sep];
-    let body = raw[sep + 4 .. raw.len()];
-    if body.byte_len() > CLIENT_MAX_BODY_BYTES {
+    let after_head_bytes = raw.byte_len() - head.head_bytes - 4;
+    if after_head_bytes > CLIENT_MAX_BODY_BYTES {
         return error ResponseError.TooLarge;
     }
-    let code = parse_status_code(first_line(head));
+    let code = parse_status_code(raw, head.start_end);
     if code < 0 {
         return error ResponseError.Malformed("invalid HTTP status line");
     }
-    let header_section = header_section_of(head);
-    if !headers_have_colons(header_section) || header_count(header_section, "Transfer-Encoding") > 0 {
+    if !head.headers_valid || head.te_count > 0 {
         return error ResponseError.Malformed("invalid or unsupported response headers");
     }
-    let count = header_count(header_section, "Content-Length");
-    if count > 1 {
+    if head.cl_count > 1 {
         return error ResponseError.Malformed("duplicate Content-Length");
     }
-    if count == 1 {
-        let length = match find_header(header_section, "Content-Length") {
-            .Some(value) => value,
-            .None => "",
-        };
-        if length.is_empty() || !iter.all(length.iter(), |c: char| c.is_digit()) {
+    var length_in_bytes = after_head_bytes;
+    if head.cl_count == 1 {
+        if !head.cl_valid {
             return error ResponseError.Malformed("invalid Content-Length");
         }
-        if body.byte_len() < declared_content_length(header_section) {
-            return .None;
-        }
+        length_in_bytes = head.cl_value;
     }
-    .Some(Response { code: code, body_text: body, header_section: header_section })
+    if code < 200 || code == 204 || code == 304 {
+        length_in_bytes = 0;
+    }
+    if after_head_bytes < length_in_bytes {
+        return .None;
+    }
+    let (body, rest) = split_body_from_raw(raw, head.sep, length_in_bytes) handle _ {
+        return error ResponseError.Malformed("Content-Length ends inside a character");
+    };
+    let header_section = if head.header_start < head.sep {
+        raw[head.header_start..head.sep]
+    } else {
+        ""
+    };
+    .Some(Response { code: code, body_text: body, header_section: header_section, rest_text: rest })
 }
 
-/// Parse + validate the status code from an HTTP status line
+/// Parse + validate the status code from an HTTP status line in `raw[0..line_end]`
 /// (`HTTP/1.1 200 OK` → `200`). Fails closed with `-1` (SF2) unless the line is
 /// a valid `HTTP/1.x` version token followed by a 3-digit numeric status in the
-/// `100`-`599` range — so `BOGUS 200`, `HTTP/9 200`, a 2- or 4-digit code, or an
-/// out-of-range status is NOT accepted as a success response.
-fn parse_status_code(status_line: string) -> i64 {
-    if (status_line).is_empty() {
+/// `100`-`599` range.
+fn parse_status_code(raw: string, line_end: i64) -> i64 {
+    if line_end < 12 || !is_field_text_range(raw, 0, line_end) {
         return -1;
     }
-    let parts = (status_line).split(" ");
-    if parts.len() < 2 {
+    if !raw.starts_with("HTTP/1.") {
         return -1;
     }
-    if !is_http_version(parts[0]) {
+    let minor = char_code_at(raw, 7);
+    if minor < 48 || minor > 57 || char_code_at(raw, 8) != 32 {
         return -1;
     }
-    let code_str = parts[1];
-    if !(!code_str.is_empty() && iter.all(code_str.iter(), |c: char| c.is_digit())) {
+    let code_end = match raw.find_from(" ", 9) {
+        .Some(i) if i < line_end => i,
+        _ => line_end,
+    };
+    if code_end != 12 {
         return -1;
     }
-    if code_str.len() != 3 {
+    let d0 = char_code_at(raw, 9) - 48;
+    let d1 = char_code_at(raw, 10) - 48;
+    let d2 = char_code_at(raw, 11) - 48;
+    if d0 < 0 || d0 > 9 || d1 < 0 || d1 > 9 || d2 < 0 || d2 > 9 {
         return -1;
     }
-    // Guarded by is_numeric + len == 3 above: the parse cannot fail; a
-    // defensive None maps to the transport-failure convention (-1) via the
-    // range gate below.
-    let code = code_str.to_int() handle _ { -1 };
+    let code = d0 * 100 + d1 * 10 + d2;
     if code < 100 || code > 599 {
         return -1;
     }
     code
-}
-
-/// Whether `version` is a well-formed `HTTP/1.x` token (the 8-char `HTTP/1.`
-/// prefix followed by a single ASCII digit minor version). The fail-closed
-/// version gate for SF2.
-fn is_http_version(version: string) -> bool {
-    if version.len() != 8 {
-        return false;
-    }
-    if !(version).starts_with("HTTP/1.") {
-        return false;
-    }
-    // len == 8 was checked above, so char_at(7) is always Some.
-    let minor = match version.get(7) {
-        .Some(c) => c as i64,
-        .None => return false,
-    };
-    minor >= 48 && minor <= 57
-}
-
-/// The header lines of an HTTP head block (everything after the status line),
-/// re-joined with CRLF for [`find_response_header`](#fn.find_response_header).
-fn header_section_of(head: string) -> string {
-    match head.find("\r\n") {
-        .Some(first) => head[first + 2 .. head.len()],
-        .None => "",
-    }
-}
-
-/// The declared `Content-Length` of a header section, or `0` when absent/invalid.
-/// Used to bound the read loop (see
-/// [`response_over_limit`](#fn.response_over_limit)).
-///
-/// The value is parsed into a BOUNDED integer (SF1): an all-digit value that
-/// OVERFLOWS i64 saturates to `CLIENT_MAX_BODY_BYTES + 1` — guaranteed to exceed the
-/// body ceiling — so an overflowing `Content-Length` fails closed (the response
-/// returns `ResponseError.TooLarge`) rather than treating overflow as zero
-/// and the oversized body bypassing the cap. A non-numeric value reads to close.
-fn declared_content_length(header_section: string) -> i64 {
-    let value = match find_header(header_section, "Content-Length") {
-        .Some(value) => value,
-        .None => "",
-    };
-    if (value).is_empty() {
-        return 0;
-    }
-    if !(!value.is_empty() && iter.all(value.iter(), |c: char| c.is_digit())) {
-        return 0;
-    }
-    match value.to_int() {
-        .Ok(n) => n,
-        .Err(_) => CLIENT_MAX_BODY_BYTES + 1,
-    }
-}
-
-/// Whether `s` contains an ASCII control character (`< 0x20` or `0x7F`),
-/// including CR/LF. The fail-closed gate for F4 request smuggling: caller-provided
-/// request-line/header values carrying such bytes are rejected so they cannot
-/// inject extra CRLF-delimited headers or split the request line.
-fn contains_control_char(s: string) -> bool {
-    let n = s.len();
-    for i in 0..n {
-        // In-bounds loop: char_at(i) is always Some; the unreachable None
-        // fails CLOSED (treat as a control character -> reject).
-        let b = match s.get(i) {
-            .Some(c) => c as i64,
-            .None => return true,
-        };
-        if b < 32 || b == 127 {
-            return true;
-        }
-    }
-    false
 }

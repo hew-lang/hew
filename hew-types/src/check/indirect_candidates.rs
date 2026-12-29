@@ -706,11 +706,7 @@ impl Checker {
             .or_else(|| {
                 self.actor_method_dispatch
                     .get(key)
-                    .map(|dispatch| match dispatch {
-                        super::ActorMethodKind::Ask { method, .. }
-                        | super::ActorMethodKind::Message { method, .. }
-                        | super::ActorMethodKind::StreamProducer(method, _) => *method,
-                    })
+                    .map(super::ActorMethodKind::method)
             })
     }
 

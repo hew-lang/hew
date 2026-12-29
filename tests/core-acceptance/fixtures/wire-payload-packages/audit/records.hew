@@ -1,0 +1,9 @@
+#[wire]
+pub type Event {
+    user: string @1;
+    id: i64 @2;
+}
+
+pub fn record(user: string, id: i64) -> Event {
+    Event { user: user, id: id }
+}

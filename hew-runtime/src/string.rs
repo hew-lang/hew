@@ -427,6 +427,25 @@ pub unsafe extern "C" fn hew_string_to_int(s: *const HewString) -> i64 {
     parse_strict_i64(unsafe { string_as_bytes(s) })
 }
 
+/// Parse decimal text as the nearest `f64`: the conversion behind
+/// `std.string.to_float`, which accepts the text against its own grammar
+/// first. Rust's parser rounds correctly and takes time linear in the text,
+/// however large the exponent. Text it refuses, which that grammar never
+/// passes, is `NaN`.
+///
+/// # Safety
+///
+/// `s` must be null or a live managed string handle. Null is empty.
+#[no_mangle]
+pub unsafe extern "C" fn hew_string_parse_float(s: *const HewString) -> f64 {
+    // SAFETY: `s` is a live managed handle; null is empty.
+    let bytes = unsafe { string_as_bytes(s) };
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| text.parse::<f64>().ok())
+        .unwrap_or(f64::NAN)
+}
+
 /// Maximum decimal places accepted by [`hew_float_to_fixed`].
 /// Larger values are clamped to bound allocation size while still representing
 /// every exact normal `f64` decimal expansion.

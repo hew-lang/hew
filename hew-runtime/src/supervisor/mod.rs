@@ -834,6 +834,11 @@ impl crate::program_end::EdgeWaiter for GroupEdge {
         self.parked.store(false, Ordering::Release);
         self.waker.wake();
     }
+
+    #[cfg(feature = "stall-dump")]
+    fn describe(&self) -> String {
+        String::from("a group restart")
+    }
 }
 
 /// A shutdown request or a signal arrived (spec 5.3, 5.9): a restart whose
@@ -863,18 +868,174 @@ pub(crate) fn cut_for_program_end() {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many of this thread's next group restart signals the mailbox
+    /// refuses, as it does when the message cannot be allocated.
+    pub(crate) static REFUSE_GROUP_RESTART_SIGNALS: std::cell::Cell<u32> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// Ask a supervisor to look at its pending group restart again.
+///
+/// At most one signal is queued: the look it brings finds whatever changed
+/// before it, so a signal raised while one is queued adds nothing. A
+/// supervisor that takes no pin has closed, and its teardown owns the group
+/// and looks at every idle edge. A signal the mailbox refuses is sent again
+/// at the program's next idle edge.
 fn signal_group_restart(supervisor: crate::lifetime::local_handles::HewLocalPidId) {
     let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(supervisor) else {
         return;
     };
+    let sup = pin.supervisor();
     // SAFETY: the pin protects the self actor through mailbox admission.
-    let self_actor = unsafe { (*pin.supervisor()).self_actor };
-    if !self_actor.is_null() {
-        // SAFETY: the pin retains the target; the signal carries no payload.
-        unsafe {
-            actor::send_system_message(self_actor, HewSysMsg::GroupRestart, ptr::null_mut(), 0);
+    let self_actor = unsafe { (*sup).self_actor };
+    if self_actor.is_null() {
+        return;
+    }
+    // SAFETY: the pin keeps the supervisor live.
+    let queued = unsafe { &(*sup).group_signal_queued };
+    if queued.swap(true, Ordering::AcqRel) {
+        stall_note!(
+            "{} has its group signal queued",
+            lifecycle::supervisor_label(sup)
+        );
+        return;
+    }
+    #[cfg(test)]
+    let refused = REFUSE_GROUP_RESTART_SIGNALS.with(|left| {
+        let refuse = left.get() > 0;
+        left.set(left.get().saturating_sub(1));
+        refuse
+    });
+    #[cfg(not(test))]
+    let refused = false;
+    // SAFETY: the pin retains the target; the signal carries no payload.
+    let sent = !refused
+        && unsafe {
+            actor::send_system_message(self_actor, HewSysMsg::GroupRestart, ptr::null_mut(), 0)
+        };
+    stall_note!(
+        "{} group signal sent: {sent}",
+        lifecycle::supervisor_label(sup)
+    );
+    if !sent {
+        queued.store(false, Ordering::Release);
+        if crate::driver::active() || crate::platform::executor::actor_progress_available() {
+            crate::program_end::park_until_edge(
+                Arc::new(GroupSignalRetry(supervisor)),
+                crate::program_end::EdgeSample::take(),
+            );
         }
+    }
+}
+
+/// A group restart signal the mailbox refused, parked until the program's
+/// next idle edge.
+struct GroupSignalRetry(crate::lifetime::local_handles::HewLocalPidId);
+
+impl crate::program_end::EdgeWaiter for GroupSignalRetry {
+    fn wake(self: Arc<Self>) {
+        signal_group_restart(self.0);
+    }
+
+    #[cfg(feature = "stall-dump")]
+    fn describe(&self) -> String {
+        String::from("a refused group restart signal")
+    }
+}
+
+/// The teardowns still held, then each live supervisor: its self actor, its
+/// flags and the group restart it holds, with every stop in that group.
+///
+/// Each part goes to `emit` before the next lock is taken, so a reader that
+/// stops at a held lock has already handed over the supervisor it stopped at.
+#[cfg(feature = "stall-dump")]
+pub(crate) fn describe_supervisors(emit: &mut dyn FnMut(String)) {
+    use std::fmt::Write as _;
+    let mut teardowns = String::new();
+    teardown::describe_teardowns(&mut teardowns);
+    emit(teardowns);
+    for token in crate::lifetime::local_handles::current_supervisor_tokens() {
+        let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) else {
+            continue;
+        };
+        let sup = pin.supervisor();
+        let label = lifecycle::supervisor_label(sup);
+        let mut out = String::new();
+        // SAFETY: the pin keeps the supervisor and its self actor live.
+        let self_actor = unsafe { (*sup).self_actor };
+        if !self_actor.is_null() {
+            // SAFETY: the pin keeps the self actor and its mailbox live.
+            unsafe {
+                let mailbox = (*self_actor).mailbox.cast::<crate::mailbox::HewMailbox>();
+                let _ = writeln!(
+                    out,
+                    "{label}: self actor state={} in_dispatch={} system_queued={} queued={}",
+                    (*self_actor).actor_state.load(Ordering::Acquire),
+                    (*self_actor).dispatch_active.load(Ordering::Acquire),
+                    crate::mailbox::hew_mailbox_sys_len(mailbox),
+                    crate::mailbox::hew_mailbox_len(mailbox),
+                );
+            }
+        }
+        // SAFETY: the pin keeps the supervisor live.
+        let (running, cancelled, constructing, signal_queued) = unsafe {
+            (
+                (*sup).running.load(Ordering::Acquire),
+                (*sup).cancelled.load(Ordering::Acquire),
+                (*sup).constructing.load(Ordering::Acquire),
+                (*sup).group_signal_queued.load(Ordering::Acquire),
+            )
+        };
+        let _ = writeln!(
+            out,
+            "{label}: running={running} cancelled={cancelled} constructing={constructing} \
+             group_signal_queued={signal_queued}; its roster follows",
+        );
+        emit(std::mem::take(&mut out));
+        // A thread that stopped with this lock held is what the dump is for:
+        // the caller gives up on this reader rather than wait with it.
+        // SAFETY: the pin keeps the supervisor live.
+        let roster = unsafe { &(*sup).roster }.lock_or_recover();
+        let _ = writeln!(
+            out,
+            "{label}: dispatching={} retiring={} retiring_settled={} buffered_events={}",
+            roster.dispatching,
+            roster.retiring_children.len(),
+            roster
+                .retiring_children
+                .iter()
+                .filter(|child| child.is_settled())
+                .count(),
+            roster.construction_events.len(),
+        );
+        if let Some(group) = roster.pending_group_restart.as_ref() {
+            let _ = writeln!(
+                out,
+                "{label}: group failures={} stopping={} construction={} delayed={} \
+                 edge_parked={} ready={}",
+                group.failures.len(),
+                group.stopping.len(),
+                group.construction.is_some(),
+                group.delayed.len(),
+                group.edge_parked.load(Ordering::Acquire),
+                group.readiness.is_ready(),
+            );
+            for stop in &group.stopping {
+                let _ = writeln!(
+                    out,
+                    "{label}:   stop nested={} completion={} finished={} left={} reports_end={}",
+                    stop.child().is_null(),
+                    stop.describe_completion(),
+                    stop.finished(),
+                    stop.left(),
+                    stop.reports_end(),
+                );
+            }
+        }
+        drop(roster);
+        emit(out);
     }
 }
 
@@ -1374,6 +1535,9 @@ pub struct HewSupervisor {
     /// restart-timer control mirrors this state under its mutex only for timer
     /// wakeup and raw-borrow exclusion.
     cancelled: AtomicBool,
+    /// Whether a group restart signal is queued for the self actor and not
+    /// yet taken; see [`signal_group_restart`].
+    group_signal_queued: AtomicBool,
     /// Shared cancellation and lifetime authority for delayed-restart threads.
     /// A timer holds an `Arc` lease from before spawn until its final raw
     /// supervisor access is complete; teardown cancels/wakes the control and
@@ -2210,6 +2374,8 @@ fn escalate_to_parent(sup: *mut HewSupervisor, record: FaultRecord) -> bool {
     let sup_actor_id = supervisor_actor_id(sup);
     // SAFETY: the child retains its parent through this synchronous handoff.
     let accepted = unsafe { admit_child_event(parent, ConstructionEvent::Escalated(event)) };
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::EscalationSent, parent as usize);
 
     // Observability (read-only side effect, AFTER the escalation decision and
     // dispatch): record that this supervisor escalated to its parent. Never
@@ -2892,9 +3058,13 @@ mod child;
 mod child_stop;
 mod crash;
 mod declaration;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod escalation_order_tests;
 mod lifecycle;
 mod member;
 mod native;
+#[cfg(test)]
+pub(crate) mod order_hooks;
 mod restart;
 mod role;
 mod role_book;

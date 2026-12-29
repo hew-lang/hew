@@ -510,6 +510,8 @@ interface SupervisorInstance {
   /// While a group restart is still stopping its siblings, adds another
   /// crash's roles and faults to it, as natively.
   joinRestart: ((child: number, debts: number[]) => void) | null;
+  /// The roles a group restart still stopping its siblings has taken.
+  groupRoles: Set<number> | null;
   constructor: FrameContext | null;
   /// Crashes queued behind a busy restart, with the incarnation that crashed.
   pendingRestarts: Array<{
@@ -8342,6 +8344,7 @@ class ExecutorV1 {
           constructor: null,
           pendingRestarts: [],
           joinRestart: null,
+          groupRoles: null,
           spent: new Set(),
           crashedIncarnations: new Map(),
           completed: false,
@@ -10508,6 +10511,8 @@ class ExecutorV1 {
   private budgetAllows(owner: SupervisorInstance, child: number): boolean {
     const backoff = owner.book[child]!.declaration.backoff;
     if ((!!backoff && backoff.initial > 0n) || owner.supervisor) return true;
+    // A crash of a role a group restart has taken joins it uncharged.
+    if (owner.joinRestart && owner.groupRoles?.has(child)) return true;
     return this.recentRestarts(owner).length < owner.maxRestarts;
   }
 
@@ -11444,6 +11449,13 @@ class ExecutorV1 {
     const backoff = owner.book[child]!.declaration.backoff;
     const delayed =
       !!backoff && backoff.initial > 0n && debts.length > 0 && !delayElapsed;
+    if (owner.joinRestart && owner.groupRoles?.has(child)) {
+      // A role the group has taken, still stopping its roles, comes back
+      // with the group: its crash joins the group, so no delay restarts it
+      // and the budget is not charged again (spec 5.3, 5.4).
+      owner.joinRestart(child, debts);
+      return;
+    }
     if (owner.restarting && !delayed) {
       // A crash while a group restart still stops its siblings joins it; a
       // later one waits for it. A crash under a restart delay waits out its
@@ -11502,6 +11514,16 @@ class ExecutorV1 {
       for (const index of this.restartGroup(owner, failed)) {
         if (affected.has(index)) continue;
         affected.add(index);
+        // The group answers the crash of every role it takes whose restart
+        // waits out a delay: that timer neither restarts the role nor
+        // charges the budget, even while the group still stops the siblings
+        // before it (spec 5.4).
+        const armed = owner.restartTimers.get(index);
+        if (armed) {
+          armed.cancel();
+          owner.restartTimers.delete(index);
+          for (const debt of armed.debts) this.recoverFault(debt);
+        }
         // A temporary role, or one whose requested stop keeps it down, stops
         // with the group and does not start again (spec 5.2).
         if (
@@ -11518,6 +11540,7 @@ class ExecutorV1 {
       }
     };
     include(child);
+    owner.groupRoles = affected;
     owner.joinRestart = (joined, joinedDebts) => {
       include(joined);
       failures.push({ child: joined, debts: joinedDebts });
@@ -11543,6 +11566,7 @@ class ExecutorV1 {
         : undefined;
       if (index === undefined) {
         owner.joinRestart = null;
+        owner.groupRoles = null;
         starting = this.supervisorStartupOrder(owner).filter(
           (candidate) => affected.has(candidate) && !owner.spent.has(candidate),
         );
@@ -11550,14 +11574,6 @@ class ExecutorV1 {
         return;
       }
       stopped.add(index);
-      // The group's return answers a crash waiting out its restart delay:
-      // its timer neither restarts the role nor charges the budget.
-      const armed = owner.restartTimers.get(index);
-      if (armed) {
-        armed.cancel();
-        owner.restartTimers.delete(index);
-        for (const debt of armed.debts) this.recoverFault(debt);
-      }
       const child = owner.children.get(index) ?? null;
       if (child?.kind === "actor")
         this.actorFor(child).stopOrigin ??= { group, supervisor: owner };

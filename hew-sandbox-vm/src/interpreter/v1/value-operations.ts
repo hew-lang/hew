@@ -30,11 +30,12 @@ import { ShimFault } from "./shims.js";
 import { actorIdentical } from "./actor-identity.js";
 import { integerType } from "./scalar-types.js";
 import {
-  FNV_OFFSET,
-  FNV_PRIME,
+  HASH_STATE,
+  hashBytes,
   INITIAL_CAPACITY,
   homeSlot,
   insertionRehashCapacity,
+  mix,
   nextSlot,
 } from "./hash-policy.generated.js";
 
@@ -99,15 +100,6 @@ const tuple = (...fields: VmValue[]): VmValue => ({
   typeId: "",
   fields,
 });
-const mix = (state: bigint, value: bigint) =>
-  BigInt.asUintN(64, (state ^ value) * FNV_PRIME);
-
-function bytesHash(bytes: Iterable<number>): bigint {
-  let state = FNV_OFFSET;
-  for (const byte of bytes) state = mix(state, BigInt(byte));
-  return state;
-}
-
 function orderingResult(
   capability: "Less" | "LessEqual" | "Greater" | "GreaterEqual",
   comparison: number,
@@ -212,7 +204,7 @@ function* valueStep(
   if (plan.ty === "string") {
     if (left.kind !== "string")
       throw new Error("string capability has no string");
-    if (hash) return integer(bytesHash(new TextEncoder().encode(left.value)));
+    if (hash) return integer(hashBytes(new TextEncoder().encode(left.value)));
     if (right?.kind !== "string") return boolean(false);
     if (equality) return boolean(left.value === right.value);
     return orderingResult(ordering!, compareUtf8(left.value, right.value));
@@ -221,7 +213,7 @@ function* valueStep(
     if (left.kind !== "vector")
       throw new Error("bytes capability has no bytes");
     const bytes = vectorItems(left).map((value) => Number(bits(value, "u8")));
-    if (hash) return integer(bytesHash(bytes));
+    if (hash) return integer(hashBytes(bytes));
     if (equality)
       return boolean(
         right?.kind === "vector" &&
@@ -243,7 +235,7 @@ function* valueStep(
   let others: VmValue[] = [];
   let selections: ValueComponentCapabilities[];
   // A vector hash starts from its length and an enum hash from its tag, each
-  // mixed into the FNV offset before the components, exactly as native does.
+  // mixed into the starting state before the components, exactly as native does.
   let hashPrefix: bigint | undefined;
   if (left.kind === "record") {
     fields = left.fields;
@@ -291,7 +283,7 @@ function* valueStep(
     return scalarOrdering(left, right, plan.ty, ordering!);
   }
   let state =
-    hashPrefix === undefined ? FNV_OFFSET : mix(FNV_OFFSET, hashPrefix);
+    hashPrefix === undefined ? HASH_STATE : mix(HASH_STATE, hashPrefix);
   for (const [at, field] of fields.entries()) {
     const selection = selections[at];
     if (!selection)

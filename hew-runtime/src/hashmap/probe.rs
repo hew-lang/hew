@@ -12,9 +12,11 @@ use crate::owned_value_budget::{self, BackingChange, DetachPermit, ManagedStorag
 use crate::release_walker::{hew_release_sync, HewReleaseCursor};
 use crate::vec::release_abandoned_value;
 use core::{ffi::c_void, ptr};
-use hew_cabi::hash_policy::{home_slot, insertion_plan, next_slot, InsertionPlan};
+use hew_cabi::hash_policy::{home_slot, insertion_plan, next_slot, InsertionPlan, HASH_STATE};
 use hew_cabi::map::{HewMapProbeStatus, HewValueLayout};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy)]
 enum Phase {
@@ -23,6 +25,19 @@ enum Phase {
     Scan,
     Equal,
     Ready,
+}
+
+/// More neighbouring slots in use than this means keys chosen to collide. With
+/// evenly spread keys, a table of a hundred million entries at its 75% limit
+/// has about 500 in a row at worst. No operation passes more slots than one
+/// such run holds.
+const CROWDED: usize = 1024;
+
+/// The starting state for the hashes of a crowded table. It is even and the
+/// public state is odd, so the two always differ.
+fn secret_state() -> u64 {
+    static SECRET: OnceLock<u64> = OnceLock::new();
+    *SECRET.get_or_init(|| RandomState::new().hash_one(HASH_STATE) & !1)
 }
 
 /// An unfinished operation borrows the map and query. A resize buffer contains
@@ -38,6 +53,8 @@ pub struct HewLayoutMapProbe {
     stride: usize,
     alignment: usize,
     staged: bool,
+    inserting: bool,
+    hash_state: u64,
     rehash_next: usize,
     phase: Phase,
     start: usize,
@@ -85,6 +102,9 @@ impl HewLayoutMapProbe {
                     Phase::Ready => return HewMapProbeStatus::Ready,
                     Phase::Scan => {
                         match *slot_state(self.entries, self.index, (*self.map).stride) {
+                            EMPTY if self.tombstone.is_none() && self.crowds(self.index) => {
+                                self.rehash_in_secret();
+                            }
                             EMPTY => {
                                 self.index = self.tombstone.unwrap_or(self.index);
                                 self.phase = Phase::Ready;
@@ -114,11 +134,48 @@ impl HewLayoutMapProbe {
         }
     }
 
+    /// Whether an entry in this empty slot would leave too many in a row.
+    /// Looking both ways also finds keys that each took their own first slot.
+    unsafe fn crowds(&self, slot: usize) -> bool {
+        if !self.inserting || self.cap <= CROWDED || self.hash_state != HASH_STATE {
+            return false;
+        }
+        let mut run = 1;
+        for step in [1, self.cap - 1] {
+            let mut at = (slot + step) & (self.cap - 1);
+            // SAFETY: the mask keeps `at` inside this power-of-two table.
+            while run <= CROWDED && unsafe { *slot_state(self.entries, at, self.stride) } != EMPTY {
+                run += 1;
+                at = (at + step) & (self.cap - 1);
+            }
+        }
+        run > CROWDED
+    }
+
+    /// Start over in a fresh buffer of the same size whose hashes nobody
+    /// outside this process can predict.
+    fn rehash_in_secret(&mut self) {
+        // SAFETY: the current buffer's geometry is valid. A staged buffer only
+        // borrows its entries, which are all still in the map.
+        unsafe {
+            let entries = alloc_layout_entries(self.cap, self.stride, self.alignment);
+            if self.staged {
+                dealloc_layout_entries(self.entries, self.cap, self.stride, self.alignment);
+            }
+            self.entries = entries;
+        }
+        self.staged = true;
+        self.hash_state = secret_state();
+        self.rehash_next = 0;
+        self.tombstone = None;
+        self.phase = Phase::Rehash;
+    }
+
     unsafe fn accept_hash(&mut self, hash: u64) {
         let Phase::Hash { old_slot } = self.phase else {
             panic!("map probe did not request a hash");
         };
-        let index = home_slot(hash, self.cap);
+        let index = home_slot(self.hash_state, hash, self.cap);
         if let Some(old_slot) = old_slot {
             // SAFETY: rehashing only copies borrowed slot bits into fresh,
             // larger storage. The old map still owns every copied value.
@@ -127,6 +184,10 @@ impl HewLayoutMapProbe {
                 let mut destination = index;
                 while *slot_state(self.entries, destination, map.stride) != EMPTY {
                     destination = next_slot(destination, self.cap);
+                }
+                if self.crowds(destination) {
+                    self.rehash_in_secret();
+                    return;
                 }
                 ptr::copy_nonoverlapping(
                     slot_key(map.entries, old_slot, map.stride, map.key_offset),
@@ -214,7 +275,7 @@ pub unsafe extern "C" fn hew_hashmap_probe_begin(
         return ptr::null_mut();
     }
     // SAFETY: the gate established a live map. Copy geometry before allocating.
-    let (old_entries, old_cap, len, tombstones, stride, alignment) = unsafe {
+    let (old_entries, old_cap, len, tombstones, stride, alignment, hash_state) = unsafe {
         (
             (*map).entries,
             (*map).cap,
@@ -222,6 +283,7 @@ pub unsafe extern "C" fn hew_hashmap_probe_begin(
             (*map).tombstones,
             (*map).stride,
             (*map).key_layout.value.align.max((*map).val_layout.align),
+            (*map).hash_state,
         )
     };
     let plan = if inserting == 0 {
@@ -258,6 +320,8 @@ pub unsafe extern "C" fn hew_hashmap_probe_begin(
         stride,
         alignment,
         staged,
+        inserting: inserting != 0,
+        hash_state,
         rehash_next: 0,
         phase,
         start: 0,
@@ -301,6 +365,17 @@ pub unsafe extern "C" fn hew_hashmap_probe_left(probe: *const HewLayoutMapProbe)
             }
         }
     }
+}
+
+/// Where the requested hash must start.
+///
+/// # Safety
+/// `probe` is live.
+#[no_mangle]
+pub unsafe extern "C" fn hew_hashmap_probe_hash_state(probe: *const HewLayoutMapProbe) -> u64 {
+    cabi_guard!(probe.is_null(), HASH_STATE);
+    // SAFETY: the caller keeps the probe alive.
+    unsafe { (*probe).hash_state }
 }
 
 /// # Safety
@@ -399,6 +474,7 @@ impl HewLayoutMapProbe {
             map.entries = self.entries;
             map.cap = self.cap;
             map.tombstones = 0;
+            map.hash_state = self.hash_state;
             old
         };
         self.staged = false;
@@ -461,12 +537,17 @@ impl MapWrite {
 
     /// Give the slot a private copy, or leave the shared table there and
     /// return the status an entry refused its copy with.
-    unsafe fn detach(mut self, entries: *mut u8, cap: usize) -> Result<*mut HewLayoutHashMap, i32> {
+    unsafe fn detach(
+        mut self,
+        entries: *mut u8,
+        cap: usize,
+        hash_state: u64,
+    ) -> Result<*mut HewLayoutHashMap, i32> {
         // SAFETY: either the source or the staged rehash pins these slot bits.
         // No fallible step remains once the detached owners have been copied.
         unsafe {
             let old = *self.slot;
-            let copy = || super::copy_map(&*old, entries, cap);
+            let copy = || super::copy_map(&*old, entries, cap, hash_state);
             let detached = match &mut self.children {
                 Some(children) => children.copying(copy),
                 None => copy(),
@@ -496,7 +577,7 @@ impl MapWrite {
                 std::process::abort();
             }
             if self.shared {
-                let detached = self.detach(probe.entries, probe.cap)?;
+                let detached = self.detach(probe.entries, probe.cap, probe.hash_state)?;
                 // Staged scratch is still borrowed. Drop frees those bits using
                 // the replacement's identical layout without dropping entries.
                 probe.map = detached;
@@ -526,7 +607,7 @@ pub(super) unsafe fn ensure_unique(
         }
         let plan = MapWrite::prepare(slot, (*map).cap, false, checked)?;
         if plan.shared {
-            plan.detach((*map).entries, (*map).cap)
+            plan.detach((*map).entries, (*map).cap, (*map).hash_state)
         } else {
             Ok(map)
         }
@@ -1491,8 +1572,13 @@ pub(super) unsafe fn drive(
                         crate::set_last_error("synchronous map operation requires a hash callback");
                         std::process::abort();
                     };
-                    key_hash(hash, hew_hashmap_probe_left(probe), fault)
-                        .map(|value| hew_hashmap_probe_submit_hash(probe, value))
+                    key_hash(
+                        hash,
+                        (*probe).hash_state,
+                        hew_hashmap_probe_left(probe),
+                        fault,
+                    )
+                    .map(|value| hew_hashmap_probe_submit_hash(probe, value))
                 }
                 HewMapProbeStatus::NeedEq => {
                     let Some(equal) = (*map).key_layout.eq_fn else {
@@ -1641,6 +1727,169 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    unsafe fn insert(map: &mut *mut HewLayoutHashMap, key: i64) {
+        let (mut present, mut fault) = (false, ptr::null_mut());
+        // SAFETY: the test owns the handle, and key and value are i64 slots.
+        let status = unsafe {
+            crate::hashmap::hew_hashmap_insert_layout(
+                map,
+                (&raw const key).cast(),
+                (&raw const key).cast(),
+                &raw mut present,
+                &raw mut fault,
+            )
+        };
+        assert_eq!(status, 0);
+    }
+
+    unsafe fn value(map: *mut HewLayoutHashMap, key: i64) -> Option<i64> {
+        let (mut value, mut present, mut fault) = (0_i64, false, ptr::null_mut());
+        // SAFETY: the map is live, and key and value are i64 slots.
+        let status = unsafe {
+            crate::hashmap::hew_hashmap_get_clone_layout(
+                map,
+                (&raw const key).cast(),
+                (&raw mut value).cast(),
+                &raw mut present,
+                &raw mut fault,
+            )
+        };
+        assert_eq!(status, 0);
+        present.then_some(value)
+    }
+
+    /// The most entries a lookup of any key passes.
+    unsafe fn longest_run(map: *mut HewLayoutHashMap) -> usize {
+        // SAFETY: the map is live and unchanged while the test reads its slots.
+        unsafe {
+            let map = &*map;
+            let taken = |slot| *slot_state(map.entries, slot % map.cap, map.stride) != EMPTY;
+            let mut longest = 0;
+            let mut run = 0;
+            for slot in 0..2 * map.cap {
+                run = if taken(slot) { run + 1 } else { 0 };
+                longest = longest.max(run);
+            }
+            longest
+        }
+    }
+
+    #[test]
+    fn keys_chosen_to_collide_move_a_map_to_a_secret_state() {
+        use hew_cabi::hash_policy::hash_bytes;
+        // 3,000 entries fill a table of 4,096 slots to its limit.
+        let chosen: Vec<i64> = (0..)
+            .filter(|key: &i64| {
+                home_slot(HASH_STATE, hash_bytes(HASH_STATE, &key.to_le_bytes()), 4096) < 8
+            })
+            .take(3000)
+            .collect();
+        // SAFETY: the shipped i64 descriptors match every key and value here.
+        unsafe {
+            let new = || {
+                hew_hashmap_new_with_layout(
+                    &raw const hew_layout_key_i64,
+                    &raw const hew_layout_val_i64,
+                )
+            };
+            let mut ordinary = new();
+            for key in 0..3000 {
+                insert(&mut ordinary, key);
+            }
+            assert_eq!((*ordinary).hash_state, HASH_STATE);
+            hew_hashmap_free_layout(ordinary);
+
+            let mut map = new();
+            for &key in &chosen[..1000] {
+                insert(&mut map, key);
+            }
+            assert_eq!((*map).hash_state, HASH_STATE);
+            let before = crate::hashmap::hew_hashmap_clone_layout(map);
+            for &key in &chosen[1000..] {
+                insert(&mut map, key);
+            }
+            assert_ne!((*map).hash_state, HASH_STATE);
+            assert_eq!(((*map).len, (*map).cap), (3000, 4096));
+            assert!(longest_run(map) < CROWDED, "{} entries", longest_run(map));
+            let after = crate::hashmap::hew_hashmap_clone_layout(map);
+            let extra = -1;
+            insert(&mut map, extra);
+            assert_eq!((*map).hash_state, (*after).hash_state);
+            for (at, &key) in chosen.iter().enumerate() {
+                assert_eq!(value(map, key), Some(key));
+                assert_eq!(value(before, key), (at < 1000).then_some(key));
+            }
+            assert_eq!(
+                (value(map, extra), value(after, extra)),
+                (Some(extra), None)
+            );
+            for map in [map, before, after] {
+                hew_hashmap_free_layout(map);
+            }
+        }
+    }
+
+    #[test]
+    fn keys_chosen_to_sit_side_by_side_move_it_too() {
+        use hew_cabi::hash_policy::hash_bytes;
+        // Every key gets its own first slot, so no insertion passes another,
+        // but looking for an absent key would pass them all.
+        let mut taken = vec![false; 3000];
+        let chosen: Vec<i64> = (0..)
+            .filter(|key: &i64| {
+                let slot = home_slot(HASH_STATE, hash_bytes(HASH_STATE, &key.to_le_bytes()), 4096);
+                slot < 3000 && !std::mem::replace(&mut taken[slot], true)
+            })
+            .take(3000)
+            .collect();
+        // SAFETY: the shipped i64 descriptors match every key and value here.
+        unsafe {
+            let mut map = hew_hashmap_new_with_layout(
+                &raw const hew_layout_key_i64,
+                &raw const hew_layout_val_i64,
+            );
+            for &key in &chosen {
+                insert(&mut map, key);
+            }
+            assert_eq!(((*map).len, (*map).cap), (3000, 4096));
+            assert_ne!((*map).hash_state, HASH_STATE);
+            assert!(longest_run(map) < CROWDED, "{} entries", longest_run(map));
+            assert!(chosen.iter().all(|&key| value(map, key) == Some(key)));
+            hew_hashmap_free_layout(map);
+        }
+    }
+
+    #[test]
+    fn keys_that_collide_only_after_growth_move_it_too() {
+        use hew_cabi::hash_policy::hash_bytes;
+        // Spread at 2,048 slots, but in one place once the table doubles.
+        let slot =
+            |key: &i64, cap| home_slot(HASH_STATE, hash_bytes(HASH_STATE, &key.to_le_bytes()), cap);
+        let mut taken = vec![false; 2048];
+        let chosen: Vec<i64> = (0..)
+            .filter(|key| {
+                slot(key, 4096) < 8 && !std::mem::replace(&mut taken[slot(key, 2048)], true)
+            })
+            .take(1535)
+            .collect();
+        // SAFETY: the shipped i64 descriptors match every key and value here.
+        unsafe {
+            let mut map = hew_hashmap_new_with_layout(
+                &raw const hew_layout_key_i64,
+                &raw const hew_layout_val_i64,
+            );
+            for &key in &chosen {
+                insert(&mut map, key);
+            }
+            assert_eq!(((*map).hash_state, (*map).cap), (HASH_STATE, 2048));
+            insert(&mut map, -1);
+            assert_ne!((*map).hash_state, HASH_STATE);
+            assert_eq!(((*map).len, (*map).cap), (1536, 4096));
+            assert!(chosen.iter().all(|&key| value(map, key) == Some(key)));
+            hew_hashmap_free_layout(map);
         }
     }
 

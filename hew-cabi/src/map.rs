@@ -36,6 +36,12 @@ pub enum HewMapProbeStatus {
 
 /// Hash a borrowed key's typed values, excluding padding bytes.
 ///
+/// On entry `out` holds the state the hash starts from, normally
+/// [`crate::hash_policy::HASH_STATE`]. A map that keys chosen to collide have
+/// crowded starts from a secret state instead, so equal keys must hash alike
+/// from every state. If a callback ignores the state, keys it gives the same
+/// number still collide.
+///
 /// # Safety
 /// The input must be valid for the key's concrete value descriptor. `out` and
 /// `fault_out` must be writable. Status zero initializes `out` and leaves the

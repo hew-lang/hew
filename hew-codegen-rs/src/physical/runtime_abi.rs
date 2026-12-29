@@ -802,6 +802,7 @@ mod tests {
             "hew_vec_try_new_with_elem_layout_capacity",
         ];
         const ALL_READONLY_WILLRETURN: &[&str] = &[
+            "hew_bytes_hash",
             "hew_bytes_len",
             "hew_string_byte_length",
             "hew_string_compare",
@@ -809,7 +810,7 @@ mod tests {
             "hew_string_ends_with",
             "hew_string_equals",
             "hew_string_find_from",
-            "hew_string_hash_fnv1a",
+            "hew_string_hash",
             "hew_string_is_empty",
             "hew_string_length",
             "hew_string_starts_with",

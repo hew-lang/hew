@@ -7,5 +7,5 @@ timeout_seconds = 60
 engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
-stdout = "colors 3 3 1 1\nremoved 2 false true\nletters 20 true true\nletters 19 false true\nshapes 6\nfirst circle\nwide\nlabel\nmissing\norigin\nmissing\npairs 3 true false\noptions 3 4 1 false\nresults 3 true true false\npixels 2\npalette 2 3\nstrips 2\ndocuments 3 true false\ntags 3 true\ngreen red blue\nlabel circle origin rect\n"
+stdout = "colors 3 3 1 1\nremoved 2 false true\nletters 20 true true\nletters 19 false true\nshapes 6\nfirst circle\nwide\nlabel\nmissing\norigin\nmissing\npairs 3 true false\noptions 3 4 1 false\nresults 3 true true false\npixels 2\npalette 2 3\nstrips 2\ndocuments 3 true false\ntags 3 true\nred green blue\nrect circle label origin\n"
 exit = 0

@@ -3039,10 +3039,13 @@ by negating the reverse strict comparison.
   `HashSet` elements. A record hashes its fields in declaration order. An enum
   hashes its variant's tag first, then that variant's payload fields in order,
   so equal values hash equally and `.Some(1)` and `.Ok(1)` stay distinct keys.
-  An enum without payloads hashes by its tag alone, which gives each variant
-  its own slot in any table with at least as many slots as variants. A
-  recursive (indirect) enum is neither `Eq` nor `Hash`. An explicit `impl Hash`
-  on a record or enum replaces the derived hash and must agree with its `Eq`.
+  An enum without payloads hashes by its tag alone. A recursive (indirect) enum
+  is neither `Eq` nor `Hash`. An explicit `impl Hash` on a record or enum
+  replaces the derived hash and must agree with its `Eq`.
+- Keys chosen to collide do not slow a `HashMap` or `HashSet` down: one that
+  they crowd rearranges its entries by a hash that starts from a secret of the
+  process. Distinct keys to which an authored `Hash` gives the same number still
+  collide.
 - Derived comparison and hashing accept values nested to any depth, and so does
   `{:?}`. An authored `eq`, `hash` or `Display` that calls itself for its own
   nested values recurses like any other function, and uses stack for each level.

@@ -2,7 +2,8 @@
 //! runtime does, growing it on the way, and counts the slots passed over.
 
 use hew_cabi::hash_policy::{
-    home_slot, insertion_plan, next_slot, InsertionPlan, FNV_OFFSET, FNV_PRIME, INITIAL_CAPACITY,
+    hash_bytes, home_slot, insertion_plan, mix, next_slot, InsertionPlan, HASH_STATE,
+    INITIAL_CAPACITY,
 };
 
 const ENTRIES: u64 = 50_000;
@@ -38,7 +39,7 @@ impl Table {
     }
 
     fn place(&mut self, hash: u64) {
-        let mut slot = home_slot(hash, self.slots.len());
+        let mut slot = home_slot(HASH_STATE, hash, self.slots.len());
         while self.slots[slot].is_some() {
             slot = next_slot(slot, self.slots.len());
             self.passed += 1;
@@ -52,17 +53,12 @@ impl Table {
     }
 }
 
-fn mix(state: u64, component: u64) -> u64 {
-    (state ^ component).wrapping_mul(FNV_PRIME)
-}
-
 fn hash_word(word: u64) -> u64 {
-    mix(FNV_OFFSET, word)
+    word
 }
 
 fn hash_text(text: &str) -> u64 {
-    text.bytes()
-        .fold(FNV_OFFSET, |state, byte| mix(state, u64::from(byte)))
+    hash_bytes(HASH_STATE, text.as_bytes())
 }
 
 #[test]
@@ -78,7 +74,7 @@ fn ordinary_keys_and_copies_of_their_tables_spread() {
             #[expect(clippy::cast_precision_loss, reason = "small whole numbers")]
             hash_word((i as f64).to_bits())
         }),
-        ("grid points", |i| mix(hash_word(i % 200), i / 200)),
+        ("grid points", |i| mix(mix(HASH_STATE, i % 200), i / 200)),
         ("numbered names", |i| hash_text(&format!("user{i}"))),
         ("addresses", |i| {
             hash_text(&format!("10.0.{}.{}", i >> 8, i & 255))
@@ -96,6 +92,7 @@ fn ordinary_keys_and_copies_of_their_tables_spread() {
 /// map in the same order there.
 #[test]
 fn slots_match_the_browser_vm() {
-    let slots = [0, 1, FNV_OFFSET, u64::MAX].map(|hash| [16, 4096].map(|cap| home_slot(hash, cap)));
-    assert_eq!(slots, [[2, 1598], [5, 1273], [9, 1941], [14, 3018]]);
+    let slots = [0, 1, HASH_STATE, u64::MAX]
+        .map(|hash| [16, 4096].map(|cap| home_slot(HASH_STATE, hash, cap)));
+    assert_eq!(slots, [[0, 2793], [12, 2654], [0, 2645], [2, 3671]]);
 }

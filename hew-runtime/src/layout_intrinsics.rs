@@ -10,48 +10,12 @@
 
 use core::ffi::c_void;
 
-use hew_cabi::hash_policy::{FNV_OFFSET, FNV_PRIME};
+use hew_cabi::hash_policy::hash_bytes;
 use hew_cabi::map::HewMapKeyLayout;
 use hew_cabi::value::{HewTypeOwnershipKind, HewValueLayout};
 
 // ---------------------------------------------------------------------------
-// FNV-1a-64 helpers
-// ---------------------------------------------------------------------------
-//
-// The descriptor ABI returns u64; using FNV-1a-64 across all scalar /
-// byte-buffer thunks keeps the kernel
-// load-factor / bucket-index math uniform.
-
-#[inline]
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut h = FNV_OFFSET;
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(FNV_PRIME);
-    }
-    h
-}
-
-/// FNV-1a-64 with a `len` prefix mixed into the hash, used for variable-length
-/// blobs (`bytes`). The length prefix prevents two equal-byte prefixes of
-/// different lengths from colliding when one is a prefix of the other.
-#[inline]
-fn fnv1a_64_with_len_prefix(bytes: &[u8]) -> u64 {
-    let mut h = FNV_OFFSET;
-    let len_bytes = (bytes.len() as u64).to_le_bytes();
-    for &b in &len_bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(FNV_PRIME);
-    }
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(FNV_PRIME);
-    }
-    h
-}
-
-// ---------------------------------------------------------------------------
-// Scalar hash / eq thunks (typed reload + FNV-1a-64 over LE bytes)
+// Scalar hash / eq thunks (typed reload, hashed as LE bytes)
 // ---------------------------------------------------------------------------
 //
 // SAFETY (all scalar thunks below): `key` (and `lhs` / `rhs` for eq) must be
@@ -79,7 +43,7 @@ macro_rules! scalar_hash_eq {
             // SAFETY: caller provides readable scalar key and writable output slots.
             unsafe {
                 let v: $ty = core::ptr::read(key.cast::<$ty>());
-                key_result(out, fnv1a_64(&v.to_le_bytes()), fault_out)
+                key_result(out, hash_bytes(*out, &v.to_le_bytes()), fault_out)
             }
         }
         unsafe extern "C" fn $eq_fn(
@@ -114,7 +78,7 @@ unsafe extern "C" fn hew_layout_key_bool_hash(
     // SAFETY: caller provides readable bool byte and writable output slots.
     unsafe {
         let v: u8 = core::ptr::read(key.cast::<u8>());
-        key_result(out, fnv1a_64(&[v]), fault_out)
+        key_result(out, hash_bytes(*out, &[v]), fault_out)
     }
 }
 unsafe extern "C" fn hew_layout_key_bool_eq(
@@ -141,7 +105,7 @@ unsafe extern "C" fn hew_layout_key_char_hash(
     // SAFETY: caller provides readable codepoint and writable output slots.
     unsafe {
         let v: u32 = core::ptr::read(key.cast::<u32>());
-        key_result(out, fnv1a_64(&v.to_le_bytes()), fault_out)
+        key_result(out, hash_bytes(*out, &v.to_le_bytes()), fault_out)
     }
 }
 unsafe extern "C" fn hew_layout_key_char_eq(
@@ -177,7 +141,7 @@ unsafe extern "C" fn hew_layout_key_string_hash(
             core::ptr::read(key.cast::<*const hew_cabi::string::HewString>());
         key_result(
             out,
-            fnv1a_64(hew_cabi::string::string_as_bytes(p)),
+            hash_bytes(*out, hew_cabi::string::string_as_bytes(p)),
             fault_out,
         )
     }
@@ -221,7 +185,7 @@ unsafe extern "C" fn hew_layout_key_bytes_hash(
     let triple = unsafe { core::ptr::read(key.cast::<crate::bytes::BytesTriple>()) };
     if triple.len == 0 {
         // SAFETY: out/fault_out are writable per contract.
-        return unsafe { key_result(out, fnv1a_64_with_len_prefix(&[]), fault_out) };
+        return unsafe { key_result(out, hash_bytes(*out, &[]), fault_out) };
     }
     if triple.ptr.is_null() {
         crate::set_last_error("hew_layout_key_bytes_hash: null ptr with non-zero len");
@@ -230,7 +194,7 @@ unsafe extern "C" fn hew_layout_key_bytes_hash(
     // SAFETY: triple buffer checked non-null; caller guarantees active slice is readable.
     unsafe {
         let slice = crate::bytes::active(&triple);
-        key_result(out, fnv1a_64_with_len_prefix(slice), fault_out)
+        key_result(out, hash_bytes(*out, slice), fault_out)
     }
 }
 
@@ -620,6 +584,16 @@ mod map_status;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hew_cabi::hash_policy::HASH_STATE;
+    use hew_cabi::map::HewMapKeyHashThunk;
+
+    unsafe fn public_hash(hash: HewMapKeyHashThunk, key: *const c_void) -> u64 {
+        let mut out = HASH_STATE;
+        let mut fault = core::ptr::null_mut();
+        // SAFETY: the caller supplies a key of the callback's type.
+        assert_eq!(unsafe { hash(key, &raw mut out, &raw mut fault) }, 0);
+        out
+    }
 
     #[test]
     fn canonical_leaf_destructors_refund_the_final_retaining_alias() {
@@ -665,16 +639,6 @@ mod tests {
             });
             assert_eq!(owner.live_bytes(), 0);
         }
-    }
-
-    #[test]
-    fn fnv1a_64_matches_known_vectors() {
-        // Reference vectors from the FNV-1a spec.
-        assert_eq!(fnv1a_64(b""), FNV_OFFSET);
-        // "a" -> 0xaf63dc4c8601ec8c
-        assert_eq!(fnv1a_64(b"a"), 0xaf63_dc4c_8601_ec8c);
-        // "foobar" -> 0x85944171f73967e8
-        assert_eq!(fnv1a_64(b"foobar"), 0x8594_4171_f739_67e8);
     }
 
     #[test]
@@ -738,15 +702,9 @@ mod tests {
         // SAFETY: `a` / `b` / `c` are i64 locals; raw-const addresses are
         // properly aligned 8-byte i64 blobs as the thunks require.
         unsafe {
-            let h_a = map_status::success(|out, fault| {
-                hew_layout_key_i64_hash((&raw const a).cast(), out, fault)
-            });
-            let h_b = map_status::success(|out, fault| {
-                hew_layout_key_i64_hash((&raw const b).cast(), out, fault)
-            });
-            let h_c = map_status::success(|out, fault| {
-                hew_layout_key_i64_hash((&raw const c).cast(), out, fault)
-            });
+            let h_a = public_hash(hew_layout_key_i64_hash, (&raw const a).cast());
+            let h_b = public_hash(hew_layout_key_i64_hash, (&raw const b).cast());
+            let h_c = public_hash(hew_layout_key_i64_hash, (&raw const c).cast());
             assert_eq!(h_a, h_b);
             assert_ne!(h_a, h_c);
             assert_eq!(
@@ -771,15 +729,13 @@ mod tests {
     }
 
     #[test]
-    fn string_hash_matches_fnv1a_64_of_payload() {
+    fn string_hash_covers_the_payload() {
         let p = hew_cabi::string::string_from_str("hello");
         let blob = &raw const p;
         // SAFETY: `blob` points to a properly aligned live managed-string slot.
         unsafe {
-            let h = map_status::success(|out, fault| {
-                hew_layout_key_string_hash(blob.cast(), out, fault)
-            });
-            assert_eq!(h, fnv1a_64(b"hello"));
+            let h = public_hash(hew_layout_key_string_hash, blob.cast());
+            assert_eq!(h, hash_bytes(HASH_STATE, b"hello"));
             let eq = i32::from(map_status::success(|out, fault| {
                 hew_layout_key_string_eq(blob.cast(), blob.cast(), out, fault)
             }));
@@ -796,12 +752,8 @@ mod tests {
         // SAFETY: all blobs point to aligned live managed-string slots.
         unsafe {
             assert_eq!(
-                map_status::success(|out, fault| hew_layout_key_string_hash(
-                    (&raw const left).cast(),
-                    out,
-                    fault
-                )),
-                fnv1a_64(b"a\0b")
+                public_hash(hew_layout_key_string_hash, (&raw const left).cast()),
+                hash_bytes(HASH_STATE, b"a\0b")
             );
             assert_eq!(
                 i32::from(map_status::success(|out, fault| hew_layout_key_string_eq(

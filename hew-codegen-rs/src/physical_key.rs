@@ -1,7 +1,7 @@
 //! Selected value callbacks execute the exact physical capability selections. They borrow
 //! value slots and publish a result only after every selected operation succeeds.
 
-use hew_cabi::hash_policy::{FNV_OFFSET, FNV_PRIME};
+use hew_cabi::hash_policy::HASH_SPREAD;
 use hew_mir::physical::{PhysicalRuntimeCarrier, PhysicalValueCapability, PhysicalValueMethod};
 use hew_types::ValueCapability;
 use inkwell::types::IntType;
@@ -622,7 +622,7 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
         lhs: PointerValue<'ctx>,
         rhs: Option<PointerValue<'ctx>>,
     ) -> CodegenResult<IntValue<'ctx>> {
-        self.component_as(self.capability, ty, lhs, rhs)
+        self.component_as(self.capability, ty, lhs, rhs, self.hash_start()?)
     }
 
     fn component_as(
@@ -631,8 +631,9 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
         ty: &ResolvedTy,
         lhs: PointerValue<'ctx>,
         rhs: Option<PointerValue<'ctx>>,
+        start: Option<IntValue<'ctx>>,
     ) -> CodegenResult<IntValue<'ctx>> {
-        if let Some(answer) = self.enter_component(capability, ty, lhs, rhs)? {
+        if let Some(answer) = self.enter_component(capability, ty, lhs, rhs, start)? {
             return Ok(answer);
         }
         let selected = self
@@ -648,6 +649,11 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             })?;
         let result_ty = self.result_type_for(capability);
         let output = self.scratch(result_ty.into(), "key.component.result")?;
+        if let Some(start) = start {
+            self.builder
+                .build_store(output, start)
+                .llvm_ctx("start a component hash")?;
+        }
         let mut args = vec![lhs.into()];
         if let Some(rhs) = rhs {
             args.push(rhs.into());
@@ -868,7 +874,7 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             }
             return self.finish(equal);
         }
-        let mut state = ctx.i64_type().const_int(FNV_OFFSET, false);
+        let mut state = self.hash_state()?;
         for index in 0..words {
             state = self.mix(state, word(lhs, index)?)?;
         }
@@ -953,9 +959,10 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             )?
         } else {
             self.runtime(
-                "hew_string_hash_fnv1a",
-                ctx.i64_type().fn_type(&[ptr.into()], false),
-                &[lhs.into()],
+                "hew_string_hash",
+                ctx.i64_type()
+                    .fn_type(&[ctx.i64_type().into(), ptr.into()], false),
+                &[self.hash_state()?.into(), lhs.into()],
             )?
         };
         self.finish(value.into_int_value())
@@ -1001,95 +1008,67 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             )?;
             return self.finish(value.into_int_value());
         }
-        // Widen before adding: offset+index is an address, not wrapping u32
-        // owner metadata. Empty regions never form or dereference a data pointer.
-        let target = self.parent.target_data;
-        let size = ctx.ptr_sized_int_type(target, None);
-        let offset = self
-            .builder
-            .build_int_z_extend_or_bit_cast(offset, size, "key.bytes.offset")
-            .llvm_ctx("widen bytes offset")?;
-        let length = self
-            .builder
-            .build_int_z_extend_or_bit_cast(length, size, "key.bytes.length")
-            .llvm_ctx("widen bytes length")?;
-        let index = self
-            .values()
-            .entry_scratch(size.into(), "key.bytes.index")?;
-        let hash = self
-            .values()
-            .entry_scratch(ctx.i64_type().into(), "key.bytes.hash")?;
-        self.builder
-            .build_store(index, size.const_zero())
-            .llvm_ctx("initialize byte cursor")?;
-        self.builder
-            .build_store(hash, ctx.i64_type().const_int(FNV_OFFSET, false))
-            .llvm_ctx("initialize byte hash")?;
-        let check = self.block("key.bytes.check");
-        let body = self.block("key.bytes.byte");
-        let done = self.block("key.bytes.done");
-        self.jump(check)?;
-        self.builder.position_at_end(check);
-        let i = self.load(size.into(), index)?.into_int_value();
-        let more = self
-            .builder
-            .build_int_compare(IntPredicate::ULT, i, length, "key.bytes.more")
-            .llvm_ctx("check byte cursor")?;
-        self.branch(more, body, done)?;
-        self.builder.position_at_end(body);
-        let address_index = self
-            .builder
-            .build_int_add(offset, i, "key.bytes.address.index")
-            .llvm_ctx("address active byte")?;
-        // SAFETY: the loop bounds stay inside the checked live Bytes region.
-        let address = unsafe {
-            self.builder.build_in_bounds_gep(
-                ctx.i8_type(),
-                data,
-                &[address_index],
-                "key.bytes.address",
-            )
-        }
-        .llvm_ctx("address byte")?;
-        let byte = self.load(ctx.i8_type().into(), address)?.into_int_value();
-        let byte = self
-            .builder
-            .build_int_z_extend(byte, ctx.i64_type(), "key.byte.bits")
-            .llvm_ctx("widen byte")?;
-        let mixed = self.mix(
-            self.load(ctx.i64_type().into(), hash)?.into_int_value(),
-            byte,
+        let value = self.runtime(
+            "hew_bytes_hash",
+            ctx.i64_type().fn_type(
+                &[
+                    ctx.i64_type().into(),
+                    ctx.ptr_type(AddressSpace::default()).into(),
+                    ctx.i32_type().into(),
+                    ctx.i32_type().into(),
+                ],
+                false,
+            ),
+            &[
+                self.hash_state()?.into(),
+                data.into(),
+                offset.into(),
+                length.into(),
+            ],
         )?;
-        self.builder
-            .build_store(hash, mixed)
-            .llvm_ctx("accumulate byte hash")?;
-        let next = self
-            .builder
-            .build_int_add(i, size.const_int(1, false), "key.bytes.next")
-            .llvm_ctx("advance byte cursor")?;
-        self.builder
-            .build_store(index, next)
-            .llvm_ctx("store byte cursor")?;
-        self.jump(check)?;
-        self.builder.position_at_end(done);
-        self.finish(self.load(ctx.i64_type().into(), hash)?.into_int_value())
+        self.finish(value.into_int_value())
     }
 
+    /// The state this hash starts from, which our caller left in the output.
+    fn hash_state(&self) -> CodegenResult<IntValue<'ctx>> {
+        Ok(self
+            .load(self.parent.ctx.i64_type().into(), self.out)?
+            .into_int_value())
+    }
+
+    /// The state a component starts from. Only a hash has one.
+    fn hash_start(&self) -> CodegenResult<Option<IntValue<'ctx>>> {
+        (self.capability == ValueCapability::Hash)
+            .then(|| self.hash_state())
+            .transpose()
+    }
+
+    /// [`hew_cabi::hash_policy::mix`] in generated code.
     fn mix(
         &self,
         state: IntValue<'ctx>,
         component: IntValue<'ctx>,
     ) -> CodegenResult<IntValue<'ctx>> {
-        let bits = self
-            .builder
+        let word = self.parent.ctx.i64_type();
+        let wide = self.parent.ctx.i128_type();
+        let builder = &self.builder;
+        let bits = builder
             .build_xor(state, component, "key.hash.xor")
             .llvm_ctx("combine selected component hash")?;
-        self.builder
-            .build_int_mul(
-                bits,
-                self.parent.ctx.i64_type().const_int(FNV_PRIME, false),
-                "key.hash.mix",
-            )
+        let bits = builder
+            .build_int_z_extend(bits, wide, "key.hash.wide")
+            .llvm_ctx("widen selected component hash")?;
+        let product = builder
+            .build_int_mul(bits, wide.const_int(HASH_SPREAD, false), "key.hash.product")
+            .llvm_ctx("spread selected component hash")?;
+        let high = builder
+            .build_right_shift(product, wide.const_int(64, false), false, "key.hash.high")
+            .llvm_ctx("take high hash product")?;
+        let folded = builder
+            .build_xor(product, high, "key.hash.fold")
+            .llvm_ctx("fold hash product")?;
+        builder
+            .build_int_truncate(folded, word, "key.hash.mix")
             .llvm_ctx("mix selected component hash")
     }
 
@@ -1100,8 +1079,10 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
         lhs: PointerValue<'ctx>,
         rhs: Option<PointerValue<'ctx>>,
     ) -> CodegenResult<()> {
-        let offset = self.parent.ctx.i64_type().const_int(FNV_OFFSET, false);
-        self.fields_from(repr, fields, lhs, rhs, offset)
+        let seed = self
+            .hash_start()?
+            .unwrap_or_else(|| self.parent.ctx.i64_type().const_zero());
+        self.fields_from(repr, fields, lhs, rhs, seed)
     }
 
     /// Compare or hash `fields` in order. A hash starts from `seed`, so a
@@ -1202,7 +1183,8 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
                 .build_struct_gep(structure, rhs, index, "order.field.right")
                 .llvm_ctx("address ordered right field")?;
 
-            let less = self.component_as(ValueCapability::Less, &field.ty, left, Some(right))?;
+            let less =
+                self.component_as(ValueCapability::Less, &field.ty, left, Some(right), None)?;
             let check_greater = self.block("order.field.check.greater");
             let left_decides = self.block("order.field.left.decides");
             self.branch(self.truth(less)?, left_decides, check_greater)?;
@@ -1217,7 +1199,7 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
 
             self.builder.position_at_end(check_greater);
             let greater =
-                self.component_as(ValueCapability::Greater, &field.ty, left, Some(right))?;
+                self.component_as(ValueCapability::Greater, &field.ty, left, Some(right), None)?;
             let check_equal = self.block("order.field.check.equal");
             let right_decides = self.block("order.field.right.decides");
             self.branch(self.truth(greater)?, right_decides, check_equal)?;
@@ -1231,8 +1213,13 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             ))?;
 
             self.builder.position_at_end(check_equal);
-            let comparable =
-                self.component_as(ValueCapability::LessEqual, &field.ty, left, Some(right))?;
+            let comparable = self.component_as(
+                ValueCapability::LessEqual,
+                &field.ty,
+                left,
+                Some(right),
+                None,
+            )?;
             let next = self.block("order.field.next");
             let unordered = self.block("order.field.unordered");
             self.branch(self.truth(comparable)?, next, unordered)?;
@@ -1250,9 +1237,8 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
     }
 
     /// Equality, ordering and hashing of a variant start from its tag. A hash
-    /// mixes the tag widened to 64 bits into the FNV offset, then the active
-    /// variant's payload fields in order. For a fieldless enum that is one
-    /// xor and one multiply, so distinct tags never share a hash.
+    /// mixes the tag widened to 64 bits into its starting state, then the active
+    /// variant's payload fields in order.
     fn variant(
         &self,
         id: PhysicalVariantId,
@@ -1306,10 +1292,7 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
                 .builder
                 .build_int_z_extend_or_bit_cast(tag, self.parent.ctx.i64_type(), "key.variant.tag")
                 .llvm_ctx("widen variant tag")?;
-            self.mix(
-                self.parent.ctx.i64_type().const_int(FNV_OFFSET, false),
-                wide,
-            )?
+            self.mix(self.hash_state()?, wide)?
         };
         if fieldless {
             // Equal tags, or a hash already complete.
@@ -1420,10 +1403,7 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
         let hash = if right.is_none() {
             let hash = self.kept_word(Kept::Hash, "key.vector.hash")?;
             self.builder
-                .build_store(
-                    hash,
-                    self.mix(ctx.i64_type().const_int(FNV_OFFSET, false), len)?,
-                )
+                .build_store(hash, self.mix(self.hash_state()?, len)?)
                 .llvm_ctx("initialize vector hash")?;
             Some(hash)
         } else {

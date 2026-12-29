@@ -2730,7 +2730,7 @@ fn regex_and_hash_table_runtime_policy_matches_native() {
         (
             "hash_table_history",
             "hew-wasm/tests/fixtures/hash_table_history.hew",
-            "20 11 3 7\ncallback 1 failed\ncallback 2 failed\nresize committed\n1: 48647\n7: 2452\n42: 44728\n111: 28288\n",
+            "3 20 11 7\ncallback 1 failed\ncallback 2 failed\nresize committed\n1: 53957\n7: 52347\n42: 50746\n111: 16422\n",
         ),
     ] {
         let case = ParityCase { test_name, source_rel };

@@ -4,7 +4,7 @@ import { RuntimeObservation } from "../dist/interpreter/v1/observe.js";
 import { resolveRuntime } from "../dist/interpreter/v1/shims.js";
 import { collectionOperation } from "../dist/interpreter/v1/value-operations.js";
 import {
-  FNV_OFFSET,
+  HASH_STATE,
   INITIAL_CAPACITY,
   homeSlot,
 } from "../dist/interpreter/v1/hash-policy.generated.js";
@@ -70,14 +70,14 @@ function elementWork(budget) {
 // hew-cabi's tests expect the same slots, so that a compiled program visits a
 // map in the same order.
 test("home slots match the native runtime", () => {
-  const slots = [0n, 1n, FNV_OFFSET, -1n].map((hash) =>
+  const slots = [0n, 1n, HASH_STATE, -1n].map((hash) =>
     [16, 4096].map((capacity) => homeSlot(hash, capacity)),
   );
   assert.deepEqual(slots, [
-    [2, 1598],
-    [5, 1273],
-    [9, 1941],
-    [14, 3018],
+    [0, 2793],
+    [12, 2654],
+    [0, 2645],
+    [2, 3671],
   ]);
 });
 

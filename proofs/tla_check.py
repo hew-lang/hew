@@ -2,10 +2,11 @@
 """Run a TLA+ protocol's checks with TLC.
 
 A manifest names the module, its models (TLC constants) and its checks. Each
-check runs TLC once on one model with one property. A rule must hold on its
-model; a mutation witness must be rejected with a counterexample for the
-property it names. A rule that fails is reported with the finding the
-manifest names for it, and the run fails.
+check names one property of one model: an invariant, an action (a rule about
+every step) or a temporal property. A rule must hold on its model; a mutation
+witness must be rejected with a counterexample for the property it names. A
+rule that fails is reported with the finding the manifest names for it, and
+the run fails.
 """
 
 import argparse
@@ -29,14 +30,16 @@ def value(v):
     return json.dumps(v)
 
 
-def config(model, mutation, kind, properties):
+def config(model, mutation, checks):
     constants = dict(model["constants"])
     if mutation:
         constants["Mutation"] = mutation
     lines = [f"SPECIFICATION {model['spec']}", "CONSTANTS"]
     lines += [f"  {k} = {value(v)}" for k, v in constants.items()]
-    keyword = "INVARIANT" if kind == "invariant" else "PROPERTY"
-    lines += [f"{keyword} {p}" for p in properties]
+    lines += [
+        f"{'INVARIANT' if c['kind'] == 'invariant' else 'PROPERTY'} {c['property']}"
+        for c in checks
+    ]
     lines += ["CHECK_DEADLOCK FALSE", ""]
     return "\n".join(lines)
 
@@ -137,31 +140,32 @@ def tlc(jar, module_dir, module, cfg_text, name, scratch, workers):
 
 
 def run_group(jar, module_dir, manifest, key, checks, scratch, workers):
-    """Check one model's properties of one kind under one mutation.
+    """Check one model's invariants and actions, or one temporal property.
 
-    TLC stops at the first violated invariant, so a violated invariant is
+    An action holds of every step, so TLC checks it with the invariants while
+    it finds the states. TLC stops at the first one violated, so that one is
     recorded with its trace and the rest are checked again without it; the
     ones left hold when a run completes. A temporal property is a group of
     its own: TLC does not name the one a liveness trace violates, and checking
     several in one run costs more than checking each alone.
     """
-    model_name, mutation, kind = key[:3]
+    model_name, mutation = key[:2]
     model = manifest["models"][model_name]
     module = model.get("module", manifest.get("module"))
-    pending = [c["property"] for c in checks]
+    pending = {c["property"]: c for c in checks}
     results = {}
     while pending:
         batch = list(pending)
         name = "-".join(
             [model_name, mutation or "none"]
-            + ([batch[0]] if kind == "property" else [])
+            + ([batch[0]] if checks[0]["kind"] == "property" else [])
             + [str(len(results))]
         )
         text = tlc(
             jar,
             module_dir,
             module,
-            config(model, mutation, kind, batch),
+            config(model, mutation, pending.values()),
             name,
             scratch,
             workers,
@@ -172,11 +176,11 @@ def run_group(jar, module_dir, manifest, key, checks, scratch, workers):
             trace = scratch / f"{model_name}-{failed}-{mutation or 'none'}.trace"
             trace.write_text(summarize(text))
             results[failed] = ("violated", states, trace)
-            pending.remove(failed)
+            del pending[failed]
             continue
         for prop in batch:
             results[prop] = (verdict, states, scratch / f"{name}.out")
-            pending.remove(prop)
+            del pending[prop]
     return results
 
 
@@ -194,7 +198,7 @@ def main():
         "--jobs",
         type=int,
         default=int(os.environ.get("TLC_JOBS", "0")),
-        help="TLC runs at once (default: cores divided by --workers)",
+        help="TLC runs at once (default: cores divided by --workers, at least 3)",
     )
     parser.add_argument(
         "--out",
@@ -220,12 +224,14 @@ def main():
         )
         if args.only and args.only not in label:
             continue
-        key = (check["model"], check.get("mutation"), check["kind"])
+        key = (check["model"], check.get("mutation"))
         if check["kind"] == "property":
             key += (check["property"],)
         groups.setdefault(key, []).append(check)
 
-    jobs = args.jobs or max(1, (os.cpu_count() or 1) // args.workers)
+    # Most models are too small to keep every worker busy, so a small machine
+    # finishes sooner with a few runs sharing its cores.
+    jobs = args.jobs or max(3, (os.cpu_count() or 1) // args.workers)
     failures = []
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         running = [

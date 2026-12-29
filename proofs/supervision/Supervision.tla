@@ -606,15 +606,16 @@ Building(w, s) == w.grp[s].on /\ w.grp[s].phase = "build"
 
 RemoveAt(q, i) == SubSeq(q, 1, i - 1) \o SubSeq(q, i + 1, Len(q))
 
-Dispatch(s) ==
-    /\ st.selfup[s]
-    /\ st.smb[s] # <<>>
-    /\ ~(Building(st, s) /\ st.grp[s].held)
-    /\ \E i \in 1..Len(st.smb[s]) :
-          /\ IF Building(st, s) /\ st.srun[s]
-             THEN st.smb[s][i].t = "group" /\ \A j \in 1..(i - 1) : st.smb[s][j].t # "group"
-             ELSE i = 1
-          /\ st' = Handle([st EXCEPT !.smb[s] = RemoveAt(@, i)], s, st.smb[s][i])
+DispatchTo(s) ==
+    LET queue == st.smb[s]
+        Ready(i) ==
+            IF Building(st, s) /\ st.srun[s]
+            THEN queue[i].t = "group" /\ \A j \in 1..(i - 1) : queue[j].t # "group"
+            ELSE i = 1
+    IN IF ~st.selfup[s] \/ (Building(st, s) /\ st.grp[s].held) THEN {}
+       ELSE {Handle([st EXCEPT !.smb[s] = RemoveAt(@, i)], s, queue[i]) :
+                i \in {j \in 1..Len(queue) : Ready(j)}}
+Dispatch(s) == st' \in DispatchTo(s)
 
 (* ---------------------------------------------------------------------- *)
 (* Construction of a group's replacements (native.rs:799)                  *)
@@ -996,8 +997,11 @@ HeldStopOn ==
        \/ st.rul["N"] = "Gone"
 RootHeldOn == Mutation # "root_held_never_applies" /\ st.rootHeld /\ ~RootRestarting(st)
 
+\* ENABLED <<Dispatch(s)>>_vars is that some state in DispatchTo(s) differs
+\* from this one.  It is written out because TLC caches no definition inside
+\* ENABLED, and Handle nests them deeply.
 FairGuardsExact ==
-    /\ \A s \in Sups : /\ DispatchOn(s) <=> ENABLED <<Dispatch(s)>>_vars
+    /\ \A s \in Sups : /\ DispatchOn(s) <=> \E next \in DispatchTo(s) : next # st
                        /\ BuildOn(s) <=> ENABLED <<BuildStep(s)>>_vars
                        /\ TdOn(s) <=> ENABLED <<TdStep(s)>>_vars
     /\ \A r \in ActorRoles : /\ CrashEndOn(r) <=> ENABLED <<CrashEnd(r)>>_vars

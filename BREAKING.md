@@ -173,40 +173,45 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 - **A generator is `Send` only if everything alive at a `yield` is.** That
   covers each parameter, each binding whose scope contains the `yield`, and
-  each temporary of a statement that has not finished there. A binding counts
-  even when its value was moved away earlier in the same scope, so a generator
-  that hands its only `Rc` to a callee before the `yield`, or on one branch,
-  can no longer cross to a task or an actor (`E_NOT_SEND`). Declare and use
-  the value in an inner block or a helper function, so that it is out of
-  scope before the `yield`. A binding that a `yield r;` reads counts too:
-  yield the result of a call instead, as in `yield Rc.new(1);`.
-  A name that starts with `_` can be bound again in the same scope; other
-  names are refused there with `E_DUPLICATE_DEFINITION`. The first value of
-  such a name stays in the frame until the scope ends, so it counts as well:
-  after `let _r = Rc.new(1);`, `let _r = 5;` does not make the generator
-  `Send`. Declare the first value in an inner block that ends before the
-  `yield`, as in `{ let _r = Rc.new(1); }`.
-  A generic function that forks a block over such a generator, as in
-  `fork { g.next() }` where `g` holds a `T`, is refused in each instance
-  whose `T` is not `Send`. It compiled, and the task ran with the value on
-  another thread. Keep the generator on the task that made it, or call the
-  function only with `Send` types.
+  each temporary of a statement that has not finished there. A binding whose
+  value was moved away before the `yield`, on every path or on one, was
+  refused already; its error (`E_NOT_SEND`) now names the binding, its type
+  and the `yield`, and says how to end the binding's scope first. Three
+  shapes that compiled are now refused with `E_NOT_SEND`:
+  - The first value of a name bound again in the same scope. Only a name
+    that starts with `_` can be bound twice in one scope; other names are
+    refused there with `E_DUPLICATE_DEFINITION`. The first value stays in
+    the frame until the scope ends, so after `let _r = Rc.new(1);`,
+    `let _r = 5;` does not make the generator `Send`. Declare the first
+    value in an inner block that ends before the `yield`.
+  - A generic function that forks a block over a generator holding a value
+    of its type parameter, as in `fork { g.next() }` where `g` holds a `T`,
+    in each instance whose `T` is not `Send`. The task ran with the value
+    on another thread. Keep the generator on the task that made it, or call
+    the function only with `Send` types.
+  - A generic closure, such as `|<T> consume x: T| { ... }`, that forks or
+    sends a generator holding `x`. The instances of a generic closure are
+    not listed, so it is refused whatever it is called with, `f(5)`
+    included. Write it as a generic function, which is checked in each
+    instance, or give the parameter a concrete type.
+
+  A temporary of the statement around a `yield`, and a binding that
+  `yield r;` reads, count as well: yield the result of a call instead, as in
+  `yield Rc.new(1);`.
 
   ```hew
-  // Before: `r` is moved into `keep`, and is still in scope at the `yield`.
+  // Before: the first `_r` stays in the frame until `counts` ends.
   gen fn counts() -> i64 {
-      let r = Rc.new(1);
-      let n = keep(r);
-      yield n;
+      let _r = Rc.new(1);
+      let _r = 5;
+      yield 1;
   }
 
-  // After: the scope of `r` ends with the block.
+  // After: the scope of the first `_r` ends with the block.
   gen fn counts() -> i64 {
-      let n = {
-          let r = Rc.new(1);
-          keep(r)
-      };
-      yield n;
+      { let _r = Rc.new(1); }
+      let _r = 5;
+      yield 1;
   }
   ```
 

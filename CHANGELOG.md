@@ -60,6 +60,10 @@
 - A generic function that forks a block over a generator holding a value of
   its type parameter, as in `fork { g.next() }`, is refused in each instance
   whose type is not `Send`, such as an `Rc`. It compiled before.
+- A generic closure, such as `|<T> consume x: T| { ... }`, that forks or
+  sends a generator holding `x` is refused whatever it is called with,
+  because a generic closure's instances are not listed. It compiled, with an
+  `Rc` too. Write it as a generic function.
 
 ### Fixed
 
@@ -85,7 +89,9 @@
   Each instance is checked on its own, so `run(5)` compiles and
   `run(Rc.new(1))` is refused. Both were refused with "captured `T` is not
   proven Send", and that error now names the instance's type, as in
-  `Rc<i64>`.
+  `Rc<i64>`. This holds for a generator the closure captures itself; one
+  inside a captured tuple or another closure is still refused in every
+  instance.
 - A `Send` error for a generator that a `fork` body or an actor callback
   captures names the value alive at the `yield` and how to release it. The
   note for a generic instance points at the call or coercion that brings in

@@ -541,6 +541,7 @@ pub(crate) fn reset() {
         )
     };
     SIGNAL_REQUESTED.store(false, Ordering::SeqCst);
+    WAITED_FOR_SHUTDOWN.store(false, Ordering::SeqCst);
     observer::reset();
     if let Some(handle) = previous.deadline_timer {
         remove_deadline_timer(handle);
@@ -550,18 +551,27 @@ pub(crate) fn reset() {
 /// A termination signal with no subscriber asked the program to stop.
 static SIGNAL_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// Whether a termination signal asked the program to stop. Whoever sent it is
-/// not about to type a line, so a wait for standard input then holds nothing
-/// open: once only such waits remain, they are cancelled.
+/// The program has called `os.wait_for_shutdown()`: it takes its own steps
+/// when it stops, and one of them may be to read standard input.
+static WAITED_FOR_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn note_wait_for_shutdown() {
+    WAITED_FOR_SHUTDOWN.store(true, Ordering::SeqCst);
+}
+
+/// Whether a termination signal asked the program to stop and the program
+/// leaves the stop to the runtime. Whoever sent the signal is not about to
+/// type a line, so a wait for standard input then holds nothing open: once
+/// only such waits remain, they are cancelled.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn signal_requested() -> bool {
-    SIGNAL_REQUESTED.load(Ordering::SeqCst)
+pub(crate) fn signal_releases_stdin() -> bool {
+    SIGNAL_REQUESTED.load(Ordering::SeqCst) && !WAITED_FOR_SHUTDOWN.load(Ordering::SeqCst)
 }
 
 /// Whether reads of standard input are what a signalled program waits on.
 #[cfg(not(target_arch = "wasm32"))]
 fn stdin_released() -> bool {
-    signal_requested() && crate::reactor::queued_stdin_reads() != 0
+    signal_releases_stdin() && crate::reactor::queued_stdin_reads() != 0
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -921,7 +931,11 @@ fn announce_signal_stop() {
     }
     // A program that only waits at a prompt ends now.
     #[cfg(not(target_arch = "wasm32"))]
-    if main == Some(SUSPENDED) && work.is_empty() && crate::shutdown::only_stdin_holds() {
+    if main == Some(SUSPENDED)
+        && work.is_empty()
+        && stdin_released()
+        && crate::shutdown::only_stdin_holds()
+    {
         return;
     }
     let finishing = if work.is_empty() {

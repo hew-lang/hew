@@ -169,7 +169,7 @@ pub(crate) fn observer_only_turn(actor: &crate::actor::HewActor) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn passive_tasks() -> usize {
-    let stdin_readers = if super::signal_requested() {
+    let stdin_readers = if super::signal_releases_stdin() {
         crate::reactor::tasks_waiting_for_stdin()
     } else {
         Vec::new()

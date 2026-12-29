@@ -1008,10 +1008,11 @@ pub(crate) fn drain_is_idle() -> bool {
 }
 
 /// Whether any operation, the process root's included, waits on readiness that
-/// can still hold the program open. Once a signal asked the program to stop,
-/// a wait for standard input cannot (HEW-SPEC-2026 §5.9.3).
+/// can still hold the program open. A wait for standard input cannot once a
+/// signal asked the program to stop, unless the program waits for shutdown
+/// itself (HEW-SPEC-2026 §5.9.3).
 pub(crate) fn has_waiters() -> bool {
-    waiter_count() != 0 && !(crate::program_end::signal_requested() && waits_only_for_stdin())
+    waiter_count() != 0 && !(crate::program_end::signal_releases_stdin() && waits_only_for_stdin())
 }
 
 pub(crate) fn waiter_count() -> usize {

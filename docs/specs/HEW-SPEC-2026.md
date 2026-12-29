@@ -8662,8 +8662,10 @@ signal (§5.9.6). Once nothing else can move the program, the runtime cancels
 `main`, if it waits, and every parked handler turn: deferred actions and
 closes run, and Stop follows. This is not a stall: it writes no report and
 leaves the exit status alone. Other work still finishes first, and input that
-arrives while it does is read as usual. After a `shutdown()` that the program
-itself requested, a read of standard input still waits for its input.
+arrives while it does is read as usual. A program that has called
+`os.wait_for_shutdown()` takes its own steps at the stop, such as asking
+whether to save, so its reads of standard input still wait. So does a read
+after a `shutdown()` that the program itself requested.
 
 New root work is refused: `process.start`, `process.run` and
 `process.run_argv` report `ProcessError.LaunchFailed`. New root

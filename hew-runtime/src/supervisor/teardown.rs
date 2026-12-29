@@ -128,6 +128,8 @@ pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
     let (records, construction_events, starts) = {
         // SAFETY: callers keep `sup` live; no roster reference is held here.
         let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+        // The group will never bring a role back, so no crash joins it.
+        roster.taking = None;
         let records = roster
             .pending_group_restart
             .as_mut()
@@ -353,11 +355,12 @@ fn take_nested_supervisor_slot(
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) unsafe fn drain_cancelled_native_group(sup: *mut HewSupervisor) {
     // SAFETY: The unique teardown claim retains the parent and exclusively owns its constructor after self-actor quiescence.
-    let Some(mut group) = unsafe { &(*sup).roster }
-        .lock_or_recover()
-        .pending_group_restart
-        .take()
-    else {
+    let Some(mut group) = ({
+        // SAFETY: as above; the guard ends with this block.
+        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+        roster.taking = None;
+        roster.pending_group_restart.take()
+    }) else {
         return;
     };
     if let Some(construction) = group.construction.as_mut() {
@@ -578,10 +581,12 @@ impl SupervisorTeardown {
                 }
                 // SAFETY: self-actor quiescence handed the pending constructor
                 // to this unique teardown claim.
-                let group = unsafe { &(*self.sup).roster }
-                    .lock_or_recover()
-                    .pending_group_restart
-                    .take();
+                let group = {
+                    // SAFETY: as above; the guard ends with this block.
+                    let mut roster = unsafe { &(*self.sup).roster }.lock_or_recover();
+                    roster.taking = None;
+                    roster.pending_group_restart.take()
+                };
                 match group {
                     Some(group) => Move::To(Stage::Constructor(group)),
                     None => self.close_access(),
@@ -855,10 +860,12 @@ impl SupervisorTeardown {
             .expect("a finished teardown closed access");
         // Every incarnation a pending group restart stopped has finished.
         // SAFETY: the claim keeps `sup` live.
-        let pending = unsafe { &(*self.sup).roster }
-            .lock_or_recover()
-            .pending_group_restart
-            .take();
+        let pending = {
+            // SAFETY: as above; the guard ends with this block.
+            let mut roster = unsafe { &(*self.sup).roster }.lock_or_recover();
+            roster.taking = None;
+            roster.pending_group_restart.take()
+        };
         if let Some(group) = pending {
             group.abandon();
         }

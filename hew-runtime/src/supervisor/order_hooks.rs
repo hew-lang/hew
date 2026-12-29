@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use crate::util::MutexExt;
 
@@ -19,6 +20,9 @@ pub(crate) enum Point {
     GroupReturning,
     /// The group is about to build its next replacement.
     Constructing,
+    /// Every incarnation the group took has ended and no longer counts as
+    /// taken; the group has not yet started their replacements.
+    Rebuild,
     /// Every replacement is built; the events deferred meanwhile are still
     /// buffered.
     Built,
@@ -53,7 +57,7 @@ pub(crate) fn thread_mark() -> usize {
     MARK.with(|mark| std::ptr::from_ref(mark) as usize)
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Hold {
     who: usize,
     held: usize,
@@ -62,10 +66,21 @@ struct Hold {
     stepped: usize,
 }
 
-#[derive(Default)]
 struct Hooks {
     holds: HashMap<Point, Hold>,
     hits: HashMap<(Point, usize), usize>,
+    /// How long a test waits for the threads it orders before it fails.
+    deadline: Duration,
+}
+
+impl Default for Hooks {
+    fn default() -> Self {
+        Self {
+            holds: HashMap::new(),
+            hits: HashMap::new(),
+            deadline: Duration::from_mins(1),
+        }
+    }
 }
 
 static HOOKS: Mutex<Option<Hooks>> = Mutex::new(None);
@@ -75,6 +90,38 @@ fn wait(guard: MutexGuard<'static, Option<Hooks>>) -> MutexGuard<'static, Option
     MOVED
         .wait(guard)
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Wait on behalf of a test until `waiting` is false. Past the deadline the
+/// wait fails the test, naming what it waited for and every hold and hit:
+/// the order it forces never came. The deadline only ever fails a test.
+fn wait_for(
+    mut guard: MutexGuard<'static, Option<Hooks>>,
+    point: Point,
+    who: Option<usize>,
+    mut waiting: impl FnMut(&Hooks) -> bool,
+) -> MutexGuard<'static, Option<Hooks>> {
+    let started = Instant::now();
+    loop {
+        let hooks = guard.as_ref().expect("order hooks are installed");
+        if !waiting(hooks) {
+            return guard;
+        }
+        let deadline = hooks.deadline;
+        let Some(left) = deadline.checked_sub(started.elapsed()) else {
+            let message = format!(
+                "order hooks: no thread reached {point:?} for {who:?} within {deadline:?}; \
+                 holds {:?}, hits {:?}",
+                hooks.holds, hooks.hits
+            );
+            drop(guard);
+            panic!("{message}");
+        };
+        guard = MOVED
+            .wait_timeout(guard, left)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+    }
 }
 
 /// `who` reached `point`: count it, and wait here while a hold is armed for
@@ -119,17 +166,16 @@ pub(crate) fn hold(point: Point, who: usize) {
     );
 }
 
-/// Wait until a thread is held at `point`. The test runner's timeout is the
-/// hang guard.
+/// Wait until a thread is held at `point`.
 pub(crate) fn wait_held(point: Point) {
-    let mut guard = HOOKS.lock_or_recover();
-    while guard
+    let guard = HOOKS.lock_or_recover();
+    let who = guard
         .as_ref()
         .and_then(|hooks| hooks.holds.get(&point))
-        .is_none_or(|hold| hold.held == 0)
-    {
-        guard = wait(guard);
-    }
+        .map(|hold| hold.who);
+    drop(wait_for(guard, point, who, |hooks| {
+        hooks.holds.get(&point).is_none_or(|hold| hold.held == 0)
+    }));
 }
 
 /// Let the thread held at `point` go on; the hold stays armed for the next.
@@ -141,16 +187,16 @@ pub(crate) fn step(point: Point) {
         .expect("the point is held");
     assert!(hold.held > 0, "a thread is held at the point");
     let gone = hold.stepped + 1;
+    let who = hold.who;
     hold.steps += 1;
     MOVED.notify_all();
     // The same thread may be back at the point before this returns.
-    while guard
-        .as_ref()
-        .and_then(|hooks| hooks.holds.get(&point))
-        .is_some_and(|hold| hold.stepped < gone)
-    {
-        guard = wait(guard);
-    }
+    drop(wait_for(guard, point, Some(who), |hooks| {
+        hooks
+            .holds
+            .get(&point)
+            .is_some_and(|hold| hold.stepped < gone)
+    }));
 }
 
 /// Disarm the hold at `point` and let every thread held there go on.
@@ -163,14 +209,17 @@ pub(crate) fn release(point: Point) {
 
 /// Wait until `who` has reached `point` `count` times.
 pub(crate) fn wait_hits(point: Point, who: usize, count: usize) {
-    let mut guard = HOOKS.lock_or_recover();
-    while guard
-        .as_ref()
-        .and_then(|hooks| hooks.hits.get(&(point, who)))
-        .is_none_or(|hits| *hits < count)
-    {
-        guard = wait(guard);
-    }
+    drop(wait_for(
+        HOOKS.lock_or_recover(),
+        point,
+        Some(who),
+        |hooks| {
+            hooks
+                .hits
+                .get(&(point, who))
+                .is_none_or(|hits| *hits < count)
+        },
+    ));
 }
 
 /// Installs the hooks, and releases and removes them however the test ends.
@@ -187,5 +236,32 @@ impl Drop for Reset {
     fn drop(&mut self) {
         *HOOKS.lock_or_recover() = None;
         MOVED.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_for_a_hit_that_never_comes_fails_naming_it() {
+        let _rt = crate::runtime_test_guard();
+        let _hooks = Reset::install();
+        hit(Point::Take, 7);
+        HOOKS
+            .lock_or_recover()
+            .as_mut()
+            .expect("installed")
+            .deadline = Duration::from_millis(20);
+        let failure =
+            std::panic::catch_unwind(|| wait_hits(Point::Built, 3, 1)).expect_err("the wait fails");
+        let message = failure
+            .downcast_ref::<String>()
+            .expect("the failure names the wait");
+        assert!(
+            message.contains("no thread reached Built for Some(3)"),
+            "{message}"
+        );
+        assert!(message.contains("(Take, 7): 1"), "{message}");
     }
 }

@@ -1,0 +1,185 @@
+// A `match` on an enum that is read again tests it where it is and copies only
+// the payloads its arm binds, whoever holds the enum.
+
+type Item {
+    n: i64;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        println(f"clone {self.n}");
+        Item { n: self.n + 100 }
+    }
+}
+
+enum Slot {
+    Pair(Rc<i64>, Item);
+    Two(Item, Item);
+    Empty;
+}
+
+type Holder {
+    slot: Slot;
+    pair: (Slot, i64);
+    n: i64;
+}
+
+fn slot(n: i64) -> Slot {
+    Slot.Pair(Rc.new(n), Item { n: n })
+}
+
+fn holder(n: i64) -> Holder {
+    Holder { slot: slot(n), pair: (slot(n + 1), 0), n: n }
+}
+
+impl Holder {
+    fn full(self) -> bool {
+        match self.slot {
+            .Pair(_, _) => true,
+            _ => false,
+        }
+    }
+
+    fn item(self) -> i64 {
+        match self.pair.0 {
+            .Pair(_, item) => item.n,
+            _ => 0,
+        }
+    }
+
+    fn count(self) -> i64 {
+        match self.slot {
+            .Pair(rc, _) => {
+                sleep(1ms);
+                rc.strong_count()
+            }
+            _ => 0,
+        }
+    }
+
+    fn empty(var self) {
+        match self.slot {
+            .Pair(_, item) => {
+                self.slot = .Empty;
+                self.n = item.n;
+            }
+            _ => {}
+        }
+    }
+}
+
+actor Keeper {
+    var held: Holder = holder(30);
+
+    receive fn full() -> bool {
+        match held.slot {
+            .Pair(_, _) => true,
+            _ => false,
+        }
+    }
+
+    receive fn count() -> i64 {
+        match held.slot {
+            .Pair(rc, _) => {
+                sleep(1ms);
+                rc.strong_count()
+            }
+            _ => 0,
+        }
+    }
+
+    receive fn take() -> i64 {
+        match held.slot {
+            .Pair(_, item) => {
+                held.slot = .Empty;
+                item.n
+            }
+            _ => 0,
+        }
+    }
+}
+
+fn local() {
+    let s = slot(1);
+    match s {
+        .Pair(_, _) => println("local pair"),
+        _ => println("other"),
+    }
+    match s {
+        .Pair(rc, _) => println(f"local {rc.strong_count()}"),
+        _ => println("other"),
+    }
+    if let .Pair(rc, item) = s {
+        println(f"local last {rc.strong_count()} {item.n}");
+    }
+}
+
+fn field() {
+    let h = holder(3);
+    if let .Pair(rc, _) = h.slot {
+        println(f"field {rc.strong_count()}");
+    }
+    match h.pair.0 {
+        .Pair(_, item) => println(f"field item {item.n}"),
+        _ => println("other"),
+    }
+    println(f"field {h.full()} {h.item()}");
+}
+
+fn looped() {
+    var s = slot(5);
+    var turns = 0;
+    while let .Pair(rc, _) = s {
+        turns += 1;
+        println(f"loop {turns} {rc.strong_count()}");
+        if turns == 2 {
+            s = .Two(Item { n: 6 }, Item { n: 7 });
+        }
+    }
+    for turn in 0..2 {
+        match s {
+            .Two(_, second) => println(f"turn {turn} {second.n}"),
+            _ => println("other"),
+        }
+    }
+}
+
+// A guard may change the variable, so its arms read a copy made first.
+fn guarded(limit: i64) {
+    let s = slot(8);
+    match s {
+        .Pair(rc, _) if rc.strong_count() > limit => println("guard"),
+        .Pair(_, item) => println(f"no guard {item.n}"),
+        _ => println("other"),
+    }
+    match s {
+        .Pair(_, _) => println("still a pair"),
+        _ => println("other"),
+    }
+}
+
+fn captured() {
+    let h = holder(10);
+    let full = move || {
+        match h.slot {
+            .Pair(rc, _) => rc.strong_count(),
+            _ => 0,
+        }
+    };
+    println(f"captured {full()} {full()}");
+}
+
+fn main() {
+    local();
+    field();
+    looped();
+    guarded(0);
+    guarded(9);
+    captured();
+    var h = holder(20);
+    println(f"method {h.full()} {h.item()} {h.count()}");
+    h.empty();
+    println(f"emptied {h.n} {h.full()}");
+    let keeper = spawn Keeper;
+    println(f"actor {keeper.full():?} {keeper.count():?} {keeper.take():?} {keeper.full():?}");
+}

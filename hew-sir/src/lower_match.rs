@@ -312,6 +312,74 @@ impl Builder<'_, '_> {
         .map(Some)
     }
 
+    /// Whether a match that is not its scrutinee's last read can test the enum
+    /// where it is and copy only the payloads the selected arm binds. A copy no
+    /// program can observe stays whole, a guard may change the variable while
+    /// its arm still reads it, and a binding arm names the whole value.
+    fn may_loan_scrutinee(
+        &mut self,
+        scrutinee: &HirExpr,
+        shape: &MatchShape,
+        arms: &[HirMatchArm],
+    ) -> bool {
+        let ty = self.ty(&scrutinee.ty);
+        let named = matches!(
+            scrutinee.kind,
+            HirExprKind::BindingRef {
+                resolved: ResolvedRef::Binding(_),
+                ..
+            } | HirExprKind::FieldAccess { .. }
+                | HirExprKind::TupleIndex { .. }
+        );
+        named
+            && matches!(shape, MatchShape::Variant { .. })
+            && !is_initial_value_type(&ty)
+            && !self.has_no_copy(&ty)
+            && !self.copies_silently(&ty)
+            && !arms.iter().any(|arm| {
+                arm.guard.is_some() || matches!(arm.predicate, HirMatchArmPredicate::Binding { .. })
+            })
+    }
+
+    /// Read an enum whole when that read moves it, and through a loan when the
+    /// match is not its last read or another owner keeps it. Which it is, is
+    /// known once the body is lowered; see [`Self::read_generic_scrutinee`].
+    fn read_loanable_scrutinee(
+        &mut self,
+        scrutinee: &HirExpr,
+        shape: &MatchShape,
+        ty: &ResolvedTy,
+        kept: bool,
+        place_loans: &mut Vec<ValueId>,
+    ) -> Result<(ValueId, Option<PlaceId>), SirLoweringError> {
+        let loaned = self
+            .service
+            .loaned_matches
+            .contains(&(self.callable.id, scrutinee.site));
+        if kept || loaned {
+            return self.borrow_scrutinee_place(scrutinee, ty, place_loans);
+        }
+        let first = self.ops;
+        let value = if let Some(value) = self.read_field_scrutinee(scrutinee, shape)? {
+            value
+        } else {
+            lower_initial_value_transfer(self, scrutinee, "match scrutinee", shape.read())?
+        };
+        self.service
+            .whole_matches
+            .push((scrutinee.site, first..self.ops));
+        Ok((value, None))
+    }
+
+    /// Whether the scrutinee is a field another owner keeps: of a borrowed
+    /// `self`, a closure's captures, an actor's state or a resource.
+    fn reads_kept_field(&mut self, scrutinee: &HirExpr) -> Result<bool, SirLoweringError> {
+        let field = self
+            .resolve_binding_place(scrutinee)?
+            .is_some_and(|place| !place.projections.is_empty());
+        Ok(field && self.expression_projection(scrutinee)?.is_none())
+    }
+
     /// A predicate-only match over a borrowed aggregate never transfers a
     /// payload, so it keeps the caller's owner intact while testing its fields.
     fn only_tests_borrowed_aggregate(
@@ -354,7 +422,7 @@ impl Builder<'_, '_> {
         let borrowed_predicate_only =
             self.only_tests_borrowed_aggregate(scrutinee_expr, &shape, source_arms)?;
 
-        let lent =
+        let mut lent =
             self.match_lends_aggregate(scrutinee_expr, &shape, &scrutinee_ty, source_arms)?;
         // A scrutinee that is itself a borrowed read holds a loan on the
         // collection it read. The match is what reads that loan, so it is the
@@ -396,6 +464,16 @@ impl Builder<'_, '_> {
                 .value;
             self.current_span = outer;
             (Some(value), None)
+        } else if self.may_loan_scrutinee(scrutinee_expr, &shape, source_arms) {
+            lent = self.reads_kept_field(scrutinee_expr)?;
+            let (value, place) = self.read_loanable_scrutinee(
+                scrutinee_expr,
+                &shape,
+                &scrutinee_ty,
+                lent,
+                &mut place_loans,
+            )?;
+            (Some(value), place)
         } else if let Some(value) = self.read_field_scrutinee(scrutinee_expr, &shape)? {
             (Some(value), None)
         } else {

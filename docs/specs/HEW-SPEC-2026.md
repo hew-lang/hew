@@ -3683,12 +3683,14 @@ fn eval(e: Expr) -> i64 {
     again, on any path or in a later turn of a loop, is copied once instead,
     for the selected arm only. Parts the pattern does not bind stay in the
     variable until its scope ends.
-  - An enum pattern takes the whole enum, or a copy of it when it is read
-    again, because an enum cannot be left half empty. Payloads the pattern does
-    not bind are released when the arm ends.
-  - When an arm of a tuple or record `match` has a guard, the parts its arms
-    test or bind are read before the guards run, since a guard may change the
-    variable.
+  - An enum pattern takes the whole enum, because an enum cannot be left half
+    empty. Payloads the pattern does not bind are released when the arm ends.
+    An enum that is read again stays where it is instead, and the selected arm
+    copies only the payloads it binds, so testing for a variant copies nothing.
+  - A guard may change the variable, so a `match` with one reads what its arms
+    use before the guards run: the parts they test or bind of a tuple or
+    record, and the whole of an enum. An arm that names the whole enum also
+    copies all of it.
   - A field read such as `let rc = entry.rc;` takes nothing apart: it copies,
     and `entry` keeps its own `rc`.
 

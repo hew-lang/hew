@@ -7,6 +7,7 @@
 // source iteration and closes the stream. `stream.forward` consumes both halves at
 // once. Each frame runs inside a loop body so a boundary that released twice,
 // or not at all, shows up as a fault or a leak rather than as a wrong string.
+import std.fs;
 import std.stream;
 
 fn collected(round: i64) -> string {
@@ -31,10 +32,11 @@ fn forwarded(round: i64) -> i64 {
         .Ok(pair) => pair,
         .Err(error) => panic(to_string(error)),
     };
-    source_sink.send(f"payload-{round}").expect("send");
+    let item: Result<string, fs.IoError> = .Ok(f"payload-{round}");
+    source_sink.send(item).expect("send");
     source_sink.close();
     // Both halves are consumed by the one call.
-    stream.forward(source, dest_sink);
+    stream.forward(source, dest_sink).expect("forward");
     let text = dest.collect();
     text.len()
 }

@@ -6547,7 +6547,8 @@ normal return or stop ends the pipe cleanly.
 
 `Stream<bytes>` re-frames with `lines()` (text lines), `chunks(n)` (byte
 frames) and `take(n)`; each consumes the stream it adapts. `stream.forward(from, to)`
-drains one stream into a sink and finishes it. A `Stream<T>` is also a
+drains a stream of `Result` items into a sink, finishes it and returns the
+first error. A `Stream<T>` is also a
 `select` source: `item from input.recv() => ...` binds `Option<T>`. Full
 example: [`examples/pipe/`](../examples/pipe).
 
@@ -6587,7 +6588,7 @@ fn main() {
 
 Both `lines()` and `chunks(n)` propagate the read error. Only clean EOF
 flushes a partial line or chunk. Use `file.lines().collect()?` to join
-the lines, or `stream.forward_io(file, output)?` to copy the bytes.
+the lines, or `stream.forward(file, output)?` to copy the bytes.
 A framed stream reports a read failure as `stream.CodecError.Io(error)`
 so you can distinguish it from an incomplete frame at clean EOF.
 

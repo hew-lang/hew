@@ -269,11 +269,7 @@ fn the_chat_server_ends_cleanly_with_clients_connected() {
             dir.path(),
             opt_level,
         );
-        let port = TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("choose a port")
-            .port()
-            .to_string();
+        let port = hew_testutil::port::reserve_loopback_port().to_string();
         let server = Server::start(&binary, &[&port]);
         server.output("Listening on ");
         let mut first = connect(&port);

@@ -754,6 +754,18 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     DispatchTarget::User(dispatch)
                 }
             };
+            let link_target = match dispatch_target {
+                // SAFETY: this worker owns the dequeued node and its payload.
+                DispatchTarget::Sys(_, HewSysMsg::Exit) => unsafe { exit_target(msg) },
+                _ => None,
+            };
+            if link_target.is_some_and(|target| !crate::link::claim_exit(a.id, target)) {
+                // The actor unlinked after its target crashed.
+                // SAFETY: `msg` is exclusively owned by this worker.
+                unsafe { hew_msg_node_free(msg) };
+                msgs_processed += 1;
+                continue;
+            }
 
             {
                 let dispatch = dispatch_target;
@@ -893,18 +905,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 // SAFETY: this dequeued node owns its live envelope.
                 let envelope = unsafe { &*msg_ref.envelope };
                 let (dispatch_data, dispatch_size) = (envelope.payload, envelope.payload_size);
-
-                let link_target = match dispatch {
-                    DispatchTarget::Sys(_, HewSysMsg::Exit)
-                        if !msg_ref.data.is_null()
-                            && msg_ref.data_size
-                                == std::mem::size_of::<crate::link::ExitMessage>() =>
-                    {
-                        // SAFETY: this typed system message owns the validated payload.
-                        Some(unsafe { (*msg_ref.data.cast::<crate::link::ExitMessage>()).target })
-                    }
-                    _ => None,
-                };
 
                 // Snapshot the fields used across dispatch before taking the
                 // sender. No node borrow survives the transfer or restoration.
@@ -1486,7 +1486,9 @@ impl Drop for ActivationMetricsGuard {
     fn drop(&mut self) {
         ACTIVATIONS_HERE.with(|here| here.set(here.get() - 1));
         ACTIVE_ACTIVATIONS.fetch_sub(1, Ordering::Relaxed);
-        ACTIVATIONS_COMPLETED.fetch_add(1, Ordering::Relaxed);
+        // Released after the turn published its actor's state: a waiter that
+        // acquires the new count in its stamp also reads that state.
+        ACTIVATIONS_COMPLETED.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -1564,7 +1566,7 @@ pub(crate) fn release_parked_ask_channel(a: &HewActor) {
 ///
 /// `actor` is owned by the calling activation frame, which holds the `Running`
 /// CAS, and its parked continuation just reported `Pending`.
-unsafe fn settle_pending_resume(actor: *mut HewActor) {
+pub(crate) unsafe fn settle_pending_resume(actor: *mut HewActor) {
     // SAFETY: caller owns `actor`.
     let a = unsafe { &*actor };
     let mailbox = a.mailbox.cast::<HewMailbox>();
@@ -1603,7 +1605,15 @@ unsafe fn settle_pending_resume(actor: *mut HewActor) {
             a.dispatch
                 .map_or(std::ptr::null(), |f| f as *const std::ffi::c_void),
         );
-        if crate::coro_exec::take_pending_wake(a)
+        // A stall's turn cancellation asked for while this resume ran found
+        // `Running` and woke nobody: its requester latched, then failed its
+        // own `Suspended -> Runnable`. This side publishes `Suspended`, then
+        // reads the latch, so one of the two requeues the actor. The resume
+        // that follows takes the cancellation, so this does not spin.
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if (crate::coro_exec::take_pending_wake(a)
+            // SAFETY: the activation keeps the mailbox live.
+            || unsafe { mailbox::mailbox_turn_cancel_pending(mailbox) })
             && a.actor_state
                 .compare_exchange(
                     HewActorState::Suspended as i32,
@@ -2149,6 +2159,23 @@ impl Drop for ActivationOwnership<'_> {
         }
     }
 }
+/// The actor that a dequeued EXIT message reports, if the message carries one.
+///
+/// # Safety
+///
+/// `msg` is a live node owned by the caller, received as [`HewSysMsg::Exit`].
+unsafe fn exit_target(
+    msg: *const mailbox::HewMsgNode,
+) -> Option<crate::monitor::HewNotificationTarget> {
+    // SAFETY: the caller owns the live node.
+    let msg = unsafe { &*msg };
+    if msg.data.is_null() || msg.data_size != std::mem::size_of::<crate::link::ExitMessage>() {
+        return None;
+    }
+    // SAFETY: a typed EXIT node owns a complete payload of this size.
+    Some(unsafe { (*msg.data.cast::<crate::link::ExitMessage>()).target })
+}
+
 /// The dispatch entry point selected for one dequeued message.
 ///
 /// Built from the node's [`Origin`] BEFORE any handler runs, so the choice of

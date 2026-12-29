@@ -278,7 +278,7 @@ impl TeardownRace {
         &self,
         conn_id: c_int,
         publication_token: u64,
-    ) -> std::thread::JoinHandle<c_int> {
+    ) -> std::thread::JoinHandle<bool> {
         let route_slot = self.mgr().connections.access(|connections| {
             connections
                 .iter()
@@ -298,18 +298,12 @@ impl TeardownRace {
         let mgr = SendConnMgr(self.mgr);
         let sender = std::thread::spawn(move || {
             let mgr = mgr;
-            let payload = [7_u8; 8];
             // SAFETY: the manager cannot be freed while this claimed send
-            // is in flight, and the payload outlives the call.
-            unsafe {
-                send_preencoded_on_manager(
-                    &*mgr.0,
-                    conn_id,
-                    publication_token,
-                    payload.as_ptr(),
-                    payload.len(),
-                )
-            }
+            // is in flight.
+            let manager = unsafe { &*mgr.0 };
+            claim_send(manager, conn_id, Some(publication_token))
+                .expect("published connection")
+                .send_and_wait(vec![7; 8])
         });
         self.entered_send_park
             .recv_timeout(std::time::Duration::from_secs(10))
@@ -498,7 +492,7 @@ fn duplicate_refusal_closes_the_transport_exactly_once() {
 /// reaches the refused connection while the refusal still owns its close.
 ///
 /// A second connection holds a REAL claimed send in flight — a production
-/// `send_preencoded_on_manager` call parked inside the transport's `send`,
+/// queued frame whose write is parked inside the transport's `send`,
 /// holding that connection's `SendClaim` — which is precisely the
 /// condition free waits out after its close phase. That keeps free from
 /// dropping the manager out from under the refusal still running on it,
@@ -576,11 +570,10 @@ fn refusal_during_manager_free_closes_the_transport_exactly_once() {
         "manager free must still be parked on the in-flight claimed send"
     );
     race.release_send_park();
-    assert_eq!(
+    assert!(
         in_flight_send
             .join()
             .expect("the claimed send thread should not panic"),
-        0,
         "the parked claimed send must complete once released"
     );
     free.join().expect("manager free thread should not panic");

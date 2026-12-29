@@ -58,6 +58,38 @@ pub(crate) fn with_connection_attempt_deadline<T>(action: impl FnOnce() -> T) ->
     action()
 }
 
+/// Run `action` outside the current connection attempt, for work done on
+/// behalf of an established connection.
+pub(crate) fn without_connection_attempt_deadline<T>(action: impl FnOnce() -> T) -> T {
+    use crate::request_deadline::RequestDeadline;
+    struct Restore(RequestDeadline);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CONNECTION_ATTEMPT_DEADLINE.set(self.0);
+        }
+    }
+    let _restore = Restore(CONNECTION_ATTEMPT_DEADLINE.replace(RequestDeadline::from_raw(-1)));
+    action()
+}
+
+/// How long an established node connection may go without its peer accepting
+/// a byte of what this node sends, before the connection is closed.
+pub(crate) const WRITE_STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[cfg(test)]
+thread_local! {
+    /// [`WRITE_STALL_LIMIT`] for writes on this test thread.
+    pub(crate) static TEST_WRITE_STALL_LIMIT: std::cell::Cell<std::time::Duration> =
+        const { std::cell::Cell::new(WRITE_STALL_LIMIT) };
+}
+
+pub(crate) fn write_stall_limit() -> std::time::Duration {
+    #[cfg(test)]
+    return TEST_WRITE_STALL_LIMIT.get();
+    #[cfg(not(test))]
+    WRITE_STALL_LIMIT
+}
+
 pub(crate) fn connection_attempt_remaining() -> Option<std::time::Duration> {
     CONNECTION_ATTEMPT_DEADLINE
         .get()
@@ -78,7 +110,7 @@ fn attempt_socket_timeout(sock: &Socket, read: bool) -> std::io::Result<()> {
     if read {
         sock.set_read_timeout(remaining)
     } else {
-        sock.set_write_timeout(remaining)
+        sock.set_write_timeout(Some(remaining.unwrap_or_else(write_stall_limit)))
     }
 }
 
@@ -3213,15 +3245,7 @@ mod tests {
             "HEW_RUNTIME_TCP_COUNTERS_ERRORS",
             || {
                 let _guard = crate::runtime_test_guard();
-                let unused_listener =
-                    TcpListener::bind("127.0.0.1:0").expect("bind unused-port probe listener");
-                let unused_addr = unused_listener
-                    .local_addr()
-                    .expect("read unused-port probe addr");
-                drop(unused_listener);
-
-                let connect_addr =
-                    CString::new(unused_addr.to_string()).expect("addr contains no interior nuls");
+                let connect_addr = CString::new("127.0.0.1:1").unwrap();
                 let before_connect = tcp_counters_snapshot();
                 // SAFETY: `connect_addr` is a valid address string.
                 let result = unsafe { hew_tcp_connect(connect_addr.as_ptr()) };
@@ -3631,7 +3655,22 @@ mod attempt_deadline_tests {
         attempt_socket_timeout(&socket, true).unwrap();
         attempt_socket_timeout(&socket, false).unwrap();
         assert_eq!(socket.read_timeout().unwrap(), None);
-        assert_eq!(socket.write_timeout().unwrap(), None);
+        assert_eq!(socket.write_timeout().unwrap(), Some(WRITE_STALL_LIMIT));
+    }
+
+    /// The peer accepts what its buffers hold and then nothing. The write must
+    /// end by itself, without a reader or a shutdown to release it.
+    #[test]
+    fn a_write_ends_once_its_peer_accepts_nothing() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let _unread = listener.accept().unwrap();
+        TEST_WRITE_STALL_LIMIT.set(std::time::Duration::from_millis(50));
+        let socket = NodeSocket(Socket::from(stream));
+        // Connections write one TLS record at a time. Windows can accept a single
+        // write whole, whatever its size, and block only the next one.
+        let record = [0; 16 * 1024];
+        assert!((0..4096).any(|_| !socket.write_all(&record)));
     }
 
     #[test]

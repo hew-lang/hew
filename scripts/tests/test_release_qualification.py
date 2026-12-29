@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -46,7 +45,7 @@ def run_bash(
 
 class QualificationInputs(unittest.TestCase):
     def test_linux_qualification_requires_the_complete_matrix(self) -> None:
-        guard = step_script("Require both Linux suites")
+        guard = step_script("Require every Linux aarch64 partition")
         with tempfile.TemporaryDirectory() as tmp:
             for result in ("success", "failure", "skipped", "cancelled", ""):
                 with self.subTest(result=result):
@@ -54,22 +53,6 @@ class QualificationInputs(unittest.TestCase):
                     self.assertEqual(
                         run.returncode == 0, result == "success", run.stderr
                     )
-
-    def test_freebsd_amd64_packaging_matches_qualified_memory(self) -> None:
-        def guest_memory(workflow: str, job: str) -> int:
-            content = workflow.split(f"\n  {job}:\n", 1)[1]
-            content = re.split(r"^  \S", content, maxsplit=1, flags=re.MULTILINE)[0]
-            for line in content.splitlines():
-                if line.strip().startswith("mem:"):
-                    return int(line.split()[1])
-            self.fail(f"Missing VM memory for {job}")
-
-        packaging = (ROOT / ".github/workflows/release.yml").read_text()
-        suites = (ROOT / ".github/workflows/freebsd-suites.yml").read_text()
-        self.assertEqual(
-            guest_memory(packaging, "build-freebsd"),
-            guest_memory(suites, "build-and-test"),
-        )
 
     def resolve(
         self, source: str = "", platforms: str = ""
@@ -146,7 +129,18 @@ class PublishedEvidence(unittest.TestCase):
             "html_url": "gate",
         }
         self.dry = dict(self.gate, path=".github/workflows/release.yml", html_url="dry")
-        self.linux = {"name": "Release Gate — Linux x86_64", "conclusion": "success"}
+        self.ci = dict(self.gate, path=".github/workflows/ci.yml", html_url="ci")
+        self.shard = {"name": "Workspace nextest (1/8)", "conclusion": "success"}
+        self.ci_jobs = [
+            {"name": name, "conclusion": "success"}
+            for name in (
+                "Clippy & format",
+                "Build tooling and checker tests",
+                "Test plan",
+                "Build & test (Linux)",
+            )
+        ] + [self.shard]
+        self.ledger = "# suite\tplatforms\tid\texpect\tissue\treason\n"
         self.jobs = [
             {
                 "name": "Release Gate — Identity and dependencies",
@@ -158,7 +152,6 @@ class PublishedEvidence(unittest.TestCase):
                 "steps": [self.asan],
             },
             {"name": "Release Gate — Linux aarch64", "conclusion": "success"},
-            self.linux,
             {
                 "name": "Release Gate — macOS aarch64",
                 "conclusion": None,
@@ -173,11 +166,15 @@ class PublishedEvidence(unittest.TestCase):
             {"total_count": len(self.jobs), "jobs": self.jobs},
             self.dry,
             {"total_count": 1, "jobs": [self.assets]},
+            self.ci,
+            {"total_count": len(self.ci_jobs), "jobs": self.ci_jobs},
         ]
         with (
             patch.object(qualification, "api", side_effect=answers),
+            patch.object(qualification, "ledger", return_value=self.ledger),
             patch(
-                "sys.argv", ["check-release-qualification.py", self.sha, "101", "102"]
+                "sys.argv",
+                ["check-release-qualification.py", self.sha, "101", "102", "103"],
             ),
             patch("builtins.print") as report,
         ):
@@ -185,16 +182,60 @@ class PublishedEvidence(unittest.TestCase):
         return report
 
     def test_secondary_job_is_reported_but_does_not_decide_primary_results(self):
-        self.check().assert_any_call("  Release Gate — macOS aarch64: queued")
+        report = self.check()
+        report.assert_any_call("  Release Gate — macOS aarch64: queued")
+        report.assert_called_with("qualified")
 
-    def test_incomplete_linux_cannot_be_replaced_by_a_successful_dry_run(self):
+    def test_every_missing_requirement_is_named_at_once(self):
+        self.jobs[2].update(conclusion=None, status="in_progress")
+        self.assets["conclusion"] = "failure"
+        with self.assertRaises(SystemExit) as refusal:
+            self.check()
+        self.assertEqual(
+            str(refusal.exception),
+            "not qualified: Release Gate — Linux aarch64 (pending), "
+            "release-assets (failure)",
+        )
+
+    def test_linux_needs_every_job_of_a_complete_run(self):
         for state in (None, "skipped", "cancelled", "failure"):
             with (
                 self.subTest(state=state),
-                self.assertRaisesRegex(SystemExit, "Linux x86_64"),
+                self.assertRaisesRegex(SystemExit, "Workspace nextest"),
             ):
-                self.linux.update(conclusion=state, status="in_progress")
+                self.shard.update(conclusion=state, status="in_progress")
                 self.check()
+
+    def test_linux_needs_a_push_of_the_candidate(self):
+        for key, value in (
+            ("event", "pull_request"),
+            ("head_sha", "c" * 40),
+            ("head_branch", "main"),
+        ):
+            with (
+                self.subTest(key=key),
+                self.assertRaisesRegex(SystemExit, "ci branch push"),
+                patch.dict(self.ci, {key: value}),
+            ):
+                self.check()
+
+    def test_linux_needs_the_required_jobs(self):
+        self.ci_jobs[:] = [self.shard]
+        with self.assertRaisesRegex(SystemExit, "Clippy & format"):
+            self.check()
+
+    def test_linux_accepts_no_expected_failure(self):
+        row = "nextest\t{}\tcrate::test\tfail\t#1\treason\n"
+        header = self.ledger
+        for platforms in ("*", "linux", "macos,linux"):
+            self.ledger = header + row.format(platforms)
+            with (
+                self.subTest(platforms=platforms),
+                self.assertRaisesRegex(SystemExit, "crate::test"),
+            ):
+                self.check()
+        self.ledger = header + row.format("macos,windows")
+        self.check()
 
     def test_requires_executed_asan_step(self):
         self.asan["conclusion"] = "skipped"

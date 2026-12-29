@@ -182,8 +182,9 @@ fn build_swim_frame(
 /// `target_node` is the probed member a `PING_REQ` asks for or a forwarded
 /// `ACK` vouches for; `0` for a direct PING / ACK.
 ///
-/// Returns `0` on a successful send, `-1` if no active gossip-capable
-/// connection to `peer_node_id` exists or the send failed.
+/// Returns `0` once the message is queued ahead of the connection's other
+/// frames, `-1` if no active gossip-capable connection to `peer_node_id`
+/// exists or nothing can write to it.
 ///
 /// # Safety
 ///
@@ -214,7 +215,7 @@ pub(crate) unsafe fn hew_connmgr_send_swim(
     else {
         return -1;
     };
-    if send_claim.send_gossip(|| Some(bytes)) != 0 {
+    if !send_claim.queue_probe(bytes) {
         return -1;
     }
     if msg_type == crate::cluster::SWIM_MSG_PING_REQ {
@@ -228,9 +229,10 @@ pub(crate) unsafe fn hew_connmgr_send_swim(
 /// Node stop marks the local member LEFT and then calls this while peer IO
 /// still works, so peers record a departure instead of suspecting a crash.
 /// The frame carries the LEFT entry itself rather than waiting in the gossip
-/// queue, which caps each batch and may hold older events ahead of it. A send
-/// to a peer that stopped reading can block; node stop bounds its wait for
-/// this call and then cancels peer IO, which ends that send.
+/// queue, which caps each batch and may hold older events ahead of it. It
+/// follows every frame already queued for the peer, so replies arrive first.
+/// This waits until each peer's frame is written; node stop bounds its wait
+/// for this call and then cancels peer IO, which ends the writes.
 ///
 /// # Safety
 ///
@@ -262,12 +264,31 @@ pub(crate) unsafe fn hew_connmgr_announce_leave(mgr: *mut HewConnMgr) {
     let Some(frame) = encode_swim_control(&payload) else {
         return;
     };
+    // Queue every peer's frame before waiting for any, so that one that stopped
+    // reading does not keep the others from hearing.
     // SAFETY: caller guarantees manager pointer validity for this call.
-    for peer in unsafe { hew_connmgr_active_swim_peers(mgr) } {
-        if let Some(claim) = claim_swim_send_to_route(mgr_ref, peer) {
-            if claim.send_gossip(|| Some(&frame)) == 0 {
-                claim.finish_departure();
-            }
+    let peers = unsafe { hew_connmgr_active_swim_peers(mgr) };
+    let sends = peers
+        .into_iter()
+        .filter_map(|peer| {
+            let claim = claim_swim_send_to_route(mgr_ref, peer)?;
+            let (written, done) = std::sync::mpsc::channel();
+            let sent = claim.clone().submit(
+                frame.len(),
+                {
+                    let frame = frame.clone();
+                    move || Some(frame)
+                },
+                move |result| {
+                    let _ = written.send(result.is_ok());
+                },
+            );
+            sent.is_ok().then_some((claim, done))
+        })
+        .collect::<Vec<_>>();
+    for (claim, done) in sends {
+        if done.recv() == Ok(true) {
+            claim.finish_departure();
         }
     }
 }
@@ -496,7 +517,9 @@ fn tell_burial(mgr: &HewConnMgr, cluster: &HewCluster, member: crate::cluster::R
     };
     // A connection that fails here is replaced, and its successor carries a
     // fresh snapshot of the names.
-    let _ = claim.send_gossip(|| encode_swim_control(&payload));
+    if let Some(bytes) = encode_swim_control(&payload) {
+        claim.queue(bytes);
+    }
 }
 
 /// Answer a peer whose `gossip` tells this node it is DEAD. The peer dropped

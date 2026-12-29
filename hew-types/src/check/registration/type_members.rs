@@ -552,6 +552,7 @@ impl Checker {
         }
 
         self.report_recursive_alias_declarations();
+        self.report_supertrait_cycles();
         self.collect_declared_type_param_names(program);
         self.impls_registered = true;
     }
@@ -1273,8 +1274,15 @@ impl Checker {
     pub(super) fn pre_register_type_decl_in_scope(&mut self, td: &TypeDecl) {
         let Some(declaration) = self.type_declaration_identity(td) else {
             let name = td.name.name.as_str();
-            let span = self.type_def_spans.get(name).cloned().unwrap_or_default();
-            self.require_declaration_path(name, &span);
+            // A declaration refused for its prelude name has no identity and
+            // is already reported.
+            if !self
+                .protected_prelude_declaration_collisions
+                .contains(&(self.current_module.clone(), name.to_string()))
+            {
+                let span = self.type_def_spans.get(name).cloned().unwrap_or_default();
+                self.require_declaration_path(name, &span);
+            }
             return;
         };
         let canonical_name = self.defs.path(declaration).to_string();
@@ -1574,8 +1582,15 @@ impl Checker {
     pub(super) fn register_type_decl_in_scope(&mut self, td: &TypeDecl) {
         let Some(declaration) = self.type_declaration_identity(td) else {
             let name = td.name.name.as_str();
-            let span = self.type_def_spans.get(name).cloned().unwrap_or_default();
-            self.require_declaration_path(name, &span);
+            // A declaration refused for its prelude name has no identity and
+            // is already reported.
+            if !self
+                .protected_prelude_declaration_collisions
+                .contains(&(self.current_module.clone(), name.to_string()))
+            {
+                let span = self.type_def_spans.get(name).cloned().unwrap_or_default();
+                self.require_declaration_path(name, &span);
+            }
             return;
         };
         if td.origin == hew_parser::ast::DeclarationOrigin::MachineReport {

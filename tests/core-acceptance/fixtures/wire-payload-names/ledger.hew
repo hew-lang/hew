@@ -1,0 +1,4 @@
+#[wire]
+pub type LedgerEvent {
+    value: i64 @1;
+}

@@ -597,6 +597,42 @@ impl Checker {
         }
     }
 
+    /// Publish the labels of a record pattern (`Point { x, y: py }`), as the
+    /// labels of a record initializer are. A shorthand label is also the
+    /// binding it introduces.
+    pub(super) fn record_pattern_field_resolutions(
+        &mut self,
+        fields: &[hew_parser::ast::PatternField],
+        head: crate::TypeHead,
+    ) {
+        let (Some(nominal), Some(site)) = (head.declaration(&self.defs), self.scope_site()) else {
+            return;
+        };
+        let Some(definition) = self.type_defs.get(&nominal) else {
+            return;
+        };
+        for field in fields {
+            let Some(index) = definition
+                .field_order
+                .iter()
+                .position(|name| name == field.name.name.as_str())
+            else {
+                continue;
+            };
+            let index = u32::try_from(index).expect("more than u32::MAX record fields");
+            if field.pattern.is_none() {
+                self.scopes
+                    .record_shorthand_label(site, &field.name_span, (nominal, index));
+            } else {
+                self.scopes.record_resolution(
+                    site,
+                    &field.name_span,
+                    super::scope::Resolution::Field(nominal, index),
+                );
+            }
+        }
+    }
+
     /// Publish the declaration the completed call checker selected for its
     /// written callee segment. Runtime and indirect calls have no source
     /// declaration to publish here.
@@ -604,6 +640,7 @@ impl Checker {
         &mut self,
         call_span: &hew_parser::ast::Span,
         callee_span: &hew_parser::ast::Span,
+        args: &[hew_parser::ast::CallArg],
         method_like: bool,
     ) {
         let key = super::types::SpanKey::in_module(call_span, self.current_module_idx);
@@ -620,8 +657,23 @@ impl Checker {
                 }) => Some(target),
                 _ => None,
             })
-            .or_else(|| self.direct_call_targets.get(&key));
+            .or_else(|| self.direct_call_targets.get(&key))
+            .or_else(|| {
+                self.dyn_trait_method_calls
+                    .get(&key)
+                    .map(|call| &call.target)
+            });
         let Some(target) = target else {
+            // A handler call crosses a mailbox, so it has a dispatch rather
+            // than a call target.
+            let Some(handler) = self
+                .actor_method_dispatch
+                .get(&key)
+                .map(super::types::ActorMethodKind::method)
+            else {
+                return;
+            };
+            self.publish_call_member(callee_span, args, super::scope::Resolution::Member(handler));
             return;
         };
         let resolution = match target {
@@ -646,10 +698,47 @@ impl Checker {
             }
             _ => return,
         };
+        self.publish_call_member(callee_span, args, resolution);
+    }
+
+    /// Publish a callee's written segment, and the parameter each argument
+    /// label names.
+    fn publish_call_member(
+        &mut self,
+        callee_span: &hew_parser::ast::Span,
+        args: &[hew_parser::ast::CallArg],
+        resolution: super::scope::Resolution,
+    ) {
         let Some(site) = self.scope_site() else {
             return;
         };
         self.scopes.record_resolution(site, callee_span, resolution);
+        let (super::scope::Resolution::Def(callee) | super::scope::Resolution::Member(callee)) =
+            resolution
+        else {
+            return;
+        };
+        let Some(names) = self
+            .fn_sigs
+            .get(&self.defs.callable(callee))
+            .map(|sig| &sig.param_names)
+        else {
+            return;
+        };
+        let labels: Vec<_> = args
+            .iter()
+            .filter_map(hew_parser::ast::CallArg::label)
+            .filter_map(|(label, span)| {
+                let slot = Self::named_parameter_slot(names, label.name.as_str())?;
+                Some((span.clone(), names[slot].clone()))
+            })
+            .collect();
+        for (span, name) in labels {
+            self.argument_labels.insert(
+                super::types::SpanKey::in_module(&span, self.current_module_idx),
+                (callee, name),
+            );
+        }
     }
 
     /// The program's entry function: the `main` its root module declares.

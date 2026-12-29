@@ -1,0 +1,169 @@
+// How many times an authored `Clone` runs for the items `into_iter` yields.
+// While the cursor is the only holder, an item moves; while another holder is
+// alive, each item taken is a copy, made once, when it is yielded.
+
+type P {
+    n: i64;
+    tags: Vec<i64>;
+}
+
+impl Clone for P {
+    fn clone(self) -> P {
+        println(f"  clone {self.n}");
+        P { n: self.n + 100, tags: self.tags.clone() }
+    }
+}
+
+type Q {
+    n: i64;
+    name: string;
+}
+
+fn five() -> Vec<P> {
+    var v: Vec<P> = Vec.new();
+    for i in 1..6 {
+        v.push(P { n: i, tags: [i] });
+    }
+    v
+}
+
+fn discard(consume v: Vec<P>) {
+    println(f"  discard {v.len()}");
+}
+
+fn next_end() {
+    println("case1 used later, all taken");
+    let a = five();
+    var ca = a.into_iter();
+    var taken_ca = 0;
+    while taken_ca < 5 {
+        var item = ca.next().expect("item");
+        item.tags.push(9);
+        println(f"  got {item.n} tags {item.tags.len()}");
+        taken_ca += 1;
+    }
+    println(f"  source {a.len()} {a[0].n} tags {a[0].tags.len()}");
+    println("case2 used later, two of five taken");
+    let b = five();
+    var cb = b.into_iter();
+    var taken_cb = 0;
+    while taken_cb < 2 {
+        var item = cb.next().expect("item");
+        item.tags.push(9);
+        println(f"  got {item.n} tags {item.tags.len()}");
+        taken_cb += 1;
+    }
+    println(f"  source {b.len()} {b[0].n}");
+    println("case3 not used later");
+    let c = five();
+    var cc = c.into_iter();
+    var taken_cc = 0;
+    while taken_cc < 5 {
+        var item = cc.next().expect("item");
+        item.tags.push(9);
+        println(f"  got {item.n} tags {item.tags.len()}");
+        taken_cc += 1;
+    }
+    println("case4 dropped halfway");
+    let d = five();
+    var cd = d.into_iter();
+    var taken_cd = 0;
+    while taken_cd < 2 {
+        var item = cd.next().expect("item");
+        item.tags.push(9);
+        println(f"  got {item.n} tags {item.tags.len()}");
+        taken_cd += 1;
+    }
+    discard(d);
+    var rest = 0;
+    while rest < 3 {
+        var item = cd.next().expect("item");
+        item.tags.push(9);
+        println(f"  got {item.n} tags {item.tags.len()}");
+        rest += 1;
+    }
+    println("case5 no authored Clone, source used later");
+    let q = [Q { n: 1, name: "one" }, Q { n: 2, name: "two" }];
+    var cq = q.into_iter();
+    var item = cq.next().expect("item");
+    item.name = "changed";
+    println(f"  got {item.n} {item.name}, source {q[0].name} {q[1].name}");
+    println("case6 for over into_iter, source used later");
+    let e = five();
+    for each in e.into_iter() {
+        println(f"  got {each.n}");
+    }
+    println(f"  source {e.len()}");
+}
+
+fn back_end() {
+    println("case1 used later, all taken");
+    let a = five();
+    var ca = a.into_iter();
+    var taken_ca = 0;
+    while taken_ca < 5 {
+        var item = ca.next_back().expect("item");
+        item.tags.push(9);
+        println(f"  got {item.n} tags {item.tags.len()}");
+        taken_ca += 1;
+    }
+    println(f"  source {a.len()} {a[0].n} tags {a[0].tags.len()}");
+    println("case2 used later, two of five taken");
+    let b = five();
+    var cb = b.into_iter();
+    var taken_cb = 0;
+    while taken_cb < 2 {
+        var item = cb.next_back().expect("item");
+        item.tags.push(9);
+        println(f"  got {item.n} tags {item.tags.len()}");
+        taken_cb += 1;
+    }
+    println(f"  source {b.len()} {b[0].n}");
+    println("case3 not used later");
+    let c = five();
+    var cc = c.into_iter();
+    var taken_cc = 0;
+    while taken_cc < 5 {
+        var item = cc.next_back().expect("item");
+        item.tags.push(9);
+        println(f"  got {item.n} tags {item.tags.len()}");
+        taken_cc += 1;
+    }
+    println("case4 dropped halfway");
+    let d = five();
+    var cd = d.into_iter();
+    var taken_cd = 0;
+    while taken_cd < 2 {
+        var item = cd.next_back().expect("item");
+        item.tags.push(9);
+        println(f"  got {item.n} tags {item.tags.len()}");
+        taken_cd += 1;
+    }
+    discard(d);
+    var rest = 0;
+    while rest < 3 {
+        var item = cd.next_back().expect("item");
+        item.tags.push(9);
+        println(f"  got {item.n} tags {item.tags.len()}");
+        rest += 1;
+    }
+    println("case5 no authored Clone, source used later");
+    let q = [Q { n: 1, name: "one" }, Q { n: 2, name: "two" }];
+    var cq = q.into_iter();
+    var item = cq.next_back().expect("item");
+    item.name = "changed";
+    println(f"  got {item.n} {item.name}, source {q[0].name} {q[1].name}");
+    println("case6 for over into_iter, source used later");
+    let e = five();
+    for each in e.into_iter() {
+        println(f"  got {each.n}");
+    }
+    println(f"  source {e.len()}");
+}
+
+fn main() {
+    println("next");
+    next_end();
+    println("next_back");
+    back_end();
+}

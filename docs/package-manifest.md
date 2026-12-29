@@ -174,7 +174,9 @@ manifest that still names `lib` or `kind` in `[native]` is refused with
 Cargo builds the crate with a non-LTO `release-lib` profile. The crate must be
 built by the same rustc release as the Hew runtime, which a
 `rust-toolchain.toml` in the crate pins; a mismatch is refused with
-`E_NATIVE_TOOLCHAIN` before Cargo runs.
+`E_NATIVE_TOOLCHAIN` before Cargo runs. For a package from a registry, select
+the release with the `RUSTUP_TOOLCHAIN` environment variable. Its crate is
+compiled once and used again until the package or the Hew runtime changes.
 
 ### Native prebuilts
 

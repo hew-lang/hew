@@ -70,6 +70,14 @@ impl Builder<'_, '_> {
                                     target.signature.return_ty,
                                     ResolvedTy::Unit | ResolvedTy::Never
                                 )
+                                // A consumed receiver that a later argument
+                                // reads moves after it (§12.11), which the
+                                // ordinary argument lowering arranges.
+                                || target.signature.params[0].passing
+                                    == SemParamPassing::Consume
+                                    && args[1..]
+                                        .iter()
+                                        .any(|arg| Self::may_name_variable_of(&args[0], arg))
                             {
                                 break;
                             }
@@ -181,6 +189,224 @@ impl Builder<'_, '_> {
         !moves && Self::stable_argument_read(expr)
     }
 
+    /// Whether every later argument leaves the owner `earlier` reads in
+    /// place until the call is entered, so `earlier` can stay on loan
+    /// instead of being copied first. Each later argument is given with
+    /// whether the call moves it.
+    ///
+    /// A later argument of any shape leaves a local alone when it does not
+    /// name it: a callee reaches a caller's local only through an argument,
+    /// and a closure holds its own copy of what it captures. The copy stays
+    /// for a later argument that names the local, such as `f(v, { v.push(1); 0 })`
+    /// or `f(t, take(t))`, where the two values differ.
+    pub(super) fn later_arguments_leave<'e>(
+        &self,
+        earlier: &HirExpr,
+        later: impl IntoIterator<Item = (&'e HirExpr, bool)>,
+    ) -> Result<bool, SirLoweringError> {
+        let root = self.independent_argument_root(earlier)?;
+        Ok(later.into_iter().all(|(arg, moves)| {
+            Self::stable_later_argument(arg, moves)
+                || root.is_some_and(|binding| !Self::may_name_binding(arg, binding))
+        }))
+    }
+
+    /// The local or parameter an argument reads through a field chain, when
+    /// only an expression naming it can change it. Actor state, captures and
+    /// loans into another owner can change through calls that never name the
+    /// binding, so they have no such root.
+    fn independent_argument_root(
+        &self,
+        expr: &HirExpr,
+    ) -> Result<Option<hew_hir::BindingId>, SirLoweringError> {
+        let mut expr = expr;
+        let binding = loop {
+            match &expr.kind {
+                HirExprKind::FieldAccess { object, .. }
+                | HirExprKind::TupleIndex { tuple: object, .. }
+                | HirExprKind::SubsumedValue { source: object } => expr = object,
+                HirExprKind::BindingRef {
+                    resolved: ResolvedRef::Binding(binding),
+                    ..
+                } => break *binding,
+                _ => return Ok(None),
+            }
+        };
+        let independent = match self.binding_target(binding)? {
+            BindingTarget::Place(place) => self
+                .places
+                .get(place.0 as usize)
+                .is_some_and(|place| place.origin == PlaceOrigin::Local),
+            BindingTarget::Value(value) => {
+                self.value_own_kind(value) == Some(OwnKind::Owned)
+                    || self.params.iter().any(|param| param.value == value)
+            }
+        };
+        Ok(independent.then_some(binding))
+    }
+
+    /// Whether `expr` may name `binding`. Only plain value forms are looked
+    /// into; any other form is assumed to name it.
+    fn may_name_binding(expr: &HirExpr, binding: hew_hir::BindingId) -> bool {
+        Self::may_use_binding(expr, binding, false)
+    }
+
+    /// Whether `expr` may change `binding`: a plain read of it does not, and
+    /// any form not looked into is assumed to.
+    pub(super) fn may_change_binding(expr: &HirExpr, binding: hew_hir::BindingId) -> bool {
+        Self::may_use_binding(expr, binding, true)
+    }
+
+    /// With `changes`, a plain read of the binding does not count, while
+    /// a move of it does, and so does a method on it that may update its
+    /// receiver: a `var self` method, or a builtin collection method such as
+    /// `push` or `pop`.
+    fn may_use_binding(expr: &HirExpr, binding: hew_hir::BindingId, changes: bool) -> bool {
+        hew_parser::stack::ensure_sufficient_stack(|| {
+            let names = |expr: &HirExpr| Self::may_use_binding(expr, binding, changes);
+            match &expr.kind {
+                HirExprKind::Literal(_) | HirExprKind::RegexLiteralRef { .. } => false,
+                HirExprKind::BindingRef { resolved, .. } => {
+                    *resolved == ResolvedRef::Binding(binding)
+                        && (!changes || expr.intent == IntentKind::Consume)
+                }
+                HirExprKind::VarSelfMethodCall { receiver, .. }
+                    if changes && Self::may_use_binding(receiver, binding, false) =>
+                {
+                    true
+                }
+                HirExprKind::ResolvedImplCall {
+                    receiver,
+                    target_family,
+                    ..
+                } if changes
+                    && Self::may_use_binding(receiver, binding, false)
+                    && Self::may_update_receiver(target_family.runtime_family()) =>
+                {
+                    true
+                }
+                HirExprKind::Call { target, args, .. }
+                    if changes
+                        && args
+                            .first()
+                            .is_some_and(|receiver| Self::may_use_binding(receiver, binding, false))
+                        && Self::builtin_may_update_receiver(target) =>
+                {
+                    true
+                }
+                HirExprKind::FieldAccess { object: child, .. }
+                | HirExprKind::TupleIndex { tuple: child, .. }
+                | HirExprKind::SubsumedValue { source: child }
+                | HirExprKind::Unary { operand: child, .. }
+                | HirExprKind::NumericCast { value: child, .. }
+                | HirExprKind::SaturatingWidthCast { value: child, .. }
+                | HirExprKind::TryWidthCast { value: child, .. }
+                | HirExprKind::ArrayRepeat { value: child }
+                | HirExprKind::RecordCloneCall { src: child, .. }
+                | HirExprKind::CallableSpecialize { source: child, .. } => names(child),
+                HirExprKind::Index { container, index }
+                | HirExprKind::BorrowedIndex { container, index } => {
+                    names(container) || names(index)
+                }
+                HirExprKind::Binary { first, steps } => {
+                    HirExprKind::binary_operands(first, steps).any(names)
+                }
+                HirExprKind::TupleLiteral { elements } | HirExprKind::ArrayLiteral { elements } => {
+                    elements.iter().any(names)
+                }
+                HirExprKind::Call {
+                    callee: receiver,
+                    args,
+                    ..
+                }
+                | HirExprKind::CallDynMethod { receiver, args, .. }
+                | HirExprKind::VarSelfMethodCall { receiver, args, .. }
+                | HirExprKind::ResolvedImplCall { receiver, args, .. } => {
+                    names(receiver) || args.iter().any(names)
+                }
+                HirExprKind::CallTraitMethodStatic { receiver, args, .. } => {
+                    matches!(receiver, hew_hir::StaticTraitSelf::Receiver(receiver) if names(receiver))
+                        || args.iter().any(names)
+                }
+                HirExprKind::StructInit { fields, base, .. } => {
+                    fields.iter().any(|(_, value)| names(value))
+                        || base.as_deref().is_some_and(names)
+                }
+                HirExprKind::Interpolation { segments } => segments.iter().any(|segment| {
+                    matches!(segment, hew_hir::HirInterpolationSegment::Append { value, .. } if names(value))
+                }),
+                _ => true,
+            }
+        })
+    }
+
+    /// Whether a call to a builtin operation may update its first argument,
+    /// the receiver of a method such as `v.pop()`.
+    fn builtin_may_update_receiver(target: &CallTarget) -> bool {
+        match target {
+            CallTarget::Runtime(family) | CallTarget::DeclaredRuntime { family, .. } => {
+                Self::may_update_receiver(Some(*family))
+            }
+            CallTarget::Builtin { endpoint } => Self::may_update_receiver(
+                hew_types::RuntimeCallFamily::from_catalog_endpoint(endpoint),
+            ),
+            CallTarget::RuntimeCollection(family) => {
+                Self::may_update_receiver(family.runtime_family())
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a builtin method may update its receiver, the first argument
+    /// of its runtime operation. One with no runtime contract is assumed to.
+    fn may_update_receiver(family: Option<hew_types::RuntimeCallFamily>) -> bool {
+        family
+            .and_then(hew_types::RuntimeCallFamily::semantic_contract)
+            .is_none_or(|contract| {
+                matches!(
+                    contract.result,
+                    hew_types::RuntimeResultEffect::UpdatedReceiver(_)
+                        | hew_types::RuntimeResultEffect::UpdatedReceiverAndValue(_)
+                ) || contract.arguments.first().is_some_and(|receiver| {
+                    receiver.effect == hew_types::RuntimeArgumentEffect::Move
+                })
+            })
+    }
+
+    /// Whether `arg` may name the variable `variable` names.
+    fn may_name_variable_of(variable: &HirExpr, arg: &HirExpr) -> bool {
+        matches!(
+            &variable.kind,
+            HirExprKind::BindingRef {
+                resolved: ResolvedRef::Binding(binding),
+                ..
+            } if Self::may_name_binding(arg, *binding)
+        )
+    }
+
+    /// Whether a consumed receiver variable moves after the arguments, which
+    /// may still read it (§12.11). When an argument may change it, the call
+    /// keeps the value it was given, so the receiver moves first.
+    fn receiver_moves_last<'e>(
+        &self,
+        receiver: &HirExpr,
+        args: impl IntoIterator<Item = &'e HirExpr>,
+    ) -> Result<bool, SirLoweringError> {
+        let HirExprKind::BindingRef {
+            resolved: ResolvedRef::Binding(binding),
+            ..
+        } = &receiver.kind
+        else {
+            return Ok(false);
+        };
+        // Actor state or a capture may change through a call that never
+        // names it, so only a variable no other path reaches moves last.
+        Ok(self.independent_argument_root(receiver)? == Some(*binding)
+            && !args
+                .into_iter()
+                .any(|arg| Self::may_change_binding(arg, *binding)))
+    }
+
     fn stable_argument_read_inner(expr: &HirExpr) -> bool {
         match &expr.kind {
             HirExprKind::Literal(_) | HirExprKind::BindingRef { .. } => true,
@@ -287,6 +513,11 @@ impl Builder<'_, '_> {
                 return Ok(Operand { value });
             }
         }
+        if !exclusive {
+            if let Some(family) = self.lent_element_family(expr)? {
+                return self.lower_lent_element(expr, family, loans);
+            }
+        }
         let (object, shape, field) = match &expr.kind {
             HirExprKind::FieldAccess { object, field } => {
                 let (shape, field) = self.aggregate_projection_shape(expr, object, field)?;
@@ -344,6 +575,84 @@ impl Builder<'_, '_> {
         if owning || exclusive {
             loans.push(value);
         }
+        Ok(Operand { value })
+    }
+
+    /// The borrowing read for `a[i]` or `m[k]` read in place from a
+    /// variable's collection, when a copy of the element would show: it
+    /// runs an authored `Clone`, or the element's holders can be counted,
+    /// as an `Rc` inside it is. A field read, or a call that borrows the
+    /// element, copies nothing, so no `Clone` runs and no count rises
+    /// (§3.4.3). Other elements are lent after lowering, where the copy is
+    /// unobservable.
+    fn lent_element_family(
+        &mut self,
+        expr: &HirExpr,
+    ) -> Result<Option<hew_types::RuntimeCallFamily>, SirLoweringError> {
+        use hew_types::runtime_call::{ArrayValueOp, MapValueOp};
+        use hew_types::{BuiltinType, RuntimeCallFamily, VecValueOp};
+        let HirExprKind::Index { container, .. } = &expr.kind else {
+            return Ok(None);
+        };
+        // Only a collection a variable holds: a temporary, such as
+        // `xs.clone()[0]`, is a copy the program wrote.
+        let mut root = container.as_ref();
+        loop {
+            match &root.kind {
+                HirExprKind::FieldAccess { object, .. }
+                | HirExprKind::TupleIndex { tuple: object, .. }
+                | HirExprKind::Index {
+                    container: object, ..
+                } => root = object,
+                HirExprKind::BindingRef { .. } => break,
+                _ => return Ok(None),
+            }
+        }
+        let family = match self.ty(&container.ty) {
+            ResolvedTy::Array(..) => RuntimeCallFamily::Array(ArrayValueOp::IndexBorrow),
+            ty => match collection_type_arguments(&ty) {
+                Some((BuiltinType::Vec, _)) => RuntimeCallFamily::Vector(VecValueOp::IndexBorrow),
+                Some((BuiltinType::HashMap, _)) => RuntimeCallFamily::Map(MapValueOp::IndexBorrow),
+                _ => return Ok(None),
+            },
+        };
+        let ty = self.ty(&expr.ty);
+        self.service.require_type_facts(&ty)?;
+        let counted = !crate::ownership::holders_are_silent(
+            self.service.checked_facts.rows()[&TypeInstanceKey(ty.clone())].class,
+        );
+        Ok((counted || self.service.copy_reaches_authored_clone(&ty, &|| false)).then_some(family))
+    }
+
+    /// Borrow the element `expr` names. The loan and the collection's loan
+    /// end with the caller's `loans`.
+    fn lower_lent_element(
+        &mut self,
+        expr: &HirExpr,
+        family: hew_types::RuntimeCallFamily,
+        loans: &mut Vec<ValueId>,
+    ) -> Result<Operand, SirLoweringError> {
+        let HirExprKind::Index { container, index } = &expr.kind else {
+            return Err("element loan requires an index read".into());
+        };
+        let floor = self.scope_loans.len();
+        let walk = self
+            .walk_collection(index)
+            .map(|collection| (0, collection));
+        let value = self
+            .lower_runtime_operation_with(
+                expr,
+                family,
+                (&[container.as_ref(), index.as_ref()], &[]),
+                true,
+                walk.as_slice(),
+            )?
+            .ok_or_else(|| SirLoweringError::from("element loan must produce a value"))?;
+        // The loans end with the caller's, and any failure before then ends
+        // them as live loans.
+        let held = self.scope_loans.split_off(floor);
+        self.live_loans.extend(held.iter().copied());
+        loans.extend(held);
         Ok(Operand { value })
     }
 
@@ -530,9 +839,8 @@ impl Builder<'_, '_> {
         let argument_loan_depth = self.argument_receiver_loans.len();
         for (index, arg) in args.iter().enumerate() {
             let loan_floor = loans.len();
-            let stable_tail = args[index + 1..]
-                .iter()
-                .all(|arg| Self::stable_argument_read(arg));
+            let stable_tail =
+                self.later_arguments_leave(arg, args[index + 1..].iter().map(|arg| (*arg, false)))?;
             let operand = self.lower_call_read(arg, &mut loans, stable_tail, true)?;
             lowered_args.push(crate::BoundaryOperand {
                 operand,
@@ -1165,15 +1473,24 @@ impl Builder<'_, '_> {
         } else {
             // Consuming an indexed value takes an ordinary owned read. A
             // cloneable element leaves the collection intact, and a loan
-            // cannot cross this boundary as an owner.
-            let value = if decision == crate::BoundaryDecision::Move {
-                self.lower_consuming_value(receiver)?
+            // cannot cross this boundary as an owner. A consumed variable
+            // moves after the arguments, which may still read it (§12.11).
+            if decision == crate::BoundaryDecision::Move
+                && self.receiver_moves_last(receiver, args)?
+            {
+                let arguments =
+                    self.lower_user_arguments(args, evaluation_order, &dispatch.params, loans)?;
+                (self.lower_consuming_value(receiver)?, arguments)
             } else {
-                self.lower_place_read(receiver, loans, mutable)?.value
-            };
-            let arguments =
-                self.lower_user_arguments(args, evaluation_order, &dispatch.params, loans)?;
-            (value, arguments)
+                let value = if decision == crate::BoundaryDecision::Move {
+                    self.lower_consuming_value(receiver)?
+                } else {
+                    self.lower_place_read(receiver, loans, mutable)?.value
+                };
+                let arguments =
+                    self.lower_user_arguments(args, evaluation_order, &dispatch.params, loans)?;
+                (value, arguments)
+            }
         };
         Ok((
             crate::BoundaryOperand {
@@ -1677,6 +1994,35 @@ impl Builder<'_, '_> {
         self.lower_static_trait_call_in_scope(expr, value_required, None, &mut Vec::new())
     }
 
+    /// The order a static trait call evaluates its receiver and arguments
+    /// in. A receiver variable that the call consumes moves after the
+    /// arguments, which may still read it (§12.11).
+    fn static_receiver_order(
+        &self,
+        arguments: &[HirExpr],
+        receiver_offset: usize,
+        receiver_passing: Option<SemParamPassing>,
+        evaluation_order: &[usize],
+    ) -> Result<Vec<usize>, SirLoweringError> {
+        let receiver_moves_last = receiver_offset == 1
+            && receiver_passing == Some(SemParamPassing::Consume)
+            && self.receiver_moves_last(&arguments[0], &arguments[1..])?;
+        if receiver_moves_last {
+            let tail: Vec<usize> = if evaluation_order.is_empty() {
+                (1..arguments.len()).collect()
+            } else {
+                evaluation_order.iter().map(|index| index + 1).collect()
+            };
+            Ok(tail.into_iter().chain(std::iter::once(0)).collect())
+        } else if evaluation_order.is_empty() || receiver_offset == 0 {
+            Ok(evaluation_order.to_vec())
+        } else {
+            Ok(std::iter::once(0)
+                .chain(evaluation_order.iter().map(|index| index + 1))
+                .collect())
+        }
+    }
+
     fn lower_static_trait_call_in_scope(
         &mut self,
         expr: &HirExpr,
@@ -1742,13 +2088,12 @@ impl Builder<'_, '_> {
             ).into());
         }
         let mut loans = Vec::new();
-        let evaluation_order = if evaluation_order.is_empty() || receiver_offset == 0 {
-            evaluation_order.clone()
-        } else {
-            std::iter::once(0)
-                .chain(evaluation_order.iter().map(|index| index + 1))
-                .collect()
-        };
+        let evaluation_order = self.static_receiver_order(
+            &arguments,
+            receiver_offset,
+            signature.params.first().map(|param| param.passing),
+            evaluation_order,
+        )?;
         let lowered_args = self.lower_user_arguments(
             &arguments,
             &evaluation_order,
@@ -1911,17 +2256,43 @@ impl Builder<'_, '_> {
         }
         let receiver_loan_depth = self.argument_receiver_loans.len();
         self.argument_receiver_loans.extend(loans.iter().copied());
-        let order = evaluation_sequence(evaluation_order, args.len());
+        let mut order = evaluation_sequence(evaluation_order, args.len());
+        // A variable the call consumes moves after the arguments that read
+        // it (§12.11), whether `consume` is declared or inferred.
+        let mut moved_last = Vec::new();
+        let others = |index: usize| {
+            args.iter()
+                .enumerate()
+                .filter(move |(other, _)| *other != index)
+                .map(|(_, arg)| arg)
+        };
+        let movable = (0..args.len())
+            .map(|index| self.receiver_moves_last(&args[index], others(index)))
+            .collect::<Result<Vec<_>, _>>()?;
+        order.retain(|&index| {
+            let last = params[index].passing == SemParamPassing::Consume
+                && prelowered.is_none_or(|(slot, _)| slot != index)
+                && movable[index]
+                && others(index).any(|arg| Self::may_name_variable_of(&args[index], arg));
+            if last {
+                moved_last.push(index);
+            }
+            !last
+        });
+        order.extend(moved_last);
         let mut lowered_args = vec![None; args.len()];
         for (position, &index) in order.iter().enumerate() {
             let (arg, expected) = (&args[index], &params[index]);
             let loan_floor = loans.len();
-            let stable_tail = order[position + 1..].iter().all(|&later| {
-                Self::stable_later_argument(
-                    &args[later],
-                    params[later].passing == SemParamPassing::Consume,
-                )
-            });
+            let stable_tail = self.later_arguments_leave(
+                arg,
+                order[position + 1..].iter().map(|&later| {
+                    (
+                        &args[later],
+                        params[later].passing == SemParamPassing::Consume,
+                    )
+                }),
+            )?;
             let operand = if let Some((_, value)) = prelowered.filter(|(slot, _)| *slot == index) {
                 if self.value_ty(value).as_ref() != Some(&expected.ty) {
                     return Err("prelowered argument differs from its parameter type".into());
@@ -2838,13 +3209,16 @@ impl Builder<'_, '_> {
             (0..argument_count).map(|_| None).collect();
         for (position, &index) in sequence.iter().enumerate() {
             let effect = effects[index];
-            let later = || {
-                sequence[position + 1..]
-                    .iter()
-                    .filter_map(|&later| Some((args.get(later)?, effects[later])))
-                    .all(|(arg, effect)| {
-                        Self::stable_later_argument(arg, effect == RuntimeArgumentEffect::Move)
-                    })
+            let later = |builder: &Self, earlier: &HirExpr| {
+                builder.later_arguments_leave(
+                    earlier,
+                    sequence[position + 1..].iter().filter_map(|&later| {
+                        Some((
+                            *args.get(later)?,
+                            effects[later] == RuntimeArgumentEffect::Move,
+                        ))
+                    }),
+                )
             };
             if let Some(&(_, value)) = prelowered.iter().find(|(at, _)| *at == index) {
                 let decision = match effect {
@@ -2869,7 +3243,7 @@ impl Builder<'_, '_> {
                 match effect {
                     RuntimeArgumentEffect::Value => unreachable!("value ingress was resolved"),
                     RuntimeArgumentEffect::Borrow => {
-                        let stable_tail = later();
+                        let stable_tail = later(self, arg)?;
                         let operand =
                             self.lower_call_read(arg, &mut loans, stable_tail, read_only)?;
                         (operand.value, crate::BoundaryDecision::Borrow)
@@ -2879,7 +3253,7 @@ impl Builder<'_, '_> {
                             &parameter_types[index],
                             self.service.checked_facts.rows(),
                         )? == OwnKind::None;
-                        let stable_tail = later();
+                        let stable_tail = later(self, arg)?;
                         let operand = self.lower_call_read(
                             arg,
                             &mut loans,
@@ -3683,12 +4057,15 @@ impl Builder<'_, '_> {
             let value = if *decision == crate::BoundaryDecision::Move {
                 self.lower_consuming_value(arg)?
             } else {
-                let stable_tail = order[position + 1..].iter().all(|&later| {
-                    Self::stable_later_argument(
-                        &args[later],
-                        decisions[later] == crate::BoundaryDecision::Move,
-                    )
-                });
+                let stable_tail = self.later_arguments_leave(
+                    arg,
+                    order[position + 1..].iter().map(|&later| {
+                        (
+                            &args[later],
+                            decisions[later] == crate::BoundaryDecision::Move,
+                        )
+                    }),
+                )?;
                 self.lower_call_read(arg, &mut loans, stable_tail, read_only)?
                     .value
             };

@@ -108,6 +108,15 @@ pub(crate) fn initialize(
     server: &HewLanguageServer,
     params: &InitializeParams,
 ) -> Result<InitializeResult> {
+    server.progress.supported.store(
+        params
+            .capabilities
+            .window
+            .as_ref()
+            .and_then(|window| window.work_done_progress)
+            .unwrap_or(false),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     if let Ok(mut supported) = server.watched_files_supported.write() {
         *supported = params
             .capabilities

@@ -11,6 +11,8 @@ use hew_types::{ResolvedTy, RuntimeCallFamily, WritableIndex};
 struct IndexedStep {
     expression: HirExpr,
     index: ValueId,
+    /// Loans of a key with no copy, which end once its slot is open.
+    key_loans: Vec<ValueId>,
     storage: WritableIndex,
     leaf_ty: ResolvedTy,
     projections: Vec<AggregateSelection>,
@@ -94,10 +96,26 @@ impl Builder<'_, '_> {
             .ok_or(SirLoweringError::from(
                 "indexed writable path lacks its checked storage protocol",
             ))?;
-        let index = self.lower_expr(index)?;
+        // The slot lookup only borrows its key. A key with no copy, such as
+        // a resource held in a variable, stays on loan until its slot is
+        // open rather than being copied.
+        let index_ty = self.ty(&index.ty);
+        self.service.require_type_facts(&index_ty)?;
+        let mut key_loans = Vec::new();
+        let index = if self.service.checked_facts.rows()[&hew_types::TypeInstanceKey(index_ty)]
+            .clone
+            == hew_types::CloneKind::None
+        {
+            let key = self.lower_borrowed_read(index, &mut key_loans)?.value;
+            self.scope_loans.extend(key_loans.iter().copied());
+            key
+        } else {
+            self.lower_expr(index)?
+        };
         path.steps.push(IndexedStep {
             expression: root.clone(),
             index,
+            key_loans,
             storage,
             leaf_ty: self.ty(&target.ty),
             projections,
@@ -164,11 +182,14 @@ impl Builder<'_, '_> {
             frames: Vec::with_capacity(path.steps.len()),
         };
         for step in path.steps {
+            let key_loans = step.key_loans.clone();
             // A failing open has not extracted anything. Refill just its
             // ancestors with the input receiver that the failure preserves.
             let (leaf, frame) = self.with_slot_recovery(container, &writeback, |builder| {
                 builder.open_index(step, container, provenance)
             })?;
+            self.scope_loans.retain(|loan| !key_loans.contains(loan));
+            self.end_call_loans(&key_loans)?;
             writeback.frames.push(frame);
             container = leaf;
         }

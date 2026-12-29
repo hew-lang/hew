@@ -1157,7 +1157,9 @@ fn node_stop_waits_for_a_dial_in_flight_before_freeing_the_node_transport() {
 }
 
 /// Releases and resets test hooks however the test ends.
-struct HookReset<'a>(&'a [&'static std::sync::LazyLock<crate::hew_node::inbound::TestGate>]);
+pub(super) struct HookReset<'a>(
+    pub(super) &'a [&'static std::sync::LazyLock<crate::hew_node::inbound::TestGate>],
+);
 
 impl Drop for HookReset<'_> {
     fn drop(&mut self) {
@@ -1176,14 +1178,8 @@ fn a_dial_reaches_the_transport_only_while_the_node_runs() {
     let bind_addr = CString::new("127.0.0.1:0").unwrap();
     // SAFETY: the C string is valid for the call.
     let node = unsafe { TestNode::new(145, &bind_addr) };
-    // Nothing listens on a port this test just released.
-    let closed = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve a port");
-    let target = CString::new(format!(
-        "127.0.0.1:{}",
-        closed.local_addr().expect("reserved address").port()
-    ))
-    .unwrap();
-    drop(closed);
+    // Nothing listens on port 1.
+    let target = CString::new("127.0.0.1:1").unwrap();
     let not_running = hew_cabi::node::NodeFailure::NotRunning as c_int;
     // SAFETY: the node and target are live for every call.
     unsafe {

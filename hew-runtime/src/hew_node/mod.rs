@@ -232,8 +232,40 @@ impl NodeSlot {
     }
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    static NODE_GUARDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Marks this thread as holding the active-node slot, which it must release
+/// before it writes to a peer.
+#[cfg(debug_assertions)]
+struct HeldNodeGuard;
+
+#[cfg(debug_assertions)]
+impl HeldNodeGuard {
+    fn enter() -> Self {
+        NODE_GUARDS.set(NODE_GUARDS.get() + 1);
+        Self
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for HeldNodeGuard {
+    fn drop(&mut self) {
+        NODE_GUARDS.set(NODE_GUARDS.get() - 1);
+    }
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn holds_node_guard() -> bool {
+    NODE_GUARDS.get() != 0
+}
+
 /// Run `f` with read access to the current runtime's active-node slot.
 fn with_current_node_read<R>(f: impl FnOnce(&usize) -> R) -> R {
+    #[cfg(debug_assertions)]
+    let _held = HeldNodeGuard::enter();
     match crate::runtime::rt_current_opt() {
         Some(rt) => rt.node.current.read_access(f),
         None => f(&0),
@@ -315,6 +347,8 @@ pub(crate) fn observe_metric(name: &str) -> Option<u64> {
 
 /// Run `f` with write access to the current runtime's active-node slot.
 fn with_current_node<R>(f: impl FnOnce(&mut usize) -> R) -> R {
+    #[cfg(debug_assertions)]
+    let _held = HeldNodeGuard::enter();
     crate::runtime::rt_current().node.current.access(f)
 }
 
@@ -553,6 +587,9 @@ pub(crate) struct PendingReply {
     connection: ConnectionKey,
     request_id: u64,
     kind: PendingReplyKind,
+    /// Whether the request's write has begun. Set under the table's lock, and
+    /// only while the entry is registered.
+    sent: AtomicBool,
     outcome: Mutex<Option<ReplyOutcome>>,
     cond: Condvar,
     /// The readiness target of a native coroutine call. Completion wakes it
@@ -592,6 +629,7 @@ impl ReplyRoutingTable {
             connection,
             request_id: id,
             kind,
+            sent: AtomicBool::new(!matches!(kind, PendingReplyKind::Ask(_))),
             outcome: Mutex::new(None),
             cond: Condvar::new(),
             waker,
@@ -607,7 +645,9 @@ impl ReplyRoutingTable {
     /// Allocate a new request ID and register a blocking pending ask reply.
     #[cfg(test)]
     fn register(&self, connection: ConnectionKey) -> (u64, Arc<PendingReply>) {
-        self.register_with_waker(connection, None, PendingReplyKind::Ask(0))
+        let registered = self.register_with_waker(connection, None, PendingReplyKind::Ask(0));
+        registered.1.sent.store(true, Ordering::Relaxed);
+        registered
     }
 
     #[cfg(test)]
@@ -679,11 +719,17 @@ impl ReplyRoutingTable {
         }
     }
 
+    /// Resolve `pending` as failed, or as refused when none of its request
+    /// reached the peer.
     fn fail_pending_with_reason(pending: &PendingReply, ask_error: AskError) {
         Self::complete_pending(
             pending,
             ReplyOutcome {
-                status: ReplyStatus::Failed,
+                status: if pending.sent.load(Ordering::Acquire) {
+                    ReplyStatus::Failed
+                } else {
+                    ReplyStatus::Refused
+                },
                 data: Vec::new(),
                 ask_error,
             },
@@ -763,15 +809,17 @@ impl ReplyRoutingTable {
         self.fail_connection_with_reason(connection, AskError::ConnectionDropped);
     }
 
-    /// Fail every pending reply and wake all blocked waiters.
-    fn fail_all(&self) {
-        let pending = {
-            let mut map = self
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.drain().map(|(_, pending)| pending).collect::<Vec<_>>()
-        };
+    /// Remove every pending reply, so no later answer can complete one.
+    fn take_all(&self) -> Vec<Arc<PendingReply>> {
+        let mut map = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.drain().map(|(_, pending)| pending).collect()
+    }
+
+    /// Fail replies already taken from the table with `ConnectionDropped`.
+    fn fail_taken(pending: Vec<Arc<PendingReply>>) {
         for pending in pending {
             Self::fail_pending(&pending);
         }
@@ -782,6 +830,18 @@ impl ReplyRoutingTable {
     /// arrive through the connection-validated paths.
     fn fail(&self, request_id: u64, ask_error: AskError) -> bool {
         self.resolve_failure(request_id, ask_error, ReplyStatus::Failed)
+    }
+
+    /// Mark a registered request as leaving this node. A request that is no
+    /// longer registered must not be sent.
+    fn begin_send(&self, request_id: u64) -> bool {
+        self.pending
+            .lock_or_recover()
+            .get(&request_id)
+            .is_some_and(|pending| {
+                pending.sent.store(true, Ordering::Release);
+                true
+            })
     }
 
     /// Refuse a job whose request bytes have not been published to the peer.
@@ -1783,12 +1843,17 @@ extern "C" fn node_membership_callback(node_id: u16, event: u8, user_data: *mut 
     // Fail service waits for its buried peer session through the same owner.
     // SAFETY: membership callback dispatch pins this node and its manager.
     if let Some(manager) = unsafe { node.conn_mgr.as_ref() } {
-        manager
-            .service_exports
-            .retire_session(crate::envelope::NodeSessionIdentity {
-                node_id: dead_identity,
-                session_incarnation: session,
-            });
+        let peer = crate::envelope::NodeSessionIdentity {
+            node_id: dead_identity,
+            session_incarnation: session,
+        };
+        if state == cluster::MEMBER_LEFT {
+            manager.service_exports.end_session(peer);
+        } else {
+            // A DEAD member can still refute and keep its grants. They go when
+            // membership retires it.
+            manager.service_exports.retire_session(peer);
+        }
     }
     // SAFETY: registry belongs to the live callback-owning node.
     let registry = unsafe { &*node.registry };
@@ -2213,6 +2278,24 @@ fn announce_leave(node: &HewNode) -> Option<JoinHandle<()>> {
     Some(announcer)
 }
 
+/// Take a stopping node's pending calls under the current-node lock, which
+/// call setup holds while it checks that the node runs and registers, and
+/// fail them once the lock is released, so no waker runs under it. `retire`
+/// runs under the same lock.
+fn sweep_pending_calls(node: *mut HewNode, retire: impl FnOnce(&mut usize)) {
+    let stranded = with_current_node(|guard| {
+        let taken = (*guard == node as usize)
+            .then(reply_table_opt)
+            .flatten()
+            .map(|table| table.take_all());
+        retire(guard);
+        taken
+    });
+    if let Some(stranded) = stranded {
+        ReplyRoutingTable::fail_taken(stranded);
+    }
+}
+
 /// Stop the node runtime.
 ///
 /// # Safety
@@ -2253,30 +2336,41 @@ pub unsafe extern "C" fn hew_node_stop(node: *mut HewNode) -> c_int {
                 // SAFETY: conn_mgr is valid here and remains live until after the drain.
                 unsafe { connection::hew_connmgr_inbound_ask_active(node.conn_mgr) }
             };
+            #[cfg(test)]
+            inbound::NODE_STOP_INBOUND_DRAIN_HOOK.hit();
             drain_inbound_requests(inbound_active_arc.as_ref());
             if !node.conn_mgr.is_null() {
                 // SAFETY: the node still owns its manager. Admission is closed, and
                 // cancellation drops pending request/reply owners without a worker.
                 unsafe { (*node.conn_mgr).inbound_asks.cancel_all() };
             }
+            // The drain let accepted requests finish, and the calls they waited
+            // on take their answers. A peer that learns of the leave refuses
+            // what it has not yet served, so settle this node's pending calls
+            // first: whatever a peer answers from here, the caller sees the
+            // dropped connection. Calls start only while the node runs and
+            // register under the current-node lock, so none registers after the sweep.
+            sweep_pending_calls(node_ptr, |_| {});
             // Replies are flushed; tell peers this node is leaving while their
             // connections still carry frames, so they record LEFT, not a crash.
             let leave = announce_leave(node);
+            #[cfg(test)]
+            inbound::NODE_STOP_AFTER_LEAVE_HOOK.hit();
 
             {
                 // A router still preparing a rejection may outlive the drain
                 // ceiling. This barrier finishes publication before freeing its
                 // manager; later replies observe shutdown without dereferencing it.
-                with_current_node(|guard| {
+                // Setups that a reconnect resumes or an accepted link request
+                // opens do not wait for the node to run; fail any that
+                // registered since the sweep above.
+                sweep_pending_calls(node_ptr, |guard| {
                     if !node.conn_mgr.is_null() {
                         // SAFETY: node owns this connection manager until teardown completes.
                         unsafe { connection::hew_connmgr_mark_stopping(node.conn_mgr) };
                     }
                     if *guard == node_ptr as usize {
                         *guard = 0;
-                        if let Some(table) = reply_table_opt() {
-                            table.fail_all();
-                        }
                     }
                 });
             }

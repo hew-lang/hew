@@ -330,9 +330,10 @@ fn local_listener_failure_rolls_back_the_network_listener_and_preserves_the_file
     let local = unix_uri(&socket);
     let key = directory.path().join("signer");
     let key = key.to_str().unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let bind = format!("tcp://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let bind = format!(
+        "tcp://127.0.0.1:{}",
+        hew_testutil::port::reserve_loopback_port()
+    );
     for listen in [
         &["unix://relative"][..],
         &[local.as_str(), local.as_str()][..],

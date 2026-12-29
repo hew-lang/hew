@@ -465,6 +465,7 @@ stable = [
   "hew_sink_write_string",
   "hew_sleep_ns",
   "hew_sleep_until_ns",
+  "hew_stdin_unread",
   "hew_stream_channel",
   "hew_stream_close",
   "hew_stream_from_file_read",
@@ -515,6 +516,7 @@ stable = [
   "hew_string_is_empty",
   "hew_string_length",
   "hew_string_lines",
+  "hew_string_parse_float",
   "hew_string_push",
   "hew_string_repeat",
   "hew_string_replace",
@@ -1071,6 +1073,7 @@ non-declarable = [
   "hew_de_char",
   "hew_de_duplicate",
   "hew_de_error_reader",
+  "hew_de_f32",
   "hew_de_f64",
   "hew_de_failed",
   "hew_de_free",
@@ -2154,6 +2157,13 @@ discharge-depth = "none"
 
 # stdio — hew-runtime/src/stdio.rs. write/write_err read their C-string operand
 # only. Standard input is the waiting hew_async_stdin_read_line operation.
+[[ownership.contracts]]
+symbol = "hew_stdin_unread"
+result = "none"
+params = ["borrow"]
+release-symbol = ""
+discharge-depth = "none"
+
 [[ownership.contracts]]
 symbol = "hew_io_watch_readable"
 result = "fresh"
@@ -6670,6 +6680,13 @@ symbol = "hew_node_snapshot_free"
 result = "none"
 params = ["consume"]
 resource-param-types = ["std.net.cluster.NativeSnapshot"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_string_parse_float"
+result = "none"
+params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 

@@ -1062,7 +1062,7 @@ jobs:
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
           release: "15.1"
-          # Match the amd64 qualification guest for the compiler link.
+          # Leave 2 GiB for the runner and QEMU.
           mem: 14336
           prepare: |
             # Bound the ZFS cache before populating it with packages.
@@ -1834,8 +1834,8 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────────
   # Homebrew — hew-lang/homebrew-hew's update-formula.yml downloads the
-  # published archives. Formula/hew.rb tracks every release (prereleases
-  # included); Formula/hew-stable.rb tracks final releases only.
+  # published archives. A prerelease updates Formula/hew-next.rb only; a final
+  # release also updates Formula/hew.rb and Formula/hew-stable.rb.
   # ─────────────────────────────────────────────────────────────────────────
   publish-homebrew:
     needs: [validate, github-release, release-assets]

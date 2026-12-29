@@ -1,0 +1,12 @@
+import "orders/records.hew" as orders;
+import "audit/records.hew" as audit;
+
+#[wire]
+type Both {
+    order: orders.Event @1;
+    audit: audit.Event @2;
+}
+
+const BOTH: MetaKey<Both> = MetaKey.new();
+
+fn main() {}

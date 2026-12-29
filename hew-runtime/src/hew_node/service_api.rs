@@ -240,6 +240,7 @@ pub unsafe extern "C" fn hew_service_acquire_new(
             msg_type: 0,
             reply_size: std::mem::size_of::<*mut c_void>(),
             failure: None,
+            blocked: None,
         }));
     }
     // SAFETY: all three borrows are generated from live source/descriptor values.
@@ -303,6 +304,7 @@ pub unsafe extern "C" fn hew_service_acquire_new(
         msg_type: 0,
         reply_size: std::mem::size_of::<*mut c_void>(),
         failure: None,
+        blocked: None,
     }))
 }
 
@@ -352,6 +354,7 @@ fn start_export(
     let table = Arc::clone(&crate::runtime::rt_current().node.tables().reply_table);
     let completion_table = Arc::clone(&table);
     claim.submit(
+        bytes.len(),
         move || {
             table
                 .pending
@@ -493,7 +496,8 @@ pub(crate) unsafe fn start_imported_actor_call(
             Ok(target)
         }
     });
-    // SAFETY: encoding is synchronous and the source retains its wrapper.
+    // SAFETY: the source retains its wrapper until this operation is freed,
+    // which covers a request that is encoded once its connection has room.
     unsafe {
         let (request, request_size, delivery) = envelope.as_ref().map_or_else(
             || {

@@ -4,7 +4,8 @@
 //! yet returned. A line read takes one line from it, filling it first when it
 //! holds no complete line. A line handed to an operation that ends without
 //! its result being taken goes back to the front of the buffer, so a cancelled
-//! read loses nothing it consumed.
+//! read loses nothing it consumed, and `hew_stdin_unread` returns lines a
+//! caller took but could not use.
 //!
 //! On Unix the waiting task's worker reads descriptor 0 only after a
 //! zero-timeout `poll` reports it readable, and otherwise waits on the stdin
@@ -25,12 +26,35 @@ use crate::wake::HewWaker;
 #[derive(Default)]
 struct Buffer {
     data: Vec<u8>,
+    /// How much of `data` holds no newline, so a long line is scanned once.
+    scanned: usize,
     eof: bool,
     error: Option<io::Error>,
 }
 
+impl Buffer {
+    /// The end of the first line in `data`, its newline included.
+    fn line_end(&mut self) -> Option<usize> {
+        let end = self.data[self.scanned..]
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map(|at| self.scanned + at + 1);
+        if end.is_none() {
+            self.scanned = self.data.len();
+        }
+        end
+    }
+
+    /// Put `bytes` back in front of what has not been read.
+    fn unread(&mut self, bytes: impl IntoIterator<Item = u8>) {
+        self.data.splice(0..0, bytes);
+        self.scanned = 0;
+    }
+}
+
 static STDIN: Mutex<Buffer> = Mutex::new(Buffer {
     data: Vec::new(),
+    scanned: 0,
     eof: false,
     error: None,
 });
@@ -63,8 +87,7 @@ impl Line {
 impl Drop for Line {
     fn drop(&mut self) {
         if let Some(bytes) = self.0.take().filter(|bytes| !bytes.is_empty()) {
-            let mut buffer = STDIN.lock_or_recover();
-            buffer.data.splice(0..0, bytes);
+            STDIN.lock_or_recover().unread(bytes);
         }
     }
 }
@@ -79,10 +102,46 @@ fn line(bytes: Vec<u8>) -> IoValue {
 /// without waiting. End of input is reported once per read that meets it, so
 /// a terminal can deliver more input after an end-of-file keystroke.
 #[cfg(unix)]
-fn attempt(buffer: &mut Buffer) -> Option<Result<IoValue, IoFailure>> {
+fn attempt(buffer: &mut Buffer, operation: &HewAsyncIo) -> Option<Result<IoValue, IoFailure>> {
+    attempt_with(buffer, fill, || {
+        if operation.cap.expired() {
+            Interrupt::TimedOut
+        } else if operation.is_pending() {
+            Interrupt::None
+        } else {
+            Interrupt::Ended
+        }
+    })
+}
+
+/// Why a read stops taking input that is ready.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum Interrupt {
+    None,
+    /// Cancellation or shutdown completed the operation.
+    Ended,
+    /// The read's deadline passed.
+    TimedOut,
+}
+
+/// Read until a line ends, input would wait, or the operation is interrupted.
+/// Input that stays readable without a newline cannot outlast the deadline,
+/// a cancellation or shutdown; what was read stays for the next read.
+#[cfg(unix)]
+fn attempt_with(
+    buffer: &mut Buffer,
+    mut fill: impl FnMut(&mut Buffer) -> io::Result<bool>,
+    mut interrupt: impl FnMut() -> Interrupt,
+) -> Option<Result<IoValue, IoFailure>> {
     loop {
         if let Some(result) = take_buffered(buffer) {
             return Some(result);
+        }
+        match interrupt() {
+            Interrupt::None => {}
+            Interrupt::Ended => return None,
+            Interrupt::TimedOut => return Some(Err(IoFailure::timed_out())),
         }
         match fill(buffer) {
             Ok(true) => {}
@@ -170,19 +229,21 @@ fn wait_wasi_stdin(cap: crate::request_deadline::RequestDeadline) -> io::Result<
 /// Windows fills the buffer from a reader thread, so a read only takes what
 /// is already there.
 #[cfg(windows)]
-fn attempt(buffer: &mut Buffer) -> Option<Result<IoValue, IoFailure>> {
+fn attempt(buffer: &mut Buffer, _operation: &HewAsyncIo) -> Option<Result<IoValue, IoFailure>> {
     take_buffered(buffer)
 }
 
 /// A line, end of input or error the buffer already holds.
 fn take_buffered(buffer: &mut Buffer) -> Option<Result<IoValue, IoFailure>> {
-    if let Some(end) = buffer.data.iter().position(|&byte| byte == b'\n') {
-        let bytes = buffer.data.drain(..=end).collect();
+    if let Some(end) = buffer.line_end() {
+        let bytes = buffer.data.drain(..end).collect();
+        buffer.scanned = 0;
         return Some(Ok(line(bytes)));
     }
     if buffer.eof || buffer.error.is_some() {
         if !buffer.data.is_empty() {
             let bytes = std::mem::take(&mut buffer.data);
+            buffer.scanned = 0;
             return Some(Ok(line(bytes)));
         }
         if let Some(error) = buffer.error.take() {
@@ -293,7 +354,7 @@ fn reader_loop() {
     loop {
         {
             let mut buffer = STDIN.lock_or_recover();
-            while (buffer.data.len() >= BUFFER_LIMIT && buffer.data.contains(&b'\n'))
+            while (buffer.data.len() >= BUFFER_LIMIT && buffer.line_end().is_some())
                 || buffer.eof
                 || buffer.error.is_some()
             {
@@ -338,7 +399,7 @@ mod native_stdin {
         if !slot.take_turn(operation) {
             return;
         }
-        let result = match attempt(&mut buffer) {
+        let result = match attempt(&mut buffer, operation) {
             Some(result) => result,
             None => match slot.wait(Direction::Read, operation) {
                 Ok(_) => return,
@@ -385,15 +446,77 @@ pub unsafe extern "C" fn hew_async_stdin_read_line(waker: *const HewWaker) -> *c
     unsafe { crate::platform::host_io::start_stdin_read_line(waker) }
 }
 
+/// Put `data` back at the front of standard input, ahead of anything not yet
+/// read, so the next read returns it first. `std.io.read_all` hands back the
+/// lines it took when a deadline or cancellation stops it partway.
+///
+/// # Safety
+/// `data` is a live managed byte carrier, borrowed for the call.
+#[no_mangle]
+pub unsafe extern "C" fn hew_stdin_unread(data: *const crate::bytes::BytesTriple) {
+    // SAFETY: the caller lends a live carrier.
+    let bytes = unsafe { crate::codec::bytes_of(data) };
+    if !bytes.is_empty() {
+        STDIN.lock_or_recover().unread(bytes.iter().copied());
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::reactor::report_stdin_ready();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn take_line(buffer: &mut Buffer) -> Line {
-        match attempt(buffer) {
+        match take_buffered(buffer) {
             Some(Ok(IoValue::StdinLine(line))) => line,
             _ => panic!("a buffered line is ready"),
         }
+    }
+
+    /// Input that is always readable and never ends a line holds a read only
+    /// until its deadline: the deadline passing after the third read times
+    /// the read out, and the bytes stay for the next read.
+    #[cfg(unix)]
+    #[test]
+    fn endless_input_without_a_newline_ends_at_the_deadline() {
+        let mut buffer = Buffer::default();
+        let mut reads = 0;
+        let endless = |buffer: &mut Buffer| {
+            buffer.data.resize(buffer.data.len() + READ_CHUNK, b'x');
+            Ok(true)
+        };
+        let deadline = || {
+            reads += 1;
+            if reads > 3 {
+                Interrupt::TimedOut
+            } else {
+                Interrupt::None
+            }
+        };
+        match attempt_with(&mut buffer, endless, deadline) {
+            Some(Err(failure)) => {
+                assert_eq!(failure.kind, crate::stream_error::IO_ERROR_KIND_TIMED_OUT);
+            }
+            _ => panic!("the read times out"),
+        }
+        assert_eq!(buffer.data.len(), 3 * READ_CHUNK);
+        assert_eq!(buffer.scanned, 3 * READ_CHUNK, "each byte is scanned once");
+        // Cancellation ends a read the same way, without a result of its own.
+        assert!(attempt_with(&mut buffer, endless, || Interrupt::Ended).is_none());
+        let newline = |buffer: &mut Buffer| {
+            buffer.data.extend_from_slice(b"end\n");
+            Ok(true)
+        };
+        match attempt_with(&mut buffer, newline, || Interrupt::None) {
+            Some(Ok(IoValue::StdinLine(mut line))) => {
+                assert_eq!(line.bytes().len(), 3 * READ_CHUNK + 4);
+                assert!(line.bytes().ends_with(b"xend\n"));
+                line.consume();
+            }
+            _ => panic!("the line completes"),
+        }
+        assert!(buffer.data.is_empty());
     }
 
     #[test]

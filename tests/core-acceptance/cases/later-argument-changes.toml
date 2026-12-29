@@ -1,0 +1,52 @@
+[[case]]
+id = "later-argument-changes"
+intent = "A later argument that changes an earlier argument's variable by any route leaves the earlier argument with the value it read."
+source = "cases/later-argument-changes.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+closure old 1 then old
+generator old 1
+assign old 1 then new
+compound old 1 then older
+var self 0 1 then 1
+swap a 1 then b
+push through index 1 1 then 2
+match arm old 1 then new
+nested block old 1 then new
+moved later old 3
+defer old 1
+after defer deferred
+actor field old 1
+actor await old 2
+yield inner
+yield old 1
+yield changed
+returned old
+old 1 then new
+old 0 then new0
+consume pop 3/3
+consume remove 3/1
+consume arith 3/3
+consume clear 3
+consume push 3
+consume map remove 1/1
+consume set insert 0/true
+consume field pop 2/2
+clone 1
+clone 2
+consume authored pop 2/102
+consume var self 1/2
+consume receiver 5/6
+consume receiver field 3/3
+consume trait 3/3
+consume generic 3/3
+stash 3
+inferred 3 2
+stash 3
+reassign 3
+"""
+exit = 0

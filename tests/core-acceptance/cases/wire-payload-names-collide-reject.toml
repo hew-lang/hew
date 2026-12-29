@@ -1,0 +1,13 @@
+[[case]]
+id = "wire-payload-names-collide-reject"
+intent = "A service contract names each payload by its declaration name, so one that reaches `orders.Event` and `audit.Event` is refused instead of renaming the payload an existing client uses."
+source = "fixtures/wire-payload-names/collide.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_WIRE_SERVICE_CONTRACT"
+line = 19
+column = 23

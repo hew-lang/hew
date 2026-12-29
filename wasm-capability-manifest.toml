@@ -859,7 +859,7 @@ generate_functions = [
   "std.io.read_all",
   "std.io.scanner.from_stdin",
 ]
-generate_endpoints = ["hew_stdin_read_line"]
+generate_endpoints = ["hew_stdin_read_line", "hew_stdin_unread"]
 label = "Standard input reads"
 checker = "pass"
 runtime = "implemented"
@@ -871,7 +871,7 @@ deterministic_functions = [
   "std.io.read_all",
   "std.io.scanner.from_stdin",
 ]
-deterministic_endpoints = ["hew_stdin_read_line"]
+deterministic_endpoints = ["hew_stdin_read_line", "hew_stdin_unread"]
 
 [[feature]]
 id = "crypto-random"

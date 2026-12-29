@@ -1350,8 +1350,9 @@ impl Checker {
     /// `where Self.Item: Display`). A written body answers to the trait's
     /// clauses exactly as an inherited default does: each call on the
     /// receiver, and each trait object whose table holds the body, proves
-    /// them.
-    fn written_method_trait_obligations(
+    /// them. Any other method that fills a trait object's slot answers to the
+    /// same clauses at the coercion.
+    pub(in crate::check) fn written_method_trait_obligations(
         &self,
         implemented: &TraitRef,
         receiver: &Ty,

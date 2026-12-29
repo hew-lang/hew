@@ -5,12 +5,16 @@ use super::{
     SpanKey, Ty,
 };
 use crate::check::expressions::ty_specialization_bound_violation;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
 
 type Actuals = HashMap<crate::ParamHead, Ty>;
 type Entry = (SpanKey, Option<String>);
 type Boundary = (Actuals, Option<Entry>);
 type Arguments = Vec<(crate::ParamHead, Ty)>;
+/// Bodies that build another; `None` owns the calls outside every body.
+/// Every method that may fill a trait slot shares the slot's one list.
+type Owners = Rc<[Option<EffectBody>]>;
 
 /// The instances of one generic body on a call cycle that this lists before
 /// it stops. A body no cycle reaches has as many instances as the program
@@ -121,7 +125,7 @@ impl BodyContexts {
 pub(in crate::check) struct ConstructionContexts {
     bodies: HashMap<EffectBody, BodyContexts>,
     /// The bodies whose instances build each body.
-    owners: HashMap<EffectBody, Vec<EffectBody>>,
+    owners: HashMap<EffectBody, Vec<Owners>>,
 }
 
 impl Unproven {
@@ -180,14 +184,16 @@ impl ConstructionContexts {
             let owners = &self.owners;
             let recursive = *entry.recursive.get_or_insert_with(|| {
                 let mut reached = HashSet::new();
-                let mut pending: Vec<&EffectBody> =
-                    owners.get(body).into_iter().flatten().collect();
-                while let Some(owner) = pending.pop() {
-                    if owner == body {
-                        return true;
-                    }
-                    if reached.insert(owner) {
-                        pending.extend(owners.get(owner).into_iter().flatten());
+                let mut pending = vec![body];
+                while let Some(built) = pending.pop() {
+                    let lists = owners.get(built).into_iter().flatten();
+                    for owner in lists.flat_map(|list| list.iter().flatten()) {
+                        if owner == body {
+                            return true;
+                        }
+                        if reached.insert(owner) {
+                            pending.push(owner);
+                        }
                     }
                 }
                 false
@@ -211,7 +217,9 @@ struct InstanceSources<'a> {
     /// The calls that name the declaration, as indices into the call list.
     direct: HashMap<crate::DefId, Vec<usize>>,
     /// The calls that name a trait method slot.
-    slots: HashMap<(crate::DefId, crate::DefId), Vec<usize>>,
+    slots: BTreeMap<(crate::DefId, crate::DefId), Vec<usize>>,
+    /// The bodies that call each trait method slot a method was matched to.
+    slot_owners: HashMap<(crate::DefId, crate::DefId), Owners>,
     /// The places the declaration is used as a value.
     uses: HashMap<crate::DefId, Vec<&'a SpanKey>>,
     /// The coercions that put the declaration in a trait object's table,
@@ -228,8 +236,8 @@ struct Construction<'a> {
     solved: ConstructionContexts,
     /// What each owner builds; `None` owns the calls outside every body.
     edges: HashMap<Option<EffectBody>, Edges>,
-    /// Each discovered body with an owner that builds it.
-    dependencies: Vec<(EffectBody, Option<EffectBody>)>,
+    /// Each discovered body with the bodies that build it.
+    dependencies: Vec<(EffectBody, Owners)>,
     queue: VecDeque<(Option<EffectBody>, Boundary)>,
 }
 
@@ -239,19 +247,21 @@ impl Construction<'_> {
         let mut changed = true;
         while changed {
             changed = false;
-            for (body, owner) in &self.dependencies {
-                let Some(inherited) = owner
-                    .as_ref()
-                    .and_then(|owner| self.solved.bodies.get(owner))
-                    .and_then(|entry| entry.unproven.clone())
+            for (body, owners) in &self.dependencies {
+                if self.solved.bodies[body].unproven.is_some() {
+                    continue;
+                }
+                let Some(inherited) = owners
+                    .iter()
+                    .flatten()
+                    .filter_map(|owner| self.solved.bodies.get(owner))
+                    .find_map(|entry| entry.unproven.clone())
                 else {
                     continue;
                 };
                 let entry = self.solved.bodies.get_mut(body).expect("discovered body");
-                if entry.unproven.is_none() {
-                    entry.unproven = Some(inherited);
-                    changed = true;
-                }
+                entry.unproven = Some(inherited);
+                changed = true;
             }
         }
     }
@@ -344,15 +354,13 @@ impl Checker {
             queue: VecDeque::new(),
         };
         self.discover_constructing_bodies(graph, roots, &mut construction);
-        for (body, owner) in &construction.dependencies {
-            if let Some(owner) = owner {
-                construction
-                    .solved
-                    .owners
-                    .entry(body.clone())
-                    .or_default()
-                    .push(owner.clone());
-            }
+        for (body, owners) in &construction.dependencies {
+            construction
+                .solved
+                .owners
+                .entry(body.clone())
+                .or_default()
+                .push(owners.clone());
         }
         // A call outside every body is made once, with no substitution.
         if construction.edges.contains_key(&None) {
@@ -418,30 +426,36 @@ impl Checker {
         &self,
         graph: &EffectGraph,
         declaration: crate::DefId,
-        sources: &InstanceSources<'_>,
+        sources: &mut InstanceSources<'_>,
         calls: &[(&EffectCallSite, &Invocation)],
         edges: &mut HashMap<Option<EffectBody>, Edges>,
-    ) -> Vec<Option<EffectBody>> {
-        let mut owners = Vec::new();
-        let named: BTreeSet<usize> = sources
-            .direct
-            .get(&declaration)
-            .into_iter()
-            .chain(
-                sources
-                    .slots
-                    .iter()
-                    .filter(|(slot, _)| self.may_fill_trait_slot(declaration, **slot))
-                    .map(|(_, calls)| calls),
-            )
-            .flatten()
-            .copied()
-            .collect();
-        for index in named {
-            let owner = calls[index].1.owner.clone();
-            edges.entry(owner.clone()).or_default().calls.insert(index);
-            owners.push(owner);
+    ) -> Vec<Owners> {
+        let mut callers = |named: &[usize]| -> Owners {
+            let mut owners = Vec::new();
+            let mut listed = HashSet::new();
+            for &index in named {
+                let owner = &calls[index].1.owner;
+                edges.entry(owner.clone()).or_default().calls.insert(index);
+                if listed.insert(owner) {
+                    owners.push(owner.clone());
+                }
+            }
+            owners.into()
+        };
+        let mut lists = Vec::new();
+        if let Some(named) = sources.direct.get(&declaration) {
+            lists.push(callers(named));
         }
+        for (slot, named) in &sources.slots {
+            if self.may_fill_trait_slot(declaration, *slot) {
+                let owners = sources
+                    .slot_owners
+                    .entry(*slot)
+                    .or_insert_with(|| callers(named));
+                lists.push(owners.clone());
+            }
+        }
+        let mut owners = Vec::new();
         for site in sources.uses.get(&declaration).into_iter().flatten() {
             let owner = graph.expression_owners.get(*site).cloned();
             edges
@@ -459,7 +473,8 @@ impl Checker {
                 .insert((*site).clone());
             owners.push((*owner).clone());
         }
-        owners
+        lists.push(owners.into());
+        lists
     }
 
     /// Find the bodies whose instances can reach a root, and the edges that
@@ -470,7 +485,7 @@ impl Checker {
         roots: impl IntoIterator<Item = EffectBody>,
         construction: &mut Construction<'_>,
     ) {
-        let sources = self.index_instance_sources(graph, &construction.calls);
+        let mut sources = self.index_instance_sources(graph, &construction.calls);
         let generic = |declaration: &crate::DefId| {
             self.fn_sigs
                 .get(declaration)
@@ -489,6 +504,7 @@ impl Checker {
                 continue;
             }
             let mut entry = BodyContexts::default();
+            let mut lists: Vec<Owners> = Vec::new();
             let mut owners: Vec<Option<EffectBody>> = Vec::new();
             match &body {
                 // A trait's default body runs once for each impl that
@@ -504,10 +520,10 @@ impl Checker {
                     }
                 }
                 EffectBody::Declaration(declaration) if generic(declaration) => {
-                    owners = self.generic_declaration_owners(
+                    lists = self.generic_declaration_owners(
                         graph,
                         *declaration,
-                        &sources,
+                        &mut sources,
                         calls,
                         edges,
                     );
@@ -548,9 +564,15 @@ impl Checker {
                 }
             }
             solved.bodies.insert(body.clone(), entry);
-            for owner in owners {
-                pending.extend(owner.clone());
-                dependencies.push((body.clone(), owner));
+            lists.push(owners.into());
+            for list in lists {
+                let owners = list.iter().flatten();
+                pending.extend(
+                    owners
+                        .filter(|owner| !solved.bodies.contains_key(owner))
+                        .cloned(),
+                );
+                dependencies.push((body.clone(), list));
             }
         }
     }

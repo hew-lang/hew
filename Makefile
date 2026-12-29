@@ -930,6 +930,15 @@ LINT_GATES += diagnostics-docs-check
 diagnostics-docs-check: $(XTASK_PREREQ) ## Check: docs/diagnostics/README.md matches compiler diagnostic enums
 	"$(XTASK)" diagnostics-docs --check
 
+# Each pull request writes its changelog entries in files of its own.
+.PHONY: changes changes-check
+changes: $(XTASK_PREREQ) ## Release: move the entries in changes/ into CHANGELOG.md and BREAKING.md
+	"$(XTASK)" changes --write
+
+LINT_GATES += changes-check
+changes-check: $(XTASK_PREREQ) ## Check: validate the entries in changes/
+	"$(XTASK)" changes --check
+
 editor-syntax: syntax-data
 	node tools/downstream/generate-nano.mjs
 	HEW_TEXTMATE_TEMPLATE="$(MAKEFILE_ROOT)/editors/sublime/Hew.tmLanguage.json" node tools/downstream/generate-tmgrammar.mjs

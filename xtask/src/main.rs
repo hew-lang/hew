@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+mod changes;
 mod command;
 mod core_acceptance;
 mod diagnostic_codes;
@@ -62,6 +63,7 @@ fn run() -> Result<()> {
             };
             hew_live::component::write_hew_sources(Path::new(directory)).map_err(|e| e.to_string())
         }
+        Some("changes") => changes::run(&args[1..]),
         Some("ratchet") => ratchet::run(&args[1..]),
         Some("core-acceptance") => core_acceptance::run(&args[1..]),
         Some("test-schedules") => test_schedules::run(&args[1..]),
@@ -117,6 +119,7 @@ fn usage() -> String {
         "  sandbox-fixtures  update or validate sandbox bytecode fixtures",
         "  sandbox-bytecode  write or check derived instruction bindings",
         "  live-sources      generate ordinary Hew modules from the live WIT contracts",
+        "  changes           check the entries in changes/, or move them into CHANGELOG.md and BREAKING.md",
         "  ratchet           check|issues against the unified expected-failure ledger",
         "  core-acceptance   run audited native cases at O0 and O2",
         "  test-schedules    repeat nextest tests under seeded schedules",

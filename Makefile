@@ -1911,6 +1911,7 @@ MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vecdeque:: vec:: cont:: mailbox:
 	actor_native::wait_graph::tests:: runtime::tests::test_runtime_waits_for_scheduler_readers_before_drop \
 	channel_core::typed::tests::accepted_writes_wake_blocked_peers_but_not_their_own_next_wait \
 	actor_call_native::tests::unanswered_dispatch_releases_the_sender_and_request_once \
+	cancel_token::wake::tests \
 	channel_core::typed::tests::receiver_close_aborts_unpublished_pending_provider_and_reserved_capacity \
 	owned_value_budget::transfer_histories::unchanged_or_unbounded_ownership_does_not_read_value_metadata \
 	util::tests::a_full_pool_hands_batches_to_other_threads_through_its_depot

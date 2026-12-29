@@ -1958,6 +1958,7 @@ test-architecture-contracts: ## Test: verify architecture contract checker count
 
 test-commit-msg-lint: ## Test: verify commit-message style and public-hygiene lint
 	$(PYTHON) scripts/tests/test_check_commit_msg.py
+	$(PYTHON) scripts/tests/test_pre_push_base.py
 
 # These Hew-compiler-free behaviour tests have their own CI result. Source lint
 # still validates the real ABI/symbol inputs; these prove checker failures.

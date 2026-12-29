@@ -1,7 +1,7 @@
 // A trait method's `where` clause binds the impl's own body as it binds an
 // inherited default: a receiver that does not satisfy it cannot call the
-// method, directly, qualified or through a bound parameter, and cannot become
-// a trait object whose table holds it.
+// method, directly, qualified or through a bound parameter. It can still become
+// a `dyn`, whose table leaves the method out.
 trait Shout {
     fn val(self) -> i64;
     fn shout(self) -> i64 where Self: Send;

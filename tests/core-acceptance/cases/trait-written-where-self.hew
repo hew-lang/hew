@@ -56,7 +56,7 @@ fn sent<T: Shout + Send>(t: T) -> i64 {
     t.shout()
 }
 
-fn through(d: dyn Shout) -> i64 {
+fn through(d: dyn (Shout + Send)) -> i64 {
     d.shout() + d.val()
 }
 

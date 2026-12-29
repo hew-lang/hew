@@ -1,6 +1,6 @@
 [[case]]
 id = "trait-blanket-impl-refused"
-intent = "An impl whose receiver is a bare type parameter is refused at the impl: a trait impl with a predicate bound, one with an ordinary bound and an inherent impl."
+intent = "A blanket impl conflicts with every other impl of its trait whatever its bounds; an inherent one, one of another package's trait and one with a wrong signature are refused."
 source = "cases/trait-blanket-impl-refused.hew"
 suites = ["acceptance"]
 kind = "reject"
@@ -8,18 +8,30 @@ timeout_seconds = 30
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "E_BLANKET_IMPL"
-line = 7
+code = "E_CONFLICTING_IMPL"
+line = 13
+column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_CONFLICTING_IMPL"
+line = 29
 column = 1
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_BLANKET_IMPL"
-line = 17
+line = 35
 column = 1
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "E_BLANKET_IMPL"
-line = 23
+code = "E_ORPHAN_IMPL"
+line = 41
 column = 1
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 52
+column = 8

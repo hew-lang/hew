@@ -767,7 +767,8 @@ fn verify_vtables(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
             refuse("the same erasure is published twice".into());
         }
         let mut methods = HashSet::new();
-        for (position, slot) in vtable.slots.iter().enumerate() {
+        let mut previous = None;
+        for slot in &vtable.slots {
             if !methods.insert(&slot.method) {
                 refuse(format!(
                     "slot {} repeats trait method `{}`",
@@ -775,15 +776,15 @@ fn verify_vtables(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
                     module.defs.path(slot.method)
                 ));
             }
-            let expected_slot = u32::try_from(position).expect("SIR vtable slot exceeds u32");
-            if slot.slot != expected_slot {
+            if previous.is_some_and(|previous| slot.slot <= previous) {
                 refuse(format!(
-                    "slot {} for `{}` is out of emitted order; expected {expected_slot}",
+                    "slot {} for `{}` is out of layout order",
                     slot.slot,
                     module.defs.path(slot.method)
                 ));
                 continue;
             }
+            previous = Some(slot.slot);
             let Some(callee) = module.callable(slot.callee) else {
                 refuse(format!(
                     "slot {} for `{}` names no callable",
@@ -3408,7 +3409,8 @@ fn verify_dyn_call(
         let ty = &types[&receiver.operand.value];
         if context
             .vtables_for(ty)
-            .filter_map(|table| table.slots.get(*slot as usize))
+            .flat_map(|table| &table.slots)
+            .filter(|published| published.slot == *slot)
             .any(|published| published.effect != *effect)
         {
             return Err("dynamic dispatch effect differs from the declared slot".into());

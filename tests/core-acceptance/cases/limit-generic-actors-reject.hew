@@ -1,0 +1,94 @@
+// One call may make at most 1024 versions of generic actors, or of an actor's
+// generic methods; the refusal is at the call that starts the chain.
+actor Holder<T> {
+    let v: T;
+    receive fn get() -> i64 {
+        1
+    }
+}
+
+fn d0<A: Send + Clone>(a: A) -> i64 {
+    d1((a, 1)) + d1((a, true))
+}
+
+fn d1<A: Send + Clone>(a: A) -> i64 {
+    d2((a, 1)) + d2((a, true))
+}
+
+fn d2<A: Send + Clone>(a: A) -> i64 {
+    d3((a, 1)) + d3((a, true))
+}
+
+fn d3<A: Send + Clone>(a: A) -> i64 {
+    d4((a, 1)) + d4((a, true))
+}
+
+fn d4<A: Send + Clone>(a: A) -> i64 {
+    d5((a, 1)) + d5((a, true))
+}
+
+fn d5<A: Send + Clone>(a: A) -> i64 {
+    d6((a, 1)) + d6((a, true))
+}
+
+fn d6<A: Send + Clone>(a: A) -> i64 {
+    d7((a, 1)) + d7((a, true))
+}
+
+fn d7<A: Send + Clone>(a: A) -> i64 {
+    d8((a, 1)) + d8((a, true))
+}
+
+fn d8<A: Send + Clone>(a: A) -> i64 {
+    d9((a, 1)) + d9((a, true))
+}
+
+fn d9<A: Send + Clone>(a: A) -> i64 {
+    let _x = spawn Holder { v: a };
+    let _y = spawn Holder { v: (a, a) };
+    let _z = spawn Holder { v: (a, 'c') };
+    1
+}
+
+actor Splitter {
+    fn d0<T: Clone>(a: T) -> i64 {
+        d1((a, 1)) + d1((a, true))
+    }
+    fn d1<T: Clone>(a: T) -> i64 {
+        d2((a, 1)) + d2((a, true))
+    }
+    fn d2<T: Clone>(a: T) -> i64 {
+        d3((a, 1)) + d3((a, true))
+    }
+    fn d3<T: Clone>(a: T) -> i64 {
+        d4((a, 1)) + d4((a, true))
+    }
+    fn d4<T: Clone>(a: T) -> i64 {
+        d5((a, 1)) + d5((a, true))
+    }
+    fn d5<T: Clone>(a: T) -> i64 {
+        d6((a, 1)) + d6((a, true))
+    }
+    fn d6<T: Clone>(a: T) -> i64 {
+        d7((a, 1)) + d7((a, true))
+    }
+    fn d7<T: Clone>(a: T) -> i64 {
+        d8((a, 1)) + d8((a, true))
+    }
+    fn d8<T: Clone>(a: T) -> i64 {
+        d9((a, 1)) + d9((a, true))
+    }
+    fn d9<T: Clone>(a: T) -> i64 {
+        d10((a, 1)) + d10((a, true))
+    }
+    fn d10<T: Clone>(a: T) -> i64 {
+        1
+    }
+    receive fn go() -> i64 {
+        d0(1)
+    }
+}
+
+fn main() {
+    println(d0(1));
+}

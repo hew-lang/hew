@@ -369,12 +369,19 @@ fn cleanup_argument(checker: &CleanupSession<'_>, ty: &Ty) -> Ty {
                 }
             }
             _ => {
-                if !checker
-                    .cleanup_type_targets(ty, &Actuals::new(), true)
-                    .is_empty()
-                    && seen.insert(ty.clone())
-                {
-                    parts.push(ty.clone());
+                // A type that only releases its parameters stands for them.
+                let targets = checker.cleanup_type_targets(ty, &Actuals::new(), true);
+                let released: Option<Vec<_>> = targets
+                    .iter()
+                    .map(|target| match target {
+                        CleanupTarget::Unknown(part) => Checker::bare_param(part).map(|_| part),
+                        _ => None,
+                    })
+                    .collect();
+                for part in released.unwrap_or_else(|| vec![ty]) {
+                    if seen.insert(part.clone()) {
+                        parts.push(part.clone());
+                    }
                 }
             }
         }
@@ -1097,11 +1104,26 @@ impl<'a> EffectSolver<'a> {
                     );
                 }
             }
-            super::ObligationSlot::Dyn { receiver, .. } => {
+            super::ObligationSlot::Dyn {
+                receiver,
+                impl_args,
+                ..
+            } => {
+                let impl_args: Vec<_> = impl_args
+                    .iter()
+                    .map(|(parameter, ty)| {
+                        let ty = self.checker.subst.resolve(ty);
+                        (
+                            *parameter,
+                            self.checker.instantiate_schema_type(&ty, actuals),
+                        )
+                    })
+                    .collect();
                 actuals.extend(
                     self.checker
                         .receiver_cleanup_substitutions(*id, receiver, actuals),
                 );
+                actuals.extend(impl_args);
                 self.checker
                     .complete_associated_schema_substitutions(actuals);
             }

@@ -1,0 +1,86 @@
+// A blanket impl covers only the types its bounds allow, its own bounds must
+// supply the trait's supertraits, and two traits' methods of one name are
+// ambiguous whichever impl gives them.
+trait Shown {
+    fn shown(self) -> string;
+}
+
+impl<T: Display> Shown for T {
+    fn shown(self) -> string {
+        f"<{self}>"
+    }
+}
+
+trait Tag {
+    fn shown(self) -> string;
+}
+
+impl Tag for bool {
+    fn shown(self) -> string {
+        "tag"
+    }
+}
+
+type Plain {
+    n: i64;
+}
+
+trait Base {
+    fn base(self) -> i64;
+}
+
+trait Sub: Base {
+    fn sub(self) -> i64;
+}
+
+impl<T> Sub for T {
+    fn sub(self) -> i64 {
+        1
+    }
+}
+
+trait Printed {
+    fn print(self);
+}
+
+impl<T> Printed for T {
+    fn print(self) {
+        println(self);
+    }
+}
+
+trait Zero {
+    fn zero(self) -> Self;
+}
+
+impl Zero for i64 {
+    fn zero(self) -> i64 {
+        0
+    }
+}
+
+trait Cleared {
+    fn cleared(self) -> Self;
+}
+
+impl<T: Zero> Cleared for T {
+    fn cleared(self) -> T {
+        self.zero()
+    }
+}
+
+fn needs<T: Shown>(value: T) -> string {
+    value.shown()
+}
+
+fn main() {
+    let plain = Plain { n: 1 };
+    println(plain.shown());
+    println(needs(plain));
+    println(Shown.shown(plain));
+    let erased: dyn Shown = plain;
+    println([1].shown());
+    println(true.shown());
+    println(Tag.shown(true));
+    let small: u8 = 4.cleared();
+}

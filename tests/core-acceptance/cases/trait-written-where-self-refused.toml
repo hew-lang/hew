@@ -1,6 +1,6 @@
 [[case]]
 id = "trait-written-where-self-refused"
-intent = "A trait method's `where` clause binds a body the impl writes: it is proved at each call, through a bound parameter and at each coercion to `dyn`."
+intent = "A trait method's `where` clause binds a body the impl writes: it is proved at each call, directly, qualified and through a bound parameter."
 source = "cases/trait-written-where-self-refused.hew"
 suites = ["acceptance"]
 kind = "reject"
@@ -23,12 +23,6 @@ severity = "error"
 code = "E_TRAIT_BOUND"
 line = 52
 column = 13
-
-[[case.expected.diagnostics]]
-severity = "error"
-code = "E_TRAIT_BOUND"
-line = 53
-column = 24
 
 [[case.expected.diagnostics]]
 severity = "error"

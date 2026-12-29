@@ -48,3 +48,28 @@ fn built_executables_carry_the_compiler_version_at_o0_and_o2() {
         assert!(!triple.is_empty() && !triple.contains(' '), "{record}");
     }
 }
+
+#[test]
+fn an_unwritable_output_is_reported_with_its_path_and_code() {
+    require_codegen();
+    let dir = tempdir();
+    let input = dir.path().join("hello.hew");
+    std::fs::write(&input, "fn main() { println(\"hello\"); }\n").unwrap();
+    let file = dir.path().join("plain-file");
+    std::fs::write(&file, "").unwrap();
+
+    let mut build = Command::new(hew_binary());
+    build
+        .arg("build")
+        .arg(&input)
+        .arg("-o")
+        .arg(file.join("hello"));
+    let output = run_bounded_command(build, "build into a plain file");
+    assert!(!output.status.success(), "{}", describe_output(&output));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("error[E_FILE_ACCESS]: ") && stderr.contains("plain-file"),
+        "{}",
+        describe_output(&output)
+    );
+}

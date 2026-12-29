@@ -565,7 +565,16 @@ impl LowerCtx<'_> {
         if let Some(receiver_ty) = self.checked_expr_type(&self.mk_key(&receiver.1)) {
             let carrier_copy = receiver_ty.is_shared_trait_object()
                 && matches!(rewrite, Some(MethodCallRewrite::RecordCloneInplace { .. }));
-            if matches!(*receiver_ty, hew_types::Ty::TraitObject { .. }) && !carrier_copy {
+            // A blanket impl gives `dyn Trait` a method outside its table.
+            let direct = matches!(
+                rewrite,
+                Some(MethodCallRewrite::RewriteToFunction {
+                    target: hew_types::CallTarget::ImplMethod(_),
+                    ..
+                })
+            );
+            if matches!(*receiver_ty, hew_types::Ty::TraitObject { .. }) && !carrier_copy && !direct
+            {
                 self.diagnostics.push(HirDiagnostic::new(
                     HirDiagnosticKind::TraitObjectMethodNoSideTableEntry {
                         method: method.to_string(),

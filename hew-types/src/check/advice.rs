@@ -164,14 +164,16 @@ impl Checker {
         let refused = &self.refused_import_names;
         self.errors.retain(|error| {
             let undefined = match error.kind {
-                TypeErrorKind::UndefinedFunction => "undefined function",
-                TypeErrorKind::UndefinedVariable => "undefined variable",
-                TypeErrorKind::UndefinedType => "unknown type",
+                TypeErrorKind::UndefinedFunction => &["undefined function"][..],
+                TypeErrorKind::UndefinedVariable => &["undefined variable"],
+                TypeErrorKind::UndefinedType => &["unknown type", "undefined type"],
                 _ => return true,
             };
             !refused.iter().any(|(module, name)| {
                 *module == error.source_module
-                    && (error.message == format!("{undefined} `{name}`")
+                    && (undefined
+                        .iter()
+                        .any(|undefined| error.message == format!("{undefined} `{name}`"))
                         || error
                             .message
                             .starts_with(&format!("type `{name}` is not in scope")))
@@ -207,6 +209,7 @@ impl Checker {
                     | TypeErrorKind::UndefinedVariable
                     | TypeErrorKind::UndefinedType
                     | TypeErrorKind::UnresolvedImport
+                    | TypeErrorKind::ImportBindingCollision
                     | TypeErrorKind::PathMemberNotFound
                     | TypeErrorKind::VisibilityViolationPrivate { .. }
                     | TypeErrorKind::VisibilityViolationPackage { .. }

@@ -1,0 +1,57 @@
+// A generic record keeps a closure it holds, captures included, and an impl
+// whose condition the closure does not meet leaves the record without that
+// trait instead of the derived one.
+type Slot<T> {
+    v: T;
+}
+
+impl<T: Eq> Eq for Slot<T> {
+    fn eq(self, other: Slot<T>) -> bool {
+        self.v == other.v
+    }
+}
+
+impl<T: Hash> Hash for Slot<T> {
+    fn hash(self) -> i64 {
+        1
+    }
+}
+
+#[resource]
+type Handle {
+    id: i64;
+}
+
+impl Handle {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+fn slot<T>(v: T) -> Slot<T> {
+    Slot { v: v }
+}
+
+fn copied<T: Clone>(slot: Slot<T>) -> T {
+    slot.v.clone()
+}
+
+fn main() {
+    let step = 10;
+    let plain = Slot { v: |x: i64| x + 1 };
+    println((plain.v)(1));
+    let adding = slot(|x: i64| x + step);
+    println((adding.v)(1));
+    println(copied(adding)(2));
+    let run: fn(i64) -> i64 = adding.v;
+    println(run(3));
+    let words = ["a", "b"];
+    let Slot { v } = Slot { v: || words.len() };
+    println(v());
+    let nested = Slot { v: Slot { v: (|x: i64| x * step, 5) } };
+    println((nested.v.v.0)(nested.v.v.1));
+    let handle = Handle { id: 7 };
+    let owning = Slot { v: move || handle.id };
+    println((owning.v)());
+    println("end");
+}

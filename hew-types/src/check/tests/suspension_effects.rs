@@ -1517,7 +1517,7 @@ fn a_suspending_impl_cannot_fill_a_plain_dyn_slot() {
             .collect::<Vec<_>>(),
         vec![(
             start..start + "Clock { n: 1 }".len(),
-            "E_DYN_SLOT_SUSPENDS: function `Clock::<impl Ticker for Clock>::tick` suspends via \
+            "E_DYN_SLOT_SUSPENDS: function `Clock::tick` suspends via \
              `sleep(...)`, so it cannot fill `Ticker::tick` in `dyn Ticker`; that trait method \
              never suspends unless it is declared `fn[suspends]`"
         )]

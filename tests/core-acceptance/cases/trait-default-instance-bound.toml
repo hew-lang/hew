@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-instance-bound"
+intent = "A bounded trait default uses the conditional impl that each receiver selects, directly, from another default, through a bound and through a trait object."
+source = "cases/trait-default-instance-bound.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "[W(3)]\n[W(s)]\n[W(W(true))][W(W(true))]hW(W(true))<W(W(true))>\ntrue\n2\n[W(9)]\n1\nWs\ni\n"
+exit = 0

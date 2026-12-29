@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-blanket-impl-values"
+intent = "Blanket impls convert, clone, consume and mutate their receiver, fold iterators, and carry associated types, trait arguments and associated functions."
+source = "cases/trait-blanket-impl-values.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "4\nx\n9\n6\nzz\n0\n0\n3\ntrue\nfalse\n4\n6\n2\n1\n1\n1\nclose 1\nend\n"
+exit = 0

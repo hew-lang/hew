@@ -1,0 +1,69 @@
+// A trait default that uses `==` asks for `Eq` where it is called, so a type
+// without one still implements the trait and has its other methods.
+trait Keyed<K> {
+    fn key(self) -> K;
+
+    fn same(self, k: K) -> bool {
+        self.key() == k
+    }
+
+    fn label(self) -> string {
+        "keyed"
+    }
+}
+
+trait Itself {
+    fn same_self(self) -> bool {
+        self == self
+    }
+
+    fn size(self) -> i64;
+}
+
+type Callback {
+    f: fn(i64) -> i64;
+}
+
+type A {
+    n: i64;
+}
+
+impl Keyed<Callback> for A {
+    fn key(self) -> Callback {
+        Callback { f: |x| x + 1 }
+    }
+}
+
+type B {
+    n: i64;
+}
+
+impl Keyed<i64> for B {
+    fn key(self) -> i64 {
+        self.n
+    }
+}
+
+type Holder {
+    f: fn(i64) -> i64;
+}
+
+impl Itself for Holder {
+    fn size(self) -> i64 {
+        (self.f)(4)
+    }
+}
+
+fn label<K, T: Keyed<K>>(t: T, k: K) -> string {
+    t.label()
+}
+
+fn main() {
+    let a = A { n: 3 };
+    println(a.label());
+    println(label(a, Callback { f: |x| x }));
+    println((a.key().f)(6));
+    println(B { n: 3 }.same(3));
+    println(B { n: 3 }.same(4));
+    println(Holder { f: |x| x * 2 }.size());
+}

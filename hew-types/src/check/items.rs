@@ -3478,6 +3478,11 @@ impl Checker {
         trait_id: crate::DefId,
         span: &Span,
     ) {
+        let type_name = if Self::is_blanket_target(target) {
+            target.user_facing().to_string()
+        } else {
+            type_name.to_string()
+        };
         let trait_display = self.defs.display(trait_id).to_string();
         let target = self.normalize_for_use(target);
         for super_trait in self.trait_closure(trait_id).into_iter().skip(1) {
@@ -3498,7 +3503,10 @@ impl Checker {
                 }
                 continue;
             }
-            if self.has_trait_impl(&target, super_trait) {
+            if self.has_trait_impl(&target, super_trait)
+                || (Self::is_blanket_target(&target)
+                    && self.type_satisfies_bound(&target, &TraitRef::bare(super_trait)))
+            {
                 continue;
             }
             self.report_error_with_suggestions(
@@ -3508,9 +3516,11 @@ impl Checker {
                     "`impl {trait_display} for {type_name}` requires its supertrait \
                      `{super_display}`, which `{type_name}` does not implement"
                 ),
-                vec![format!(
-                    "write `impl {super_display} for {type_name}` as well"
-                )],
+                vec![if Self::is_blanket_target(&target) {
+                    format!("add the bound `{type_name}: {super_display}`")
+                } else {
+                    format!("write `impl {super_display} for {type_name}` as well")
+                }],
             );
         }
     }
@@ -3671,20 +3681,19 @@ impl Checker {
             return;
         }
         if id.target_type.0.is_impl_target() {
-            let named = match &id.target_type.0 {
-                TypeExpr::Named { path, .. } => Some(
-                    self.canonical_impl_target_identity(path)
-                        .unwrap_or_else(|| path.to_string()),
-                ),
-                _ => None,
-            };
             // Resolve the whole target once, with the impl's parameters and
             // their bounds in scope: the bounds satisfy the target's declared
             // bounds (`impl<T: Clone> St<T>` for `St<T: Clone>`), and the
             // resolved type keeps the receiver's identity (a source `Option<T>`
             // is never rebuilt as the builtin).
             let self_ty = self.resolve_impl_target(id);
-            let type_name = &named.unwrap_or_else(|| self.impl_target_identity(&self_ty));
+            let type_name = &match &id.target_type.0 {
+                // A blanket impl's parameter can share its name with a type.
+                TypeExpr::Named { path, .. } if !Self::is_blanket_target(&self_ty) => self
+                    .canonical_impl_target_identity(path)
+                    .unwrap_or_else(|| path.to_string()),
+                _ => self.impl_target_identity(&self_ty),
+            };
             let trait_id = id
                 .trait_bound
                 .as_ref()

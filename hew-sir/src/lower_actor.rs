@@ -267,7 +267,7 @@ impl InstanceService<'_> {
                 .count();
             if generic_actors >= SIR_GENERIC_INSTANCE_CAP {
                 return Err(SirLoweringError::Limit(format!(
-                    "SIR generic actor specialization cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded while specializing `{actor_name}`; refuse unbounded semantic specialization"
+                    "the program needs more than {SIR_GENERIC_INSTANCE_CAP} versions of its generic actors, one of them `{actor_name}`"
                 )));
             }
         }
@@ -690,8 +690,8 @@ impl InstanceService<'_> {
             .count();
         if instances >= SIR_GENERIC_INSTANCE_CAP {
             return Err(SirLoweringError::Limit(format!(
-                "SIR generic instance cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded while specializing \
-                 `{name}`; refuse unbounded semantic specialization"
+                "the program needs more than {SIR_GENERIC_INSTANCE_CAP} versions of its generic actor \
+                 methods, one of them `{name}`"
             )));
         }
         for (index, argument) in type_args.iter().enumerate() {

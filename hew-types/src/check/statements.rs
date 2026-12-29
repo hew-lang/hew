@@ -656,7 +656,7 @@ impl Checker {
         into_iterator: crate::DefId,
         span: &Span,
     ) -> Option<super::types::CheckedForLoop> {
-        let into_iter = if self.prove_with_clones(span, |checker| {
+        let into_iter = if self.prove_at_instances(span, |checker| {
             checker.type_satisfies_trait(receiver, into_iterator)
         }) {
             self.defer_inferred_receiver_bound(receiver, into_iterator, span);
@@ -667,7 +667,7 @@ impl Checker {
         let cursor_type = into_iter
             .as_ref()
             .map_or_else(|| receiver.clone(), |call| call.return_type.clone());
-        if !self.prove_with_clones(span, |checker| {
+        if !self.prove_at_instances(span, |checker| {
             checker.type_satisfies_trait(&cursor_type, iterator)
         }) {
             return None;

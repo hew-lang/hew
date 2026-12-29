@@ -1321,6 +1321,8 @@ pub enum TypeErrorKind {
     LambdaActorSend,
     /// A `close` method or `#[on(abandon)]` action may suspend.
     ResourceCloseSuspends,
+    /// Code that promised not to wait may suspend.
+    NowaitSuspends,
     /// A trait impl supplies a reserved `close` method.
     ResourceTraitClose,
     /// A method called by the runtime may suspend.
@@ -1969,6 +1971,7 @@ impl TypeErrorKind {
             Self::ResourceGenericUnsupported => "E_RESOURCE_GENERIC_UNSUPPORTED",
             Self::LambdaActorSend => "E_LAMBDA_ACTOR_SEND",
             Self::ResourceCloseSuspends => "E_RESOURCE_CLOSE_SUSPENDS",
+            Self::NowaitSuspends => "E_NOWAIT_SUSPENDS",
             Self::ResourceTraitClose => "E_RESOURCE_TRAIT_CLOSE",
             Self::RuntimeHookSuspends => "E_RUNTIME_HOOK_SUSPENDS",
             Self::LinearMissingAbandon => "E_LINEAR_MISSING_ABANDON",
@@ -2232,6 +2235,9 @@ impl TypeErrorKind {
             }
             Self::LambdaActorSend => "A lambda actor handle was called with `.send(msg)`.",
             Self::ResourceCloseSuspends => "A `close` method or `#[on(abandon)]` action may suspend.",
+            Self::NowaitSuspends => {
+                "A `#[nowait]` function, or a callback that must not wait, may suspend."
+            }
             Self::ResourceTraitClose => "A trait impl supplies a reserved `close` method.",
             Self::RuntimeHookSuspends => "A method called by the runtime may suspend.",
             Self::LinearMissingAbandon => {
@@ -2291,7 +2297,7 @@ impl TypeErrorKind {
             Self::DerivedPredicateImpl => {
                 "`Send`, `Sync` or `Num` was implemented by hand; the compiler decides them."
             }
-            Self::BlanketImpl => "An impl targets a bare type parameter.",
+            Self::BlanketImpl => "An inherent impl targets a bare type parameter.",
             Self::SupertraitCycle => "A trait is, directly or through others, its own supertrait.",
             Self::PlatformLimitation => {
                 "Feature is unavailable or restricted on the selected compilation target."
@@ -2530,6 +2536,7 @@ impl TypeErrorKind {
             Self::ResourceGenericUnsupported,
             Self::LambdaActorSend,
             Self::ResourceCloseSuspends,
+            Self::NowaitSuspends,
             Self::ResourceTraitClose,
             Self::RuntimeHookSuspends,
             Self::LinearMissingAbandon,
@@ -3138,6 +3145,7 @@ mod tests {
                 TypeErrorKind::ResourceCloseSuspends,
                 "E_RESOURCE_CLOSE_SUSPENDS",
             ),
+            (TypeErrorKind::NowaitSuspends, "E_NOWAIT_SUSPENDS"),
             (TypeErrorKind::ResourceTraitClose, "E_RESOURCE_TRAIT_CLOSE"),
             (
                 TypeErrorKind::RuntimeHookSuspends,

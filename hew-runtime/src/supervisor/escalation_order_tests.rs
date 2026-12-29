@@ -7,7 +7,10 @@
 //! escalates. Each test holds `Rest` at one point of `after`'s restart while
 //! the escalation arrives, then has `Branch`'s stop finish at one point of
 //! the restart the escalation begins. Every order must leave the same tree:
-//! `before` kept, and `Branch`, `leaf`, `after` and `last` replaced.
+//! `before` kept, and `Branch`, `leaf`, `after` and `last` replaced. An
+//! escalation that finds `after`'s restart still stopping `last` joins it;
+//! one that comes after that restart has built its replacements starts its
+//! own, and `after` and `last` are replaced twice.
 
 use std::sync::atomic::AtomicUsize;
 
@@ -264,8 +267,12 @@ unsafe fn group_stops(sup: *mut HewSupervisor) -> Option<usize> {
 /// Where `Rest` is held in `after`'s restart while the escalation arrives.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Parent {
-    /// Before it takes the group.
+    /// Before it takes the group, with `last`'s stop held until `Rest` takes
+    /// the escalation.
     BeforeTake,
+    /// Before it takes the group, with `last`'s stop ending before that turn
+    /// looks at it, so the turn builds the replacements.
+    BeforeTakeStopEnds,
     /// In the turn that began `last`'s stop, the group still in its hands.
     StopBegun,
     /// Idle, the group back in its roster while `last`'s stop runs.
@@ -295,7 +302,7 @@ enum Nested {
 unsafe fn hold_parent(parent: Parent, rest: *mut HewSupervisor) {
     let who = rest as usize;
     match parent {
-        Parent::BeforeTake => {}
+        Parent::BeforeTake | Parent::BeforeTakeStopEnds => {}
         Parent::StopBegun => {
             order::hold(Point::GroupReturning, who);
             order::step(Point::Take);
@@ -392,6 +399,13 @@ fn escalation_meets_a_sibling_restart(parent: Parent, nested: Nested) {
         let branch = (*rest).roster.lock_or_recover().child_supervisors[0] as usize;
         let before = latest(BEFORE);
         let first_last = actor_id(latest(LAST));
+        let first_last_end = Arc::clone(
+            crate::lifetime::live_actors::pin_actor(latest(LAST))
+                .expect("the actor is live")
+                .actor()
+                .native_completion()
+                .expect("a native actor has a completion"),
+        );
 
         // `after` crashes, which has `Rest` stop `last`. The restart goes as
         // far as this row's point. An escalation that finds it still stopping
@@ -418,6 +432,13 @@ fn escalation_meets_a_sibling_restart(parent: Parent, nested: Nested) {
         // `Rest` goes on, as far as taking the escalation.
         match parent {
             Parent::BeforeTake => order::step(Point::Take),
+            Parent::BeforeTakeStopEnds => {
+                order::hold(Point::RoleTaken, who);
+                order::step(Point::Take);
+                order::wait_held(Point::RoleTaken);
+                wait_until(|| first_last_end.is_finished());
+                order::release(Point::RoleTaken);
+            }
             Parent::StopBegun => order::release(Point::GroupReturning),
             Parent::GroupInRoster => {}
             Parent::Constructing => order::release(Point::Constructing),
@@ -471,6 +492,9 @@ rows! {
     escalation_before_the_take_nested_stop_ends_in_its_turn: BeforeTake, InItsTurn;
     escalation_before_the_take_nested_stop_ends_while_the_group_waits: BeforeTake, WhileGroupWaits;
     escalation_before_the_take_nested_stop_ends_during_a_later_look: BeforeTake, DuringALaterLook;
+    escalation_before_the_take_stop_ends_first_nested_stop_ends_in_its_turn: BeforeTakeStopEnds, InItsTurn;
+    escalation_before_the_take_stop_ends_first_nested_stop_ends_while_the_group_waits: BeforeTakeStopEnds, WhileGroupWaits;
+    escalation_before_the_take_stop_ends_first_nested_stop_ends_during_a_later_look: BeforeTakeStopEnds, DuringALaterLook;
     escalation_after_the_stop_began_nested_stop_ends_in_its_turn: StopBegun, InItsTurn;
     escalation_after_the_stop_began_nested_stop_ends_while_the_group_waits: StopBegun, WhileGroupWaits;
     escalation_after_the_stop_began_nested_stop_ends_during_a_later_look: StopBegun, DuringALaterLook;

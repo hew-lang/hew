@@ -1,0 +1,87 @@
+// A leaf of a `temporary` nested supervisor crashes and Inner gives up, so
+// Root leaves the role down and Inner stops the children it still holds. Its
+// sibling is still in a handler when that ruling is made, and crashes only
+// once Inner's stop has reached a third child. The late crash is in the subtree
+// Root ruled on and takes the same answer, so the program ends successfully
+// (spec 5.2, 5.3, 5.5).
+import std.failure;
+
+// Tells main that the holder is in its handler. Its end lets the holder
+// go: the third child stops it once Inner's stop reaches that child.
+actor Gate {
+    var holding: bool = false;
+    receive fn hold() {
+        holding = true;
+    }
+    receive fn is_holding() -> bool {
+        holding
+    }
+}
+
+actor Leaf {
+    receive fn fail() {
+        panic("leaf failed");
+    }
+
+    #[on(crash)]
+    fn crashed(info: failure.CrashInfo) -> failure.CrashAction {
+        failure.CrashAction.Escalate
+    }
+}
+
+actor Holder {
+    let gate: Gate;
+    init(g: Gate) {
+        gate = g;
+    }
+
+    receive fn hold() {
+        mailbox(gate).hold().expect("hold");
+        stopped(gate);
+        panic("late sibling failed");
+    }
+}
+
+// Stopped before the holder, as Inner stops its children in reverse order.
+actor Opener {
+    let gate: Gate;
+    init(g: Gate) {
+        gate = g;
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(stop)]
+    fn stopping() {
+        stop(gate);
+    }
+}
+
+supervisor Inner(g: Gate) {
+    intensity: 10 within 60s;
+    child a: Leaf;
+    child b: Holder { g: g };
+    child c: Opener { g: g };
+}
+
+supervisor Root(g: Gate) {
+    intensity: 10 within 60s;
+    child inner: Inner { g: g } restart: temporary;
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let root = spawn Root { g: gate };
+    let inner = root.inner;
+    let held = fork root.inner.b.hold();
+    while !gate.is_holding().expect("holding") {}
+    let _ = root.inner.a.fail();
+    stopped(inner);
+    let _ = await held;
+    println("inner down");
+    stop(root);
+    stopped(root);
+    stopped(gate);
+}

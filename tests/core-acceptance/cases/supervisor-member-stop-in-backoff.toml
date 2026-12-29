@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-member-stop-in-backoff"
+intent = "A stop of a set member during its restart delay settles at once: the armed restart is cancelled and the member does not start again."
+source = "cases/supervisor-member-stop-in-backoff.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 10
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "worker start\nwaited: false\nDead\nmembers: 0\n"
+exit = 1

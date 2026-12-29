@@ -120,8 +120,11 @@ pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
             hook();
         }
     }
-    // A pending group restart will never run. Its stopped incarnations stay
-    // with the roster until teardown frees them; its records settle now.
+    // Cancellation comes from a `terminate`, a shutdown, a give-up or a held
+    // stop once its restart has settled; a stop held behind a group restart
+    // is not cancelled until then (spec 5.3). A group restart still pending
+    // here will never run. Its stopped incarnations stay with the roster
+    // until teardown frees them; its records settle now.
     let (records, construction_events, starts) = {
         // SAFETY: callers keep `sup` live; no roster reference is held here.
         let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
@@ -138,7 +141,7 @@ pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
     };
     starts.finish();
     for event in construction_events {
-        crate::exit_status::settle_supervised_fault(event.record(), FaultRuling::Unrecovered);
+        event.discard();
     }
     for (_, record) in records {
         crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
@@ -284,6 +287,8 @@ pub(crate) unsafe fn claim_nested_supervisor_for_detach(
     // On the cleanup fallback, the exact control proves access is closed and
     // fully drained while the parent roster retains allocation ownership.
     unsafe { (*sup).parent = ptr::null_mut() };
+    #[cfg(test)]
+    order_hooks::hit(order_hooks::Point::NestedDetached, sup as usize);
     // SAFETY: the claimed detached allocation remains live through stop or a
     // fail-closed handoff back to canonical cleanup.
     unsafe { roots::hew_shutdown_register_supervisor(sup) };
@@ -772,6 +777,8 @@ impl SupervisorTeardown {
         let Some((pointer, token)) = take_nested_supervisor_slot(self.sup, index) else {
             return Move::To(Stage::Children);
         };
+        #[cfg(test)]
+        order_hooks::hit(order_hooks::Point::NestedSlotTaken, self.sup as usize);
         let completion = retain_nested_completion(self.sup, token);
         // SAFETY: the supervisor retains its runtime and stable control until
         // this unique teardown owner publishes completion.
@@ -1621,7 +1628,7 @@ pub(crate) unsafe fn restart_child_supervisor_from_spec(
     sup: *mut HewSupervisor,
     index: usize,
 ) -> *mut HewSupervisor {
-    let (spawn, old_child, old_token) = {
+    let (spawn, old_child, old_token, temporary) = {
         // SAFETY: caller keeps `sup` live and the guard protects all three
         // parallel nested-supervisor vectors.
         let guard = unsafe { &(*sup).roster }.lock_or_recover();
@@ -1639,6 +1646,7 @@ pub(crate) unsafe fn restart_child_supervisor_from_spec(
             spec.spawn,
             s.child_supervisors[index],
             s.child_supervisor_tokens[index],
+            spec.restart_policy == RESTART_TEMPORARY,
         )
     };
 
@@ -1654,8 +1662,7 @@ pub(crate) unsafe fn restart_child_supervisor_from_spec(
 
     // SAFETY: `new_child` and `sup` are valid pointers.
     unsafe {
-        (*new_child).parent = sup;
-        (*new_child).index_in_parent = index;
+        adopt_nested_edge(new_child, sup, index, temporary);
         roots::hew_shutdown_unregister_supervisor(new_child);
     }
     // SAFETY: `new_child` is the live allocation returned by `init_fn`.

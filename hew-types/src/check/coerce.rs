@@ -1152,18 +1152,7 @@ impl Checker {
                     );
                     // The object's table holds this body, so it is
                     // instantiated here whether or not a call reaches it.
-                    let substitution = self
-                        .impl_method_binders
-                        .get(&selection.declaration)
-                        .map(|binders| {
-                            binders
-                                .impl_params
-                                .iter()
-                                .copied()
-                                .zip(selection.impl_arguments.iter().map(ResolvedTy::to_ty))
-                                .collect::<HashMap<_, _>>()
-                        })
-                        .unwrap_or_default();
+                    let substitution = self.selected_impl_substitution(&selection);
                     // The table holds the body whether or not a call reaches
                     // it, so the body's own clauses must hold of this type, as
                     // must the slot's wherever the object can call it.
@@ -1199,6 +1188,24 @@ impl Checker {
 }
 
 impl Checker {
+    /// The arguments a selected impl method's own parameters take.
+    fn selected_impl_substitution(
+        &self,
+        selection: &crate::type_facts::SelectedTraitMethod,
+    ) -> HashMap<crate::ParamHead, Ty> {
+        self.impl_method_binders
+            .get(&selection.declaration)
+            .map(|binders| {
+                binders
+                    .impl_params
+                    .iter()
+                    .copied()
+                    .zip(selection.impl_arguments.iter().map(ResolvedTy::to_ty))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Prove the clauses of the method `body` for `concrete`, which is coerced
     /// at `span` to a trait object whose `applied` table holds `body`.
     ///

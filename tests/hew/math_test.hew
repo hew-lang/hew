@@ -23,16 +23,27 @@ fn test_max_returns_the_larger_value() {
 }
 
 #[test]
-fn test_clamp_honors_valid_interval() {
-    assert(math.clamp(8, 0, 5).expect("valid bounds") == 5);
+fn test_clamp_keeps_any_ordered_value_within_its_bounds() {
+    assert(math.clamp(8, 0, 5) == 5);
+    assert(math.clamp(-8, 0, 5) == 0);
+    assert(math.clamp(3, 0, 5) == 3);
+    let level: u8 = 200;
+    assert(math.clamp(level, 1, 100) == 100);
+    assert(math.clamp(1.5, 0.0, 1.0) == 1.0);
+    assert(math.clamp(3s, 10ms, 1s) == 1s);
+    assert(math.is_nan(math.clamp(0.0 / 0.0, 0.0, 1.0)));
 }
 
 #[test]
-fn test_clamp_rejects_reversed_interval() {
-    match math.clamp(5, 10, 0) {
-        .Err(.ReversedBounds { lower, upper }) => assert(lower == 10 && upper == 0),
-        _ => panic("expected reversed bounds"),
-    }
+#[should_panic]
+fn test_clamp_refuses_reversed_bounds() {
+    math.clamp(5, 10, 0);
+}
+
+#[test]
+#[should_panic]
+fn test_clamp_refuses_a_nan_bound() {
+    math.clamp(0.5, 0.0 / 0.0, 1.0);
 }
 
 #[test]
@@ -41,21 +52,18 @@ fn test_float_predicates_classify_normal_zero_infinite_and_nan() {
     let pos_inf = 1.0 / 0.0;
     let neg_inf = -1.0 / 0.0;
     let subnormal = math.from_bits(1);
-
     assert(math.is_nan(nan));
     assert(!math.is_nan(0.0));
     assert(!math.is_nan(-0.0));
     assert(!math.is_nan(pos_inf));
     assert(!math.is_nan(neg_inf));
     assert(!math.is_nan(subnormal));
-
     assert(math.is_infinite(pos_inf));
     assert(math.is_infinite(neg_inf));
     assert(!math.is_infinite(0.0));
     assert(!math.is_infinite(-0.0));
     assert(!math.is_infinite(nan));
     assert(!math.is_infinite(1.0e308));
-
     assert(math.is_finite(0.0));
     assert(math.is_finite(-0.0));
     assert(math.is_finite(42.5));

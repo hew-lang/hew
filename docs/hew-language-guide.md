@@ -6959,6 +6959,27 @@ waits for their cleanup before returning. If every call fails, `Err`
 contains every error in failure order. Empty input returns `.Err([])`.
 A producer fault propagates through the enclosing scope.
 
+To send a second request only when the first is slow, pass `stagger`. The calls
+then start in order, each one that long after the last, or as soon as a running
+call fails. Calls that have not started when one succeeds never run:
+
+```hew
+import std.concurrency;
+
+fn ask(name: string, delay: duration) -> Result<string, string> {
+    sleep(delay);
+    .Ok(name)
+}
+
+fn main() {
+    let calls: Vec<fn[send, suspends]() -> Result<string, string>> = [|| ask("near", 2s), || ask("far", 5ms)];
+    match concurrency.first_ok(calls, stagger: 50ms) {
+        .Ok(name) => println(name), // far
+        .Err(_) => println("no server answered"),
+    }
+}
+```
+
 ### Deadlines for calls and I/O
 
 A receive handler inherits the deadline of the request it is handling.

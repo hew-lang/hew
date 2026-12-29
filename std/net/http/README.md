@@ -78,15 +78,17 @@ the handle and stops admission without forcing a cancellation.
 
 The pure Hew `std.net.http.codec` module operates on `std.net` connections:
 
-- Build a request with `build_get` or
-  `build_request`, read with `conn.recv()`, and parse accumulated bytes with
-  `parse_response`. `Response` exposes `status()`, `body()`, `header()`
-  and `content_type()`.
-- Call `listener.accept()`, read until
-  `request_complete()`, parse with `parse_request`, and write a response built
-  by `response_text`, `response_json` or `build_response`.
-- A body is exactly `Content-Length` bytes. `remaining()` on a request or
-  response returns what was buffered after it, such as a pipelined request.
+- Build a request with `build_get` or `build_request`, read chunks from
+  `conn.recv()` into `response_reader()`, and call `parse()`. `Response`
+  exposes `status()`, `body()`, `header()` and `content_type()`.
+- Call `listener.accept()`, feed `conn.recv()` chunks into `request_reader()`
+  until `push()` returns `true` or the peer closes, call `parse()`, and write a
+  response built by `response_text`, `response_json` or `build_response`.
+- `parse_request` and `parse_response` remain available for callers that
+  already hold a buffered `string`.
+- A body is exactly `Content-Length` bytes. `RequestReader.parse()` and
+  `ResponseReader.parse()` retain trailing bytes for pipelined messages; on the
+  string API, `remaining()` returns what followed the body.
 - Both parsers accept at most 256 header lines and 64 KiB of head. A larger
   head is `TooLarge`.
 - Both parsers and both builders refuse control characters, and spaces where

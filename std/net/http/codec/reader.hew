@@ -271,7 +271,7 @@ impl FrameState {
                 }
                 return false;
             }
-            match scan_head(self.raw, max_total, MAX_HEADER_BYTES, max_body, .Framing) {
+            match scan_head(self.raw, max_total, MAX_HEADER_BYTES, max_body, false) {
                 .TooLarge => {
                     self.phase = .TooLarge;
                     return true;

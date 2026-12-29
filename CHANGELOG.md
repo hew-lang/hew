@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- `#[deprecated]` on a type is refused with `E_UNKNOWN_ATTRIBUTE`. It was
+  accepted and had no effect. The `deprecated` wire field modifier is unchanged.
+
 ### Fixed
 
 - Nested scopes and generators cost the same at every depth. Each level used to

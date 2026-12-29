@@ -72,8 +72,9 @@ Runtime and libraries: `hew-runtime` (actor runtime, also built for WASI),
 (the browser playground), `hew-wasm-host` (runs compiled side modules in
 browsers and Node), `xtask`.
 
-Specifications live in `docs/specs/` (the language is
-`HEW-SPEC-2026.md`), the guide in `docs/hew-language-guide.md`, and
+Specifications live in `docs/specs/` (the core language is
+`HEW-SPEC-2026.md`, the standard library `HEW-STD-SPEC.md` and the cluster mesh
+`HEW-DIST-SPEC.md`), the guide in `docs/hew-language-guide.md`, and
 generated diagnostics documentation in `docs/diagnostics/`.
 
 ## Inner loop

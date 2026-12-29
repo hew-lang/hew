@@ -1112,7 +1112,9 @@ fn main() {
 Use `for (key, value) in m` to iterate paired entries directly, or
 `m.into_iter()` to obtain a `HashMapIter<K, V>` cursor. Both retain the table
 and keep a slot position. Later changes to `m` do not change that cursor.
-Iteration order is unspecified.
+Iteration order is unspecified. It repeats from run to run, unless a map met
+keys chosen to collide: it then rearranges itself in a way nobody outside the
+program can predict.
 
 `HashMap<K, V>` implements the ordinary `IntoIterator` trait with
 `Item = (K, V)` and `IntoIter = HashMapIter<K, V>`, so it also works with

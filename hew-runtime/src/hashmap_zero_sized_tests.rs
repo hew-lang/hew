@@ -393,6 +393,7 @@ fn empty_key_pending_probe_abandonment_keeps_owner() {
         let mut fault = ptr::null_mut();
         let hash = key_hash(
             key_layout.hash_fn.unwrap(),
+            HASH_STATE,
             hew_hashmap_probe_left(probe),
             &raw mut fault,
         )

@@ -25,6 +25,8 @@ mod select;
 #[path = "physical_suspend_shape_tests.rs"]
 mod suspend_shape;
 
+use hew_cabi::hash_policy::{hash_bytes, mix, HASH_STATE};
+
 type HashCallback = unsafe extern "C" fn(*const c_void, *mut u64, *mut *mut c_void) -> i32;
 type EqCallback =
     unsafe extern "C" fn(*const c_void, *const c_void, *mut bool, *mut *mut c_void) -> i32;
@@ -231,7 +233,7 @@ fn callbacks<'ctx>(
 }
 
 fn hash<T>(callback: &JitFunction<'_, HashCallback>, value: &T) -> u64 {
-    let mut output = 0xfeedface;
+    let mut output = HASH_STATE;
     let mut fault = std::ptr::dangling_mut::<c_void>();
     // SAFETY: callers select a callback matching T's physical representation.
     let status = unsafe {
@@ -408,7 +410,7 @@ fn counted_strings_and_byte_regions_ignore_owner_identity() {
             len: 0,
         };
         assert!(equal(&bytes_eq, &empty, &empty));
-        assert_eq!(hash(&bytes_hash, &empty), FNV_OFFSET);
+        assert_eq!(hash(&bytes_hash, &empty), hash_bytes(HASH_STATE, &[]));
     }
 }
 
@@ -771,8 +773,7 @@ fn selected_vector_hash_and_equality_walk_live_elements_and_active_fields() {
         assert!(equal(&variant_eq, &[1u64, 3], &[1u64, 99]));
         // The tag is mixed first, then the active arm's payload. Bytes past the
         // one-byte tag and an inactive payload never reach the hash.
-        let mix = |state: u64, value: u64| (state ^ value).wrapping_mul(FNV_PRIME);
-        assert_eq!(hash(&variant_hash, &[0u64, 3]), mix(mix(FNV_OFFSET, 0), 3));
+        assert_eq!(hash(&variant_hash, &[0u64, 3]), mix(mix(HASH_STATE, 0), 3));
         assert_eq!(
             hash(&variant_hash, &[0xaaaa_aaaa_aaaa_aa00u64, 3]),
             hash(&variant_hash, &[0u64, 3])
@@ -781,7 +782,7 @@ fn selected_vector_hash_and_equality_walk_live_elements_and_active_fields() {
             hash(&variant_hash, &[0u64, 3]),
             hash(&variant_hash, &[0u64, 4])
         );
-        assert_eq!(hash(&variant_hash, &[1u64, 3]), mix(FNV_OFFSET, 1));
+        assert_eq!(hash(&variant_hash, &[1u64, 3]), mix(HASH_STATE, 1));
         assert_eq!(
             hash(&variant_hash, &[1u64, 3]),
             hash(&variant_hash, &[1u64, 99])
@@ -820,9 +821,8 @@ fn fieldless_enum_keys_hash_and_compare_by_tag_alone() {
         }
         let engine = engine(&llvm, optimized);
         let (hash_fn, eq_fn) = callbacks(&engine, &physical, &color);
-        let mix = |state: u64, value: u64| (state ^ value).wrapping_mul(FNV_PRIME);
         for tag in 0u8..3 {
-            assert_eq!(hash(&hash_fn, &tag), mix(FNV_OFFSET, u64::from(tag)));
+            assert_eq!(hash(&hash_fn, &tag), mix(HASH_STATE, u64::from(tag)));
             for other in 0u8..3 {
                 assert_eq!(equal(&eq_fn, &tag, &other), tag == other);
             }

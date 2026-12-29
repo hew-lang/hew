@@ -9,7 +9,7 @@
 
 use crate::internal::types::HEW_TRAP_INDEX_OUT_OF_BOUNDS;
 use crate::trap_code::{fmt_decimal_i64, fmt_decimal_u64, fmt_decimal_usize, runtime_bounds_trap};
-use hew_cabi::hash_policy::{FNV_OFFSET, FNV_PRIME};
+use hew_cabi::hash_policy::hash_bytes;
 use hew_cabi::string::{
     string_alloc_utf8_unchecked, string_append, string_as_bytes, string_as_str,
     string_byte_scalar_offset, string_from_bool, string_from_str, string_from_str_nonnull,
@@ -642,7 +642,7 @@ pub unsafe extern "C" fn hew_string_equals(a: *const HewString, b: *const HewStr
     i32::from(unsafe { string_as_bytes(a) } == unsafe { string_as_bytes(b) })
 }
 
-/// FNV-1a-64 hash of a managed string's complete UTF-8 byte range.
+/// Hash a managed string's complete UTF-8 byte range, starting from `state`.
 ///
 /// This is the hash twin of [`hew_string_equals`], including bytes after an
 /// embedded NUL. A null handle hashes like the empty byte range.
@@ -651,14 +651,9 @@ pub unsafe extern "C" fn hew_string_equals(a: *const HewString, b: *const HewStr
 ///
 /// `s` must be null or a live managed string handle.
 #[no_mangle]
-pub unsafe extern "C" fn hew_string_hash_fnv1a(s: *const HewString) -> u64 {
-    let mut h = FNV_OFFSET;
+pub unsafe extern "C" fn hew_string_hash(state: u64, s: *const HewString) -> u64 {
     // SAFETY: the caller supplies a live managed string handle.
-    for &b in unsafe { string_as_bytes(s) } {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(FNV_PRIME);
-    }
-    h
+    hash_bytes(state, unsafe { string_as_bytes(s) })
 }
 
 /// Split a string by `delim` into a `HewVec` of strings. Caller must free

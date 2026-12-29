@@ -14,9 +14,9 @@ use crate::hashmap::{
 };
 
 /// Advance one frame. `answer` is the result of the component this frame
-/// entered last. The step either enters one more component and returns zero,
-/// writes its own result to `out` and returns zero, or returns a nonzero
-/// status with its fault in `fault_out`.
+/// entered last. `out` holds the state a hash starts from. The step either
+/// enters one more component and returns zero, writes its own result to `out`
+/// and returns zero, or returns a nonzero status with its fault in `fault_out`.
 pub type HewValueStep = unsafe extern "C-unwind" fn(
     walk: *mut HewValueWalk,
     frame: *mut HewValueFrame,
@@ -38,6 +38,8 @@ pub struct HewValueFrame {
     pub resume: u32,
     /// The next vector element.
     pub index: u64,
+    /// The state this value's hash starts from. The driver owns it.
+    pub start: u64,
     /// The hash of the components so far.
     pub hash: u64,
     /// The left map's cursor. The frame owns it.
@@ -65,8 +67,9 @@ pub struct HewValueWalk {
     frames: Vec<HewValueFrame>,
 }
 
-/// Compare or hash the component a step is about to wait for. The step must
-/// save its resume point first and return zero straight after.
+/// Compare or hash the component a step is about to wait for. A hash starts
+/// from `start`. The step must save its resume point first and return zero
+/// straight after.
 ///
 /// # Safety
 ///
@@ -78,6 +81,7 @@ pub unsafe extern "C" fn hew_value_walk_enter(
     step: HewValueStep,
     left: *const c_void,
     right: *const c_void,
+    start: u64,
 ) {
     // SAFETY: the driver leaves the walk alone while a step runs.
     unsafe { &mut *walk }.frames.push(HewValueFrame {
@@ -86,6 +90,7 @@ pub unsafe extern "C" fn hew_value_walk_enter(
         right,
         resume: 0,
         index: 0,
+        start,
         hash: 0,
         cursor: ptr::null_mut(),
         probe: ptr::null_mut(),
@@ -93,14 +98,14 @@ pub unsafe extern "C" fn hew_value_walk_enter(
     });
 }
 
-/// Compare `left` with `right`, or hash `left`, without nesting a native call
-/// for each level. Returns zero with the result in `out`, or the first nonzero
-/// status with its fault in `fault_out` and `out` untouched.
+/// Compare `left` with `right`, or hash `left` from the state in `out`, without
+/// nesting a native call for each level. Returns zero with the result in `out`,
+/// or the first nonzero status with its fault in `fault_out` and `out` untouched.
 ///
 /// # Safety
 ///
 /// `step` accepts `left` and `right`, which stay valid and unchanged for the
-/// whole call. `out` and `fault_out` are writable.
+/// whole call. `out` and `fault_out` are writable, and `out` is initialized.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_value_walk(
     step: HewValueStep,
@@ -119,7 +124,7 @@ pub unsafe extern "C-unwind" fn hew_value_walk(
     // SAFETY: the caller vouches for the outer values and each step for the
     // components it enters. No reference into the walk is held across a step.
     unsafe {
-        hew_value_walk_enter(walk, step, left, right);
+        hew_value_walk_enter(walk, step, left, right, *out);
         loop {
             let depth = (*walk).frames.len();
             let frame = (&raw mut (*walk).frames)
@@ -130,7 +135,7 @@ pub unsafe extern "C-unwind" fn hew_value_walk(
                 *out = answer;
                 return 0;
             }
-            let mut result = 0;
+            let mut result = (*frame).start;
             let status =
                 through.call(|| ((*frame).step)(walk, frame, answer, &raw mut result, fault_out));
             if status != 0 {
@@ -176,7 +181,7 @@ mod tests {
             if let Some(child) = node.children.get(next) {
                 (*frame).index += 1;
                 (*frame).resume = 1;
-                hew_value_walk_enter(walk, weigh, ptr::from_ref(child).cast(), ptr::null());
+                hew_value_walk_enter(walk, weigh, ptr::from_ref(child).cast(), ptr::null(), 0);
             } else {
                 *out = (*frame).hash;
             }

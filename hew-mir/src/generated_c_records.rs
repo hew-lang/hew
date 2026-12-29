@@ -521,6 +521,7 @@ pub mod map_header {
         ("val_layout", FieldKind::Record(&super::value_layout::RECORD)),
         ("owners", FieldKind::Word),
         ("tombstones", FieldKind::Word),
+        ("hash_state", FieldKind::I64),
     ]);
 
     /// Index of `entries`.
@@ -543,6 +544,8 @@ pub mod map_header {
     pub const OWNERS: u32 = 8;
     /// Index of `tombstones`.
     pub const TOMBSTONES: u32 = 9;
+    /// Index of `hash_state`.
+    pub const HASH_STATE: u32 = 10;
 }
 
 /// Runtime `HewMapKeyLayout` record.
@@ -912,6 +915,7 @@ pub mod value_frame {
         ("right", FieldKind::Pointer),
         ("resume", FieldKind::I32),
         ("index", FieldKind::I64),
+        ("start", FieldKind::I64),
         ("hash", FieldKind::I64),
         ("cursor", FieldKind::Pointer),
         ("probe", FieldKind::Pointer),
@@ -928,14 +932,16 @@ pub mod value_frame {
     pub const RESUME: u32 = 3;
     /// Index of `index`.
     pub const INDEX: u32 = 4;
+    /// Index of `start`.
+    pub const START: u32 = 5;
     /// Index of `hash`.
-    pub const HASH: u32 = 5;
+    pub const HASH: u32 = 6;
     /// Index of `cursor`.
-    pub const CURSOR: u32 = 6;
+    pub const CURSOR: u32 = 7;
     /// Index of `probe`.
-    pub const PROBE: u32 = 7;
+    pub const PROBE: u32 = 8;
     /// Index of `entry`.
-    pub const ENTRY: u32 = 8;
+    pub const ENTRY: u32 = 9;
 }
 
 /// Runtime `HewValueLayout` record.

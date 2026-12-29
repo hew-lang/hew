@@ -2977,6 +2977,32 @@ type Entry {
     b: i64 @2;
 }
 
+fn show(doc: string) -> string {
+    match json.decode<Entry>(doc) {
+        .Ok(_) => "ok",
+        .Err(error) => f"{error}",
+    }
+}
+
+fn main() {
+    // Below the 16-entry threshold: "b" duplicates first, "a" is smallest.
+    let small_err = show("{\"b\":1,\"b\":2,\"a\":3,\"a\":4}");
+    assert(small_err == "Syntax: line 1, column 20: duplicate key \"a\"");
+    println(small_err);
+    // Above the 16-entry threshold: same smallest-key + second-offset rule.
+    var large = "{\"b\":1,\"b\":2";
+    for i in 0..16 {
+        large = large + f",\"m{i}\":{i}";
+    }
+    large = large + ",\"a\":3,\"a\":4}";
+    let large_err = show(large);
+    assert(large_err == "Syntax: line 1, column 144: duplicate key \"a\"");
+    println(large_err);
+}
+"#,
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn http_router_matches_native() {

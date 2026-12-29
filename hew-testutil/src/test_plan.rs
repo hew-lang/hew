@@ -260,6 +260,7 @@ const RULES: &[Rule] = &[
     rule("scripts/bump-version.sh", &[], Tests::None),
     rule("scripts/tests/", &[], Tests::None),
     rule("scripts/coverage-runtime-e2e.sh", &[], Tests::None),
+    rule("scripts/bump-version.sh", &[], Tests::None),
     rule("scripts/dev-setup.sh", &[], Tests::None),
     rule("scripts/release-", &[], Tests::None),
     rule("scripts/miri-tests.sh", &[], Tests::None),

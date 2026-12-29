@@ -285,6 +285,7 @@ class CandidateGuards(unittest.TestCase):
             "hew-wasm-host/package.json": '{"version":"1.2.3"}\n',
             "docs/syntax-data.json": '{"version":"1.2.3"}\n',
             "docs/releases/v1.2.3.md": "Release notes\n",
+            "changes/README.md": "# Change entries\n",
             "BREAKING.md": "# Breaking changes\n\n## Hew 1.2.3\n\nNo breaking changes.\n",
         }
         for name, content in files.items():
@@ -384,6 +385,15 @@ class CandidateGuards(unittest.TestCase):
             text=True,
             capture_output=True,
         )
+
+    def test_identity_refuses_uncollected_change_entries(self) -> None:
+        (self.repo / "changes/format.md").write_text("### Fixed\n\n- One.\n")
+        released = "## Hew 1.2.3\n"
+        result = self.release_identity(released)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("changes/format.md", result.stderr)
+        result = self.release_identity(released, RELEASE_NOTES_OPTIONAL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_identity_requires_a_breaking_changes_section(self) -> None:
         result = self.release_identity("# Breaking changes\n\n## Hew 1.2.2\n")

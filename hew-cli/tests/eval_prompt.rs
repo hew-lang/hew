@@ -542,3 +542,61 @@ fn ctrl_c_stops_the_line_and_keeps_the_prompt() {
     terminal.type_keys("6000 + 789\r");
     terminal.wait_for("6789");
 }
+
+#[test]
+fn an_unwritable_tmpdir_ends_the_prompt_with_an_error() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let run = |tmpdir: &Path| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hew"))
+            .arg("eval")
+            .env("TMPDIR", tmpdir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b":quit\n").unwrap();
+        child.wait_with_output().unwrap()
+    };
+
+    // A regular file as TMPDIR fails directory creation even when running as root.
+    let scratch = tempfile::tempdir().unwrap();
+    let not_a_dir = scratch.path().join("not-a-dir");
+    std::fs::write(&not_a_dir, "").unwrap();
+    let output = run(&not_a_dir);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("cannot create a temporary directory"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("warning: this prompt cannot keep values"),
+        "must not fall back to Engine::Fresh on a TMPDIR failure: {stderr}"
+    );
+
+    // An unwritable directory also fails fast without falling back (skip as root).
+    let blocked = scratch.path().join("blocked");
+    std::fs::create_dir(&blocked).unwrap();
+    let locked = std::fs::Permissions::from_mode(0o500);
+    let open = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(&blocked, locked).unwrap();
+    if std::fs::create_dir(blocked.join("probe")).is_ok() {
+        // Running as a user the mode does not bind (root): skip mode check.
+        std::fs::set_permissions(&blocked, open).unwrap();
+        return;
+    }
+    let output = run(&blocked);
+    std::fs::set_permissions(&blocked, open).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("cannot create a temporary directory"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("warning: this prompt cannot keep values"),
+        "must not fall back to Engine::Fresh on a TMPDIR failure: {stderr}"
+    );
+}

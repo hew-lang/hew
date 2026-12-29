@@ -529,3 +529,64 @@ fn content_length_over_19_digits_is_too_large() {
         }
     }
 }
+
+#[test]
+fn bodyless_statuses_refuse_bodies_omit_content_length_and_round_trip_all_statuses() {
+    let trailing = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+    for status in 100..=599 {
+        let omits_cl = status < 200 || status == 204 || status == 304;
+        let forbids_body = omits_cl || status == 205;
+        if forbids_body {
+            // Non-empty body is refused by build_response, response_text and response_json.
+            match codec.build_response(status, "text/plain", "x") {
+                .Err(codec.BuildError.InvalidField(_)) => {}
+                _ => panic(f"expected BuildError.InvalidField for status {status}"),
+            }
+            assert(codec.response_text(status, "x").is_err());
+            assert(codec.response_json(status, "{}").is_err());
+            let bare = codec.build_response(status, "", "").expect("valid bodyless response");
+            assert(!bare.contains("Content-Type:"));
+            if omits_cl {
+                assert(!bare.contains("Content-Length:"));
+            } else {
+                assert(bare.contains("Content-Length: 0\r\n"));
+            }
+            let p1 = codec.parse_response(bare).expect("valid").expect("complete");
+            assert(p1.status() == status);
+            assert(p1.body() == "");
+            if omits_cl {
+                assert(p1.header("Content-Length").is_none());
+            } else {
+                assert(p1.header("Content-Length") == .Some("0"));
+            }
+            assert(p1.remaining() == "");
+            let with_ct = codec.response_text(status, "").expect("valid text bodyless response");
+            let p2 = codec.parse_response(with_ct + trailing).expect("valid pipelined").expect("complete");
+            assert(p2.status() == status);
+            assert(p2.body() == "");
+            assert(p2.remaining() == trailing);
+        } else {
+            let wire = codec.build_response(status, "text/plain", "café").expect("valid response");
+            assert(wire.contains("Content-Length: 5\r\n"));
+            let parsed = codec.parse_response(wire + trailing).expect("valid").expect("complete");
+            assert(parsed.status() == status);
+            assert(parsed.body() == "café");
+            assert(parsed.header("Content-Length") == .Some("5"));
+            assert(parsed.content_type() == .Some("text/plain"));
+            assert(parsed.remaining() == trailing);
+            let empty_wire = codec.build_response(status, "text/plain", "").expect("valid empty response");
+            assert(empty_wire.contains("Content-Length: 0\r\n"));
+            let empty_parsed = codec.parse_response(empty_wire).expect("valid").expect("complete");
+            assert(empty_parsed.status() == status);
+            assert(empty_parsed.body() == "");
+            assert(empty_parsed.header("Content-Length") == .Some("0"));
+        }
+    }
+
+    // parse_response still follows a server's declared Content-Length on 205.
+    let reset_with_len = "HTTP/1.1 205 Reset Content\r\nContent-Length: 2\r\n\r\nok" + trailing;
+    let parsed_205 = codec.parse_response(reset_with_len).expect("valid 205").expect("complete");
+    assert(parsed_205.status() == 205);
+    assert(parsed_205.body() == "ok");
+    assert(parsed_205.remaining() == trailing);
+}

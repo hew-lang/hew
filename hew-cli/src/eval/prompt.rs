@@ -12,7 +12,7 @@ use super::classify::{self, InputCompleteness, ReplCommand};
 use super::definitions::{defines_main, Definitions, Value};
 use super::outcome::EvalError;
 #[cfg(unix)]
-use super::persistent::Persistent;
+use super::persistent::{Persistent, StartError};
 use super::script::{Checked, Context, Script};
 
 const LABEL: &str = "<repl>";
@@ -367,13 +367,13 @@ pub(super) fn run(
         // There is none before the first session.
         let _ = editor.load_history(history);
     }
+    let engine = start_engine(&context, directory, timeout, terminal)?;
     if terminal && !quiet {
         println!(
             "Hew {} (:help for commands, Ctrl-D to leave)",
             hew_compile::VERSION
         );
     }
-    let engine = start_engine(&context, directory, timeout, terminal);
     let mut prompt = Prompt {
         engine,
         context,
@@ -418,20 +418,27 @@ pub(super) fn run(
 
 #[cfg_attr(
     not(unix),
-    expect(unused_variables, reason = "only Unix has an engine to start")
+    expect(
+        unused_variables,
+        clippy::unnecessary_wraps,
+        reason = "only Unix has an engine to start"
+    )
 )]
 fn start_engine(
     context: &Context,
     directory: &Path,
     timeout: Option<Duration>,
     terminal: bool,
-) -> Engine {
+) -> Result<Engine, Box<dyn std::error::Error>> {
     #[cfg(unix)]
     match Persistent::start(context, directory, timeout, terminal) {
-        Ok(engine) => return Engine::Persistent(Box::new(engine)),
-        Err(error) => eprintln!("warning: this prompt cannot keep values: {error}"),
+        Ok(engine) => return Ok(Engine::Persistent(Box::new(engine))),
+        Err(StartError::Unavailable(reason)) => {
+            eprintln!("warning: this prompt cannot keep values: {reason}");
+        }
+        Err(StartError::Failed(error)) => return Err(error.to_string().into()),
     }
-    Engine::Fresh { timeout }
+    Ok(Engine::Fresh { timeout })
 }
 
 fn known_names(prompt: &Prompt) -> Vec<String> {

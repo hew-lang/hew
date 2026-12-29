@@ -1,0 +1,31 @@
+import std.vec;
+
+type C {
+    n: i64;
+}
+
+impl Clone for C {
+    fn clone(self) -> C {
+        println(f"clone {self.n}");
+        C { n: self.n }
+    }
+}
+
+impl PartialOrd for C {
+    fn lt(self, other: C) -> bool { self.n < other.n }
+    fn le(self, other: C) -> bool { self.n <= other.n }
+    fn gt(self, other: C) -> bool { self.n > other.n }
+    fn ge(self, other: C) -> bool { self.n >= other.n }
+}
+
+fn main() {
+    let v = [C { n: 3 }, C { n: 1 }, C { n: 2 }];
+    match vec.min(v) {
+        .Some(c) => println(c.n),
+        .None => println("none"),
+    }
+    match vec.max(v) {
+        .Some(c) => println(c.n),
+        .None => println("none"),
+    }
+}

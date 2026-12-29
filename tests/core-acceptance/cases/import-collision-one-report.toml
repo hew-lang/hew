@@ -1,0 +1,17 @@
+[[case]]
+id = "import-collision-one-report"
+source = "fixtures/import-collision-one-report/main.hew"
+intent = "An import refused for a name collision is reported once, without calling the names it would have bound undefined."
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_IMPORT_BINDING_COLLISION"
+line = 4
+column = 1
+
+[[case.expected.diagnostics]]
+code = "E_IMPORT_BINDING_COLLISION"
+line = 4
+column = 1

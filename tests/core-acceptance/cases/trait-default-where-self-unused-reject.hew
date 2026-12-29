@@ -44,4 +44,6 @@ fn main() {
     println(A { n: 1 }.sub());
     println(run(A { n: 1 }));
     let held: dyn Sub = A { n: 1 };
+    println(held.plain());
+    println(held.twice());
 }

@@ -251,18 +251,19 @@ pub(crate) fn render_codegen_emit_error(
         let end = span_end as usize;
         if start < text.len() {
             let span = start..end.min(text.len());
-            render_diagnostic(
+            render_coded_diagnostic(
                 text,
                 filename,
                 &span,
-                &format!("{prefix}{code}: {error}"),
+                code,
+                &format!("{prefix}{error}"),
                 &[],
                 &[],
             );
             return;
         }
     }
-    emit_plain_diagnostic_line(&format!("{prefix}{code}: {error}"));
+    emit_plain_diagnostic_line(&format!("error[{code}]: {prefix}{error}"));
 }
 
 // ANSI colour helpers

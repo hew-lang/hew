@@ -61,7 +61,7 @@ fn sent<T: Ship + Send>(t: T) {
     t.ship();
 }
 
-fn through(d: dyn Ship) {
+fn through(d: dyn (Ship + Send)) {
     d.ship();
 }
 

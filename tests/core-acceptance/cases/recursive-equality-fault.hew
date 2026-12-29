@@ -1,0 +1,51 @@
+// A fault in an authored Eq method deep inside a recursive comparison ends
+// it, releasing the map cursors and lookups that every level had open.
+
+type Share {
+    parts: i64;
+}
+
+impl Eq for Share {
+    fn eq(self, other: Share) -> bool {
+        12 / self.parts == 12 / other.parts
+    }
+}
+
+type Group {
+    id: i64;
+    share: Share;
+    members: HashSet<Group>;
+    named: HashMap<string, Group>;
+}
+
+impl Hash for Group {
+    fn hash(self) -> i64 {
+        self.id
+    }
+}
+
+fn group(depth: i64, parts: i64) -> Group {
+    var group = Group {
+        id: 0,
+        share: Share { parts: parts },
+        members: HashSet.new(),
+        named: HashMap.new(),
+    };
+    for id in 1..=depth {
+        var members: HashSet<Group> = HashSet.new();
+        var named: HashMap<string, Group> = HashMap.new();
+        if id % 2 == 0 {
+            members.insert(group);
+        } else {
+            named.insert("first".to_upper(), group);
+        }
+        group = Group { id: id, share: Share { parts: 3 }, members: members, named: named };
+    }
+    group
+}
+
+fn main() {
+    println(group(6, 4) == group(6, 4));
+    println(group(6, 4) == group(6, 2));
+    println(group(6, 4) == group(6, 0));
+}

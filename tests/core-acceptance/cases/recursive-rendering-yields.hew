@@ -1,0 +1,45 @@
+// A slow authored `Display` inside a recursive value still gives other
+// actors their turn: with one worker, the tick sent after the rendering
+// starts is handled before it ends.
+type Slow {
+    id: i64;
+}
+
+impl Display for Slow {
+    fn fmt(self) -> string {
+        var spent = 0;
+        while spent < 30000000 {
+            spent += self.id;
+        }
+        "slow"
+    }
+}
+
+type Node {
+    slow: Vec<Slow>;
+    rest: Vec<Node>;
+}
+
+actor Printer {
+    receive fn print() {
+        let node = Node { slow: [], rest: [Node { slow: [Slow { id: 1 }], rest: [] }] };
+        let text = f"{node:?}";
+        println(text);
+    }
+
+    receive fn idle() {}
+}
+
+actor Ticker {
+    receive fn tick() {
+        println("tick");
+    }
+}
+
+fn main() {
+    let printer = spawn Printer;
+    let ticker = spawn Ticker;
+    let _ = mailbox(printer).print();
+    ticker.tick().expect("tick during the rendering");
+    printer.idle().expect("rendering ends");
+}

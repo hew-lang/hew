@@ -52,6 +52,43 @@ export type ValueRequest =
     };
 export type ValueProgram = Generator<ValueRequest, VmValue, VmValue>;
 
+/** A value operation that asks for a component's result instead of nesting a
+ * generator for it, so a value of any depth fits the host's stack. */
+type ValueStep<T = VmValue> = Generator<
+  ValueRequest | { kind: "component"; id: number; args: VmValue[] },
+  T,
+  VmValue
+>;
+
+function* walk<T>(
+  pkg: PackageV1,
+  root: ValueStep<T>,
+): Generator<ValueRequest, T, VmValue> {
+  const components: ValueStep[] = [];
+  let answer: VmValue = UNIT;
+  for (;;) {
+    const current = components.at(-1);
+    let request;
+    if (current) {
+      const next = current.next(answer);
+      if (next.done) {
+        components.pop();
+        answer = next.value;
+        continue;
+      }
+      request = next.value;
+    } else {
+      const next = root.next(answer);
+      if (next.done) return next.value;
+      request = next.value;
+    }
+    if (request.kind === "component") {
+      components.push(valueStep(pkg, request.id, request.args));
+      answer = UNIT;
+    } else answer = yield request;
+  }
+}
+
 const integer = (value: bigint): VmValue => ({
   kind: "i64",
   value: BigInt.asIntN(64, value),
@@ -144,11 +181,19 @@ function bits(value: VmValue, ty: string): bigint {
 
 /** Execute the exact checked plan, including every derived component selection.
  * A user method yields to an ordinary VM frame and can suspend or fail. */
-export function* selectedValue(
+export function selectedValue(
   pkg: PackageV1,
   id: number,
   args: VmValue[],
 ): ValueProgram {
+  return walk(pkg, valueStep(pkg, id, args));
+}
+
+function* valueStep(
+  pkg: PackageV1,
+  id: number,
+  args: VmValue[],
+): ValueStep {
   const plan = pkg.value_capabilities[id];
   if (!plan) throw new Error(`selected value plan ${id} is missing`);
   if (plan.callable != null)
@@ -256,27 +301,23 @@ export function* selectedValue(
       if (!selected)
         throw new Error("derived ordering lacks exact component predicates");
       const pair = [field, others[at]!] as VmValue[];
-      const less = yield* selectedValue(pkg, selected.less, pair);
+      const less = yield { kind: "component", id: selected.less, args: pair };
       if (less.kind !== "bool")
         throw new Error("Less returned a non-boolean value");
       if (less.value)
         return boolean(ordering === "Less" || ordering === "LessEqual");
-      const greater = yield* selectedValue(pkg, selected.greater, pair);
+      const greater = yield { kind: "component", id: selected.greater, args: pair };
       if (greater.kind !== "bool")
         throw new Error("Greater returned a non-boolean value");
       if (greater.value)
         return boolean(ordering === "Greater" || ordering === "GreaterEqual");
-      const comparable = yield* selectedValue(pkg, selected.less_equal, pair);
+      const comparable = yield { kind: "component", id: selected.less_equal, args: pair };
       if (comparable.kind !== "bool")
         throw new Error("LessEqual returned a non-boolean value");
       if (!comparable.value) return boolean(false);
       continue;
     }
-    const result = yield* selectedValue(
-      pkg,
-      selection.selected,
-      hash ? [field] : [field, others[at]!],
-    );
+    const result = yield { kind: "component", id: selection.selected, args: hash ? [field] : [field, others[at]!] };
     if (hash) {
       if (result.kind !== "i64")
         throw new Error("Hash returned a non-integer value");
@@ -361,7 +402,7 @@ function* keyedEquality(
   plan: PackageV1["value_capabilities"][number],
   left: VmMap,
   right: VmValue | undefined,
-): ValueProgram {
+): ValueStep {
   if (plan.capability !== "Eq")
     throw new Error("a map or set has structural equality only");
   if (right?.kind !== "map") return boolean(false);
@@ -374,17 +415,18 @@ function* keyedEquality(
   if (left.storage.entries.size !== right.storage.entries.size)
     return boolean(false);
   for (const entry of occupiedSlots(left.storage)) {
-    const found = yield* probe(pkg, right.storage, entry.key, [
+    const found = yield* probe(right.storage, entry.key, [
       keyHash.selected,
       keyEq.selected,
     ]);
     if (!found.found) return boolean(false);
     if (!valueEq) continue;
     const other = right.storage.entries.get(found.slot)!;
-    const equal = yield* selectedValue(pkg, valueEq.selected, [
-      entry.value,
-      other.value,
-    ]);
+    const equal = yield {
+      kind: "component",
+      id: valueEq.selected,
+      args: [entry.value, other.value],
+    };
     if (equal.kind !== "bool")
       throw new Error("Eq returned a non-boolean value");
     if (!equal.value) return boolean(false);
@@ -393,12 +435,11 @@ function* keyedEquality(
 }
 
 function* probe(
-  pkg: PackageV1,
   table: MapStorage,
   key: VmValue,
   callbacks: number[],
-): Generator<ValueRequest, { slot: number; found: boolean }, VmValue> {
-  const hash = yield* selectedValue(pkg, callbacks[0]!, [key]);
+): ValueStep<{ slot: number; found: boolean }> {
+  const hash = yield { kind: "component", id: callbacks[0]!, args: [key] };
   if (hash.kind !== "i64") throw new Error("Hash returned a non-integer value");
   const capacity = table.capacity;
   const start = homeSlot(hash.value, capacity);
@@ -407,7 +448,7 @@ function* probe(
   do {
     const entry = table.entries.get(slot);
     if (entry) {
-      const equal = yield* selectedValue(pkg, callbacks[1]!, [entry.key, key]);
+      const equal = yield { kind: "component", id: callbacks[1]!, args: [entry.key, key] };
       if (equal.kind !== "bool")
         throw new Error("Eq returned a non-boolean value");
       if (equal.value) return { slot, found: true };
@@ -698,7 +739,7 @@ export function* collectionOperation(
       staged.entries.set(slot, entry);
     }
   }
-  const result = yield* probe(pkg, staged, args[1]!, callbacks);
+  const result = yield* walk(pkg, probe(staged, args[1]!, callbacks));
   const entry = staged.entries.get(result.slot);
   if (operation === "Contains" || operation === "ContainsKey")
     return boolean(result.found);

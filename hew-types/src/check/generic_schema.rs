@@ -96,6 +96,11 @@ impl AssociatedTypeSchemas {
         parameters: &[crate::ParamHead],
         arguments: &[super::ResolvedTy],
     ) -> Result<super::ResolvedTy, crate::value_class::ClassError> {
+        // A closure argument keeps its captures only in the boundary form.
+        let substituted = crate::resolved_ty::substitute_type_params(member, parameters, arguments);
+        if !substituted.to_ty().has_type_parameters() {
+            return Ok(substituted);
+        }
         let member = self.instantiate_member(&member.to_ty(), parameters, arguments);
         super::ResolvedTy::from_ty(&member).map_err(|_| {
             crate::value_class::ClassError::UnknownDeclaration {
@@ -235,10 +240,12 @@ impl AssociatedTypeSchemas {
         trait_args: Option<&[Ty]>,
         associated: Symbol,
     ) -> Option<Ty> {
-        let mut matches = self
-            .implementations
-            .get(&(Checker::impl_self_key(receiver)?, trait_id, associated))?
-            .iter()
+        let own = Checker::impl_self_key(receiver)?;
+        let blanket = (own != Checker::BLANKET_KEY).then_some(Checker::BLANKET_KEY);
+        let mut matches = std::iter::once(own)
+            .chain(blanket)
+            .filter_map(|key| self.implementations.get(&(key, trait_id, associated)))
+            .flatten()
             .filter_map(|binding| binding.instantiate(receiver, trait_args));
         let binding = matches.next()?;
         // An argument-free projection carrier can only identify a unique row.

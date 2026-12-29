@@ -1525,6 +1525,15 @@ impl Checker {
         })
     }
 
+    /// How a diagnostic names the receiver of the impl being checked: a blanket
+    /// impl's by its own parameter.
+    pub(in crate::check) fn impl_type_display(&self, identity: &str) -> String {
+        match self.current_impl_target() {
+            Some(target) if identity == crate::ANY_RECEIVER => target.user_facing().to_string(),
+            _ => identity.to_string(),
+        }
+    }
+
     /// Validate that an `impl <Trait> for <Type>` provides EXACTLY the trait's
     /// method set: every required (bodyless) trait method present, and no method
     /// that is not declared on the trait. The trait is the declaration the
@@ -1537,6 +1546,7 @@ impl Checker {
         impl_methods: &[FnDecl],
         impl_span: &Span,
     ) {
+        let type_name = self.impl_type_display(type_name);
         let trait_name = &trait_bound.path.to_string();
         let trait_id = self.resolve_trait_path(&trait_bound.path);
         let ordering_predicate = matches!(
@@ -1614,7 +1624,7 @@ impl Checker {
             self.report_error_with_note(
                 TypeErrorKind::TraitImplMissingMethods {
                     trait_name: trait_name.clone(),
-                    type_name: type_name.to_string(),
+                    type_name: type_name.clone(),
                     methods: missing.clone(),
                 },
                 impl_span,
@@ -1646,7 +1656,7 @@ impl Checker {
             self.report_error_with_note(
                 TypeErrorKind::TraitImplExtraMethods {
                     trait_name: trait_name.clone(),
-                    type_name: type_name.to_string(),
+                    type_name: type_name.clone(),
                     methods: extra.clone(),
                 },
                 impl_span,
@@ -1675,6 +1685,7 @@ impl Checker {
         method: &FnDecl,
         impl_sig: &FnSig,
     ) -> bool {
+        let type_name = self.impl_type_display(type_name);
         let expected = match (
             crate::DefTable::as_predicate(primary),
             method.name.name.as_str(),
@@ -1814,6 +1825,8 @@ impl Checker {
         method: &FnDecl,
         impl_sig: &FnSig,
     ) {
+        let identity = type_name;
+        let type_name = self.impl_type_display(type_name);
         let trait_name = trait_bound.path.to_string();
         let declaring = declaring_bound.trait_id;
         let Some(trait_info) = self.trait_info(declaring).cloned() else {
@@ -1945,7 +1958,7 @@ impl Checker {
             // An identity `impl From<T> for T` reads its `value: T` as the
             // receiver; `E_FROM_INVALID` already names that impl.
             let identity_from = self
-                .impl_method_declaration_id(type_name, method, Some(trait_bound))
+                .impl_method_declaration_id(identity, method, Some(trait_bound))
                 .is_some_and(|declaration| {
                     self.from_impls
                         .iter()
@@ -2307,30 +2320,28 @@ impl Checker {
     }
 
     /// Help for a method that a public trait outside this file's imports
-    /// provides on a tuple or array.
+    /// provides on a tuple or array, or on every type.
     pub(in crate::check) fn unimported_trait_methods(
         &mut self,
         receiver: &Ty,
         method: &str,
     ) -> Vec<String> {
-        if !receiver.is_structural_impl_receiver() {
-            return Vec::new();
-        }
-        let Some(canonical) = Self::canonical_primitive_or_builtin_key(receiver) else {
-            return Vec::new();
-        };
+        let canonical = Self::canonical_primitive_or_builtin_key(receiver)
+            .filter(|_| receiver.is_structural_impl_receiver());
         let mut traits: Vec<_> = self
             .primitive_trait_impls
             .iter()
-            .filter(|((head, trait_id), methods)| {
-                *head == canonical
-                    && methods.contains_key(method)
-                    && self.defs.visibility(*trait_id).is_pub()
-                    && !self.trait_in_reach(*trait_id)
+            .filter(|((head, _), methods)| {
+                canonical.as_ref() == Some(head) && methods.contains_key(method)
             })
             .map(|((_, trait_id), _)| *trait_id)
+            .chain(self.dispatch.blanket_traits(Symbol::intern(method)))
+            .filter(|trait_id| {
+                self.defs.visibility(*trait_id).is_pub() && !self.trait_in_reach(*trait_id)
+            })
             .collect();
         traits.sort_unstable();
+        traits.dedup();
         traits.retain(|trait_id| self.type_implements_trait(receiver, *trait_id));
         traits
             .into_iter()

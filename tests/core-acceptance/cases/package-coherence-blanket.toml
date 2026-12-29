@@ -1,0 +1,10 @@
+[[case]]
+id = "package-coherence-blanket"
+source = "cases/package-coherence/blanket.hew"
+intent = "Another package's blanket impls serve a type declared here through dot calls, a generic bound, a default method and a trait object."
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "<crate of 3>\n6\n<crate of 3><crate of 3>\n<7>\n<text><text>\n"
+exit = 0

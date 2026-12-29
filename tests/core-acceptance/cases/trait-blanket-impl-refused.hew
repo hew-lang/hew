@@ -1,5 +1,5 @@
-// An impl over a bare type parameter is refused at the impl: methods are
-// selected by the receiver's type, so it would apply to no type.
+// A blanket impl is refused where it overlaps another impl of its trait,
+// whatever the bounds, and an inherent impl cannot target every type.
 trait Ranked {
     fn rank(self) -> i64;
 }
@@ -10,8 +10,20 @@ impl<T: Ord> Ranked for T {
     }
 }
 
+impl Ranked for i64 {
+    fn rank(self) -> i64 {
+        2
+    }
+}
+
 trait Shown {
     fn shown(self) -> string;
+}
+
+impl<T: Clone> Shown for Vec<T> {
+    fn shown(self) -> string {
+        "many"
+    }
 }
 
 impl<T: Display> Shown for T {
@@ -23,6 +35,22 @@ impl<T: Display> Shown for T {
 impl<T> T {
     fn first(self) -> i64 {
         0
+    }
+}
+
+impl<T> Display for T {
+    fn fmt(self) -> string {
+        "value"
+    }
+}
+
+trait Counted {
+    fn count(self) -> i64;
+}
+
+impl<T> Counted for T {
+    fn count(self) -> string {
+        "one"
     }
 }
 

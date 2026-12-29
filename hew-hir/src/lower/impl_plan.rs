@@ -96,8 +96,9 @@ impl LowerCtx<'_> {
                     Some(self.defs.path(nominal.id.declaration()).to_string())
                 }
                 hew_types::TypeHead::Builtin(builtin) => Some(builtin.canonical_name().to_string()),
-                hew_types::TypeHead::Param(param) => Some(param.spelling.to_string()),
+                hew_types::TypeHead::Param(_) => Some(hew_types::ANY_RECEIVER.to_string()),
             },
+            ResolvedTy::TypeParam { .. } => Some(hew_types::ANY_RECEIVER.to_string()),
             ResolvedTy::Unit => Some("()".to_string()),
             structural @ (ResolvedTy::Tuple(_) | ResolvedTy::Array(..)) => {
                 Some(hew_types::mangle::mangle_resolved_ty(structural))
@@ -379,16 +380,6 @@ pub(super) fn plan_impl_block_symbols(
         TypeExpr::Named { type_args, .. } => type_args.as_deref(),
         _ => None,
     };
-    if matches!(
-        ctx.lower_type(&impl_decl.target_type),
-        ResolvedTy::TypeParam { .. }
-            | ResolvedTy::Named {
-                head: hew_types::TypeHead::Param(_),
-                ..
-            }
-    ) {
-        return;
-    }
     let impl_type_params = impl_type_parameters(ctx, impl_decl);
     let concrete_args: Vec<ResolvedTy> = if impl_type_params.is_empty() {
         type_args

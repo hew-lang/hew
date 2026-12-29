@@ -15,6 +15,7 @@ mod defer;
 mod dump;
 mod element_loans;
 mod element_release;
+mod last_uses;
 mod lifetime;
 mod linear;
 mod lower;

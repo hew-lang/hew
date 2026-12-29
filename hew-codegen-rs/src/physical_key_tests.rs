@@ -891,9 +891,15 @@ fn absent_components_and_unadmitted_collection_recipes_fail_closed() {
         ),
         ValueCapability::Eq,
     );
-    for method in [
-        PhysicalValueMethod::Map(PhysicalMapId(0)),
-        PhysicalValueMethod::Set(PhysicalSetId(0)),
+    for (method, reason) in [
+        (
+            PhysicalValueMethod::Map(PhysicalMapId(0)),
+            "uses another type's recipe",
+        ),
+        (
+            PhysicalValueMethod::Set(PhysicalSetId(0)),
+            "unknown physical set glue",
+        ),
     ] {
         let mut malformed = physical.clone();
         malformed
@@ -911,11 +917,11 @@ fn absent_components_and_unadmitted_collection_recipes_fail_closed() {
             value_callbacks: BTreeMap::new(),
             replaceable: false,
         };
-        assert!(emitter
+        let refusal = emitter
             .emit_selected_value_callbacks()
             .unwrap_err()
-            .to_string()
-            .contains("uses another type's recipe"));
+            .to_string();
+        assert!(refusal.contains(reason), "{refusal}");
     }
 }
 

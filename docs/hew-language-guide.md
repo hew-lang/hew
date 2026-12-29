@@ -1447,6 +1447,31 @@ fn main() {
 When `v` is unique, each call can reuse its storage. The same applies to
 `s = s + t`, which grows a unique string like `s += t`. A later read, even
 from a deferred action or a later argument, preserves the value it needs.
+
+The same holds for a part of a value. A function that takes a vector out of a
+record or an enum payload, changes it and builds the value again reuses that
+vector when the caller is finished with the old value. Changing a string field
+with `+` still copies the string.
+
+```hew
+type Log {
+    lines: Vec<string>;
+    count: i64;
+}
+
+fn added(log: Log, line: string) -> Log {
+    var lines = log.lines;
+    lines.push(line);
+    Log { lines: lines, count: log.count + 1 }
+}
+
+fn main() {
+    var log = Log { lines: [], count: 0 };
+    for i in 0..1000 { log = added(log, f"line {i}"); }
+    println(log.count);
+}
+```
+
 Inference leaves callable types and explicit `consume` contracts unchanged.
 
 ### Avoid repeated copies in a loop
@@ -5328,6 +5353,40 @@ your own. Leave out `pub` and the methods stay inside the module; with `pub`,
 another package sees them once it imports the trait or its module. If two
 imported traits give a tuple the same method name, call `Area.area(value)`.
 
+### Trait impl for every type with a trait
+
+An impl can target its own type parameter. It then covers every type that meets
+the bounds:
+
+```hew
+trait Named {
+    fn name(self) -> string;
+}
+
+trait Greeter {
+    fn greet(self) -> string;
+}
+
+impl<T: Named> Greeter for T {
+    fn greet(self) -> string { f"hello, {self.name()}" }
+}
+
+type User { handle: string; }
+
+impl Named for User {
+    fn name(self) -> string { self.handle }
+}
+
+fn main() {
+    println(User { handle: "ada" }.greet());   // hello, ada
+}
+```
+
+Only the package that declares the trait can write such an impl, and it is then
+the trait's only impl: another one for a single type conflicts with it, even
+where the bounds are not met. Another package sees the methods once it imports
+the trait.
+
 ### Builtin Option/Result via match (no import)
 
 ```hew
@@ -6513,7 +6572,8 @@ normal return or stop ends the pipe cleanly.
 
 `Stream<bytes>` re-frames with `lines()` (text lines), `chunks(n)` (byte
 frames) and `take(n)`; each consumes the stream it adapts. `stream.forward(from, to)`
-drains one stream into a sink and finishes it. A `Stream<T>` is also a
+drains a stream of `Result` items into a sink, finishes it and returns the
+first error. A `Stream<T>` is also a
 `select` source: `item from input.recv() => ...` binds `Option<T>`. Full
 example: [`examples/pipe/`](../examples/pipe).
 
@@ -6553,7 +6613,7 @@ fn main() {
 
 Both `lines()` and `chunks(n)` propagate the read error. Only clean EOF
 flushes a partial line or chunk. Use `file.lines().collect()?` to join
-the lines, or `stream.forward_io(file, output)?` to copy the bytes.
+the lines, or `stream.forward(file, output)?` to copy the bytes.
 A framed stream reports a read failure as `stream.CodecError.Io(error)`
 so you can distinguish it from an incomplete frame at clean EOF.
 

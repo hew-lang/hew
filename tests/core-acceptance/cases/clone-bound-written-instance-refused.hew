@@ -1,6 +1,6 @@
-// A written `impl Clone` meets a `Clone` bound, but a type with a function in it
-// still has no copy, and neither does a type that holds it. Each instantiation
-// proves the copy that its body makes.
+// A written `impl Clone` meets a `Clone` bound and copies its own type, but a type
+// that holds a value of that type has no copy. Each instantiation proves the copy
+// that its body makes.
 type Fold<T> {
     apply: fn(T) -> T;
     seed: T;

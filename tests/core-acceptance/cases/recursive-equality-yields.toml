@@ -1,0 +1,17 @@
+[[case]]
+id = "recursive-equality-yields"
+intent = "An actor whose recursive comparison runs a slow authored Eq method gives up the only worker while it compares."
+source = "cases/recursive-equality-yields.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads"]
+workers = [1]
+
+[case.expected]
+stdout = """
+tick 1
+groups compared: true
+tick 2
+chains compared: true
+"""
+exit = 0

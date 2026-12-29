@@ -164,6 +164,85 @@ impl Checker {
         Ok(())
     }
 
+    /// The first clause of the trait method `method` that the trait object
+    /// `object` does not meet, with the type that lacks the bound. Every type
+    /// behind the object meets what the object meets, so a method with no unmet
+    /// clause has a body in every table, and one with an unmet clause cannot be
+    /// called and has a body in none.
+    pub(crate) fn unmet_dyn_clause(
+        &mut self,
+        object: &Ty,
+        declaring: DefId,
+        trait_args: &[Ty],
+        method: DefId,
+    ) -> Option<ReceiverObligation> {
+        let implemented = TraitRef {
+            trait_id: declaring,
+            args: trait_args.to_vec(),
+            assoc: Vec::new(),
+        };
+        let name = self.defs.name(method);
+        self.written_method_trait_obligations(&implemented, object, name.as_str())
+            .into_iter()
+            .find_map(|mut obligation| {
+                obligation.arg = self.normalize_for_use(&obligation.arg);
+                let met = self.type_satisfies_bound(&obligation.arg, &obligation.bound)
+                    && self.bound_associated_types_agree(&obligation.arg, &obligation.bound);
+                (!met).then_some(obligation)
+            })
+    }
+
+    /// Refuse a call of `method` on `object`, which does not meet a clause of
+    /// the method. Whether it was refused.
+    pub(super) fn refuse_unmet_dyn_clause(
+        &mut self,
+        object: &Ty,
+        slot: &DynLayoutSlot,
+        trait_args: &[Ty],
+        span: &Span,
+    ) -> bool {
+        let Some(unmet) =
+            self.unmet_dyn_clause(object, slot.declaring_trait, trait_args, slot.method)
+        else {
+            return false;
+        };
+        let bound = self.trait_ref_display(&unmet.bound);
+        let help = match object {
+            Ty::TraitObject { traits } if unmet.arg == *object => {
+                let written: Vec<_> = traits
+                    .iter()
+                    .map(|bound| {
+                        let shown = Ty::TraitObject {
+                            traits: vec![bound.clone()],
+                        }
+                        .user_facing()
+                        .to_string();
+                        shown.trim_start_matches("dyn ").to_string()
+                    })
+                    .collect();
+                vec![format!(
+                    "use `dyn ({} + {bound})` to hold only values with this method",
+                    written.join(" + ")
+                )]
+            }
+            _ => Vec::new(),
+        };
+        self.report_error_with_suggestions(
+            TypeErrorKind::BoundsNotSatisfied,
+            span,
+            format!(
+                "`{}` cannot be called on `{}`: it requires `{}: {bound}`, which `{}` does not \
+                 implement",
+                slot.method_name,
+                object.user_facing(),
+                unmet.param.spelling,
+                unmet.arg.user_facing(),
+            ),
+            help,
+        );
+        true
+    }
+
     /// The canonical trait-object type an erasure targets. Its type
     /// arguments must be known at the erasure.
     pub(super) fn dyn_coercion_target(

@@ -20,6 +20,16 @@ pub enum CodegenError {
     Io(std::io::Error),
 }
 impl CodegenError {
+    /// The output at `path` could not be written.
+    pub(crate) fn unwritable(path: &std::path::Path, reason: impl std::fmt::Display) -> Self {
+        Self::Io(std::io::Error::other(format!(
+            "cannot write `{}`: {}",
+            path.display(),
+            // LLVM's own messages print in quotes.
+            reason.to_string().trim_matches('"')
+        )))
+    }
+
     /// Source byte range, when the emitter can attribute the failure.
     #[must_use]
     pub fn span(&self) -> Option<(u32, u32)> {
@@ -44,7 +54,7 @@ impl std::fmt::Display for CodegenError {
                 write!(f, "target setup for `{triple}` failed: {reason}")
             }
             Self::Link(message) => write!(f, "link: {message}"),
-            Self::Io(error) => write!(f, "io: {error}"),
+            Self::Io(error) => write!(f, "{error}"),
         }
     }
 }
@@ -57,14 +67,10 @@ impl From<std::io::Error> for CodegenError {
 pub(crate) type CodegenResult<T> = Result<T, CodegenError>;
 pub(crate) trait LlvmResultExt<T> {
     fn llvm_ctx(self, context: &'static str) -> CodegenResult<T>;
-    fn llvm_ctx_with<F: FnOnce() -> String>(self, context: F) -> CodegenResult<T>;
 }
 impl<T, E: std::fmt::Debug> LlvmResultExt<T> for Result<T, E> {
     fn llvm_ctx(self, context: &'static str) -> CodegenResult<T> {
         self.map_err(|error| CodegenError::Llvm(format!("{context}: {error:?}")))
-    }
-    fn llvm_ctx_with<F: FnOnce() -> String>(self, context: F) -> CodegenResult<T> {
-        self.map_err(|error| CodegenError::Llvm(format!("{}: {error:?}", context())))
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

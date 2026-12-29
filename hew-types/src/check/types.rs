@@ -178,12 +178,28 @@ pub(super) struct TraitMethodSelections {
 
 /// Whether a settled type satisfies a bound, and whether the answer
 /// outlives the root proof that found it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct ConformanceAnswer {
     pub(super) holds: bool,
     /// Kept by a selection snapshot across its queries; otherwise dropped
     /// when the next root proof starts.
     pub(super) lasting: bool,
+    /// What the proof took for granted, owed again by each use of the answer.
+    pub(super) assumed: Vec<AssumedFact>,
+}
+
+/// A fact about a type that names parameters, which a proof relies on and
+/// only an instance can decide.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AssumedFact {
+    /// The type has a copy operation.
+    Clone(Ty),
+    /// The type's own impl of `supertrait`, which `declaring` lists, applies.
+    Supertrait {
+        declaring: crate::DefId,
+        supertrait: super::TraitRef,
+        ty: Ty,
+    },
 }
 
 /// A pool function awaiting signature validation, which
@@ -2914,6 +2930,29 @@ pub(super) struct GenericRequirement {
     pub(super) source_module: Option<String>,
 }
 
+impl GenericRequirement {
+    /// Every type an instance must fix before the requirement can be decided.
+    pub(super) fn types(&self) -> Vec<&Ty> {
+        std::iter::once(&self.ty)
+            .chain(self.kind.trait_types())
+            .collect()
+    }
+}
+
+impl GenericRequirementKind {
+    /// The types that the kind itself names, besides the constrained one.
+    pub(super) fn trait_types(&self) -> Vec<&Ty> {
+        match self {
+            Self::Supertrait { supertrait, .. } => supertrait
+                .args
+                .iter()
+                .chain(supertrait.assoc.iter().map(|(_, ty)| ty))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GenericRequirementKind {
     /// `Clone` for a type that has it when its parameters do. A written impl
@@ -3053,9 +3092,6 @@ pub(super) struct GenericCallEdge {
     /// The start and end of the call in its caller's source, when one is
     /// written there.
     pub(super) call: Option<(usize, usize)>,
-    /// The caller is a default inherited by an impl for concrete types, which
-    /// answers for the comparisons this call reaches where it is written.
-    pub(super) settled: bool,
     /// The call names none of its caller's parameters, so it is an application
     /// of its own. Its caller only counts the instances it reaches.
     pub(super) counted: bool,
@@ -3119,10 +3155,8 @@ pub(super) struct PendingInstantiation {
     pub(super) report_span: Span,
     pub(super) report_module: Option<String>,
     /// Reached from an impl that inherits a default rather than from a call,
-    /// so only comparisons are checked.
+    /// so it bounds the instances and demands nothing of them.
     pub(super) inherited: bool,
-    /// An impl answers for this instance's comparisons.
-    pub(super) settled: bool,
     /// Callee declarations from the concrete root to here, so a chain that
     /// outruns a specialization bound can be named in the diagnostic.
     pub(super) chain: Vec<crate::DefId>,
@@ -4491,9 +4525,9 @@ pub struct Checker {
     pub(super) provisional_trait_proofs: usize,
     /// Abort remaining candidates after this root proof exhausts its budget.
     pub(super) trait_proof_limit_reached: bool,
-    /// The types that the bound being proved takes for `Clone` because their
-    /// parameters are; see `prove_with_clones`.
-    pub(super) assumed_clones: Option<Vec<Ty>>,
+    /// What the bound being proved takes for granted; see
+    /// `prove_at_instances`.
+    pub(super) assumed_facts: Option<Vec<AssumedFact>>,
     /// The call or application whose proofs run now, where a proof that
     /// exhausts its budget is reported.
     pub(super) trait_proof_site: Option<Span>,
@@ -5392,7 +5426,7 @@ impl Checker {
             conformance: HashMap::new(),
             provisional_trait_proofs: 0,
             trait_proof_limit_reached: false,
-            assumed_clones: None,
+            assumed_facts: None,
             trait_proof_site: None,
             source_impl_declarations: HashMap::new(),
             rejected_impl_declarations: HashSet::new(),

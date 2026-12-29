@@ -10,6 +10,9 @@ pub(crate) struct CapabilityWalk<R> {
     states: HashMap<Key, State<R>>,
     active: Vec<(Key, Vec<usize>)>,
     completed: Vec<Key>,
+    /// The walk only asks whether a type has a capability, so the published
+    /// facts of a member answer for it.
+    pub(crate) reads_rows: bool,
 }
 
 enum State<R> {
@@ -35,6 +38,7 @@ impl<R> Default for CapabilityWalk<R> {
             states: HashMap::new(),
             active: Vec::new(),
             completed: Vec::new(),
+            reads_rows: false,
         }
     }
 }

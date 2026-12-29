@@ -270,13 +270,7 @@ impl Checker {
             Some(CallTarget::StaticTraitMethod {
                 declaring_trait,
                 method,
-            }) => {
-                self.fn_sigs
-                    .get(&declaration)
-                    .and_then(|sig| sig.impl_method.as_ref())
-                    .and_then(|implementation| implementation.trait_method)
-                    == Some((*declaring_trait, *method))
-            }
+            }) => self.may_fill_trait_slot(declaration, (*declaring_trait, *method)),
             _ => false,
         }
     }
@@ -429,14 +423,21 @@ impl Checker {
         edges: &mut HashMap<Option<EffectBody>, Edges>,
     ) -> Vec<Option<EffectBody>> {
         let mut owners = Vec::new();
-        let slot = self.implemented_trait_method(declaration);
-        let named = sources
+        let named: BTreeSet<usize> = sources
             .direct
             .get(&declaration)
             .into_iter()
-            .chain(slot.and_then(|slot| sources.slots.get(&slot)))
-            .flatten();
-        for &index in named {
+            .chain(
+                sources
+                    .slots
+                    .iter()
+                    .filter(|(slot, _)| self.may_fill_trait_slot(declaration, **slot))
+                    .map(|(_, calls)| calls),
+            )
+            .flatten()
+            .copied()
+            .collect();
+        for index in named {
             let owner = calls[index].1.owner.clone();
             edges.entry(owner.clone()).or_default().calls.insert(index);
             owners.push(owner);
@@ -554,21 +555,29 @@ impl Checker {
         }
     }
 
-    /// The trait method slot an impl method fills.
-    fn implemented_trait_method(
+    /// Whether a call of the trait method `slot` may run `declaration`: an
+    /// impl of that method, or a method of the same name that a type without
+    /// an impl meets the trait with. The receiver's type decides which.
+    fn may_fill_trait_slot(
         &self,
         declaration: crate::DefId,
-    ) -> Option<(crate::DefId, crate::DefId)> {
+        (declaring_trait, method): (crate::DefId, crate::DefId),
+    ) -> bool {
         self.fn_sigs
             .get(&declaration)
             .and_then(|sig| sig.impl_method.as_ref())
-            .and_then(|implementation| implementation.trait_method)
+            .is_some_and(|implementation| {
+                implementation.trait_method == Some((declaring_trait, method))
+                    || self.defs.name(method).as_str() == implementation.name
+            })
     }
 
     /// Carry each instance of an owner through its calls, the generic
     /// functions it uses as values and the closures it builds, until no edge
     /// adds an instance.
     fn propagate_construction(&self, graph: &EffectGraph, construction: &mut Construction<'_>) {
+        let inherited: HashSet<&EffectBody> =
+            graph.defaults.values().map(|(source, _)| source).collect();
         let Construction {
             calls,
             solved,
@@ -580,9 +589,22 @@ impl Checker {
             let Some(out) = edges.get(&owner) else {
                 continue;
             };
+            let runs = !owner
+                .as_ref()
+                .is_some_and(|owner| self.in_uninherited_default(graph, &inherited, owner));
+            // What a body that never runs passes on is an instance only where
+            // it names every type itself.
+            let builds = |applied: &Actuals| runs || !applied.values().any(Ty::has_type_parameters);
             for &index in &out.calls {
                 let (site, call) = calls[index];
-                self.propagate_call(site, call, (&actuals, boundary.as_ref()), solved, queue);
+                let target = self.select_effect_target(site, call, &actuals);
+                if match &target {
+                    TargetSelection::Selected(_, applied) => builds(applied),
+                    TargetSelection::Other | TargetSelection::Unresolved => runs,
+                } {
+                    let caller = (&actuals, boundary.as_ref());
+                    self.propagate_call(site, call, target, caller, solved, queue);
+                }
             }
             for (site, declaration) in &out.uses {
                 let applied = self.call_cleanup_substitutions(
@@ -591,6 +613,9 @@ impl Checker {
                     None,
                     &actuals,
                 );
+                if !builds(&applied) {
+                    continue;
+                }
                 let entered = entering(boundary.as_ref(), &actuals, &applied, || {
                     (
                         site.clone(),
@@ -613,6 +638,9 @@ impl Checker {
                             (*parameter, self.instantiate_schema_type(ty, &actuals))
                         })
                         .collect();
+                    if !builds(&applied) {
+                        continue;
+                    }
                     let entered = entering(boundary.as_ref(), &actuals, &applied, || {
                         (
                             site.0.clone(),
@@ -646,18 +674,46 @@ impl Checker {
         }
     }
 
+    /// Whether `body` is a trait default that no impl inherits, or is written
+    /// inside one. No receiver runs it, so its open types are never chosen.
+    fn in_uninherited_default(
+        &self,
+        graph: &EffectGraph,
+        inherited: &HashSet<&EffectBody>,
+        body: &EffectBody,
+    ) -> bool {
+        let mut visited = HashSet::new();
+        let mut body = body;
+        while visited.insert(body) {
+            match body {
+                EffectBody::Declaration(declaration) | EffectBody::Generator(declaration) => {
+                    return self.defs.kind(*declaration) == crate::DeclarationKind::TraitMethod
+                        && !inherited.contains(&EffectBody::Declaration(*declaration));
+                }
+                EffectBody::Closure(span) | EffectBody::GeneratorBlock(span) => {
+                    let Some(owner) = graph.expression_owners.get(span) else {
+                        return false;
+                    };
+                    body = owner;
+                }
+            }
+        }
+        false
+    }
+
     /// Carry one instance of a caller through one of its calls.
     fn propagate_call(
         &self,
         site: &EffectCallSite,
         call: &Invocation,
+        target: TargetSelection,
         (actuals, boundary): (&Actuals, Option<&Entry>),
         solved: &mut ConstructionContexts,
         queue: &mut VecDeque<(Option<EffectBody>, Boundary)>,
     ) {
         let here = || (site.diagnostic_span().clone(), call.source_module.clone());
         let entered = || boundary.cloned().unwrap_or_else(here);
-        match self.select_effect_target(site, call, actuals) {
+        match target {
             TargetSelection::Selected(declaration, applied) => {
                 let entered = entering(boundary, actuals, &applied, here);
                 solved.insert(
@@ -681,9 +737,7 @@ impl Checker {
                     let EffectBody::Declaration(declaration) = body else {
                         continue;
                     };
-                    if self.implemented_trait_method(*declaration)
-                        == Some((*declaring_trait, *method))
-                    {
+                    if self.may_fill_trait_slot(*declaration, (*declaring_trait, *method)) {
                         entry.mark(Unproven::Unselected, Some(entered()));
                     }
                 }

@@ -1,0 +1,10 @@
+[[case]]
+id = "inherent-method-meets-bound"
+intent = "A type's own generic method that meets a trait bound compiles where its instances are Send and do not wait, and a trait default that every impl replaces does not make the impls unproven."
+source = "cases/inherent-method-meets-bound.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+[case.expected]
+stdout = "1\n1\n1\n3\n11\n"
+exit = 0

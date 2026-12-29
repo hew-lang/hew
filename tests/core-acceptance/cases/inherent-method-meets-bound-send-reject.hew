@@ -1,0 +1,76 @@
+// A type meets a trait bound with a generic method of its own, so only the
+// bound call reaches the method, and an `Rc` makes its generator not Send.
+trait Walk {
+    fn walk(self) -> i64;
+    fn twice(self) -> i64 {
+        self.walk() * 2
+    }
+}
+
+type Direct<T> {
+    x: T;
+}
+
+impl<T: Clone> Direct<T> {
+    fn walk(self) -> i64 {
+        let x = self.x.clone();
+        total(gen { let _kept = x; yield 1; })
+    }
+
+    fn twice(self) -> i64 {
+        2
+    }
+}
+
+type Forwarded<T> {
+    x: T;
+}
+
+impl<T: Clone> Forwarded<T> {
+    fn walk(self) -> i64 {
+        let x = self.x.clone();
+        total(gen { let _kept = x; yield 1; })
+    }
+
+    fn twice(self) -> i64 {
+        2
+    }
+}
+
+// An impl that replaces the default is checked through the bound as well.
+type Declared<T> {
+    x: T;
+}
+
+impl<T: Clone> Walk for Declared<T> {
+    fn walk(self) -> i64 {
+        let x = self.x.clone();
+        total(gen { let _kept = x; yield 1; })
+    }
+
+    fn twice(self) -> i64 {
+        2
+    }
+}
+
+fn total<G: Iterator<Item = i64> + Send>(consume items: G) -> i64 {
+    var sum: i64 = 0;
+    for item in items {
+        sum += item;
+    }
+    sum
+}
+
+fn through<W: Walk>(w: W) -> i64 {
+    w.walk()
+}
+
+fn outer<W: Walk>(w: W) -> i64 {
+    through(w)
+}
+
+fn main() {
+    println(through(Direct { x: Rc.new(1) }));
+    println(outer(Forwarded { x: Rc.new(1) }));
+    println(through(Declared { x: Rc.new(1) }));
+}

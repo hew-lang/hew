@@ -414,6 +414,12 @@ pub const RESTART_PERMANENT: c_int = 0;
 pub const RESTART_TRANSIENT: c_int = 1;
 pub const RESTART_TEMPORARY: c_int = 2;
 
+/// The restart kind a nested role is booked with: its spec's, or
+/// `temporary` for a subtree registered with no spec to rebuild it from.
+fn nested_policy(spec: Option<&SupervisorChildSpec>) -> c_int {
+    spec.map_or(RESTART_TEMPORARY, |spec| spec.restart_policy)
+}
+
 /// The role a child declared with `policy` holds before its first occupant.
 fn role_state(policy: c_int) -> role_book::RoleState {
     use crate::internal::types::ActorEndReason;
@@ -1460,13 +1466,7 @@ impl SupervisorRoster {
         spec: Option<SupervisorChildSpec>,
     ) -> usize {
         let index = self.child_supervisors.len();
-        book.declare(
-            true,
-            role_state(
-                spec.as_ref()
-                    .map_or(RESTART_TEMPORARY, |spec| spec.restart_policy),
-            ),
-        );
+        book.declare(true, role_state(nested_policy(spec.as_ref())));
         self.child_supervisors.push(ptr::null_mut());
         self.child_supervisor_tokens
             .push(crate::lifetime::local_handles::HewLocalPidId::INVALID);
@@ -1480,12 +1480,12 @@ impl SupervisorRoster {
         index
     }
 
-    /// Whether nested role `index` is declared `temporary`.
+    /// Whether nested role `index` is booked `temporary`, as one with no
+    /// spec to rebuild it from is.
     fn nested_is_temporary(&self, index: usize) -> bool {
         self.child_supervisor_specs
             .get(index)
-            .and_then(Option::as_ref)
-            .is_some_and(|spec| spec.restart_policy == RESTART_TEMPORARY)
+            .is_some_and(|spec| nested_policy(spec.as_ref()) == RESTART_TEMPORARY)
     }
 
     /// Publish `child` as the current incarnation of nested role `index`.

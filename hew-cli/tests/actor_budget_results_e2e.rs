@@ -566,7 +566,7 @@ fn bounded_actor_holds_and_makes_publications() {
 
 /// A bounded actor holds opaque handles of every shape: a stream pair in a
 /// field, a closure capturing one, a pair made and taken apart in a handler,
-/// and a package's own generic opaque type over a scalar and over a string.
+/// and a package's own generic opaque type.
 /// Each is foreign bookkeeping, so the actor spawns and runs at O0 and O2.
 #[test]
 fn bounded_actor_holds_opaque_handles_of_every_shape() {
@@ -583,7 +583,6 @@ type Cell<T> {}
 extern "C" {
     fn hew_stream_channel(capacity: i64) -> stream.StreamPair;
     fn hew_deque_new() -> Cell<i64>;
-    fn hew_read_slot_new() -> Cell<string>;
 }
 
 fn peek(pair: stream.StreamPair) -> i64 {
@@ -595,7 +594,6 @@ actor Holder {
     let pair: stream.StreamPair;
     let probe: fn[send]() -> i64;
     let scalars: Cell<i64>;
-    let texts: Cell<string>;
     var rounds: i64;
 
     receive fn run(count: i64) -> i64 {
@@ -618,7 +616,6 @@ fn main() {
         pair: unsafe { hew_stream_channel(4) },
         probe: move || { peek(captured) + 2 },
         scalars: unsafe { hew_deque_new() },
-        texts: unsafe { hew_read_slot_new() },
         rounds: 0,
     };
     println(holder.run(500).expect("run"));

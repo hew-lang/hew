@@ -1635,18 +1635,27 @@ pub(crate) mod tests {
         unsafe {
             let sup = make_group_with_recorded_children(&mut [1, 2, 3, 4], 1);
             let children = locked_roster!(sup).children.clone();
+            let before: Vec<u64> = children.iter().map(|&child| (*child).id).collect();
             for &child in &children[1..=2] {
                 actor::hew_actor_trap_inner(child, 212, actor::TrapMailboxReclaim::IfQuiescent);
             }
             // The last sibling finishes its stop inline. The next sibling's
-            // crash still needs its own budget decision before any rebuild.
+            // crash is ruled before any rebuild: its role is one the group
+            // took, so it joins the group and charges nothing more (spec
+            // 5.3, 5.4), and `intensity: 1` holds the one group restart.
             while sched.activate_one_global() {}
             let gave_up = (*sup).cancelled.load(Ordering::Acquire);
+            let charged =
+                restart_within_window((*sup).window_ns, &locked_roster!(sup).restart_times);
+            let rebuilt = locked_roster!(sup)
+                .children
+                .iter()
+                .zip(&before)
+                .all(|(&now, &old)| !now.is_null() && (*now).id != old);
             let status = crate::exit_status::hew_runtime_exit_status();
             hew_supervisor_stop(sup);
             crate::exit_status::reset_process_exit_status();
-            assert_eq!(status, 1);
-            assert!(gave_up);
+            assert_eq!((status, gave_up, charged, rebuilt), (0, false, 1, true));
             assert_eq!(*CHILD_STOP_ORDER.lock_or_recover(), [4, 1]);
         }
     }

@@ -57,6 +57,9 @@
   an inner block. Generic recursion is checked
   for `Send` and waiting in every instance it builds; when the instances
   cannot all be listed, the call is refused.
+- A generic function that forks a block over a generator holding a value of
+  its type parameter, as in `fork { g.next() }`, is refused in each instance
+  whose type is not `Send`, such as an `Rc`. It compiled before.
 
 ### Fixed
 
@@ -77,6 +80,12 @@
   proven Send". A default
   method that erases its receiver, as in `let d: dyn Walk = Holder { x: self };`,
   compiles; the compiler used to stop with an internal error.
+- A closure passed as `fn[send, once]`, and a lambda actor, can capture a
+  generator whose frame holds a type parameter of the enclosing function.
+  Each instance is checked on its own, so `run(5)` compiles and
+  `run(Rc.new(1))` is refused. Both were refused with "captured `T` is not
+  proven Send", and that error now names the instance's type, as in
+  `Rc<i64>`.
 - A `Send` error for a generator that a `fork` body or an actor callback
   captures names the value alive at the `yield` and how to release it. The
   note for a generic instance points at the call or coercion that brings in

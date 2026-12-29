@@ -186,6 +186,11 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   after `let _r = Rc.new(1);`, `let _r = 5;` does not make the generator
   `Send`. Declare the first value in an inner block that ends before the
   `yield`, as in `{ let _r = Rc.new(1); }`.
+  A generic function that forks a block over such a generator, as in
+  `fork { g.next() }` where `g` holds a `T`, is refused in each instance
+  whose `T` is not `Send`. It compiled, and the task ran with the value on
+  another thread. Keep the generator on the task that made it, or call the
+  function only with `Send` types.
 
   ```hew
   // Before: `r` is moved into `keep`, and is still in scope at the `yield`.

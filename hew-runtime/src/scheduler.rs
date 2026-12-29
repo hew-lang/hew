@@ -161,18 +161,45 @@ impl Drop for SchedulerQueueHandoffHookGuard {
 /// Deterministic trap/activation-drop rendezvous immediately before the
 /// activation takes the terminal-reclaim lock.
 #[cfg(test)]
-pub(crate) type ActivationPreTerminalLockHook = (
+pub(crate) type ActivationHook = (
     u64,
     std::sync::Arc<std::sync::Barrier>,
     std::sync::Arc<std::sync::Barrier>,
 );
 
 #[cfg(test)]
-pub(crate) struct ActivationPreTerminalLockHookGuard;
+pub(crate) struct ActivationHookGuard(
+    &'static crate::lifetime::poison_safe::PoisonSafe<Option<ActivationHook>>,
+);
 
 #[cfg(test)]
-impl ActivationPreTerminalLockHookGuard {
-    pub(crate) fn install(
+impl ActivationHookGuard {
+    /// Hold `actor_id`'s activation just before it takes the terminal-reclaim
+    /// lock.
+    pub(crate) fn install_pre_terminal_lock(
+        actor_id: u64,
+    ) -> (
+        Self,
+        std::sync::Arc<std::sync::Barrier>,
+        std::sync::Arc<std::sync::Barrier>,
+    ) {
+        Self::install(&ACTIVATION_PRE_TERMINAL_LOCK_HOOK, actor_id)
+    }
+
+    /// Hold `actor_id`'s activation after it clears `dispatch_active`, before
+    /// it releases the terminal-reclaim lock.
+    pub(crate) fn install_released(
+        actor_id: u64,
+    ) -> (
+        Self,
+        std::sync::Arc<std::sync::Barrier>,
+        std::sync::Arc<std::sync::Barrier>,
+    ) {
+        Self::install(&crate::activation::ACTIVATION_RELEASED_HOOK, actor_id)
+    }
+
+    fn install(
+        slot: &'static crate::lifetime::poison_safe::PoisonSafe<Option<ActivationHook>>,
         actor_id: u64,
     ) -> (
         Self,
@@ -181,21 +208,18 @@ impl ActivationPreTerminalLockHookGuard {
     ) {
         let entered = std::sync::Arc::new(std::sync::Barrier::new(2));
         let release = std::sync::Arc::new(std::sync::Barrier::new(2));
-        ACTIVATION_PRE_TERMINAL_LOCK_HOOK.access(|hook| {
-            assert!(
-                hook.is_none(),
-                "activation pre-terminal-lock hook already installed"
-            );
+        slot.access(|hook| {
+            assert!(hook.is_none(), "activation hook already installed");
             *hook = Some((actor_id, entered.clone(), release.clone()));
         });
-        (Self, entered, release)
+        (Self(slot), entered, release)
     }
 }
 
 #[cfg(test)]
-impl Drop for ActivationPreTerminalLockHookGuard {
+impl Drop for ActivationHookGuard {
     fn drop(&mut self) {
-        ACTIVATION_PRE_TERMINAL_LOCK_HOOK.access(|hook| *hook = None);
+        self.0.access(|hook| *hook = None);
     }
 }
 
@@ -1284,7 +1308,7 @@ pub extern "C" fn hew_runtime_cleanup_after_main() {
 #[cfg(test)]
 use crate::activation::{
     activate_actor, enqueue_resume_pinned, park_suspended_activation, release_parked_ask_channel,
-    run_activation_pre_terminal_lock_hook, run_scheduler_queue_handoff_hook, ActivationOwnership,
+    run_activation_hook, run_scheduler_queue_handoff_hook, ActivationOwnership,
     ACTIVATE_CLAIM_BUSY_HOOK, ACTIVATE_POST_CAS_HOOK, ACTIVATE_PRE_CLAIM_HOOK,
     ACTIVATE_PRE_REENQUEUE_HOOK, ACTIVATION_PRE_TERMINAL_LOCK_HOOK, ENQUEUE_RESUME_CAS_FAIL_HOOK,
 };
@@ -2596,7 +2620,7 @@ pub(crate) unsafe fn release_activation_ownership_omitting_terminal_recheck_for_
     let a = unsafe { &*actor };
     a.dispatch_active.store(true, Ordering::Release);
     let terminal_state = a.actor_state.load(Ordering::Acquire);
-    run_activation_pre_terminal_lock_hook(a);
+    run_activation_hook(&ACTIVATION_PRE_TERMINAL_LOCK_HOOK, a);
     if terminal_state == HewActorState::Stopped as i32
         || terminal_state == HewActorState::Crashed as i32
     {
@@ -7856,7 +7880,7 @@ mod tests {
         // transitioned Running -> Runnable, and published its self-reenqueue,
         // but before its ownership guard can clear `dispatch_active`.
         let (owner_hook, owner_entered, owner_release) =
-            ActivationPreTerminalLockHookGuard::install(actor.id);
+            ActivationHookGuard::install_pre_terminal_lock(actor.id);
         let owner = std::thread::spawn(move || activate_actor(actor_addr as *mut HewActor));
         owner_entered.wait();
 
@@ -8028,7 +8052,7 @@ mod tests {
         let actor_addr = actor_ptr as usize;
 
         let (owner_hook, owner_entered, owner_release) =
-            ActivationPreTerminalLockHookGuard::install(actor.id);
+            ActivationHookGuard::install_pre_terminal_lock(actor.id);
         let owner = std::thread::spawn(move || activate_actor(actor_addr as *mut HewActor));
         owner_entered.wait();
 

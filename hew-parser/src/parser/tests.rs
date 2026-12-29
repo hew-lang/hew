@@ -3324,24 +3324,11 @@ fn wire_fields_preserve_docs_on_either_side_of_attributes() {
 }
 
 #[test]
-fn parse_wire_struct_preserves_since_modifier() {
-    let source = "\
-#[wire]
-type Msg {
-    added: Option<String> @2 optional since 2;
-}
-";
-    let result = parse(source);
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-
-    let Item::TypeDecl(decl) = &result.program.items[0].0 else {
-        panic!("expected type declaration");
-    };
-    let wire = decl.wire.as_ref().expect("expected wire metadata");
-    let meta = &wire.field_meta[0];
-    assert_eq!(meta.field_number, 2);
-    assert!(meta.is_optional);
-    assert_eq!(meta.since, Some(2));
+fn wire_field_since_is_refused_without_breaking_the_field() {
+    let result = parse("#[wire]\ntype Msg { id: i64 @1; added: string @2 since 2; }\n");
+    assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+    assert!(result.errors[0].message.contains("`since`"));
+    assert!(result.errors[0].fixes.is_empty());
 }
 
 #[test]
@@ -3443,7 +3430,7 @@ enum Command {
 #[test]
 fn parse_wire_enum_struct_payload_variants() {
     let source = "\
-#[wire(version = 2, min_version = 1)]
+#[wire(version = 2)]
 enum Packet {
     V1 { x: i64;  } @0;
     V2 { y: String; z: bool;  } @1;
@@ -3458,7 +3445,6 @@ enum Packet {
     assert_eq!(decl.kind, TypeDeclKind::Enum);
     let wire = decl.wire.as_ref().expect("expected wire metadata on enum");
     assert_eq!(wire.version, Some(2));
-    assert_eq!(wire.min_version, Some(1));
     assert_eq!(decl.body.len(), 2);
     let TypeBodyItem::Variant(v1) = &decl.body[0] else {
         panic!("expected variant V1");
@@ -3736,7 +3722,7 @@ fn wire_number_conflicts_are_refused_even_when_reservation_follows_member() {
 fn wire_machine_preserves_schema_versions_without_state_or_event_tags() {
     let result = parse(
         "\
-#[wire(version = 4, min_version = 2)]
+#[wire(version = 4)]
 pub machine Cache<T> where T: Serializable {
     events { Store { value: T; } Clear; }
     state Empty;
@@ -3755,7 +3741,6 @@ pub machine Cache<T> where T: Serializable {
     assert!(machine.where_clause.is_some());
     let wire = machine.wire.as_ref().expect("wire machine");
     assert_eq!(wire.version, Some(4));
-    assert_eq!(wire.min_version, Some(2));
     assert!(wire.field_meta.is_empty() && wire.reserved.is_empty());
 }
 
@@ -3918,43 +3903,6 @@ enum Mixed {
         }
         other => panic!("variant C should be struct, got {other:?}"),
     }
-}
-
-#[test]
-fn wire_struct_field_metadata_preserves_since_modifier() {
-    let source = "\
-#[wire]
-type Msg {
-    added: String @2 repeated since 3;
-}
-";
-    let result = parse(source);
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-
-    let Item::TypeDecl(decl) = &result.program.items[0].0 else {
-        panic!("expected type declaration");
-    };
-    let wire = decl.wire.as_ref().expect("expected wire metadata");
-    let meta = &wire.field_meta[0];
-    assert!(meta.is_repeated);
-    assert_eq!(meta.since, Some(3));
-}
-
-#[test]
-fn wire_struct_since_invalid_version_is_rejected() {
-    let source = "\
-#[wire]
-type Msg {
-    added: String @2 since 4294967296;
-}
-";
-    let result = parse(source);
-    assert!(!result.errors.is_empty(), "{:?}", result.errors);
-    let Item::TypeDecl(decl) = &result.program.items[0].0 else {
-        panic!("expected type declaration");
-    };
-    let wire = decl.wire.as_ref().expect("expected wire metadata");
-    assert_eq!(wire.field_meta[0].since, None);
 }
 
 /// Helper: parse `fn main() { let x = <source>; }` and return the expression.

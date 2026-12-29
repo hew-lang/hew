@@ -1931,7 +1931,6 @@ impl<'a> Formatter<'a> {
                                 meta.is_optional,
                                 meta.is_deprecated,
                                 meta.is_repeated,
-                                meta.since,
                             );
                         }
                         self.write(";");
@@ -2006,20 +2005,8 @@ impl<'a> Formatter<'a> {
 
     fn format_wire_attribute(&mut self, wire: &WireMetadata) {
         self.write_indent();
-        if wire.version.is_some() || wire.min_version.is_some() {
-            self.write("#[wire(");
-            let mut first = true;
-            if let Some(v) = wire.version {
-                write!(self.output, "version = {v}").unwrap();
-                first = false;
-            }
-            if let Some(v) = wire.min_version {
-                if !first {
-                    self.write(", ");
-                }
-                write!(self.output, "min_version = {v}").unwrap();
-            }
-            self.write(")]\n");
+        if let Some(version) = wire.version {
+            writeln!(self.output, "#[wire(version = {version})]").unwrap();
         } else {
             self.write("#[wire]\n");
         }
@@ -2037,7 +2024,6 @@ impl<'a> Formatter<'a> {
         is_optional: bool,
         is_deprecated: bool,
         is_repeated: bool,
-        since: Option<u32>,
     ) {
         if is_optional {
             self.write(" optional");
@@ -2047,10 +2033,6 @@ impl<'a> Formatter<'a> {
         }
         if is_repeated {
             self.write(" repeated");
-        }
-        if let Some(version) = since {
-            self.write(" since ");
-            self.write(&version.to_string());
         }
     }
 
@@ -7156,12 +7138,12 @@ enum Status {
     }
 
     #[test]
-    fn wire_type_since_roundtrips() {
+    fn wire_type_serial_key_roundtrips() {
         let src = "\
 #[wire]
 type Msg {
     #[serial(key = \"addedName\")]
-    added: String @2 repeated since 3;
+    added: String @2 repeated;
 }
 ";
         assert_eq!(roundtrip(src), src);
@@ -7173,7 +7155,7 @@ type Msg {
 #[wire]
 type Msg {
     id: i64 @1;
-    name: Option<String> @2 optional since 2;
+    name: Option<String> @2 optional;
     tags: Vec<String> @3 repeated;
     reserved @4;
 }
@@ -8531,10 +8513,10 @@ enum Choice {
     #[test]
     fn generic_wire_and_machine_metadata_survive_both_formatter_paths() {
         for source in [
-            "#[wire(version = 3, min_version = 2)]\ntype Packet<T: Clone> where T: Serializable { reserved @1; value: T; }\n",
+            "#[wire(version = 3)]\ntype Packet<T: Clone> where T: Serializable { reserved @1; value: T; }\n",
             "#[wire]\nenum Choice<T> where T: Serializable { First; reserved @1; Value(T) @9; Named { value: T; } }\n",
             "#[wire]\nindirect enum Tree<T> where T: Serializable { Empty; Node { value: T; next: Option<Tree<T>>; } }\n",
-            "#[wire(version = 3, min_version = 2)]\npub machine Cache<T> where T: Serializable { events { Store { value: T; } Clear; } state Empty; state Full { value: T; } on Store: _ => Full { value: event.value } on Clear: _ => Empty; }\n",
+            "#[wire(version = 3)]\npub machine Cache<T> where T: Serializable { events { Store { value: T; } Clear; } state Empty; state Full { value: T; } on Store: _ => Full { value: event.value } on Clear: _ => Empty; }\n",
         ] {
             let parsed = parse(source);
             assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);

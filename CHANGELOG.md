@@ -72,6 +72,12 @@
 
 ### Fixed
 
+- The editor's rename works for a field, function or type declared in a file that
+  has not been saved yet. It was refused as changing what the name means.
+- On Windows, `path.dirname` returns `/` for a path of repeated separators such
+  as `////`, which it returned whole, and `path.join` keeps the drive when the
+  second path starts with three or more separators. Only two separators before a
+  name start a server path, and they may be `/`, `\` or one of each.
 - A set member that ends on its first turn, for example one whose `init`
   queues its own work, still reports its start. `spawn sup.set { ... }`
   returned `.Err(.Stopping(..))` for it, so a caller using `retry()` ran the

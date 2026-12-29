@@ -9,5 +9,5 @@ workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 
 [case.expected]
-stdout = "slow: the held turn finishes\nslow: stop hook\nfirst: stop hook\nthe tree gave up\n"
+stdout = "slow: the held turn finishes\nslow: stop hook\nsecond: stop hook\nthe tree gave up\n"
 exit = 1

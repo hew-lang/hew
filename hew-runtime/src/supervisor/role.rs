@@ -662,8 +662,10 @@ unsafe fn budget_allows(
             (*sup).window_ns,
         )
     };
+    // A crash of a role a group restart has taken joins it uncharged.
     spec.backoff.selected()
         || has_parent
+        || super::restart::taken_in(roster, spec.identity).is_some()
         || (max_restarts > 0
             && restart_within_window(window_ns, &roster.restart_times) < max_restarts)
 }

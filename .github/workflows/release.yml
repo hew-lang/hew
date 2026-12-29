@@ -1834,8 +1834,8 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────────
   # Homebrew — hew-lang/homebrew-hew's update-formula.yml downloads the
-  # published archives. Formula/hew.rb tracks every release (prereleases
-  # included); Formula/hew-stable.rb tracks final releases only.
+  # published archives. A prerelease updates Formula/hew-next.rb only; a final
+  # release also updates Formula/hew.rb and Formula/hew-stable.rb.
   # ─────────────────────────────────────────────────────────────────────────
   publish-homebrew:
     needs: [validate, github-release, release-assets]

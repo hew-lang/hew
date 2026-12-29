@@ -3,44 +3,55 @@
 // for checking a program outside a browser.
 //
 //   hew-wasm-run --runtime hew_runtime.wasm [--env K=V]... [--dir .]
-//                [--stdin FILE] [--time-limit-ms N] [--] program.wasm [args...]
+//                [--stdin FILE|-] [--time-limit-ms N] [--] program.wasm [args...]
 //
-// Exit status: the program's own, 134 when it traps, 124 when it runs out of
-// time or output budget.
+// The program reads an empty standard input unless --stdin names a file, or
+// is `-` for this command's own, read to its end first.
+//
+// Exit status: the program's own, 2 for a usage error, 134 when it traps, 124
+// when it runs out of time or output budget.
 
 import { readdirSync, readFileSync, writeSync } from 'node:fs';
 import { basename, join, relative, sep } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { runInWorker } from '../src/index.js';
 
-const usage = 'usage: hew-wasm-run --runtime FILE [--env K=V] [--dir .] [--stdin FILE] [--time-limit-ms N] [--] program.wasm [args...]';
+const usage = 'usage: hew-wasm-run --runtime FILE [--env K=V] [--dir .] [--stdin FILE|-] [--time-limit-ms N] [--] program.wasm [args...]';
+function refuse(message) {
+  writeSync(2, `${message}\n`);
+  process.exit(2);
+}
 const argv = process.argv.slice(2);
 const options = { env: {} };
 let runtimePath;
 while (argv.length && argv[0].startsWith('--')) {
   const flag = argv.shift();
+  if (flag === '--help') {
+    writeSync(1, `${usage}\n`);
+    process.exit(0);
+  }
   if (flag === '--') break;
   const value = argv.shift();
-  if (value === undefined) throw new Error(usage);
+  if (value === undefined) refuse(usage);
   if (flag === '--runtime') runtimePath = value;
   else if (flag === '--env') {
     const at = value.indexOf('=');
-    if (at <= 0) throw new Error(`invalid --env value (expected K=V): ${value}\n${usage}`);
+    if (at <= 0) refuse(`invalid --env value (expected K=V): ${value}\n${usage}`);
     options.env[value.slice(0, at)] = value.slice(at + 1);
   } else if (flag === '--dir') {
-    if (value !== '.') throw new Error('only --dir . is supported');
+    if (value !== '.') refuse('only --dir . is supported');
     options.files = readTree(process.cwd());
-  } else if (flag === '--stdin') options.stdin = readFileSync(value);
+  } else if (flag === '--stdin') options.stdin = readFileSync(value === '-' ? 0 : value);
   else if (flag === '--time-limit-ms') {
     const limit = Number(value);
     if (!Number.isFinite(limit) || limit < 0) {
-      throw new Error(`invalid --time-limit-ms value: ${value}\n${usage}`);
+      refuse(`invalid --time-limit-ms value: ${value}\n${usage}`);
     }
     options.timeLimitMs = limit;
-  } else throw new Error(`unknown option ${flag}\n${usage}`);
+  } else refuse(`unknown option ${flag}\n${usage}`);
 }
 const programPath = argv.shift();
-if (!runtimePath || !programPath) throw new Error(usage);
+if (!runtimePath || !programPath) refuse(usage);
 
 function readTree(root, dir = root, out = {}) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

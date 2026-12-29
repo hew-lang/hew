@@ -1,0 +1,38 @@
+// With spinning off, a worker that takes work wakes no peer, so every send
+// must reach a parked worker itself. Each round fans calls out to workers
+// that have just gone idle and parked, then waits for all of them.
+actor Cell {
+    receive fn bump(by: i64) -> i64 {
+        by + 1
+    }
+}
+
+actor Relay {
+    let cell: Cell;
+    receive fn pass(by: i64) -> i64 {
+        cell.bump(by).expect("the cell answers")
+    }
+}
+
+fn through(relay: Relay, by: i64) -> i64 {
+    relay.pass(by).expect("the relay answers")
+}
+
+fn main() {
+    let a = spawn Relay { cell: spawn Cell };
+    let b = spawn Relay { cell: spawn Cell };
+    let c = spawn Relay { cell: spawn Cell };
+    let d = spawn Relay { cell: spawn Cell };
+    var total = 0;
+    for round in 0..300 {
+        let first = fork through(a, round);
+        let second = fork through(b, round);
+        let third = fork through(c, round);
+        let fourth = fork through(d, round);
+        total += await first;
+        total += await second;
+        total += await third;
+        total += await fourth;
+    }
+    println(total);
+}

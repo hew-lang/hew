@@ -4,4 +4,3 @@ hew-cli/tests/fixtures/newcomer_diagnostics/option_unwrap.hew:3:13: error[E_UNDE
   = help: use `.expect("reason")` to state why the value must be there
   = help: use `?` to propagate the failure to the caller
   = help: use `??` to supply a default
-  = help: use `handle` to recover

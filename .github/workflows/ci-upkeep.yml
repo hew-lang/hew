@@ -1,0 +1,97 @@
+name: CI upkeep
+
+# These jobs stay out of ci.yml because a release needs every job there to
+# pass, and neither of them runs on a release branch.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  # A failure on main has no pull request to show it. Name the jobs that failed
+  # and the merges since main last passed, and close the issue when it passes.
+  main-status:
+    name: Report main's result
+    if: >-
+      ${{ github.event_name == 'workflow_run'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.conclusion != 'cancelled' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: main-status
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - name: Open, update or close the issue about main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ github.event.workflow_run.conclusion }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          TESTED: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          title="CI is failing on main"
+          number=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
+            --jq "map(select(.title == \"$title\")) | first | .number // empty")
+          if [[ "$RESULT" == success ]]; then
+            if [[ -n "$number" ]]; then
+              gh issue close "$number" --comment "CI passed at $TESTED: $RUN_URL"
+            fi
+            exit
+          fi
+          green=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // empty')
+          {
+            echo "CI failed at $TESTED: $RUN_URL"
+            echo
+            echo "Failed jobs:"
+            gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "- [\(.name)](\(.html_url))"'
+            if [[ -n "$green" ]]; then
+              echo
+              echo "Merged since main last passed at $green:"
+              gh api "repos/$GH_REPO/compare/$green...$TESTED" \
+                --jq '.commits[] | "- \(.sha) \(.commit.message | split("\n")[0] | gsub("@"; ""))"'
+            fi
+          } > body.md
+          if [[ -n "$number" ]]; then
+            gh issue comment "$number" --body-file body.md
+          else
+            gh issue create --title "$title" --body-file body.md
+          fi
+
+  # `full-ci` asks for one complete run. Left on, it would repeat the whole
+  # suite for every later push. The run that this push started has already read
+  # the label from its event. A fix for a release branch keeps it, because every
+  # push there needs the complete suite.
+  full-ci-label:
+    name: Take the full-ci label off
+    if: >-
+      ${{ github.event_name == 'pull_request'
+      && github.event.pull_request.base.ref == 'main'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Remove the label if it is still there
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LABELS: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels
+        run: |
+          set -euo pipefail
+          labels=$(gh api "$LABELS" --jq '.[].name')
+          if grep -qx full-ci <<< "$labels"; then
+            gh api -X DELETE "$LABELS/full-ci" --silent
+          fi

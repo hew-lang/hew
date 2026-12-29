@@ -60,7 +60,10 @@ All code should pass the project's formatters (`rustfmt`, `clang-format`,
 `taplo`, `shfmt`, `prettier`). Hooks are managed by the development environment;
 linked worktrees share that configuration. Do not install replacement hooks or
 set a repository-local `core.hooksPath`. Project formatting behaviour belongs
-in the existing formatting scripts.
+in the existing formatting scripts. The pre-commit hook uses only the prettier
+version that `hew-sandbox-vm/package.json` pins (`make sandbox-vm-deps` installs
+it) and the clang-format of the LLVM release in `llvm-version.env`. Without
+them it says so and leaves the files as they are.
 
 #### Pre-push gate
 
@@ -133,9 +136,11 @@ Use `test-runtime-unit` for no-network runtime iteration and `test-compiler-pipe
 
 `make test-affected` and pull-request CI choose tests from the changed files
 with the rules in `hew-testutil/src/test_plan.rs`. A path without a rule runs
-everything. Every push to main runs the whole suite. To run it on a branch,
-start the CI workflow by hand there, or give its pull request the `full-ci`
-label before the next push.
+everything. Main runs the whole suite on its newest commit, and reports a
+failure in the issue "CI is failing on main". A pull request doesn't need the
+whole suite to merge. To run it on a branch anyway, start the CI workflow by
+hand there, or give its pull request the `full-ci` label before the next push;
+CI takes the label off once that run has started.
 
 ### Changing Hew syntax
 

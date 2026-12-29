@@ -4,6 +4,7 @@
     reason = "submodule split from a single large file; re-exports its parent scope"
 )]
 use super::*;
+use crate::util::MutexExt;
 
 /// Actor spawn options for [`hew_actor_spawn_opts`].
 #[repr(C)]

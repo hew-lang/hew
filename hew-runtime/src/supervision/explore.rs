@@ -156,6 +156,8 @@ struct Sup {
     /// It failed because an `init` below it faulted.
     faulted: bool,
     asked: Option<Request>,
+    /// What the teardown of the supervisor above it asked of it.
+    told: Option<Request>,
     reported: bool,
 }
 
@@ -316,6 +318,7 @@ impl World {
                 failed: false,
                 faulted: false,
                 asked: None,
+                told: None,
                 reported: parent.is_none(),
             },
         );
@@ -360,6 +363,18 @@ impl World {
     /// Every request still to be delivered shows as waiting, until its role is
     /// down: gone, or waiting out a delay.
     fn check_requests(&mut self) {
+        for (node, state) in &self.forest.nodes {
+            for (role, slot) in &state.roles {
+                for below in slot.passed.keys() {
+                    let mut path = self.sups[node].path.clone();
+                    path.extend([role].into_iter().chain(below).copied().map(role_index));
+                    assert!(
+                        self.owed.contains(&path),
+                        "a request waits that nobody made: {path:?}"
+                    );
+                }
+            }
+        }
         for path in std::mem::take(&mut self.owed) {
             let roles: Vec<_> = path.iter().copied().map(ix).collect();
             if self.forest.holds_request_for(ROOT, &roles) {
@@ -1140,7 +1155,19 @@ impl World {
                         w.event(case, Event::Started { node });
                     });
                 }
-            } else if !sup.reported && !sup.failed {
+                continue;
+            }
+            let told = sup
+                .parent
+                .and_then(|(parent, _)| self.sups.get(&parent)?.asked);
+            if sup.reported && told > sup.told {
+                step(true, format!("{node:?} is told to end"), &|w| {
+                    w.sups.get_mut(&node).unwrap().told = told;
+                    let request = told.expect("its supervisor was asked");
+                    w.event(case, Event::RequestNode { node, request });
+                });
+            }
+            if !sup.reported && !sup.failed {
                 // Its parent hears of it only now; until then its end waits.
                 step(true, format!("{node:?} is reported"), &|w| {
                     let (parent, role) = w.sups[&node].parent.expect("a root is reported");

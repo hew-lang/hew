@@ -551,6 +551,7 @@ impl Forest {
             Event::Released { node } => self.forget(node),
         }
         self.apply_held(now);
+        self.drop_spent_requests();
         std::mem::take(&mut self.commands)
     }
 
@@ -1120,6 +1121,32 @@ impl Forest {
             let held = self.role_mut(node, role).and_then(|slot| slot.held.take());
             if let Some(request) = held {
                 self.request_role(node, role, request, now);
+            }
+        }
+    }
+
+    /// A role that is gone takes what waited for it along, or a supervisor
+    /// further up would hand that to its replacement.
+    fn drop_spent_requests(&mut self) {
+        let spent: Vec<_> = self
+            .nodes
+            .iter()
+            .flat_map(|(node, state)| {
+                state
+                    .roles
+                    .iter()
+                    .map(move |(role, slot)| (node, role, slot))
+            })
+            .filter(|(node, role, slot)| {
+                (slot.held.is_some() || !slot.passed.is_empty())
+                    && self.own_ruling(**node, **role) == Ruling::Gone
+            })
+            .map(|(node, role, _)| (*node, *role))
+            .collect();
+        for (node, role) in spent {
+            if let Some(slot) = self.role_mut(node, role) {
+                slot.held = None;
+                slot.passed.clear();
             }
         }
     }

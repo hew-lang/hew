@@ -32,7 +32,7 @@ use core::ffi::c_void;
 use core::ptr;
 use hew_cabi::string::HewString;
 use std::alloc::{alloc, dealloc, realloc, Layout};
-use std::sync::atomic::{fence, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(all(kani, hew_protocol_host))]
 #[path = "../../proofs/runtime_protocols/src/vector.rs"]
@@ -1192,7 +1192,9 @@ pub(crate) unsafe fn last_vector(v: *mut HewVec) -> bool {
             .filter(|_| !hew_vec_is_unique(v))
             .map(|owner| crate::owned_value_budget::prepare_shared_vector_release(owner, v));
         if (*v).owners.fetch_sub(1, Ordering::Release) == 1 {
-            fence(Ordering::Acquire);
+            // Every other owner's use happens before the teardown. This is a
+            // load and not a fence, which ThreadSanitizer does not model.
+            (*v).owners.load(Ordering::Acquire);
             return true;
         }
         if let Some(release) = release {

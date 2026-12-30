@@ -12,7 +12,7 @@
 
 use core::ffi::c_void;
 use core::ptr;
-use std::sync::atomic::{fence, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::release_walker::{self, HewReleaseCursor, ReleaseItem};
 pub(crate) use hew_cabi::hash_policy::INITIAL_CAPACITY as LAYOUT_INIT_CAP;
@@ -1439,7 +1439,9 @@ pub(crate) unsafe fn last_map(m: *mut HewLayoutHashMap) -> bool {
             .filter(|_| (*m).owners.load(Ordering::Acquire) != 1)
             .map(|owner| crate::owned_value_budget::prepare_shared_map_release(owner, m));
         if (*m).owners.fetch_sub(1, Ordering::Release) == 1 {
-            fence(Ordering::Acquire);
+            // Every other owner's use happens before the teardown. This is a
+            // load and not a fence, which ThreadSanitizer does not model.
+            (*m).owners.load(Ordering::Acquire);
             return true;
         }
         if let Some(release) = release {

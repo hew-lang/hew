@@ -10,7 +10,7 @@ use core::slice;
 use core::str::{self, Utf8Error};
 use std::ffi::CStr;
 use std::os::raw::c_char;
-use std::sync::atomic::{fence, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Opaque pointee for the managed Hew string handle.
 ///
@@ -1109,7 +1109,9 @@ pub unsafe fn string_release(value: *mut HewString) {
     }
     match rc.fetch_sub(1, Ordering::Release) {
         1 => {
-            fence(Ordering::Acquire);
+            // Every other owner's use happens before the free. This is a load
+            // and not a fence, which ThreadSanitizer does not model.
+            rc.load(Ordering::Acquire);
             // SAFETY: this was the final owner and the handle is the allocation base.
             unsafe { crate::mem::buf_free(value.cast()) };
         }

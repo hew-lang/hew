@@ -484,9 +484,10 @@ unsafe fn advance_native_construction(
         // back stay down, and the supervisor does not give up, since nothing
         // failed.
         let unbuilt: Vec<_> = {
-            let roles = group.shared.roles.lock_or_recover();
             // SAFETY: the dispatch keeps `sup` live; the guard ends with this block.
             let roster = unsafe { &(*sup).roster }.lock_or_recover();
+            // The roster first, as every other place that holds both.
+            let roles = group.shared.roles.lock_or_recover();
             roles
                 .iter()
                 .filter(|role| match **role {

@@ -24,6 +24,9 @@
   of that end. On more than one worker the call could be handled first.
 - A socket write that timed out while the socket became ready again could
   freeze all of the program's network I/O.
+- A program that ends while a supervisor restarts a group can no longer hang
+  when a child that the restart left behind, after failing to stop it, waits
+  for one of the group's roles.
 - A node that stops while a peer is linking to one of its actors no longer
   waits out its five-second limit for accepted requests. An actor that ended
   during a node's stop also kept its worker waiting until the stop was over.

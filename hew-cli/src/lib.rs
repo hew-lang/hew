@@ -1501,6 +1501,17 @@ fn validate_build_link(
     link::validate_link_options(target, link)
 }
 
+/// The level `--opt-level` names. Its `value_parser` accepts no other text, so
+/// a failure here means the two no longer agree.
+fn parse_opt_level(written: &str) -> Result<hew_codegen_rs::OptLevel, Failure> {
+    hew_codegen_rs::OptLevel::from_cli_str(written).ok_or_else(|| {
+        Failure::new(
+            Kind::Usage,
+            format!("invalid --opt-level `{written}` (expected 0 or 2)"),
+        )
+    })
+}
+
 /// Body of `hew build`. Returns the process exit code; MUST NOT call
 /// `std::process::exit` (bypasses the [`JsonDiagnosticFlush`] guard).
 fn cmd_build_run(a: &args::BuildArgs) -> i32 {
@@ -1541,14 +1552,9 @@ fn cmd_build_run(a: &args::BuildArgs) -> i32 {
         return failure::report(&Failure::new(Kind::Usage, error));
     }
 
-    // The clap `value_parser` already constrains `--opt-level` to {"0","2"}, so
-    // `from_cli_str` cannot return `None` here; fail closed regardless rather than
-    // silently defaulting if the parser contract ever drifts.
-    let Some(opt_level) = hew_codegen_rs::OptLevel::from_cli_str(&a.opt_level) else {
-        return failure::report(&Failure::new(
-            Kind::Usage,
-            format!("invalid --opt-level `{}` (expected 0 or 2)", a.opt_level),
-        ));
+    let opt_level = match parse_opt_level(&a.opt_level) {
+        Ok(level) => level,
+        Err(error) => return failure::report(&error),
     };
 
     let profile = build_profile(a);
@@ -1792,15 +1798,11 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
         .and_then(|s| s.to_str())
         .unwrap_or("module");
 
-    // The clap `value_parser` constrains `--opt-level` to {"0","2"}; fail closed
-    // if that contract ever drifts rather than silently defaulting.
     let mut levels = Vec::new();
     for level in &a.opt_level {
-        let Some(level) = hew_codegen_rs::OptLevel::from_cli_str(level) else {
-            return failure::report(&Failure::new(
-                Kind::Usage,
-                format!("invalid --opt-level `{level}` (expected 0 or 2)"),
-            ));
+        let level = match parse_opt_level(level) {
+            Ok(level) => level,
+            Err(error) => return failure::report(&error),
         };
         if !levels.contains(&level) {
             levels.push(level);

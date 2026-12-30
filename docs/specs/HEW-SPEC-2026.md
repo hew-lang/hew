@@ -9405,6 +9405,9 @@ Five rules make every answer independent of scheduling:
    on one that ended before, with no request held, returns at once. A member of
    a `children` set belongs to the supervisor it joined and does not come back
    with the new one, so it is `Gone`, and a request held for it is dropped.
+   The same holds when the role, or that of a supervisor above it, turns
+   `Gone` while a request waits: a supervisor further up that is replaced
+   later starts the role without it.
 
 #### 5.10.4 Waiting for an end, and stop bounds
 

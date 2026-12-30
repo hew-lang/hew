@@ -102,7 +102,8 @@ mod cross_module_same_name {
             items: vec![
                 (Item::TypeDecl(make_record("Thing", &[("a", "i64")])), 0..10),
                 (Item::Function(make_constructor_body("Thing", "a")), 10..20),
-            ],
+            ]
+            .into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -112,14 +113,15 @@ mod cross_module_same_name {
             items: vec![(
                 Item::TypeDecl(make_record("Thing", &[("p", "i64"), ("q", "i64")])),
                 0..10,
-            )],
+            )]
+            .into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
         };
         let root_module = Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -159,7 +161,8 @@ mod cross_module_same_name {
                     Item::Function(make_constructor_body("beta.Thing", "p")),
                     10..20,
                 ),
-            ],
+            ]
+            .into(),
             imports: vec![hew_parser::module::ModuleImport {
                 target: beta_id.clone(),
                 spec: None,
@@ -170,14 +173,14 @@ mod cross_module_same_name {
         };
         let beta_module = Module {
             id: beta_id.clone(),
-            items: vec![(Item::TypeDecl(make_record("Thing", &[("p", "i64")])), 0..10)],
+            items: vec![(Item::TypeDecl(make_record("Thing", &[("p", "i64")])), 0..10)].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
         };
         let root_module = Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,

@@ -273,7 +273,7 @@ fn lower_program_to_semantics(
     );
     session.checks = checks;
     session
-        .lower_program(program, tco)
+        .lower_program_with_sources(program, tco, Some(sources))
         .map_err(|error| render_session_error(error, sources))
 }
 
@@ -586,7 +586,7 @@ fn collect_check_deep_gates(
         hew_compile::Session::new(session_target, hew_compile::DiagnosticPolicy::default());
     session.checks = checks;
     session
-        .lower_program(&state.program, tco)
+        .lower_program_with_sources(&state.program, tco, Some(&state.typecheck_result.sources))
         .map(|output| {
             Some(output.with_sources(std::sync::Arc::clone(&state.typecheck_result.sources)))
         })

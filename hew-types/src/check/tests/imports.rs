@@ -203,7 +203,7 @@ fn peer_files_resolve_same_module_alias_from_their_own_imports() {
     graph
         .add_module(Module {
             id: shared_id.clone(),
-            items: shared_items,
+            items: shared_items.into(),
             imports: vec![],
             source_paths: vec!["shared/left.hew".into(), "shared/right.hew".into()],
             doc: None,
@@ -212,7 +212,7 @@ fn peer_files_resolve_same_module_alias_from_their_own_imports() {
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -297,7 +297,7 @@ fn early_lifecycle_seed_uses_the_importing_peer_file_index() {
     graph
         .add_module(Module {
             id: failure_id.clone(),
-            items: failure.program.items,
+            items: failure.program.items.into(),
             imports: vec![],
             source_paths: vec![failure_path],
             doc: None,
@@ -306,7 +306,7 @@ fn early_lifecycle_seed_uses_the_importing_peer_file_index() {
     graph
         .add_module(Module {
             id: consumer_id.clone(),
-            items: consumer_items,
+            items: consumer_items.into(),
             imports: vec![hew_parser::module::ModuleImport {
                 target: failure_id.clone(),
                 spec: Some(ImportSpec::Names(vec![ImportName {
@@ -322,7 +322,7 @@ fn early_lifecycle_seed_uses_the_importing_peer_file_index() {
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec!["main.hew".into()],
             doc: None,
@@ -451,7 +451,7 @@ pub fn score() -> i64 {
     graph
         .add_module(Module {
             id: color_id.clone(),
-            items: std::mem::take(&mut color.program.items),
+            items: std::mem::take(&mut color.program.items).into(),
             imports: vec![],
             source_paths: vec![color_path.clone()],
             doc: None,
@@ -460,7 +460,7 @@ pub fn score() -> i64 {
     graph
         .add_module(Module {
             id: consumer_id.clone(),
-            items: consumer.program.items.clone(),
+            items: consumer.program.items.clone().into(),
             imports: vec![],
             source_paths: vec![consumer_path.clone()],
             doc: None,
@@ -469,7 +469,7 @@ pub fn score() -> i64 {
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec!["main.hew".into()],
             doc: None,
@@ -607,7 +607,7 @@ fn check_resolved_closableerr_import(
     module_graph
         .add_module(Module {
             id: primary_id.clone(),
-            items: primary.program.items,
+            items: primary.program.items.into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -617,7 +617,7 @@ fn check_resolved_closableerr_import(
         module_graph
             .add_module(Module {
                 id: secondary_id.clone(),
-                items: secondary.program.items,
+                items: secondary.program.items.into(),
                 imports: vec![],
                 source_paths: vec![],
                 doc: None,
@@ -627,7 +627,7 @@ fn check_resolved_closableerr_import(
     module_graph
         .add_module(Module {
             id: root_id.clone(),
-            items: root.program.items.clone(),
+            items: root.program.items.clone().into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -2787,7 +2787,7 @@ fn flat_file_imported_pub_fn_publishes_root_call_target() {
     graph
         .add_module(Module {
             id: helper_id.clone(),
-            items: helper.program.items,
+            items: helper.program.items.into(),
             imports: vec![],
             source_paths: vec![helper_path.clone()],
             doc: None,
@@ -2796,7 +2796,7 @@ fn flat_file_imported_pub_fn_publishes_root_call_target() {
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec!["main.hew".into()],
             doc: None,
@@ -3415,7 +3415,7 @@ fn check_qualified_variant_root(root_source: &str) -> TypeCheckOutput {
     module_graph
         .add_module(Module {
             id: m_id.clone(),
-            items: module.program.items,
+            items: module.program.items.into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -3424,7 +3424,7 @@ fn check_qualified_variant_root(root_source: &str) -> TypeCheckOutput {
     module_graph
         .add_module(Module {
             id: root_id.clone(),
-            items: root.program.items.clone(),
+            items: root.program.items.clone().into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -3698,7 +3698,7 @@ fn check_prelude_impl_import_route(root_source: &str, via_facade: bool) -> TypeC
         graph
             .add_module(Module {
                 id,
-                items,
+                items: items.into(),
                 imports: vec![],
                 source_paths: vec![],
                 doc: None,
@@ -3801,7 +3801,7 @@ fn public_facade_credits_external_impl_provider_without_local_call() {
         graph
             .add_module(Module {
                 id,
-                items,
+                items: items.into(),
                 imports: vec![],
                 source_paths: vec![],
                 doc: None,
@@ -3926,7 +3926,7 @@ fn check_struct_variant_module_root(root_source: &str) -> TypeCheckOutput {
     module_graph
         .add_module(Module {
             id: m_id.clone(),
-            items: module.program.items,
+            items: module.program.items.into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -3935,7 +3935,7 @@ fn check_struct_variant_module_root(root_source: &str) -> TypeCheckOutput {
     module_graph
         .add_module(Module {
             id: root_id.clone(),
-            items: root.program.items.clone(),
+            items: root.program.items.clone().into(),
             imports: vec![hew_parser::module::ModuleImport {
                 target: m_id.clone(),
                 spec: None,

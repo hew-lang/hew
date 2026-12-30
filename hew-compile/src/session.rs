@@ -169,10 +169,23 @@ impl Session {
         program: &hew_parser::ast::Program,
         tco: &hew_types::TypeCheckOutput,
     ) -> Result<SessionOutput, SessionError> {
+        self.lower_program_with_sources(program, tco, None)
+    }
+
+    /// Lower a checked program using the same std snapshot for debug positions.
+    ///
+    /// # Errors
+    /// Returns HIR lowering or semantic verification diagnostics.
+    pub fn lower_program_with_sources(
+        &self,
+        program: &hew_parser::ast::Program,
+        tco: &hew_types::TypeCheckOutput,
+        sources: Option<&crate::SourceSnapshot>,
+    ) -> Result<SessionOutput, SessionError> {
         let module = self.lower_hir_program(program, tco)?;
         let mut roots = Self::source_roots(program, tco)?;
         roots.extend(tco.test_entry_plans.iter().map(|plan| plan.entry));
-        self.lower_hir_module(&module, tco, &roots)
+        self.lower_with_sources(hew_hir::analyze_hir(&module), tco, &roots, sources)
     }
 
     /// Lower checked declarations and generated test entries without entering SIR.
@@ -300,6 +313,16 @@ impl Session {
         tco: &hew_types::TypeCheckOutput,
         roots: &[hew_types::DefId],
     ) -> Result<SessionOutput, SessionError> {
+        self.lower_with_sources(analysis, tco, roots, None)
+    }
+
+    fn lower_with_sources(
+        &self,
+        analysis: hew_hir::HirAnalysis<'_>,
+        tco: &hew_types::TypeCheckOutput,
+        roots: &[hew_types::DefId],
+        sources: Option<&crate::SourceSnapshot>,
+    ) -> Result<SessionOutput, SessionError> {
         let module = analysis.module();
         if !analysis.diagnostics().is_empty() {
             return Err(SessionError::Hir(analysis.diagnostics().to_vec()));
@@ -389,7 +412,7 @@ impl Session {
         // Only a file-backed program has host debug files. A virtual file
         // index must never open a namesake in the process working directory.
         let sources = if tco.defs.uses_filesystem_sources() {
-            source_files(&tco.file_span_indices, &sir.lowered().module)
+            source_files(&tco.file_span_indices, &sir.lowered().module, sources)
         } else {
             std::collections::BTreeMap::new()
         };
@@ -410,6 +433,7 @@ impl Session {
 fn source_files(
     indices: &hew_parser::module::FileSpanIndices,
     module: &hew_sir::SemModule,
+    snapshot: Option<&crate::SourceSnapshot>,
 ) -> std::collections::BTreeMap<u32, hew_mir::physical::PhysicalSourceFile> {
     let files: std::collections::BTreeSet<u32> = module
         .functions
@@ -420,11 +444,28 @@ fn source_files(
         .into_iter()
         .filter_map(|file| {
             let path = indices.file_path(file)?;
-            let text = std::fs::read_to_string(path).ok()?;
             let display = table_source_path(path).to_string_lossy().into_owned();
             let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
             let debug_path = display_source_path(&canonical);
-            let mut source = hew_mir::physical::PhysicalSourceFile::new(canonical, display, &text);
+            // Cache the measured bytes only. Path remapping is a property
+            // of the command and may differ between concurrent compilations.
+            let mut source = if let Some(std) = snapshot.and_then(|s| s.documents.std_file(path)) {
+                let mut source = std
+                    .physical
+                    .get_or_init(|| {
+                        hew_mir::physical::PhysicalSourceFile::new(
+                            canonical,
+                            String::new(),
+                            &std.source,
+                        )
+                    })
+                    .clone();
+                source.display = display;
+                source
+            } else {
+                let text = std::fs::read_to_string(path).ok()?;
+                hew_mir::physical::PhysicalSourceFile::new(canonical, display, &text)
+            };
             source.debug_path = debug_path;
             Some((file, source))
         })

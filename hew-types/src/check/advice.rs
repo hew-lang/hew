@@ -689,7 +689,7 @@ pub(super) fn machine_names(program: &hew_parser::ast::Program) -> HashSet<Strin
         .module_graph
         .iter()
         .flat_map(|graph| graph.modules.values())
-        .flat_map(|module| &module.items);
+        .flat_map(|module| module.items.iter());
     let mut names = HashSet::new();
     for (item, _) in program.items.iter().chain(imported) {
         let hew_parser::ast::Item::Machine(machine) = item else {

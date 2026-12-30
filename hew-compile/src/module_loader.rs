@@ -983,6 +983,7 @@ pub(crate) fn resolve_file_imports_internal(
     items: &mut [Spanned<Item>],
     ctx: &mut ImportResolutionContext<'_>,
     diagnostics: &mut Vec<FrontendDiagnostic>,
+    building_std: bool,
 ) -> Result<(), FrontendFailure> {
     let source_dir = source_file
         .parent()
@@ -1213,7 +1214,7 @@ pub(crate) fn resolve_file_imports_internal(
         };
 
         let Some(resolved_import) =
-            resolve_completed_import_internal(&canonical, ctx, &items[*idx].0, diagnostics)?
+            resolve_completed_import_internal(&canonical, ctx, building_std, diagnostics)?
         else {
             // The import closes a cycle. The graph needs the file it leads to,
             // which the module's spelling alone does not say.
@@ -1238,7 +1239,7 @@ pub(crate) fn resolve_file_imports_internal(
 fn resolve_completed_import_internal(
     canonical: &Path,
     ctx: &mut ImportResolutionContext<'_>,
-    import_item: &Item,
+    building_std: bool,
     diagnostics: &mut Vec<FrontendDiagnostic>,
 ) -> Result<Option<ResolvedImport>, FrontendFailure> {
     if let Some(cached) = ctx.resolved_imports.get(canonical) {
@@ -1248,8 +1249,29 @@ fn resolve_completed_import_internal(
         return Ok(None);
     }
 
+    let file = ctx.documents.std_file(canonical);
+    let writer = if !building_std && file.is_some_and(|file| file.resolved.get().is_none()) {
+        ctx.documents.standard.as_ref().map(|std| {
+            std.resolving
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
+    } else {
+        None
+    };
+    let building_std = building_std || writer.is_some();
+    if let Some(shared) = file.and_then(|file| file.resolved.get()) {
+        let _ = parse_import(canonical, ctx.documents, diagnostics)?;
+        for path in &shared.edges {
+            resolve_completed_import_internal(path, ctx, building_std, diagnostics)?;
+        }
+        ctx.resolved_imports
+            .insert(canonical.to_owned(), shared.module.clone());
+        return Ok(Some(shared.module.clone()));
+    }
+
     ctx.in_progress_imports.insert(canonical.to_path_buf());
-    let resolved = build_resolved_import_internal(canonical, ctx, import_item, diagnostics);
+    let resolved = build_resolved_import_internal(canonical, ctx, building_std, diagnostics);
     ctx.in_progress_imports.remove(canonical);
 
     match resolved {
@@ -1265,7 +1287,7 @@ fn resolve_completed_import_internal(
 fn build_resolved_import_internal(
     canonical: &Path,
     ctx: &mut ImportResolutionContext<'_>,
-    import_item: &Item,
+    building_std: bool,
     diagnostics: &mut Vec<FrontendDiagnostic>,
 ) -> Result<ResolvedImport, FrontendFailure> {
     let std_roots = comparable_std_roots(ctx.std_roots, ctx.documents);
@@ -1276,22 +1298,66 @@ fn build_resolved_import_internal(
         Vec::new()
     };
 
-    let mut import_items = parse_and_resolve_file_internal(canonical, ctx, diagnostics)?;
+    let (mut import_items, source) = parse_import(canonical, ctx.documents, diagnostics)?;
+    let file = ctx.documents.std_file(canonical);
+    let is_std_regex =
+        canonical_direct_stdlib_module_for_source(canonical, ctx.std_roots, ctx.documents)
+            .is_some_and(|id| id == ModulePath::new(["std", "text", "regex"]));
+    if !is_std_regex && source.contains("re\"") {
+        crate::module_graph::inject_implicit_imports(Arc::make_mut(&mut import_items), &source);
+    }
+    let mut edges = Vec::new();
+    let mut share = file.is_some();
+    if import_items
+        .iter()
+        .any(|(item, _)| matches!(item, Item::Import(_)))
+    {
+        resolve_file_imports_internal(
+            canonical,
+            Arc::make_mut(&mut import_items).as_mut_slice(),
+            ctx,
+            diagnostics,
+            building_std,
+        )?;
+        // A relative or package import can see the caller's search paths.
+        // Publish only complete std-to-std walks, never a cycle cut or a
+        // module that reached program text (even transitively).
+        for (item, _) in import_items.iter() {
+            let Item::Import(decl) = item else { continue };
+            let Some(path) = decl.resolved_source_paths.first() else {
+                share = false;
+                continue;
+            };
+            share &= matches!(import_segments(&decl.path).as_slice(), ["std", _, ..])
+                && decl.resolved_items.is_some()
+                && ctx
+                    .documents
+                    .std_file(path)
+                    .is_some_and(|f| f.resolved.get().is_some());
+            edges.push(path.clone());
+        }
+    }
     let mut import_item_source_paths = vec![canonical.to_path_buf(); import_items.len()];
     let mut source_paths = vec![canonical.to_path_buf()];
 
     for peer in &peer_files {
         let peer_canonical = resolve_candidate(ctx.documents, peer).unwrap_or_else(|| peer.clone());
         let Some(peer_resolved) =
-            resolve_completed_import_internal(&peer_canonical, ctx, import_item, diagnostics)?
+            resolve_completed_import_internal(&peer_canonical, ctx, building_std, diagnostics)?
         else {
+            share = false;
             continue;
         };
+        share &= ctx
+            .documents
+            .std_file(&peer_canonical)
+            .is_some_and(|f| f.resolved.get().is_some());
+        edges.push(peer_canonical.clone());
         import_item_source_paths.extend(std::iter::repeat_n(
             peer_canonical.clone(),
             peer_resolved.items.len(),
         ));
-        import_items.extend(peer_resolved.items.iter().cloned());
+        Arc::make_mut(&mut import_items).extend(peer_resolved.items.iter().cloned());
         source_paths.push(peer_canonical);
     }
 
@@ -1300,36 +1366,52 @@ fn build_resolved_import_internal(
             .map_err(FrontendFailure::message_only)?;
     }
 
-    Ok(ResolvedImport {
-        items: import_items.into(),
+    let module = ResolvedImport {
+        items: import_items,
         item_source_paths: import_item_source_paths,
         source_paths,
-    })
+    };
+    if let Some(file) = file.filter(|_| share) {
+        file.resolved.get_or_init(|| crate::checked_std::StdImport {
+            module: module.clone(),
+            edges,
+        });
+    }
+    Ok(module)
 }
 
-fn parse_and_resolve_file_internal(
+type ImportItems = Arc<Vec<Spanned<Item>>>;
+
+fn parse_import(
     canonical: &Path,
-    ctx: &mut ImportResolutionContext<'_>,
+    documents: &SourceSet,
     diagnostics: &mut Vec<FrontendDiagnostic>,
-) -> Result<Vec<Spanned<Item>>, FrontendFailure> {
-    let source = read_source(ctx.documents, canonical).map_err(|e| {
+) -> Result<(ImportItems, Arc<str>), FrontendFailure> {
+    let source = read_source(documents, canonical).map_err(|e| {
         FrontendFailure::message_only(format!(
             "Error reading imported file '{}': {e}",
             canonical.display()
         ))
     })?;
 
-    let result = ctx.documents.parse_document(canonical, &source);
+    let (items, errors) = if let Some(file) = documents.std_file(canonical) {
+        let parsed = file.parse();
+        (Arc::clone(&parsed.items), parsed.errors.clone())
+    } else {
+        let parsed = documents.parse_document(canonical, &source);
+        (Arc::new(parsed.program.items), parsed.errors)
+    };
+    if errors.is_empty() {
+        return Ok((items, source));
+    }
     let display_path = canonical.display().to_string();
-    let parse_diagnostics = result
-        .errors
+    let parse_diagnostics = errors
         .iter()
         .cloned()
         .map(|diagnostic| FrontendDiagnostic::parse(Arc::clone(&source), &display_path, diagnostic))
         .collect::<Vec<_>>();
 
-    if result
-        .errors
+    if errors
         .iter()
         .any(|error| error.severity == hew_parser::Severity::Error)
     {
@@ -1340,15 +1422,7 @@ fn parse_and_resolve_file_internal(
     }
 
     diagnostics.extend(parse_diagnostics);
-    let mut import_items = result.program.items;
-    let is_std_regex =
-        canonical_direct_stdlib_module_for_source(canonical, ctx.std_roots, ctx.documents)
-            .is_some_and(|id| id == ModulePath::new(["std", "text", "regex"]));
-    if !is_std_regex {
-        crate::module_graph::inject_implicit_imports(&mut import_items, &source);
-    }
-    resolve_file_imports_internal(canonical, &mut import_items, ctx, diagnostics)?;
-    Ok(import_items)
+    Ok((items, source))
 }
 
 /// Reject two `pub` declarations of one name across the files of a directory

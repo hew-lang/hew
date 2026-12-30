@@ -7,31 +7,31 @@
 use super::*;
 use hew_parser::ast::{Param, TraitItem, TypeParam};
 
-pub(super) fn contains_defaults(program: &Program) -> bool {
-    fn has(item: &Item) -> bool {
-        let params = |params: &[Param]| params.iter().any(|param| param.default.is_some());
-        match item {
-            Item::Function(function) => params(&function.params),
-            Item::Impl(implementation) => implementation.methods.iter().any(|f| params(&f.params)),
-            Item::Actor(actor) => {
-                actor.init.as_ref().is_some_and(|init| params(&init.params))
-                    || actor.receive_fns.iter().any(|f| params(&f.params))
-                    || actor.methods.iter().any(|f| params(&f.params))
-            }
-            Item::Supervisor(supervisor) => {
-                params(&supervisor.params)
-                    || supervisor
-                        .methods
-                        .iter()
-                        .any(|method| params(&method.params))
-            }
-            Item::Trait(declaration) => declaration
-                .items
-                .iter()
-                .any(|item| matches!(item, TraitItem::Method(method) if params(&method.params))),
-            _ => false,
+pub(super) fn has(item: &Item) -> bool {
+    let params = |params: &[Param]| params.iter().any(|param| param.default.is_some());
+    match item {
+        Item::Function(function) => params(&function.params),
+        Item::Impl(implementation) => implementation.methods.iter().any(|f| params(&f.params)),
+        Item::Actor(actor) => {
+            actor.init.as_ref().is_some_and(|init| params(&init.params))
+                || actor.receive_fns.iter().any(|f| params(&f.params))
+                || actor.methods.iter().any(|f| params(&f.params))
         }
+        Item::Supervisor(supervisor) => {
+            params(&supervisor.params)
+                || supervisor
+                    .methods
+                    .iter()
+                    .any(|method| params(&method.params))
+        }
+        Item::Trait(declaration) => declaration
+            .items
+            .iter()
+            .any(|item| matches!(item, TraitItem::Method(method) if params(&method.params))),
+        _ => false,
     }
+}
+pub(super) fn contains_defaults(program: &Program) -> bool {
     program.items.iter().any(|(item, _)| has(item))
         || program.module_graph.as_ref().is_some_and(|graph| {
             graph
@@ -263,6 +263,13 @@ impl Builder {
         enclosing: &[TypeParam],
         associated: bool,
     ) -> Vec<FnDecl> {
+        if !function
+            .params
+            .iter()
+            .any(|param| param.default.is_some() && param.default_provider.is_none())
+        {
+            return Vec::new();
+        }
         let template = function.clone();
         let mut helpers = Vec::new();
         for param in &mut function.params {

@@ -5,6 +5,7 @@ pub const VERSION: &str = env!("HEW_VERSION");
 
 pub use hew_sir::COMPILER_STACK_SIZE;
 
+mod checked_std;
 pub mod command;
 mod compile_time;
 pub mod cost;
@@ -26,6 +27,7 @@ mod source_set;
 #[cfg(test)]
 mod tests;
 
+pub use checked_std::{CheckedStd, StdKey};
 pub use cost::{
     CostAction, CostCategory, CostEvent, CostReport, CostSpan, PhysicalBoundarySend, PhysicalError,
 };

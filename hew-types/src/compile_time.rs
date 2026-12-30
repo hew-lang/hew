@@ -38,6 +38,11 @@ pub trait InputProvider: std::fmt::Debug + Send + Sync {
     /// Returns the input's I/O error if it cannot be read.
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>>;
     fn exists(&self, path: &Path) -> bool;
+
+    /// Admit this file and borrow its immutable parse if the host owns std.
+    fn std_parse(&self, _path: &Path) -> Option<&crate::stdlib_loader::StdParse> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -163,7 +163,7 @@ mod non_root_module_inference_scope {
         };
         Module {
             id: mod_id.clone(),
-            items: vec![(Item::Function(fn_decl), 0..30)],
+            items: vec![(Item::Function(fn_decl), 0..30)].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -373,7 +373,7 @@ mod non_root_module_inference_scope {
 
         let non_root = Module {
             id: mod_id.clone(),
-            items: vec![make_infer_fn("alpha", 0), make_infer_fn("beta", 40)],
+            items: vec![make_infer_fn("alpha", 0), make_infer_fn("beta", 40)].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -465,7 +465,7 @@ mod non_root_module_inference_scope {
 
         let non_root = Module {
             id: mod_id.clone(),
-            items: vec![(Item::Function(fn_decl), 0..30)],
+            items: vec![(Item::Function(fn_decl), 0..30)].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -533,7 +533,7 @@ mod non_root_module_inference_scope {
 
         let non_root = Module {
             id: mod_id.clone(),
-            items: vec![(Item::Function(fn_decl), 0..30)],
+            items: vec![(Item::Function(fn_decl), 0..30)].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -943,7 +943,7 @@ mod non_root_module_inference_scope {
 
         let non_root = Module {
             id: mod_id.clone(),
-            items: vec![(Item::Function(fn_decl), 0..30)],
+            items: vec![(Item::Function(fn_decl), 0..30)].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,

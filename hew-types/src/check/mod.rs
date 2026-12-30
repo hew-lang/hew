@@ -75,7 +75,9 @@ mod literals;
 /// The one exhaustive AST walk, shared with tools that rewrite source.
 pub use lints::{walk_block, walk_expr, NodeVisitor};
 mod task_lifetimes;
-pub use self::lints::{directive_suppresses, LintId, LintLevel, LintLevels, LintSources};
+pub use self::lints::{
+    directive_suppresses, LintId, LintLevel, LintLevels, LintSources, SourceScans,
+};
 mod machine_control;
 mod machine_effects;
 mod machine_hierarchy;
@@ -94,7 +96,7 @@ use self::nominal_identity::NominalOrigin;
 mod implicit_variant_fields;
 mod patterns;
 mod registration;
-pub use registration::intrinsic_floor_modules;
+pub use registration::{intrinsic_floor_modules, EmbeddedPrelude};
 mod regex_patterns;
 mod resolution;
 mod return_inference;
@@ -3163,14 +3165,14 @@ impl Checker {
         if !self.owns_embedded_builtin_bodies(program) {
             return;
         }
-        let builtin_program = self.builtin_program();
+        let builtin_items = self.builtin_items();
         let saved_module = self.current_module.replace("std.builtins".to_string());
         let embedded_index = self.allocate_embedded_file_index("std.builtins");
         let saved_index = std::mem::replace(&mut self.current_module_idx, embedded_index);
         let saved_ordinal = self.current_item_ordinal;
         let saved_source = self.current_item_source.take();
         let saved_stdlib = std::mem::replace(&mut self.is_stdlib_source, true);
-        for (ordinal, (item, span)) in builtin_program.items.iter().enumerate() {
+        for (ordinal, (item, span)) in builtin_items.iter().enumerate() {
             self.current_item_ordinal = ordinal;
             if let Item::Function(function) = item {
                 // Compiler-owned endpoints have documentation stubs. Ordinary
@@ -3523,7 +3525,8 @@ impl Checker {
             is_stdlib_source: self.is_stdlib_source.clone(),
             in_stdlib_registration: self.in_stdlib_registration.clone(),
             allow_prelude_redeclaration: self.allow_prelude_redeclaration,
-            selected_builtin_program: self.selected_builtin_program.clone(),
+            embedded_prelude: self.embedded_prelude.clone(),
+            selected_builtin_items: self.selected_builtin_items.clone(),
             selected_receiver_modules: self.selected_receiver_modules.clone(),
             has_checked_program: self.has_checked_program.clone(),
             finalization_memo: self.finalization_memo.fork(),
@@ -3652,7 +3655,7 @@ impl Checker {
                 }
             }
         }
-        self.select_builtin_program(program);
+        self.select_builtin_items(program);
         self.mint_source_declaration_identities(program);
         self.register_builtins();
         self.register_embedded_builtin_function_signatures(program);
@@ -3790,7 +3793,7 @@ impl Checker {
         // Keep type resolution local to this module's declarations.
         let saved_local_type_defs = std::mem::take(&mut self.local_type_defs);
         let saved_source_type_defs = std::mem::take(&mut self.source_type_defs);
-        for (item, _) in &module.items {
+        for (item, _) in module.items.iter() {
             match item {
                 Item::TypeDecl(td) => {
                     self.local_type_defs.insert(td.name.to_string());
@@ -4489,7 +4492,8 @@ impl Checker {
         let mut output = TypeCheckOutput {
             pointer_width: self.pointer_width,
             file_span_indices: std::sync::Arc::clone(&self.file_span_indices),
-            selected_builtin_program: self.selected_builtin_program.clone(),
+            embedded_prelude: self.embedded_prelude.clone(),
+            selected_builtin_items: self.selected_builtin_items.clone(),
             canonical_std_modules: self.canonical_std_graph_modules.clone(),
             input_references: std::mem::take(&mut self.input_references),
             inputs: self
@@ -5085,10 +5089,8 @@ impl Checker {
         message: String,
         suggestion: String,
     ) {
-        if let Some(source) = self.lint_sources.source_for(module) {
-            if lints::directive_suppresses(source, span.start, id) {
-                return;
-            }
+        if self.lint_sources.suppressed(module, span.start, id) {
+            return;
         }
         let severity = match self.lint_levels.level(id) {
             LintLevel::Allow => return,

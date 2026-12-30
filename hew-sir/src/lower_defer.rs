@@ -385,13 +385,10 @@ impl Builder<'_, '_> {
         {
             return Err(self.unsettled_error(seat, UnsettledUse::Return));
         }
-        if let Some(seat) = self
-            .seats
-            .maybe_empty
-            .iter()
-            .copied()
-            .find(|&place| self.state_field(place).is_some())
-        {
+        if let Some(seat) = self.seats.maybe_empty.iter().copied().find(|&place| {
+            self.state_field(place)
+                .is_some_and(|field| !self.crashed_without(field))
+        }) {
             return Err(self.state_hole_error(seat));
         }
         let returned = self.returned_receiver.take();
@@ -850,6 +847,16 @@ impl Builder<'_, '_> {
             return Err(self.moved_use_error(seat));
         }
         Ok(())
+    }
+
+    /// Whether this is a crash hook that may have started with `field` empty.
+    /// No message follows the hook, so it need not refill the field.
+    fn crashed_without(&self, field: u32) -> bool {
+        let crate::SemCallableKind::HewActor(actor) = self.callable.kind else {
+            return false;
+        };
+        let actor = &self.service.actors[actor.0 as usize];
+        actor.crash == Some(self.callable.id) && actor.emptied_before_crash.contains(&field)
     }
 
     /// Follow the failure of a call to `callee`, a body of this actor: each

@@ -9,11 +9,13 @@ engines = ["threads", "wasi", "vm"]
 [case.expected]
 stdout = """take 1
 close 1
+note refill
 spare 100
 true
 3
 take 3
 close 3
+note refill
 spare 100
 close 2
 true

@@ -25,6 +25,8 @@ pub(super) struct Plan {
     authored_copies: HashSet<ResolvedTy>,
     /// State fields each actor body may leave empty when it fails.
     emptied_state: HashMap<(DefId, Vec<ResolvedTy>), Vec<u32>>,
+    /// State fields that may be empty when each crash hook starts.
+    emptied_before_crash: HashMap<(DefId, Vec<ResolvedTy>), Vec<u32>>,
 }
 
 impl Plan {
@@ -32,6 +34,13 @@ impl Plan {
         self.emptied_state
             .get(&(body, args.to_vec()))
             .map(Vec::as_slice)
+    }
+
+    pub(super) fn emptied_before_crash(&self, hook: DefId, args: &[ResolvedTy]) -> Vec<u32> {
+        self.emptied_before_crash
+            .get(&(hook, args.to_vec()))
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -648,9 +657,11 @@ impl<'a> InstanceService<'a> {
         let mut plan = Plan {
             has_private_slots: graph.has_private_slots,
             authored_copies,
-            emptied_state: self.emptied_state(),
             ..Plan::default()
         };
+        let emptied = self.emptied_at_failures();
+        plan.emptied_before_crash = self.by_actor_body(self.emptied_before_crash(&emptied));
+        plan.emptied_state = self.by_actor_body(emptied);
         for (id, index) in graph.owned(&self.functions, &borrowed, &implicit) {
             let callable = &self.table.callables[id.0 as usize];
             let args = match &callable.instance {
@@ -673,7 +684,7 @@ impl<'a> InstanceService<'a> {
     /// Follow each actor body's takes and stores of state fields to its failing
     /// exits. A call that fails leaves empty what its callee did, so repeat
     /// until no body learns another field; the sets only grow.
-    fn emptied_state(&self) -> HashMap<(DefId, Vec<ResolvedTy>), Vec<u32>> {
+    fn emptied_at_failures(&self) -> HashMap<CallableId, BTreeSet<u32>> {
         let bodies: Vec<_> = self
             .functions
             .iter()
@@ -709,8 +720,38 @@ impl<'a> InstanceService<'a> {
                 changed |= known.len() != before;
             }
         }
-        let mut by_body: HashMap<_, BTreeSet<u32>> = HashMap::new();
+        emptied
+    }
+
+    /// What each actor's crash hook may find empty. A failing turn ends in the
+    /// hook with the state as its body left it.
+    fn emptied_before_crash(
+        &self,
+        emptied: &HashMap<CallableId, BTreeSet<u32>>,
+    ) -> HashMap<CallableId, BTreeSet<u32>> {
+        let mut found: HashMap<_, BTreeSet<u32>> = HashMap::new();
         for (callable, fields) in emptied {
+            if let crate::SemCallableKind::HewActor(actor) =
+                self.table.callables[callable.0 as usize].kind
+            {
+                match self.actors[actor.0 as usize].crash {
+                    Some(hook) if hook != *callable => {
+                        found.entry(hook).or_default().extend(fields);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        found
+    }
+
+    /// Name actor bodies the way both lowerings do.
+    fn by_actor_body(
+        &self,
+        fields: HashMap<CallableId, BTreeSet<u32>>,
+    ) -> HashMap<(DefId, Vec<ResolvedTy>), Vec<u32>> {
+        let mut by_body: HashMap<_, BTreeSet<u32>> = HashMap::new();
+        for (callable, fields) in fields {
             if !fields.is_empty() {
                 let declaration = self.table.callables[callable.0 as usize].declaration;
                 let args = self.actor_sources[&callable].substitution.args.clone();

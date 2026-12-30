@@ -46,10 +46,15 @@ actor Booth {
         }
     }
 
+    fn note<T: Display>(value: T) {
+        println(f"note {value}");
+    }
+
     receive fn refill(k: i64) {
         scope {
             outer(k);
         } handle e {
+            note("refill");
             println(f"spare {spare.number}");
             seat = Seat { number: 3 };
         }

@@ -10267,7 +10267,9 @@ A handler that consumes a state field leaves that field empty until it stores
 a replacement, and a crash in between leaves it empty for the hook. An
 `#[on(crash)]` hook therefore may not read a state field that any handler,
 method or hook of the actor consumes, itself or through a method it calls; the
-compiler reports the read and names the consuming handler. A field the hook must inspect is held as an `Option`
+compiler reports the read and names the consuming handler. The hook may
+assign such a field: the assignment releases the old value only where one is
+present. A field the hook must inspect is held as an `Option`
 and moved out with `take()`, which leaves `None` in the field rather than
 consuming it. The crashing incarnation's cleanup releases only the fields that
 are still initialized.

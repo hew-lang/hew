@@ -321,6 +321,7 @@ impl InstanceService<'_> {
             methods: Vec::new(),
             method_fields: std::collections::BTreeMap::new(),
             emptied_on_failure: std::collections::BTreeMap::new(),
+            emptied_before_crash: Vec::new(),
             handlers: Vec::new(),
             service_contract: None,
             mailbox_dynamic: source.mailbox_bounds.is_some(),
@@ -419,7 +420,12 @@ impl InstanceService<'_> {
                 }
                 hew_hir::HirLifecycleHookKind::Stop => self.actors[id.0 as usize].stop.push(body),
                 hew_hir::HirLifecycleHookKind::Crash => {
-                    self.actors[id.0 as usize].crash = Some(body);
+                    let emptied = self
+                        .passing
+                        .emptied_before_crash(hook.declaration, &substitution.args);
+                    let actor = &mut self.actors[id.0 as usize];
+                    actor.crash = Some(body);
+                    actor.emptied_before_crash = emptied;
                 }
                 hew_hir::HirLifecycleHookKind::Link => self.actors[id.0 as usize].exit = Some(body),
                 hew_hir::HirLifecycleHookKind::Down => self.actors[id.0 as usize].down = Some(body),
@@ -471,14 +477,12 @@ impl InstanceService<'_> {
             )?;
             // Internal calls select a method from this actor's descriptor;
             // generic actor instances never overwrite a declaration-wide row.
-            let actor = &mut self.actors[id.0 as usize];
-            actor.methods.push(body);
             // An interceptor may forward the whole state to the next handler.
-            if source.protocol_descriptor.interceptor != Some(method.declaration) {
-                if let Some(fields) = &method.state_inputs {
-                    actor.method_fields.insert(body, fields.clone());
-                }
-            }
+            let fields = method
+                .state_inputs
+                .as_ref()
+                .filter(|_| source.protocol_descriptor.interceptor != Some(method.declaration));
+            self.actors[id.0 as usize].add_method(body, fields);
         }
         self.register_actor_handlers(id, source, substitution)?;
         self.weave_actor_interceptor(id, source, substitution)
@@ -732,7 +736,7 @@ impl InstanceService<'_> {
         )?;
         self.table.callables[body.0 as usize].instance =
             CallableInstance::ActorMember { type_args };
-        self.actors[actor.0 as usize].methods.push(body);
+        self.actors[actor.0 as usize].add_method(body, method.state_inputs.as_ref());
         Ok(self.callable(body).cloned())
     }
 
@@ -2208,6 +2212,14 @@ impl Builder<'_, '_> {
                 origin: binding.origin,
             });
             self.binding_declarations.insert(binding.id, declaration);
+            if descriptor.crash == Some(self.callable.id)
+                && descriptor
+                    .emptied_before_crash
+                    .iter()
+                    .any(|&emptied| emptied as usize == index)
+            {
+                self.seats.maybe_empty.insert(place);
+            }
             // The actor owns these seats beyond this body's lexical scope.
             // No EndLifetime or implicit extraction belongs to the handler.
         }

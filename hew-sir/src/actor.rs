@@ -202,6 +202,9 @@ pub struct SemActor {
     /// Fields a body of this actor may leave empty when it fails, itself or
     /// through a body it calls. Its caller finds them so on the failure edge.
     pub emptied_on_failure: std::collections::BTreeMap<CallableId, Vec<u32>>,
+    /// Fields that may be empty when the `#[on(crash)]` hook starts, because
+    /// some other body can fail with them moved out.
+    pub emptied_before_crash: Vec<u32>,
     pub handlers: Vec<SemActorHandler>,
     /// Canonical graph shared by all acquisitions of this specialization.
     pub service_contract: Option<std::sync::Arc<[u8]>>,
@@ -496,6 +499,14 @@ impl SemActor {
             return Err("lifecycle hook signature differs from its declared kind".into());
         }
         Ok(())
+    }
+
+    /// Add a private body that borrows only `fields`, or all of the state.
+    pub(crate) fn add_method(&mut self, body: CallableId, fields: Option<&Vec<u32>>) {
+        self.methods.push(body);
+        if let Some(fields) = fields {
+            self.method_fields.insert(body, fields.clone());
+        }
     }
 
     fn validate_method_fields(&self) -> Result<(), String> {

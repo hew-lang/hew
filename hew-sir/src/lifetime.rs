@@ -1112,6 +1112,8 @@ struct Flow<'a> {
     actor_inputs: Option<&'a [u32]>,
     /// This body, when other bodies of its actor call it.
     private_body: Option<crate::CallableId>,
+    /// The actor, when this body is its crash hook.
+    crash_hook_of: Option<&'a crate::SemActor>,
     actor_receiver: Option<ValueId>,
     /// Captures of a body that borrows its environment. A mutation may take
     /// one and re-initializes it with `StoreInit`; the environment keeps the
@@ -1453,6 +1455,7 @@ impl<'a> Flow<'a> {
             actor_inputs: actor
                 .and_then(|actor| actor.method_fields.get(&function.callable))
                 .map(Vec::as_slice),
+            crash_hook_of: actor.filter(|actor| actor.crash == Some(function.callable)),
             private_body: actor
                 .filter(|actor| actor.methods.contains(&function.callable))
                 .map(|_| function.callable),
@@ -1473,9 +1476,21 @@ impl<'a> Flow<'a> {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Whether the crash hook `place` is read in may start with it empty.
+    fn emptied_before_crash(&self, place: crate::PlaceId) -> bool {
+        self.crash_hook_of.is_some_and(|actor| {
+            self.state_places
+                .get(&place)
+                .is_some_and(|field| actor.emptied_before_crash.contains(field))
+        })
+    }
+
     /// The caller keeps unrelated actor fields. Neither a read nor an initial
     /// store may assume their contents inside a private helper.
     fn actor_entry_state(&self, place: crate::PlaceId) -> u8 {
+        if self.emptied_before_crash(place) {
+            return LIVE | DEAD;
+        }
         if self.actor_inputs.is_some_and(|inputs| {
             self.state_places
                 .get(&place)
@@ -2273,7 +2288,8 @@ impl<'a> Flow<'a> {
     ) {
         let returns = matches!(terminator, SemTerminator::Return { .. });
         for (place, field) in &self.state_places {
-            if self.deferred_places.contains(place) {
+            // No message follows a crash hook, so it need not refill a field.
+            if self.deferred_places.contains(place) || self.emptied_before_crash(*place) {
                 continue;
             }
             let required = self.actor_entry_state(*place);

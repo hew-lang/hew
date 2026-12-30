@@ -1,0 +1,86 @@
+// A crash hook may assign a field the failed turn left empty. The old value
+// closes only if the field still held one.
+#[resource]
+type Seat {
+    number: i64;
+}
+
+impl Seat {
+    fn close(consume self) {
+        println(f"close {self.number}");
+    }
+}
+
+fn take(consume s: Seat) {
+    println(f"take {s.number}");
+}
+
+actor Booth {
+    var seat: Seat = Seat { number: 1 };
+    var spare: Seat = Seat { number: 100 };
+
+    receive fn run(k: i64) {
+        take(seat);
+        if k == 0 {
+            panic("empty");
+        }
+        seat = Seat { number: 2 };
+        panic("full");
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        println(f"spare {spare.number}");
+        seat = Seat { number: 3 };
+        CrashAction.GiveUp
+    }
+}
+
+// This hook leaves the field as it found it.
+actor Quiet {
+    var seat: Seat = Seat { number: 10 };
+
+    fn clear() {
+        take(seat);
+        panic("empty");
+    }
+
+    // The deferred call uses no field, so it may run with the seat empty.
+    fn note<T: Display>(value: T) {
+        println(f"note {value}");
+    }
+
+    receive fn run() {
+        defer note("leaving");
+        clear();
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        println("quiet");
+        CrashAction.GiveUp
+    }
+}
+
+supervisor Desk {
+    child booth: Booth;
+}
+
+supervisor Corner {
+    child quiet: Quiet;
+}
+
+fn main() {
+    for k in 0..2 {
+        let desk = spawn Desk;
+        let ran = desk.booth.run(k).is_ok();
+        stop(desk);
+        stopped(desk);
+        println(f"ran {ran}");
+    }
+    let corner = spawn Corner;
+    let ran = corner.quiet.run().is_ok();
+    stop(corner);
+    stopped(corner);
+    println(f"ran {ran}");
+}

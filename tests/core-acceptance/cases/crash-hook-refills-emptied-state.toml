@@ -1,0 +1,29 @@
+[[case]]
+id = "crash-hook-refills-emptied-state"
+intent = "A crash hook may assign or leave a field the failed turn emptied, and only real values close."
+source = "cases/crash-hook-refills-emptied-state.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """take 1
+close 1
+spare 100
+close 100
+close 3
+ran false
+take 1
+close 1
+spare 100
+close 2
+close 100
+close 3
+ran false
+take 10
+close 10
+note leaving
+quiet
+ran false
+"""
+exit = 0

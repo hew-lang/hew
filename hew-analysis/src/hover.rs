@@ -50,6 +50,12 @@ pub fn hover(
                     span: Some(*span),
                 })
             })
+            .or_else(|| {
+                Some(HoverResult {
+                    contents: viewed.label(word, *span)?,
+                    span: Some(*span),
+                })
+            })
             .or_else(|| hover_unresolved_binding(parse_result, type_output, word, *span))
             .or_else(|| hover_unresolved_member(source, type_output, word, *span, offset));
         if named.is_some() {
@@ -709,6 +715,27 @@ mod tests {
         ] {
             let text = text_at(source, needle, nth);
             assert!(text.starts_with(expected), "{needle} {nth}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_label_shows_the_field_or_parameter_it_names() {
+        let source = "enum Msg { Pair { left: i64; right: string; } Quit; }
+fn scale(count: i64, by: f64) -> f64 { by }
+fn main() {
+    let pair = Msg.Pair { left: (1), right: \"b\" };
+    match pair { .Pair { left, right: r } => println(f\"{left} {r}\"), .Quit => {} }
+    println(scale(by: 0.5, count: [1, 2].len()));
+}
+";
+        for (at, shown) in [
+            ("left: i64", "(field) left: i64"),
+            ("right: \"b\"", "(field) right: string"),
+            ("right: r", "(field) right: string"),
+            ("by: 0.5", "(parameter) by: f64"),
+            ("count: [", "(parameter) count: i64"),
+        ] {
+            assert_eq!(text_at(source, at, 0), shown, "{at}");
         }
     }
 

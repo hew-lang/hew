@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use hew_lexer::Token;
 use hew_parser::ast::Item;
 use hew_parser::ParseResult;
 use hew_types::check::scope::Resolution;
@@ -48,6 +49,59 @@ impl Viewed<'_> {
                 .filter(|(found, _)| *found == span)
                 .map(|(_, resolution)| resolution)
         })
+    }
+
+    /// The field or parameter that the label at `span` gives a value to, as in
+    /// `Pair { left: 1 }` and `resize(width: 3)`, or that it declares in a
+    /// variant. The checker resolves what stands before the opening bracket.
+    pub(crate) fn label(self, word: &str, span: OffsetSpan) -> Option<String> {
+        let tokens = hew_lexer::lex_with_interpolations(self.source);
+        let at = tokens
+            .iter()
+            .position(|(_, token)| token.start == span.start && token.end == span.end)?;
+        if !matches!(tokens.get(at + 1)?.0, Token::Colon) {
+            return None;
+        }
+        let mut depth = 0_usize;
+        let open = tokens[..at].iter().rposition(|(token, _)| match token {
+            Token::RightParen | Token::RightBrace | Token::RightBracket => {
+                depth += 1;
+                false
+            }
+            Token::LeftParen | Token::LeftBrace | Token::LeftBracket if depth > 0 => {
+                depth -= 1;
+                false
+            }
+            Token::LeftParen | Token::LeftBrace | Token::LeftBracket => true,
+            _ => false,
+        })?;
+        let (Token::Identifier(owner), owner_span) = &tokens[open.checked_sub(1)?] else {
+            return None;
+        };
+        let owner_span = OffsetSpan {
+            start: owner_span.start,
+            end: owner_span.end,
+        };
+        let output = self.output;
+        let (role, ty) = match self.denoted(owner, owner_span)? {
+            Resolution::Variant(head, index) => {
+                let definition = output.type_defs.get(&head.declaration(&output.defs)?)?;
+                let target =
+                    crate::identity::declaration_target(output, Resolution::Variant(head, index))?;
+                let VariantDef::Struct(fields) = definition.variants.get(&target.name)? else {
+                    return None;
+                };
+                let (_, ty) = fields.iter().find(|(name, _)| name == word)?;
+                ("field", ty)
+            }
+            Resolution::Def(id) | Resolution::Member(id) => {
+                let sig = output.sigs().of(output.defs.callable(id))?;
+                let index = sig.param_names.iter().position(|name| name == word)?;
+                ("parameter", &sig.params.get(index)?.ty)
+            }
+            _ => return None,
+        };
+        Some(code(&format!("({role}) {word}: {}", ty.user_facing())))
     }
 
     /// What a name written in an import denotes: `fs` in `import std.fs`,

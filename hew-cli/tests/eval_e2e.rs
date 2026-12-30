@@ -3188,11 +3188,47 @@ fn eval_aot_timeout_stops_worker_and_allows_next_submission() {
     .unwrap_or_else(|error| panic!("{error}"));
     assert_failed_prompt_stdout(&output, |stdout| stdout == "42\n");
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    assert_eq!(
-        stderr.trim(),
-        "error: evaluation timed out after 1s",
-        "expected exactly one worker timeout and no error from the next submission"
+    // Where the prompt keeps no values, a note about that follows the error.
+    assert!(
+        stderr.starts_with("error: evaluation timed out after 1s\n")
+            && stderr.matches("error:").count() == 1,
+        "expected exactly one worker timeout and no error from the next submission: {stderr}"
     );
+}
+
+/// The line prints more than a pipe holds, and nobody reads it until the
+/// prompt has had every chance to end. It has to wait for its last output.
+#[cfg(unix)]
+#[test]
+fn prompt_writes_everything_a_line_printed_before_it_ends() {
+    use std::io::{Read as _, Write as _};
+    const PRINTED: usize = 500_000;
+
+    require_codegen();
+    let mut child = Command::new(hew_binary())
+        .args(["eval", "--quiet"])
+        .current_dir(repo_root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("println(\"x\".repeat({PRINTED}))\n:quit\n").as_bytes())
+        .unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let mut first = [0];
+    output.read_exact(&mut first).unwrap();
+    let unread_until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while std::time::Instant::now() < unread_until && child.try_wait().unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut rest = Vec::new();
+    output.read_to_end(&mut rest).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(rest.len(), PRINTED, "all but the first byte, and a newline");
 }
 
 #[test]

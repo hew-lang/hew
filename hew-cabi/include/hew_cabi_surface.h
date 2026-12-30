@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1403u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1404u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1403] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1404] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -4418,6 +4418,9 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1403] = {
      "{\"native\": \"fn hew_listener_is_valid( c_int) -> bool\"}", "native",
      "stable", "not-applicable", "not-applicable", HEW_CABI_OWNERSHIP_NONE,
      NULL},
+    {"hew_live_output_flush", "{\"native\": \"fn hew_live_output_flush()\"}",
+     "native", "non-declarable", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_live_slot_changed",
      "{\"native\": \"fn hew_live_slot_changed( *mut HewLiveSession, usize)\"}",
      "native", "non-declarable", "not-applicable", "no-in-signature-extent",

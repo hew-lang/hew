@@ -594,14 +594,16 @@ mod tests {
                 matches!(subscription.queue.poll_recv_ready(&Arc::new(waker)), 0 | 1),
                 "EOF must wait for the node's owned worker; departure events may already be queued"
             );
-            // Stop holds KNOWN_NODES while blocked on its owned worker. Actor
-            // terminal retirement must not wait on that same teardown lock.
+            // A stop can wait for an actor's worker, so neither the end of an
+            // actor nor its release may wait for the stop.
             while super::super::with_current_node_read(|current| *current != 0) {
                 std::thread::yield_now();
             }
             let (retired, retired_rx) = std::sync::mpsc::channel();
             let retire = std::thread::spawn(move || {
-                super::super::retire_current_actor_names(crate::pid::hew_pid_make(52, 99));
+                let actor = crate::pid::hew_pid_make(52, 99);
+                super::super::retire_current_actor_names(actor);
+                super::super::unregister_actor_names(actor);
                 retired.send(()).unwrap();
             });
             let completed = retired_rx.recv_timeout(std::time::Duration::from_secs(10));

@@ -49,7 +49,7 @@ trap 'rm -f "$TMPFILE"' EXIT
 ((QUIET == 0)) && echo "Regenerating THIRD-PARTY-LICENSES for freshness check..."
 
 # Reject unresolved licences and preserve generator diagnostics on failure.
-cargo about generate "${REPO_ROOT}/about.hbs" --workspace --locked --fail \
+cargo about generate "${REPO_ROOT}/about.hbs" --workspace --all-features --locked --fail \
     --manifest-path "${REPO_ROOT}/Cargo.toml" \
     >"$TMPFILE"
 

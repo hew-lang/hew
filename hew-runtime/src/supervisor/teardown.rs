@@ -53,8 +53,13 @@ thread_local! {
 /// `Gone` for a root (spec 5.10.1 and 5.10.3, rule 2).
 pub(crate) fn begin_supervisor_end(sup: *mut HewSupervisor, cause: crate::actor_native::EndCause) {
     // SAFETY: callers keep `sup` live; its links are immutable.
-    let (token, parent, index) =
-        unsafe { ((*sup).local_pid_id, (*sup).parent, (*sup).index_in_parent) };
+    let (token, parent, index) = unsafe {
+        (
+            (*sup).local_pid_id,
+            (*sup).parent(),
+            (*sup).index_in_parent(),
+        )
+    };
     let completion = crate::lifetime::local_handles::current_supervisor_completion(token);
     if let Some(completion) = &completion {
         completion.begin(cause);
@@ -227,7 +232,7 @@ pub(super) unsafe fn return_supervisor_to_runtime_cleanup(sup: *mut HewSuperviso
     let control = unsafe { handles.as_ref() }
         .and_then(|handles| handles.supervisor_control_for_raw(token, sup));
     // SAFETY: the deferred owner still holds the live supervisor allocation.
-    if unsafe { (*sup).parent.is_null() } {
+    if unsafe { (*sup).parent().is_null() } {
         // Publish the handback before the root is back: a stop that takes the
         // restored root from the cleanup set and loses the claim must see it.
         if let Some(control) = control {
@@ -288,7 +293,7 @@ pub(crate) unsafe fn claim_nested_supervisor_for_detach(
     // claim makes this path the only authority allowed to detach/publish it.
     // On the cleanup fallback, the exact control proves access is closed and
     // fully drained while the parent roster retains allocation ownership.
-    unsafe { (*sup).parent = ptr::null_mut() };
+    unsafe { (*sup).set_parent(ptr::null_mut()) };
     #[cfg(test)]
     order_hooks::hit(order_hooks::Point::NestedDetached, sup as usize);
     // SAFETY: the claimed detached allocation remains live through stop or a
@@ -474,7 +479,7 @@ impl SupervisorTeardown {
     ) -> Self {
         request_supervisor_shutdown(sup);
         // SAFETY: the claim keeps `sup` live.
-        let self_actor = unsafe { (*sup).self_actor };
+        let self_actor = unsafe { (*sup).self_actor() };
         if !self_actor.is_null() {
             // SAFETY: the self actor lives as long as its supervisor.
             unsafe { actor::begin_end(self_actor, crate::actor_native::EndCause::Stop) };
@@ -562,7 +567,7 @@ impl SupervisorTeardown {
 
     fn self_actor_quiescent(&self) -> bool {
         // SAFETY: the claim keeps `sup` and its self actor live.
-        let self_actor = unsafe { (*self.sup).self_actor };
+        let self_actor = unsafe { (*self.sup).self_actor() };
         self_actor.is_null() || actor_is_supervisor_quiescent(self_actor)
     }
 
@@ -886,17 +891,17 @@ impl SupervisorTeardown {
         // self actor is no longer dispatching, and every child is released.
         let mut s = unsafe { Box::from_raw(self.sup) }; // ALLOCATOR-PAIRING: GlobalAlloc
         s.book.finish_sets();
-        if !s.self_actor.is_null() {
+        if !s.self_actor().is_null() {
             drop(s.actor_name.take());
             // SAFETY: self_actor was stopped and waited for; it is no longer
             // dispatching. Its state is this allocation, so it is detached
             // before the runtime frees the actor once its last holder lets go.
             unsafe {
-                (*s.self_actor).state = ptr::null_mut();
-                (*s.self_actor).state_size = 0;
-                actor::release_ended_actor(s.self_actor);
+                (*s.self_actor()).state = ptr::null_mut();
+                (*s.self_actor()).state_size = 0;
+                actor::release_ended_actor(s.self_actor());
             }
-            s.self_actor = ptr::null_mut();
+            s.set_self_actor(ptr::null_mut());
         }
 
         let (config_buf, config_drop_fn) = {
@@ -1719,7 +1724,7 @@ pub(crate) unsafe fn restart_child_supervisor_from_spec(
             // SAFETY: publication failed, so restore top-level ownership of
             // the still-live, otherwise-unpublished allocation.
             unsafe {
-                (*new_child).parent = ptr::null_mut();
+                (*new_child).set_parent(ptr::null_mut());
                 roots::hew_shutdown_register_supervisor(new_child);
             }
             return ptr::null_mut();

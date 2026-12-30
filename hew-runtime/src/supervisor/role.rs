@@ -135,7 +135,7 @@ pub(crate) unsafe fn supervisor_ending(sup: *mut HewSupervisor) -> bool {
             return true;
         }
         // SAFETY: as above; `parent` is immutable after registration.
-        current = unsafe { (*current).parent };
+        current = unsafe { (*current).parent() };
     }
     false
 }
@@ -159,8 +159,8 @@ pub(super) unsafe fn ruling_at(sup: *mut HewSupervisor, slot: Slot) -> (Ruling, 
         let (book, parent, index) = unsafe {
             (
                 &(*current).book,
-                (*current).parent,
-                (*current).index_in_parent,
+                (*current).parent(),
+                (*current).index_in_parent(),
             )
         };
         over = book.ending().or(over);
@@ -572,8 +572,8 @@ pub(crate) fn end_held(end: Option<(Occupant, crate::actor_native::EndCause)>) {
                     // supervisor's parent outlives it.
                     let parent = unsafe {
                         let sup = child.supervisor();
-                        (!(*sup).parent.is_null())
-                            .then(|| ((*(*sup).parent).local_pid_id, (*sup).index_in_parent))
+                        let parent = (*sup).parent().as_ref();
+                        parent.map(|parent| (parent.local_pid_id, (*sup).index_in_parent()))
                     };
                     if let Some((parent, Ok(slot))) =
                         parent.map(|(parent, index)| (parent, u32::try_from(index)))
@@ -654,6 +654,7 @@ pub(crate) unsafe fn record_end_request(
 
 /// Whether `sup`'s restart budget lets `spec` return now: a backoff or a
 /// parent takes an exhausted budget over, so only a root without one gives up.
+/// A supervisor that waits for its adoption already counts as having one.
 ///
 /// # Safety
 ///
@@ -663,10 +664,11 @@ unsafe fn budget_allows(
     roster: &SupervisorRoster,
     spec: &InternalChildSpec,
 ) -> bool {
-    // SAFETY: `parent` and the budget are immutable while `sup` is live.
+    // SAFETY: the caller keeps `sup` live; its budget is immutable. The
+    // parent is read last: an adoption names it before it lets go.
     let (has_parent, max_restarts, window_ns) = unsafe {
         (
-            !(*sup).parent.is_null(),
+            (*sup).awaits_adoption() || !(*sup).parent().is_null(),
             (*sup).max_restarts,
             (*sup).window_ns,
         )
@@ -804,7 +806,7 @@ pub(crate) unsafe fn publish_crash_ruling(
     let mut current = sup;
     loop {
         // SAFETY: each parent outlives its children; the links are immutable.
-        let (parent, hop) = unsafe { ((*current).parent, (*current).index_in_parent) };
+        let (parent, hop) = unsafe { ((*current).parent(), (*current).index_in_parent()) };
         let Ok(hop) = u32::try_from(hop) else { break };
         if parent.is_null() {
             break;

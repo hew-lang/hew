@@ -730,8 +730,14 @@ mod sanitizer {
 
     /// Hold every other thread on its own stack before the leak check, which
     /// scans only the stack a thread runs on: what a worker's own frames held
-    /// was reported as leaked when the program exited during a turn. A turn
-    /// that outlasts the wait keeps its worker's stack out of the check.
+    /// was reported as leaked when the program exited during a turn.
+    ///
+    /// When reading a leak report:
+    /// - a turn that outlasts the wait leaves its worker unscanned, which can
+    ///   report a block that worker still holds, but hides none;
+    /// - a turn running at exit finishes or parks first, so what it was about
+    ///   to free is not reported;
+    /// - the thread that calls exit stays on the stack it is on.
     extern "C" fn hold_drivers() {
         EXITING.store(true, Ordering::SeqCst);
         let deadline = Instant::now() + Duration::from_secs(2);

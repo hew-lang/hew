@@ -733,6 +733,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_jwt_validate_with_policy", Some(Abi::Scalar("ppippi", "")), Some(Abi::Scalar("ppippi", ""))),
     ("hew_link_probe_terminal_state", Some(Abi::Scalar("ll", "")), Some(Abi::Scalar("ll", ""))),
     ("hew_listener_is_valid", Some(Abi::Scalar("ib", "")), None),
+    ("hew_live_output_flush", Some(Abi::Scalar("v", "")), None),
     ("hew_live_slot_changed", Some(Abi::Scalar("pwv", "")), None),
     ("hew_live_slot_initialized", Some(Abi::Scalar("pwb", "")), None),
     ("hew_live_slot_leaf", Some(Abi::Scalar("pwwppp", "")), None),

@@ -1005,14 +1005,19 @@ fn run_format(source: &str) -> FormatResult {
     }
 }
 
-/// Tokens from the parser's and checker's facts, as every editor surface
-/// colours them.
+/// Tokens from the parser's and checker's facts, in the eight kinds that the
+/// pages using this module have colours for.
 fn analysis_tokens(source: &str, analysis: &AnalyzedSource) -> Vec<hew_analysis::SemanticToken> {
-    hew_analysis::semantic_tokens::build_semantic_tokens_with_analysis(
+    let mut tokens = hew_analysis::semantic_tokens::build_semantic_tokens_with_analysis(
         source,
         &analysis.parse_result,
         analysis.type_output.as_ref(),
-    )
+    );
+    for token in &mut tokens {
+        let called = source[token.start + token.length..].starts_with('(');
+        token.token_type = hew_analysis::token_types::basic(token.token_type, called);
+    }
+    tokens
 }
 
 fn run_analysis(source: &str) -> AnalysisResult {

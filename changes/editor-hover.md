@@ -9,3 +9,6 @@
   instead of `<unknown>` and an internal note.
 - Go to definition and rename no longer land on a field's name written in a
   comment beside its declaration.
+- Semantic colouring in editors tells modules, fields, enum variants, methods,
+  parameters and type parameters apart from variables, functions and types, and
+  colours the code inside an f-string.

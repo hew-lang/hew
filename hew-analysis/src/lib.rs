@@ -134,11 +134,43 @@ pub mod token_types {
     pub const STRING: u32 = 5;
     pub const OPERATOR: u32 = 6;
     pub const COMMENT: u32 = 7;
+    pub const NAMESPACE: u32 = 8;
+    pub const PROPERTY: u32 = 9;
+    pub const ENUM_MEMBER: u32 = 10;
+    pub const METHOD: u32 = 11;
+    pub const PARAMETER: u32 = 12;
+    pub const TYPE_PARAMETER: u32 = 13;
 
     /// Canonical LSP semantic-token type names indexed by the constants above.
     pub const LEGEND: &[&str] = &[
-        "keyword", "type", "function", "variable", "number", "string", "operator", "comment",
+        "keyword",
+        "type",
+        "function",
+        "variable",
+        "number",
+        "string",
+        "operator",
+        "comment",
+        "namespace",
+        "property",
+        "enumMember",
+        "method",
+        "parameter",
+        "typeParameter",
     ];
+
+    /// The kind among the first eight that covers `kind`, for the consumers of
+    /// `hew-wasm` that know no others. `called` says that `(` follows.
+    #[must_use]
+    pub const fn basic(kind: u32, called: bool) -> u32 {
+        match kind {
+            METHOD => FUNCTION,
+            PROPERTY | ENUM_MEMBER if called => FUNCTION,
+            NAMESPACE | PROPERTY | ENUM_MEMBER | PARAMETER => VARIABLE,
+            TYPE_PARAMETER => TYPE,
+            _ => kind,
+        }
+    }
 }
 
 /// Semantic token modifier bit flags.
@@ -155,7 +187,7 @@ pub mod token_modifiers {
 }
 
 const _: () = {
-    assert!(token_types::LEGEND.len() == 8);
+    assert!(token_types::LEGEND.len() == 14);
     assert!(token_types::KEYWORD == 0);
     assert!(token_types::TYPE == 1);
     assert!(token_types::FUNCTION == 2);
@@ -164,6 +196,12 @@ const _: () = {
     assert!(token_types::STRING == 5);
     assert!(token_types::OPERATOR == 6);
     assert!(token_types::COMMENT == 7);
+    assert!(token_types::NAMESPACE == 8);
+    assert!(token_types::PROPERTY == 9);
+    assert!(token_types::ENUM_MEMBER == 10);
+    assert!(token_types::METHOD == 11);
+    assert!(token_types::PARAMETER == 12);
+    assert!(token_types::TYPE_PARAMETER == 13);
 
     assert!(token_modifiers::LEGEND.len() == 2);
     assert!(token_modifiers::DECLARATION == 1 << 0);
@@ -343,6 +381,12 @@ mod tests {
             (token_types::STRING, "string"),
             (token_types::OPERATOR, "operator"),
             (token_types::COMMENT, "comment"),
+            (token_types::NAMESPACE, "namespace"),
+            (token_types::PROPERTY, "property"),
+            (token_types::ENUM_MEMBER, "enumMember"),
+            (token_types::METHOD, "method"),
+            (token_types::PARAMETER, "parameter"),
+            (token_types::TYPE_PARAMETER, "typeParameter"),
         ];
         assert_eq!(token_types::LEGEND.len(), expected_types.len());
         for (index, name) in expected_types {

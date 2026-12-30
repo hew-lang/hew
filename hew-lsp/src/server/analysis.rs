@@ -1474,7 +1474,7 @@ pub(super) mod tests {
                     .unwrap_or_else(|| panic!("{uri:?}: no identity for {head}"));
                 assert_eq!(span.start..span.end, at..at + name.len());
                 let token = tokens.iter().find(|token| token.start == at).unwrap();
-                assert_eq!(token.token_type, hew_analysis::token_types::VARIABLE);
+                assert_eq!(token.token_type, hew_analysis::token_types::ENUM_MEMBER);
                 let location = super::super::navigation::identity_definition_location(
                     uri, &doc, at, &documents,
                 )

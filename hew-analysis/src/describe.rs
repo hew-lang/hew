@@ -37,7 +37,13 @@ impl Viewed<'_> {
                         .is_some_and(|text| text.trim_end() == word)
             })
             .map(|(_, resolution)| resolution);
-        used.or_else(|| self.imported(word, span)).or_else(|| {
+        used.or_else(|| self.named(word, span))
+    }
+
+    /// What an identifier that is no use denotes: a declaration's own name, or
+    /// a name an import brings in.
+    pub(crate) fn named(self, word: &str, span: OffsetSpan) -> Option<Resolution> {
+        self.imported(word, span).or_else(|| {
             crate::identity::declaration_at(self.output, self.source, self.parsed, span.start)
                 .filter(|(found, _)| *found == span)
                 .map(|(_, resolution)| resolution)

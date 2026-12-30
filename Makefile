@@ -2003,6 +2003,7 @@ test-build-harness:
 .PHONY: test-release-channels
 test-release-channels: ## Test: verify release delivery identity and completion
 	$(PYTHON) scripts/tests/test_release_channels.py
+	$(PYTHON) scripts/tests/test_nightly_reports.py
 	$(PYTHON) scripts/tests/test_release_assets.py
 
 # A dependency-free Rust fixture exercises the actual version producer; it does not

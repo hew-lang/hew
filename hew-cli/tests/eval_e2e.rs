@@ -3188,10 +3188,11 @@ fn eval_aot_timeout_stops_worker_and_allows_next_submission() {
     .unwrap_or_else(|error| panic!("{error}"));
     assert_failed_prompt_stdout(&output, |stdout| stdout == "42\n");
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    assert_eq!(
-        stderr.trim(),
-        "error: evaluation timed out after 1s",
-        "expected exactly one worker timeout and no error from the next submission"
+    // Where the prompt keeps no values, a note about that follows the error.
+    assert!(
+        stderr.starts_with("error: evaluation timed out after 1s\n")
+            && stderr.matches("error:").count() == 1,
+        "expected exactly one worker timeout and no error from the next submission: {stderr}"
     );
 }
 

@@ -280,7 +280,7 @@ exact candidate commit. Preserve a completed check's evidence while its inputs r
       selected or required job has executed and passed (see [Known gaps](#known-gaps-tracked))
 - [ ] The Miri gap has been assessed where changed unsafe contracts need that
       evidence; retain applicable prior decisions otherwise
-- [ ] FreeBSD nightly is green or has a known-issue note (check [Actions → FreeBSD CI](https://github.com/hew-lang/hew/actions/workflows/freebsd.yml))
+- [ ] The latest weekly FreeBSD run is green or has a known-issue note (check [Actions → FreeBSD CI](https://github.com/hew-lang/hew/actions/workflows/freebsd.yml))
 - [ ] `make changes` has moved every entry out of `changes/`
 - [ ] CHANGELOG.md has either a populated `[Unreleased]` section or the dated
       `[X.Y.Z]` section for the intended release
@@ -501,7 +501,7 @@ checks the release identity and `make release-checks`, then runs:
 Linux aarch64, macOS and Windows run `native-suites.yml`: one job builds the
 compiler, another the test programs, and every partition runs those files.
 FreeBSD x86-64 runs the partitions of `freebsd-suites.yml`, the same ones the
-nightly FreeBSD workflow runs, each in its own guest. Every partition of a
+weekly FreeBSD workflow runs, each in its own guest. Every partition of a
 platform must pass. The suites use the compiler that `ci.yml` uses, optimized
 with its debug assertions and overflow checks kept
 (`.github/ci-compiler.toml`); the dry run's tests use the compiler that ships.
@@ -866,7 +866,7 @@ cause keyword-highlighting gaps that are invisible from this repo's CI.
 | Full release DAG dry run              | release.yml on `release/**` pushes                                      | Yes for release branches                                  |
 | macOS build + tests                   | release-gate.yml + nightly-macos-windows.yml                            | Platform policy                                           |
 | Windows build + tests                 | release-gate.yml + nightly-macos-windows.yml                            | Platform policy                                           |
-| FreeBSD x86_64 build + tests          | release-gate.yml, freebsd.yml (nightly)                                 | Platform policy                                           |
+| FreeBSD x86_64 build + tests          | release-gate.yml, freebsd.yml (weekly)                                  | Platform policy                                           |
 | FreeBSD aarch64 compiler + smoke      | release-gate.yml                                                        | Platform policy                                           |
 | Rust runtime ASan (`make asan`)       | release-gate.yml (`gate-sanitizers`) + nightly-sanitizers.yml           | Select for affected contracts; an executed gate must pass |
 | Generated-code/runtime ASan/LSan      | nightly-sanitizers.yml (`core-safety`, three partitions)                | Blocks nightly result; review when relevant               |

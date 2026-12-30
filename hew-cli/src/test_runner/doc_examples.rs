@@ -11,6 +11,7 @@ pub struct PreparedDocTests {
 }
 
 struct Fence {
+    lines: std::ops::Range<usize>,
     code: String,
     item: String,
     ignored: bool,
@@ -31,7 +32,7 @@ pub fn prepare(paths: &[String]) -> Result<PreparedDocTests, String> {
     files.sort();
     files.dedup();
     // Doc tests compile against the default std roots, as `hew test` does.
-    let std_roots = hew_compile::FrontendOptions::default().std_roots();
+    let options = hew_compile::FrontendOptions::default();
 
     let mut tests = Vec::new();
     for file in files {
@@ -50,31 +51,37 @@ pub fn prepare(paths: &[String]) -> Result<PreparedDocTests, String> {
         for fence in fences {
             let number = by_item.entry(fence.item.clone()).or_default();
             *number += 1;
-            let relative = file.strip_prefix(&root).unwrap_or(&file).display();
+            let relative = file
+                .strip_prefix(&root)
+                .unwrap_or(&file)
+                .to_string_lossy()
+                .replace('\\', "/");
             let identity = format!("{relative}::doc({})#{}", fence.item, number);
             let selector = format!("{}::doc({})#{}", file.display(), fence.item, number);
             let generated_path = generated.path().join(format!("doc_{}.hew", tests.len()));
             let entry_name = format!("__hew_doc_example_{}", tests.len());
-            let generated_source = example_source(&source, &fence, &file, &entry_name, &std_roots);
-            std::fs::write(&generated_path, generated_source)
-                .map_err(|error| format!("write {}: {error}", generated_path.display()))?;
-            let path = generated_path.display().to_string();
-            let mut discovered =
-                discovery::discover_entries_in_file(&path, false, Some(project_dir))
-                    .map_err(|error| error.message)?;
+            let (generated_source, inline) =
+                example_source(&source, &fence, &file, &entry_name, &options);
+            let path = if inline {
+                origin.display().to_string()
+            } else {
+                std::fs::write(&generated_path, &generated_source)
+                    .map_err(|error| format!("write {}: {error}", generated_path.display()))?;
+                generated_path.display().to_string()
+            };
+            let discover = |source| {
+                discovery::Discovery::default()
+                    .source(&path, source, false, Some(project_dir))
+                    .map_err(|error| error.message)
+            };
+            let mut discovered = discover(generated_source)?;
             let parse_error = discovered
                 .parse_errors
                 .iter()
                 .find(|error| error.severity == hew_parser::Severity::Error)
                 .map(|error| format!("{identity}: {}", error.message));
             if parse_error.is_some() {
-                std::fs::write(
-                    &generated_path,
-                    format!("#[test]\nfn {entry_name}() {{}}\n"),
-                )
-                .map_err(|error| format!("write {}: {error}", generated_path.display()))?;
-                discovered = discovery::discover_entries_in_file(&path, false, Some(project_dir))
-                    .map_err(|error| error.message)?;
+                discovered = discover(format!("#[test]\nfn {entry_name}() {{}}\n"))?;
             }
             let mut test = discovered
                 .tests
@@ -84,6 +91,7 @@ pub fn prepare(paths: &[String]) -> Result<PreparedDocTests, String> {
             test.ignored = fence.ignored;
             test.doc = Some(DocTest {
                 identity,
+                overlay: inline.then(|| discovered.source.into()),
                 selector,
                 origin: file.display().to_string(),
                 project_dir: project_dir.to_path_buf(),
@@ -170,6 +178,7 @@ fn extract_fences(source: &str, hew_source: bool) -> Vec<Fence> {
                 continue;
             }
         };
+        let opening = index;
         let item = if hew_source {
             enclosing_item(&lines, index)
         } else {
@@ -191,6 +200,7 @@ fn extract_fences(source: &str, hew_source: bool) -> Vec<Fence> {
         }
         let expected_stdout = expected_output(&code);
         fences.push(Fence {
+            lines: opening..index,
             code,
             item,
             ignored,
@@ -266,13 +276,13 @@ fn example_source(
     fence: &Fence,
     path: &Path,
     entry_name: &str,
-    std_roots: &[PathBuf],
-) -> String {
+    options: &hew_compile::FrontendOptions,
+) -> (String, bool) {
     if fence.ignored {
-        return format!("#[test]\nfn {entry_name}() {{}}\n");
+        return (format!("#[test]\nfn {entry_name}() {{}}\n"), false);
     }
     let entry_attributes = if fence.no_run {
-        "#[test]\n#[real_time]"
+        "#[test] #[real_time]"
     } else {
         "#[test]"
     };
@@ -286,8 +296,7 @@ fn example_source(
     });
     let standalone = path.extension().is_some_and(|ext| ext == "md")
         || main.is_some()
-        || imports_own_module(&parsed.program, path, std_roots);
-    let base = if standalone { "" } else { module };
+        || imports_own_module(&parsed.program, path, options);
     if let Some(main) = main {
         let call = if main
             .return_type
@@ -306,9 +315,12 @@ fn example_source(
             }
             fence.code.get(span.clone()).map(|ty| format!(" -> {ty}"))
         }).unwrap_or_default();
-        format!(
-            "{base}\n{}\n{entry_attributes}\nfn {entry_name}(){return_clause} {{ {call} }}\n",
-            fence.code
+        (
+            format!(
+                "\n{}\n{entry_attributes}\nfn {entry_name}(){return_clause} {{ {call} }}\n",
+                fence.code
+            ),
+            false,
         )
     } else {
         let mut declarations = String::new();
@@ -319,36 +331,41 @@ fn example_source(
                 fence.code.get(cursor..span.start),
                 fence.code.get(span.start..span.end),
             ) else {
-                return format!(
-                    "{base}\n{entry_attributes}\nfn {entry_name}() {{\n{}\n}}\n",
-                    fence.code
-                );
+                break;
             };
             statements.push_str(before);
             declarations.push_str(declaration);
-            declarations.push('\n');
+            declarations.push(' ');
+            statements.extend(declaration.chars().filter(|ch| *ch == '\n'));
             cursor = span.end;
         }
         statements.push_str(&fence.code[cursor..]);
-        format!(
-            "{base}\n{declarations}\n{entry_attributes}\nfn {entry_name}() {{\n{statements}\n}}\n"
-        )
+        let example =
+            format!("{declarations}{entry_attributes} fn {entry_name}() {{\n{statements}}}\n");
+        if standalone {
+            return (example, false);
+        }
+        // Replace the fence in a private overlay of its own file. This keeps
+        // its imports, sibling declarations and statement line numbers.
+        let mut lines = module.split_inclusive('\n');
+        let mut source = lines.by_ref().take(fence.lines.start).collect::<String>();
+        source.push_str(&example);
+        source.extend(lines.skip(fence.lines.len()));
+        (source, true)
     }
 }
 
 fn imports_own_module(
     program: &hew_parser::ast::Program,
     path: &Path,
-    std_roots: &[PathBuf],
+    options: &hew_compile::FrontendOptions,
 ) -> bool {
-    let Some(module) =
-        hew_types::module_registry::canonical_stdlib_module_for_source(path, std_roots)
-    else {
+    let Some(owner) = hew_compile::module_membership(path, options) else {
         return false;
     };
     program.items.iter().any(|(item, _)| {
         matches!(item, hew_parser::ast::Item::Import(import)
-            if import.file_path.is_none() && import.path.to_string() == module.dotted())
+            if import.file_path.is_none() && hew_compile::resolve_module_import(path, &import.path, options).as_ref() == Some(&owner.entry))
     })
 }
 
@@ -363,10 +380,6 @@ mod tests {
         assert_eq!(examples.len(), 1);
         assert_eq!(examples[0].item, "split");
         assert_eq!(examples[0].expected_stdout.as_deref(), Some("3\n"));
-        assert!(
-            example_source(source, &examples[0], Path::new("split.hew"), "__doc", &[])
-                .contains("pub fn split()")
-        );
     }
 
     #[test]

@@ -489,6 +489,20 @@ impl SessionOutput {
     /// positions from unsaved buffers rather than re-reading disk.
     #[must_use]
     pub fn with_sources(mut self, sources: std::sync::Arc<crate::SourceSnapshot>) -> Self {
+        // A compiled overlay (for example, a documentation fence) indexes
+        // the admitted text. Its line table must use those same bytes.
+        for file in self.sources.values_mut() {
+            if let Some(text) = sources.documents.get(&file.path) {
+                *file = hew_mir::physical::PhysicalSourceFile {
+                    debug_path: file.debug_path.clone(),
+                    ..hew_mir::physical::PhysicalSourceFile::new(
+                        file.path.clone(),
+                        file.display.clone(),
+                        text,
+                    )
+                };
+            }
+        }
         self.sources_snapshot = Some(sources);
         self
     }

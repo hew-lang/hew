@@ -11617,6 +11617,7 @@ class ExecutorV1 {
     debts: number[],
     delayElapsed = false,
     charged = false,
+    unstarted: number[] = [],
   ): void {
     const state = owner.book[child];
     const declared = state?.declaration.spec.restart === "temporary";
@@ -11732,6 +11733,9 @@ class ExecutorV1 {
       }
     };
     include(child);
+    // The roles an interrupted group stopped and had not started again.
+    for (const index of unstarted)
+      if (!owner.spent.has(index)) affected.add(index);
     owner.groupRoles = affected;
     owner.joinRestart = (joined, joinedDebts) => {
       include(joined);
@@ -11869,11 +11873,20 @@ class ExecutorV1 {
             return;
           }
           owner.restarting = null;
-          this.restartChild(
-            owner,
-            index,
-            failures.flatMap((failure) => failure.debts),
-          );
+          const debts = failures.flatMap((failure) => failure.debts);
+          const alone = this.restartGroup(owner, index).length === 1;
+          const backoff = owner.book[index]!.declaration.backoff;
+          if (!alone || !backoff || backoff.initial === 0n) {
+            this.restartChild(owner, index, debts, false, false, starting);
+            return;
+          }
+          // It waits out its own delay, and the roles that do not depend on
+          // it start without it.
+          this.restartChild(owner, index, debts);
+          if (!owner.alive || starting.length === 0) return;
+          failures.length = 0;
+          owner.restarting = [];
+          start();
         },
       );
       if (owner.constructor) owner.constructor.restart = true;

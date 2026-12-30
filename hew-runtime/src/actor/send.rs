@@ -316,12 +316,16 @@ pub(crate) unsafe fn try_terminalize_idle_actor(
     reclaim_queued: bool,
 ) -> bool {
     // SAFETY: the caller keeps the actor live.
-    if unsafe { end_idle(actor) } != CleanEnd::Stopped {
-        return false;
+    let end = unsafe { end_idle(actor) };
+    match end {
+        IdleEnd::Stopped => {}
+        // The trap has published the end and emptied the mailbox.
+        IdleEnd::Crashed => return true,
+        IdleEnd::Lost => return false,
     }
 
     if reclaim_queued {
-        // SAFETY: winning Idle -> Stopped proves no activation owns this
+        // SAFETY: winning the end of an idle actor proves no activation owns this
         // mailbox's consumer side. The actor and mailbox remain live until this
         // function returns, and the closed mailbox rejects later sends.
         unsafe { mailbox::mailbox_reclaim_queued_terminal(mb) };

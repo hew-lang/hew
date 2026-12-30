@@ -188,24 +188,36 @@ impl Current {
         unsafe {
             match self {
                 Self::Handler { actor, turn } => {
-                    let handler = &turn.as_ref().handler;
-                    if !handler.try_mark_pending(seq) {
-                        return None;
-                    }
-                    // A crash requested since the wait was armed withdrew only
-                    // an earlier one; its request withdraws this one if it
-                    // comes later still.
-                    if crate::turn_wait::turn_actor().is_some_and(super::crash_ends_turn) {
-                        handler.disarm();
-                        return None;
-                    }
-                    Some(actor)
+                    let pending = match crate::turn_wait::turn_actor() {
+                        Some(owner) => {
+                            mark_actor_pending(owner, seq, super::crash_cuts_wait(owner))
+                        }
+                        None => turn.as_ref().handler.try_mark_pending(seq),
+                    };
+                    pending.then_some(actor)
                 }
                 Self::Task(task) => task.as_ref().try_mark_pending(seq),
                 Self::Outside => None,
             }
         }
     }
+}
+
+/// Confirm the wait of `actor`'s own slot as pending, unless a wake disarmed
+/// it or a crash asked for by another thread cuts it short.
+#[inline]
+fn mark_actor_pending(actor: &crate::actor::HewActor, seq: u64, cut_by_crash: bool) -> bool {
+    let handler = &actor.turn().handler;
+    if !handler.try_mark_pending_as(seq, cut_by_crash) {
+        return false;
+    }
+    // The request first fills the slot, then withdraws the wait. One that
+    // found no wait yet left it to this check.
+    if cut_by_crash && actor.external_trap.code().is_some() {
+        handler.withdraw_for_crash();
+        return false;
+    }
+    true
 }
 
 /// One actor's construction, which runs on the continuation that spawns it.
@@ -451,7 +463,14 @@ impl Constructing {
     fn try_mark_pending(&self, current: Current) -> Option<ActorIncarnation> {
         let constructing = current.try_mark_pending(self.seq);
         for (actor, seq) in &self.actors {
-            let _ = LiveTurns.with_turn(*actor, |turn| turn.handler.try_mark_pending(*seq));
+            let _ = live_actors::with_live_incarnation(*actor, |pin| {
+                let actor = pin.actor();
+                let cut = actor
+                    .native
+                    .as_ref()
+                    .is_some_and(super::NativeActor::is_constructing);
+                mark_actor_pending(actor, *seq, cut)
+            });
         }
         self.actors
             .first()
@@ -730,6 +749,13 @@ impl Waiter {
 #[inline]
 pub(crate) fn ready(actor: ActorIncarnation) {
     let _ = LiveTurns.with_turn(actor, |turn| turn.handler.disarm());
+}
+
+/// Withdraw the wait that a crash another thread asked for cuts short. A
+/// caller refused by this actor's budget waits for that crash and is no part
+/// of a cycle.
+pub(crate) fn withdraw_for_crash(actor: &crate::actor::HewActor) {
+    actor.turn().handler.withdraw_for_crash();
 }
 
 /// A step that cannot fault may have left `actor`'s turn stuck. Resume a wait

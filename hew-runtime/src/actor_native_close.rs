@@ -90,6 +90,14 @@ impl NativeActor {
         }
     }
 
+    /// Whether a construction runs that nothing has cancelled yet.
+    pub(crate) fn is_constructing(&self) -> bool {
+        self.construction
+            .lock()
+            .as_ref()
+            .is_some_and(|wake| !wake.is_requested())
+    }
+
     pub(crate) fn crash_action(&self) -> Option<i32> {
         self.crash
             .filter(|_| self.completion.phase.load(Ordering::Acquire) >= 2)

@@ -2433,11 +2433,18 @@ fn an_idle_actor_with_a_waiting_crash_ends_as_a_fault_without_workers() {
 
         assert!(matches!(
             decide_finalize_by_latch(a),
-            FinalizeDecision::Finalize(_)
+            FinalizeDecision::Finalize(state) if state == HewActorState::Crashed as i32
         ));
         assert!(crate::reply_channel::hew_reply_channel_is_ready_for_test(
             reply
         ));
+        assert_eq!(a.error_code.load(Ordering::Acquire), 200);
+        let completion = &a.native.as_ref().unwrap().completion;
+        assert!(completion.is_finished());
+        assert_eq!(
+            completion.cause(),
+            Some(crate::actor_native::EndCause::Crash)
+        );
         assert_eq!(crate::exit_status::final_exit_code(0), 1);
         crate::reply_channel::hew_reply_channel_free(reply);
         drop(Box::from_raw(actor));

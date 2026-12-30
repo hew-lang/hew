@@ -236,6 +236,11 @@ impl RetainedCancellation {
         unsafe { hew_cancel_token_cancel(self.token, reason) };
         self.waker.wake();
     }
+
+    pub(crate) fn is_requested(&self) -> bool {
+        // SAFETY: this registration retains the token.
+        unsafe { hew_cancel_token_is_requested(self.token) != 0 }
+    }
 }
 
 impl Drop for RetainedCancellation {

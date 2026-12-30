@@ -385,9 +385,9 @@ pub(crate) fn decide_finalize_by_latch(a: &HewActor) -> FinalizeDecision {
     }
     // SAFETY: the caller keeps the actor live.
     match unsafe { end_idle(std::ptr::from_ref(a).cast_mut()) } {
-        CleanEnd::Stopped => FinalizeDecision::Finalize(HewActorState::Idle as i32),
-        CleanEnd::CrashWaits => FinalizeDecision::Skip,
-        CleanEnd::Lost => match a.actor_state.load(Ordering::Acquire) {
+        IdleEnd::Stopped => FinalizeDecision::Finalize(HewActorState::Idle as i32),
+        IdleEnd::Crashed => FinalizeDecision::Finalize(HewActorState::Crashed as i32),
+        IdleEnd::Lost => match a.actor_state.load(Ordering::Acquire) {
             s if s != HewActorState::Idle as i32 && actor_free_state_is_quiescent(s) => {
                 FinalizeDecision::Finalize(s)
             }
@@ -948,8 +948,10 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
         if state == HewActorState::Idle as i32 {
             // No SPAN_STOP event: this is a free, not a user-visible stop.
             // SAFETY: the actor is live until this free latches it.
-            if unsafe { end_idle(actor) } == CleanEnd::Stopped {
-                break HewActorState::Stopped as i32;
+            match unsafe { end_idle(actor) } {
+                IdleEnd::Stopped => break HewActorState::Stopped as i32,
+                IdleEnd::Crashed => break HewActorState::Crashed as i32,
+                IdleEnd::Lost => {}
             }
             // Loop until the queued activation drains it back to Idle, or
             // publishes its crash.
@@ -2519,11 +2521,7 @@ unsafe fn defer_external_trap_until_checked_drain(
     // know of the crash yet.
     // SAFETY: the caller pins this actor and its mailbox.
     unsafe { mailbox::mailbox_request_stop(a.mailbox.cast()) };
-    // The turn's wait ends with this crash. See `crash_ends_turn`.
-    crate::actor_native::wait_graph::ready(live_actors::ActorIncarnation::from_parts(
-        a.id,
-        a.local_pid_id,
-    ));
+    crate::actor_native::wait_graph::withdraw_for_crash(a);
     // A turn that waits in an ordinary function observes the latch itself.
     crate::turn_poll::wake_waiting_turn(a);
     if native.cancel_construction(error_code) {
@@ -2552,31 +2550,41 @@ unsafe fn defer_external_trap_until_checked_drain(
     Some(true)
 }
 
+/// How [`end_idle`] left an actor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IdleEnd {
+    /// The caller moved the actor to `Stopped` and owns what follows.
+    Stopped,
+    /// The actor ended with the crash that waited, which is published.
+    Crashed,
+    /// A worker or another thread has the actor.
+    Lost,
+}
+
 /// End an idle actor outside an activation. One that a crash waits for is
 /// handed to a worker, whose activation publishes the crash. Once no worker
-/// runs, nobody can: the crash counts as unrecovered and the actor ends here.
+/// runs nobody can, and the actor is trapped here.
 ///
 /// # Safety
 ///
 /// `actor` is live.
-pub(crate) unsafe fn end_idle(actor: *mut HewActor) -> CleanEnd {
+pub(crate) unsafe fn end_idle(actor: *mut HewActor) -> IdleEnd {
     // SAFETY: forwarded from this function's contract.
     let a = unsafe { &*actor };
-    let end = end_cleanly(&a.actor_state, &a.external_trap, HewActorState::Idle);
-    if end != CleanEnd::CrashWaits {
-        return end;
+    match end_cleanly(&a.actor_state, &a.external_trap, HewActorState::Idle) {
+        CleanEnd::Stopped => return IdleEnd::Stopped,
+        CleanEnd::Lost => return IdleEnd::Lost,
+        CleanEnd::CrashWaits => {}
     }
-    if !crate::driver::active()
-        && !crate::platform::executor::actor_progress_available()
-        && a.external_trap.take().is_some()
-    {
-        crate::exit_status::record_unrecovered_actor_fault();
-        if let Some(native) = &a.native {
-            native.tell_refused();
+    if !crate::driver::active() && !crate::platform::executor::actor_progress_available() {
+        // The slot keeps the code, which the trap reads from it.
+        // SAFETY: forwarded; no activation owns an idle actor.
+        unsafe { hew_actor_trap_inner(actor, 0, TrapMailboxReclaim::IfQuiescent) };
+        if a.actor_state.load(Ordering::Acquire) == HewActorState::Crashed as i32 {
+            return IdleEnd::Crashed;
         }
-        a.actor_state
-            .store(HewActorState::Stopped as i32, Ordering::Release);
-        return CleanEnd::Stopped;
+        // Its cleanup needs a turn, as after any other crash.
+        return IdleEnd::Lost;
     }
     // A direct trap may have published the crash itself in between.
     if a.actor_state
@@ -2590,7 +2598,7 @@ pub(crate) unsafe fn end_idle(actor: *mut HewActor) -> CleanEnd {
     {
         crate::resume::sched_enqueue(actor);
     }
-    end
+    IdleEnd::Lost
 }
 
 /// Consume a deferred external terminal request after its checked turn drains.

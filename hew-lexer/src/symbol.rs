@@ -39,35 +39,63 @@ pub mod sym {
     ];
 }
 
-struct Interner {
-    by_spelling: HashMap<&'static str, Symbol>,
-    spellings: Vec<&'static str>,
+/// Spellings by index, in blocks that never move, so reading one takes no
+/// lock. Block `n` holds `FIRST_BLOCK << n` spellings.
+struct Spellings {
+    blocks: [OnceLock<Box<[OnceLock<&'static str>]>>; BLOCKS],
 }
 
-impl Interner {
-    fn new() -> Self {
-        let mut interner = Self {
-            by_spelling: HashMap::new(),
-            spellings: Vec::new(),
-        };
+const FIRST_BLOCK: usize = 1024;
+/// Enough blocks to hold every `u32` index.
+const BLOCKS: usize = 23;
+
+/// The block that holds `index`, and the index's place in it.
+fn place(index: u32) -> (usize, usize) {
+    let offset = index as usize + FIRST_BLOCK;
+    let block = (offset / FIRST_BLOCK).ilog2() as usize;
+    (block, offset - (FIRST_BLOCK << block))
+}
+
+impl Spellings {
+    fn set(&self, index: u32, spelling: &'static str) {
+        let (block, slot) = place(index);
+        let block = self.blocks[block]
+            .get_or_init(|| (0..FIRST_BLOCK << block).map(|_| OnceLock::new()).collect());
+        block[slot]
+            .set(spelling)
+            .expect("a symbol index is assigned once");
+    }
+
+    fn get(&self, index: u32) -> &'static str {
+        let (block, slot) = place(index);
+        self.blocks[block]
+            .get()
+            .and_then(|block| block[slot].get())
+            .expect("a symbol's spelling is recorded before the symbol exists")
+    }
+}
+
+static SPELLINGS: Spellings = Spellings {
+    blocks: [const { OnceLock::new() }; BLOCKS],
+};
+
+fn table() -> &'static RwLock<HashMap<&'static str, Symbol>> {
+    static TABLE: OnceLock<RwLock<HashMap<&'static str, Symbol>>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = HashMap::new();
         for spelling in sym::PREINTERNED {
-            interner.insert(spelling);
+            insert(&mut table, spelling);
         }
-        interner
-    }
-
-    fn insert(&mut self, spelling: &'static str) -> Symbol {
-        let index = u32::try_from(self.spellings.len()).expect("symbol table exceeds u32 range");
-        let symbol = Symbol(index);
-        self.spellings.push(spelling);
-        self.by_spelling.insert(spelling, symbol);
-        symbol
-    }
+        RwLock::new(table)
+    })
 }
 
-fn interner() -> &'static RwLock<Interner> {
-    static INTERNER: OnceLock<RwLock<Interner>> = OnceLock::new();
-    INTERNER.get_or_init(|| RwLock::new(Interner::new()))
+fn insert(table: &mut HashMap<&'static str, Symbol>, spelling: &'static str) -> Symbol {
+    let index = u32::try_from(table.len()).expect("symbol table exceeds u32 range");
+    SPELLINGS.set(index, spelling);
+    let symbol = Symbol(index);
+    table.insert(spelling, symbol);
+    symbol
 }
 
 impl Symbol {
@@ -78,33 +106,32 @@ impl Symbol {
     /// Panics if the interner lock is poisoned or the table outgrows `u32`.
     #[must_use]
     pub fn intern(spelling: &str) -> Symbol {
-        if let Some(symbol) = interner()
+        if let Some(symbol) = table()
             .read()
             .expect("symbol interner poisoned")
-            .by_spelling
             .get(spelling)
         {
             return *symbol;
         }
-        let mut table = interner().write().expect("symbol interner poisoned");
-        if let Some(symbol) = table.by_spelling.get(spelling) {
+        let mut table = table().write().expect("symbol interner poisoned");
+        if let Some(symbol) = table.get(spelling) {
             return *symbol;
         }
         let leaked: &'static str = Box::leak(spelling.to_owned().into_boxed_str());
-        table.insert(leaked)
+        insert(&mut table, leaked)
     }
 
     /// The spelling this symbol was interned from.
     ///
     /// # Panics
     ///
-    /// Panics if the interner lock is poisoned.
+    /// Never for a symbol from [`Symbol::intern`] or [`sym`].
     #[must_use]
     pub fn as_str(self) -> &'static str {
-        interner()
-            .read()
-            .expect("symbol interner poisoned")
-            .spellings[self.0 as usize]
+        if let Some(spelling) = sym::PREINTERNED.get(self.0 as usize) {
+            return spelling;
+        }
+        SPELLINGS.get(self.0)
     }
 }
 

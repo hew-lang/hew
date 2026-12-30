@@ -1,0 +1,14 @@
+[[case]]
+id = "rc-chain-close-order"
+intent = "Releasing a chain of Rc cells, each holding a long chain of ordinary Rc cells and a resource, runs every close in release order after the ordinary chain it holds is gone."
+source = "cases/rc-chain-close-order.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+1
+1 gone 2 gone 3 gone 4 gone 5 gone released
+"""
+exit = 0

@@ -589,3 +589,62 @@ fn an_undescribed_cell_strands_no_cell_above_it() {
         assert!(registry.is_empty());
     }
 }
+
+#[test]
+fn releasing_a_cell_takes_no_step_on_the_threads_worklist() {
+    let registry = Arc::new(RcAllocations::default());
+    // SAFETY: the test owns the cell and keeps its descriptor live.
+    unsafe {
+        let value = chain(&registry, ptr::null_mut(), 1);
+        let (before, _) = crate::release_walker::walk_steps();
+        hew_rc_drop_walk(value);
+        assert_eq!(crate::release_walker::walk_steps(), (before, 0));
+        assert!(registry.is_empty());
+    }
+}
+
+/// Releases the cell below, then fails.
+unsafe extern "C-unwind" fn drop_failing_node(slot: *mut c_void) {
+    // SAFETY: as in `drop_node`; the fault transfers to the armed sink.
+    unsafe {
+        hew_rc_drop_walk(slot.cast::<Node>().read().next);
+        crate::fault::hew_fault_trap(207, crate::fault::hew_fault_new(207));
+    }
+}
+
+#[test]
+fn a_fault_in_a_payload_still_releases_the_cells_it_queued() {
+    let failing = HewValueLayout {
+        drop_fn: Some(drop_failing_node),
+        ..NODE
+    };
+    let registry = Arc::new(RcAllocations::default());
+    // SAFETY: the test owns the chain and keeps every descriptor live; the
+    // sink it arms takes the fault the release raises.
+    unsafe {
+        let below = chain(&registry, ptr::null_mut(), 3);
+        let node = Node {
+            next: below,
+            text: ptr::null_mut(),
+        };
+        let value = hew_rc_new(
+            (&raw const node).cast(),
+            &raw const failing,
+            c"Failing".as_ptr(),
+            ptr::null(),
+        );
+        registry.register(header_from_data(value));
+        crate::release_walker::arm_release_sink();
+        hew_rc_drop_walk(value);
+        let (code, fault) = crate::release_walker::disarm_release_sink().expect("raised fault");
+        assert_eq!(code, 207);
+        crate::fault::hew_fault_drop(fault);
+        assert!(registry.is_empty(), "every queued cell is released");
+        assert_eq!(
+            crate::release_walker::walk_steps().1,
+            0,
+            "nothing stays queued"
+        );
+        assert!(!crate::release_walker::walking());
+    }
+}

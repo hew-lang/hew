@@ -7,6 +7,28 @@ struct Editor {
 }
 
 impl Editor {
+    /// Connect to a server, and return the lock its answers wait for.
+    async fn start() -> (Self, std::sync::Arc<tokio::sync::Mutex<()>>) {
+        let (service, socket) = crate::service(Vec::new());
+        let analysis = std::sync::Arc::clone(&service.inner().analysis_jobs);
+        let (output, stdin) = tokio::io::duplex(4096);
+        let (stdout, input) = tokio::io::duplex(4096);
+        tokio::spawn(crate::connect(stdin, stdout, service, socket));
+        let mut editor = Self {
+            output,
+            input: BufReader::new(input),
+        };
+        editor
+            .send(
+                json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                    "capabilities": {"window": {"workDoneProgress": true}},
+                }}),
+            )
+            .await;
+        assert_eq!(editor.receive().await["id"], 1);
+        (editor, analysis)
+    }
+
     async fn send(&mut self, message: Value) {
         let body = message.to_string();
         let message = format!("Content-Length: {}\r\n\r\n{body}", body.len());
@@ -33,23 +55,7 @@ impl Editor {
 
 #[tokio::test]
 async fn a_long_rename_shows_a_message_that_cancels_it() {
-    let (service, socket) = crate::service(Vec::new());
-    let analysis = std::sync::Arc::clone(&service.inner().analysis_jobs);
-    let (output, stdin) = tokio::io::duplex(4096);
-    let (stdout, input) = tokio::io::duplex(4096);
-    tokio::spawn(tower_lsp_server::Server::new(stdin, stdout, socket).serve(service));
-    let mut editor = Editor {
-        output,
-        input: BufReader::new(input),
-    };
-    editor
-        .send(
-            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "capabilities": {"window": {"workDoneProgress": true}},
-            }}),
-        )
-        .await;
-    assert_eq!(editor.receive().await["id"], 1);
+    let (mut editor, analysis) = Editor::start().await;
 
     // The rename waits for this lock, so it runs until it is cancelled.
     let _running = analysis.lock().await;
@@ -98,4 +104,45 @@ async fn a_long_rename_shows_a_message_that_cancels_it() {
             "{last:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn waiting_requests_do_not_hold_up_the_next_edit() {
+    let (mut editor, analysis) = Editor::start().await;
+    let document = json!({"uri": "file:///main.hew"});
+    editor
+        .send(json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+            "textDocument": {
+                "uri": "file:///main.hew", "languageId": "hew", "version": 1, "text": "fn main() {}\n",
+            },
+        }}))
+        .await;
+    let _running = analysis.lock().await;
+    for id in 2..12 {
+        editor
+            .send(
+                json!({"jsonrpc": "2.0", "id": id, "method": "textDocument/hover", "params": {
+                    "textDocument": document, "position": {"line": 0, "character": 3},
+                }}),
+            )
+            .await;
+    }
+    editor
+        .send(
+            json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": "file:///main.hew", "version": 2},
+                "contentChanges": [{"text": "fn  main(){}\n"}],
+            }}),
+        )
+        .await;
+    editor
+        .send(
+            json!({"jsonrpc": "2.0", "id": 12, "method": "textDocument/formatting", "params": {
+                "textDocument": document, "options": {"tabSize": 4, "insertSpaces": true},
+            }}),
+        )
+        .await;
+    let answer = editor.receive().await;
+    assert_eq!(answer["id"], 12, "{answer}");
+    assert_eq!(answer["result"][0]["newText"], "fn main() {}\n");
 }

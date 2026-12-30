@@ -131,9 +131,9 @@ fn dump_hir(
 fn print_dump(dump: &str, json: bool) {
     // Match the existing SIR/MIR contract: JSON stdout contains diagnostics only.
     if json {
-        eprint!("{dump}");
+        hew_compile::err!("{dump}");
     } else {
-        print!("{dump}");
+        hew_compile::out!("{dump}");
     }
 }
 

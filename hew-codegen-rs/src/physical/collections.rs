@@ -180,7 +180,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         attach_branch_weights(self.ctx, unique_branch, 1 << 12, 1)?;
         self.builder.position_at_end(inline);
         let slot = self.vector_element_slot(vector, len, element_ty)?;
-        self.copy_plain_slot(slot, self.slots[element.0 as usize], element_layout)?;
+        self.copy_slot(slot, self.slots[element.0 as usize], element_layout)?;
         let next = self
             .builder
             .build_int_nuw_add(len, word.const_int(1, false), "vector.push.next")
@@ -244,10 +244,12 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         }
     }
 
-    /// Copy a whole plain element, so an enum keeps the bytes of whichever
-    /// variant it holds. The vector's buffer and a local both have the
+    /// Copy a whole element slot, so an enum keeps the bytes of whichever
+    /// variant it holds. Used both for plain bit-copyable elements and for
+    /// borrowed element reads (whose loan aliases the vector's slot without
+    /// cloning or dropping). The vector's buffer and a local both have the
     /// element's own alignment.
-    fn copy_plain_slot(
+    fn copy_slot(
         &self,
         dst: PointerValue<'ctx>,
         src: PointerValue<'ctx>,
@@ -259,7 +261,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .const_int(layout.size, false);
         self.builder
             .build_memcpy(dst, layout.align, src, layout.align, size)
-            .llvm_ctx("copy plain vector element slot")?;
+            .llvm_ctx("copy vector element slot")?;
         Ok(())
     }
 
@@ -788,7 +790,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     attach_branch_weights(self.ctx, branch, 1 << 12, 1)?;
                     self.builder.position_at_end(inline);
                     let slot = self.vector_element_slot(vector, index, element_ty)?;
-                    self.copy_plain_slot(slot, self.slots[source(2)?.0 as usize], element_layout)?;
+                    self.copy_slot(slot, self.slots[source(2)?.0 as usize], element_layout)?;
                     if moved {
                         self.clear_owned(source(2)?)?;
                     }
@@ -872,9 +874,16 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     values.entry_scratch(element_ty, "vector.get.element")?
                 };
                 // A borrowed read aliases the slot the vector still owns; the
-                // owning read hands back a fresh owner.
+                // owning read hands back a fresh owner. Any non-empty borrowed
+                // element is a bounds check and raw slot copy, just like a
+                // plain read.
+                let borrowed = matches!(
+                    operation,
+                    PhysicalVectorOp::GetBorrow { .. } | PhysicalVectorOp::IndexBorrow
+                );
+                let inline_read = inline_plain || (borrowed && element_layout.size > 0);
                 let index = self.load(source(1)?, "vector.index")?.into_int_value();
-                let found = if inline_plain {
+                let found = if inline_read {
                     self.builder
                         .build_int_compare(
                             IntPredicate::ULT,
@@ -882,12 +891,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                             self.vector_length(vector)?,
                             "vector.found",
                         )
-                        .llvm_ctx("check plain vector read bounds")?
+                        .llvm_ctx("check vector read bounds")?
                 } else {
-                    let borrowed = matches!(
-                        operation,
-                        PhysicalVectorOp::GetBorrow { .. } | PhysicalVectorOp::IndexBorrow
-                    );
                     let state = self.invocation_state();
                     let mut arguments = vec![vector.into(), index.into(), output.into()];
                     let status = if borrowed {
@@ -958,9 +963,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     self.emit_edge(failure()?)?;
                 }
                 self.builder.position_at_end(present);
-                if inline_plain {
+                if inline_read {
                     let slot = self.vector_element_slot(vector, index, element_ty)?;
-                    self.copy_plain_slot(output, slot, element_layout)?;
+                    self.copy_slot(output, slot, element_layout)?;
                 }
                 if let Some(option) = optional {
                     let element = self

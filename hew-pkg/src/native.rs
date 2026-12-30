@@ -9,11 +9,12 @@
 //! The caller supplies the C toolchain ([`NativeToolchain`]) because the driver
 //! and its target flags belong to the linker driver, not to the manifest.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use sha2::{Digest, Sha256};
 
@@ -63,6 +64,14 @@ pub struct NativeBuild {
     built: Option<std::sync::Arc<crate::atomic_fs::PinnedDir>>,
 }
 
+/// The lock of the package rooted at `root`, for building its native code.
+fn building(root: &Path) -> Arc<Mutex<()>> {
+    static BUILDING: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut building = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(building.entry(root).or_default())
+}
+
 /// Build the `[native]` section of the package rooted at `root`.
 ///
 /// Returns `Ok(None)` when the manifest has no `[native]` section.
@@ -82,6 +91,10 @@ pub fn build(
     let Some(native) = &manifest.native else {
         return Ok(None);
     };
+    // Members of a workspace that are built at once can share a package. One
+    // builds it, and the others find the result.
+    let building = building(root);
+    let _building = building.lock().unwrap_or_else(PoisonError::into_inner);
     let package = manifest.package.name.as_str();
     let mut out = NativeBuild::default();
     if let Some(rust) = native.rust_crate() {
@@ -450,7 +463,7 @@ fn compile_one(
     }
     // Warnings are build output the package asked for (`-Wall` and friends).
     if !stderr.trim().is_empty() {
-        eprint!("{stderr}");
+        hew_compile::err!("{stderr}");
     }
     if language != SourceLanguage::Assembly {
         std::fs::rename(&depfile_tmp, depfile)
@@ -1355,11 +1368,11 @@ pub(crate) fn build_rust_crate(
     }
     let mut progress = CrateProgress::new(registry.map(|registry| registry.package.as_str()));
     let output = output_showing_progress(&mut command, |line| {
-        eprint!("{}", progress.show(&paths.display_text(line)));
+        hew_compile::err!("{}", progress.show(&paths.display_text(line)));
     })
     .map_err(|e| format!("failed to run cargo: {e}"))?;
     if !output.status.success() {
-        eprint!("{}", progress.held);
+        hew_compile::err!("{}", progress.held);
         return Err(format!(
             "cargo build failed for [native] crate {}",
             crate_dir.display()

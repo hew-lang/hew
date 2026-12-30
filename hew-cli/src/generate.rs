@@ -252,7 +252,7 @@ fn run_step(
     match crate::process::run_command_captured(&mut command, Duration::from_mins(5))? {
         crate::process::BinaryRunOutcome::Success { stdout } => {
             if !stdout.is_empty() {
-                eprint!("{stdout}");
+                hew_compile::err!("{stdout}");
             }
         }
         crate::process::BinaryRunOutcome::Failed {
@@ -354,7 +354,7 @@ fn run_step(
     )
     .map_err(|error| error.to_string())?;
     std::fs::rename(temporary_stamp, stamp_path).map_err(|error| error.to_string())?;
-    eprintln!("Generated {} ({})", step.outputs, step.name);
+    hew_compile::errln!("Generated {} ({})", step.outputs, step.name);
     Ok(())
 }
 

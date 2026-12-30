@@ -413,3 +413,95 @@ fn watch_reaps_each_program_and_removes_its_build_before_restarting() {
     assert!(exited(pid));
     assert!(fixture.leftovers().is_empty());
 }
+
+/// An interrupt reaches a watched program as it reaches one that `hew run`
+/// started: its `defer` runs, and the watch ends as the program did.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_watch_lets_its_program_clean_up() {
+    require_codegen();
+    let fixture = Fixture::new();
+    let source = fixture.source(
+        "report.hew",
+        "import std.os;\n\nactor Idle {\n    receive fn ping() {}\n}\n\nfn main() {\n    \
+         let idle = spawn Idle;\n    idle.ping().expect(\"ping\");\n    \
+         defer {\n        println(\"CLEANUP\");\n    }\n    println(os.pid());\n    \
+         sleep(1h);\n}\n",
+    );
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let mut watcher = fixture
+            .hew_run(&source, &["--watch"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start watch");
+        let mut lines = BufReader::new(watcher.stdout.take().unwrap()).lines();
+        let pid = lines.next().unwrap().unwrap().parse::<i32>().unwrap();
+        // SAFETY: this test still owns the unreaped watcher.
+        let sent = unsafe { libc::kill(watcher.id().cast_signed(), signal) };
+        assert_eq!(sent, 0);
+        let rest: Vec<_> = lines.map(Result::unwrap).collect();
+        let status = watcher.wait().unwrap();
+        assert_eq!(rest, ["CLEANUP"], "{status}");
+        // The program ends by SIGINT, and with its own status after SIGTERM.
+        let ended_by = std::os::unix::process::ExitStatusExt::signal(&status);
+        if signal == libc::SIGINT {
+            assert_eq!(ended_by, Some(libc::SIGINT), "{status}");
+        } else {
+            assert_eq!(status.code(), Some(0), "{status}");
+        }
+        assert!(exited(pid));
+        assert!(fixture.leftovers().is_empty());
+    }
+}
+
+/// An interrupted `hew test` ends the test it was running and removes every
+/// directory it built and ran tests in.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_test_run_leaves_nothing_behind() {
+    require_codegen();
+    let fixture = Fixture::new();
+    let marker = fixture.source_dir.path().join("started");
+    let source = fixture.source(
+        "waiting_test.hew",
+        &format!(
+            "import std.fs;\nimport std.os;\n\n#[test]\n#[real_time]\nfn waits() {{\n    \
+             fs.write({:?}, f\"{{os.pid()}}\\n\").expect(\"write\");\n    sleep(1h);\n}}\n",
+            marker.display().to_string()
+        ),
+    );
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let _ = std::fs::remove_file(&marker);
+        let runner = Command::new(hew_binary())
+            .arg("test")
+            .arg(&source)
+            .current_dir(fixture.source_dir.path())
+            .env("TMPDIR", fixture.temp_root.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn hew test");
+        let mut started = String::new();
+        wait_until("the test runs", Duration::from_mins(1), || {
+            started = std::fs::read_to_string(&marker).unwrap_or_default();
+            started.ends_with('\n')
+        });
+        let pid = started.trim().parse().expect("the test's process id");
+        // SAFETY: the runner is an unreaped child of this test.
+        let sent = unsafe { libc::kill(runner.id().cast_signed(), signal) };
+        assert_eq!(sent, 0);
+        let output = runner.wait_with_output().expect("wait for hew test");
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&output.status),
+            Some(signal),
+            "{}",
+            describe_output(&output)
+        );
+        wait_until("the test ends", Duration::from_secs(10), || exited(pid));
+        let left: Vec<_> = std::fs::read_dir(fixture.temp_root.path())
+            .expect("read temp root")
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+    }
+}

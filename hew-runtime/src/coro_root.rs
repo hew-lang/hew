@@ -305,7 +305,10 @@ unsafe fn drive_root(
         }
         match &main {
             Some(main) => main.park(readiness),
-            None => readiness.wait(),
+            None => {
+                let _blocks = crate::program_end::MainBlocks::begin();
+                readiness.wait();
+            }
         }
         ready = true;
     }
@@ -363,7 +366,10 @@ fn root_segment<R>(
         }
         match main {
             Some(main) => main.park(readiness),
-            None => readiness.wait(),
+            None => {
+                let _blocks = crate::program_end::MainBlocks::begin();
+                readiness.wait();
+            }
         }
         if ready_now {
             crate::turn_poll::note_parked(-1);

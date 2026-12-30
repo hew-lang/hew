@@ -131,6 +131,7 @@ fn vector_descriptor_matches_the_runtime_c_abi() {
         offset_of!(HewValueLayout, size),
         offset_of!(HewValueLayout, align),
         offset_of!(HewValueLayout, ownership_kind),
+        offset_of!(HewValueLayout, release_flags),
         offset_of!(HewValueLayout, clone_fn),
         offset_of!(HewValueLayout, drop_fn),
         offset_of!(HewValueLayout, release_start),

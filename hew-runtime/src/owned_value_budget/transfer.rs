@@ -525,6 +525,7 @@ mod inert_tests {
             size: 32,
             align: 8,
             ownership_kind,
+            release_flags: 0,
             clone_fn: None,
             drop_fn,
             release_start: None,

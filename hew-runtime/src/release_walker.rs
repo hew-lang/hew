@@ -523,7 +523,11 @@ impl HewReleaseCursor {
             ])
         }
     }
+}
 
+pub(crate) use crate::direct_drop::{release_or_detach, StackSlot};
+
+impl HewReleaseCursor {
     /// Leave owners for this traversal to release once the current value's own
     /// release returns.
     fn leave(&mut self, owners: Vec<ReleaseItem>) {
@@ -587,6 +591,7 @@ impl HewReleaseCursor {
                     size,
                     align: 1,
                     ownership_kind: hew_cabi::value::HewTypeOwnershipKind::LayoutManaged,
+                    release_flags: 0,
                     clone_fn: None,
                     drop_fn: None,
 
@@ -1457,6 +1462,7 @@ mod tests {
         size: size_of::<i64>(),
         align: align_of::<i64>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         clone_fn: None,
         drop_fn: None,
 
@@ -1640,6 +1646,7 @@ mod tests {
     fn cleanup_transfer_retains_flat_payload_and_refunds_destination() {
         use crate::owned_value_budget::{transfer::ValueTransfer, ValueOwner};
         use hew_cabi::managed::{HewManagedStorageVisitor, HewManagedValueDescriptor};
+        use hew_cabi::string::HewString;
         unsafe extern "C" fn visit_driver(
             slot: *const c_void,
             visitor: *const HewManagedStorageVisitor,
@@ -1649,11 +1656,7 @@ mod tests {
         }
         unsafe extern "C-unwind" fn drop_string(slot: *mut c_void) {
             // SAFETY: this exact slot transfers one charged string handle.
-            unsafe {
-                crate::string::hew_string_drop_managed(
-                    slot.cast::<*mut hew_cabi::string::HewString>().read(),
-                );
-            };
+            unsafe { crate::string::hew_string_drop_managed(slot.cast::<*mut HewString>().read()) };
         }
         unsafe fn free(pointer: *mut c_void) {
             // SAFETY: the cursor owns this exact sized-block allocation.
@@ -1667,6 +1670,7 @@ mod tests {
             size: size_of::<*mut c_void>(),
             align: align_of::<*mut c_void>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(drop_string),
             release_start: None,
@@ -1681,6 +1685,7 @@ mod tests {
             size: size_of::<*mut c_void>(),
             align: align_of::<*mut c_void>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
             release_start: None,

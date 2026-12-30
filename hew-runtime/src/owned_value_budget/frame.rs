@@ -162,6 +162,7 @@ mod tests {
                 size: size_of::<*mut HewCoroState>(),
                 align: align_of::<*mut HewCoroState>(),
                 ownership_kind: HewTypeOwnershipKind::Plain,
+                release_flags: 0,
                 clone_fn: None,
                 drop_fn: None,
                 release_start: None,

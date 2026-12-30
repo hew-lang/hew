@@ -443,12 +443,64 @@ static OWNED: HewValueLayout = HewValueLayout {
     size: size_of::<Slot>(),
     align: align_of::<Slot>(),
     ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+    release_flags: 0,
     clone_fn: Some(clone_slot),
     drop_fn: Some(drop_slot),
     release_start: None,
     code_owner: ptr::null(),
     managed: ptr::null(),
 };
+
+/// An owner too large for the stack scratch that a release in place uses.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LargeSlot {
+    owner: Slot,
+    rest: [u8; 120],
+}
+
+static OWNED_DIRECT: HewValueLayout = HewValueLayout {
+    size: size_of::<LargeSlot>(),
+    align: align_of::<LargeSlot>(),
+    release_flags: HewValueLayout::DIRECT_DROP,
+    ..OWNED
+};
+
+#[derive(Default)]
+struct DirectOwned(Owned);
+
+impl Described for DirectOwned {
+    type Slot = LargeSlot;
+    type Element = Option<(usize, u64)>;
+
+    fn layout() -> &'static HewValueLayout {
+        &OWNED_DIRECT
+    }
+
+    fn fresh(&mut self) -> (LargeSlot, Self::Element) {
+        let (owner, element) = self.0.fresh();
+        let rest = [owner.scalar as u8; _];
+        (LargeSlot { owner, rest }, element)
+    }
+
+    fn held(&self, slot: &LargeSlot) -> Self::Element {
+        let element = self.0.held(&slot.owner)?;
+        (slot.rest == [slot.owner.scalar as u8; _]).then_some(element)
+    }
+
+    unsafe fn release(slot: &mut LargeSlot) {
+        Owned::release(&mut slot.owner);
+    }
+
+    fn check_owners(
+        &self,
+        held: [&[Self::Element]; 2],
+        report: &mut Report,
+        at: &dyn Fn() -> String,
+    ) {
+        self.0.check_owners(held, report, at);
+    }
+}
 
 impl Described for Owned {
     type Slot = Slot;
@@ -519,6 +571,7 @@ static RECORD: HewValueLayout = HewValueLayout {
     size: size_of::<Wide>(),
     align: align_of::<Wide>(),
     ownership_kind: HewTypeOwnershipKind::Plain,
+    release_flags: 0,
     clone_fn: None,
     drop_fn: None,
     release_start: None,
@@ -564,6 +617,7 @@ static UNIT: HewValueLayout = HewValueLayout {
     size: 0,
     align: 1,
     ownership_kind: HewTypeOwnershipKind::Plain,
+    release_flags: 0,
     clone_fn: None,
     drop_fn: None,
     release_start: None,
@@ -1021,7 +1075,7 @@ fn main() {
         missing_elements(&mut report);
         widened_bytes(&mut report);
     }
-    let subjects: [fn(&mut Report); 11] = [
+    let subjects: [fn(&mut Report); 12] = [
         histories::<Compiled<Bool>>,
         histories::<Compiled<I8>>,
         histories::<Compiled<I16>>,
@@ -1033,6 +1087,7 @@ fn main() {
         histories::<Compiled<Unit>>,
         histories::<Compiled<Record>>,
         histories::<Compiled<Owned>>,
+        histories::<Compiled<DirectOwned>>,
     ];
     for subject in subjects {
         if report.violations.is_empty() {

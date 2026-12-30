@@ -3685,6 +3685,7 @@ mod tests {
             size: size_of::<*mut HewSink>(),
             align: align_of::<*mut HewSink>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(drop_sink),
             release_start: None,
@@ -4655,6 +4656,7 @@ mod tests {
             size,
             align,
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         }
@@ -4668,6 +4670,7 @@ mod tests {
             size: size_of::<*const HewString>(),
             align: align_of::<*const HewString>(),
             ownership_kind: HewTypeOwnershipKind::String,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         }
@@ -4681,6 +4684,7 @@ mod tests {
             size: size_of::<crate::bytes::BytesTriple>(),
             align: align_of::<crate::bytes::BytesTriple>(),
             ownership_kind: HewTypeOwnershipKind::Bytes,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         }
@@ -4891,6 +4895,7 @@ mod tests {
             size: size_of::<StOwnedElem>(),
             align: align_of::<StOwnedElem>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: Some(st_owned_clone),
             drop_fn: Some(st_owned_drop),
         }

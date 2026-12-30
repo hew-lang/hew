@@ -135,6 +135,7 @@ pub(crate) mod tests {
             size: core::mem::size_of::<usize>(),
             align: core::mem::align_of::<usize>(),
             ownership_kind: hew_cabi::value::HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
             release_start: None,

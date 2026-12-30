@@ -460,6 +460,7 @@ mod tests {
         size: size_of::<Environment>(),
         align: align_of::<Environment>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         clone_fn: Some(clone_environment),
         drop_fn: Some(drop_environment),
     };
@@ -727,6 +728,7 @@ mod tests {
             size: 1,
             align: 1,
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         };
@@ -802,6 +804,7 @@ mod tests {
             size: 0,
             align: 1,
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         };

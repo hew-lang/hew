@@ -1,0 +1,13 @@
+[[case]]
+id = "displaced-release-order-weak"
+intent = "HashMap overwrite drops displaced old value before duplicate key in every DIRECT_DROP and Close combination, including Weak observation."
+source = "cases/displaced-release-order-weak.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 20
+
+[case.env]
+HEW_WORKERS = "1"
+
+[case.expected]
+stdout = "direct+direct ok\nval-close 1 peer_live=true\ndirect-key+close-val ok\nval-close 2 peer_live=true\nkey-close 11 peer_live=false\nclose-key+direct-val ok\nkey-close 10 peer_live=true\nval-close 30 peer_live=true\nkey-close 21 peer_live=true\nclose+close ok\nkey-close 20 peer_live=true\nval-close 31 peer_live=true\nhashset direct ok\n"
+exit = 0

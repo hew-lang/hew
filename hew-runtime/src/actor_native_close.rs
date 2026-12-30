@@ -782,7 +782,7 @@ pub(crate) unsafe fn role_wait(
     if view.held {
         // SAFETY: `wait_from_target` returns a fresh, uniquely owned wait.
         unsafe {
-            (*wait).role = Some((view.owner, slot));
+            (*wait).role = Some((owner, slot));
         }
     }
     wait
@@ -1393,7 +1393,8 @@ mod tests {
     )]
     fn parent_closed_waits_for_a_concurrent_nested_cleanup_owner() {
         use crate::supervisor::{
-            hew_supervisor_stop_native, native_spawn_for_test, HewNativeChildSpec,
+            hew_supervisor_stop_native, native_spawn_for_test, native_spawn_in_for_test,
+            HewNativeChildSpec,
         };
         use std::ffi::c_void;
 
@@ -1402,7 +1403,8 @@ mod tests {
             release: Arc<std::sync::Barrier>,
         }
         struct ParentConfig {
-            child: local_handles::HewLocalPidId,
+            child_config: *mut ChildConfig,
+            child: Arc<std::sync::Mutex<Option<local_handles::HewLocalPidId>>>,
             drops: Arc<AtomicUsize>,
         }
         unsafe extern "C" fn drop_child(config: *mut c_void) {
@@ -1416,20 +1418,33 @@ mod tests {
             let config = unsafe { config.cast::<ParentConfig>().read() };
             config.drops.fetch_add(1, Ordering::SeqCst);
         }
-        unsafe extern "C-unwind" fn adopt_child(
-            _owner: local_handles::HewLocalPidId,
+        unsafe extern "C-unwind" fn spawn_child(
+            owner: local_handles::HewLocalPidId,
             config: *const c_void,
             result: *mut crate::lifetime::local_handles::HewLocalPidId,
             _fault: *mut *mut crate::fault::HewFault,
             state: *mut crate::coro_state::HewCoroState,
         ) -> *mut c_void {
-            let token = {
-                // SAFETY: this initial-spawn adapter transfers the prepared child once.
-                unsafe { (*config.cast::<ParentConfig>()).child }
-            };
-            // SAFETY: the invocation owns its output and completion slots.
+            // SAFETY: this constructor runs once, hands the prepared config to
+            // the child, and owns its output and completion slots.
             unsafe {
+                let config = &*config.cast::<ParentConfig>();
+                let mut fault = std::ptr::null_mut();
+                let token = native_spawn_in_for_test(
+                    true,
+                    0,
+                    3,
+                    5,
+                    config.child_config.cast(),
+                    Some(drop_child),
+                    [].as_ptr(),
+                    0,
+                    &raw mut fault,
+                );
+                assert!(fault.is_null());
+                *config.child.lock().unwrap() = Some(token);
                 *result = token;
+                local_handles::hew_actor_handle_release(owner);
                 crate::coro_state::hew_coro_state_finish(state, 0);
             }
             std::ptr::null_mut()
@@ -1439,8 +1454,9 @@ mod tests {
         let entered = Arc::new(std::sync::Barrier::new(2));
         let release = Arc::new(std::sync::Barrier::new(2));
         let drops = Arc::new(AtomicUsize::new(0));
+        let child = Arc::new(std::sync::Mutex::new(None));
         // SAFETY: each config is initialized, then uniquely adopted by its supervisor.
-        let (child, parent) = unsafe {
+        let parent = unsafe {
             let child_config =
                 crate::mem::buf_try_alloc(std::mem::size_of::<ChildConfig>()).cast::<ChildConfig>();
             assert!(!child_config.is_null());
@@ -1449,28 +1465,18 @@ mod tests {
                 release: release.clone(),
             });
             let mut fault = std::ptr::null_mut();
-            let child = native_spawn_for_test(
-                0,
-                3,
-                5,
-                child_config.cast(),
-                Some(drop_child),
-                [].as_ptr(),
-                0,
-                &raw mut fault,
-            );
-            assert!(fault.is_null());
             let parent_config = crate::mem::buf_try_alloc(std::mem::size_of::<ParentConfig>())
                 .cast::<ParentConfig>();
             assert!(!parent_config.is_null());
             parent_config.write(ParentConfig {
-                child,
+                child_config,
+                child: child.clone(),
                 drops: drops.clone(),
             });
             let children = [HewNativeChildSpec {
                 restart_policy: 0,
                 role_kind: 1,
-                spawn: Some(adopt_child),
+                spawn: Some(spawn_child),
                 initial_count: 0,
                 unbounded: 0,
                 member_max: 0,
@@ -1492,27 +1498,20 @@ mod tests {
                 &raw mut fault,
             );
             assert!(fault.is_null());
-            (child, parent)
+            parent
         };
+        let child = child.lock().unwrap().expect("the parent built its child");
         let (_, wake) = crate::wake::blocking::Readiness::new();
-        let role = local_handles::current_supervisor_role_owner(
-            parent,
-            0,
-            local_handles::SupervisorRoleKind::Supervisor,
-        );
+        let role_owner = |kind| {
+            let owner = local_handles::hew_actor_handle_retain(parent);
+            local_handles::current_supervisor_role_owner(owner, 0, kind)
+        };
+        let role = role_owner(local_handles::SupervisorRoleKind::Supervisor);
         assert_eq!(
             role,
-            local_handles::current_supervisor_role_owner(
-                parent,
-                0,
-                local_handles::SupervisorRoleKind::Supervisor
-            )
+            role_owner(local_handles::SupervisorRoleKind::Supervisor)
         );
-        let actor_role = local_handles::current_supervisor_role_owner(
-            parent,
-            0,
-            local_handles::SupervisorRoleKind::Actor,
-        );
+        let actor_role = role_owner(local_handles::SupervisorRoleKind::Actor);
         assert_ne!(actor_role, role);
         assert_eq!(
             local_handles::hew_actor_handle_identical(actor_role, role),
@@ -1520,11 +1519,7 @@ mod tests {
         );
         assert_eq!(
             actor_role,
-            local_handles::current_supervisor_role_owner(
-                parent,
-                0,
-                local_handles::SupervisorRoleKind::Actor
-            )
+            role_owner(local_handles::SupervisorRoleKind::Actor)
         );
         assert!(local_handles::pin_current_supervisor(actor_role).is_none());
         assert!(crate::supervisor::current_actor_role_identity(role).is_none());

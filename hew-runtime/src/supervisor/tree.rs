@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, Weak};
 use crate::lifetime::live_actors::ActorPin;
 use crate::lifetime::local_handles::HewLocalPidId;
 use crate::supervision::{
-    Admission, ArmingId, Command, Declared, Event, FaultId, Forest, NodeId, RoleIx, Ruling,
+    Admission, ArmingId, Command, Declared, Event, FaultId, Forest, NodeId, Request, RoleIx, Ruling,
 };
 use crate::timer_wheel::HewTimerHandle;
 use crate::util::MutexExt as _;
@@ -119,12 +119,10 @@ impl Tree {
                 // An actor stops admitting before a reader can see the ruling
                 // its end brings.
                 Command::EndActor { actor, request, .. } => {
-                    if let Some(pin) = crate::lifetime::live_actors::pin_actor(token_of(*actor)) {
-                        let cause = super::executor::end_cause(&pin, *request);
-                        // SAFETY: the pin keeps the incarnation live.
-                        unsafe { crate::actor::close_for_end(pin.as_ptr(), cause) };
-                        closed.push(pin);
-                    }
+                    closed.extend(shut(*actor, *request));
+                }
+                Command::DiscardActor { actor } => {
+                    closed.extend(shut(*actor, Request::Terminate));
                 }
                 _ => {}
             }
@@ -146,6 +144,12 @@ impl Tree {
     /// Look at the state under its lock.
     pub(crate) fn read<T>(&self, read: impl FnOnce(&Forest) -> T) -> T {
         read(&self.forest.lock_or_recover())
+    }
+
+    /// Whether nothing holds the state at this moment.
+    #[cfg(test)]
+    pub(super) fn is_unlocked(&self) -> bool {
+        self.forest.try_lock().is_ok()
     }
 
     pub(super) fn ruling(&self, node: NodeId, role: RoleIx) -> Ruling {
@@ -273,6 +277,16 @@ pub(crate) struct Orders {
 }
 
 impl Orders {
+    /// End the actor in `seat` as `request` asks, after everything else.
+    pub(super) fn end_actor(&mut self, seat: &super::Seat, request: Request) {
+        self.commands.push(Command::EndActor {
+            node: seat.node(),
+            role: seat.role,
+            actor: actor_id(seat.token),
+            request,
+        });
+    }
+
     /// Carry out what `later` left to do after this.
     pub(super) fn append(&mut self, later: Self) {
         self.commands.extend(later.commands);
@@ -295,14 +309,24 @@ impl Membership {
     /// Whether `caller` can still send to this actor: until a supervisor above
     /// it ends, anyone; then a timer and the members of the outermost one.
     pub(crate) fn admits(&self, caller: crate::actor_caller::HewCallerStamp) -> bool {
-        self.tree.outermost_ending(self.node).is_none_or(|owner| {
-            caller.is_timer()
-                || super::role::running_member(caller, |member| {
+        // A timer asks nothing of the tree.
+        caller.is_timer()
+            || self.tree.outermost_ending(self.node).is_none_or(|owner| {
+                super::role::running_member(caller, |member| {
                     Arc::ptr_eq(&member.tree, &self.tree)
                         && self.tree.read(|forest| forest.is_below(member.node, owner))
                 })
-        })
+            })
     }
+}
+
+/// Refuse later sends to `actor`, whose end was decided.
+fn shut(actor: u64, request: Request) -> Option<ActorPin> {
+    let pin = crate::lifetime::live_actors::pin_actor(token_of(actor))?;
+    let cause = super::executor::end_cause(&pin, request);
+    // SAFETY: the pin keeps the incarnation live.
+    unsafe { crate::actor::shut_for_end(pin.as_ptr(), cause) };
+    Some(pin)
 }
 
 fn trees() -> Vec<Arc<Tree>> {

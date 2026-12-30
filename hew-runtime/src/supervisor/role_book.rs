@@ -320,6 +320,9 @@ pub(crate) struct RoleView {
     /// The role's ruling, which a supervisor above it that ends decides.
     pub(crate) ruling: Ruling,
     pub(crate) role: RoleIx,
+    /// Where a request for the role goes: a supervisor and the roles to follow
+    /// from it.
+    pub(crate) address: (NodeId, Vec<RoleIx>),
     pub(crate) occupant: Option<Occupant>,
     pub(crate) last: Option<Occupant>,
     /// The most recent end that began, or the occupant's when none has.
@@ -327,15 +330,20 @@ pub(crate) struct RoleView {
     pub(crate) ended: Option<TerminalMonitorReason>,
     /// A request waits for the incarnation that returns.
     pub(crate) held: bool,
-    /// The book that holds the role, and the supervisor that keeps it.
+    /// The book that holds the role.
     pub(crate) book: Arc<RoleBook>,
-    pub(crate) owner: HewLocalPidId,
 }
 
 /// The supervisor that `path`, the nested slots from `root` down, reaches, or
 /// that was there last. The ruling is that of the first empty slot on the way,
 /// which decides for everything below it.
-fn walk(root: &RoleOwner, path: &[u32]) -> Option<(RoleOwner, Option<supervision::Ruling>)> {
+///
+/// The roles on the way are added to `roles_passed`.
+fn walk(
+    root: &RoleOwner,
+    path: &[u32],
+    roles_passed: &mut Vec<RoleIx>,
+) -> Option<(RoleOwner, Option<supervision::Ruling>)> {
     let mut at = root.clone();
     let mut over = None;
     for &hop in path {
@@ -345,6 +353,7 @@ fn walk(root: &RoleOwner, path: &[u32]) -> Option<(RoleOwner, Option<supervision
             if state.occupant.is_none() && over.is_none() {
                 over = Some(at.book.tree.ruling(at.book.node, state.role));
             }
+            roles_passed.push(state.role);
             state.occupant_or_last()?.supervisor()?
         };
         at = next;
@@ -354,7 +363,7 @@ fn walk(root: &RoleOwner, path: &[u32]) -> Option<(RoleOwner, Option<supervision
 
 /// The supervisor `path` reaches from `root`, or that was there last.
 pub(crate) fn owner_at(root: &RoleOwner, path: &[u32]) -> Option<RoleOwner> {
-    walk(root, path).map(|(owner, _)| owner)
+    walk(root, path, &mut Vec::new()).map(|(owner, _)| owner)
 }
 
 /// Read role `slot` reached from `root` through the nested slots `path`.
@@ -369,25 +378,35 @@ pub(crate) fn view<T: crate::wake::WakeTarget + 'static>(
         root.book.tree.register(waker);
     }
     loop {
-        let (owner, over) = walk(root, path)?;
+        let mut way = Vec::new();
+        let (owner, over) = walk(root, path, &mut way)?;
         let book = owner.book;
         let roles = book.lock();
         let state = roles.get(slot)?;
-        let found = book.tree.read(|forest| {
-            forest.contains(book.node).then(|| {
+        // A declared role comes back with the supervisor that replaces its
+        // own, so it is known by its place in the tree. A set's member belongs
+        // to one incarnation of its supervisor.
+        let address = if state.member.is_some() {
+            (book.node, vec![state.role])
+        } else {
+            way.push(state.role);
+            (root.book.node, way)
+        };
+        let (found, held) = book.tree.read(|forest| {
+            let found = forest.contains(book.node).then(|| {
                 (
                     forest.ruling(book.node, state.role),
                     forest.is_leaving(book.node, state.role),
-                    forest.holds_request(book.node, state.role),
                 )
-            })
+            });
+            (found, forest.holds_request_for(address.0, &address.1))
         });
         // A supervisor leaves its tree in one step with its parent's slot, so
         // one that has left while no slot on the way was empty has gone since.
         if found.is_none() && over.is_none() && !path.is_empty() {
             continue;
         }
-        let (ruling, leaving, held) = found.unwrap_or((supervision::Ruling::Gone, false, false));
+        let (ruling, leaving) = found.unwrap_or((supervision::Ruling::Gone, false));
         let shut = slot.nested || over.is_some() || book.tree.is_ending(book.node);
         let ruling = Ruling::named(over.unwrap_or(ruling), shut);
         let holds = state.occupant.as_ref().and_then(Occupant::target);
@@ -399,12 +418,12 @@ pub(crate) fn view<T: crate::wake::WakeTarget + 'static>(
         return Some(RoleView {
             ruling,
             role: state.role,
+            address,
             occupant: state.occupant.clone(),
             last: state.last.clone(),
             latest,
             ended: state.ended,
             held,
-            owner: owner.token,
             book: {
                 drop(roles);
                 book

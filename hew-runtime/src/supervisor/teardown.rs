@@ -159,10 +159,7 @@ unsafe impl Send for SupervisorTeardown {}
 /// construction order rather than one kind followed by the other.
 enum TeardownChild {
     Actor(crate::lifetime::live_actors::ActorIncarnation),
-    Supervisor {
-        token: crate::lifetime::local_handles::HewLocalPidId,
-        stop_ns: i64,
-    },
+    Supervisor(crate::lifetime::local_handles::HewLocalPidId),
 }
 
 enum Stage {
@@ -346,9 +343,7 @@ impl SupervisorTeardown {
             }
             Stage::Children => match self.children.pop() {
                 None => Move::To(Stage::Retiring),
-                Some(TeardownChild::Supervisor { token, stop_ns }) => {
-                    self.start_nested(token, stop_ns)
-                }
+                Some(TeardownChild::Supervisor(token)) => self.start_nested(token),
                 Some(TeardownChild::Actor(actor)) => self.start_child(actor),
             },
             Stage::Nested {
@@ -436,10 +431,7 @@ impl SupervisorTeardown {
             if nested.token != crate::lifetime::local_handles::HewLocalPidId::INVALID {
                 children.push((
                     nested.spec.identity,
-                    TeardownChild::Supervisor {
-                        token: nested.token,
-                        stop_ns: nested.spec.stop_ns,
-                    },
+                    TeardownChild::Supervisor(nested.token),
                 ));
             }
         }
@@ -464,17 +456,12 @@ impl SupervisorTeardown {
         children.into_iter().map(|(_, child)| child).collect()
     }
 
-    fn start_nested(
-        &self,
-        token: crate::lifetime::local_handles::HewLocalPidId,
-        stop_ns: i64,
-    ) -> Move {
+    fn start_nested(&self, token: crate::lifetime::local_handles::HewLocalPidId) -> Move {
         let Some(control) = crate::lifetime::local_handles::current_supervisor_control(token)
         else {
             // It ended and was reclaimed since the roster was read.
             return Move::To(Stage::Children);
         };
-        control.inherit_stop_deadline(Arc::clone(self.control()), stop_ns);
         let escalated = self.control().terminating();
         self.request_nested(
             token,

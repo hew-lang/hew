@@ -75,9 +75,7 @@ pub(super) fn new_supervisor(
     if let (Some(control), Some(ancestor)) =
         (local_handles::current_supervisor_control(token), ancestor)
     {
-        // A termination above reaches this supervisor from the start; its
-        // parent's teardown adds the deadline.
-        control.inherit_stop_deadline(ancestor, -1);
+        control.inherit_stops(ancestor);
     }
     tree.report(Event::Created {
         node,
@@ -155,6 +153,9 @@ pub(super) fn end_node(token: HewLocalPidId, request: Request, failed: bool) {
             (false, Request::Stop) => EndCause::Stop,
             (false, Request::Terminate) => EndCause::Terminate,
         });
+    }
+    if let Some(seat) = completion.seat.get().filter(|_| request == Request::Stop) {
+        control.bound_stop(seat.stop_ns);
     }
     let pin = control.try_pin();
     if let Some(pin) = &pin {
@@ -381,6 +382,18 @@ pub(crate) fn child_is_background(sup: *mut HewSupervisor, slot: u32) -> bool {
         .is_some_and(|dispatch| crate::actor_names::is_background(dispatch as usize))
 }
 
+/// How the crash of the child in `slot` is named.
+pub(super) fn role_label(sup: *mut HewSupervisor, slot: Slot) -> crate::exit_status::RoleLabel {
+    let (path, background) = if slot.nested {
+        let name = format!("supervisor[{}]", slot.index);
+        (path_below(sup, name), false)
+    } else {
+        let index = i32::try_from(slot.index).unwrap_or(-1);
+        (role_path(sup, index), child_is_background(sup, slot.index))
+    };
+    crate::exit_status::RoleLabel { path, background }
+}
+
 /// A supervisor's identity, which no later supervisor takes, unlike its
 /// address.
 pub(crate) fn supervisor_identity(
@@ -401,7 +414,14 @@ pub(crate) fn role_path(sup: *mut HewSupervisor, child_index: i32) -> String {
         let spec = roster.child_specs.get(index)?;
         Some(child_name(spec.name, &format!("child[{index}]")))
     });
-    let mut path = child.unwrap_or_else(|| format!("child[{child_index}]"));
+    path_below(
+        sup,
+        child.unwrap_or_else(|| format!("child[{child_index}]")),
+    )
+}
+
+/// `path` below `sup` and every supervisor above it.
+fn path_below(sup: *mut HewSupervisor, mut path: String) -> String {
     let mut current = sup;
     while !current.is_null() {
         path = format!("{}/{path}", supervisor_label(current));

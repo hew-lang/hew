@@ -323,6 +323,11 @@ impl HewMemberStart {
             }
             Admission::Joined => sup.book.tree.wakers.unregister(waker),
         }
+        #[cfg(test)]
+        super::order_hooks::hit(
+            super::order_hooks::Point::MemberAdmitted,
+            ptr::from_ref(sup) as usize,
+        );
         let index = roster
             .register_member(&sup.book, self.declaration, self.spawn)
             .expect("a set's size fits its slots");

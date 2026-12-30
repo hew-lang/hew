@@ -448,19 +448,28 @@ impl SupervisorControl {
         self.remaining_stop_ms() == Some(0)
     }
 
-    /// The parent retains a stable control, rather than a raw subtree pointer,
-    /// until descendant cleanup finishes. Each subtree shares its ancestor's
-    /// absolute stop deadline; visiting another child cannot reset the budget.
-    pub(crate) fn inherit_stop_deadline(&self, parent: Arc<Self>, stop_ns: i64) {
-        let deadline_ms = (stop_ns >= 0).then(|| {
-            // SAFETY: the runtime clock has no pointer arguments.
-            unsafe { crate::clock::hew_now_ms() }
-                .saturating_add(stop_ns.cast_unsigned().div_ceil(1_000_000))
-        });
+    /// Share `parent`'s stop deadline and termination, from this supervisor's
+    /// start on.
+    pub(crate) fn inherit_stops(&self, parent: Arc<Self>) {
         *self.stop_constraint.lock_or_recover() = Some(SupervisorStopConstraint {
             parent,
-            deadline_ms,
+            deadline_ms: None,
         });
+    }
+
+    /// A graceful stop of this nested supervisor begins: its role's `stop:`
+    /// bound, `stop_ns` (negative for none), runs from here. Asking again does
+    /// not start it over.
+    pub(crate) fn bound_stop(&self, stop_ns: i64) {
+        let Ok(stop_ns) = u64::try_from(stop_ns) else {
+            return;
+        };
+        if let Some(constraint) = self.stop_constraint.lock_or_recover().as_mut() {
+            constraint.deadline_ms.get_or_insert_with(|| {
+                // SAFETY: the runtime clock has no pointer arguments.
+                unsafe { crate::clock::hew_now_ms() }.saturating_add(stop_ns.div_ceil(1_000_000))
+            });
+        }
     }
 
     pub(crate) fn remaining_stop_ms(&self) -> Option<u64> {
@@ -487,11 +496,17 @@ impl SupervisorControl {
         }
         stall_note!("supervisor {:?} finishes", self.direct_id);
         // The whole tree below has ended: this leaves the tree above, or ends
-        // it, before anyone waiting for the end goes on.
-        let orders = crate::supervisor::supervisor_ended(&self.completion, !self.rolled_back())
-            .unwrap_or_else(|| crate::supervisor::release_root(&self.book));
+        // it, before anyone waiting for the end goes on. A nested supervisor
+        // that its parent has yet to take in leaves as it is taken in.
+        let orders = if self.completion.seat.get().is_some() {
+            crate::supervisor::supervisor_ended(&self.completion, !self.rolled_back())
+        } else {
+            Some(crate::supervisor::release_root(&self.book))
+        };
         self.completion.finish(0);
-        orders.carry_out();
+        if let Some(orders) = orders {
+            orders.carry_out();
+        }
     }
 
     pub(crate) fn completion(&self) -> &Arc<crate::actor_native::NativeActorCompletion> {

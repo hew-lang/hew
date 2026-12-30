@@ -408,19 +408,23 @@ pub(crate) unsafe fn begin_end(actor: *mut HewActor, cause: crate::actor_native:
     }
 }
 
-/// The first steps of [`begin_end`], which run no actor code: record `cause`
-/// on the completion and close admission. A supervisor's tree takes them
-/// under its lock as it decides the end, so no reader woken by that decision
-/// is admitted.
+/// The first steps of [`begin_end`]: record `cause` on the completion and
+/// refuse later sends. A supervisor's tree takes them under its lock as it
+/// decides the end, so no reader woken by that decision is admitted. They only
+/// set flags: waking a sender or cancelling a timer there could wait for a
+/// thread that waits for the tree.
 ///
 /// # Safety
 ///
 /// `actor` is live throughout this call.
-pub(crate) unsafe fn close_for_end(actor: *mut HewActor, cause: crate::actor_native::EndCause) {
+pub(crate) unsafe fn shut_for_end(actor: *mut HewActor, cause: crate::actor_native::EndCause) {
     // SAFETY: forwarded from this function's contract.
     unsafe {
         record_end_cause(&*actor, cause);
-        close_admission(actor, cause);
+        mailbox::mailbox_shut(
+            (*actor).mailbox.cast(),
+            cause.end() == crate::internal::types::ActorEndReason::Terminated,
+        );
     }
 }
 

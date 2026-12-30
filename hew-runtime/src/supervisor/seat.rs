@@ -8,7 +8,7 @@ use super::role_book::Roles;
 use super::tree::{Orders, Tree};
 use super::{HewSupervisor, Slot, SupervisorRoster};
 use crate::actor_native::NativeActorCompletion;
-use crate::exit_status::{FaultRecord, RoleLabel};
+use crate::exit_status::FaultRecord;
 use crate::lifetime::live_actors::ActorIncarnation;
 use crate::lifetime::local_handles::HewLocalPidId;
 use crate::monitor::TerminalMonitorReason;
@@ -106,17 +106,32 @@ pub(crate) enum Arrival {
 
 /// It crashed before it had a seat.
 const CRASHED: u8 = 4;
+/// Runtime cleanup freed its supervisor first, so nothing hears of it.
+const DETACHED: u8 = 8;
 
 impl Arrivals {
     /// Record `arrival`; true when the other one came first.
     pub(crate) fn meets(&self, arrival: Arrival) -> bool {
         let before = self.0.fetch_or(arrival as u8, Ordering::SeqCst);
+        if before & DETACHED != 0 {
+            return false;
+        }
         before & (Arrival::Installed as u8 | Arrival::Ended as u8) & !(arrival as u8) != 0
     }
 
     fn note_crash(&self) {
         self.0.fetch_or(CRASHED, Ordering::SeqCst);
         fence(Ordering::SeqCst);
+    }
+
+    /// Its supervisor is about to be freed. No other thread runs.
+    pub(super) fn detach(&self) {
+        self.0.fetch_or(DETACHED, Ordering::SeqCst);
+    }
+
+    /// Whether cleanup has freed its supervisor.
+    pub(crate) fn detached(&self) -> bool {
+        self.0.load(Ordering::SeqCst) & DETACHED != 0
     }
 
     fn crashed(&self) -> bool {
@@ -148,13 +163,7 @@ impl Seat {
         }
         // Read before the crash is claimed: an installer that holds the roster
         // may wait for the claim.
-        let label = RoleLabel {
-            path: super::role_path(
-                self.supervisor,
-                i32::try_from(self.slot.index).unwrap_or(-1),
-            ),
-            background: super::child_is_background(self.supervisor, self.slot.index),
-        };
+        let label = super::lifecycle::role_label(self.supervisor, self.slot);
         let mut orders = None;
         let record = *self.fault.get_or_init(|| {
             let record = crate::exit_status::open_supervised_fault(label);
@@ -259,6 +268,9 @@ pub(crate) fn publish_crash(actor: &crate::actor::HewActor) -> bool {
     let Some(completion) = actor.native_completion() else {
         return false;
     };
+    if completion.arrivals.detached() {
+        return false;
+    }
     if let Some(seat) = completion.seat.get() {
         seat.crashed();
         return true;
@@ -302,7 +314,7 @@ pub(crate) fn supervisor_ended(
     installed: bool,
 ) -> Option<Orders> {
     let seat = completion.seat.get()?;
-    (completion.arrivals.meets(Arrival::Ended) || !installed)
+    (completion.arrivals.meets(Arrival::Ended) || !installed && !completion.arrivals.detached())
         .then(|| seat.ended(completion, TerminalMonitorReason::stopped()))
 }
 
@@ -415,9 +427,9 @@ pub(super) fn install(
         use crate::actor_native::EndCause;
         if let Some(cause) = completion.cause().filter(|cause| *cause != EndCause::Crash) {
             orders.append(seat.report_end_begun(cause.request()));
-            if cause == EndCause::Stop {
-                seat.bound(&completion, actor);
-            }
+            // Asked before it had a seat, by its own code or by the tree: only
+            // the seat says whether and when a stop cuts it.
+            orders.end_actor(seat, cause.request());
         }
     }
     orders

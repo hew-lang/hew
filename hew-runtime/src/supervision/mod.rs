@@ -199,6 +199,9 @@ struct Role {
     state: State,
     /// A request waiting for the incarnation that returns.
     held: Option<Held>,
+    /// Requests for roles below this one, by their path from here, waiting for
+    /// the supervisor that returns.
+    passed: BTreeMap<Vec<RoleIx>, Held>,
     /// When it began to fail, which is when its restart counts.
     failed_at: Option<u64>,
 }
@@ -210,6 +213,7 @@ impl Role {
             occupant: None,
             state: State::Vacant,
             held: None,
+            passed: BTreeMap::new(),
             failed_at: None,
         }
     }
@@ -254,7 +258,8 @@ struct Node {
 struct Fault {
     node: NodeId,
     role: RoleIx,
-    occupant: Occupant,
+    /// The incarnation that crashed; none for one that never finished `init`.
+    occupant: Option<Occupant>,
     /// The restart answering it; none until its supervisor rules.
     owner: Option<RecoveryId>,
 }
@@ -300,20 +305,22 @@ pub(crate) enum Event {
         fault: Option<FaultId>,
         answer: Answer,
     },
-    /// The construction asked for by [`Command::Build`] finished. `None`: the
-    /// replacement faulted in its `init`.
+    /// The construction asked for by [`Command::Build`] finished.
     Built {
         recovery: RecoveryId,
+        node: NodeId,
         role: RoleIx,
-        occupant: Option<Occupant>,
+        built: Built,
     },
     DelayElapsed {
         node: NodeId,
         arming: ArmingId,
     },
+    /// The role that `path` reaches from `node`, by the nested roles on the
+    /// way, is asked to end.
     RequestRole {
         node: NodeId,
-        role: RoleIx,
+        path: Vec<RoleIx>,
         request: Request,
     },
     /// The occupant of a role was asked to end by its own handle or its own
@@ -342,6 +349,17 @@ pub(crate) enum Event {
     Released {
         node: NodeId,
     },
+}
+
+/// What a restart's construction made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Built {
+    Up(Occupant),
+    /// The replacement faulted in its `init`, which is a crash of its role
+    /// (spec 5.5).
+    Faulted(Option<FaultId>),
+    /// It was cancelled, or its declaration is gone.
+    Nothing,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -466,8 +484,10 @@ impl Forest {
                 role,
                 declared,
             } => {
+                let mut slot = Role::vacant(declared);
+                self.take_passed(node, role, &mut slot);
                 if let Some(node) = self.nodes.get_mut(&node) {
-                    node.roles.insert(role, Role::vacant(declared));
+                    node.roles.insert(role, slot);
                 }
             }
             Event::Installed {
@@ -496,15 +516,16 @@ impl Forest {
             } => self.ended(node, role, occupant, fault, answer, now),
             Event::Built {
                 recovery,
+                node,
                 role,
-                occupant,
-            } => self.built(recovery, role, occupant, now),
+                built,
+            } => self.built(recovery, (node, role), built, now),
             Event::DelayElapsed { node, arming } => self.delay_elapsed(node, arming, now),
             Event::RequestRole {
                 node,
-                role,
+                path,
                 request,
-            } => self.request_role(node, role, Held::new(request), now),
+            } => self.request_path(node, &path, Held::new(request), now),
             Event::EndBegun {
                 node,
                 role,
@@ -611,7 +632,10 @@ impl Forest {
         let ending = self.is_ending(node);
         // A child runs before its supervisor hears of it, so it can have
         // crashed already.
-        let crashed = self.faults.values().any(|fault| fault.occupant == occupant);
+        let crashed = self
+            .faults
+            .values()
+            .any(|fault| fault.occupant == Some(occupant));
         let Some(state) = self.role_mut(node, role) else {
             self.discard(occupant);
             return;
@@ -669,7 +693,7 @@ impl Forest {
                 Fault {
                     node,
                     role,
-                    occupant,
+                    occupant: Some(occupant),
                     owner: None,
                 },
             );
@@ -693,6 +717,7 @@ impl Forest {
     ) {
         // Everything below a supervisor ends before it does.
         if let Occupant::Supervisor(child) = occupant {
+            self.pass_requests_on(child);
             self.forget(child);
         }
         let fault = fault.filter(|fault| self.faults.contains_key(fault));
@@ -738,7 +763,8 @@ impl Forest {
                 }
                 self.advance(node, now);
             }
-            State::Requested(_) => self.fail(node, role, fault, false, now),
+            // A `transient` role's delay applies to this too (spec 5.4).
+            State::Requested(_) => self.fail(node, role, fault, !returns.stopped, now),
             State::Up if !returns.stopped => {
                 self.spend(node, role);
                 self.advance(node, now);
@@ -815,6 +841,7 @@ impl Forest {
         if let Some(role) = self.role_mut(node, at) {
             role.state = State::Gone;
             role.held = None;
+            role.passed.clear();
             self.commands.push(Command::Spent { node, role: at });
         }
     }
@@ -930,6 +957,82 @@ impl Forest {
                 if let Some(slot) = self.role_mut(node, role) {
                     slot.held = Some(request.with(slot.held));
                 }
+            }
+        }
+    }
+
+    /// Bring a request to the role that `path` reaches from `node`. Below a
+    /// supervisor that is being replaced it waits for the one that returns
+    /// (spec 5.10.3 rule 5).
+    fn request_path(&mut self, node: NodeId, path: &[RoleIx], request: Held, now: u64) {
+        let [role, below @ ..] = path else {
+            return;
+        };
+        if below.is_empty() {
+            self.request_role(node, *role, request, now);
+        } else if self.is_ending(node) {
+            // Every role under a supervisor that ends is gone.
+        } else if let Some(child) = self.next_holder(node, *role) {
+            self.request_path(child, below, request, now);
+        } else if matches!(self.own_ruling(node, *role), Ruling::Returning { .. }) {
+            if let Some(slot) = self.role_mut(node, *role) {
+                let held = request.with(slot.passed.get(below).copied());
+                slot.passed.insert(below.to_vec(), held);
+            }
+        }
+    }
+
+    /// The supervisor in `role`, or under construction for it, unless it is
+    /// being replaced or ends.
+    fn next_holder(&self, node: NodeId, role: RoleIx) -> Option<NodeId> {
+        if self.is_taken(node, role) && self.role(node, role)?.occupant.is_some() {
+            return None;
+        }
+        self.nodes
+            .iter()
+            .find(|(_, child)| child.parent == Some((node, role)) && child.end.is_none())
+            .map(|(child, _)| *child)
+    }
+
+    /// Give a newly declared role the requests that waited for its supervisor.
+    fn take_passed(&mut self, node: NodeId, role: RoleIx, slot: &mut Role) {
+        let above = self.nodes.get(&node).and_then(|node| node.parent);
+        let Some(above) = above.and_then(|(at, role)| self.role_mut(at, role)) else {
+            return;
+        };
+        above.passed.retain(|path, held| match path.split_first() {
+            Some((first, below)) if *first == role => {
+                if below.is_empty() {
+                    slot.held = Some(*held);
+                } else {
+                    slot.passed.insert(below.to_vec(), *held);
+                }
+                false
+            }
+            _ => true,
+        });
+    }
+
+    /// `node` has ended: what its roles still held waits for its replacement.
+    fn pass_requests_on(&mut self, node: NodeId) {
+        let Some(state) = self.nodes.get(&node) else {
+            return;
+        };
+        let Some((parent, role)) = state.parent else {
+            return;
+        };
+        let mut waiting = Vec::new();
+        for (role, slot) in &state.roles {
+            waiting.extend(slot.held.map(|held| (vec![*role], held)));
+            for (below, held) in &slot.passed {
+                let path = std::iter::once(role).chain(below).copied().collect();
+                waiting.push((path, *held));
+            }
+        }
+        if let Some(slot) = self.role_mut(parent, role) {
+            for (path, held) in waiting {
+                let held = held.with(slot.passed.get(&path).copied());
+                slot.passed.insert(path, held);
             }
         }
     }

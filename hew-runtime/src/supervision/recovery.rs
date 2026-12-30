@@ -6,8 +6,8 @@
 use std::collections::BTreeSet;
 
 use super::{
-    ArmingId, Command, End, FaultId, Forest, Heir, Held, NodeId, Occupant, Outcome, Request,
-    RoleIx, State, Strategy,
+    Answer, ArmingId, Built, Command, End, Fault, FaultId, Forest, Heir, Held, NodeId, Occupant,
+    Outcome, Request, RoleIx, State, Strategy,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -236,14 +236,14 @@ impl Forest {
         node: NodeId,
         role: RoleIx,
         fault: Option<FaultId>,
-        crash: bool,
+        delays: bool,
         now: u64,
     ) {
         let id = self.open(node, role, Phase::Waiting { granted: true });
         if let Some(fault) = fault {
             self.assign(fault, id);
         }
-        self.route(id, role, crash, now);
+        self.route(id, role, delays, now);
     }
 
     /// The restart already granted that takes `role` before it builds.
@@ -264,8 +264,9 @@ impl Forest {
             .map(|(id, _)| *id)
     }
 
-    /// Decide how the failure `id` carries is answered.
-    fn route(&mut self, id: RecoveryId, role: RoleIx, crash: bool, now: u64) {
+    /// Decide how the failure `id` carries is answered. `delays`: the role's
+    /// backoff applies to it.
+    fn route(&mut self, id: RecoveryId, role: RoleIx, delays: bool, now: u64) {
         let node = self.recoveries[&id].node;
         if self.cut {
             self.abandon(id);
@@ -279,7 +280,7 @@ impl Forest {
             self.advance(node, now);
             return;
         }
-        if crash && self.delay(id, role, now) {
+        if delays && self.delay(id, role, now) {
             // It stops nothing before the delay is over.
             if let Some(recovery) = self.recoveries.get_mut(&id) {
                 recovery.taken = BTreeSet::from([role]);
@@ -397,13 +398,19 @@ impl Forest {
             })
     }
 
-    /// The restarts within the window before `at`.
+    /// The most restarts that one window with `at` in it already holds. A
+    /// crash hook can answer after a later crash was restarted, so the window
+    /// can reach past `at`.
     pub(super) fn spent(&self, node: NodeId, at: u64) -> u64 {
         let node = &self.nodes[&node];
-        node.restarts
-            .iter()
-            .filter(|then| at.saturating_sub(**then) <= node.window)
-            .count() as u64
+        let within = |from: u64| {
+            let until = from.saturating_add(node.window);
+            let held = |then: &&u64| (from..=until).contains(*then);
+            (from <= at && at <= until).then(|| node.restarts.iter().filter(held).count() as u64)
+        };
+        // A fullest window begins at a restart or at `at` itself.
+        let starts = node.restarts.iter().copied().chain([at]);
+        starts.filter_map(within).max().unwrap_or(0)
     }
 
     fn charge(&mut self, node: NodeId, role: Option<RoleIx>, at: u64, now: u64) -> bool {
@@ -592,18 +599,35 @@ impl Forest {
     pub(super) fn built(
         &mut self,
         id: RecoveryId,
-        role: RoleIx,
-        occupant: Option<Occupant>,
+        (node, role): (NodeId, RoleIx),
+        built: Built,
         now: u64,
     ) {
-        let current = self.recoveries.get(&id).map(|recovery| recovery.node);
-        let Some(node) = current else {
-            if let Some(occupant) = occupant {
+        let fault = match built {
+            Built::Faulted(fault) => fault,
+            Built::Up(_) | Built::Nothing => None,
+        };
+        if let Some(fault) = fault {
+            self.faults.insert(
+                fault,
+                Fault {
+                    node,
+                    role,
+                    occupant: None,
+                    owner: Some(id),
+                },
+            );
+        }
+        if !self.recoveries.contains_key(&id) {
+            if let Built::Up(occupant) = built {
                 self.discard(occupant);
             }
+            if let Some(fault) = fault {
+                self.dispose(fault, Answer::Restart);
+            }
             return;
-        };
-        if let Some(occupant) = occupant {
+        }
+        if let Built::Up(occupant) = built {
             self.install(node, role, occupant, now);
             // Back in place: another failure of it is another restart.
             if let Some(recovery) = self.recoveries.get_mut(&id) {
@@ -614,10 +638,18 @@ impl Forest {
             return;
         }
         // The replacement crashed in its `init`: a failure of its role, which
-        // now also answers for the roles already brought back.
+        // now also answers for the roles already brought back. What failed
+        // before and is back does not fail again with it.
+        let mut failed = self.recoveries[&id].failed.clone();
+        failed.retain(|at| {
+            self.role(node, *at)
+                .is_some_and(|slot| slot.state == State::Vacant)
+        });
+        failed.insert(role);
         if let Some(recovery) = self.recoveries.get_mut(&id) {
             recovery.phase = Phase::Waiting { granted: true };
             recovery.back.clear();
+            recovery.failed = failed;
         }
         let alone = self.selected(node, role).len() == 1;
         if self.delay(id, role, now) {
@@ -651,18 +683,7 @@ impl Forest {
             self.give_up(node, None, now);
             return;
         }
-        let vacant: BTreeSet<_> = self.recoveries[&id]
-            .failed
-            .iter()
-            .copied()
-            .filter(|at| {
-                self.role(node, *at)
-                    .is_some_and(|slot| slot.state == State::Vacant)
-            })
-            .collect();
         if let Some(recovery) = self.recoveries.get_mut(&id) {
-            recovery.failed = vacant;
-            recovery.failed.insert(role);
             recovery.phase = Phase::Stopping;
         }
         self.advance(node, now);

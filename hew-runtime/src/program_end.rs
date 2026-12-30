@@ -579,6 +579,7 @@ pub(crate) fn reset() {
     MAIN_TAKES_PART.store(false, Ordering::SeqCst);
     REFUSAL_ENDED_MAIN.store(false, Ordering::SeqCst);
     observer::reset();
+    crate::supervisor::reset_trees();
     if let Some(handle) = previous.deadline_timer {
         remove_deadline_timer(handle);
     }

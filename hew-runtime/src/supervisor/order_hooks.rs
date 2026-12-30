@@ -21,6 +21,9 @@ pub(crate) enum Point {
     /// A set member's `init` returned; its start is about to ask for
     /// publication.
     MemberBuilt,
+    /// This supervisor's tree admitted a set member that has yet to be told its
+    /// place.
+    MemberAdmitted,
     /// The last pin of this closing supervisor was released; the edge that
     /// says so is not yet raised.
     PinsDrained,

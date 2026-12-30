@@ -140,11 +140,6 @@ impl NativeInvocation {
         self.cancellation.cancel(reason);
     }
 
-    /// Cancels this invocation alone, also after it has gone.
-    pub(super) fn cancellation(&self) -> Arc<coro_state::RetainedCancellation> {
-        Arc::clone(&self.cancellation)
-    }
-
     /// Enable the constructed child's first turn: its supervisor has
     /// adopted it, or refused it and is about to stop it.
     pub(super) fn release_member(&self) {
@@ -712,6 +707,39 @@ pub(crate) unsafe fn native_spawn_for_test(
     child_count: usize,
     fault: *mut *mut HewFault,
 ) -> HewLocalPidId {
+    // SAFETY: forwarded from this function's contract.
+    unsafe {
+        native_spawn_in_for_test(
+            false,
+            strategy,
+            max_restarts,
+            window_ns,
+            config,
+            config_drop,
+            children,
+            child_count,
+            fault,
+        )
+    }
+}
+
+/// [`native_spawn_for_test`], in the role under construction when `nested`.
+#[cfg(test)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "it takes what the native constructor takes"
+)]
+pub(crate) unsafe fn native_spawn_in_for_test(
+    nested: bool,
+    strategy: c_int,
+    max_restarts: i64,
+    window_ns: i64,
+    config: *mut c_void,
+    config_drop: Option<unsafe extern "C" fn(*mut c_void)>,
+    children: *const HewNativeChildSpec,
+    child_count: usize,
+    fault: *mut *mut HewFault,
+) -> HewLocalPidId {
     // SAFETY: The fixture transfers config and retains its descriptors; this test host serializes the complete operation.
     unsafe {
         let (ready, waker) = crate::wake::blocking::Readiness::new();
@@ -728,7 +756,7 @@ pub(crate) unsafe fn native_spawn_for_test(
             waker.descriptor(),
             ptr::null(),
             ptr::null(),
-            0,
+            c_int::from(nested),
         );
         while hew_supervisor_native_spawn_poll(op, 0) == 0 {
             ready.wait();

@@ -362,7 +362,6 @@ pub fn reset_process_exit_status() {
     AUTHORITY.reset();
     OUTCOME.reset();
     LABELS.lock_or_recover().clear();
-    crate::supervisor::reset_trees();
 }
 
 /// C ABI: the process exit status of a `main` that returned zero.

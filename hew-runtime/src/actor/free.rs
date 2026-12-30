@@ -206,6 +206,9 @@ pub(crate) unsafe fn reclaim_retired_actor(actor: *mut HewActor) {
     if crate::actor_balance::take_selftest_free_omission() {
         return;
     }
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    // SAFETY: the caller owns the live allocation.
+    run_free_progress_hook(unsafe { (*actor).id }, FreeProgress::Finalizing);
     // Retirement prevented new pins and every admitted one has dropped, so no
     // relationship operation can reinsert this identity after the scrub.
     // SAFETY: the allocation is untracked and unreferenced.
@@ -2551,6 +2554,7 @@ pub(crate) unsafe fn publish_supervised_crash_ruling(actor: *mut HewActor) {
     // SAFETY: forwarded from this function's contract.
     if let Some(seat) = unsafe { &*actor }
         .native_completion()
+        .filter(|completion| !completion.arrivals.detached())
         .and_then(|completion| completion.seat.get())
     {
         seat.crashed();

@@ -152,6 +152,8 @@ struct Sup {
     /// The next child its construction starts; none once that is over.
     building: Option<usize>,
     failed: bool,
+    /// It failed because an `init` below it faulted.
+    faulted: bool,
     asked: Option<Request>,
     reported: bool,
 }
@@ -199,6 +201,10 @@ struct World {
     built: BTreeMap<(NodeId, RoleIx), u64>,
     asked_roles: BTreeSet<(NodeId, RoleIx, Request)>,
     asked_nodes: BTreeSet<(NodeId, Request)>,
+    /// Requests, by the path of their role, that wait for an incarnation.
+    owed: BTreeSet<Vec<usize>>,
+    /// Roles that failed or were asked to end and have not come back.
+    failing: BTreeSet<(NodeId, RoleIx)>,
     /// The roles of nested supervisors that gave up, or were asked to end by
     /// their own handle.
     ended_nested: BTreeSet<(NodeId, RoleIx)>,
@@ -224,7 +230,7 @@ fn ix(role: usize) -> RoleIx {
     RoleIx(role as u64)
 }
 
-fn at(role: RoleIx) -> usize {
+fn role_index(role: RoleIx) -> usize {
     usize::try_from(role.0).expect("a small tree")
 }
 
@@ -235,8 +241,25 @@ impl Case {
         })
     }
 
+    /// Every role a program can name at any time: a started member's only once
+    /// its start returned, so those are left to their own handles.
+    fn paths(&self) -> Vec<Vec<usize>> {
+        fn below(shape: &Shape, path: &[usize], all: &mut Vec<Vec<usize>>) {
+            for (at, child) in shape.children.iter().enumerate().filter(|c| !c.1.later) {
+                let path = [path, &[at]].concat();
+                if let Some(nested) = &child.nested {
+                    below(nested, &path, all);
+                }
+                all.push(path);
+            }
+        }
+        let mut all = Vec::new();
+        below(&self.shape, &[], &mut all);
+        all
+    }
+
     fn child(&self, world: &World, node: NodeId, role: RoleIx) -> &Child {
-        &self.shape_at(&world.sups[&node].path).children[at(role)]
+        &self.shape_at(&world.sups[&node].path).children[role_index(role)]
     }
 }
 
@@ -256,6 +279,8 @@ impl World {
             built: BTreeMap::new(),
             asked_roles: BTreeSet::new(),
             asked_nodes: BTreeSet::new(),
+            owed: BTreeSet::new(),
+            failing: BTreeSet::new(),
             asked_sups: BTreeSet::new(),
             ended_nested: BTreeSet::new(),
             gave_up: BTreeSet::new(),
@@ -288,6 +313,7 @@ impl World {
                 parent,
                 building: Some(0),
                 failed: false,
+                faulted: false,
                 asked: None,
                 reported: parent.is_none(),
             },
@@ -337,6 +363,7 @@ impl World {
                 actor,
                 request,
             } => {
+                self.delivered(node, role, request);
                 self.check_stop_order(case, node, role);
                 if let Some(actor) = self.actors.get_mut(&actor) {
                     actor.asked = actor.asked.max(Some(request));
@@ -348,6 +375,11 @@ impl World {
                 }
             }
             Command::EndNode { node, request, .. } => {
+                if let Some((parent, role)) = self.sups.get(&node).and_then(|sup| sup.parent) {
+                    if self.delivered(parent, role, request) {
+                        self.asked_sups.insert(node);
+                    }
+                }
                 if let Some(sup) = self.sups.get_mut(&node) {
                     sup.asked = sup.asked.max(Some(request));
                 }
@@ -397,9 +429,25 @@ impl World {
             Command::Escalated { node, .. } => {
                 assert!(self.gave_up.insert(node), "gives up twice");
                 self.ended_nested.extend(self.sups[&node].parent);
+                self.failing.extend(self.sups[&node].parent);
             }
             Command::Spent { .. } | Command::Restarting { .. } | Command::Exhausted { .. } => {}
         }
+    }
+
+    /// An incarnation of `role` is asked to end. True when a request had been
+    /// waiting for it.
+    fn delivered(&mut self, node: NodeId, role: RoleIx, request: Request) -> bool {
+        let mut path = self.sups[&node].path.clone();
+        path.push(role_index(role));
+        let roles: Vec<_> = path.iter().copied().map(ix).collect();
+        // One that ends for another reason leaves the request waiting.
+        let owed = !self.forest.holds_request_for(ROOT, &roles) && self.owed.remove(&path);
+        if owed {
+            self.asked_roles.insert((node, role, request));
+            self.failing.insert((node, role));
+        }
+        owed
     }
 
     /// Whether the strategy restarts `role` for `failed`, a role that ended. A
@@ -440,10 +488,11 @@ impl World {
             .role(node, role)
             .is_some_and(|slot| slot.state == State::Taken);
         if by_restart && !self.is_ending(node) {
-            assert!(
-                self.is_in_a_group(case, node, role),
-                "stops a role that its strategy leaves alone"
-            );
+            let named = self
+                .failing
+                .iter()
+                .any(|(at, failed)| *at == node && self.follows(case, node, role, *failed));
+            assert!(named, "stops {role:?}, which no failed role takes with it");
             for later in taken.iter().filter(|later| **later > role) {
                 assert!(
                     !self.occupied(node, *later),
@@ -598,7 +647,13 @@ impl World {
             assert!(state.end.is_none(), "{node:?} never finishes ending");
             assert!(!state.held, "a stop of {node:?} waits for ever");
             for (role, slot) in &state.roles {
-                assert!(slot.held.is_none(), "a request waits for ever");
+                let waits = slot.held.is_some() || !slot.passed.is_empty();
+                // One below a role that waits out its delay waits with it.
+                let delayed = forest.ruling(*node, *role) == Ruling::Returning { delayed: true };
+                assert!(
+                    !waits || delayed && slot.held.is_none(),
+                    "a request waits for ever"
+                );
                 match forest.ruling(*node, *role) {
                     Ruling::Returning { delayed } => {
                         assert!(delayed, "{node:?} {role:?} returns for ever");
@@ -668,26 +723,43 @@ impl World {
         node: NodeId,
         role: RoleIx,
         occupant: Option<Occupant>,
+        faulted: bool,
     ) {
         // The construction this child belongs to.
-        let build = self
+        let running = self
             .builds
             .iter()
             .position(|build| (build.node, build.role) == (node, role));
-        if let Some(at) = build {
-            let build = self.builds.remove(at);
+        if let Some(at) = running {
+            let recovery = self.builds.remove(at).recovery;
+            let built = match occupant {
+                Some(occupant) => {
+                    let crashed = match occupant {
+                        Occupant::Actor(id) => self.actors[&id].crashed.is_some(),
+                        Occupant::Supervisor(child) => self.gave_up.contains(&child),
+                    };
+                    if !crashed {
+                        self.failing.remove(&(node, role));
+                    }
+                    Built::Up(occupant)
+                }
+                None if faulted => Built::Faulted(Some(self.raise(node, role, true))),
+                None => Built::Nothing,
+            };
             self.event(
                 case,
                 Event::Built {
-                    recovery: build.recovery,
+                    recovery,
+                    node,
                     role,
-                    occupant,
+                    built,
                 },
             );
             return;
         }
         let Some(occupant) = occupant else {
             // A first construction fails as a whole.
+            self.sups.get_mut(&node).unwrap().faulted |= faulted;
             self.fail_construction(case, node);
             return;
         };
@@ -701,6 +773,25 @@ impl World {
         );
         let next = self.sups[&node].building.map(|at| at + 1);
         self.sups.get_mut(&node).unwrap().building = next;
+    }
+
+    /// Open the record of a crash of `role`, in its `init` or later.
+    fn raise(&mut self, node: NodeId, role: RoleIx, in_init: bool) -> FaultId {
+        let fault = FaultId(NonZeroU64::new(self.id()).unwrap());
+        let raised = Raised {
+            path: self.path_of(node, role),
+            // No hook answers for a fault in `init`.
+            answer: in_init.then_some(Answer::Restart),
+            undisturbed: !self.disturbed
+                && self.asked_nodes.is_empty()
+                && self.asked_roles.is_empty()
+                && self.owed.is_empty(),
+            started: self.sups[&node].building.is_none(),
+            outcome: None,
+        };
+        self.raised.insert(fault, raised);
+        self.failing.insert((node, role));
+        fault
     }
 
     fn fail_construction(&mut self, case: &Case, node: NodeId) {
@@ -795,7 +886,7 @@ impl World {
             let declared = self
                 .sups
                 .get(&node)
-                .map(|sup| case.shape_at(&sup.path).children[at(role)].declared(role));
+                .map(|sup| case.shape_at(&sup.path).children[role_index(role)].declared(role));
             // A supervisor that has ended answers without looking further.
             let declared = declared.unwrap_or_else(|| actor(Temporary).declared(role));
             let mut asked = self.clone();
@@ -871,6 +962,7 @@ impl World {
                     w.left.role_requests.remove(at);
                     w.disturbed |= request == Request::Terminate;
                     w.asked_roles.insert((node, role, request));
+                    w.failing.insert((node, role));
                     w.actors.get_mut(&id).unwrap().asked = Some(request);
                     w.event(
                         case,
@@ -934,17 +1026,7 @@ impl World {
             if self.left.crashes > 0 {
                 step(false, format!("actor {id} crashes"), &|w| {
                     w.left.crashes -= 1;
-                    let fault = FaultId(NonZeroU64::new(w.id()).unwrap());
-                    let raised = Raised {
-                        path: w.path_of(node, role),
-                        answer: None,
-                        undisturbed: !w.disturbed
-                            && w.asked_nodes.is_empty()
-                            && w.asked_roles.is_empty(),
-                        started: w.sups[&node].building.is_none(),
-                        outcome: None,
-                    };
-                    w.raised.insert(fault, raised);
+                    let fault = w.raise(node, role, false);
                     w.actors.get_mut(&id).unwrap().crashed = Some(fault);
                     w.event(
                         case,
@@ -991,12 +1073,16 @@ impl World {
                     step(true, format!("{node:?} is constructed"), &|w| {
                         w.sups.get_mut(&node).unwrap().building = None;
                         w.event(case, Event::Started { node });
-                        if let Some((parent, role)) = w.sups[&node].parent {
-                            w.report(None, Some(node));
-                            w.finish_child(case, parent, role, Some(Occupant::Supervisor(node)));
-                        }
                     });
                 }
+            } else if !sup.reported && !sup.failed {
+                // Its parent hears of it only now; until then its end waits.
+                step(true, format!("{node:?} is reported"), &|w| {
+                    let (parent, role) = w.sups[&node].parent.expect("a root is reported");
+                    w.report(None, Some(node));
+                    let occupant = Some(Occupant::Supervisor(node));
+                    w.finish_child(case, parent, role, occupant, false);
+                });
             } else if self.is_ending(node) && !busy {
                 step(true, format!("{node:?} ends"), &|w| {
                     let sup = w.sups.remove(&node).unwrap();
@@ -1015,7 +1101,7 @@ impl World {
                         },
                     );
                     if !sup.reported {
-                        w.finish_child(case, parent, role, None);
+                        w.finish_child(case, parent, role, None, sup.faulted);
                     }
                 });
             }
@@ -1038,7 +1124,7 @@ impl World {
                 &|w| {
                     let child = NodeId(w.id());
                     let mut path = w.sups[&node].path.clone();
-                    path.push(at(role));
+                    path.push(role_index(role));
                     if let Some(build) = w
                         .builds
                         .iter_mut()
@@ -1060,7 +1146,7 @@ impl World {
         if let Some(id) = early {
             step(true, format!("actor {id} is reported"), &|w| {
                 w.report(Some(id), None);
-                w.finish_child(case, node, role, Some(Occupant::Actor(id)));
+                w.finish_child(case, node, role, Some(Occupant::Actor(id)), false);
             });
             return;
         }
@@ -1085,65 +1171,136 @@ impl World {
         if rebuild && self.left.failures > 0 {
             step(false, format!("{node:?} {role:?} fails in init"), &|w| {
                 w.left.failures -= 1;
-                w.finish_child(case, node, role, None);
+                w.finish_child(case, node, role, None, true);
             });
         }
     }
 
-    /// A program can name a supervisor once its construction returned.
+    /// A program can name a supervisor once its construction returned and its
+    /// parent took it in.
     fn started(&self, node: NodeId) -> bool {
         std::iter::successors(Some(node), |at| Some(self.sups.get(at)?.parent?.0)).all(|at| {
             self.sups
                 .get(&at)
-                .is_some_and(|s| s.building.is_none() && !s.failed)
+                .is_some_and(|s| s.building.is_none() && s.reported)
         })
+    }
+
+    fn child_of(&self, node: NodeId, role: RoleIx) -> Option<NodeId> {
+        let of = |sup: &(&NodeId, &Sup)| sup.1.parent == Some((node, role));
+        self.sups.iter().find(of).map(|(id, _)| *id)
+    }
+
+    /// The program asks for the end of the role at `path`, whichever
+    /// incarnation of its supervisors stands now.
+    fn request_role(&mut self, case: &Case, from: NodeId, path: &[usize], request: Request) {
+        let (last, above) = path.split_last().expect("a role has a path");
+        let mut node = from;
+        // What the first supervisor on the way that is not up answers with.
+        let mut missing = None;
+        let mut path_done = 0;
+        for hop in above {
+            let up = self.child_of(node, ix(*hop));
+            match (self.forest.ruling(node, ix(*hop)), up) {
+                (Ruling::Live, Some(child)) => {
+                    node = child;
+                    path_done += 1;
+                }
+                (ruling, _) => {
+                    missing = Some(ruling);
+                    break;
+                }
+            }
+        }
+        let role = ix(*last);
+        let roles: Vec<_> = path.iter().copied().map(ix).collect();
+        let event = Event::RequestRole {
+            node: from,
+            path: roles.clone(),
+            request,
+        };
+        if let Some(ruling) = missing {
+            // In a replacement under construction, a role that is gone, or
+            // that waits out its delay, is down already.
+            let mut at = Some(node);
+            let mut down = false;
+            for hop in &path[path_done..] {
+                let Some(on) = at.filter(|at| !self.forest.is_ending(*at)) else {
+                    break;
+                };
+                let own = self.forest.own_ruling(on, ix(*hop));
+                at = self.child_of(on, ix(*hop));
+                down |= own == Ruling::Gone
+                    || (at.is_none() && own == Ruling::Returning { delayed: true });
+            }
+            let returns = matches!(ruling, Ruling::Returning { .. }) && !down;
+            if returns {
+                self.owed.insert(path.to_vec());
+            }
+            self.event(case, event);
+            assert!(
+                !returns
+                    || !self.owed.contains(path)
+                    || self.forest.holds_request_for(ROOT, &roles),
+                "a request below a supervisor that returns is lost"
+            );
+            return;
+        }
+        self.asked_roles.insert((node, role, request));
+        self.failing.insert((node, role));
+        let of = |s: &(&NodeId, &Sup)| s.1.parent == Some((node, role));
+        let held: Vec<_> = self.sups.iter().filter(of).map(|(id, _)| *id).collect();
+        self.asked_sups.extend(held);
+        let cut = request == Request::Terminate
+            && !self.is_ending(node)
+            && self.forest.ruling(node, role) == Ruling::Live;
+        self.event(case, event);
+        if self.forest.holds_request_for(from, &roles) {
+            let mut path = path.to_vec();
+            path.splice(0..0, self.sups[&from].path.iter().copied());
+            self.owed.insert(path);
+        }
+        let actors = self.actors.values();
+        let asked = actors
+            .filter(|a| (a.node, a.role) == (node, role) && a.crashed.is_none())
+            .map(|a| a.asked)
+            .chain(
+                self.sups
+                    .values()
+                    .filter(|s| s.parent == Some((node, role)))
+                    .map(|s| s.asked),
+            )
+            .next();
+        assert!(
+            !cut || asked.is_none_or(|asked| asked == Some(request)),
+            "a terminate did not reach the role"
+        );
     }
 
     fn requests(&self, case: &Case, step: &mut Take<'_>) {
         for (at, request) in self.left.role_requests.iter().enumerate() {
-            for (node, sup) in self.sups.iter().filter(|(node, _)| self.started(**node)) {
-                for role in 0..case.shape_at(&sup.path).children.len() {
-                    let (node, role, request) = (*node, ix(role), *request);
-                    // A program names a member once its start returned.
-                    if !self.forest.nodes[&node].roles.contains_key(&role) {
-                        continue;
-                    }
-                    step(false, format!("{request:?} {node:?} {role:?}"), &|w| {
-                        w.left.role_requests.remove(at);
-                        w.disturbed |= request == Request::Terminate;
-                        w.asked_roles.insert((node, role, request));
-                        let held = w.sups.iter().filter(|s| s.1.parent == Some((node, role)));
-                        let held: Vec<_> = held.map(|(id, _)| *id).collect();
-                        w.asked_sups.extend(held);
-                        let cut = request == Request::Terminate
-                            && !w.is_ending(node)
-                            && w.forest.ruling(node, role) == Ruling::Live;
-                        w.event(
-                            case,
-                            Event::RequestRole {
-                                node,
-                                role,
-                                request,
-                            },
-                        );
-                        let asked = w
-                            .actors
-                            .values()
-                            .filter(|a| (a.node, a.role) == (node, role) && a.crashed.is_none())
-                            .map(|a| a.asked)
-                            .chain(
-                                w.sups
-                                    .values()
-                                    .filter(|s| s.parent == Some((node, role)))
-                                    .map(|s| s.asked),
-                            )
-                            .next();
-                        assert!(
-                            !cut || asked.is_none_or(|asked| asked == Some(request)),
-                            "a terminate did not reach the role"
-                        );
-                    });
-                }
+            if !self.started(ROOT) {
+                break;
+            }
+            let declared = case.paths().into_iter().map(|path| (ROOT, path));
+            // A member is named by the supervisor that started it.
+            let members = self.forest.nodes.iter().flat_map(|(node, state)| {
+                let shape = case.shape_at(&self.sups[node].path);
+                let member = |role: &&RoleIx| shape.children[role_index(**role)].later;
+                state
+                    .roles
+                    .keys()
+                    .filter(member)
+                    .map(|role| (*node, vec![role_index(*role)]))
+                    .collect::<Vec<_>>()
+            });
+            for (from, path) in declared.chain(members) {
+                let request = *request;
+                step(false, format!("{request:?} {from:?} {path:?}"), &|w| {
+                    w.left.role_requests.remove(at);
+                    w.disturbed |= request == Request::Terminate;
+                    w.request_role(case, from, &path, request);
+                });
             }
         }
         for (at, request) in self.left.node_requests.iter().enumerate() {
@@ -1154,6 +1311,7 @@ impl World {
                     w.disturbed |= request == Request::Terminate;
                     w.asked_nodes.insert((node, request));
                     w.asked_sups.insert(node);
+                    w.failing.extend(w.sups[&node].parent);
                     w.ended_nested.extend(w.sups[&node].parent);
                     // One a restart is about to replace passes the request on.
                     let cut = request == Request::Terminate
@@ -1495,6 +1653,69 @@ fn a_restart_counts_until_its_window_has_passed() {
             "{}",
             case.name
         );
+    }
+}
+
+/// A restart counts against a failure only when one window holds both. A slow
+/// crash hook can answer for a failure after a later one was restarted.
+#[test]
+fn a_later_restart_counts_only_within_the_window() {
+    for (later_crash, gives_up) in [(60, true), (61, false)] {
+        let case = Case {
+            name: format!("a later crash at {later_crash}"),
+            shape: tree(
+                Strategy::OneForOne,
+                1,
+                vec![actor(Permanent), actor(Permanent)],
+            ),
+            budget: Budget {
+                crashes: 2,
+                ..Budget::default()
+            },
+            answers: vec![Answer::Restart],
+        };
+        let mut world = settled(&case, World::new(&case));
+        let take = |world: World, name: &str| {
+            let step = world.steps(&case).into_iter().find(|step| step.0 == name);
+            step.unwrap_or_else(|| panic!("no step {name:?}")).2
+        };
+        let ids: Vec<_> = world.actors.keys().copied().collect();
+        world = take(world, &format!("actor {} crashes", ids[0]));
+        world.now = later_crash;
+        world = take(world, &format!("actor {} crashes", ids[1]));
+        world = take(world, &format!("actor {} ends, Restart", ids[1]));
+        for _ in 0..2 {
+            // The second child is built and reported before the first one ends.
+            let next = world
+                .steps(&case)
+                .into_iter()
+                .find(|step| step.1 && !step.0.contains(" ends"));
+            world = next.expect("the second child is rebuilt").2;
+        }
+        let end = settled(&case, world);
+        assert_eq!(end.failed_program, gives_up, "{}", case.name);
+    }
+}
+
+/// The delay of a `transient` child applies after `terminate` too (spec 5.4);
+/// a request that a `permanent` child returns from takes effect at once.
+#[test]
+fn a_terminated_transient_child_waits_out_its_delay() {
+    for (kind, waits) in [(Transient, true), (Permanent, false)] {
+        let case = Case {
+            name: format!("a delayed {kind:?} child is terminated"),
+            shape: tree(Strategy::OneForOne, 1, vec![delayed(actor(kind))]),
+            budget: Budget {
+                role_requests: vec![Request::Terminate],
+                ..Budget::default()
+            },
+            answers: vec![Answer::Restart],
+        };
+        let mut world = settled(&case, World::new(&case));
+        world.request_role(&case, ROOT, &[0], Request::Terminate);
+        let world = settled(&case, world);
+        assert_eq!(world.timers.len(), usize::from(waits), "{}", case.name);
+        assert_eq!(world.built.is_empty(), waits, "{}", case.name);
     }
 }
 

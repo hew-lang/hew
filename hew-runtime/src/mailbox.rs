@@ -4088,39 +4088,55 @@ pub(crate) unsafe fn mailbox_close_for_termination(mb: *mut HewMailbox) {
     std::sync::atomic::fence(Ordering::SeqCst);
 }
 
+/// The first half of a close: refuse later sends, without waking the senders
+/// that wait. A supervisor's tree does this under its lock, where nothing may
+/// be woken; the close that follows wakes them.
+///
+/// # Safety
+/// `mb` must be a valid mailbox pointer or null.
+pub(crate) unsafe fn mailbox_shut(mb: *mut HewMailbox, terminated: bool) {
+    // SAFETY: the caller keeps the mailbox live.
+    let Some(mb) = (unsafe { mb.as_ref() }) else {
+        return;
+    };
+    let cut = if terminated { ADMISSION_TERMINATED } else { 0 };
+    mb.admission
+        .fetch_or(ADMISSION_CLOSED | cut, Ordering::AcqRel);
+}
+
 unsafe fn close_mailbox(mb: *mut HewMailbox, flags: usize) {
     if mb.is_null() {
         return;
     }
     // SAFETY: Caller guarantees `mb` is valid.
     let mb = unsafe { &*mb };
-    if mb.admission.fetch_or(flags, Ordering::AcqRel) & ADMISSION_CLOSED == 0 {
-        let (blocked, native_wakers) = {
-            let mut waiters = mb.waiters.lock();
-            waiters.drain()
-        };
-        for waiter in blocked {
-            // SAFETY: draining transferred exclusive ownership of the unpublished node.
-            unsafe { hew_msg_node_free(waiter.node) };
-            // SAFETY: the drained waiter owns its retained slot ref; Error wakes
-            // the sender so it can continue across the now-stopped recipient.
-            unsafe { wake_blocked_sender(&waiter, ReadStatus::Error) };
-        }
-        for waker in native_wakers {
-            waker.wake();
-        }
-        // Blocking senders join `block_wait` while still owning the queue,
-        // recheck `closed`, release the queue, and atomically release
-        // `block_wait` in `Condvar::wait`. Joining that dedicated predicate
-        // mutex here prevents a one-shot close notification from passing the
-        // check-to-park seam without recursively acquiring `slow_path` from a
-        // coalesce key/drop callback. Always use the protocol: a sender may
-        // already be parked even if coalesce configuration changed afterward.
-        mb.notify_not_full_all();
-        // A role waiter can reuse its waker on the replacement mailbox.
-        // Retiring this mailbox's queued nodes must not wake it again.
-        mb.capacity_readiness().finish();
+    // One that was only shut, or closed before, may still have waiters.
+    mb.admission.fetch_or(flags, Ordering::AcqRel);
+    let (blocked, native_wakers) = {
+        let mut waiters = mb.waiters.lock();
+        waiters.drain()
+    };
+    for waiter in blocked {
+        // SAFETY: draining transferred exclusive ownership of the unpublished node.
+        unsafe { hew_msg_node_free(waiter.node) };
+        // SAFETY: the drained waiter owns its retained slot ref; Error wakes
+        // the sender so it can continue across the now-stopped recipient.
+        unsafe { wake_blocked_sender(&waiter, ReadStatus::Error) };
     }
+    for waker in native_wakers {
+        waker.wake();
+    }
+    // Blocking senders join `block_wait` while still owning the queue,
+    // recheck `closed`, release the queue, and atomically release
+    // `block_wait` in `Condvar::wait`. Joining that dedicated predicate
+    // mutex here prevents a one-shot close notification from passing the
+    // check-to-park seam without recursively acquiring `slow_path` from a
+    // coalesce key/drop callback. Always use the protocol: a sender may
+    // already be parked even if coalesce configuration changed afterward.
+    mb.notify_not_full_all();
+    // A role waiter can reuse its waker on the replacement mailbox.
+    // Retiring this mailbox's queued nodes must not wake it again.
+    mb.capacity_readiness().finish();
 }
 
 /// Returns `true` if the mailbox has been closed.

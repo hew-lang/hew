@@ -58,11 +58,30 @@ pub(crate) unsafe fn free_supervisor_resources(sup: *mut HewSupervisor) -> bool 
     };
     let mut complete = true;
     for role in nested {
-        let child = crate::lifetime::local_handles::pin_current_supervisor(role.token)
-            .map(|pin| pin.supervisor());
+        // Cleanup has closed every route, so the control names the child.
+        let child = crate::lifetime::local_handles::current_supervisor_control(role.token);
         if let Some(child) = child {
             // SAFETY: workers are joined, and only its parent owned the child.
-            complete &= unsafe { free_supervisor_resources(child) };
+            if !unsafe { free_supervisor_resources(child.supervisor()) } {
+                detach(child.completion());
+                complete = false;
+            }
+        }
+    }
+    // The final sweep ends the actors that are left. They must not look for
+    // the supervisor this frees.
+    {
+        // SAFETY: as above.
+        let roster = unsafe { &(*sup).roster }.lock_or_recover();
+        for completion in &roster.retiring_children {
+            detach(completion);
+        }
+        for &child in &roster.children {
+            // SAFETY: a pointer in a slot is live.
+            let child = unsafe { child.as_ref() };
+            if let Some(completion) = child.and_then(HewActor::native_completion) {
+                detach(completion);
+            }
         }
     }
     // Drop the Box — child spec Drop impls free names + init_state.
@@ -70,4 +89,15 @@ pub(crate) unsafe fn free_supervisor_resources(sup: *mut HewSupervisor) -> bool 
     drop(unsafe { Box::from_raw(sup) }); // ALLOCATOR-PAIRING: GlobalAlloc
     finish_supervisor_reclamation(&access);
     complete
+}
+
+/// Take a child away from the supervisor that is about to be freed. Workers
+/// have joined, so no other thread reads the child.
+fn detach(completion: &crate::actor_native::NativeActorCompletion) {
+    completion.arrivals.detach();
+    let token = completion.seat.get().map(|seat| seat.token);
+    if let Some(child) = token.and_then(crate::lifetime::live_actors::pin_actor) {
+        // SAFETY: the pin keeps the child live.
+        unsafe { (*child.as_ptr()).supervisor = ptr::null_mut() };
+    }
 }

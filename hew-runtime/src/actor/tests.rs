@@ -6886,7 +6886,7 @@ fn a_turn_that_ends_during_role_termination_runs_no_stop_hook() {
         // runs. Let the worker finish in that interval.
         // SAFETY: the fixture owns the actor throughout the request and turn.
         unsafe {
-            super::send::close_for_end(actor, crate::actor_native::EndCause::Terminate);
+            super::send::shut_for_end(actor, crate::actor_native::EndCause::Terminate);
             finish_turn_after_admission_closes(actor);
         }
     });
@@ -8152,29 +8152,8 @@ fn held_pointer_send_keeps_a_crashing_supervised_child_until_its_wake() {
         send_entered.wait();
 
         // The child finishes its first turn, drains the crash message without
-        // the sender's wake, crashes, and its supervisor frees it.
+        // the sender's wake and crashes; a replacement takes its role.
         gate_release.wait();
-        let first = progress
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the supervisor must free the crashed child");
-
-        // The sender finishes its wake. With the pin the child is still
-        // allocated; without it the wake reads freed memory, which ASan
-        // reports, and the assertion below fails either way.
-        send_release.wait();
-        sender.join().expect("sender thread");
-        assert_eq!(
-            first,
-            FreeProgress::WaitingForReferences,
-            "the free must wait for the sender still inside its send"
-        );
-        free_release.send(()).expect("free waits for release");
-        assert_eq!(
-            progress.recv_timeout(std::time::Duration::from_secs(10)),
-            Ok(FreeProgress::Finalizing),
-            "the free must finish once the sender has returned"
-        );
-        // The replacement fills the role the crashed child left.
         loop {
             let now = crate::supervisor::hew_supervisor_child_get(sup, 0);
             if !now.handle.is_null() && now.handle != child {
@@ -8182,6 +8161,21 @@ fn held_pointer_send_keeps_a_crashing_supervised_child_until_its_wake() {
             }
             std::thread::yield_now();
         }
+        assert_eq!(
+            progress.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty),
+            "nothing may free the child while the sender is inside its send"
+        );
+
+        // The sender finishes its wake and lets go, which frees the child.
+        send_release.wait();
+        sender.join().expect("sender thread");
+        assert_eq!(
+            progress.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(FreeProgress::Finalizing),
+            "the child must be freed once the sender has returned"
+        );
+        drop(free_release);
         drop(free_hook);
         drop(send_hook);
         crate::supervisor::hew_supervisor_stop(sup);

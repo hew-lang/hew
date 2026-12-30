@@ -1006,6 +1006,8 @@ mod child_stop;
 mod crash;
 mod declaration;
 mod executor;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod executor_tests;
 mod lifecycle;
 mod member;
 #[cfg(all(test, not(target_arch = "wasm32")))]

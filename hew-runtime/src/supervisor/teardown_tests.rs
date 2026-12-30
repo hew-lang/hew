@@ -755,7 +755,7 @@ fn local_pid_child_get_returns_token_and_rejects_retired_supervisor() {
     }
 }
 
-unsafe fn bounded_child() -> *mut HewActor {
+pub(super) unsafe fn bounded_child() -> *mut HewActor {
     // SAFETY: the options are live for the call and name no state.
     unsafe {
         let opts = actor::HewActorOpts {

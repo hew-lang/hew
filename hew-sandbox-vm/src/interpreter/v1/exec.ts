@@ -550,9 +550,6 @@ interface SupervisorInstance {
   /// The fault whose ruling answers this subtree once it stops by
   /// escalating, or by a parent's group restart that brings it back.
   handedTo?: number;
-  /// Its parent's ruling took the subtree out of its slot to stop it, so a
-  /// crash in it names its role from here down (matching native).
-  detached?: boolean;
   /// A stop of this top-level supervisor waiting for the restart it met.
   stopHeld?: boolean;
   /// The program's end cancelled the restart construction under way.
@@ -10068,7 +10065,7 @@ class ExecutorV1 {
       for (
         let owner: SupervisorInstance | undefined = actor.supervisor.owner;
         owner;
-        owner = owner.detached ? undefined : this.parentOf(owner)?.owner
+        owner = this.parentOf(owner)?.owner
       )
         path = `${this.supervisorLabel(owner)}/${path}`;
       text += `hew:   supervised as ${path}\n`;
@@ -11842,7 +11839,6 @@ class ExecutorV1 {
       else if (child?.kind === "supervisor") {
         const nested = this.supervisorFor(child);
         nested.groupStop ??= group;
-        nested.detached = true;
         // A subtree the group stops is the group's to answer, whether it
         // brings the subtree back or leaves it down (matching native).
         const first = failures[0]?.debts[0];
@@ -12037,13 +12033,6 @@ class ExecutorV1 {
       const returns =
         restarts &&
         (charged || (!gaveUp && this.budgetAllows(parent.owner, parent.child)));
-      // A parent that restarts the subtree, or leaves a temporary one down,
-      // takes it out of its slot before stopping it (matching native).
-      if (
-        !declinedByRequest(state) &&
-        (returns || state.declaration.spec.restart === "temporary")
-      )
-        owner.detached = true;
       // Giving up is the nested role's own fault, not a requested stop: its
       // restart kind rules it as a crash (matching native).
       this.rule(parent.owner, parent.child, {

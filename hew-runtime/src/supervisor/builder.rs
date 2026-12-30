@@ -5,8 +5,9 @@
     reason = "supervision shares one private contract"
 )]
 use super::*;
-use crate::lifetime::local_handles::HewLocalPidId;
-use crate::supervision::{Event, RecoveryId, RoleIx};
+use crate::exit_status::open_supervised_fault;
+use crate::lifetime::local_handles::{HewLocalPidId, SupervisorControl};
+use crate::supervision::{Built, Event, FaultId, RecoveryId, RoleIx};
 use std::collections::VecDeque;
 
 /// One replacement a restart waits for.
@@ -23,7 +24,6 @@ struct Plan {
 }
 
 struct Active {
-    wanted: Wanted,
     berth: Berth,
     invocation: Box<native::NativeInvocation>,
     _replay: Option<Arc<member::MemberConfig>>,
@@ -80,19 +80,19 @@ impl Builder {
     }
 
     /// Nothing waits for `role` in `recovery` any more: it leaves the queue,
-    /// or its `init` is cancelled. The tree has already forgotten the build,
-    /// so a turn that has yet to register its invocation finds that out from
-    /// the tree and cancels it itself.
-    pub(super) fn cancel(&self, recovery: RecoveryId, role: RoleIx) {
+    /// or its `init` is cancelled, also while a worker runs it. The tree has
+    /// already forgotten the build, so a turn that has yet to register its
+    /// invocation finds that out from the tree and cancels it itself.
+    pub(super) fn cancel(&self, control: &SupervisorControl, recovery: RecoveryId, role: RoleIx) {
         let wanted = (recovery, role);
         let cancellation = {
             let mut state = self.state.lock_or_recover();
             state.queue.retain(|queued| *queued != wanted);
-            state
-                .active
-                .as_ref()
-                .filter(|active| active.wanted == wanted)
-                .map(|active| active.invocation.cancellation())
+            // The build stays current until its invocation has unregistered,
+            // so what is registered is its own.
+            (state.current == Some(wanted))
+                .then(|| control.construction().clone())
+                .flatten()
         };
         if let Some(cancellation) = cancellation {
             cancellation.cancel(crate::fault::HEW_FAULT_CANCELLED);
@@ -250,12 +250,11 @@ pub(super) fn turn(sup: &HewSupervisor) -> bool {
         // keeps its config.
         let Some(built) = (unsafe { active.invocation.poll(None) }) else {
             sup.builder.state.lock_or_recover().active = Some(active);
-            // The tree may have dropped the build while this turn held it.
-            sup.cancel_unwanted_build();
             return false;
         };
-        sup.builder.state.lock_or_recover().current = None;
-        finish(sup, *active, built);
+        let wanted = sup.builder.state.lock_or_recover().current.take();
+        let wanted = wanted.expect("a build is current until it has finished");
+        finish(sup, wanted, *active, built);
     }
 }
 
@@ -284,8 +283,9 @@ fn begin(sup: &HewSupervisor) -> Begun {
         sup.builder.state.lock_or_recover().current = None;
         sup.book.tree.report(Event::Built {
             recovery,
+            node: sup.book.node,
             role,
-            occupant: None,
+            built: Built::Nothing,
         });
         return Begun::Refused;
     };
@@ -307,7 +307,6 @@ fn begin(sup: &HewSupervisor) -> Begun {
         invocation.cancel(crate::fault::HEW_FAULT_CANCELLED);
     }
     Begun::Building(Box::new(Active {
-        wanted,
         berth,
         invocation,
         _replay: plan.replay,
@@ -316,11 +315,11 @@ fn begin(sup: &HewSupervisor) -> Begun {
 
 fn finish(
     sup: &HewSupervisor,
+    (recovery, role): Wanted,
     active: Active,
     built: Result<HewLocalPidId, *mut crate::fault::HewFault>,
 ) {
     let Active {
-        wanted: (recovery, role),
         berth,
         invocation,
         _replay: replay,
@@ -329,8 +328,9 @@ fn finish(
         Ok(token) => {
             let orders = declaration::install(sup, berth, token, |occupant| Event::Built {
                 recovery,
+                node: sup.book.node,
                 role,
-                occupant: Some(occupant),
+                built: Built::Up(occupant),
             });
             invocation.release_member();
             orders.carry_out();
@@ -341,14 +341,22 @@ fn finish(
             let fault = unsafe { Box::from_raw(fault) };
             // A cancelled construction did not fail. One that failed on its
             // own is a crash of the role (spec 5.5), which nothing else tells.
-            if sup.book.tree.read(|forest| forest.builds(recovery, role)) {
+            let built = if sup.book.tree.read(|forest| forest.builds(recovery, role)) {
                 fault.report_unreported();
-            }
+                let record = open_supervised_fault(lifecycle::role_label(
+                    ptr::from_ref(sup).cast_mut(),
+                    berth.slot,
+                ));
+                Built::Faulted(FaultId::new(record.as_raw()))
+            } else {
+                Built::Nothing
+            };
             drop(fault);
             sup.book.tree.report(Event::Built {
                 recovery,
+                node: sup.book.node,
                 role,
-                occupant: None,
+                built,
             });
         }
     }
@@ -384,21 +392,5 @@ impl HewSupervisor {
             stop_ns: nested.spec.stop_ns,
             replay: None,
         })
-    }
-
-    /// Cancel the suspended build the tree no longer waits for.
-    fn cancel_unwanted_build(&self) {
-        let wanted = self
-            .builder
-            .state
-            .lock_or_recover()
-            .active
-            .as_ref()
-            .map(|active| active.wanted);
-        if let Some((recovery, role)) = wanted {
-            if !self.book.tree.read(|forest| forest.builds(recovery, role)) {
-                self.builder.cancel(recovery, role);
-            }
-        }
     }
 }

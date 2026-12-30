@@ -69,12 +69,28 @@ impl Forest {
     }
 
     /// Whether a request to end `role` waits for a restart to settle.
-    pub(crate) fn holds_request(&self, node: NodeId, role: RoleIx) -> bool {
+    fn holds_request(&self, node: NodeId, role: RoleIx) -> bool {
         self.role(node, role).is_some_and(|slot| {
             slot.held.is_some()
                 || matches!(slot.occupant, Some(Occupant::Supervisor(child))
                     if self.nodes.get(&child).is_some_and(|child| child.held))
         })
+    }
+
+    /// Whether a request for the role that `path` reaches from `node` waits
+    /// for an incarnation that returns.
+    pub(crate) fn holds_request_for(&self, node: NodeId, path: &[RoleIx]) -> bool {
+        match path {
+            [] => false,
+            [role] => self.holds_request(node, *role),
+            [role, below @ ..] => {
+                self.role(node, *role)
+                    .is_some_and(|slot| slot.passed.contains_key(below))
+                    || self
+                        .next_holder(node, *role)
+                        .is_some_and(|child| self.holds_request_for(child, below))
+            }
+        }
     }
 
     /// Whether `role` holds `occupant`.

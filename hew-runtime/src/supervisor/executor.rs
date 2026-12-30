@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::sync::atomic::{fence, Ordering};
 use std::sync::Arc;
 
 use super::tree::{token_of, Tree};
@@ -91,8 +92,20 @@ pub(super) fn end_cause(actor: &ActorPin, request: Request) -> EndCause {
     }
 }
 
+/// End `actor`, whose cause the tree recorded as it decided this. One without
+/// a seat is being installed: only its installer knows the role's `stop:`
+/// clause, and it finds the cause and carries out this end itself.
 fn end_actor(actor: u64, request: Request) {
-    if let Some(pin) = pin_actor(token_of(actor)) {
+    let Some(pin) = pin_actor(token_of(actor)) else {
+        return;
+    };
+    // Pairs with the installer's, between the seat and the cause.
+    fence(Ordering::SeqCst);
+    let seated = pin
+        .actor()
+        .native_completion()
+        .is_some_and(|completion| completion.seat.get().is_some());
+    if seated {
         // SAFETY: the pin keeps the incarnation live.
         unsafe { crate::actor::begin_end(pin.as_ptr(), end_cause(&pin, request)) };
     }
@@ -110,7 +123,8 @@ fn trace(supervisor: *mut HewSupervisor, span: i32, value: i32) {
 fn execute(tree: &Arc<Tree>, command: &Command) {
     match *command {
         Command::EndActor { actor, request, .. } => end_actor(actor, request),
-        Command::DiscardActor { actor } => end_actor(actor, Request::Stop),
+        // It never ran, so it has nothing to stop gracefully (spec 5.3).
+        Command::DiscardActor { actor } => end_actor(actor, Request::Terminate),
         Command::EndNode {
             node,
             request,
@@ -140,7 +154,7 @@ fn execute(tree: &Arc<Tree>, command: &Command) {
             // A closed supervisor's teardown cancels what it constructs.
             if let Some(pin) = pin(node) {
                 // SAFETY: as above.
-                unsafe { &(*pin.supervisor()).builder }.cancel(recovery, role);
+                unsafe { &(*pin.supervisor()).builder }.cancel(&pin.control(), recovery, role);
             }
         }
         Command::Arm {

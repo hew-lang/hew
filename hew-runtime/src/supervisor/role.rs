@@ -247,19 +247,21 @@ pub(crate) fn current_actor_role_identity(
 /// request is addressed to the role, not to whichever incarnation holds it
 /// now. A running role ends now; a role on its way back holds the request for
 /// the incarnation that returns; a role waiting out a delay settles it at
-/// once; a gone role, or one whose owner above is ending or being replaced,
-/// takes nothing.
+/// once; a role below a supervisor that is being replaced waits for the one
+/// that returns; a gone role, or one whose owner above is ending, takes
+/// nothing.
 pub(crate) fn role_request(
     owner: crate::lifetime::local_handles::HewLocalPidId,
     slot: Slot,
     request: crate::supervision::Request,
 ) {
     if let Ok(view) = read_role(owner, slot, None) {
+        let (node, path) = view.address;
         view.book
             .tree
             .report(crate::supervision::Event::RequestRole {
-                node: view.book.node,
-                role: view.role,
+                node,
+                path,
                 request,
             });
     }

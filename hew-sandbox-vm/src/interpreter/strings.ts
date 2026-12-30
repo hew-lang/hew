@@ -65,8 +65,21 @@ export class IndexedString {
   prepareGrowth?: (capacity: number, detached: boolean) => void;
   private storage: StringStorage | null;
 
-  private constructor(storage: StringStorage) {
+  private constructor(
+    storage: StringStorage,
+    private readonly plain = false,
+  ) {
     this.storage = storage;
+  }
+
+  /** A `char` is a plain value: its copies are this one, and none of them
+   * releases it. */
+  static fromChar(text: string): IndexedString {
+    const code = text.charCodeAt(0);
+    return new IndexedString(
+      code < 0x80 ? IMMORTAL_ASCII[code]! : IndexedString.literal(text).live(),
+      true,
+    );
   }
 
   static fromText(text: string): IndexedString {
@@ -122,6 +135,7 @@ export class IndexedString {
   }
 
   clone(): IndexedString {
+    if (this.plain) return this;
     const storage = this.live();
     if (!storage.immortal) storage.owners++;
     return new IndexedString(storage);
@@ -140,7 +154,7 @@ export class IndexedString {
   }
 
   release(): void {
-    if (this.storage) {
+    if (this.storage && !this.plain) {
       if (!this.storage.immortal) this.storage.owners--;
       this.storage = null;
     }
@@ -370,6 +384,10 @@ const IMMORTAL_ASCII: StringStorage[] = Array.from({ length: 128 }, (_, b) => ({
   owners: 2,
   immortal: true,
 }));
+
+export function charValue(value: string): IndexedString {
+  return IndexedString.fromChar(value);
+}
 
 export function stringValue(value: string): IndexedString {
   return IndexedString.fromText(value);

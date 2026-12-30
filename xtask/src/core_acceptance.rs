@@ -2098,13 +2098,14 @@ fn diagnostics_match(
     Err(format!("missing={missing:?} extra={extra:?}"))
 }
 
+/// Long enough for a sanitizer report with its allocation stacks.
+const OUTPUT_LIMIT: usize = 16_000;
+
 fn summarise(text: &str) -> String {
     if text.is_empty() {
         String::new()
     } else {
-        // A sanitizer report with its allocation stacks fits.
-        let limit = 16_000;
-        let mut end = text.len().min(limit);
+        let mut end = text.len().min(OUTPUT_LIMIT);
         while !text.is_char_boundary(end) {
             end -= 1;
         }
@@ -2686,8 +2687,11 @@ exit 1
 
     #[test]
     fn unicode_output_summary_never_slices_a_character() {
-        let text = format!("{}étail", "x".repeat(1_999));
-        assert_eq!(summarise(&text), format!(" output={:?}", "x".repeat(1_999)));
+        let kept = "x".repeat(OUTPUT_LIMIT - 1);
+        assert_eq!(
+            summarise(&format!("{kept}étail")),
+            format!(" output={kept:?}")
+        );
     }
 
     fn write_case(dir: &Path, file_name: &str, id: &str) {

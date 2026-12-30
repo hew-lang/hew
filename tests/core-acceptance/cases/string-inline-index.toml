@@ -1,6 +1,6 @@
 [[case]]
 id = "string-inline-index"
-intent = "Inline ASCII string character reads preserve empty text, multi-byte UTF-8, first/last/one-past-end/negative bounds and exact fault messages, strings mutating from ASCII to UTF-8 or empty mid-loop, and #[max_heap] actor accounting across threads, WASI and the sandbox VM."
+intent = "Reading a character by position gives the same value, fault or None for empty, ASCII and multi-byte text, while the text changes in a loop, and under a heap limit."
 source = "cases/string-inline-index.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60

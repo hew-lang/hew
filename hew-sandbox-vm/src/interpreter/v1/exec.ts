@@ -999,6 +999,10 @@ class ExecutorV1 {
   private ended = false;
   private shutdownDeadline: { at: number; within: bigint } | null = null;
   private readonly shutdownObservers = new Map<FrameContext, () => void>();
+  /// `main` learns of a shutdown request by itself: it has waited for one or
+  /// made it. Its new calls are then admitted until it returns. Any other
+  /// `main` ends at the first call the request refuses.
+  private mainTakesPart = false;
   /// A cut or a stall cancelled `main`.
   private mainCancelled = false;
   /// The first non-zero `shutdown(code:)`.
@@ -3321,6 +3325,7 @@ class ExecutorV1 {
               (code && code.kind !== "i64")
             )
               throw new Error("shutdown lost its checked arguments");
+            this.noteMainTakesPart(act.context);
             this.requestShutdown(
               within?.kind === "i64"
                 ? within.value < 0n
@@ -5644,6 +5649,7 @@ class ExecutorV1 {
           return;
         }
         if (term.detail.operation === "WaitForShutdown") {
+          this.noteMainTakesPart(act.context);
           const wake = this.park(act, term, () => {
             this.shutdownObservers.delete(act.context);
           });
@@ -8039,6 +8045,7 @@ class ExecutorV1 {
         const admit = () => {
           if (withdrawn) return;
           if (this.refusesRootCall(act.context, target!)) {
+            if (this.refusalEndsMain()) return;
             discard("actor stream admission is closed", "NodeNotRunning");
             return;
           }
@@ -8263,10 +8270,25 @@ class ExecutorV1 {
           if (wake) wake(() => this.completeShim(act, term, value));
           else this.completeShim(act, term, value);
         };
+        const park = () => {
+          wake ??= this.parkCall(act, term, (done) => {
+            withdrawn = true;
+            removeWait();
+            removeTimer?.();
+            this.closeValueAsync(
+              payload,
+              this.pipeFault(act),
+              done,
+              act.context.actor,
+              act.rcOwner,
+            );
+          });
+        };
         const submit = () => {
           if (withdrawn) return;
           if (this.refusesRootCall(act.context, target!)) {
-            finish(rejected("LocalShutdown"));
+            if (this.refusalEndsMain()) park();
+            else finish(rejected("LocalShutdown"));
             return;
           }
           if (deadline !== undefined && deadline <= this.trace.virtualTimeMs) {
@@ -8316,18 +8338,7 @@ class ExecutorV1 {
             removeWait = withdraw;
             if (deadline !== undefined)
               removeTimer ??= this.scheduler.at(deadline, submit);
-            wake ??= this.parkCall(act, term, (done) => {
-              withdrawn = true;
-              removeWait();
-              removeTimer?.();
-              this.closeValueAsync(
-                payload,
-                this.pipeFault(act),
-                done,
-                act.context.actor,
-                act.rcOwner,
-              );
-            });
+            park();
             if (act.context.parked)
               this.parkInTurn(
                 act,
@@ -8918,6 +8929,7 @@ class ExecutorV1 {
       if (settled || closing) return;
       // A refused root call holds no request unless it chose `.Reject`.
       if (this.refusesRootCall(sender.context, target)) {
+        if (this.refusalEndsMain()) return;
         if (protocol.policy === "reject")
           rejectSealed("SendErrorLocalShutdown");
         else reject("NodeNotRunning");
@@ -9580,8 +9592,25 @@ class ExecutorV1 {
     });
   }
 
+  /// `context` does what tells it of a shutdown request.
+  private noteMainTakesPart(context: FrameContext): void {
+    if (!context.actor) this.mainTakesPart = true;
+  }
+
+  /// The request refused a call of `main` that nothing told of it. End `main`
+  /// there as an expired scope ends, with no report: the caller leaves its
+  /// call waiting for the cancellation to withdraw.
+  private refusalEndsMain(): boolean {
+    if (this.phase !== "requested" || this.ended || this.rootComplete)
+      return false;
+    this.scheduler.after(0n, () => this.cancelMain());
+    return true;
+  }
+
   private refusesRootCall(context: FrameContext, target: VmValue): boolean {
     if (context.actor || this.phase === "running") return false;
+    if (this.mainTakesPart && this.phase === "requested" && !this.ended)
+      return false;
     // A call to an actor or role that has ended answers `Dead` whether or
     // not shutdown was requested, as natively.
     if (

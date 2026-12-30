@@ -1,0 +1,38 @@
+// A request `main` has no part in ends it at its next call, after its cleanup
+// and with no failure report; accepted work still finishes.
+actor Counter {
+    var n: i64 = 0;
+
+    receive fn increment() -> i64 {
+        n += 1;
+        if n == 3 {
+            shutdown();
+        }
+        n
+    }
+
+    #[on(stop)]
+    fn stopped() {
+        println(f"counter stopped at {n}");
+    }
+}
+
+actor Upload {
+    receive fn send() {
+        sleep(1s);
+        println("upload finished");
+    }
+}
+
+fn main() {
+    let counter = spawn Counter;
+    let upload = spawn Upload;
+    let _ = mailbox(upload).send();
+    defer {
+        println("main cleaned up");
+    }
+    loop {
+        println(counter.increment().expect("counter is running"));
+        sleep(10ms);
+    }
+}

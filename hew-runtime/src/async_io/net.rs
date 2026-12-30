@@ -292,6 +292,7 @@ fn accept_ready(listener: &std::net::TcpListener) -> io::Result<Option<c_int>> {
 /// a listener stream's `try_recv`. `None` when none is pending or shutdown
 /// has closed listener admission.
 pub(crate) fn accept_now(slot: &Slot) -> io::Result<Option<c_int>> {
+    crate::program_end::note_main_takes_part();
     if crate::reactor::listener_admission_closed() {
         return Ok(None);
     }
@@ -672,6 +673,7 @@ pub unsafe extern "C" fn hew_async_tcp_accept(
     listener: i32,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
+    crate::program_end::note_main_takes_part();
     // SAFETY: the caller supplies the borrowed readiness descriptor.
     unsafe { start(listener, Action::Accept, waker, None) }
 }

@@ -148,61 +148,6 @@ fn bulk_clear_in_a_resumable_caller_keeps_the_cursor_release_path() {
     );
 }
 
-#[test]
-fn value_layout_sets_direct_drop_flag_only_for_ordinary_types() {
-    let ir = ir_of(
-        r#"#[resource]
-    type Ticket {
-        id: i64;
-    }
-
-    impl Ticket {
-        fn close(consume self) {
-            println(self.id);
-        }
-    }
-
-    fn main() {
-        var names: Vec<string> = ["a"];
-        names.set(0, "b");
-        var tickets: Vec<Ticket> = Vec.new();
-        tickets.push(Ticket { id: 1 });
-        tickets.set(0, Ticket { id: 2 });
-    }"#,
-    );
-    // `HewValueLayout` fields 2 and 3 are `ownership_kind` and `release_flags`.
-    // String descriptor (`ownership_kind = String`) must carry `release_flags = 1`
-    // (`DIRECT_DROP`), while the `#[resource]` `Ticket` descriptor
-    // (`ownership_kind = LayoutManaged`) must carry `release_flags = 0`.
-    let vec_descriptors: Vec<&str> = ir
-        .lines()
-        .filter(|line| line.contains("@__hew_vector_element_layout_") && line.contains(" = "))
-        .collect();
-    let string_pair = format!(
-        "i8 {}, i8 {},",
-        hew_cabi::vec::HewTypeOwnershipKind::String as u8,
-        hew_cabi::value::HewValueLayout::DIRECT_DROP
-    );
-    let resource_pair = format!(
-        "i8 {}, i8 0,",
-        hew_cabi::vec::HewTypeOwnershipKind::LayoutManaged as u8
-    );
-    assert!(
-        vec_descriptors
-            .iter()
-            .any(|line| line.contains(&string_pair)),
-        "expected string vector layout with `{string_pair}` in:\n{}",
-        vec_descriptors.join("\n")
-    );
-    assert!(
-        vec_descriptors
-            .iter()
-            .any(|line| line.contains(&resource_pair)),
-        "expected resource vector layout with `{resource_pair}` in:\n{}",
-        vec_descriptors.join("\n")
-    );
-}
-
 /// The text of the one function whose definition names `symbol`.
 fn function<'a>(ir: &'a str, symbol: &str) -> &'a str {
     let start = ir

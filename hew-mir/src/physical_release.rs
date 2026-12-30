@@ -163,6 +163,13 @@ impl ReleaseEffects {
         self.table.holds(action).held.suspends
     }
 
+    /// Whether releasing a value through `action` runs no user code, raises no
+    /// fault and never waits, so it can finish in place.
+    #[must_use]
+    pub fn completes_in_place(&self, action: DestroyAction) -> bool {
+        !(self.runs_user_code(action) || self.raises_fault(action) || self.suspends(action))
+    }
+
     /// Whether a program can tell when a value is released through `action`:
     /// the release may run a `close`, or give up a counted reference that a
     /// `close` can count or upgrade.

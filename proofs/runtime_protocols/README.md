@@ -277,7 +277,7 @@ generated code performs itself are outside both.
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Kani harnesses, [`vector.rs`](src/vector.rs)             | Reads, writes, growth, truncation and copy-on-write keep element sequences and owners; buffer extents and growth never wrap                                                                                                     | Up to six elements of arbitrary value on 64-bit words; every signed 64-bit truncation length on one owned element; arbitrary capacity, element width and alignment for the extents                         |
 | Index bounds, [`vector_bounds.rs`](src/vector_bounds.rs) | A signed 64-bit index or range is accepted exactly when it lies in the vector, and unchanged                                                                                                                                    | Every index, range and length, with the length as a 32- and a 64-bit word                                                                                                                                  |
-| Histories, [`vector_width`](examples/vector_width.rs)    | Both vectors hold exactly their model's elements in order; each resource has one reference per element that holds it; every block is freed once with the layout it was allocated with; an index outside the vector does nothing | Executed, not proved, on 64-bit and on 32-bit (WASI) words: every three operations on two vectors that begin as copies, from lengths 0, 1, 3 and 4, over the 11 element kinds below; seven outside indices |
+| Histories, [`vector_width`](examples/vector_width.rs)    | Both vectors hold exactly their model's elements in order; each resource has one reference per element that holds it; every block is freed once with the layout it was allocated with; an index outside the vector does nothing | Executed, not proved, on 64-bit and on 32-bit (WASI) words: every three operations on two vectors that begin as copies, from lengths 0, 1, 3 and 4, over the 12 element kinds below; seven outside indices |
 
 The copy-on-write, append and interior-input harnesses allocate vector headers
 from four typed statics instead of the allocator. Each serves one allocation. A
@@ -296,7 +296,8 @@ detaches shared storage. Each mutator receives a writable handle slot.
   detach and both frees. Checked wrappers run without an invocation.
 - The elements are `bool`, `i8`, `i16`, `i32`, `i64`, `f32`, `f64`,
   pointers, zero-sized values, 96-byte records aligned to 32 bytes and
-  records that own a counted resource.
+  records that own a counted resource. An owner of 16 bytes is released
+  through a cursor, and one of 136 bytes in place.
 
 Each operation runs on a backing the other vector shares, and some history
 grows a backing and reclaims a consumed prefix, or the run fails. The allocator

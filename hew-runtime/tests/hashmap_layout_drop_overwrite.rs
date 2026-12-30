@@ -33,6 +33,9 @@ use hew_runtime::hashmap::{
     hew_hashmap_free_layout, hew_hashmap_insert_layout, hew_hashmap_new_with_layout,
 };
 
+/// Releases in place, as compiled Hew marks ordinary values.
+const DIRECT: u8 = HewValueLayout::DIRECT_DROP;
+
 // Serialize tests within this binary: they share the drop-counter statics.
 static TEST_MUTEX: Mutex<()> = Mutex::new(());
 
@@ -86,90 +89,92 @@ unsafe extern "C" fn eq_i64(
 #[test]
 fn overwrite_drops_old_v_once_and_never_drops_stored_k() {
     let _g = TEST_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
-    K_DROP_COUNT.store(0, Ordering::SeqCst);
-    V_DROP_COUNT.store(0, Ordering::SeqCst);
+    for (key_flags, value_flags) in [(0, 0), (DIRECT, 0), (0, DIRECT), (DIRECT, DIRECT)] {
+        K_DROP_COUNT.store(0, Ordering::SeqCst);
+        V_DROP_COUNT.store(0, Ordering::SeqCst);
 
-    // Declare K and V as "owned" (LayoutManaged) so the constructor accepts
-    // the drop_fn. We do not actually own external allocations; the drop
-    // thunks only bump counters, which is the harmless-direction Plain
-    // wouldn't even invoke.
-    let kl = HewMapKeyLayout {
-        value: HewValueLayout {
+        // Declare K and V as "owned" (LayoutManaged) so the constructor accepts
+        // the drop_fn. We do not actually own external allocations; the drop
+        // thunks only bump counters, which is the harmless-direction Plain
+        // wouldn't even invoke.
+        let kl = HewMapKeyLayout {
+            value: HewValueLayout {
+                code_owner: core::ptr::null(),
+                managed: core::ptr::null(),
+                release_start: None,
+                size: size_of::<i64>(),
+                align: align_of::<i64>(),
+                ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+                release_flags: key_flags,
+                clone_fn: None,
+                drop_fn: Some(k_drop_count as HewValueDropThunk),
+            },
+            hash_fn: Some(hash_i64 as HewMapKeyHashThunk),
+            eq_fn: Some(eq_i64 as HewMapKeyEqThunk),
+        };
+        let vl = HewValueLayout {
             code_owner: core::ptr::null(),
             managed: core::ptr::null(),
             release_start: None,
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
-            release_flags: 0,
+            release_flags: value_flags,
+            drop_fn: Some(v_drop_count as HewValueDropThunk),
             clone_fn: None,
-            drop_fn: Some(k_drop_count as HewValueDropThunk),
-        },
-        hash_fn: Some(hash_i64 as HewMapKeyHashThunk),
-        eq_fn: Some(eq_i64 as HewMapKeyEqThunk),
-    };
-    let vl = HewValueLayout {
-        code_owner: core::ptr::null(),
-        managed: core::ptr::null(),
-        release_start: None,
-        size: size_of::<i64>(),
-        align: align_of::<i64>(),
-        ownership_kind: HewTypeOwnershipKind::LayoutManaged,
-        release_flags: 0,
-        drop_fn: Some(v_drop_count as HewValueDropThunk),
-        clone_fn: None,
-    };
+        };
 
-    unsafe {
-        let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+        unsafe {
+            let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
 
-        let key: i64 = 42;
-        let v1: i64 = 100;
-        let v2: i64 = 200;
+            let key: i64 = 42;
+            let v1: i64 = 100;
+            let v2: i64 = 200;
 
-        // Insert (vacant): no drops at all.
-        let was_new = map_status::success(|result_out, fault_out| {
-            hew_hashmap_insert_layout(
-                &raw mut m,
-                (&raw const key).cast::<c_void>(),
-                (&raw const v1).cast::<c_void>(),
-                result_out,
-                fault_out,
-            )
-        });
-        assert!(was_new, "first insert reports vacant slot");
-        assert_eq!(K_DROP_COUNT.load(Ordering::SeqCst), 0);
-        assert_eq!(V_DROP_COUNT.load(Ordering::SeqCst), 0);
+            // Insert (vacant): no drops at all.
+            let was_new = map_status::success(|result_out, fault_out| {
+                hew_hashmap_insert_layout(
+                    &raw mut m,
+                    (&raw const key).cast::<c_void>(),
+                    (&raw const v1).cast::<c_void>(),
+                    result_out,
+                    fault_out,
+                )
+            });
+            assert!(was_new, "first insert reports vacant slot");
+            assert_eq!(K_DROP_COUNT.load(Ordering::SeqCst), 0);
+            assert_eq!(V_DROP_COUNT.load(Ordering::SeqCst), 0);
 
-        // Insert (overwrite): old V dropped exactly once; stored K never dropped.
-        let was_new = map_status::success(|result_out, fault_out| {
-            hew_hashmap_insert_layout(
-                &raw mut m,
-                (&raw const key).cast::<c_void>(),
-                (&raw const v2).cast::<c_void>(),
-                result_out,
-                fault_out,
-            )
-        });
-        assert!(!was_new, "overwrite reports occupied slot");
-        assert_eq!(
-            K_DROP_COUNT.load(Ordering::SeqCst),
-            0,
-            "Plan rev6 §4 invariant 5: stored K is reused on overwrite, never \
+            // Insert (overwrite): old V dropped exactly once; stored K never dropped.
+            let was_new = map_status::success(|result_out, fault_out| {
+                hew_hashmap_insert_layout(
+                    &raw mut m,
+                    (&raw const key).cast::<c_void>(),
+                    (&raw const v2).cast::<c_void>(),
+                    result_out,
+                    fault_out,
+                )
+            });
+            assert!(!was_new, "overwrite reports occupied slot");
+            assert_eq!(
+                K_DROP_COUNT.load(Ordering::SeqCst),
+                0,
+                "Plan rev6 §4 invariant 5: stored K is reused on overwrite, never \
              dropped by the kernel; duplicate K_in is the caller's responsibility",
-        );
-        assert_eq!(
-            V_DROP_COUNT.load(Ordering::SeqCst),
-            1,
-            "old V must be dropped exactly once at insert-overwrite",
-        );
+            );
+            assert_eq!(
+                V_DROP_COUNT.load(Ordering::SeqCst),
+                1,
+                "old V must be dropped exactly once at insert-overwrite",
+            );
 
-        // Free: now drops K + V on the one remaining occupied slot, bringing
-        // counters to {K=1, V=2}. This also verifies the free-time hook does
-        // not skip the slot that survived the overwrite.
-        hew_hashmap_free_layout(m);
-        assert_eq!(K_DROP_COUNT.load(Ordering::SeqCst), 1);
-        assert_eq!(V_DROP_COUNT.load(Ordering::SeqCst), 2);
+            // Free: now drops K + V on the one remaining occupied slot, bringing
+            // counters to {K=1, V=2}. This also verifies the free-time hook does
+            // not skip the slot that survived the overwrite.
+            hew_hashmap_free_layout(m);
+            assert_eq!(K_DROP_COUNT.load(Ordering::SeqCst), 1);
+            assert_eq!(V_DROP_COUNT.load(Ordering::SeqCst), 2);
+        }
     }
 }
 

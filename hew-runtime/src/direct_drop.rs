@@ -67,12 +67,6 @@ impl Drop for StackSlot {
     }
 }
 
-/// Whether a displaced owner may drop directly without boxing a release cursor.
-#[inline]
-pub(crate) const fn can_direct_drop(layout: &HewValueLayout) -> bool {
-    layout.can_direct_drop() && layout.drop_fn.is_some()
-}
-
 /// Drop an already-stashed value directly when permitted, or move it into a
 /// `HewReleaseCursor`. Returns null when dropped directly or when the layout
 /// needs no release.
@@ -87,7 +81,7 @@ pub(crate) unsafe fn release_or_detach(
     if layout.drop_fn.is_none() && layout.release_start.is_none() {
         return ptr::null_mut();
     }
-    if can_direct_drop(&layout) {
+    if layout.can_direct_drop() {
         if let Some(drop_fn) = layout.drop_fn {
             // SAFETY: `slot` is detached and `CodeRoot` pins the defining code.
             unsafe {

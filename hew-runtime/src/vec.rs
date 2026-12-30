@@ -2321,7 +2321,7 @@ pub(crate) unsafe fn release_abandoned_value(ptr: *const c_void, layout: HewValu
     if layout.drop_fn.is_none() && layout.release_start.is_none() {
         return;
     }
-    if crate::release_walker::can_direct_drop(&layout) {
+    if layout.can_direct_drop() {
         // SAFETY: copy out of caller's read-only slot into local storage and
         // invoke `drop_fn` directly with a `CodeRoot` guard.
         unsafe {
@@ -2385,7 +2385,7 @@ unsafe fn set_owned_release(
     mut permit: Option<crate::owned_value_budget::materialize::MaterializationPermit>,
 ) -> Result<*mut HewReleaseCursor, i32> {
     use crate::owned_value_budget::copying::{abandon_value, copying};
-    use crate::release_walker::{can_direct_drop, release_or_detach, StackSlot};
+    use crate::release_walker::{release_or_detach, StackSlot};
     // SAFETY: caller lends this owning vector slot exclusively.
     let v = unsafe { handle(slot) };
     cabi_guard!(v.is_null(), Ok(ptr::null_mut()));
@@ -2452,7 +2452,7 @@ unsafe fn set_owned_release(
             scratch_guard.live = true;
             moved_guard.armed = false;
         }
-        if can_direct_drop(&layout) {
+        if layout.can_direct_drop() {
             let mut displaced_buf = StackSlot::new(layout.size, layout.align);
             if layout.size > 0 {
                 ptr::copy_nonoverlapping(slot, displaced_buf.as_mut_ptr(), layout.size);

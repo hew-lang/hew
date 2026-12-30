@@ -240,7 +240,7 @@ pub mod trait_object {
 // release walker is outside this component proof. Unsupported paths fail.
 pub mod release_walker {
     use super::*;
-    pub(crate) use crate::direct_drop::{can_direct_drop, release_or_detach, StackSlot};
+    pub(crate) use crate::direct_drop::{release_or_detach, StackSlot};
     use hew_cabi::{string::HewString, vec::HewVec};
     // The executed histories hold few elements, so a step takes fewer still.
     pub const STEP_ELEMENTS: usize = if cfg!(kani) { 64 } else { 2 };
@@ -269,6 +269,9 @@ pub mod release_walker {
     struct Held {
         resource: *mut c_void,
         scalar: u64,
+        // Executed histories also release an owner of this larger size.
+        #[cfg(not(kani))]
+        rest: [u8; 120],
     }
     // Kani's loop bound; executed histories hold more elements at once.
     const BOUND: usize = if cfg!(kani) { 4 } else { 64 };
@@ -284,6 +287,8 @@ pub mod release_walker {
                 slots: [Held {
                     resource: ptr::null_mut(),
                     scalar: 0,
+                    #[cfg(not(kani))]
+                    rest: [0; 120],
                 }; BOUND],
                 len: 0,
                 #[cfg(not(kani))]
@@ -295,9 +300,9 @@ pub mod release_walker {
             ptr::null_mut()
         }
         pub unsafe fn detached(slot: *const c_void, layout: HewValueLayout) -> *mut Self {
-            assert_eq!(
-                layout.size,
-                std::mem::size_of::<Held>(),
+            const OWNER: usize = std::mem::offset_of!(Held, scalar) + 8;
+            assert!(
+                layout.size == OWNER || layout.size == std::mem::size_of::<Held>(),
                 "vector: unsupported release payload"
             );
             assert_eq!(
@@ -319,7 +324,16 @@ pub mod release_walker {
                 "vector: wrong release recipe"
             );
             let mut cursor = Self::empty();
-            cursor.slots[0] = slot.cast::<Held>().read();
+            #[cfg(kani)]
+            {
+                cursor.slots[0] = slot.cast::<Held>().read();
+            }
+            #[cfg(not(kani))]
+            ptr::copy_nonoverlapping(
+                slot.cast::<u8>(),
+                (&raw mut cursor.slots[0]).cast(),
+                layout.size,
+            );
             cursor.len = 1;
             #[cfg(not(kani))]
             {

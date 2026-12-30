@@ -882,7 +882,7 @@ unsafe fn remove(
     output: Option<*mut c_void>,
     release_out: *mut *mut HewReleaseCursor,
 ) -> bool {
-    use crate::release_walker::{can_direct_drop, release_or_detach, StackSlot};
+    use crate::release_walker::{release_or_detach, StackSlot};
     // SAFETY: the caller provides a disjoint writable cursor output.
     unsafe { *release_out = ptr::null_mut() };
     if !probe.found {
@@ -896,7 +896,7 @@ unsafe fn remove(
         let val_layout = map.val_layout;
         let key = slot_key(map.entries, probe.index, map.stride, map.key_offset);
         let value = slot_val(map.entries, probe.index, map.stride, map.val_offset);
-        if can_direct_drop(&key_layout)
+        if key_layout.can_direct_drop()
             || (key_layout.drop_fn.is_none() && key_layout.release_start.is_none())
         {
             let mut key_buf = StackSlot::new(key_layout.size, key_layout.align);
@@ -1073,11 +1073,11 @@ unsafe fn finish_overwrite(
     drop_dup_key: bool,
     guard: &mut InsertScratch,
 ) -> *mut HewReleaseCursor {
-    use crate::release_walker::{can_direct_drop, release_or_detach, StackSlot};
+    use crate::release_walker::{release_or_detach, StackSlot};
     // SAFETY: caller guarantees valid disjoint slots and layouts.
     unsafe {
         let value_no_drop = value_layout.drop_fn.is_none() && value_layout.release_start.is_none();
-        if can_direct_drop(&value_layout) || value_no_drop {
+        if value_layout.can_direct_drop() || value_no_drop {
             let mut old_val_buf = StackSlot::new(value_layout.size, value_layout.align);
             if value_layout.size > 0 {
                 ptr::copy_nonoverlapping(

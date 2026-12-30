@@ -703,11 +703,7 @@ pub(super) fn value_descriptor_value<'ctx>(
         HewTypeOwnershipKind::LayoutManaged
     };
     let release_flags = match recipe.destroy {
-        Some(action)
-            if !module.releases.runs_user_code(action)
-                && !module.releases.raises_fault(action)
-                && !module.releases.suspends(action) =>
-        {
+        Some(action) if module.releases.completes_in_place(action) => {
             hew_cabi::value::HewValueLayout::DIRECT_DROP
         }
         _ => 0,

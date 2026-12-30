@@ -525,7 +525,7 @@ impl HewReleaseCursor {
     }
 }
 
-pub(crate) use crate::direct_drop::{can_direct_drop, release_or_detach, StackSlot};
+pub(crate) use crate::direct_drop::{release_or_detach, StackSlot};
 
 impl HewReleaseCursor {
     /// Leave owners for this traversal to release once the current value's own

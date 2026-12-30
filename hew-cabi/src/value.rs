@@ -150,7 +150,9 @@ impl HewValueLayout {
     #[inline]
     #[must_use]
     pub const fn can_direct_drop(&self) -> bool {
-        (self.release_flags & Self::DIRECT_DROP) != 0 && self.release_start.is_none()
+        (self.release_flags & Self::DIRECT_DROP) != 0
+            && self.release_start.is_none()
+            && self.drop_fn.is_some()
     }
 }
 

@@ -403,6 +403,13 @@ fn validate_supervisor_drill_down(
     }) {
         return Err("lifecycle event reported an unrelated handler".to_owned());
     }
+    let crashes: Vec<CrashEntry> = fetch_json(client, base_url, "/api/crashes")?;
+    let known = ["crash", "supervisor_restart"];
+    let events = traces.events.iter().map(|event| event.event_type.as_str());
+    let order: Vec<_> = events.filter(|event| known.contains(event)).collect();
+    if order.chunks(2).any(|pair| pair != known) {
+        return Err(format!("a restart does not follow its crash: {order:?}"));
+    }
     for (role, restarts) in [("a", 1), ("b", 3)] {
         let details = rows
             .iter()
@@ -432,6 +439,7 @@ fn validate_supervisor_drill_down(
             .owner
             .as_ref()
             .ok_or("missing supervisor identity")?;
+        let owner_type = owner.actor_type.clone().ok_or("unnamed supervisor")?;
         if !traces.events.iter().any(|event| {
             event.event_type == "supervisor_restart"
                 && event
@@ -442,10 +450,23 @@ fn validate_supervisor_drill_down(
                         actor.actor_id == owner.actor_id
                             && actor.spawn_serial == owner.spawn_serial
                             && actor.spawn_serial.is_some()
+                            && actor.actor_type == Some(owner_type.clone())
                     })
         }) {
             return Err(format!(
                 "missing alias-proof supervisor decision for {role}"
+            ));
+        }
+        // Each crash names its role.
+        let path = format!("{owner_type}#{}/{role}", actor_serial(owner.actor_id));
+        let crashed: Vec<_> = crashes
+            .iter()
+            .filter(|crash| crash.supervisor.as_deref() == Some(&path))
+            .collect();
+        if crashed.len() as u64 != restarts {
+            return Err(format!(
+                "{path} crashed {} times: {crashes:?}",
+                crashed.len()
             ));
         }
     }

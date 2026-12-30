@@ -175,6 +175,8 @@ struct Raised {
     answer: Option<Answer>,
     /// Nothing had asked anything to end when it was raised.
     undisturbed: bool,
+    /// Its supervisor had started every child.
+    started: bool,
     outcome: Option<Outcome>,
 }
 
@@ -199,6 +201,11 @@ struct World {
     built: BTreeMap<(NodeId, RoleIx), u64>,
     asked_roles: BTreeSet<(NodeId, RoleIx, Request)>,
     asked_nodes: BTreeSet<(NodeId, Request)>,
+    /// The roles of nested supervisors that gave up, or were asked to end by
+    /// their own handle.
+    ended_nested: BTreeSet<(NodeId, RoleIx)>,
+    /// Supervisors that gave up.
+    gave_up: BTreeSet<NodeId>,
     /// The supervisor incarnations that a request was made for.
     asked_sups: BTreeSet<NodeId>,
     disturbed: bool,
@@ -253,6 +260,8 @@ impl World {
             asked_roles: BTreeSet::new(),
             asked_nodes: BTreeSet::new(),
             asked_sups: BTreeSet::new(),
+            ended_nested: BTreeSet::new(),
+            gave_up: BTreeSet::new(),
             disturbed: false,
             failed_program: false,
             disarmed: BTreeSet::new(),
@@ -331,7 +340,7 @@ impl World {
                 actor,
                 request,
             } => {
-                self.check_stop_order(node, role);
+                self.check_stop_order(case, node, role);
                 if let Some(actor) = self.actors.get_mut(&actor) {
                     actor.asked = actor.asked.max(Some(request));
                 }
@@ -354,6 +363,10 @@ impl World {
                 assert!(
                     !self.occupied(node, role),
                     "a replacement starts while the last incarnation still ends"
+                );
+                assert!(
+                    self.is_in_a_group(case, node, role),
+                    "restarts a role that its strategy leaves alone"
                 );
                 let built = self.built.entry((node, role)).or_default();
                 *built += 1;
@@ -384,15 +397,43 @@ impl World {
             }
             Command::Settle { fault, outcome } => self.settled(case, fault, outcome),
             Command::FailProgram => self.failed_program = true,
-            Command::Spent { .. }
-            | Command::Restarting { .. }
-            | Command::Exhausted { .. }
-            | Command::Escalated { .. } => {}
+            Command::Escalated { node, .. } => {
+                assert!(self.gave_up.insert(node), "gives up twice");
+                self.ended_nested.extend(self.sups[&node].parent);
+            }
+            Command::Spent { .. } | Command::Restarting { .. } | Command::Exhausted { .. } => {}
         }
     }
 
+    /// Whether the strategy restarts `role` for `cause`, a role that ended. A
+    /// set's member is answered for alone (spec 5.3).
+    fn follows(&self, case: &Case, node: NodeId, role: RoleIx, cause: RoleIx) -> bool {
+        let set = case.child(self, node, cause).set;
+        role == cause
+            || !set
+                && match case.shape_at(&self.sups[&node].path).strategy {
+                    Strategy::OneForOne => false,
+                    Strategy::OneForAll => true,
+                    Strategy::RestForOne => role > cause,
+                }
+    }
+
+    /// Whether some role that crashed or was asked to end takes `role` with it.
+    fn is_in_a_group(&self, case: &Case, node: NodeId, role: RoleIx) -> bool {
+        let crashed = self.raised.values().flat_map(|raised| &raised.path);
+        let asked = self
+            .asked_roles
+            .iter()
+            .map(|(node, role, _)| (*node, *role));
+        crashed
+            .copied()
+            .chain(asked)
+            .chain(self.ended_nested.iter().copied())
+            .any(|(at, cause)| at == node && self.follows(case, node, role, cause))
+    }
+
     /// A restart stops the roles it takes last started first, one at a time.
-    fn check_stop_order(&self, node: NodeId, role: RoleIx) {
+    fn check_stop_order(&self, case: &Case, node: NodeId, role: RoleIx) {
         let Some(active) = self.forest.active(node) else {
             return;
         };
@@ -402,6 +443,10 @@ impl World {
             .role(node, role)
             .is_some_and(|slot| slot.state == State::Taken);
         if by_restart && !self.is_ending(node) {
+            assert!(
+                self.is_in_a_group(case, node, role),
+                "stops a role that its strategy leaves alone"
+            );
             for later in taken.iter().filter(|later| **later > role) {
                 assert!(
                     !self.occupied(node, *later),
@@ -507,6 +552,39 @@ impl World {
         }
     }
 
+    /// One crash, with nothing else going on, restarted every role that its
+    /// supervisor's strategy names.
+    fn check_group(&self, case: &Case) {
+        let quiet = !self.disturbed
+            && self.asked_roles.is_empty()
+            && self.asked_nodes.is_empty()
+            && self.left.joins == case.budget.joins;
+        let (true, 1, Some(raised)) = (quiet, self.raised.len(), self.raised.values().next())
+        else {
+            return;
+        };
+        let (node, cause) = raised.path[0];
+        if !raised.started
+            || raised.outcome != Some(Outcome::Recovered)
+            || self.gave_up.contains(&node)
+        {
+            return;
+        }
+        let Some(sup) = self.sups.get(&node) else {
+            return;
+        };
+        for (at, child) in case.shape_at(&sup.path).children.iter().enumerate() {
+            let named = child.kind != Temporary && !child.later;
+            if named && self.follows(case, node, ix(at), cause) {
+                assert!(
+                    self.built.contains_key(&(node, ix(at))),
+                    "a group restart left out {:?}",
+                    ix(at)
+                );
+            }
+        }
+    }
+
     /// What must hold when nothing inside the program is left to happen.
     fn check_rest(&self, case: &Case) {
         let forest = &self.forest;
@@ -575,6 +653,7 @@ impl World {
                 }
             }
         }
+        self.check_group(case);
         for raised in self.raised.values() {
             // Only a top-level supervisor that gives up leaves a crash
             // unanswered when nothing else interfered.
@@ -872,6 +951,7 @@ impl World {
                         undisturbed: !w.disturbed
                             && w.asked_nodes.is_empty()
                             && w.asked_roles.is_empty(),
+                        started: w.sups[&node].building.is_none(),
                         outcome: None,
                     };
                     w.raised.insert(fault, raised);
@@ -1084,6 +1164,7 @@ impl World {
                     w.disturbed |= request == Request::Terminate;
                     w.asked_nodes.insert((node, request));
                     w.asked_sups.insert(node);
+                    w.ended_nested.extend(w.sups[&node].parent);
                     // One a restart is about to replace passes the request on.
                     let cut = request == Request::Terminate
                         && (w.is_ending(node)
@@ -1391,6 +1472,48 @@ fn budgets() -> Vec<Budget> {
 #[test]
 fn every_ordering_of_one_supervisor() {
     run(flat_trees(), &budgets(), &[Answer::Restart]);
+}
+
+/// A restart counts for as long as the window, its last instant included
+/// (spec 5.4).
+#[test]
+fn a_restart_counts_until_its_window_has_passed() {
+    for (second_crash, gives_up) in [(60, true), (61, false)] {
+        let case = Case {
+            name: format!("a second crash at {second_crash}"),
+            shape: tree(Strategy::OneForOne, 1, vec![actor(Permanent)]),
+            budget: Budget {
+                crashes: 2,
+                ..Budget::default()
+            },
+            answers: vec![Answer::Restart],
+        };
+        let mut world = World::new(&case);
+        for at in [0, second_crash] {
+            world = settled(&case, world);
+            world.now = at;
+            world = world
+                .steps(&case)
+                .into_iter()
+                .find(|(_, _, next)| next.left.crashes < world.left.crashes)
+                .expect("the child is up")
+                .2;
+        }
+        assert_eq!(
+            settled(&case, world).failed_program,
+            gives_up,
+            "{}",
+            case.name
+        );
+    }
+}
+
+/// Take the steps the program takes by itself until none is left.
+fn settled(case: &Case, mut world: World) -> World {
+    while let Some((_, _, next)) = world.steps(case).into_iter().find(|(_, own, _)| *own) {
+        world = next;
+    }
+    world
 }
 
 /// Two delays at once, one of which a stop or a group restart ends early.

@@ -296,6 +296,9 @@ pub struct TraceEventRecord {
     pub subject_spawn_serial: Option<u64>,
     /// Subject dispatch function captured while the actor is live.
     pub subject_dispatch_ptr: usize,
+    /// Type name of a subject that is a supervisor, which has no dispatch
+    /// function of its own.
+    pub subject_supervisor: Option<std::sync::Arc<str>>,
     /// Sending actor for a local send.
     pub source_actor_id: Option<u64>,
     /// Producer knowledge about the source endpoint.
@@ -942,6 +945,10 @@ fn record_event_with_attribution(
         barrier.arrived.wait();
         barrier.release.wait();
     }
+    let subject_supervisor = subject_actor_id
+        .filter(|_| subject_dispatch_ptr == 0)
+        .and_then(crate::actor_names::supervisor_name)
+        .map(std::sync::Arc::from);
     with_trace_store(|store| {
         // Serialize the second enabled check with every stream transition. An
         // emitter that observed the old epoch cannot append after reset/clear.
@@ -971,6 +978,7 @@ fn record_event_with_attribution(
             subject_actor_id,
             subject_spawn_serial,
             subject_dispatch_ptr,
+            subject_supervisor,
             source_actor_id,
             source_attribution,
             source_spawn_serial,
@@ -1898,8 +1906,8 @@ pub fn drain_events_json() -> String {
             } else {
                 None
             };
-            let actor_type = if type_name == "Actor" && type_id == 0 {
-                None
+            let actor_type = if type_id == 0 {
+                record.subject_supervisor.as_deref().map(str::to_owned)
             } else {
                 Some(type_name)
             };
@@ -1907,7 +1915,7 @@ pub fn drain_events_json() -> String {
         };
 
         let mut actor_type_json = String::new();
-        if let Some(actor_type_str) = actor_type_str.filter(|_| actor_type_id != 0) {
+        if let Some(actor_type_str) = actor_type_str {
             crate::util::push_json_string(&mut actor_type_json, &actor_type_str);
         } else {
             actor_type_json.push_str("null");

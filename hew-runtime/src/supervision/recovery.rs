@@ -475,7 +475,17 @@ impl Forest {
     /// Work out which roles `id` takes, and take over their own restarts.
     fn take_roles(&mut self, id: RecoveryId) {
         let node = self.recoveries[&id].node;
-        let mut taken = BTreeSet::new();
+        // What it has stopped and not brought back stays its own, whichever
+        // role failed since.
+        let mut taken: BTreeSet<_> = self.recoveries[&id]
+            .taken
+            .iter()
+            .copied()
+            .filter(|role| {
+                self.role(node, *role)
+                    .is_some_and(|slot| slot.state == State::Vacant)
+            })
+            .collect();
         for role in self.recoveries[&id].failed.clone() {
             taken.extend(self.selected(node, role));
         }

@@ -298,6 +298,15 @@ fn live_occupant(view: &RoleView) -> Option<ActorIncarnation> {
     view.occupant.as_ref().and_then(Occupant::actor)
 }
 
+/// Whether a live role's occupant has taken another thread's request for a
+/// crash that it has not published yet. A sender whose value was refused by
+/// the occupant's `#[max_heap]` can know of that crash before the role does.
+fn occupant_is_crashing(view: &RoleView) -> bool {
+    live_occupant(view)
+        .and_then(crate::lifetime::live_actors::pin_incarnation)
+        .is_some_and(|pin| pin.actor().external_trap.is_crash())
+}
+
 /// Resolve the CURRENT incarnation of a stable-role slot, with every refusal
 /// classified by the role's ruling (see [`role_ask_refuse`]).
 ///
@@ -605,7 +614,7 @@ pub(crate) unsafe fn record_end_request(
     let state = a.actor_state.load(Ordering::Acquire);
     if state == HewActorState::Crashing as i32
         || state == HewActorState::Crashed as i32
-        || a.pending_external_trap_code.load(Ordering::Acquire) != 0
+        || a.external_trap.code().is_some()
     {
         return;
     }
@@ -1233,8 +1242,12 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
     cabi_guard!(wait.is_null(), 1);
     // SAFETY: the caller owns the wait until it is freed.
     let wait = unsafe { &*wait };
-    let ruling = read_role(wait.owner, wait.slot, Some(&wait.waker))
-        .map_or_else(|ruling| ruling, |view| view.ruling);
+    let ruling = match read_role(wait.owner, wait.slot, Some(&wait.waker)) {
+        // The crash's ruling is a write to the role, which wakes this wait.
+        Ok(view) if view.ruling == Ruling::Live && occupant_is_crashing(&view) => return 0,
+        Ok(view) => view.ruling,
+        Err(ruling) => ruling,
+    };
     if !matches!(ruling, Ruling::Returning(_)) {
         return 1;
     }

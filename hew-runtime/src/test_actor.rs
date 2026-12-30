@@ -66,7 +66,7 @@ pub(crate) fn stub_actor() -> HewActor {
         parked_ask_channel: AtomicPtr::new(ptr::null_mut()),
         checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
         #[cfg(not(target_arch = "wasm32"))]
-        pending_external_trap_code: AtomicI32::new(0),
+        external_trap: crate::actor::ExternalTrap::new(),
         #[cfg(not(target_arch = "wasm32"))]
         native: None,
         parse_errors: crate::parse_error_slot::ActorParseErrors::new(),

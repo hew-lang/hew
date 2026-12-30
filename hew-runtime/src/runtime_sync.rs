@@ -25,7 +25,7 @@ pub(crate) use parking_lot::{Condvar as InlineCondvar, Mutex as InlineMutex};
 #[cfg(miri)]
 mod interpreted {
     use std::ops::{Deref, DerefMut};
-    use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, WaitTimeoutResult};
+    use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, TryLockError, WaitTimeoutResult};
     use std::time::Duration;
 
     #[derive(Debug, Default)]
@@ -41,6 +41,16 @@ mod interpreted {
 
         pub(crate) fn lock(&self) -> InlineMutexGuard<'_, T> {
             InlineMutexGuard(Some(self.0.lock().unwrap_or_else(PoisonError::into_inner)))
+        }
+
+        pub(crate) fn try_lock(&self) -> Option<InlineMutexGuard<'_, T>> {
+            match self.0.try_lock() {
+                Ok(guard) => Some(InlineMutexGuard(Some(guard))),
+                Err(TryLockError::Poisoned(held)) => {
+                    Some(InlineMutexGuard(Some(held.into_inner())))
+                }
+                Err(TryLockError::WouldBlock) => None,
+            }
         }
     }
 

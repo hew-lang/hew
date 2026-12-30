@@ -3504,7 +3504,7 @@ fn cmd_env(args: args::EnvArgs) {
                 "{}",
                 link_args
                     .iter()
-                    .map(|arg| hew_pkg::cli::shell_word(arg))
+                    .map(|arg| hew_pkg::cli::portable_shell_word(arg))
                     .collect::<Vec<_>>()
                     .join(" ")
             ),

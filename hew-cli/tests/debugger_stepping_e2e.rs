@@ -39,6 +39,15 @@ fn apply(f: fn(i64) -> i64, n: i64) -> i64 {
     f(n)
 }
 
+gen fn tens(limit: i64) -> i64 {
+    var i: i64 = 0;
+    while i < limit {
+        let shown = i * 10;
+        yield shown;
+        i += 1;
+    }
+}
+
 fn main() {
     let ledger = spawn Ledger;
     let first = ledger.record("tea", 3);
@@ -50,6 +59,9 @@ fn main() {
     };
     println(apply(shift, 5));
     println(f"{first:?} {second:?}");
+    for ten in tens(2) {
+        println(ten);
+    }
 }
 "#;
 
@@ -172,6 +184,18 @@ fn a_handler_shows_its_actor_fields() {
         .map(|(_, value)| value)
         .collect();
     assert_eq!(totals, ["3", "7"], "{transcript}");
+}
+
+/// Stepping on from a `yield` leaves the generator. It must not pass through
+/// one of the generator's earlier lines on the way.
+#[test]
+fn stepping_past_a_yield_leaves_the_generator() {
+    let transcript = session("yield shown;", &["WHERE", "NEXT", "WHERE"]);
+    assert_eq!(
+        lines_reported(&transcript),
+        [line_of("yield shown;")],
+        "{transcript}"
+    );
 }
 
 /// Each result is stored after its call has suspended `main`, so the store

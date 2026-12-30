@@ -89,8 +89,16 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             let mut frame =
                 coro::begin(ctx, target_data, &module.llvm, &builder, value, execution)?;
             if let Some((emitter, function_debug, _)) = &debug {
-                builder
-                    .set_current_debug_location(emitter.unattributed_location(ctx, function_debug));
+                let unattributed = emitter.unattributed_location(ctx, function_debug);
+                builder.set_current_debug_location(unattributed);
+                // Every suspension leaves through these blocks. Under the first
+                // statement's line, stepping past a `yield` would go back there.
+                for block in value
+                    .get_basic_block_iter()
+                    .skip_while(|block| *block != frame.finish)
+                {
+                    debug::relocate(block, unattributed);
+                }
             }
             frame.completion_state = state;
             if callable.is_authored_close {

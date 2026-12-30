@@ -9,3 +9,5 @@
   part of a function that waits is named after the function.
 - A local that holds the result of a call that waits shows its value from the
   next line on, not one line later.
+- Stepping past a `yield` leaves the generator instead of returning to its
+  first line.

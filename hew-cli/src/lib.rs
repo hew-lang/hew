@@ -667,7 +667,7 @@ fn emit_module(
     opt_level: hew_codegen_rs::OptLevel,
     emit_llvm: bool,
     source: Option<(&str, &str)>,
-    link_units: bool,
+    emission: ExecutableOptions<'_>,
 ) -> Result<hew_codegen_rs::EmitArtefacts, DiagChannel> {
     emit_module_with_triple(
         pipeline,
@@ -680,10 +680,7 @@ fn emit_module(
         emit_llvm,
         None,
         source,
-        ExecutableOptions {
-            link_units,
-            ..ExecutableOptions::default()
-        },
+        emission,
     )
 }
 
@@ -859,7 +856,10 @@ fn compile_native_binary_with_paths(
         opt_level,
         false,
         Some(sources.root()),
-        true,
+        ExecutableOptions {
+            link_units: true,
+            ..Default::default()
+        },
     )?;
     let objects = native_objects(&artefacts)?;
     link_native_objects_with_hew_lib_and_extra(
@@ -957,7 +957,10 @@ pub(crate) fn build_checked_program(
         hew_codegen_rs::OptLevel::O0,
         false,
         Some(state.typecheck_result.sources.root()),
-        true,
+        ExecutableOptions {
+            link_units: true,
+            ..Default::default()
+        },
     )?;
 
     match emit_target {
@@ -1186,6 +1189,7 @@ fn compile_build_binary_with_hew_lib(
         link_units: true,
         node_support: options.node_support.mask(),
         reload: None,
+        objects: None,
     };
     let artefacts = emit_module_for_target(
         &physical,
@@ -1707,6 +1711,9 @@ fn emit_and_link(
     emit_dir: &Path,
     opt_level: hew_codegen_rs::OptLevel,
 ) -> Result<(), DiagChannel> {
+    let objects = a.object_cache.clone().map(|directory| {
+        hew_codegen_rs::physical::ObjectCache::new(directory, env!("HEW_EMITTER_IDENTITY"))
+    });
     let artefacts = emit_module(
         pipeline,
         module_name,
@@ -1715,7 +1722,10 @@ fn emit_and_link(
         opt_level,
         a.emit_llvm,
         Some(source),
-        false,
+        ExecutableOptions {
+            objects: objects.as_ref(),
+            ..Default::default()
+        },
     )?;
 
     if artefacts.native_obj_path.is_some() {

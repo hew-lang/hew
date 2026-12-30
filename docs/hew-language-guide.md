@@ -2799,6 +2799,10 @@ fn main() {
 }
 ```
 
+This needs the actor runtime, which a program has when it uses actors, tasks or
+library calls that wait, such as `io.read_line`. A program that only computes,
+sleeps and prints ends at once on Ctrl-C, and its `defer`s do not run.
+
 When a handler calls `shutdown()` instead, `main` finishes what it is waiting
 for and ends the same way at the next new work it starts.
 

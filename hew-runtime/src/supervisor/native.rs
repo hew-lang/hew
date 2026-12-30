@@ -37,6 +37,15 @@ pub(super) struct NativeInvocation {
     hold: Arc<actor::AdoptionHold>,
 }
 
+/// What a [`NativeInvocation`] starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Starts {
+    Actor,
+    Supervisor,
+    /// A set member, beside the serialized constructions.
+    Member,
+}
+
 /// Initial construction and restarts run one invocation at a time, in the
 /// control's single slot. A set member's start runs its `init` beside them,
 /// registered by number.
@@ -60,7 +69,7 @@ impl NativeInvocation {
         config: *const c_void,
         waker: &OwnedWaker,
         caller: *mut crate::cancel_token::HewCancellationToken,
-        member: bool,
+        starts: Starts,
     ) -> Box<Self> {
         // SAFETY: The caller retains the supervisor/config; this owner creates its independent state and stable output storage.
         unsafe {
@@ -74,7 +83,7 @@ impl NativeInvocation {
             let state = coro_state::hew_coro_state_new(waker.descriptor(), caller);
             // SAFETY: this invocation owns the live state until final cleanup.
             let cancellation = coro_state::RetainedCancellation::new(&*state);
-            let registration = if member {
+            let registration = if starts == Starts::Member {
                 Registration::Member(control.register_member_start(cancellation))
             } else {
                 let mut slot = control.construction();
@@ -90,7 +99,7 @@ impl NativeInvocation {
             if (*sup).cancelled.load(Ordering::Acquire) {
                 Self::cancel_registered(&control, registration, crate::fault::HEW_FAULT_CANCELLED);
             }
-            let hold = Arc::<actor::AdoptionHold>::default();
+            let hold = Arc::new(actor::AdoptionHold::new(starts == Starts::Supervisor));
             (*state).execution_mut().await_adoption(Arc::clone(&hold));
             Box::new(Self {
                 hold,
@@ -301,7 +310,11 @@ impl HewSupervisorConstruction {
                 config.cast_const(),
                 &self.waker,
                 caller_token(),
-                false,
+                if child.role_kind == ROLE_KIND_SUPERVISOR {
+                    Starts::Supervisor
+                } else {
+                    Starts::Actor
+                },
             ));
         }
     }
@@ -967,9 +980,20 @@ impl NativeReconstruction {
                     else {
                         return Some(Built::Refused);
                     };
+                    let starts = match publication {
+                        NativePublication::Actor { .. } => Starts::Actor,
+                        NativePublication::Supervisor { .. } => Starts::Supervisor,
+                    };
                     self.invocation = Some((
                         publication,
-                        NativeInvocation::new(sup, callback, config, waker, ptr::null_mut(), false),
+                        NativeInvocation::new(
+                            sup,
+                            callback,
+                            config,
+                            waker,
+                            ptr::null_mut(),
+                            starts,
+                        ),
                     ));
                     // An end whose cut found no invocation registered arrived
                     // before this registration, so this look sees it.
@@ -1094,7 +1118,6 @@ pub(crate) unsafe fn native_spawn_for_test(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn zero_child_supervisor_accepts_c_null_empty_array_without_ub() {
@@ -2202,7 +2225,7 @@ mod tests {
         let pin = local_handles::pin_current_supervisor(token).expect("a live supervisor");
         // SAFETY: the pin keeps the supervisor and its started actor live.
         unsafe {
-            (*(*pin.supervisor()).self_actor)
+            (*(*pin.supervisor()).self_actor())
                 .actor_state
                 .load(Ordering::Acquire)
         }
@@ -2653,7 +2676,7 @@ mod tests {
         let pin = local_handles::pin_current_supervisor(root).expect("a live root");
         let sup = pin.supervisor();
         // SAFETY: the pin keeps the root and its own actor live.
-        unsafe { flush_construction_events(sup, (*sup).self_actor) };
+        unsafe { flush_construction_events(sup, (*sup).self_actor()) };
     }
 
     /// Whether every crash record is settled, and the exit status they leave.

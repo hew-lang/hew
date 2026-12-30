@@ -1027,10 +1027,19 @@ unsafe fn wake_published(raw: *mut HewActor, actor: &HewActor) {
 /// whenever the body's turn waits.
 #[derive(Debug, Default)]
 pub(crate) struct AdoptionHold {
+    /// Whether the child is a supervisor.
+    nested: bool,
     held: std::sync::Mutex<Vec<crate::lifetime::local_handles::HewLocalPidId>>,
 }
 
 impl AdoptionHold {
+    pub(crate) fn new(nested: bool) -> Self {
+        Self {
+            nested,
+            held: std::sync::Mutex::default(),
+        }
+    }
+
     fn hold(&self, actor: crate::lifetime::local_handles::HewLocalPidId) {
         let actor = crate::lifetime::local_handles::hew_actor_handle_retain(actor);
         self.held.lock_or_recover().push(actor);
@@ -1121,6 +1130,12 @@ impl AdoptionHold {
                 hold.hold_supervisor(actor);
             }
         });
+    }
+
+    /// Whether the running code is inside the body of a nested supervisor's
+    /// role, which returns that supervisor for its parent to adopt.
+    pub(crate) fn in_nested_body() -> bool {
+        ADOPTING.with_borrow(|holds| holds.last().is_some_and(|hold| hold.nested))
     }
 
     /// Take the running turn's holds off the thread it parks on.

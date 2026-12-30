@@ -445,7 +445,7 @@ unsafe fn advance_native_construction(
             FaultedReplacement::Retry => {
                 group.construction.take();
                 // SAFETY: as above.
-                unsafe { flush_construction_events(sup, (*sup).self_actor) };
+                unsafe { flush_construction_events(sup, (*sup).self_actor()) };
                 return GroupStep::Again(Box::new(group));
             }
             FaultedReplacement::GiveUp => break false,
@@ -463,7 +463,7 @@ unsafe fn advance_native_construction(
         group.construction.take();
         // SAFETY: as above.
         unsafe {
-            flush_construction_events(sup, (*sup).self_actor);
+            flush_construction_events(sup, (*sup).self_actor());
             arm_delayed_replacements(sup, group);
         }
         wake_restart_waiters(sup);
@@ -477,7 +477,7 @@ unsafe fn advance_native_construction(
         .is_some_and(|construction| !complete && construction.overtaken_by_program_end());
     // Release deferred notifications only after the complete construction wave.
     // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
-    unsafe { flush_construction_events(sup, (*sup).self_actor) };
+    unsafe { flush_construction_events(sup, (*sup).self_actor()) };
     if overtaken {
         // The program's end cancelled the replacement in its `init` (spec
         // 5.3): the restart does not run, so the roles it had not brought
@@ -1396,7 +1396,7 @@ unsafe fn decide_child_failure(
             let ruling = stop_and_maybe_escalate(sup, record);
             // SAFETY: the caller keeps `sup` live; only non-roster parent state
             // is inspected after the roster guard has been released.
-            if unsafe { (*sup).parent.is_null() } {
+            if unsafe { (*sup).parent().is_null() } {
                 mark_child_spec_spent(sup, spec_identity);
             }
             return ruling;

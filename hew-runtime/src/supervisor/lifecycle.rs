@@ -376,7 +376,7 @@ fn hold_stop_for_restart(token: crate::lifetime::local_handles::HewLocalPidId) -
     // SAFETY: the pin keeps the supervisor and its roster live.
     unsafe {
         // A nested supervisor's stop is held by its parent's role book.
-        if !(*sup).parent.is_null()
+        if !(*sup).parent().is_null()
             || (*sup).running.load(Ordering::Acquire) == 0
             || (*sup).cancelled.load(Ordering::Acquire)
         {
@@ -489,16 +489,17 @@ pub(super) fn new_supervisor(
         strategy,
         max_restarts,
         window_ns,
-        parent: ptr::null_mut(),
-        index_in_parent: 0,
+        parent: AtomicPtr::new(ptr::null_mut()),
+        index_in_parent: AtomicUsize::new(0),
         holds_temporary_role: AtomicBool::new(false),
         running: AtomicI32::new(0),
         token_owned: false,
         constructing: AtomicBool::new(false),
+        built_in_nested_body: actor::AdoptionHold::in_nested_body(),
         cancelled: AtomicBool::new(false),
         group_signal_queued: AtomicBool::new(false),
         restart_timers: Arc::new(RestartTimerControl::new()),
-        self_actor: ptr::null_mut(),
+        self_actor: AtomicPtr::new(ptr::null_mut()),
         roster: Mutex::new(SupervisorRoster {
             children: Vec::with_capacity(SUP_INITIAL_CAPACITY),
             child_specs: Vec::with_capacity(SUP_INITIAL_CAPACITY),
@@ -726,20 +727,14 @@ pub unsafe extern "C" fn hew_supervisor_start(sup: *mut HewSupervisor) -> c_int 
     // SAFETY: caller guarantees sup is valid and start is a construction edge.
     unsafe { (*sup).running.store(1, Ordering::Release) };
 
-    // Create the supervisor's own actor. We pass a dummy state (the sup
-    // pointer itself) and override it after spawn.
+    // Create the supervisor's own actor, whose state is this supervisor itself
+    // rather than a copy.
     // SAFETY: spawning with the supervisor dispatch function.
     // The supervisor actor has NO application handlers: its entire protocol is
     // lifecycle signals, so it registers only the SYSTEM entry point. With
     // `dispatch` left `None`, any message a program sends to the supervisor's
     // actor handle is freed unread instead of reaching supervision logic.
-    let self_actor = unsafe {
-        actor::hew_actor_spawn(
-            sup.cast::<HewSupervisor>().cast::<c_void>(),
-            std::mem::size_of::<HewSupervisor>(),
-            None,
-        )
-    };
+    let self_actor = unsafe { actor::hew_actor_spawn(ptr::null_mut(), 0, None) };
     if self_actor.is_null() {
         // SAFETY: caller keeps `sup` live through start failure rollback.
         unsafe { (*sup).running.store(0, Ordering::Release) };
@@ -752,16 +747,9 @@ pub unsafe extern "C" fn hew_supervisor_start(sup: *mut HewSupervisor) -> c_int 
         actor::hew_actor_set_sys_dispatch(self_actor, Some(supervisor_sys_dispatch));
     }
 
-    // Override the actor's state to point to our supervisor struct directly
-    // (not a deep copy — we need the supervisor to receive updates).
-    // SAFETY: self_actor is valid; free the deep copy.
-    unsafe {
-        if !(*self_actor).state.is_null() {
-            crate::mem::buf_free((*self_actor).state); // ALLOCATOR-PAIRING: GlobalAlloc
-        }
-        (*self_actor).state = sup.cast::<c_void>();
-        (*self_actor).state_size = 0; // mark as non-owned
-    }
+    // The zero size marks the state as non-owned.
+    // SAFETY: self_actor is valid and no sender has its address yet.
+    unsafe { (*self_actor).state = sup.cast::<c_void>() };
 
     // A nested supervisor rules only under its parent: its buffered child
     // events wait for the adoption that names the parent.
@@ -770,17 +758,18 @@ pub unsafe extern "C" fn hew_supervisor_start(sup: *mut HewSupervisor) -> c_int 
 
     // SAFETY: construction has exclusive authority over the self-actor slot.
     unsafe {
-        (*sup).self_actor = self_actor;
         (*sup).actor_name = (*sup)
             .type_name
             .clone()
             .map(|name| crate::actor_names::SupervisorName::register((*self_actor).id, name));
+        // A child can already crash and name its supervisor in the report.
+        (*sup).set_self_actor(self_actor);
     }
 
     // Auto-register top-level supervisors for graceful shutdown so they
     // are cleaned up even if the generated code omits an explicit stop.
     // SAFETY: construction has exclusive authority over the parent edge.
-    if unsafe { (*sup).parent.is_null() } {
+    if unsafe { (*sup).parent().is_null() } {
         // SAFETY: sup is valid and will remain valid until shutdown.
         unsafe { roots::hew_shutdown_register_supervisor(sup) };
     }
@@ -1103,7 +1092,7 @@ pub(crate) fn stop_local_supervisor(token: crate::lifetime::local_handles::HewLo
         return 1;
     }
     // SAFETY: the operation pin keeps the allocation live for this field read.
-    let top_level = unsafe { (*sup).parent.is_null() };
+    let top_level = unsafe { (*sup).parent().is_null() };
     // Remove the root while the pin still protects this allocation. Runtime
     // cleanup can no longer select it for a competing canonical destructor.
     if top_level {
@@ -1131,7 +1120,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::execution_context::{HewExecutionContext, TestExecutionContext};
     use crate::scheduler;
-    use std::sync::atomic::AtomicUsize;
 
     /// A restart backoff nothing should wait out: a test that does hangs, and
     /// its runner reports it.
@@ -1743,7 +1731,7 @@ pub(crate) mod tests {
             assert_eq!(hew_supervisor_start(sup), 0);
 
             let child = locked_roster!(sup).children[0];
-            let self_actor = (*sup).self_actor;
+            let self_actor = (*sup).self_actor();
             (sup, child, self_actor)
         }
     }
@@ -1864,7 +1852,7 @@ pub(crate) mod tests {
         // SAFETY: forwarded from the caller, which keeps `sup` live.
         unsafe {
             if buffered {
-                flush_construction_events(sup, (*sup).self_actor);
+                flush_construction_events(sup, (*sup).self_actor());
             }
             while sched.activate_one_global() || sched.poll_one_task() {}
         }
@@ -2866,7 +2854,7 @@ pub(crate) mod tests {
     unsafe fn self_actor_is_idle(sup: *mut HewSupervisor) -> bool {
         // SAFETY: forwarded from this function's contract.
         unsafe {
-            let self_actor = (*sup).self_actor;
+            let self_actor = (*sup).self_actor();
             let mailbox = (*self_actor).mailbox.cast::<crate::mailbox::HewMailbox>();
             crate::mailbox::hew_mailbox_sys_len(mailbox) == 0
                 && (*self_actor).actor_state.load(Ordering::Acquire) == HewActorState::Idle as i32
@@ -3431,7 +3419,7 @@ pub(crate) mod tests {
             assert_eq!(hew_supervisor_start(sup), 0);
 
             let child = locked_roster!(sup).children[0];
-            let self_actor = (*sup).self_actor;
+            let self_actor = (*sup).self_actor();
             (sup, child, self_actor)
         }
     }
@@ -4042,6 +4030,92 @@ pub(crate) mod tests {
         crate::exit_status::reset_process_exit_status();
     }
 
+    /// A nested supervisor whose budget is spent leaves its child's return to
+    /// the parent, also before that parent has adopted it: until then it only
+    /// looks like a root, which would rule the child gone for good.
+    #[test]
+    fn a_spent_budget_is_not_final_before_the_adoption() {
+        /// A supervisor with no restart budget and one permanent child, which
+        /// was then asked to stop.
+        ///
+        /// # Safety
+        /// The caller stops the tree.
+        unsafe fn stopped_child_ruling(
+            before_start: impl FnOnce(*mut HewSupervisor),
+        ) -> (*mut HewSupervisor, super::super::Ruling) {
+            // SAFETY: the fresh tree is this function's until it returns.
+            unsafe {
+                let sup = hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 0, 60);
+                let spec = HewChildSpec {
+                    name: ptr::null(),
+                    init_state: ptr::null_mut(),
+                    init_state_size: 0,
+                    dispatch: Some(noop_child_dispatch),
+                    sys_dispatch: None,
+                    restart_policy: RESTART_PERMANENT,
+                    mailbox_capacity: -1,
+                    overflow: OVERFLOW_DROP_NEW,
+                    coalesce_match_fn: None,
+                    coalesce_fallback: OVERFLOW_DROP_NEW,
+                    message_drop_fn: None,
+                    cycle_capable: 0,
+                    lifecycle_fn: None,
+                    init_fn: None,
+                    config: ptr::null_mut(),
+                    config_size: 0,
+                };
+                assert_eq!(hew_supervisor_add_child_spec(sup, &raw const spec), 0);
+                before_start(sup);
+                let child = locked_roster!(sup).children[0];
+                super::super::role::record_end_request(child, crate::actor_native::EndCause::Stop);
+                let ruling = (*sup).book.read(|roles| {
+                    roles
+                        .get(super::super::role_book::Slot::actor(0))
+                        .expect("the child's role")
+                        .own()
+                });
+                (sup, ruling)
+            }
+        }
+        let start = |sup| {
+            // SAFETY: the fresh supervisor has not been started.
+            assert_eq!(unsafe { hew_supervisor_start(sup) }, 0);
+        };
+        let returning = super::super::Ruling::Returning(ChildSlotReason::Restarting);
+        let gone = super::super::Ruling::Gone(ChildSlotReason::BudgetExhausted);
+
+        let _rt = crate::runtime_test_guard();
+        // SAFETY: the test owns every tree, which no worker runs.
+        unsafe {
+            let (root, ruling) = stopped_child_ruling(start);
+            assert_eq!(ruling, gone, "a root gives up on a spent budget");
+
+            let nested = Arc::new(actor::AdoptionHold::new(true));
+            let body = nested.enter();
+            let (building, ruling) = stopped_child_ruling(|_| ());
+            assert_eq!(ruling, returning, "while the child's body builds it");
+            start(building);
+            let (held, ruling) = stopped_child_ruling(start);
+            assert_eq!(ruling, returning, "started, and held for the adoption");
+            drop(body);
+
+            let init = Arc::new(actor::AdoptionHold::new(false));
+            let body = init.enter();
+            let (own, ruling) = stopped_child_ruling(|_| ());
+            assert_eq!(ruling, gone, "one that an actor child starts for itself");
+            start(own);
+            drop(body);
+
+            nested.release();
+            init.release();
+            let (unadopted, ruling) = stopped_child_ruling(start);
+            assert_eq!(ruling, gone, "a supervisor no parent is to adopt");
+            for sup in [root, building, held, own, unadopted] {
+                hew_supervisor_stop(sup);
+            }
+        }
+    }
+
     /// An escalation that reaches the parent after the nested role's stop
     /// was requested is declined: the role stays down, and the parent neither
     /// restarts it nor gives up over it (spec 5.2).
@@ -4230,7 +4304,7 @@ pub(crate) mod tests {
             // A detached owner no longer reaches its parent, as the restart's
             // detach claim leaves it: its stop runs off the root's lifetime,
             // and the root may be freed before that stop writes anything.
-            (*inner).parent = ptr::null_mut();
+            (*inner).set_parent(ptr::null_mut());
             assert_eq!(answer(), crashed, "read from the departed owner's roster");
             let inner_end = crate::lifetime::local_handles::current_supervisor_completion(
                 (*inner).local_pid_id,
@@ -6029,7 +6103,7 @@ pub(super) fn supervisor_label(sup: *mut HewSupervisor) -> String {
     // SAFETY: callers keep the supervisor live for this read.
     let type_name = unsafe { (*sup).type_name.as_deref() }.unwrap_or("supervisor");
     // SAFETY: callers keep the supervisor live for this read.
-    let self_actor = unsafe { (*sup).self_actor };
+    let self_actor = unsafe { (*sup).self_actor() };
     if self_actor.is_null() {
         return type_name.to_owned();
     }
@@ -6056,7 +6130,8 @@ pub(crate) fn group_waits_on_program(sup: *mut HewSupervisor) -> bool {
     let dispatching = roster.dispatching;
     drop(roster);
     // SAFETY: the self actor lives as long as its pinned supervisor.
-    dispatching && unsafe { (*sup).self_actor.as_ref() }.is_some_and(crate::turn_wait::turn_waiting)
+    dispatching
+        && unsafe { (*sup).self_actor().as_ref() }.is_some_and(crate::turn_wait::turn_waiting)
 }
 
 /// Whether the actor type declared for a child slot is `#[background]`.
@@ -6099,7 +6174,7 @@ pub(crate) fn role_path(sup: *mut HewSupervisor, child_index: i32) -> String {
     while !current.is_null() {
         path = format!("{}/{path}", supervisor_label(current));
         // SAFETY: a live supervisor's parent outlives it.
-        current = unsafe { (*current).parent };
+        current = unsafe { (*current).parent() };
     }
     path
 }
@@ -6111,7 +6186,7 @@ pub(crate) fn report_giveup(sup: *mut HewSupervisor, child: GiveupChild, restart
     // SAFETY: callers keep the supervisor live; these policy fields are
     // immutable after construction.
     let (strategy, window, root) =
-        unsafe { ((*sup).strategy, (*sup).window_ns, (*sup).parent.is_null()) };
+        unsafe { ((*sup).strategy, (*sup).window_ns, (*sup).parent().is_null()) };
     let child = {
         // SAFETY: as above; the roster serializes the spec read.
         let roster = unsafe { &(*sup).roster }.lock_or_recover();

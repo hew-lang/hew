@@ -1623,6 +1623,39 @@ fn main() {
     assert_eq!(stdout, ["READY", "SAVED", "MAIN_DONE"], "{stderr}");
 }
 
+/// A deadline that cut `main` has said how the program ends. Its cleanup then
+/// outlasts the second after which a silent stop would speak, without a word.
+#[test]
+fn a_cut_is_reported_once_however_long_the_cleanup() {
+    require_codegen();
+    let source = r#"
+actor Idle {
+    receive fn ping() {}
+}
+
+fn main() {
+    let idle = spawn Idle;
+    idle.ping().expect("ping");
+    defer {
+        let started = instant.now();
+        while instant.now().duration_since(started) < 1500ms {}
+        println("CLEAN");
+    }
+    println("READY");
+    var x = 1;
+    loop { x = (x * 31 + 7) % 1000003; }
+}
+"#;
+    let dir = tempfile::tempdir().expect("create program-end fixture directory");
+    let binary = compile_fixture(source, dir.path(), 0);
+    let fixture = spawn_fixture_with_env(&binary, &[("HEW_SHUTDOWN_WITHIN", "0s")]);
+    wait_for_line(&fixture.lines, "READY");
+    signal(&fixture, libc::SIGTERM);
+    let (status, stdout, stderr) = finish_fixture(fixture);
+    assert_eq!(stdout, ["READY", "CLEAN"], "{status} {stderr}");
+    assert!(!stderr.contains("stopping"), "{stderr}");
+}
+
 /// A deferred action that computes past the acknowledgement grace still runs
 /// to its end: in `main`, in a function it calls and in an actor's turn.
 #[test]

@@ -1108,7 +1108,16 @@ fn announce_if_the_stop_lingers() {}
 fn announce_slow_stop() {
     let (main, bound) = {
         let state = lock();
-        if state.stage == Stage::Closed {
+        let due = state
+            .deadline
+            .is_some_and(|deadline| now_ns() >= deadline.at_ns);
+        // A cut or a stall writes its own report, which says how this ends.
+        let reported = match state.stage {
+            Stage::Running => due,
+            Stage::Cutting | Stage::Ended | Stage::Closed => true,
+            Stage::Stopping => state.cut || state.stall_reported,
+        };
+        if reported {
             return;
         }
         // The deadline bounds only the work before Stop.

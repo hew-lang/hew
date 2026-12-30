@@ -37,6 +37,7 @@ pub(crate) fn exit_with(failure: &Failure) -> ! {
     if diagnostic_json::json_output_active() {
         diagnostic_json::flush_json_diagnostics();
     }
+    crate::owned_temp::remove_for_exit();
     std::process::exit(code)
 }
 

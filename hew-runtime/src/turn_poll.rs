@@ -17,6 +17,7 @@
 //! it back at the resume.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use hew_cabi::HewPoll;
 
@@ -58,6 +59,39 @@ fn slots() -> *mut HewPoll {
     SLOTS.with(std::cell::UnsafeCell::get)
 }
 
+/// The poll state of one thread, for a look from another at whether the code
+/// it runs is inside a deferred action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadPoll(*mut HewPoll);
+
+impl ThreadPoll {
+    pub(crate) fn current() -> Self {
+        Self(slots())
+    }
+
+    pub(crate) fn from_raw(slots: *mut HewPoll) -> Self {
+        Self(slots)
+    }
+
+    pub(crate) fn into_raw(self) -> *mut HewPoll {
+        self.0
+    }
+
+    /// Whether that thread runs a deferred action now.
+    ///
+    /// # Safety
+    /// The thread has not ended.
+    pub(crate) unsafe fn runs_deferred_action(self) -> bool {
+        if self.0.is_null() {
+            return false;
+        }
+        // SAFETY: the slot lives as long as its thread. Generated code writes
+        // the aligned word with single volatile stores.
+        let suppressed = unsafe { AtomicU32::from_ptr(&raw mut (*self.0).suppressed) };
+        suppressed.load(Ordering::Relaxed) != 0
+    }
+}
+
 thread_local! {
     /// Turns this thread has parked and not yet resumed. A poll parks only
     /// when other work is waiting, and these are waiting.
@@ -83,11 +117,18 @@ pub(crate) fn publish_invocation(state: *mut HewCoroState) -> *mut HewCoroState 
     unsafe { std::mem::replace(&mut (*slots()).state, state.cast()).cast() }
 }
 
+/// Set how many deferred regions this thread's code is inside. Another thread
+/// may read it: see [`ThreadPoll`].
+fn set_suppressed(count: u32) {
+    // SAFETY: this thread's own aligned slot, which only this thread writes.
+    unsafe { AtomicU32::from_ptr(&raw mut (*slots()).suppressed) }.store(count, Ordering::Relaxed);
+}
+
 /// Count a deferred region that ordinary code on this thread enters or leaves.
-fn suppress(change: i32) {
+pub(crate) fn suppress(change: i32) {
     // SAFETY: this thread's own slot.
-    let slots = unsafe { &mut *slots() };
-    slots.suppressed = slots.suppressed.wrapping_add_signed(change);
+    let count = unsafe { (*slots()).suppressed };
+    set_suppressed(count.wrapping_add_signed(change));
 }
 
 /// Whether the code running on this thread is inside a deferred region, its
@@ -105,9 +146,8 @@ pub(crate) fn suppressed() -> bool {
 pub(crate) fn leave_root(outer: (u32, *mut HewCoroState)) {
     settle();
     // SAFETY: this thread's own slot.
-    let slots = unsafe { &mut *slots() };
-    slots.suppressed = outer.0;
-    slots.state = outer.1.cast();
+    unsafe { (*slots()).state = outer.1.cast() };
+    set_suppressed(outer.0);
 }
 
 /// The poll state of the code about to enter a root.
@@ -120,11 +160,8 @@ pub(crate) fn enter_root() -> (u32, *mut HewCoroState) {
 /// Clear the poll state a turn left behind, between turns.
 pub(crate) fn settle() {
     // SAFETY: this thread's own slot; no generated frame is live.
-    unsafe {
-        let slots = &mut *slots();
-        slots.suppressed = 0;
-        slots.state = std::ptr::null_mut();
-    }
+    unsafe { (*slots()).state = std::ptr::null_mut() };
+    set_suppressed(0);
 }
 
 /// Rarely non-empty thread-local state carried across a park out of line so
@@ -164,16 +201,14 @@ impl TurnLocals {
     fn take() -> Self {
         // SAFETY: this thread's own slot.
         let poll = unsafe {
-            let slots = &mut *slots();
-            std::mem::replace(
-                slots,
-                HewPoll {
-                    budget: slots.budget,
-                    suppressed: 0,
-                    state: std::ptr::null_mut(),
-                },
-            )
+            let slots = slots();
+            HewPoll {
+                budget: (*slots).budget,
+                suppressed: (*slots).suppressed,
+                state: std::mem::replace(&mut (*slots).state, std::ptr::null_mut()),
+            }
         };
+        set_suppressed(0);
         let dispatch = crate::execution_context::take_for_park();
         let last_error = crate::take_last_error_for_park();
         let stream_error = crate::stream_error::take_for_park();
@@ -219,7 +254,12 @@ impl TurnLocals {
     #[inline(never)]
     fn restore(self) {
         // SAFETY: this thread's own slot.
-        unsafe { *slots() = self.poll };
+        unsafe {
+            let slots = slots();
+            (*slots).budget = self.poll.budget;
+            (*slots).state = self.poll.state;
+        }
+        set_suppressed(self.poll.suppressed);
         let (
             dispatch_swaps,
             last_error,
@@ -643,6 +683,33 @@ unsafe fn observe_cancellation(state: *mut HewCoroState) -> i32 {
         crate::program_end::main_yielded();
     }
     code
+}
+
+/// Whether the running code is cancelled and has yet to reach the safepoint
+/// that says so. Cleanup, which runs to its end, never is.
+pub(crate) fn cancellation_is_pending() -> bool {
+    // SAFETY: a published invocation is live while its body runs.
+    !suppressed() && unsafe { cancellation(published_invocation()) } != 0
+}
+
+/// Whether a request on `token` cancels the running code. It doesn't cancel
+/// cleanup: a deferred region ignores requests, and a release runs under a
+/// token of its own.
+pub(crate) fn cancelled_through(token: *const crate::cancel_token::HewCancellationToken) -> bool {
+    if suppressed() {
+        return false;
+    }
+    let state = published_invocation();
+    let running = if state.is_null() {
+        let context = crate::execution_context::current_context();
+        // SAFETY: an installed context is live for the dispatch.
+        unsafe { context.as_ref() }.map_or(std::ptr::null_mut(), |context| context.cancel_token)
+    } else {
+        // SAFETY: a published invocation is live while its body runs.
+        unsafe { crate::coro_state::hew_coro_state_token(state) }
+    };
+    // SAFETY: the running code holds its token, which retains its ancestry.
+    unsafe { crate::cancel_token::descends_from(running, token) }
 }
 
 /// The fault code of a cancellation the running code observes, or 0.

@@ -33,7 +33,7 @@ pub(crate) mod file_wasi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod library;
 #[cfg(not(target_arch = "wasm32"))]
-mod net;
+pub(crate) mod net;
 pub(crate) mod offload;
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod open;
@@ -1323,6 +1323,7 @@ pub unsafe extern "C" fn hew_async_io_errno(operation: *const HewAsyncIo) -> i32
 /// A non-null waker descriptor remains live for this call.
 #[no_mangle]
 pub unsafe extern "C" fn hew_async_wait_for_shutdown(waker: *const HewWaker) -> *const HewAsyncIo {
+    crate::program_end::note_wait_for_shutdown();
     // SAFETY: the caller lends the waker until the operation retains it.
     let operation = unsafe { HewAsyncIo::unbounded(waker) };
     if crate::program_end::cut_before_observing(&operation) {

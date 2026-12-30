@@ -345,7 +345,7 @@ available. The view refuses immediately and infers a concrete sealed
 request type for `Req`. It returns `ActorError.Rejected(failure)` with
 `failure.reason == SendError.Full`. The view also returns
 `SendError.Restarting` while a supervised role is restarting (§5.6) or
-`SendError.LocalShutdown` once a shutdown request refuses root calls (§5.9.3).
+`SendError.LocalShutdown` once a shutdown request refuses a call (§5.9.3).
 The owned request remains in `failure.message`; `.retry()` consumes it and
 resubmits to the original actor, while `.to(other)` consumes it and resubmits
 to a compatible handler. Both return the handler completion result. The
@@ -4241,7 +4241,9 @@ Deferred cleanup is block-scoped and LIFO, including each loop iteration. A
 deferred action cannot escape with `return` or `?` or suspend. It may inspect a
 fallible operation locally, but a result that must reach the caller belongs in
 an explicit completion operation before cleanup. A secondary cleanup fault
-must not replace the primary fault.
+must not replace the primary fault. A cancellation or an expired deadline of its
+function does not cut a deferred action short or refuse what it submits to an
+actor.
 
 A deferred action runs at every exit of its scope, a failure included. When
 a step that can fail runs while a value is moved out, after the move and
@@ -9235,10 +9237,11 @@ fn main() {
 
 A request moves the program through three phases.
 
-1. **Close.** Listeners end admission, root calls report `SendError.LocalShutdown`
-   and shutdown observers wake. Periodic ticks and one-shot timers that are
-   not yet due are cancelled. Armed restart backoffs run under their existing
-   policy, budget and deadline.
+1. **Close.** Listeners end admission, shutdown observers wake, and a `main`
+   that has no part in the stop ends: at once when a signal made the request,
+   and otherwise at the next new work it starts. Periodic ticks and one-shot
+   timers that are not yet due are cancelled. Armed restart backoffs run under
+   their existing policy, budget and deadline.
 2. **Finish.** Accepted turns run to completion, including the calls, sleeps
    and connections they start. Supervisors keep restarting children within
    their budgets, so a call queued behind a crash still reports `Restarting`
@@ -9262,6 +9265,8 @@ expired: at its next suspension or safepoint, running its deferred actions and
 closing its resources. A `main` that returns before reaching either simply
 returns. The deadline therefore ends a program whose `main` sleeps or waits, so
 a daemon that parks `main` on a wait does not outlive its operator's deadline.
+A deferred action is not cut: one that has started, in `main` or in a turn,
+runs to its end, and the program waits for it.
 The runtime writes one report (§5.9.5) and the exit status becomes 1. A
 deadline with no work remaining changes nothing: `shutdown(within: 0s)` with
 every actor idle runs every hook and exits 0.
@@ -9269,7 +9274,40 @@ every actor idle runs every hook and exits 0.
 The deadline is measured on the runtime clock. Under the deterministic driver
 that is virtual time, so a cut happens at exactly its virtual instant.
 
-Once Close refuses root work, the destination actor is still alive, so a
+**`main` after Close.** `main` is work, and Close treats it by whether it takes
+part in the stop. It does once `main`, or a task of it, has called
+`os.wait_for_shutdown()`, waited for a connection on a listener, opened
+`os.shutdown_signal()`, or called `shutdown`. One such call counts for the rest
+of the run, also when it lost a `select` or its stream has been closed. Such a
+`main` finishes like an accepted turn: its calls, processes and connections are
+admitted until it returns. It can save through its actors before it ends.
+
+Close ends any other `main`. It is cancelled as a scope whose deadline has
+expired: its deferred actions run and its resources close. The stop reports
+nothing for it and the exit status is the request's own (§5.8, §5.9.6), so a
+program needs no code for Ctrl-C. A panic in a deferred action is still a
+failure. Where `main` ends depends on the request:
+
+- **A termination signal** ends it in the wait it is in: a `sleep`, a call, a
+  read, a `select` or the join of its tasks. A `main` that is running ends at
+  its next suspension or safepoint (§4.5), so a loop that computes ends too. If
+  it first makes one of the calls that take part, such as a first
+  `os.wait_for_shutdown()`, it stays and finishes.
+- **A `shutdown` from a handler, or a top-level supervisor that failed,** leaves
+  it what it already waits for. The first new work that `main` or a task of it
+  starts ends it, in place of a refusal: a call or submission to an actor, a
+  call still waiting for room in a full mailbox, a process, a connection or a
+  listener. After a signal, new work ends it the same way. A `panic` that
+  unwraps the refused start of a process or a listener is part of that end, not
+  a failure.
+
+A call that `main` made before the signal and that its actor accepted is
+accepted work, although nobody awaits the reply any more: the request stays
+queued and its turn runs in Finish. This differs from other cancellations,
+which withdraw a queued request (§4.5).
+
+Code outside `main` and every accepted turn, such as an embedding host, has
+nothing to cancel and is refused. The destination actor is still alive, so a
 refused call never reports `Dead`. A completion call without `.Reject` reports
 `ActorError.NodeNotRunning`: it holds no request to return. A
 `policy(target, on_full: .Reject)` call reports `ActorError.Rejected` and a
@@ -9287,14 +9325,20 @@ bodies and actor streams keep their ordinary outcomes whether they start
 before or after Close. A stream reaches EOF when its source ends. Caller
 cancellation and an expired shutdown deadline can still cancel the operation.
 
-New root work is refused: `process.start`, `process.run` and
-`process.run_argv` report `ProcessError.LaunchFailed`. New root
-`net.connect`, `net.connect_timeout` and `net.listen` calls report
-`NetError.Cancelled`. Listeners stop admitting connections everywhere and
-their `incoming` streams end. To finish work already accepted, `main` may
-spawn an actor and submit its first handler turn after Close, for example to
-serve a connection just returned by `accept`. Later root calls to that actor
-follow the ordinary admission rule.
+A wait for standard input does not hold a program open after a termination
+signal (§5.9.6). In a `main` that has no part in the stop it ends with `main`.
+Once nothing else can move the program, the runtime also cancels every other
+turn, and a `main` that takes part, that waits for one: deferred actions and
+closes run, and Stop follows. This is not a stall: it writes no report and
+leaves the exit status alone. Other work still finishes first, and input that
+arrives while it does is read as usual. A program that has called
+`os.wait_for_shutdown()` takes its own steps at the stop, such as asking
+whether to save, so its reads of standard input still wait. So does a read
+after a `shutdown()` that the program itself requested.
+
+Listeners stop admitting connections everywhere and their `incoming` streams
+end. Every `main` may spawn an actor and submit its first handler turn after
+Close.
 
 **Observing Close.** `os.wait_for_shutdown() -> ()` suspends until Close takes
 effect. All observers wake, including for a program's own `shutdown()`.
@@ -9374,7 +9418,7 @@ failure: a server waiting on a socket is running, not stuck.
 | --- | --- | --- |
 | **Stalled**: work remains but nothing can ever wake it | no ready turn, no timer of any kind armed, no I/O wait, no host or blocking-pool operation and no signal that can wake the waiting work | the program reports it at once, recovers it as below, runs Stop and exits 1 |
 | **Cut**: a `within` deadline arrived with work remaining | the deadline is an ordinary runtime-clock timer | the cut report (§5.9.3), exit 1 |
-| **Unresponsive**: a cancelled turn never reaches a suspension or safepoint, which happens only inside foreign code | a fixed acknowledgement period of one second of wall-clock time after cancellation; it bounds noticing a cancellation, not doing work | the program reports it and exits 1 without freeing that actor |
+| **Unresponsive**: a cancelled turn never reaches a suspension or safepoint, which happens only inside foreign code | a fixed acknowledgement period of one second of wall-clock time after cancellation; it bounds noticing a cancellation, not doing work, and time inside a deferred action does not count | the program reports it and exits 1 without freeing that actor |
 
 **Recovering a stall.** A stall is recovered by the steps of §5.10.5, in Finish
 and in Stop alike. A cancelled turn unwinds as at a suspension and its caller
@@ -9483,7 +9527,12 @@ hew: main did not yield after cancellation; exiting without its cleanup
 ```
 
 The `stopping` line is printed at once when a signal requests shutdown while
-work remains; it is not printed when no work remains. The deadline in it is the
+work remains. A `main` that the signal ends is not such work, and nothing is
+printed when no other work remains. If the program is still running cleanup or
+a stop hook one second after a signal that printed nothing, the line is printed
+then, without the deadline once Stop has begun, which no deadline bounds:
+`hew: stopping; finishing 1 actor. Signal again to end now.` Under the
+deterministic driver that late line is never printed. The deadline in it is the
 one in force, the operator's or the program's, whichever is earlier. The
 `stopping`, stall and cut headings are followed by the lines of what they
 count, in the form above. A `main` that has not returned is listed first, as
@@ -9495,9 +9544,9 @@ when one was running.
 #### 5.9.6 Termination signals
 
 SIGTERM and SIGINT on Unix, and Ctrl-C and console close on Windows, are
-termination requests. By default a request is a shutdown request (§5.9.2);
-`main` keeps running and observes it only through refused calls and cancelled
-waits. A program that never starts the actor runtime keeps the platform
+termination requests. By default a request is a shutdown request (§5.9.2): it
+ends `main` where it waits or at its next loop check, with its cleanup, unless
+`main` takes part in the stop, and accepted turns finish (§5.9.3). A program that never starts the actor runtime keeps the platform
 default and ends without cleanup. Actors and tasks start it, and so do library
 operations that wait on I/O, offload work or read a stream, such as
 `io.read_line`. SIGQUIT, SIGINFO and Ctrl-Break are not requests: they print the
@@ -9526,11 +9575,16 @@ reach the default reaction count: one that a subscriber receives does not, and
 neither does a shutdown the program requested or a program that is done and
 running Stop. The first signal that arrives in any of those states is an
 ordinary request, and the next one ends the process at once. A first signal
-that arrives while Stop is running prints no `stopping` line, since no work
-remains, and changes only how the process ends (below). At a terminal, a
-program with work in flight therefore needs a second Ctrl-C to end at once; the
-first starts an orderly stop and prints the `stopping` line (§5.9.5). `hew run`
-behaves the same way as the executable it runs.
+that arrives while Stop is running changes only how the process ends (below),
+and prints a `stopping` line only if the stop is still running a second later
+(§5.9.5).
+
+At a terminal, one Ctrl-C therefore ends a program whose `main` sleeps,
+computes, waits for its actors or waits at a prompt, after its cleanup and the
+turns its actors accepted. Those turns, and a `main` that takes part in the
+stop, may take longer: the first Ctrl-C prints the `stopping` line, and a
+second ends the program at once. `hew run`, with `--watch` too, behaves the
+same way as the executable it runs, and the watch ends with the program.
 
 When a requested shutdown completes, SIGTERM ends the process with the final
 exit status (§5.8). A shutdown that a SIGINT requested runs Stop and then ends

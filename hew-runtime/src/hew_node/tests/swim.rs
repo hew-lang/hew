@@ -582,7 +582,7 @@ fn reconnect_buried_peer(id_a: u16, id_b: u16, mutual: bool) {
 
     // SAFETY: the actor and nodes were created in this test.
     unsafe {
-        let _ = crate::actor::hew_actor_free(actor);
+        assert_eq!(crate::actor::hew_actor_free(actor), 0);
         assert_eq!(hew_node_stop(a), 0);
         assert_eq!(hew_node_stop(b), 0);
     }

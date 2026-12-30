@@ -236,6 +236,11 @@ interface FrameContext {
   rcOwner?: RcOwner | null;
   pollBudget?: { remaining: number };
   pollSuppression?: number;
+  /** Runs a close, which a cancellation of its caller does not reach. */
+  closing?: boolean;
+  /** The context that last asked this generator for an item, and so the one
+   * its body runs for. */
+  consumer?: FrameContext;
   /** Ready continuations inside one non-suspending Clone call. */
   copySteps?: Array<() => void>;
   /** The activation whose copy this Clone call makes, or for a callback inside
@@ -989,6 +994,12 @@ class ExecutorV1 {
   private ended = false;
   private shutdownDeadline: { at: number; within: bigint } | null = null;
   private readonly shutdownObservers = new Map<FrameContext, () => void>();
+  /// `main` learns of a shutdown request by itself: it has waited for one or
+  /// made it. Its new calls are then admitted until it returns. Any other
+  /// `main` ends at the first call the request refuses.
+  private mainTakesPart = false;
+  /// The request's deadline cut the work that remained.
+  private deadlineCut = false;
   /// A cut or a stall cancelled `main`.
   private mainCancelled = false;
   /// The first non-zero `shutdown(code:)`.
@@ -1403,6 +1414,7 @@ class ExecutorV1 {
           ioDeadline: undefined,
           copiedFor: undefined,
           pollSuppression: this.pollsSuppressed(parentContext) ? 1 : 0,
+          closing: true,
         }
       : parentContext;
     const env = new Map<number, Ref>();
@@ -3311,6 +3323,7 @@ class ExecutorV1 {
               (code && code.kind !== "i64")
             )
               throw new Error("shutdown lost its checked arguments");
+            this.noteMainTakesPart(act.context);
             this.requestShutdown(
               within?.kind === "i64"
                 ? within.value < 0n
@@ -5070,6 +5083,7 @@ class ExecutorV1 {
         );
         const wake = this.park(act, term);
         const receive = (value: VmValue | null, fault: Fault | null) => {
+          generator.frame.context.consumer = undefined;
           if (fault) wake(UNIT, fault);
           else
             wake(
@@ -5088,6 +5102,7 @@ class ExecutorV1 {
           throw new Error("generator already has a pending next");
         // A generator may have been created or last polled in another turn.
         generator.frame.context.stage = act.context.stage;
+        generator.frame.context.consumer = act.context;
         generator.receive = receive;
         const cancel = act.context.cancel;
         act.context.cancel = (fault) => {
@@ -5629,6 +5644,7 @@ class ExecutorV1 {
           return;
         }
         if (term.detail.operation === "WaitForShutdown") {
+          this.noteMainTakesPart(act.context);
           const wake = this.park(act, term, () => {
             this.shutdownObservers.delete(act.context);
           });
@@ -6504,12 +6520,14 @@ class ExecutorV1 {
     )
       return;
     generator.frame.context.stage = consumer.stage;
+    generator.frame.context.consumer = consumer;
     // A stream can cross actor turns. Nested transport pulls inherit the
     // deadline of the reader driving this item, even after a transfer.
     generator.frame.context.requestDeadline = consumer.requestDeadline;
     adapter.receiving = true;
     generator.receive = (value, fault) => {
       adapter.receiving = false;
+      generator.frame.context.consumer = undefined;
       if (adapter.closed) {
         if (value !== null) this.closeValueAsync(value, null, () => {});
         return;
@@ -6646,6 +6664,8 @@ class ExecutorV1 {
       return;
     }
     generator.frame.context.stage = consumer?.stage;
+    // Cancels the body, also for a consumer in a deferred region.
+    generator.frame.context.consumer = undefined;
     generator.closed.push(done);
     if (!generator.started) this.finishGenerator(generator, null);
     else generator.frame.context.cancel?.();
@@ -7163,6 +7183,8 @@ class ExecutorV1 {
       incoming: invoker?.context.incoming,
       activeTrace: invoker?.context.activeTrace,
       stage: invoker?.context.stage,
+      closing: invoker?.context.closing,
+      pollSuppression: invoker && this.pollsSuppressed(invoker.context) ? 1 : 0,
       retainsTransferableFrame:
         !!retainedBy?.context.generator ||
         retainedBy?.context.retainsTransferableFrame,
@@ -7998,6 +8020,7 @@ class ExecutorV1 {
         const admit = () => {
           if (withdrawn) return;
           if (this.refusesRootCall(act.context, target!)) {
+            if (this.refusalEndsMain(act.context)) return;
             discard("actor stream admission is closed", "NodeNotRunning");
             return;
           }
@@ -8210,7 +8233,7 @@ class ExecutorV1 {
           ]);
         // Admission borrows the sender's budget. Once admitted, a one-way
         // message has no request expiry and owns its fields until dispatch.
-        const deadline = this.requestDeadline(act);
+        const deadline = this.sendDeadline(act);
         let removeTimer: (() => void) | undefined;
         let wake: ((complete: () => void) => void) | null = null;
         let withdrawn = false;
@@ -8222,10 +8245,25 @@ class ExecutorV1 {
           if (wake) wake(() => this.completeShim(act, term, value));
           else this.completeShim(act, term, value);
         };
+        const park = () => {
+          wake ??= this.parkCall(act, term, (done) => {
+            withdrawn = true;
+            removeWait();
+            removeTimer?.();
+            this.closeValueAsync(
+              payload,
+              this.pipeFault(act),
+              done,
+              act.context.actor,
+              act.rcOwner,
+            );
+          });
+        };
         const submit = () => {
           if (withdrawn) return;
           if (this.refusesRootCall(act.context, target!)) {
-            finish(rejected("LocalShutdown"));
+            if (this.refusalEndsMain(act.context)) park();
+            else finish(rejected("LocalShutdown"));
             return;
           }
           if (deadline !== undefined && deadline <= this.trace.virtualTimeMs) {
@@ -8275,18 +8313,7 @@ class ExecutorV1 {
             removeWait = withdraw;
             if (deadline !== undefined)
               removeTimer ??= this.scheduler.at(deadline, submit);
-            wake ??= this.parkCall(act, term, (done) => {
-              withdrawn = true;
-              removeWait();
-              removeTimer?.();
-              this.closeValueAsync(
-                payload,
-                this.pipeFault(act),
-                done,
-                act.context.actor,
-                act.rcOwner,
-              );
-            });
+            park();
             if (act.context.parked)
               this.parkInTurn(
                 act,
@@ -8645,13 +8672,14 @@ class ExecutorV1 {
 
   /// A Clone that a copy runs belongs to the function that makes the copy, so
   /// its polls answer to that function's deferred regions and cancellation. So
-  /// do those of a callback that the Clone runs.
+  /// do those of a callback that the Clone runs, and a generator's body to the
+  /// deferred regions of its consumer.
   /// The chain of makers is walked in a loop: a recursion through Clone
   /// nests one maker per level, as deep as the frame limit.
   private pollsSuppressed(context: FrameContext): boolean {
     for (let at: FrameContext | undefined = context; at; ) {
       if (at.pollSuppression) return true;
-      at = at.copiedFor?.context;
+      at = at.copiedFor?.context ?? at.consumer;
     }
     return false;
   }
@@ -8695,6 +8723,14 @@ class ExecutorV1 {
     return undefined;
   }
 
+  /// The deadline of a request `act` sends. A deferred region runs to its end
+  /// after its function's deadline, so what it sends has none.
+  private sendDeadline(act: Activation): number | undefined {
+    return this.pollsSuppressed(act.context)
+      ? undefined
+      : this.requestDeadline(act);
+  }
+
   private requestDeadline(act: Activation): number | undefined {
     let root = act;
     while (root.context.copiedFor) root = root.context.copiedFor;
@@ -8734,7 +8770,7 @@ class ExecutorV1 {
     const owner = this.current.context.actor;
     const sender = this.current;
     const rcOwner = this.current.rcOwner;
-    const deadline = this.requestDeadline(this.current);
+    const deadline = this.sendDeadline(this.current);
     let cancelTimer: (() => void) | undefined;
     let message: ActorMessage | undefined;
     let removeWait: (() => void) | undefined;
@@ -8870,6 +8906,7 @@ class ExecutorV1 {
       if (settled || closing) return;
       // A refused root call holds no request unless it chose `.Reject`.
       if (this.refusesRootCall(sender.context, target)) {
+        if (this.refusalEndsMain(sender.context)) return;
         if (protocol.policy === "reject")
           rejectSealed("SendErrorLocalShutdown");
         else reject("NodeNotRunning");
@@ -9524,8 +9561,38 @@ class ExecutorV1 {
     });
   }
 
+  /// `context` does what tells it of a shutdown request.
+  private noteMainTakesPart(context: FrameContext): void {
+    if (!context.actor) this.mainTakesPart = true;
+  }
+
+  /// The request refused a call of `main` that nothing told of it. End `main`
+  /// there as an expired scope ends, with no report: the caller leaves its
+  /// call waiting for the cancellation to withdraw.
+  private refusalEndsMain(context: FrameContext): boolean {
+    if (this.phase !== "requested" || this.ended || this.rootComplete)
+      return false;
+    if (this.runsCleanup(context)) return false;
+    this.scheduler.after(0n, () => this.cancelMain());
+    return true;
+  }
+
+  /// Whether `context` runs cleanup, which a cancellation passes by.
+  private runsCleanup(context: FrameContext): boolean {
+    for (let at: FrameContext | undefined = context; at; at = at.consumer)
+      if (at.closing) return true;
+    return this.pollsSuppressed(context);
+  }
+
   private refusesRootCall(context: FrameContext, target: VmValue): boolean {
     if (context.actor || this.phase === "running") return false;
+    // The end of `main` runs its cleanup, so what that starts belongs to it.
+    if (
+      this.phase === "requested" &&
+      ((this.mainTakesPart && !this.ended) ||
+        (!this.deadlineCut && this.runsCleanup(context)))
+    )
+      return false;
     // A call to an actor or role that has ended answers `Dead` whether or
     // not shutdown was requested, as natively.
     if (
@@ -12416,7 +12483,7 @@ class ExecutorV1 {
   /// Repeats keep the earliest deadline and the first non-zero code.
   private requestShutdown(within: bigint | null, code: bigint): void {
     if (code !== 0n && this.shutdownCode === 0n) this.shutdownCode = code;
-    if (within !== null && !this.ended) {
+    if (within !== null && !this.deadlineCut && this.phase !== "stopping") {
       const at = this.trace.virtualTimeMs + Number(within) / 1_000_000;
       if (!this.shutdownDeadline || at < this.shutdownDeadline.at) {
         this.shutdownDeadline = { at, within };
@@ -12456,6 +12523,7 @@ class ExecutorV1 {
     const { within } = this.shutdownDeadline!;
     if (!this.workRemains()) return;
     this.ended = true;
+    this.deadlineCut = true;
     this.workLost = true;
     const cut = this.actorsWithWork();
     this.writeReport(

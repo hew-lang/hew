@@ -2,8 +2,36 @@
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- The first Ctrl-C or SIGTERM now ends `main` in a program with actors. In
+  0.14.0 it closed listeners and refused new calls from `main`, but `main`
+  itself ran on: a `sleep`, a loop or an `io.read_line()` kept the program
+  open until it finished or a second Ctrl-C skipped all cleanup. `main` now
+  ends where it waits or at its next loop check. Its `defer`s and closes run,
+  its actors finish the messages they accepted, and the stop hooks run.
+- A `main` that has called `os.wait_for_shutdown()`, waited for a connection,
+  opened `os.shutdown_signal()` or called `shutdown()` still decides for itself
+  when to end. It can now keep calling its actors, and start processes and
+  connections, until it returns, so it can save something at the end.
+- After a `shutdown()` in a handler, any other `main` ends quietly at the next
+  new work it starts, where that work used to fail with an error.
+
 ### Fixed
 
+- A `defer` in a cancelled function now runs to its end when it sends a
+  message, as with `mailbox(leases, on_full: .Reject).release(id)`. Such a
+  message from an actor that `terminate` ended used to be lost, together with
+  the rest of the `defer`, and one sent after a `scope within` deadline was
+  refused. An actor that such a `defer` starts now runs too, and a generator
+  that it reads yields to its end.
+- A shutdown deadline no longer cuts a `defer` that runs for more than a
+  second.
+- After Ctrl-C, a `defer` or stop hook that takes longer than a second says
+  what the program is waiting for.
+- `hew run --watch` passes Ctrl-C and SIGTERM on, so the program's `defer`s and
+  stop hooks run, and the watch then ends.
+- An interrupted `hew test` removes its temporary directories.
 - `hew live` asks for a restart when an edit changes the `hash` or `eq` of a
   type that a map or set has as its key, or a function either of them calls.
   Before, it applied the edit, and maps the program already had could miss the

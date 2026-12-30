@@ -88,7 +88,10 @@ pub(crate) fn with_supervisor_roots<R>(f: impl FnOnce(&mut Vec<SupervisorPtr>) -
 
 #[inline]
 pub(crate) fn admit_external_work() -> Result<ExternalIngressPermit, ()> {
-    if crate::program_end::is_requested() && !crate::execution_context::current_work_is_accepted() {
+    if crate::program_end::is_requested()
+        && !crate::execution_context::current_work_is_accepted()
+        && !crate::program_end::main_finishes_its_work()
+    {
         return Err(());
     }
     Ok(ExternalIngressPermit)
@@ -277,6 +280,11 @@ pub(crate) fn program_can_progress() -> bool {
 /// No turn runs while the guest's one thread reports.
 #[inline]
 pub(crate) fn running_turns() -> Vec<crate::program_end::RunningTurn> {
+    Vec::new()
+}
+
+/// One thread runs every turn, so a cut never finds one inside an action.
+pub(crate) fn turns_in_deferred_actions() -> Vec<u64> {
     Vec::new()
 }
 

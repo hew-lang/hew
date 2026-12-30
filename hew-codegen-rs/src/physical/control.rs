@@ -1073,9 +1073,15 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             self.builder.build_int_sub(count, one, "poll.release")
         }
         .llvm_ctx("adjust poll suppression")?;
-        self.builder
+        let store = self
+            .builder
             .build_store(slot, count)
             .llvm_ctx("save poll suppression")?;
+        // A shutdown deadline reads the count from another thread, so it must
+        // reach memory around an action that calls nothing.
+        store
+            .set_volatile(true)
+            .llvm_ctx("publish poll suppression")?;
         Ok(())
     }
 
@@ -1177,7 +1183,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         // The recovering function's own invocation: its frame's, or the one
         // an ordinary function runs for once the scope has closed.
         let cancelled = match &self.frame {
-            Some(frame) => self.state_value("hew_coro_state_recovery_cancelled", frame.state)?,
+            Some(frame) => self.state_value("hew_coro_state_is_cancelled", frame.state)?,
             None => {
                 let cancelled = get_or_declare_external(
                     self.llvm,

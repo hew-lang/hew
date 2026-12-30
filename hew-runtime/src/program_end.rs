@@ -118,8 +118,9 @@ enum Stage {
     Running,
     /// A deadline arrived and its cut is under way.
     Cutting,
-    /// What remained was cut, or reported as a stall. `main` may still be
-    /// unwinding.
+    /// What remained was cut, or a stall cancelled what waited. `main` may
+    /// still be unwinding. After a stall, a deadline still cuts what the
+    /// cleanup goes on to start.
     Ended,
     /// Actors are stopping: a deadline no longer bounds anything.
     Stopping,
@@ -162,6 +163,8 @@ struct State {
     /// A due deadline cut the program's work: what it left, an armed restart
     /// included, is the stop order's to end.
     cut: bool,
+    /// The stage the cut under way interrupted. It resumes if nothing was cut.
+    cut_from: Stage,
     /// Sticky observers that reached a suspension after expiry on a native
     /// worker. The cut publishes cancellation before releasing their readiness.
     #[cfg(not(target_arch = "wasm32"))]
@@ -185,8 +188,20 @@ impl State {
             deadline_timer: None,
             stall_reported: false,
             cut: false,
+            cut_from: Stage::Running,
             #[cfg(not(target_arch = "wasm32"))]
             cut_observers: Vec::new(),
+        }
+    }
+}
+
+impl State {
+    /// Whether a deadline that arrives has work it may cut.
+    fn deadline_applies(&self) -> bool {
+        match self.stage {
+            Stage::Running => true,
+            Stage::Ended => !self.cut,
+            Stage::Cutting | Stage::Stopping | Stage::Closed => false,
         }
     }
 }
@@ -561,10 +576,204 @@ pub(crate) fn reset() {
             },
         )
     };
+    SIGNAL_REQUESTED.store(false, Ordering::SeqCst);
+    WAITED_FOR_SHUTDOWN.store(false, Ordering::SeqCst);
+    MAIN_TAKES_PART.store(false, Ordering::SeqCst);
+    STOP_ENDED_MAIN.store(false, Ordering::SeqCst);
+    MAIN_ENDS_NEXT.store(false, Ordering::SeqCst);
     observer::reset();
     if let Some(handle) = previous.deadline_timer {
         remove_deadline_timer(handle);
     }
+}
+
+/// A termination signal with no subscriber asked the program to stop.
+static SIGNAL_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// The program has called `os.wait_for_shutdown()`: it takes its own steps
+/// when it stops, and one of them may be to read standard input.
+static WAITED_FOR_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn note_wait_for_shutdown() {
+    WAITED_FOR_SHUTDOWN.store(true, Ordering::SeqCst);
+    note_main_takes_part();
+}
+
+/// `main` learns of a shutdown request by itself: it has waited for one or
+/// for a connection, subscribed to the termination signal, or made the
+/// request. Its new work then finishes like an accepted turn's. Any other
+/// `main` ends at the first new work that Close refuses.
+static MAIN_TAKES_PART: AtomicBool = AtomicBool::new(false);
+
+/// The stop cancelled `main`: a signal did, or new work that Close refused.
+static STOP_ENDED_MAIN: AtomicBool = AtomicBool::new(false);
+
+/// Whether the running code belongs to `main`: its body, a task of it, or a
+/// generator either one drives.
+fn is_main_work() -> bool {
+    !crate::execution_context::current_work_is_accepted()
+        && crate::coro_root::current_work_is_process_roots()
+}
+
+/// The running code does what tells it of a shutdown request.
+pub(crate) fn note_main_takes_part() {
+    if !MAIN_TAKES_PART.load(Ordering::Relaxed) && is_main_work() {
+        MAIN_TAKES_PART.store(true, Ordering::SeqCst);
+        // A signal that found `main` running has not ended it yet.
+        end_main_if_asked();
+    }
+}
+
+/// Whether the running code is a `main` whose new work Close still admits,
+/// until a deadline cuts it: one that takes part, or the cleanup of any. The
+/// end of `main` runs its cleanup, so what that starts belongs to the end,
+/// also when the end is a wait for input that a signal released.
+pub(crate) fn main_finishes_its_work() -> bool {
+    if !is_main_work() {
+        return false;
+    }
+    let state = lock();
+    match state.stage {
+        Stage::Running if MAIN_TAKES_PART.load(Ordering::SeqCst) => true,
+        Stage::Running | Stage::Ended => {
+            !state.cut && matches!(state.main, MainTask::Live(main) if !main.cancels_running_code())
+        }
+        _ => false,
+    }
+}
+
+/// Close refused new work of the running code. When that is a `main` the
+/// request has not reached, end `main` here as an expired scope ends, with no
+/// report: returns true, and the caller leaves its operation pending for the
+/// cancellation to withdraw.
+pub(crate) fn refusal_ends_main() -> bool {
+    if !is_main_work() {
+        return false;
+    }
+    {
+        let state = lock();
+        if state.admission == Admission::Open
+            || state.stage != Stage::Running
+            || !matches!(state.main, MainTask::Live(main) if main.cancels_running_code())
+        {
+            return false;
+        }
+    }
+    STOP_ENDED_MAIN.store(true, Ordering::SeqCst);
+    cancel_main();
+    true
+}
+
+/// A signal asked `main` to end while it ran. It ends at the next suspension
+/// or safepoint it reaches, unless it first does what makes it take part.
+static MAIN_ENDS_NEXT: AtomicBool = AtomicBool::new(false);
+
+/// `main` blocks its thread at a suspension where its stack cannot park.
+static MAIN_BLOCKS: AtomicBool = AtomicBool::new(false);
+
+/// A termination signal ends a `main` that has no part in the stop: in the
+/// wait it is in, or at its next suspension or safepoint, as an expired scope
+/// ends, with no report. Accepted turns finish.
+fn signal_ends_main() {
+    let waits = {
+        // `main` stays registered, with what its wait reads, under the lock.
+        let state = lock();
+        let main = match state.main {
+            MainTask::Live(main) if state.stage == Stage::Running => main,
+            _ => return,
+        };
+        if MAIN_TAKES_PART.load(Ordering::SeqCst) {
+            return;
+        }
+        STOP_ENDED_MAIN.store(true, Ordering::SeqCst);
+        // `main` announces a wait before it reads this, and this is written
+        // before the wait is read, so one of the two sees the other.
+        MAIN_ENDS_NEXT.store(true, Ordering::SeqCst);
+        main.is_waiting() || MAIN_BLOCKS.load(Ordering::SeqCst)
+    };
+    if waits {
+        end_main_if_asked();
+    }
+}
+
+/// `main` waits, or reached a safepoint: end it here if a signal asked to.
+fn end_main_if_asked() {
+    if !MAIN_ENDS_NEXT.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    if MAIN_TAKES_PART.load(Ordering::SeqCst) {
+        STOP_ENDED_MAIN.store(false, Ordering::SeqCst);
+    } else {
+        cancel_main();
+    }
+}
+
+/// Held while the running code, if it is `main`, blocks its thread on a wait.
+pub(crate) struct MainBlocks(bool);
+
+impl MainBlocks {
+    pub(crate) fn begin() -> Self {
+        let main = crate::coro_root::runs_in_process_root_body();
+        if main {
+            MAIN_BLOCKS.store(true, Ordering::SeqCst);
+            end_main_if_asked();
+        }
+        Self(main)
+    }
+}
+
+impl Drop for MainBlocks {
+    fn drop(&mut self) {
+        if self.0 {
+            MAIN_BLOCKS.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Whether a request that the running code gives up on stays queued: it was
+/// accepted before the signal that ended `main`, so its turn still runs.
+pub(crate) fn leaves_accepted_requests() -> bool {
+    STOP_ENDED_MAIN.load(Ordering::Relaxed)
+        && SIGNAL_REQUESTED.load(Ordering::SeqCst)
+        && is_main_work()
+}
+
+/// Whether the running code is a `main` that the stop ended and that has not
+/// yet unwound. A refused start of a process or a listener has no wait to
+/// withdraw, so `main` meets the refusal before its cancellation: unwrapping
+/// it is the end the request asked for, not a failure.
+pub(crate) fn main_unwraps_its_refusal() -> bool {
+    STOP_ENDED_MAIN.load(Ordering::SeqCst)
+        && is_main_work()
+        && crate::turn_poll::cancellation_is_pending()
+}
+
+/// Whether a termination signal asked the program to stop and the program
+/// leaves the stop to the runtime. Whoever sent the signal is not about to
+/// type a line, so a wait for standard input then holds nothing open: once
+/// only such waits remain, they are cancelled.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn signal_releases_stdin() -> bool {
+    SIGNAL_REQUESTED.load(Ordering::SeqCst) && !WAITED_FOR_SHUTDOWN.load(Ordering::SeqCst)
+}
+
+/// Whether reads of standard input are what a signalled program waits on.
+#[cfg(not(target_arch = "wasm32"))]
+fn stdin_released() -> bool {
+    signal_releases_stdin() && crate::reactor::queued_stdin_reads() != 0
+}
+
+#[cfg(target_arch = "wasm32")]
+fn stdin_released() -> bool {
+    false
+}
+
+/// Whether `next`, the earliest timer, is the shutdown deadline of a program
+/// that waits for standard input after a signal: no timer comes due before
+/// the cut, so there is nothing to wait for.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_moot_deadline(next: crate::timer_deadline::Deadline) -> bool {
+    next.saturated_nanos() == PROGRAM.due_at_ns.load(Ordering::SeqCst) && stdin_released()
 }
 
 /// Whether a request was made.
@@ -654,6 +863,7 @@ pub(crate) struct MainRoot {
     context: *mut crate::execution_context::HewExecutionContext,
     token: *mut HewCancellationToken,
     readiness: *const Readiness,
+    poll: crate::turn_poll::ThreadPoll,
 }
 
 /// Only the live process main may hand accepted work to a new actor during
@@ -691,6 +901,7 @@ impl MainRoot {
             token,
             readiness,
             context: crate::execution_context::current_context(),
+            poll: crate::turn_poll::ThreadPoll::current(),
         };
         state.main = MainTask::Live(main);
         Some(main)
@@ -700,6 +911,7 @@ impl MainRoot {
     pub(crate) fn park(self, readiness: &Readiness) {
         debug_assert!(std::ptr::eq(self.readiness, readiness));
         let parked = PROGRAM.main_wait.fetch_add(1, Ordering::SeqCst) + 1;
+        end_main_if_asked();
         main_yielded();
         raise_edge();
         recover_if_main_stuck();
@@ -720,6 +932,12 @@ impl MainRoot {
         // SAFETY: the registration owned this reference.
         unsafe { hew_cancel_token_release(self.token) };
         changed();
+    }
+
+    /// Whether a cancellation of `main` reaches the code running on this
+    /// thread. It passes cleanup by, which runs to its end.
+    fn cancels_running_code(self) -> bool {
+        crate::turn_poll::cancelled_through(self.token)
     }
 
     /// Whether it waits for something, rather than for its turn to run.
@@ -795,6 +1013,7 @@ pub extern "C" fn hew_shutdown_request(within_ns: i64, code: i64, has_code: bool
         crate::exit_status::record_requested_code(code);
     }
     let within = u64::try_from(within_ns).ok().map(Duration::from_nanos);
+    note_main_takes_part();
     request(Origin::Program, within);
 }
 
@@ -840,6 +1059,9 @@ pub(crate) fn request_for_failed_tree() {
 }
 
 pub(crate) fn request(origin: Origin, within: Option<Duration>) {
+    if origin == Origin::Signal {
+        SIGNAL_REQUESTED.store(true, Ordering::SeqCst);
+    }
     let now = now_ns();
     let (first, replaced) = {
         let mut state = lock();
@@ -855,7 +1077,7 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
             state.deadline = Some(deadline);
         }
         let replaced = moved
-            .filter(|_| state.stage == Stage::Running)
+            .filter(|_| state.deadline_applies())
             .and_then(|deadline| {
                 PROGRAM.due_at_ns.store(deadline.at_ns, Ordering::SeqCst);
                 let replaced = state.deadline_timer.take();
@@ -878,7 +1100,10 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
     }
     end_arrived();
     if origin == Origin::Signal {
-        announce_signal_stop();
+        signal_ends_main();
+        if !announce_signal_stop() {
+            announce_if_the_stop_lingers();
+        }
     }
     // A stall the Close leaves is decided after the announcement.
     if first {
@@ -887,35 +1112,108 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
     changed();
 }
 
-/// A termination signal that finds work remaining says what it waits for
-/// and how to end the program now.
-fn announce_signal_stop() {
+/// How long a stop that found no work to announce may take before it says
+/// what it still runs. An ordinary cleanup is over by then and says nothing.
+const QUIET_STOP: Duration = Duration::from_secs(1);
+
+/// A signal's stop had nothing to finish but cleanup and stop hooks. If they
+/// are slow, say what runs and how to end the program now. The driver runs on
+/// virtual time, where nothing is slow.
+#[cfg(not(target_arch = "wasm32"))]
+fn announce_if_the_stop_lingers() {
+    if crate::driver::active() {
+        return;
+    }
+    // Without the thread the stop is only quieter.
+    let _ = std::thread::Builder::new()
+        .name("hew-stopping".into())
+        .spawn(|| {
+            std::thread::sleep(QUIET_STOP);
+            announce_slow_stop();
+        });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn announce_if_the_stop_lingers() {}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn announce_slow_stop() {
     let (main, bound) = {
         let state = lock();
-        if matches!(state.stage, Stage::Stopping | Stage::Closed) {
+        let due = state
+            .deadline
+            .is_some_and(|deadline| now_ns() >= deadline.at_ns);
+        // A cut or a stall writes its own report, which says how this ends.
+        let reported = match state.stage {
+            Stage::Running => due,
+            Stage::Cutting | Stage::Ended | Stage::Closed => true,
+            Stage::Stopping => state.cut || state.stall_reported,
+        };
+        if reported {
             return;
         }
-        let main = main_activity(&state);
-        let bound = state.deadline.map_or_else(
-            || "no deadline".to_owned(),
-            |deadline| format!("within {}", literal_duration(deadline.within)),
-        );
-        (main, bound)
+        // The deadline bounds only the work before Stop.
+        let bound = if state.stage == Stage::Running {
+            format!(" ({})", deadline_text(&state))
+        } else {
+            String::new()
+        };
+        (main_activity(&state), bound)
     };
     let work = census();
     if main.is_none() && work.is_empty() {
         return;
     }
+    write_stopping_report(&bound, main, &work);
+}
+
+fn deadline_text(state: &State) -> String {
+    state.deadline.map_or_else(
+        || "no deadline".to_owned(),
+        |deadline| format!("within {}", literal_duration(deadline.within)),
+    )
+}
+
+fn write_stopping_report(bound: &str, main: Option<&str>, work: &Census) {
     let finishing = if work.is_empty() {
         "main".to_owned()
     } else {
         actors(work.len())
     };
     write_report(
-        &format!("stopping; finishing {finishing} ({bound}). Signal again to end now."),
+        &format!("stopping; finishing {finishing}{bound}. Signal again to end now."),
         main,
-        &work,
+        work,
     );
+}
+
+/// A termination signal that finds work remaining says what it waits for
+/// and how to end the program now. Returns whether it did.
+fn announce_signal_stop() -> bool {
+    let (main, bound) = {
+        let state = lock();
+        if matches!(state.stage, Stage::Stopping | Stage::Closed) {
+            return false;
+        }
+        // One the stop ended has only its cleanup left.
+        let main = main_activity(&state).filter(|_| !STOP_ENDED_MAIN.load(Ordering::SeqCst));
+        (main, deadline_text(&state))
+    };
+    let work = census();
+    if main.is_none() && work.is_empty() {
+        return false;
+    }
+    // A program that only waits at a prompt ends now.
+    #[cfg(not(target_arch = "wasm32"))]
+    if main == Some(SUSPENDED)
+        && work.is_empty()
+        && stdin_released()
+        && crate::shutdown::only_stdin_holds()
+    {
+        return false;
+    }
+    write_stopping_report(&format!(" ({bound})"), main, &work);
+    true
 }
 
 fn arm_deadline_timer(at_ns: u64) -> Option<HewTimerHandle> {
@@ -978,8 +1276,9 @@ fn claim_cut() -> bool {
     let due = state
         .deadline
         .is_some_and(|deadline| now_ns() >= deadline.at_ns);
-    let claimed = due && state.stage == Stage::Running;
+    let claimed = due && state.deadline_applies();
     if claimed {
+        state.cut_from = state.stage;
         state.stage = Stage::Cutting;
         PROGRAM.due_at_ns.store(NO_DEADLINE, Ordering::SeqCst);
     }
@@ -1011,7 +1310,7 @@ pub(crate) fn cut_before_observing(
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut state = lock();
-            if state.stage == Stage::Cutting || (state.stage == Stage::Running && deadline_due()) {
+            if state.stage == Stage::Cutting || (state.deadline_applies() && deadline_due()) {
                 state
                     .cut_observers
                     .push(std::sync::Arc::downgrade(operation));
@@ -1031,7 +1330,7 @@ pub(crate) fn run_cut() {
     {
         let mut state = lock();
         debug_assert_eq!(state.stage, Stage::Cutting);
-        state.stage = if ended { Stage::Ended } else { Stage::Running };
+        state.stage = if ended { Stage::Ended } else { state.cut_from };
         state.cut = ended;
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1160,12 +1459,14 @@ fn recover_if_main_stuck() {
     if crate::driver::active() || PROGRAM.main_wait.load(Ordering::SeqCst).is_multiple_of(2) {
         return;
     }
-    // While a Close is under way it decides nothing: its end raises an edge.
+    // While a Close or a cut is under way it decides nothing: its end raises
+    // an edge.
     let waiting = || {
         let state = lock();
         match state.main {
             MainTask::Live(main)
-                if state.stage == Stage::Running && state.admission != Admission::Notifying =>
+                if matches!(state.stage, Stage::Running | Stage::Ended)
+                    && state.admission != Admission::Notifying =>
             {
                 main.wait()
             }
@@ -1173,8 +1474,12 @@ fn recover_if_main_stuck() {
         }
     };
     let stuck = || stuck_while(waiting);
-    if stuck() {
-        let _ = recover_stall(stuck);
+    while stuck() {
+        if recover_stall(stuck) == Recovery::Stuck {
+            // `main` still waits after its cancellation and no rung is left
+            // to move it, so it can never return.
+            exit_stalled();
+        }
     }
 }
 
@@ -1251,6 +1556,9 @@ pub(crate) enum Recovery {
 /// 3. Leave behind every cut end whose cleanup still waits: its waiters wake
 ///    and the stop goes on to the next actor, but it is never freed.
 ///
+/// After a termination signal, a program left waiting only for standard input
+/// takes the same steps with no report and no failure: the signal ended it.
+///
 /// `stuck` is read again under the ladder's lock: a rung that another idle
 /// point took since the caller looked may already have let the program move.
 pub(crate) fn recover_stall(stuck: impl Fn() -> bool) -> Recovery {
@@ -1263,7 +1571,9 @@ pub(crate) fn recover_stall(stuck: impl Fn() -> bool) -> Recovery {
         return Recovery::Changed;
     }
     end_running_stage();
-    write_stall_report();
+    if !stdin_released() {
+        write_stall_report();
+    }
     if main {
         cancel_main();
     }
@@ -1290,7 +1600,7 @@ fn main_waits_while_running() -> bool {
     state.stage == Stage::Running && matches!(state.main, MainTask::Live(main) if main.is_waiting())
 }
 
-/// A stall ends what was running: a later deadline has nothing to cut.
+/// A stall ends what was running.
 fn end_running_stage() {
     let mut state = lock();
     if state.stage == Stage::Running {
@@ -1461,6 +1771,24 @@ impl Watched {
         }
     }
 
+    /// Whether each undecided turn, and an undecided `main`, runs a deferred
+    /// action now.
+    fn only_deferred_actions_run(&self) -> bool {
+        let main_defers = || match lock().main {
+            // SAFETY: the registration ends on the thread it names.
+            MainTask::Live(main) => unsafe { main.poll.runs_deferred_action() },
+            _ => false,
+        };
+        if !self.main_yielded && !main_defers() {
+            return false;
+        }
+        let deferring = crate::platform::executor::turns_in_deferred_actions();
+        self.turns
+            .iter()
+            .filter(|turn| turn.outcome.is_none())
+            .all(|turn| deferring.contains(&turn.actor))
+    }
+
     fn is_settled(&self) -> bool {
         self.main_yielded && self.turns.iter().all(|turn| turn.outcome.is_some())
     }
@@ -1468,6 +1796,9 @@ impl Watched {
 
 /// At a safepoint: a cut that watches the running turn cancels it here.
 pub(crate) fn reach_safepoint() {
+    if MAIN_ENDS_NEXT.load(Ordering::Relaxed) && crate::coro_root::runs_in_process_root_body() {
+        end_main_if_asked();
+    }
     if !PROGRAM.watching.load(Ordering::Acquire) {
         return;
     }
@@ -1609,10 +1940,15 @@ fn exit_unresponsive(main: bool, turns: &[ActorWork]) -> ! {
     exit_unfinished();
 }
 
-/// Wait, within the acknowledgement grace, until every turn that was running
-/// and a running `main` either returned or was cancelled.
+/// How often a cut that waits looks for turns inside a deferred action.
+const CLEANUP_LOOK: Duration = Duration::from_millis(20);
+
+/// Wait until every turn that was running and a running `main` either
+/// returned or was cancelled, or until one had the acknowledgement grace to
+/// itself. Time inside a deferred action does not count: the action runs to
+/// its end, and reaches no safepoint before that.
 fn await_outcomes() {
-    let until = Instant::now() + CANCELLATION_GRACE;
+    let mut until = Instant::now() + CANCELLATION_GRACE;
     loop {
         let edge = EdgeSample::take();
         {
@@ -1622,11 +1958,15 @@ fn await_outcomes() {
             if watched.is_settled() {
                 return;
             }
+            if watched.only_deferred_actions_run() {
+                until = Instant::now() + CANCELLATION_GRACE;
+            }
         }
-        if Instant::now() >= until {
+        let now = Instant::now();
+        if now >= until {
             return;
         }
-        edge.wait(Some(until));
+        edge.wait(Some(until.min(now + CLEANUP_LOOK)));
     }
 }
 

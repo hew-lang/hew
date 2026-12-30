@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::{AcceptedConnection, HewAsyncIo, IoFailure, IoValue};
+use crate::program_end::observer::Owner;
 use crate::reactor::{Direction, Slot};
 use crate::util::MutexExt;
 use crate::wake::HewWaker;
@@ -29,6 +30,17 @@ pub(super) struct NetOp {
     pub(super) ready: AtomicBool,
     /// Started by the process root, not by an actor or task.
     pub(super) started_by_root: bool,
+    /// The forked task that reads standard input.
+    stdin_task: Option<StdinTask>,
+}
+
+/// A forked task's identity among the program's waits, and its execution.
+type StdinTask = (Owner, crate::actor_native::wait_graph::TaskRoot);
+
+/// The task `operation` reads standard input for, once only a wake can move it.
+pub(crate) fn parked_stdin_task(operation: &HewAsyncIo) -> Option<Owner> {
+    let (owner, task) = operation.native.net.as_ref()?.stdin_task.as_ref()?;
+    task.upgrade()?.parked().then_some(*owner)
 }
 
 impl NetOp {
@@ -280,6 +292,7 @@ fn accept_ready(listener: &std::net::TcpListener) -> io::Result<Option<c_int>> {
 /// a listener stream's `try_recv`. `None` when none is pending or shutdown
 /// has closed listener admission.
 pub(crate) fn accept_now(slot: &Slot) -> io::Result<Option<c_int>> {
+    crate::program_end::note_main_takes_part();
     if crate::reactor::listener_admission_closed() {
         return Ok(None);
     }
@@ -545,8 +558,14 @@ unsafe fn start_on(
     stream_owner: Option<Option<crate::owned_value_budget::ValueOwner>>,
 ) -> *const HewAsyncIo {
     let reading = action.probes_readiness(direction);
+    let stdin_task = slot
+        .is_stdin()
+        .then(crate::actor_native::wait_graph::join::current_task)
+        .flatten()
+        .map(|task| (Owner::current(), task));
     let net = NetOp {
         slot,
+        stdin_task,
         direction,
         ready: AtomicBool::new(false),
         started_by_root: crate::coro_root::current_context_is_process_root(),
@@ -654,6 +673,7 @@ pub unsafe extern "C" fn hew_async_tcp_accept(
     listener: i32,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
+    crate::program_end::note_main_takes_part();
     // SAFETY: the caller supplies the borrowed readiness descriptor.
     unsafe { start(listener, Action::Accept, waker, None) }
 }

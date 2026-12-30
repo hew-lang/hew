@@ -421,6 +421,7 @@ pub unsafe extern "C" fn hew_stackful_wait(state: *mut HewCoroState) {
     } else {
         crate::turn_wait::mark_waiting(Some(Arc::clone(&signal)));
         wake_if_ended(&signal);
+        let _blocks = crate::program_end::MainBlocks::begin();
         if crate::driver::active() {
             drive_until(&signal);
         } else {
@@ -476,7 +477,7 @@ fn wake_if_ended(signal: &WaitSignal) {
         crate::mailbox::mailbox_turn_cancel_pending(mailbox)
             || (!turn.is_null()
                 && crate::actor_native::turn_stop_requested(actor)
-                && crate::coro_state::hew_coro_state_is_cancelled(turn.cast()) == 0)
+                && !crate::coro_state::cancel_requested(turn.cast()))
     };
     if unobserved {
         signal.wake();

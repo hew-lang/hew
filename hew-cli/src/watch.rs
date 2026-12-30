@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
 use notify::{RecursiveMode, Watcher, WatcherKind};
 
 use crate::diagnostic;
+use crate::process::{ProgramEnd, WatchedRunner};
 
 const DIM: &str = "\x1b[2m";
 const RESET: &str = "\x1b[0m";
@@ -322,7 +322,8 @@ impl SourceWatcher {
 /// `hew check|build|run --watch`: run the command once, then again after
 /// every change to a Hew source or manifest in the directories that `roots`
 /// gives, which a changed manifest can add to. A program still running from
-/// `hew run` is stopped before the next run starts.
+/// `hew run` is stopped before the next run starts. An interrupt is that
+/// program's to answer, and the watch ends as it does.
 pub fn rerun_on_change(roots: impl Fn() -> Vec<PathBuf>, runs_program: bool) {
     let arguments = arguments_without_watch();
     let mut watcher = SourceWatcher::new(false);
@@ -333,19 +334,15 @@ pub fn rerun_on_change(roots: impl Fn() -> Vec<PathBuf>, runs_program: bool) {
     let mut child = spawn_child(&arguments, runs_program);
     emit_watch_ready(&palette);
     loop {
-        if let Some(end) = crate::process::take_pending_interrupt() {
-            stop_child(child);
-            crate::process::exit_as_program(end);
-        }
-        let changed = watcher.changes();
         // Reap completed runs and release their markers even if the next
         // edit never arrives.
-        if child
-            .as_mut()
-            .is_some_and(|running| matches!(running.runner.try_wait(), Ok(Some(_))))
-        {
-            child = None;
+        child = child.and_then(still_running);
+        if child.is_none() {
+            if let Some(end) = crate::process::take_pending_interrupt() {
+                crate::process::exit_as_program(end);
+            }
         }
+        let changed = watcher.changes();
         if let Some(path) = changed.first() {
             emit_changed_file(path, &palette);
             stop_child(child);
@@ -364,19 +361,45 @@ pub fn rerun_on_change(roots: impl Fn() -> Vec<PathBuf>, runs_program: bool) {
 pub(crate) const RUN_MARKER: &str = "HEW_INTERNAL_WATCH_RUN";
 
 struct WatchedChild {
-    runner: Child,
+    runner: WatchedRunner,
     marker: Option<tempfile::TempPath>,
+    /// A request asked it to end.
+    asked_to_end: bool,
+}
+
+/// `child`, unless it has ended. Pending requests are passed on to it. One
+/// that asks it to end also ends the watch, once the child has ended its own
+/// way; a program that carries on instead is still watched. A runner that a
+/// request for a report ended was still compiling, and ends the watch too.
+fn still_running(mut child: WatchedChild) -> Option<WatchedChild> {
+    match child.runner.relay_requests() {
+        Ok(asked) => child.asked_to_end |= asked,
+        Err(error) => {
+            stop_child(Some(child));
+            crate::failure::exit(crate::failure::Kind::Command, error);
+        }
+    }
+    let Ok(Some(status)) = child.runner.try_wait() else {
+        return Some(child);
+    };
+    let ends_watch = child.asked_to_end || WatchedRunner::ended_by_report_request(status);
+    drop(child);
+    if ends_watch {
+        crate::process::exit_as_program(ProgramEnd::of(status));
+    }
+    None
 }
 
 fn stop_child(child: Option<WatchedChild>) {
-    let Some(WatchedChild { mut runner, marker }) = child else {
+    let Some(WatchedChild {
+        mut runner, marker, ..
+    }) = child
+    else {
         return;
     };
-    let stop = match marker {
-        Some(path) => path.close(),
-        None => runner.kill(),
-    };
-    if let Err(error) = stop.and_then(|()| runner.wait()) {
+    // Without a marker, dropping the runner ends its process tree.
+    let Some(marker) = marker else { return };
+    if let Err(error) = marker.close().and_then(|()| runner.wait()) {
         crate::failure::exit(
             crate::failure::Kind::Command,
             format!("cannot stop watched command: {error}"),
@@ -385,23 +408,27 @@ fn stop_child(child: Option<WatchedChild>) {
 }
 
 fn spawn_child(arguments: &[OsString], runs_program: bool) -> Option<WatchedChild> {
-    let spawn = || -> std::io::Result<WatchedChild> {
-        let mut command = std::process::Command::new(std::env::current_exe()?);
+    let spawn = || -> Result<WatchedChild, String> {
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let mut command = std::process::Command::new(executable);
         command.args(arguments);
         // The arguments still hold any `-C`, which starts from there.
         if let Some(directory) = crate::router::starting_directory() {
             command.current_dir(directory);
         }
         let marker = if runs_program {
-            let marker = tempfile::NamedTempFile::new()?.into_temp_path();
+            let marker = tempfile::NamedTempFile::new()
+                .map_err(|error| error.to_string())?
+                .into_temp_path();
             command.env(RUN_MARKER, &marker);
             Some(marker)
         } else {
             None
         };
         Ok(WatchedChild {
-            runner: command.spawn()?,
+            runner: WatchedRunner::spawn(&mut command)?,
             marker,
+            asked_to_end: false,
         })
     };
     spawn()
@@ -525,9 +552,13 @@ pub fn cmd_test_watch(args: &crate::args::TestArgs) {
     });
     watcher.follow(&dependencies, true);
 
+    let _interrupts = crate::process::BuildInterrupts::arm_for_tests();
     run_test_child(&original);
     emit_watch_ready(&watch_palette());
     loop {
+        if let Some(end) = crate::process::take_pending_interrupt() {
+            crate::process::exit_as_program(end);
+        }
         let in_dependency = |path: &Path| dependencies.iter().any(|root| path.starts_with(root));
         let Some(changed) = watcher.changes().into_iter().find(|path| {
             in_dependency(path)
@@ -578,21 +609,12 @@ pub fn cmd_test_watch(args: &crate::args::TestArgs) {
     }
 }
 
+/// Run the tests once and wait for them. An interrupt ends them and the watch.
 fn run_test_child(args: &[OsString]) {
-    let executable = std::env::current_exe().unwrap_or_else(|error| {
-        crate::failure::exit(
-            crate::failure::Kind::File,
-            format!("cannot locate hew for test watch: {error}"),
-        );
-    });
-    let mut command = std::process::Command::new(executable);
-    command.args(args);
-    if let Some(directory) = crate::router::starting_directory() {
-        command.current_dir(directory);
-    }
-    match command.status() {
-        Ok(_) => {}
-        Err(error) => report_rerun(&format!("cannot rerun tests: {error}")),
+    let mut child = spawn_child(args, false);
+    while let Some(running) = child.and_then(still_running) {
+        child = Some(running);
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

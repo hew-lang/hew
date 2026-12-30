@@ -1,0 +1,107 @@
+// One SIGINT or SIGTERM ends a program that only waits for standard input,
+// whether `main`, a task it joins or a handler reads it: the waiting work is
+// cancelled, so its deferred actions, closes and stop hooks run. The harness
+// runs itself as each child and keeps the child's stdin open throughout. A
+// program that waits for shutdown itself can still ask before it stops.
+import std.io;
+import std.os;
+import std.process;
+
+#[resource]
+type Lock {
+    name: string;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"released {self.name}");
+    }
+}
+
+actor Reader {
+    receive fn hold() {
+        defer {
+            println("turn unwound");
+        }
+        println("ready");
+        let _ = io.read_line();
+        println("not reached");
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("reader stopped");
+    }
+}
+
+fn prompt() {
+    let lock = Lock { name: "db" };
+    defer {
+        println("deferred");
+    }
+    println("ready");
+    let _ = io.read_line();
+    println(f"not reached {lock.name}");
+}
+
+fn joined() {
+    scope {
+        let line = fork prompt();
+        await line;
+    }
+}
+
+fn handler() {
+    let reader = spawn Reader;
+    let _ = mailbox(reader).hold();
+}
+
+fn ask() {
+    println("ready");
+    os.wait_for_shutdown();
+    println("save?");
+    println(f"answer {io.read_line().expect("read").expect("line")}");
+}
+
+fn check(role: string, signal: string) {
+    let command = process.Command {
+        program: os.args()[0],
+        args: [role],
+        stdin: .Piped,
+        stdout: .Piped,
+        stderr: .Null,
+    };
+    let child = process.start(command).expect("start child");
+    let input = child.stdin().expect("child stdin");
+    let out = child.stdout().expect("child stdout").lines();
+    println(f"{role} {signal}: {out.recv().expect("a line").expect("read stdout")}");
+    let _ = process.run(f"kill -{signal} {child.id()}").expect("signal child");
+    for item in out {
+        let line = item.expect("read stdout");
+        println(f"  {line}");
+        if line == "save?" {
+            input.send(b"yes\n").expect("answer");
+        }
+    }
+    println(f"  {child.wait().expect("wait")}");
+    input.finish();
+}
+
+fn main() {
+    let roles = os.args_tail();
+    if roles.is_empty() {
+        for signal in ["INT", "TERM"] {
+            check("prompt", signal);
+            check("joined", signal);
+            check("handler", signal);
+            check("ask", signal);
+        }
+        return;
+    }
+    match roles[0] {
+        "prompt" => prompt(),
+        "joined" => joined(),
+        "ask" => ask(),
+        _ => handler(),
+    }
+}

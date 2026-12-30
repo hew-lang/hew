@@ -286,7 +286,7 @@ unsafe fn unobserved_stop(a: &HewActor) -> bool {
     }
     let turn = a.checked_invocation.load(Ordering::Acquire);
     // SAFETY: the activation keeps the borrowed invocation state live.
-    turn.is_null() || unsafe { crate::coro_state::hew_coro_state_is_cancelled(turn.cast()) } == 0
+    turn.is_null() || !unsafe { crate::coro_state::cancel_requested(turn.cast()) }
 }
 
 /// Cancel a parked continuation because an out-of-band stop was latched, and

@@ -7,15 +7,13 @@
 // SIGTERM-requested shutdown exits with the final status, 0.
 //
 // The harness runs itself as the child under the deterministic driver. The
-// reader parks on stdin, which holds the program open on the host clock
-// without moving virtual time, so the request lands at virtual 0 and the
+// reader waits for a `cat` of its own that reads the child's stdin, which holds
+// the program open on the host clock without moving virtual time, so the request lands at virtual 0 and the
 // deadline is measured from there. The parent releases stdin once the
 // stopping line arrives, or once the child has ended.
 //
 // Negative control: a runtime that ignores the variable and drains for a
 // fixed window neither cuts at 2s nor finishes the 11s turn.
-import std.io;
-
 import std.os;
 
 import std.process;
@@ -27,8 +25,16 @@ actor Reader {
     let wake: Sink<i64>;
 
     receive fn hold() {
+        let command = process.Command {
+            program: "cat",
+            args: [],
+            stdin: .Inherit,
+            stdout: .Null,
+            stderr: .Null,
+        };
+        let cat = process.start(command).expect("start cat");
         println("ready");
-        let _ = io.read_line();
+        let _ = cat.wait();
         let _ = wake.send(1);
         sleep(10s);
         println(f"reader woke at {instant.now().duration_since(started).millis()}ms");

@@ -156,7 +156,7 @@ impl Pair {
     fn stop(self) {
         // SAFETY: the test released every grant and wait it registered.
         unsafe {
-            crate::actor::hew_actor_free(self.actor);
+            assert_eq!(crate::actor::hew_actor_free(self.actor), 0);
             assert_eq!(hew_node_stop(self.recipient.as_ptr()), 0);
             assert_eq!(hew_node_stop(self.issuer.as_ptr()), 0);
         }
@@ -1602,7 +1602,7 @@ fn an_actor_whose_name_moved_frees_its_grants_when_it_stops() {
     assert_eq!(issuer.lookup_count_for_test(), 2);
 
     // SAFETY: the test owns this actor and does not use it again.
-    unsafe { crate::actor::hew_actor_free(first) };
+    assert_eq!(unsafe { crate::actor::hew_actor_free(first) }, 0);
     assert_eq!(issuer.lookup_count_for_test(), 1);
 
     crate::lifetime::local_handles::hew_actor_handle_release(old);

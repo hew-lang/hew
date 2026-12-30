@@ -1,11 +1,11 @@
 [[case]]
 id = "shutdown-signal-parked-waits"
-intent = "A default SIGTERM delivered while main waits for a child does not interrupt the wait; main then sees its actor calls refused."
+intent = "A default SIGTERM delivered while main waits for a child does not interrupt the wait of a main that takes part in the stop; main then waits for the shutdown and can still call its actors."
 source = "cases/shutdown-signal-parked-waits.hew"
 platforms = ["linux", "macos", "freebsd"]
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "signaller Exited(4)\ncall refused\n"
+stdout = "signaller Exited(4)\nbumped 1\n"
 exit = 0

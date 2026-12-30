@@ -709,6 +709,25 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 
 #### Actors, timers and deadlines
 
+- **The first Ctrl-C or SIGTERM ends `main`.** It used to leave `main`
+  running until it returned: a `sleep`, a loop or a wait for standard input
+  ran on, and a call to an actor returned `ActorError.NodeNotRunning` or
+  `SendError.LocalShutdown`. The signal now ends `main` where it waits, or at
+  its next loop check. Its deferred actions run, its resources close, and
+  turns that actors had accepted finish. Code after that point in `main` no
+  longer runs. Move what must happen at the end into a `defer` or a stop hook,
+  or call `os.wait_for_shutdown()`: a `main` that has called it, waited for a
+  connection, opened `os.shutdown_signal()` or called `shutdown()` itself is
+  not ended, and its calls to actors keep working until it returns.
+- **A signal no longer waits for standard input in an actor either.** Once
+  only such reads remain, they are cancelled and the program stops. A program
+  that has called `os.wait_for_shutdown()`, or that takes the signal itself
+  with `os.shutdown_signal()`, still waits for its input.
+- **After `shutdown()` in a handler, `main` ends at its next new work.** A
+  call from `main` to an actor, or a new process or connection, used to return
+  an error there. `main` now ends instead, with its deferred actions and
+  closes, so code that matched on those errors no longer runs. The same calls
+  as above keep such a `main` running.
 - **A `#[max_heap]` actor is charged for results built outside its turn:**
   extern calls that return a string, bytes or a collection, `fs.read` and
   other offloaded or native I/O results, codec results, interceptor metadata,

@@ -322,12 +322,11 @@ unsafe fn drive_root(
             }
             return status;
         }
-        match &main {
-            Some(main) => main.park(readiness),
-            None => {
-                let _blocks = crate::program_end::MainBlocks::begin();
-                readiness.wait();
-            }
+        if let Some(main) = &main {
+            main.park(readiness);
+        } else {
+            let _blocks = crate::program_end::MainBlocks::begin();
+            readiness.wait();
         }
         ready = true;
     }
@@ -383,12 +382,11 @@ fn root_segment<R>(
         if ready_now {
             crate::turn_poll::note_parked(1);
         }
-        match main {
-            Some(main) => main.park(readiness),
-            None => {
-                let _blocks = crate::program_end::MainBlocks::begin();
-                readiness.wait();
-            }
+        if let Some(main) = main {
+            main.park(readiness);
+        } else {
+            let _blocks = crate::program_end::MainBlocks::begin();
+            readiness.wait();
         }
         if ready_now {
             crate::turn_poll::note_parked(-1);

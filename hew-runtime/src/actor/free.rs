@@ -375,6 +375,7 @@ pub(crate) enum FinalizeDecision {
 /// - `Err(s)` with a quiescent `s` ⇒ already `Stopped`/`Crashed`; finalize
 ///   under it.
 /// - `Err(s)` otherwise ⇒ `Skip`: never free a queued, active or parked actor.
+/// - a crash waits in the actor's slot ⇒ queue it to be published, and `Skip`.
 pub(crate) fn decide_finalize_by_latch(a: &HewActor) -> FinalizeDecision {
     if !a.checked_invocation.load(Ordering::Acquire).is_null()
         || a.native_completion()
@@ -382,15 +383,20 @@ pub(crate) fn decide_finalize_by_latch(a: &HewActor) -> FinalizeDecision {
     {
         return FinalizeDecision::Skip;
     }
-    match a.actor_state.compare_exchange(
-        HewActorState::Idle as i32,
-        HewActorState::Stopped as i32,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    ) {
-        Ok(_) => FinalizeDecision::Finalize(HewActorState::Idle as i32),
-        Err(s) if actor_free_state_is_quiescent(s) => FinalizeDecision::Finalize(s),
-        Err(_) => FinalizeDecision::Skip,
+    match end_cleanly(&a.actor_state, &a.external_trap, HewActorState::Idle) {
+        CleanEnd::Stopped => FinalizeDecision::Finalize(HewActorState::Idle as i32),
+        CleanEnd::CrashWaits => {
+            // SAFETY: the caller keeps the actor live, and this latch left it
+            // `Stopping`.
+            unsafe { schedule_waiting_crash(std::ptr::from_ref(a).cast_mut()) };
+            FinalizeDecision::Skip
+        }
+        CleanEnd::Lost => match a.actor_state.load(Ordering::Acquire) {
+            s if s != HewActorState::Idle as i32 && actor_free_state_is_quiescent(s) => {
+                FinalizeDecision::Finalize(s)
+            }
+            _ => FinalizeDecision::Skip,
+        },
     }
 }
 
@@ -486,6 +492,9 @@ pub(crate) unsafe fn cleanup_all_actors() {
                 // its caller blocks in `hew_reply_wait` forever. Retiring only
                 // swaps the slot and touches neither the frame nor the box.
                 retire_parked_activation_reply(a);
+                if let Some(native) = &a.native {
+                    native.tell_refused();
+                }
                 None
             }
         };
@@ -942,19 +951,15 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
         let state = a.actor_state.load(Ordering::Acquire);
         if state == HewActorState::Idle as i32 {
             // No SPAN_STOP event: this is a free, not a user-visible stop.
-            if a.actor_state
-                .compare_exchange(
-                    HewActorState::Idle as i32,
-                    HewActorState::Stopped as i32,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-            {
-                break HewActorState::Stopped as i32;
+            match end_cleanly(&a.actor_state, &a.external_trap, HewActorState::Idle) {
+                CleanEnd::Stopped => break HewActorState::Stopped as i32,
+                // SAFETY: the actor is live until this free latches it.
+                CleanEnd::CrashWaits => unsafe { schedule_waiting_crash(actor) },
+                // Lost the latch to a concurrent wake.
+                CleanEnd::Lost => {}
             }
-            // Lost the latch to a concurrent wake: loop until the queued
-            // activation drains it back to Idle.
+            // Loop until the queued activation drains it back to Idle, or
+            // publishes its crash.
         } else if state == HewActorState::Stopped as i32 || state == HewActorState::Crashed as i32 {
             break state;
         }
@@ -2424,100 +2429,112 @@ pub unsafe extern "C" fn hew_actor_trap(actor: *mut HewActor, error_code: i32) {
 }
 
 /// [`hew_actor_trap`] for a caller that already keeps the actor live for the
-/// whole call: a pin, or the activation that owns it.
+/// whole call: a pin, or the activation that owns it. Returns whether a crash
+/// ends the actor, this one or an earlier one; false when it ended cleanly
+/// first.
+///
+/// The crash may not be published yet. Only the activation that publishes it
+/// tells the supervisor and closes the mailbox, so this takes none of their
+/// locks and may be called under any other. A caller that owes a reply hands
+/// it to [`crate::actor_native::NativeActor::answer_refused`].
 ///
 /// # Safety
 ///
 /// `actor` must stay live until this call returns.
-pub(crate) unsafe fn trap_live_actor(actor: *mut HewActor, error_code: i32) {
+pub(crate) unsafe fn trap_live_actor(actor: *mut HewActor, error_code: i32) -> bool {
     // A checked turn owns its coroutine frame and state borrow while running
     // or parked. Drain it before publishing a terminal crash, so a
     // supervisor cannot reclaim an incarnation with a live invocation.
     if error_code != 0 {
         // SAFETY: the caller keeps `actor` live throughout this terminal
         // request.
-        if unsafe { defer_external_trap_until_checked_drain(actor, error_code) } {
-            return;
+        if let Some(crashes) = unsafe { defer_external_trap_until_checked_drain(actor, error_code) }
+        {
+            return crashes;
         }
     }
     // SAFETY: the caller keeps the actor live. An external trap may race a live
     // activation, so it drains only when no scheduler frame owns the mailbox
     // consumer. Otherwise that frame observes the terminal state and performs
     // the deferred drain before releasing `dispatch_active`.
-    unsafe { hew_actor_trap_inner(actor, error_code, TrapMailboxReclaim::IfQuiescent) };
+    unsafe {
+        hew_actor_trap_inner(actor, error_code, TrapMailboxReclaim::IfQuiescent);
+        (*actor).actor_state.load(Ordering::Acquire) == HewActorState::Crashed as i32
+    }
 }
 
 /// Request a terminal crash through the native activation owner.
 ///
 /// The same fault slot and stop latch cover computing, parked and idle turns.
 /// The activation publishes the fault only after checked cancellation drains.
+/// `None` when the actor's state leaves the crash to a direct trap; otherwise
+/// whether a crash ends the actor.
 ///
 /// # Safety
 ///
 /// `actor` must be valid for the duration of this call.
-unsafe fn defer_external_trap_until_checked_drain(actor: *mut HewActor, error_code: i32) -> bool {
+unsafe fn defer_external_trap_until_checked_drain(
+    actor: *mut HewActor,
+    error_code: i32,
+) -> Option<bool> {
     if actor.is_null() {
-        return false;
+        return None;
     }
     // SAFETY: caller guarantees a live actor allocation.
     let a = unsafe { &*actor };
-    if a.native
-        .as_ref()
-        .is_none_or(|native| native.cleanup.terminal_in_progress())
-    {
-        return false;
+    let native = a.native.as_ref()?;
+    if native.cleanup.terminal_in_progress() {
+        // Cleanup runs under `Runnable` and `Running` again. A published crash
+        // must not be published a second time from there.
+        return a.external_trap.is_crash().then_some(true);
     }
     let state = a.actor_state.load(Ordering::Acquire);
+    if state == HewActorState::Crashing as i32 {
+        // The frame that took `Crashing` publishes that crash.
+        return Some(true);
+    }
     if ![
         HewActorState::Idle as i32,
         HewActorState::Runnable as i32,
         HewActorState::Running as i32,
         HewActorState::Suspended as i32,
+        // The clean end under way closes the slot, or finds the crash in it.
+        HewActorState::Stopping as i32,
         HewActorState::Constructing as i32,
     ]
     .contains(&state)
     {
-        return false;
+        return None;
     }
     // The first request owns the diagnostic. Safepoints observe the existing
     // stop latch; only the activation owner touches its checked invocation.
-    let claimed = a.native.as_ref().map_or_else(
-        || {
-            a.pending_external_trap_code
-                .compare_exchange(0, error_code, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        },
-        |native| {
-            native.claim_external_trap(
-                &a.pending_external_trap_code,
-                error_code,
-                a.id,
-                a.spawn_serial(),
-                a.dispatch.map_or(0, |dispatch| dispatch as usize),
-            )
-        },
+    let request = native.claim_external_trap(
+        &a.external_trap,
+        error_code,
+        a.id,
+        a.spawn_serial(),
+        a.dispatch.map_or(0, |dispatch| dispatch as usize),
     );
-    if !claimed {
-        return true;
+    if request == TrapRequest::Stopped {
+        return Some(false);
     }
-    // SAFETY: the caller pins this actor and its mailbox. Publishing the cause
-    // before closing admission preserves it on a racing terminal edge.
-    unsafe {
-        mailbox::mailbox_close(a.mailbox.cast());
-        mailbox::mailbox_request_stop(a.mailbox.cast());
+    if request != TrapRequest::Accepted {
+        return Some(true);
     }
+    // The mailbox stays open until the crash is published. A sender refused by
+    // a closed one asks the role whether it returns, and the role does not
+    // know of the crash yet.
+    // SAFETY: the caller pins this actor and its mailbox.
+    unsafe { mailbox::mailbox_request_stop(a.mailbox.cast()) };
     // A turn that waits in an ordinary function observes the latch itself.
     crate::turn_poll::wake_waiting_turn(a);
-    if a.native
-        .as_ref()
-        .is_some_and(|native| native.cancel_construction(error_code))
-    {
-        return true;
+    if native.cancel_construction(error_code) {
+        return Some(true);
     }
     // Latch then recheck: a Running turn may have parked or become idle while
     // the request was published. Queue it rather than terminalizing it here.
     loop {
-        let state = a.actor_state.load(Ordering::Acquire);
+        let state = a.actor_state.load(Ordering::SeqCst);
         if state != HewActorState::Idle as i32 && state != HewActorState::Suspended as i32 {
             break;
         }
@@ -2534,13 +2551,36 @@ unsafe fn defer_external_trap_until_checked_drain(actor: *mut HewActor, error_co
             break;
         }
     }
-    true
+    Some(true)
+}
+
+/// Hand an actor that a clean end left `Stopping` over a waiting crash to a
+/// worker, whose activation publishes the crash.
+///
+/// # Safety
+///
+/// `actor` is live, and [`end_cleanly`] just returned [`CleanEnd::CrashWaits`]
+/// to the caller.
+pub(crate) unsafe fn schedule_waiting_crash(actor: *mut HewActor) {
+    // SAFETY: forwarded from this function's contract.
+    let a = unsafe { &*actor };
+    // A direct trap may have published the crash itself in between.
+    if a.actor_state
+        .compare_exchange(
+            HewActorState::Stopping as i32,
+            HewActorState::Runnable as i32,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_ok()
+    {
+        crate::resume::sched_enqueue(actor);
+    }
 }
 
 /// Consume a deferred external terminal request after its checked turn drains.
 pub(crate) fn take_deferred_external_trap(a: &HewActor) -> Option<i32> {
-    let code = a.pending_external_trap_code.swap(0, Ordering::AcqRel);
-    (code != 0).then_some(code)
+    a.external_trap.take()
 }
 
 #[derive(Clone, Copy)]
@@ -2806,10 +2846,7 @@ pub(crate) unsafe fn hew_actor_trap_inner(
     // A parked checked turn may already have accepted an external trap and be
     // racing a separate terminal edge while it drains. Preserve that first
     // cause if this caller wins publication before the scheduler consumes it.
-    let error_code = match a.pending_external_trap_code.load(Ordering::Acquire) {
-        0 => error_code,
-        deferred => deferred,
-    };
+    let error_code = a.external_trap.code().unwrap_or(error_code);
 
     // A shutdown-cancelled frame still takes `Crashed` here; whether it counts
     // as an unrecovered fault is decided in `publish_crash_fault_record`.
@@ -2857,7 +2894,8 @@ pub(crate) unsafe fn hew_actor_trap_inner(
         {
             // This terminal edge has consumed any deferred request. The
             // scheduler may now only observe its already-published terminal.
-            a.pending_external_trap_code.store(0, Ordering::Release);
+            a.external_trap
+                .close(terminal == HewActorState::Crashed as i32);
             break;
         }
     }
@@ -2898,6 +2936,8 @@ pub(crate) unsafe fn hew_actor_trap_inner(
     };
     let notice = if let Some(native) = &a.native {
         native.defer_terminal_notification(notice);
+        // The supervisor has the crash now, so its callers may hear of it.
+        native.tell_refused();
         None
     } else {
         Some(notice)

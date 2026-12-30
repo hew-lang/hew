@@ -2532,6 +2532,84 @@ mod tests {
         }
     }
 
+    /// Start a leaf whose crash another thread can only ask for: its own
+    /// activation publishes it.
+    unsafe extern "C-unwind" fn start_native_leaf(
+        owner: HewLocalPidId,
+        _config: *const c_void,
+        result: *mut HewLocalPidId,
+        _fault: *mut *mut HewFault,
+        state: *mut HewCoroState,
+    ) -> *mut c_void {
+        local_handles::hew_actor_handle_release(owner);
+        // SAFETY: as in `start_leaf`.
+        unsafe {
+            let actor = actor::hew_actor_spawn(ptr::null_mut(), 0, None);
+            (*actor).native = Some(crate::actor_native::NativeActor::default());
+            crate::lifetime::live_actors::mark_runtime_owned(&*actor);
+            result.write(local_handles::hew_actor_handle_retain(
+                (*actor).local_pid_id,
+            ));
+            coro_state::hew_coro_state_finish(state, 0);
+        }
+        ptr::null_mut()
+    }
+
+    /// A call refused by the receiver's budget asks for a crash that only the
+    /// receiver's own turn publishes. Until then its caller gets no answer,
+    /// and `restarted` already waits for the replacement.
+    #[test]
+    fn a_requested_crash_is_pending_before_its_actor_runs() {
+        let _runtime = crate::runtime_test_guard();
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        WORKER.set(&raw const sched);
+        crate::exit_status::reset_process_exit_status();
+        let root = spawn_tree(3, &permanent_role(ROLE_KIND_ACTOR, start_native_leaf))
+            .expect("the root starts");
+        trap_role(root, 0);
+        trap_role(root, 0);
+        let (_, waker) = crate::wake::blocking::Readiness::new();
+        // SAFETY: the descriptor outlives the wait, which is freed below. The
+        // refused reply gets its own sender reference, and the leaf is live
+        // until its turn runs.
+        let (answered, told, restarted, answered_after) = unsafe {
+            let reply = crate::reply_channel::hew_reply_channel_new();
+            crate::reply_channel::hew_reply_channel_retain(reply);
+            {
+                let pin = local_handles::pin_current_supervisor(root).expect("a live root");
+                let leaf = (*pin.supervisor()).roster.lock_or_recover().children[0];
+                (*leaf).native.as_ref().unwrap().answer_refused(reply);
+            }
+            let ready = || crate::reply_channel::hew_reply_channel_is_ready_for_test(reply);
+            let answered = ready();
+            let wait = hew_supervisor_native_restart_wait_new(
+                root,
+                0,
+                ROLE_KIND_ACTOR,
+                waker.descriptor(),
+            );
+            let told = hew_supervisor_native_restart_wait_poll(wait);
+            run_ready();
+            let restarted = hew_supervisor_native_restart_wait_poll(wait);
+            hew_supervisor_native_restart_wait_free(wait);
+            let answered_after = ready();
+            crate::reply_channel::hew_reply_channel_free(reply);
+            (answered, told, restarted, answered_after)
+        };
+        let settled = faults();
+        stop_tree(root);
+        crate::exit_status::reset_process_exit_status();
+        WORKER.set(ptr::null());
+        assert!(
+            !answered,
+            "the caller heard of the crash before the supervisor"
+        );
+        assert!(answered_after, "the refused caller was never answered");
+        assert_eq!(told, 0, "the role read as healthy with a crash on its way");
+        assert_eq!(restarted, 1, "the replacement is in place");
+        assert_eq!(settled, (true, 0), "(every record settled, exit status)");
+    }
+
     /// `root`'s (running, cancelled, restarts charged, armed restarts), or
     /// `None` once it has ended.
     fn root_state(root: HewLocalPidId) -> Option<(i32, bool, u64, usize)> {

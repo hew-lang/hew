@@ -217,10 +217,7 @@ pub unsafe extern "C" fn hew_actor_coro_finish(
         Some(unsafe { Box::from_raw(fault) })
     };
     let fault = if let Some(current_fault) = fault {
-        let external_trap = actor
-            .pending_external_trap_code
-            .load(std::sync::atomic::Ordering::Acquire)
-            != 0;
+        let external_trap = actor.external_trap.code().is_some();
         // SAFETY: actor belongs to the current activation, which pins mailbox.
         let stopped = unsafe { crate::mailbox::mailbox_stop_requested(actor.mailbox.cast()) };
         let shutdown = crate::fault::cancelled_by_shutdown(current_fault.code());
@@ -1696,6 +1693,54 @@ mod tests {
         state.drops += 1;
     }
 
+    /// The request lands after the activation looked for one and before it
+    /// goes idle, so the requester sees a running actor and wakes nobody.
+    #[test]
+    fn external_trap_beside_an_actor_going_idle_still_crashes() {
+        fn trap_running_actor(actor: *mut crate::actor::HewActor) {
+            // SAFETY: the hook runs inside the activation that owns the actor.
+            unsafe { crate::actor::trap_live_actor(actor, 91) };
+        }
+        struct ClearHook;
+        impl Drop for ClearHook {
+            fn drop(&mut self) {
+                crate::activation::ACTIVATE_PRE_REENQUEUE_HOOK.access(|hook| *hook = None);
+            }
+        }
+
+        let _guard = crate::runtime_test_guard();
+        let _scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+        let mut actor = crate::test_actor::stub_actor();
+        actor.native = Some(super::NativeActor::default());
+        actor.actor_state.store(
+            crate::internal::types::HewActorState::Runnable as i32,
+            Ordering::Release,
+        );
+        // SAFETY: this fixture exclusively owns its actor and mailbox.
+        unsafe {
+            let mailbox = crate::mailbox::hew_mailbox_new();
+            actor.mailbox = mailbox.cast();
+            let _clear = ClearHook;
+            crate::activation::ACTIVATE_PRE_REENQUEUE_HOOK
+                .access(|hook| *hook = Some(trap_running_actor));
+
+            crate::scheduler::activate_actor_for_test(&raw mut actor);
+            assert_eq!(
+                actor.actor_state.load(Ordering::Acquire),
+                crate::internal::types::HewActorState::Runnable as i32,
+                "nobody is left to publish the crash"
+            );
+            crate::scheduler::activate_actor_for_test(&raw mut actor);
+            assert_eq!(
+                actor.actor_state.load(Ordering::Acquire),
+                crate::internal::types::HewActorState::Crashed as i32,
+                "the crash was recorded as a clean stop"
+            );
+            assert_eq!(actor.error_code.load(Ordering::Acquire), 91);
+            crate::mailbox::hew_mailbox_free(mailbox);
+        }
+    }
+
     #[test]
     fn external_trap_drains_a_parked_checked_turn_before_crashing() {
         let _guard = crate::runtime_test_guard();
@@ -1745,7 +1790,7 @@ mod tests {
                 crate::internal::types::HewActorState::Runnable as i32,
                 "the external trap defers terminal publication until cleanup"
             );
-            assert_eq!(actor.pending_external_trap_code.load(Ordering::Acquire), 91);
+            assert_eq!(actor.external_trap.code(), Some(91));
 
             crate::scheduler::activate_actor_for_test(&raw mut actor);
             assert_eq!(frame.resumes.load(Ordering::Acquire), 1);
@@ -1781,7 +1826,7 @@ mod tests {
             assert_eq!(actor.error_code.load(Ordering::Acquire), 91);
             assert!(actor.checked_invocation.load(Ordering::Acquire).is_null());
             assert!(actor.suspended_cont.load(Ordering::Acquire).is_null());
-            assert_eq!(actor.pending_external_trap_code.load(Ordering::Acquire), 0);
+            assert_eq!(actor.external_trap.code(), None);
             assert_eq!((hooks.calls, hooks.drops), (1, 1));
             assert_eq!(
                 actor

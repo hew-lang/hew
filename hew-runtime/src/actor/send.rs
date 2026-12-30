@@ -315,16 +315,14 @@ pub(crate) unsafe fn try_terminalize_idle_actor(
     mb: *mut HewMailbox,
     reclaim_queued: bool,
 ) -> bool {
-    if a.actor_state
-        .compare_exchange(
-            HewActorState::Idle as i32,
-            HewActorState::Stopped as i32,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        )
-        .is_err()
-    {
-        return false;
+    match end_cleanly(&a.actor_state, &a.external_trap, HewActorState::Idle) {
+        CleanEnd::Stopped => {}
+        CleanEnd::CrashWaits => {
+            // SAFETY: the caller keeps the actor live.
+            unsafe { schedule_waiting_crash(actor) };
+            return false;
+        }
+        CleanEnd::Lost => return false,
     }
 
     if reclaim_queued {
@@ -418,7 +416,7 @@ fn record_end_cause(a: &HewActor, cause: crate::actor_native::EndCause) {
     let state = a.actor_state.load(Ordering::Acquire);
     if state == HewActorState::Crashing as i32
         || state == HewActorState::Crashed as i32
-        || a.pending_external_trap_code.load(Ordering::Acquire) != 0
+        || a.external_trap.code().is_some()
     {
         completion.begin(crate::actor_native::EndCause::Crash);
     }

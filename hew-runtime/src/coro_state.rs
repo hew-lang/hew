@@ -1115,13 +1115,10 @@ pub unsafe extern "C" fn hew_coro_state_cancel_code(state: *const HewCoroState) 
     let target = unsafe { &*state }.execution().actor_turn;
     let external = crate::lifetime::live_actors::with_live_incarnation(target, |actor| {
         // SAFETY: the send guard pins this incarnation.
-        actor
-            .actor()
-            .pending_external_trap_code
-            .load(Ordering::Acquire)
+        actor.actor().external_trap.code()
     })
-    .unwrap_or(0);
-    if external != 0 {
+    .flatten();
+    if let Some(external) = external {
         return external;
     }
     cancellation_code(reason)

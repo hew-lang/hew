@@ -1427,7 +1427,7 @@ fn make_stop_test_actor_with_id(
             state_drop_borrowed: AtomicBool::new(false),
             parked_ask_channel: AtomicPtr::new(std::ptr::null_mut()),
             checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
-            pending_external_trap_code: AtomicI32::new(0),
+            external_trap: crate::actor::ExternalTrap::new(),
             native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
             state_lock: ActorStateLock::new(),
@@ -2408,6 +2408,41 @@ fn crash_trap_retires_asks_queued_behind_inflight_ask() {
         run_case(false);
         run_case(true);
     }
+}
+
+/// A drain or free that finds an idle actor with a crash on its way must not
+/// retire it as a clean stop: its worker still has to publish the crash.
+#[test]
+fn an_idle_actor_with_a_waiting_crash_is_queued_not_finalized() {
+    let _guard = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+    let (actor, mailbox) = make_stop_test_actor(HewActorState::Idle);
+    // SAFETY: the helper hands over sole ownership; nothing else can see it.
+    let a = unsafe { &*actor };
+    assert_eq!(a.external_trap.request(200), TrapRequest::Accepted);
+
+    assert!(matches!(
+        decide_finalize_by_latch(a),
+        FinalizeDecision::Skip
+    ));
+    assert_eq!(
+        a.actor_state.load(Ordering::Acquire),
+        HewActorState::Runnable as i32
+    );
+    assert_eq!(a.external_trap.code(), Some(200));
+
+    // SAFETY: the actor's one activation publishes the crash; then this test
+    // owns it alone again.
+    unsafe {
+        crate::scheduler::activate_actor_for_test(actor);
+        assert_eq!(
+            a.actor_state.load(Ordering::Acquire),
+            HewActorState::Crashed as i32
+        );
+        drop(Box::from_raw(actor));
+        mailbox::hew_mailbox_free(mailbox);
+    }
+    crate::exit_status::reset_process_exit_status();
 }
 
 /// An actor parked at a suspend point is not quiescent, so the shutdown

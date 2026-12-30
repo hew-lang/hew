@@ -2102,7 +2102,8 @@ fn summarise(text: &str) -> String {
     if text.is_empty() {
         String::new()
     } else {
-        let limit = 2_000;
+        // A sanitizer report with its allocation stacks fits.
+        let limit = 16_000;
         let mut end = text.len().min(limit);
         while !text.is_char_boundary(end) {
             end -= 1;

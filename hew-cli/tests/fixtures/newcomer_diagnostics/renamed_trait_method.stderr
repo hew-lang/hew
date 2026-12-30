@@ -1,0 +1,7 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/renamed_trait_method.hew:10:8: error[E_TRAIT_IMPL_EXTRA_METHOD]: trait `Shape` has no method `size` and the impl for `Square` is missing `area`
+ 10 |     fn size(self) -> i64 {
+    |        ^^^^
+  = help: did you mean `area`?
+hew-cli/tests/fixtures/newcomer_diagnostics/renamed_trait_method.hew:16:32: error[E_UNDEFINED_METHOD]: no method `area` on `Square`
+ 16 |     println(Square { side: 2 }.area());
+    |                                ^^^^

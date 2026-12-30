@@ -561,13 +561,14 @@ impl LowerCtx<'_> {
                 &init.params,
                 &init.body,
                 &ResolvedTy::Unit,
-                None,
+                Some(&init.span),
             );
             HirActorInit {
                 declaration: init_declaration.expect("actor init identity preflighted above"),
                 state_bindings,
                 params,
                 body,
+                span: init.span.clone(),
             }
         });
 

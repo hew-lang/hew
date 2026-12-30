@@ -60,14 +60,14 @@ fn file_import_program(imported_src: &str, root_src: &str) -> Program {
     let root_id = ModulePath::root();
     let worker_module = Module {
         id: worker_id.clone(),
-        items: imported_items.clone(),
+        items: imported_items.clone().into(),
         imports: Vec::new(),
         source_paths: vec![worker_path],
         doc: None,
     };
     let root_module = Module {
         id: root_id.clone(),
-        items: root_items.clone(),
+        items: root_items.clone().into(),
         imports: Vec::new(),
         source_paths: Vec::new(),
         doc: None,
@@ -140,7 +140,7 @@ fn actor_import_program(
     graph
         .add_module(Module {
             id: worker_id.clone(),
-            items: imported.program.items,
+            items: imported.program.items.into(),
             imports: Vec::new(),
             source_paths: Vec::new(),
             doc: None,
@@ -149,7 +149,7 @@ fn actor_import_program(
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: root_items.clone(),
+            items: root_items.clone().into(),
             imports: Vec::new(),
             source_paths: Vec::new(),
             doc: None,

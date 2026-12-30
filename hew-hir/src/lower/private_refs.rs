@@ -49,7 +49,7 @@ pub(super) fn collect_imported_private_fn_closure(
 /// closure, including function values and references inside closures.
 pub(super) fn collect_builtin_private_fn_closure(
     ctx: &mut LowerCtx,
-    program: &Program,
+    items: &[hew_parser::ast::Spanned<Item>],
     builtin_item_index: impl Fn(usize) -> u32,
     declaration_uses: &[(&SpanKey, &hew_types::DefId)],
 ) -> HashSet<usize> {
@@ -57,7 +57,7 @@ pub(super) fn collect_builtin_private_fn_closure(
     let mut roots = Vec::new();
     let saved_index = ctx.current_module_idx;
     let saved_ordinal = ctx.current_item_ordinal;
-    for (ordinal, (item, span)) in program.items.iter().enumerate() {
+    for (ordinal, (item, span)) in items.iter().enumerate() {
         let index = builtin_item_index(ordinal);
         ctx.current_module_idx = index;
         ctx.current_item_ordinal = ordinal;

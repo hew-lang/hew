@@ -6,6 +6,7 @@
 use hew_parser::ast::Ident;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use hew_parser::ast::{
     Block, Expr, ExternFnDecl, FnDecl, ImplDecl, Item, ResourceMarker, Spanned, Stmt, TypeBodyItem,
@@ -195,7 +196,7 @@ pub struct ModuleInfo {
     /// Keeping the source surface lets checker registration retain declaration
     /// metadata (notably compiler-intrinsic identities) instead of reducing a
     /// Hew module to only its legacy ABI signature summary.
-    pub source_items: Vec<Spanned<Item>>,
+    pub source_items: Arc<Vec<Spanned<Item>>>,
     /// C function signatures from `extern` blocks.
     pub functions: Vec<CFunction>,
     /// Clean name mappings: (`user_name`, `c_symbol`).
@@ -226,6 +227,69 @@ pub struct ModuleInfo {
     pub unsupported_type_signatures: Vec<String>,
 }
 
+/// One source parse serves imports, direct checks and registry projections.
+/// A peer can be requested through different spellings. Keep each projected
+/// owner and diagnostic path separate.
+#[derive(Debug)]
+pub struct StdParse {
+    pub items: Arc<Vec<Spanned<Item>>>,
+    pub errors: Vec<hew_parser::ParseError>,
+    source: Arc<str>,
+    doc: Option<String>,
+    keywords: Vec<usize>,
+    recovered: Vec<hew_parser::ast::Span>,
+    registry: Mutex<HashMap<(PathBuf, String), Arc<ModuleInfo>>>,
+}
+
+impl StdParse {
+    #[must_use]
+    pub fn new(source: Arc<str>) -> Self {
+        let parsed = parse(&source);
+        Self {
+            source,
+            items: parsed.program.items.into(),
+            errors: parsed.errors,
+            doc: parsed.program.module_doc,
+            keywords: parsed.contextual_keyword_starts,
+            recovered: parsed.recovered_spans,
+            registry: Mutex::default(),
+        }
+    }
+
+    /// A direct check needs its own mutable root and parser recovery data.
+    #[must_use]
+    pub fn root_parse(&self) -> hew_parser::ParseResult {
+        hew_parser::ParseResult {
+            program: hew_parser::ast::Program {
+                items: (*self.items).clone(),
+                module_doc: self.doc.clone(),
+                module_graph: None,
+                expansions: hew_parser::macro_syntax::ExpansionMap::default(),
+            },
+            errors: self.errors.clone(),
+            contextual_keyword_starts: self.keywords.clone(),
+            recovered_spans: self.recovered.clone(),
+        }
+    }
+
+    fn module_info(&self, path: PathBuf, short: String) -> Arc<ModuleInfo> {
+        let mut registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(
+            registry
+                .entry((path, short))
+                .or_insert_with_key(|(path, short)| {
+                    let mut info = extract_module_info(&self.items, short);
+                    info.source_path = Some(path.clone());
+                    info.source_items = Arc::clone(&self.items);
+                    Arc::new(info)
+                }),
+        )
+    }
+}
+
 /// Load type information for a module from its `.hew` file.
 ///
 /// `module_path` is the `::` separated module path, e.g. `"std::encoding::json"`.
@@ -245,6 +309,7 @@ pub(crate) fn load_module_checked(
     root: &Path,
 ) -> Result<Option<ModuleInfo>, ModuleError> {
     load_module_with_inputs(module_path, root, &[root.to_path_buf()], None)
+        .map(|info| info.map(Arc::unwrap_or_clone))
 }
 
 pub(crate) fn load_module_with_inputs(
@@ -252,20 +317,24 @@ pub(crate) fn load_module_with_inputs(
     root: &Path,
     std_roots: &[std::path::PathBuf],
     inputs: Option<&dyn crate::compile_time::InputProvider>,
-) -> Result<Option<ModuleInfo>, ModuleError> {
+) -> Result<Option<Arc<ModuleInfo>>, ModuleError> {
     let Some(hew_path) = resolve_hew_path_with_inputs(module_path, root, inputs) else {
         return Ok(None);
     };
-    let bytes = inputs.map_or_else(|| std::fs::read(&hew_path), |inputs| inputs.read(&hew_path));
-    let Ok(source) = bytes.and_then(|bytes| {
-        String::from_utf8(bytes)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-    }) else {
-        return Ok(None);
+    let local;
+    let result = if let Some(parsed) = inputs.and_then(|inputs| inputs.std_parse(&hew_path)) {
+        parsed
+    } else {
+        let bytes =
+            inputs.map_or_else(|| std::fs::read(&hew_path), |inputs| inputs.read(&hew_path));
+        let Some(source) = bytes.ok().and_then(|bytes| String::from_utf8(bytes).ok()) else {
+            return Ok(None);
+        };
+        local = StdParse::new(source.into());
+        &local
     };
-    let result = parse(&source);
     if let Some(parse_error) = result.errors.first() {
-        let (line, column) = offset_to_line_col(&source, parse_error.span.start);
+        let (line, column) = offset_to_line_col(&result.source, parse_error.span.start);
         return Err(ModuleError::ParseError {
             module_path: module_path.to_string(),
             file_path: hew_path,
@@ -284,10 +353,7 @@ pub(crate) fn load_module_with_inputs(
     let module_short = crate::module_registry::stdlib_owner(&hew_path, std_roots, inputs)
         .and_then(|owner| owner.segments.last().map(ToString::to_string))
         .unwrap_or_else(|| module_short_name(module_path));
-    let mut info = extract_module_info(&result.program, &module_short);
-    info.source_path = Some(hew_path);
-    info.source_items = result.program.items;
-    Ok(Some(info))
+    Ok(Some(result.module_info(hew_path, module_short)))
 }
 
 /// Resolve a module path to a `.hew` file on disk.
@@ -372,9 +438,8 @@ fn offset_to_line_col(source: &str, offset: usize) -> (usize, usize) {
 /// `extern` blocks. Used to decide whether a pub wrapper's inner callee is a
 /// real link-time C symbol (collapse permitted) or a same-module Hew helper
 /// (identity mapping required so the wrapper itself is compiled and callable).
-fn collect_extern_fn_names(program: &hew_parser::ast::Program) -> HashSet<String> {
-    program
-        .items
+fn collect_extern_fn_names(items: &[Spanned<Item>]) -> HashSet<String> {
+    items
         .iter()
         .filter_map(|(item, _)| {
             if let Item::ExternBlock(block) = item {
@@ -388,10 +453,10 @@ fn collect_extern_fn_names(program: &hew_parser::ast::Program) -> HashSet<String
 }
 
 /// Extract all type information from a parsed `.hew` program.
-fn extract_module_info(program: &hew_parser::ast::Program, module_short: &str) -> ModuleInfo {
+fn extract_module_info(items: &[Spanned<Item>], module_short: &str) -> ModuleInfo {
     let mut info = ModuleInfo {
         source_path: None,
-        source_items: Vec::new(),
+        source_items: std::sync::Arc::default(),
         functions: Vec::new(),
         clean_names: Vec::new(),
         handle_types: Vec::new(),
@@ -410,12 +475,12 @@ fn extract_module_info(program: &hew_parser::ast::Program, module_short: &str) -
     // to itself so the wrapper is compiled and called by its qualified name;
     // collapsing to the private helper's bare name yields an unresolvable callee
     // at the importer's call site.
-    let extern_fn_names = collect_extern_fn_names(program);
-    let resource_type_names = collect_resource_type_names(program, module_short);
-    let wrapper_resource_fields = collect_wrapper_resource_fields(program, module_short);
+    let extern_fn_names = collect_extern_fn_names(items);
+    let resource_type_names = collect_resource_type_names(items, module_short);
+    let wrapper_resource_fields = collect_wrapper_resource_fields(items, module_short);
     info.resource_wrapper_types = wrapper_resource_fields.keys().cloned().collect();
 
-    for (item, _span) in &program.items {
+    for (item, _span) in items {
         match item {
             Item::ExternBlock(block) => {
                 for func in &block.functions {
@@ -502,12 +567,8 @@ fn extract_module_info(program: &hew_parser::ast::Program, module_short: &str) -
 /// Collect the fully-qualified names of every `#[resource]` type declared in
 /// the module (e.g. `process.Child`). Used to recognize inherent `close`
 /// methods on resource handles when scanning `impl` blocks.
-fn collect_resource_type_names(
-    program: &hew_parser::ast::Program,
-    module_short: &str,
-) -> HashSet<String> {
-    program
-        .items
+fn collect_resource_type_names(items: &[Spanned<Item>], module_short: &str) -> HashSet<String> {
+    items
         .iter()
         .filter_map(|(item, _)| {
             if let Item::TypeDecl(td) = item {
@@ -527,11 +588,10 @@ fn collect_resource_type_names(
 /// inner handle field and are safe to register in the handle-method table; the
 /// field-name set constrains which `self.<field>` accesses count as a forward.
 fn collect_wrapper_resource_fields(
-    program: &hew_parser::ast::Program,
+    items: &[Spanned<Item>],
     module_short: &str,
 ) -> HashMap<String, HashSet<String>> {
-    program
-        .items
+    items
         .iter()
         .filter_map(|(item, _)| {
             let Item::TypeDecl(td) = item else {
@@ -1455,7 +1515,7 @@ mod tests {
     fn extracted_extern_signatures_preserve_consuming_parameters() {
         let parsed = parse("extern \"C\" { fn take(consume value: Packet, callback: fn(consume Packet) -> Packet) -> Packet; }");
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-        let info = extract_module_info(&parsed.program, "owned");
+        let info = extract_module_info(&parsed.program.items, "owned");
         let [function] = info.functions.as_slice() else {
             panic!("one extern function")
         };
@@ -2185,7 +2245,7 @@ mod tests {
             "parse errors: {:?}",
             result.errors
         );
-        let info = extract_module_info(&result.program, "m");
+        let info = extract_module_info(&result.program.items, "m");
 
         assert!(
             handle_method_registered(&info, "m.Wrap", "good"),
@@ -2209,7 +2269,7 @@ mod tests {
             "parse errors: {:?}",
             result.errors
         );
-        let info = extract_module_info(&result.program, "m");
+        let info = extract_module_info(&result.program.items, "m");
 
         assert!(
             handle_method_registered(&info, "m.Server", "accept"),
@@ -2231,7 +2291,7 @@ mod tests {
             "parse errors: {:?}",
             result.errors
         );
-        let info = extract_module_info(&result.program, "m");
+        let info = extract_module_info(&result.program.items, "m");
 
         assert!(
             handle_method_registered(&info, "m.Wrap", "good"),
@@ -2258,7 +2318,7 @@ mod tests {
             "parse errors: {:?}",
             result.errors
         );
-        let info = extract_module_info(&result.program, "m");
+        let info = extract_module_info(&result.program.items, "m");
 
         assert!(
             handle_method_registered(&info, "m.Wrap", "good"),
@@ -2282,7 +2342,7 @@ mod tests {
             "parse errors: {:?}",
             result.errors
         );
-        let info = extract_module_info(&result.program, "m");
+        let info = extract_module_info(&result.program.items, "m");
 
         let good = info
             .handle_methods
@@ -2325,7 +2385,7 @@ mod tests {
             "parse errors: {:?}",
             result.errors
         );
-        let info = extract_module_info(&result.program, "m");
+        let info = extract_module_info(&result.program.items, "m");
 
         assert!(
             handle_method_registered(&info, "m.Handle", "good"),

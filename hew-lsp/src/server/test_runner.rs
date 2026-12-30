@@ -172,7 +172,6 @@ impl HewLanguageServer {
         }
         self.publish_test_diagnostics_for(&affected).await;
         drop(analysis);
-        self.refresh_pull_diagnostics().await;
         TestRunState {
             affected,
             target_uri,
@@ -269,7 +268,6 @@ impl HewLanguageServer {
                 self.record_test_failures(&events, &mut affected);
                 self.publish_test_diagnostics_for(&affected).await;
                 drop(analysis);
-                self.refresh_pull_diagnostics().await;
                 let client = self.client.clone();
                 tokio::spawn(async move {
                     let _ = client.code_lens_refresh().await;

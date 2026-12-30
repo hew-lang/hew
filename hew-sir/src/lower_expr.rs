@@ -648,36 +648,40 @@ impl Builder<'_, '_> {
                 self.owned_live.remove(&handle);
                 Ok(pattern)
             }
-            HirExprKind::With { snapshot, bindings, body } => self.lower_with(snapshot, bindings, body, binding_use)?
-                .map(|value| value.value)
-                .ok_or_else(|| SirLoweringError::from("metadata block has no value")),
+            HirExprKind::With { snapshot, bindings, body } => {
+                let value = self.lower_with(snapshot, bindings, body, binding_use)?;
+                self.value_or_unit(expr, value, "metadata block")
+            }
             HirExprKind::Block(block) | HirExprKind::CollectionLiteralBlock(block) => {
                 let release_temporaries = matches!(expr.kind, HirExprKind::Block(_));
-                self.lower_scoped_block_with_temporaries(block, binding_use, release_temporaries)?
-                    .map(|value| value.value)
-                    .ok_or_else(|| {
-                        SirLoweringError::from(
-                            "a divergent block cannot produce a SIR value".to_string(),
-                        )
-                    })
+                let value = self.lower_scoped_block_with_temporaries(
+                    block,
+                    binding_use,
+                    release_temporaries,
+                )?;
+                self.value_or_unit(expr, value, "block")
+            }
+            HirExprKind::If {
+                condition,
+                then_expr,
+                else_expr,
+            } if self.ty(&expr.ty) == ResolvedTy::Unit => {
+                self.lower_unit_if(condition, then_expr, else_expr.as_deref())?;
+                self.value_or_unit(expr, None, "if")
             }
             HirExprKind::If {
                 condition,
                 then_expr,
                 else_expr: Some(else_expr),
             } => self.lower_if(expr, condition, then_expr, else_expr),
-            HirExprKind::Match { scrutinee, arms } => self.lower_match(expr, scrutinee, arms),
             HirExprKind::If {
-                condition,
-                then_expr,
-                else_expr: None,
-            } => {
-                if self.ty(&expr.ty) != ResolvedTy::Unit {
-                    return Err("an if without an else must have the checked unit type".into());
-                }
-                self.lower_unit_if(condition, then_expr, None)?;
-                self.emit(expr, SemOpKind::ConstUnit)
+                else_expr: None, ..
+            } => Err("an if without an else must have the checked unit type".into()),
+            HirExprKind::Match { scrutinee, arms } if self.ty(&expr.ty) == ResolvedTy::Unit => {
+                self.lower_match_control(expr, scrutinee, arms)?;
+                self.value_or_unit(expr, None, "match")
             }
+            HirExprKind::Match { scrutinee, arms } => self.lower_match(expr, scrutinee, arms),
             HirExprKind::While { .. }
             | HirExprKind::ForRange { .. }
             | HirExprKind::Loop { .. }
@@ -704,6 +708,25 @@ impl Builder<'_, '_> {
             HirExprKind::ResolvedImplCall { .. } => {
                 Err("collection normalization left a non-clone resolved impl call".into())
             }
+        }
+    }
+
+    /// The value a control expression left, or the unit value when it has none
+    /// to leave and some path through it completed.
+    fn value_or_unit(
+        &mut self,
+        expr: &HirExpr,
+        value: Option<Operand>,
+        what: &str,
+    ) -> Result<ValueId, SirLoweringError> {
+        match value {
+            Some(value) => Ok(value.value),
+            None if self.is_open() && self.ty(&expr.ty) == ResolvedTy::Unit => {
+                self.emit(expr, SemOpKind::ConstUnit)
+            }
+            None => Err(SirLoweringError::from(format!(
+                "a divergent {what} cannot produce a SIR value"
+            ))),
         }
     }
 

@@ -144,7 +144,10 @@ impl Checker {
                             TypeErrorKind::PathMemberNotFound,
                             span,
                             field_span,
-                            format!("type `{}` has no {kind} `{field}`", head.canonical_type),
+                            format!(
+                                "type `{}` has no {kind} `{field}`",
+                                crate::error::source_path(&head.canonical_type)
+                            ),
                             similar,
                         );
                         return if concrete { receiver } else { Ty::Error };

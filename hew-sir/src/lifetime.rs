@@ -1804,7 +1804,11 @@ impl<'a> Flow<'a> {
                 (root, self.projections.leaves(root).unwrap_or_default())
             }
             PlaceBase::Place(place) => {
-                let projection = self.projections.projection(place)?;
+                let Some(projection) = self.projections.projection(place) else {
+                    // An actor field or a capture is a cell of its own.
+                    let index = *self.place_indices.get(&place)?;
+                    return Some(vec![DebugCell::Leaf(index)]);
+                };
                 (projection.root, projection.leaves.as_slice())
             }
         };

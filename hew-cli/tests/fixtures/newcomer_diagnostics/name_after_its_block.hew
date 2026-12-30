@@ -1,0 +1,6 @@
+fn main() {
+    for item in 0..3 {
+        println(item);
+    }
+    println(item);
+}

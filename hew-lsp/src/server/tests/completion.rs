@@ -1,13 +1,19 @@
 use super::*;
 
 #[test]
-fn import_completion_skips_internal_modules() {
+fn import_completion_offers_visible_modules_and_their_public_names() {
     let dir = TestDir::new("import-completion");
     let file = dir.path().join("main.hew");
     for name in ["builtins", "prelude", "bench"] {
         std::fs::write(dir.path().join(format!("{name}.hew")), "pub fn local() {}").unwrap();
     }
-    let source = "import std.\npub import std.b\nimport std.machines.\nimport ";
+    std::fs::write(
+        dir.path().join("shapes.hew"),
+        "pub type Square { side: i64; }\npub fn area(square: Square) -> i64 { 1 }\npub fn grow() {}\nfn hidden() {}\n",
+    )
+    .unwrap();
+    let source =
+        "import std.\npub import std.b\nimport std.machines.\nimport \nimport shapes.{area, ";
     std::fs::write(&file, source).unwrap();
     let uri = Url::from_checked_file_path(file).unwrap();
     let (service, _socket) = tower_lsp_server::LspService::new(HewLanguageServer::new);
@@ -51,6 +57,11 @@ fn import_completion_skips_internal_modules() {
     for visible in ["builtins", "prelude", "bench", "std"] {
         assert!(local.contains(visible), "{local:?}");
     }
+    let selected = offered(4);
+    assert_eq!(
+        selected,
+        HashSet::from(["Square", "grow"].map(String::from))
+    );
 }
 
 #[test]
@@ -862,4 +873,89 @@ fn to_lsp_completion_none_doc_comment_yields_none_documentation() {
         lsp_item.documentation.is_none(),
         "completion item with no documentation must yield None"
     );
+}
+
+/// The modules offered at `|` that the file doesn't import, with the file as
+/// it reads once each is accepted.
+fn modules_to_import(marked: &str) -> HashMap<String, String> {
+    let dir = TestDir::new("module-to-import");
+    let file = dir.path().join("app.hew");
+    std::fs::write(
+        dir.path().join("orders.hew"),
+        "pub fn total() -> i64 { 1 }\n",
+    )
+    .unwrap();
+    let offset = marked.find('|').unwrap();
+    let source = marked.replacen('|', "", 1);
+    std::fs::write(&file, &source).unwrap();
+    let uri = Url::from_checked_file_path(file).unwrap();
+    let (service, _socket) = tower_lsp_server::LspService::new(HewLanguageServer::new);
+    let server = service.inner();
+    server
+        .documents
+        .insert(uri.clone(), make_typed_doc(&source));
+    let before = &source[..offset];
+    let position = Position::new(
+        u32::try_from(before.matches('\n').count()).unwrap(),
+        u32::try_from(offset - before.rfind('\n').map_or(0, |at| at + 1)).unwrap(),
+    );
+    let CompletionResponse::Array(items) = handlers::language_features::completion(
+        server,
+        &CompletionParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position,
+            },
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+            context: None,
+        },
+    ) else {
+        panic!("expected completion items")
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let edit = item.additional_text_edits?.pop()?;
+            let lines = hew_analysis::util::compute_line_offsets(&source);
+            let at = position_to_offset(&source, &lines, edit.range.start);
+            let mut accepted = source.clone();
+            accepted.insert_str(at, &edit.new_text);
+            Some((item.label, accepted))
+        })
+        .collect()
+}
+
+#[test]
+fn completion_offers_modules_that_are_not_imported_with_their_import() {
+    let offered = modules_to_import("import std.fs;\n\nfn main() {\n    |\n}\n");
+    assert_eq!(
+        offered["json"],
+        "import std.fs;\nimport std.encoding.json;\n\nfn main() {\n    \n}\n"
+    );
+    assert!(offered["orders"].starts_with("import std.fs;\nimport orders;\n\n"));
+    assert!(!offered.contains_key("fs"), "already imported");
+    assert!(!offered.contains_key("app"), "the file itself");
+
+    let headed =
+        modules_to_import("//! A program.\n\n/// Starts.\nfn main() {\n    let x = js|\n}\n");
+    assert!(
+        headed["json"]
+            .starts_with("//! A program.\n\nimport std.encoding.json;\n\n/// Starts.\nfn main()"),
+        "{}",
+        headed["json"]
+    );
+    assert!(modules_to_import("fn f(x: |) {}\n").contains_key("json"));
+}
+
+#[test]
+fn completion_offers_no_module_where_none_can_be_named() {
+    for source in [
+        "fn main() {\n    let s = \"a\";\n    s.|\n}\n",
+        "type P { x: i64; }\nfn main() {\n    let p = P { | };\n}\n",
+        "fn main() {\n    // js|\n}\n",
+        "import std.|\nfn main() {}\n",
+    ] {
+        assert!(modules_to_import(source).is_empty(), "{source}");
+    }
 }

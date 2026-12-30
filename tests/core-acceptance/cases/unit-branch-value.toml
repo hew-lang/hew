@@ -1,0 +1,22 @@
+[[case]]
+id = "unit-branch-value"
+intent = "A control expression whose type is () yields that value where one is needed, as in a generic body instantiated with ()."
+source = "cases/unit-branch-value.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """6
+6
+5656
+first
+second
+013
+3
+3
+zero
+deferred
+deferred
+"""
+exit = 0

@@ -236,7 +236,7 @@ impl Checker {
                     .collect();
                 let saved_local_type_defs = std::mem::take(&mut self.local_type_defs);
                 let saved_source_type_defs = std::mem::take(&mut self.source_type_defs);
-                for (item, _) in &module.items {
+                for (item, _) in module.items.iter() {
                     match item {
                         Item::TypeDecl(td) => {
                             self.local_type_defs.insert(td.name.to_string());
@@ -677,7 +677,7 @@ impl Checker {
                     continue;
                 };
                 self.current_module = Some(module_id.dotted());
-                for (item, _) in &module.items {
+                for (item, _) in module.items.iter() {
                     self.validate_type_decl_wire_optional_fields(item);
                 }
             }

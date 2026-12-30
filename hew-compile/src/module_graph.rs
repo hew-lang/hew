@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use hew_parser::ast::{ImportDecl, Item, Program, Spanned};
 use hew_parser::module::ModulePath;
@@ -91,7 +91,14 @@ pub(crate) fn resolve_imports_internal(
         if has_prepared_expansions {
             program.expansions = (*options.documents.prepared_expansions).clone();
         }
-        if let Err((path, error)) = hew_expand::expand_program(program, sources) {
+        if let Err((path, error)) =
+            hew_expand::expand_program_with_shared_modules(program, sources, |path| {
+                options
+                    .documents
+                    .std_file(path)
+                    .is_some_and(|file| !file.needs_expansion())
+            })
+        {
             let text = options
                 .documents
                 .admitted_text(&path)
@@ -114,25 +121,35 @@ fn module_graph_needs_expansion(
     root_source: &str,
     documents: &SourceSet,
 ) -> bool {
-    if hew_expand::graph_has_macro_syntax(graph)
-        || hew_expand::source_contains_non_builtin_attribute(root_source)
-    {
+    if hew_expand::source_contains_non_builtin_attribute(root_source) {
         return true;
     }
-    for module in graph.modules.values() {
+    // Every resolved import is represented in the graph. Inspect each
+    // source once, without walking back into it through its importers.
+    graph.modules.values().any(|module| {
+        let mut shared = !module.source_paths.is_empty();
         for path in &module.source_paths {
-            let text = documents
-                .admitted_text(path)
-                .or_else(|| read_source(documents, path).ok());
-            if path == input_canonical {
+            if let Some(file) = documents.std_file(path) {
+                if file.needs_expansion() {
+                    return true;
+                }
                 continue;
             }
-            if text.is_some_and(|text| hew_expand::source_contains_non_builtin_attribute(&text)) {
+            shared = false;
+            if path != input_canonical
+                && documents
+                    .admitted_text(path)
+                    .or_else(|| read_source(documents, path).ok())
+                    .is_some_and(|text| hew_expand::source_contains_non_builtin_attribute(&text))
+            {
                 return true;
             }
         }
-    }
-    false
+        !shared
+            && module.items.iter().any(|(item, _)| {
+                !matches!(item, Item::Import(_)) && hew_expand::item_contains_macro_syntax(item)
+            })
+    })
 }
 
 pub fn inject_implicit_imports(items: &mut Vec<Spanned<Item>>, source: &str) {
@@ -390,7 +407,7 @@ fn rewrite_direct_stdlib_module_root(
     module_graph
         .add_module(Module {
             id: module_graph.root.clone(),
-            items: Vec::new(),
+            items: Vec::new().into(),
             imports: Vec::new(),
             source_paths: Vec::new(),
             doc: None,
@@ -418,7 +435,8 @@ fn build_module_graph_with_diagnostics(
     let source_dir = input_canonical.parent().unwrap_or(Path::new("."));
 
     ctx.in_progress_imports.insert(input_canonical.clone());
-    let resolve_result = resolve_file_imports_internal(&input_canonical, items, ctx, diagnostics);
+    let resolve_result =
+        resolve_file_imports_internal(&input_canonical, items, ctx, diagnostics, false);
     ctx.in_progress_imports.remove(&input_canonical);
     resolve_result?;
 
@@ -442,7 +460,7 @@ fn build_module_graph_with_diagnostics(
 
     let root_module = Module {
         id: root_id,
-        items: items.clone(),
+        items: items.clone().into(),
         imports: root_imports,
         source_paths: vec![input_canonical.clone()],
         doc: module_doc,
@@ -460,7 +478,7 @@ fn build_module_graph_with_diagnostics(
         ));
     }
 
-    add_prelude_std_modules(&mut graph, |name| {
+    add_prelude_std_modules(&mut graph, Some(ctx.documents), |name| {
         resolve_prelude_std_source(ctx, name).map(|(path, source)| (Some(path), source))
     })?;
 
@@ -504,7 +522,7 @@ pub fn attach_prelude_std_modules(program: &mut Program) {
         graph
             .add_module(Module {
                 id: root.clone(),
-                items: program.items.clone(),
+                items: program.items.clone().into(),
                 imports: Vec::new(),
                 source_paths: Vec::new(),
                 doc: program.module_doc.clone(),
@@ -513,7 +531,7 @@ pub fn attach_prelude_std_modules(program: &mut Program) {
         graph.topo_order.push(root);
         graph
     });
-    add_prelude_std_modules(graph, |name| {
+    add_prelude_std_modules(graph, None, |name| {
         let (_, source) = hew_types::stdlib_authority::IMPLICIT_PRELUDE_STD_SOURCES
             .iter()
             .find(|(leaf, _)| *leaf == name)
@@ -521,26 +539,6 @@ pub fn attach_prelude_std_modules(program: &mut Program) {
         Ok((None, Arc::from(*source)))
     })
     .expect("the compiled-in prelude sources parse");
-}
-
-fn cached_embedded_prelude_items(index: usize, source: &str) -> Option<Vec<Spanned<Item>>> {
-    static CACHE: [OnceLock<Option<Vec<Spanned<Item>>>>;
-        hew_types::stdlib_authority::IMPLICIT_PRELUDE_STD_SOURCES.len()] = [const { OnceLock::new() };
-        hew_types::stdlib_authority::IMPLICIT_PRELUDE_STD_SOURCES.len()];
-    CACHE[index]
-        .get_or_init(|| {
-            let parsed = hew_parser::parse(source);
-            if parsed
-                .errors
-                .iter()
-                .any(|error| error.severity == hew_parser::Severity::Error)
-            {
-                None
-            } else {
-                Some(parsed.program.items)
-            }
-        })
-        .clone()
 }
 
 /// Methods on builtin types are always available, like `.len()`: the
@@ -551,14 +549,11 @@ fn cached_embedded_prelude_items(index: usize, source: &str) -> Option<Vec<Spann
 /// the checker's embedded builtin registration already owns those declarations.
 fn add_prelude_std_modules(
     graph: &mut hew_parser::module::ModuleGraph,
+    documents: Option<&SourceSet>,
     mut source_for: impl FnMut(&str) -> Result<(Option<PathBuf>, Arc<str>), FrontendFailure>,
 ) -> Result<(), FrontendFailure> {
     use hew_parser::module::Module;
-    for (index, (name, embedded_source)) in
-        hew_types::stdlib_authority::IMPLICIT_PRELUDE_STD_SOURCES
-            .iter()
-            .enumerate()
-    {
+    for (name, _) in &hew_types::stdlib_authority::IMPLICIT_PRELUDE_STD_SOURCES {
         let id = ModulePath::new(["std", *name]);
         if graph.modules.contains_key(&id) {
             continue;
@@ -567,15 +562,8 @@ fn add_prelude_std_modules(
         if *name == "builtins" && path.is_none() {
             continue;
         }
-        let items = if source.as_ref() == *embedded_source {
-            if let Some(items) = cached_embedded_prelude_items(index, embedded_source) {
-                items
-            } else {
-                parse_prelude_std_items(name, path.as_deref(), &source)?
-            }
-        } else {
-            parse_prelude_std_items(name, path.as_deref(), &source)?
-        };
+        let file = path.as_ref().and_then(|path| documents?.std_file(path));
+        let items = parse_prelude_std_items(name, path.as_deref(), &source, file)?;
         graph
             .add_module(Module {
                 id: id.clone(),
@@ -594,24 +582,29 @@ fn parse_prelude_std_items(
     name: &str,
     path: Option<&Path>,
     source: &Arc<str>,
-) -> Result<Vec<Spanned<Item>>, FrontendFailure> {
+    file: Option<&crate::checked_std::StdFile>,
+) -> Result<Arc<Vec<Spanned<Item>>>, FrontendFailure> {
     let filename = path.map_or_else(|| format!("std/{name}.hew"), display_path);
-    let parsed = hew_parser::parse(source);
-    if parsed
-        .errors
+    let (items, errors) = if let Some(file) = file {
+        let parsed = file.parse();
+        (Arc::clone(&parsed.items), parsed.errors.clone())
+    } else {
+        let parsed = hew_parser::parse(source);
+        (parsed.program.items.into(), parsed.errors)
+    };
+    if errors
         .iter()
         .any(|error| error.severity == hew_parser::Severity::Error)
     {
         return Err(FrontendFailure::new(
             format!("Error: the standard library source {filename} does not parse"),
-            parsed
-                .errors
+            errors
                 .into_iter()
                 .map(|error| FrontendDiagnostic::parse(Arc::clone(source), &filename, error))
                 .collect(),
         ));
     }
-    Ok(parsed.program.items)
+    Ok(items)
 }
 
 fn check_ambiguous_module_import_bindings(
@@ -665,7 +658,7 @@ fn check_duplicate_actor_layout_names(
             continue;
         };
         let mut seen: HashSet<&str> = HashSet::new();
-        for (item, _) in &module.items {
+        for (item, _) in module.items.iter() {
             let Item::Actor(actor) = item else { continue };
             if !seen.insert(actor.name.name.as_str()) {
                 let owner = describe_actor_module(mod_id, graph);
@@ -815,7 +808,7 @@ fn extract_module_info(
                 }
                 let module = Module {
                     id: module_id,
-                    items: resolved.as_ref().clone(),
+                    items: Arc::clone(resolved),
                     imports: child_imports,
                     source_paths,
                     doc: None,

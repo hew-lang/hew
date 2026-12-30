@@ -5,6 +5,7 @@ pub const VERSION: &str = env!("HEW_VERSION");
 
 pub use hew_sir::COMPILER_STACK_SIZE;
 
+mod checked_std;
 pub mod command;
 mod compile_time;
 pub mod cost;
@@ -26,6 +27,7 @@ mod source_set;
 #[cfg(test)]
 mod tests;
 
+pub use checked_std::{CheckedStd, StdKey};
 pub use cost::{
     CostAction, CostCategory, CostEvent, CostReport, CostSpan, PhysicalBoundarySend, PhysicalError,
 };
@@ -44,8 +46,8 @@ pub use manifest::{
 };
 pub use module_graph::{attach_prelude_std_modules, build_module_graph, inject_implicit_imports};
 pub use module_loader::{
-    importable_segments, module_membership, resolve_module_import, ImportResolutionContext,
-    ResolvedImport,
+    importable_modules, importable_segments, module_membership, resolve_module_import,
+    ImportResolutionContext, ResolvedImport,
 };
 pub use pipeline::{
     check_file, check_file_with_state, check_program, parse_source, run_document_frontend,

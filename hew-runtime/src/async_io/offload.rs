@@ -163,8 +163,7 @@ impl HewAsyncIo {
     /// Serialize entry to foreign code with the terminal transition. A timeout
     /// that wins before this point guarantees the job will never run.
     pub(crate) fn begin_offload(&self, loan: Option<ResourceLoan>) -> bool {
-        use crate::util::MutexExt as _;
-        let state = self.state.lock_or_recover();
+        let state = self.state.lock();
         if !matches!(*state, super::State::Pending(_)) {
             return false;
         }
@@ -173,7 +172,7 @@ impl HewAsyncIo {
             self.complete(Err(super::IoFailure::timed_out()));
             return false;
         }
-        let mut cleanup = self.cleanup.lock_or_recover();
+        let mut cleanup = self.cleanup.lock();
         cleanup.offload_started = true;
         if let Some(loan) = loan {
             // A second producer covers the terminal transition. Cancellation
@@ -186,8 +185,7 @@ impl HewAsyncIo {
 
     /// Only the winner of the terminal transition releases this lease.
     pub(super) fn finish_loan(&self, cancelled: bool) {
-        use crate::util::MutexExt as _;
-        let loan = self.cleanup.lock_or_recover().busy.take();
+        let loan = self.cleanup.lock().busy.take();
         if let Some(loan) = loan {
             if cancelled {
                 #[cfg(not(target_arch = "wasm32"))]

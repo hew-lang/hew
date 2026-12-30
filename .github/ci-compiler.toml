@@ -1,6 +1,7 @@
 # One compiler serves thousands of short-lived CLI processes. Optimize the
 # pipeline once, retaining dev assertions, overflow checks and line tables.
-# Leave the runtime, guest profiles and Rust tests at their usual settings.
+# The runtime counts: it is the compiler's allocator. Leave guest profiles and
+# Rust tests at their usual settings.
 [profile.dev.package]
 hew-lexer = { opt-level = 2 }
 hew-parser = { opt-level = 2 }
@@ -10,3 +11,4 @@ hew-sir = { opt-level = 2 }
 hew-mir = { opt-level = 2 }
 hew-compile = { opt-level = 2 }
 hew-codegen-rs = { opt-level = 2 }
+hew-runtime = { opt-level = 2 }

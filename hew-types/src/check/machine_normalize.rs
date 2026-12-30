@@ -406,6 +406,15 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
                 .expect("graph cloned above")
                 .modules[id]
                 .items;
+            // Fresh spans depend on the whole graph. Only rewrite modules
+            // that actually generate declarations.
+            if !old_items.iter().any(|(item, _)| {
+                matches!(item, Item::Machine(_))
+                    || defaults::has(item)
+                    || matches!(item, Item::Trait(_))
+            }) {
+                continue;
+            }
             let old_len = old_items.len();
             let sources = graph
                 .item_sources
@@ -425,7 +434,7 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
                 let source_module = (*id != graph.root).then(|| id.dotted());
                 builder.items(old_items, &sources, &id.dotted(), source_module.as_deref())?
             };
-            module.items = items;
+            module.items = items.into();
             if let Some(sources) = graph.item_sources.get_mut(&id.dotted()) {
                 let old_sources = sources.clone();
                 *sources = origins
@@ -2963,7 +2972,9 @@ fn project_modules(
         };
         let updates = import_updates(&module.items, &module.imports, &graph);
         if let Some(module) = graph.modules.get_mut(&id) {
-            apply_import_updates(&mut module.items, updates);
+            if !updates.is_empty() {
+                apply_import_updates(Arc::make_mut(&mut module.items).as_mut_slice(), updates);
+            }
             if id == graph.root && shared_root {
                 continue;
             }
@@ -2972,7 +2983,17 @@ fn project_modules(
                 .item_sources
                 .get(&id.dotted())
                 .map_or(&[][..], Vec::as_slice);
-            visit(&mut module.items, sources, owner);
+            if module
+                .items
+                .iter()
+                .any(|(item, _)| matches!(item, Item::Actor(actor) if actor.is_interface))
+            {
+                visit(
+                    Arc::make_mut(&mut module.items).as_mut_slice(),
+                    sources,
+                    owner,
+                );
+            }
         }
     }
     if let Some(root) = graph.modules.get(&graph.root) {
@@ -2986,7 +3007,7 @@ fn project_modules(
     visit(&mut program.items, sources, None);
     if shared_root {
         let root = graph.modules.get_mut(&graph.root).expect("shared root");
-        for ((item, _), (copy, _)) in program.items.iter().zip(&mut root.items) {
+        for ((item, _), (copy, _)) in program.items.iter().zip(Arc::make_mut(&mut root.items)) {
             if let (Item::Actor(actor), Item::Actor(projected)) = (item, copy) {
                 if actor.is_interface {
                     projected.receive_fns.clone_from(&actor.receive_fns);
@@ -2997,7 +3018,7 @@ fn project_modules(
     program.module_graph = Some(graph);
 }
 
-type ImportUpdate = (usize, Vec<Spanned<Item>>, Vec<PathBuf>);
+type ImportUpdate = (usize, Arc<Vec<Spanned<Item>>>, Vec<PathBuf>);
 
 fn import_updates(
     items: &[Spanned<Item>],
@@ -3019,9 +3040,16 @@ fn import_updates(
                         .is_some_and(|target| target.source_paths == decl.resolved_source_paths)
             })?;
             let target = graph.modules.get(&import.target)?;
+            if decl
+                .resolved_items
+                .as_ref()
+                .is_some_and(|items| Arc::ptr_eq(items, &target.items))
+            {
+                return None;
+            }
             Some((
                 ordinal,
-                target.items.clone(),
+                Arc::clone(&target.items),
                 item_sources(graph, &import.target),
             ))
         })
@@ -3033,7 +3061,7 @@ fn apply_import_updates(items: &mut [Spanned<Item>], updates: Vec<ImportUpdate>)
         let Item::Import(decl) = &mut items[ordinal].0 else {
             unreachable!("import projection preserves item kinds")
         };
-        decl.resolved_items = Some(resolved_items.into());
+        decl.resolved_items = Some(resolved_items);
         decl.resolved_item_source_paths = sources;
     }
 }

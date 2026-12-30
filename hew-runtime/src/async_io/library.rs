@@ -474,7 +474,7 @@ unsafe fn begin(
                 }
             }
         });
-        operation.cleanup.lock_or_recover().close_observer = Some(observer);
+        operation.cleanup.lock().close_observer = Some(observer);
         if !operation.can_start() {
             return (operation, None);
         }
@@ -523,7 +523,7 @@ pub unsafe fn take_library_result<T: Any + Send>(operation: *const HewAsyncIo) -
     // SAFETY: the caller lends its live operation reference.
     let operation = unsafe { operation.as_ref() }?;
     let result = {
-        let mut state = operation.state.lock_or_recover();
+        let mut state = operation.state.lock();
         if !matches!(&*state, State::Ready(Ok(IoValue::Library(value))) if value.is::<T>()) {
             return None;
         }

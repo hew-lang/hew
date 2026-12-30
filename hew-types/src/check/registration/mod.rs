@@ -15,6 +15,7 @@ use hew_parser::ast::Ident;
 use hew_parser::ast::WireMetadata;
 
 mod builtins;
+pub use builtins::EmbeddedPrelude;
 mod extern_contracts;
 mod functions;
 mod impl_coherence;

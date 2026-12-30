@@ -1760,6 +1760,12 @@ impl Checker {
                 format!("module `{surface_name}` cannot be used as a value"),
             );
             Ty::Error
+        } else if !self.undeclared_machine_names.is_empty() && self.scope_site().is_some_and(|site| {
+            matches!(self.scopes.value_head(&self.env, site, ident),
+                Some(scope::Resolution::Nominal(id)) if self.defs.kind(id.declaration()) == crate::DeclarationKind::Machine)
+        }) {
+            // Normalization failed before publishing the machine's constructors.
+            Ty::Error
         } else if self.scope_site().is_some_and(|site| {
             matches!(
                 self.scopes.value_head(&self.env, site, ident),

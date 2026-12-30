@@ -19,6 +19,7 @@ pub(crate) fn retain() {
         hew_debug_last_fault as extern "C" fn() -> *const FailureRecord,
         hew_debug_current_actor as extern "C" fn() -> *mut crate::actor::HewActor,
         hew_debug_dump_actors as extern "C" fn() -> *const c_char,
+        hew_debug_parked_stack as extern "C" fn(u64) -> *const u8,
     ));
 }
 
@@ -49,6 +50,18 @@ pub extern "C" fn hew_debug_dump_actors() -> *const c_char {
     let json = actors_json();
     let text = CString::new(json).unwrap_or_default();
     slot.insert(text).as_ptr()
+}
+
+/// Where the registers of a waiting actor's turn are saved, by the actor's
+/// `id` in the dump, or null when it isn't parked on a stack of its own.
+///
+/// The address is what `hew_fiber_switch` saved: the callee-saved registers
+/// in the order that routine pushes them, then the return address.
+#[no_mangle]
+pub extern "C" fn hew_debug_parked_stack(actor_id: u64) -> *const u8 {
+    crate::lifetime::live_actors::pin_actor_by_id(actor_id)
+        .and_then(|pin| Some(pin.actor().native.as_ref()?.turn.parked_stack()))
+        .unwrap_or(std::ptr::null())
 }
 
 /// The `/api/actors` document.

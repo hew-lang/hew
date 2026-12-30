@@ -1,0 +1,154 @@
+// A closure looping over an unwritten captured vector lends each element in
+// place instead of cloning every element through a shared cursor, while
+// preserving visible Clone, Rc counts, snapshots on mutation, and kept copies.
+import std.observe;
+
+type Part {
+    name: string;
+    sizes: Vec<i64>;
+}
+
+type Bin {
+    parts: Vec<Part>;
+}
+
+type Tracked {
+    id: i64;
+}
+
+impl Clone for Tracked {
+    fn clone(self) -> Tracked {
+        println(f"clone {self.id}");
+        Tracked { id: self.id + 100 }
+    }
+}
+
+type Shared {
+    count: Rc<i64>;
+}
+
+fn col_retains() -> i64 {
+    observe.read("collection.retains_total").expect("enable the hot tier")
+}
+
+fn str_retains() -> i64 {
+    observe.read("string.retains_total").expect("enable the hot tier")
+}
+
+fn make_parts(count: i64) -> Vec<Part> {
+    var out: Vec<Part> = Vec.new();
+    for i in 0..count {
+        out.push(Part { name: f"part {i}", sizes: [i, i * 10] });
+    }
+    out
+}
+
+fn walk_captured_param(xs: Vec<Part>) -> string {
+    let reader = || {
+        var sum = 0;
+        for part in xs {
+            sum += part.sizes[1] + part.name.len();
+        }
+        sum
+    };
+    let c0 = col_retains();
+    let s0 = str_retains();
+    let sum = reader();
+    f"{sum} {col_retains() - c0} {str_retains() - s0}"
+}
+
+fn main() {
+    let list = make_parts(6);
+
+    // 1. Direct captured Vec<Part>: 1 outer Vec retain, 0 per-element retains.
+    let direct = || {
+        var sum = 0;
+        for part in list {
+            sum += part.sizes[1] + part.name.len();
+        }
+        sum
+    };
+    let c0 = col_retains();
+    let s0 = str_retains();
+    let d_sum = direct();
+    println(f"direct={d_sum} {col_retains() - c0} {str_retains() - s0}");
+
+    // 2. Field of a captured struct.
+    let bin = Bin { parts: list };
+    let field = || {
+        var sum = 0;
+        for part in bin.parts {
+            sum += part.sizes[0] + part.name.len();
+        }
+        sum
+    };
+    let c1 = col_retains();
+    let s1 = str_retains();
+    let f_sum = field();
+    println(f"field={f_sum} {col_retains() - c1} {str_retains() - s1}");
+
+    // 3. Captured enclosing parameter.
+    println(f"param={walk_captured_param(list)}");
+
+    // 4. Loop calling an independent local closure still lends elements.
+    let scale = |n: i64| n * 2;
+    let scaled = || {
+        var sum = 0;
+        for part in list {
+            sum += scale(part.sizes[1]);
+        }
+        sum
+    };
+    let c2 = col_retains();
+    let s2 = str_retains();
+    let sc_sum = scaled();
+    println(f"scaled={sc_sum} {col_retains() - c2} {str_retains() - s2}");
+
+    // 5. Mutating the captured vector inside the loop still walks its snapshot.
+    var mut_list = make_parts(3);
+    var drain = || {
+        var seen = "";
+        for part in mut_list {
+            mut_list.clear();
+            mut_list.push(Part { name: "new", sizes: [9, 9] });
+            seen += f"{part.name};";
+        }
+        f"{seen}{mut_list.len()}:{mut_list[0].name}"
+    };
+    println(f"drain={drain()}");
+
+    // 6. Keeping/modifying elements leaves the captured vector unchanged.
+    let keep = || {
+        var out: Vec<Part> = Vec.new();
+        for part in list {
+            var changed = part;
+            changed.sizes[0] += 100;
+            out.push(changed);
+        }
+        out
+    };
+    let copied = keep();
+    println(f"kept={copied[2].sizes[0]}:{list[2].sizes[0]}");
+
+    // 7. Visible authored Clone still runs once per element.
+    let tracked: Vec<Tracked> = [Tracked { id: 1 }, Tracked { id: 2 }];
+    let walk_tracked = || {
+        var sum = 0;
+        for item in tracked {
+            sum += item.id;
+        }
+        sum
+    };
+    println(f"tracked={walk_tracked()}");
+
+    // 8. Visible Rc strong_count still sees the element's copy during the loop.
+    let shared: Vec<Shared> = [Shared { count: Rc.new(7) }];
+    let walk_shared = move || {
+        var count = 0;
+        for item in shared {
+            count = item.count.strong_count();
+        }
+        count
+    };
+    println(f"shared={walk_shared()}");
+}

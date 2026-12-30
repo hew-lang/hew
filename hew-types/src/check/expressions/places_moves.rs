@@ -548,7 +548,7 @@ impl Checker {
             },
             span.clone(),
             if is_linear {
-                format!("UseAfterConsume: use of consumed linear value `{name}`")
+                format!("use of consumed linear value `{name}`")
             } else {
                 format!("use of moved value `{name}`")
             },

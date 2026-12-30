@@ -1,12 +1,9 @@
-//! Atomic project edits for exported top-level functions.
+//! Renames that reach every file of a project, or none.
 //!
-//! Each frontend run mints its own IDs. Only the physical source and exact
-//! declaration occurrence cross that boundary; rendered names never identify
-//! references. The proposed overlay is checked again to detect binding capture.
-//!
-//! Every other declaration is renamed within the files the editor-level plan
-//! reaches. [`proof`] refuses that plan when it would leave a use behind or
-//! change what some name means.
+//! [`proof`] finds the uses of the renamed declaration in what the checker
+//! published for each file, edits them, and checks the edited files again
+//! before anything reaches the editor. A plan from syntax alone remains for
+//! the names that the checker did not explain, and the same proof reads it.
 
 mod proof;
 mod traits;
@@ -14,73 +11,24 @@ mod traits;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use hew_analysis::{OffsetSpan, RenameEdit, RenameError};
 use hew_parser::ast::{ImportDecl, Item};
 use hew_types::check::scope::Resolution;
-use hew_types::{DeclarationKind, TypeCheckOutput};
+use hew_types::TypeCheckOutput;
 use tower_lsp_server::ls_types::{
     DocumentChanges, OneOf, OptionalVersionedTextDocumentIdentifier, Position,
     PrepareRenameResponse, TextDocumentEdit, Uri, WorkspaceEdit,
 };
 
 use super::navigation::find_named_import_spans;
-use super::unexplained::{reference_leaf, TokenRole};
+use super::unexplained::TokenRole;
 use super::uri::{resolved_physical_path, FileUriExt};
 use super::{offset_range_to_lsp, DocumentState, HewLanguageServer, OpenDocument};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Function {
-    source: PathBuf,
-    item: std::ops::Range<usize>,
-    ordinal: u32,
-    name: String,
-}
-
 fn physical_path(path: &Path) -> PathBuf {
     resolved_physical_path(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-/// Declaration tokens are not expressions and need not have a resolution.
-fn selected_function(uri: &Uri, checked: &Checked, offset: usize) -> Option<Function> {
-    let doc = &checked.doc;
-    let output = doc.type_output.as_ref()?;
-    let (_, word) = hew_analysis::util::simple_word_at_offset(&doc.source, offset)?;
-    if let Some((span, resolution)) = resolution_for_token(output, word) {
-        if let Some(target) = checked.function(resolution) {
-            // Renaming a named import's visible alias remains a local operation.
-            let span = reference_leaf(&checked.tokens, span)?;
-            if span.start <= offset
-                && offset <= span.end
-                && doc.source.get(span.start..span.end) == Some(target.name.as_str())
-            {
-                return Some(target.clone());
-            }
-        }
-    }
-    let query_path = resolved_physical_path(&uri.to_checked_file_path()?).ok()?;
-    for (_, id) in output.defs.declarations() {
-        let resolution = Resolution::Def(id);
-        let Some(target) = checked.function(resolution) else {
-            continue;
-        };
-        if query_path != target.source {
-            continue;
-        }
-        let declaration = hew_analysis::identity::declaration_target(output, resolution)?;
-        let Some(span) = hew_analysis::identity::declaration_name_span(
-            &doc.source,
-            &doc.parse_result,
-            &declaration,
-        ) else {
-            continue;
-        };
-        if span.start <= offset && offset <= span.end {
-            return Some(target.clone());
-        }
-    }
-    None
 }
 
 /// Resolve the complete authored token, preferring its exact checker fact.
@@ -135,7 +83,6 @@ struct Checked {
     doc: DocumentState,
     imports: Vec<(ImportDecl, hew_parser::ast::Span)>,
     imports_complete: bool,
-    functions: OnceLock<HashMap<hew_types::DefId, Function>>,
     /// Every token, those inside f-string interpolations included.
     tokens: Vec<(TokenRole, OffsetSpan)>,
     dependencies: Arc<[PathBuf]>,
@@ -144,50 +91,20 @@ struct Checked {
     resolved: bool,
 }
 
-impl Checked {
-    // Only the exported function planner needs the graph's function index.
-    fn functions(&self) -> &HashMap<hew_types::DefId, Function> {
-        self.functions.get_or_init(|| {
-            let Some(output) = &self.doc.type_output else {
-                return HashMap::new();
-            };
-            // All declarations from a single source share its physical
-            // identity. Resolve that path just once in this checked graph.
-            let mut paths = HashMap::new();
-            output
-                .defs
-                .declarations()
-                .filter_map(|(_, id)| {
-                    if output.defs.kind(id) != DeclarationKind::Function
-                        || !output.defs.visibility(id).is_pub()
-                    {
-                        return None;
-                    }
-                    let target =
-                        hew_analysis::identity::declaration_target(output, Resolution::Def(id))?;
-                    let path = paths
-                        .entry(target.source?)
-                        .or_insert_with_key(|path| physical_path(path));
-                    Some((
-                        id,
-                        Function {
-                            source: path.clone(),
-                            item: target.occurrence.span(),
-                            ordinal: target.occurrence.ordinal(),
-                            name: target.name,
-                        },
-                    ))
-                })
-                .collect()
-        })
-    }
-
-    fn function(&self, resolution: Resolution) -> Option<&Function> {
-        let (Resolution::Def(id) | Resolution::Member(id)) = resolution else {
-            return None;
-        };
-        self.functions().get(&id)
-    }
+/// The module that a test file compiles with has an import of the frontend's
+/// own, which stands for the ones the file writes of it.
+fn companion_import<'a>(
+    program: &'a hew_parser::ast::Program,
+    raw_imports: &[(ImportDecl, hew_parser::ast::Span)],
+) -> Option<&'a ImportDecl> {
+    let (Item::Import(first), _) = program.items.first()? else {
+        return None;
+    };
+    (first.file_path.is_some()
+        && raw_imports
+            .iter()
+            .all(|(raw, _)| raw.file_path != first.file_path))
+    .then_some(first)
 }
 
 /// Recover authored imports through their physical graph provenance.
@@ -197,6 +114,7 @@ fn checked_imports(
     parse_result: &hew_parser::ParseResult,
 ) -> (Vec<(ImportDecl, hew_parser::ast::Span)>, bool) {
     let raw_imports = super::navigation::collect_import_items(parse_result);
+    let companion = companion_import(program, &raw_imports);
     let imports: Vec<_> = raw_imports
         .iter()
         .filter_map(|(raw, span)| {
@@ -233,6 +151,13 @@ fn checked_imports(
                         .iter()
                         .find_map(|(item, resolved_span)| matching(item, resolved_span))
                 })
+                .or_else(|| {
+                    let import = ImportDecl {
+                        resolved_source_paths: companion?.resolved_source_paths.clone(),
+                        ..raw.clone()
+                    };
+                    Some((import, span.clone()))
+                })
         })
         .collect();
     let imports_complete = imports.len() == raw_imports.len();
@@ -256,6 +181,10 @@ pub(super) struct EditorCheck {
 }
 
 impl EditorCheck {
+    fn standard_library(&self, key: &hew_compile::StdKey) -> Arc<hew_compile::CheckedStd> {
+        self.batch.standard_library(key)
+    }
+
     fn capture(
         state: &hew_compile::DocumentFrontendState,
         batch: hew_compile::SourceAnalysisBatch,
@@ -344,7 +273,10 @@ fn check(
     pkg_paths: &[PathBuf],
     editor: Option<&EditorCheck>,
 ) -> Checked {
-    let options = frontend_options(overlay, pkg_paths);
+    let mut options = frontend_options(overlay, pkg_paths);
+    if let Some(editor) = editor {
+        options.use_std(|key| editor.standard_library(key));
+    }
     let label = source.path.display().to_string();
     if let Some(checked) = editor.and_then(|cached| cached.reuse(source, &options, &label)) {
         return checked;
@@ -516,7 +448,6 @@ fn checked_file(
         dependencies,
         imports,
         imports_complete,
-        functions: OnceLock::new(),
         tokens,
         doc: DocumentState {
             expanded_program: None,
@@ -529,39 +460,6 @@ fn checked_file(
             cost_report: None,
         },
     }
-}
-
-fn imported_function(checked: &Checked, import: &ImportDecl, name: &str) -> Option<Function> {
-    checked.functions().values().find_map(|target| {
-        (target.name == name
-            && import
-                .resolved_source_paths
-                .iter()
-                .any(|path| physical_path(path) == target.source))
-        .then(|| target.clone())
-    })
-}
-
-fn selected_import_function(checked: &Checked, offset: usize) -> Option<Function> {
-    for (import, span) in &checked.imports {
-        let Some(spec) = &import.spec else {
-            continue;
-        };
-        for name in spec.items() {
-            let Some((imported_span, _)) = find_named_import_spans(&checked.doc.source, span, name)
-            else {
-                continue;
-            };
-            if imported_span.start <= offset && offset <= imported_span.end {
-                return imported_function(checked, import, name.name.name.as_str());
-            }
-        }
-    }
-    None
-}
-
-fn within(path: &Path, roots: &[PathBuf]) -> bool {
-    roots.iter().any(|root| path.starts_with(root))
 }
 
 fn editable(path: &Path, roots: &[PathBuf]) -> bool {
@@ -640,154 +538,12 @@ fn project_sources(
     Ok(sources)
 }
 
-#[derive(Default)]
-struct Occurrences {
-    edits: Vec<RenameEdit>,
-    /// Includes alias calls whose spelling is intentionally unchanged.
-    references: Vec<OffsetSpan>,
-}
-
-/// Syntax only distinguishes the import binding role. The checker still owns
-/// the declaration identity; a qualified member never renames an alias.
-fn alias_at(checked: &Checked, target: &Function, span: OffsetSpan) -> bool {
-    let token_index = checked
-        .tokens
-        .partition_point(|(_, token)| token.start < span.start);
-    let qualified = token_index > 0 && checked.tokens[token_index - 1].0 == TokenRole::Dot;
-    if qualified {
-        return false;
-    }
-    checked.imports.iter().any(|(import, item_span)| {
-        let Some(spec) = &import.spec else {
-            return false;
-        };
-        spec.items().any(|name| {
-            let Some(alias) = name.alias else {
-                return false;
-            };
-            if imported_function(checked, import, name.name.name.as_str()).as_ref() != Some(target)
-            {
-                return false;
-            }
-            let Some((original, visible)) =
-                find_named_import_spans(&checked.doc.source, item_span, name)
-            else {
-                return false;
-            };
-            if span == original {
-                return false;
-            }
-            span == visible
-                || (span.start >= item_span.end
-                    && checked.doc.source.get(span.start..span.end) == Some(alias.name.as_str()))
-        })
-    })
-}
-
-/// The checker may publish the complete callee path as well as its member.
-/// Keep its checked identity, but edit only the authored identifier at the end
-/// of that path. Generic arguments follow the path and are separate tokens.
-fn occurrences(checked: &Checked, target: &Function) -> Result<Occurrences, RenameError> {
-    let mut found = Occurrences::default();
-    let output = checked.doc.type_output.as_ref().ok_or_else(|| {
-        refused(
-            &target.source,
-            "checker did not publish declaration identities",
-        )
-    })?;
-    for (key, resolution) in &output.resolutions {
-        if key.module_idx != 0 || checked.function(*resolution) != Some(target) {
-            continue;
-        }
-        let raw = OffsetSpan {
-            start: key.start,
-            end: key.end,
-        };
-        let span = reference_leaf(&checked.tokens, raw).ok_or_else(|| {
-            refused(
-                &target.source,
-                "could not locate the authored token for a checked function reference",
-            )
-        })?;
-        found.references.push(span);
-        if checked.doc.source.get(span.start..span.end) == Some(target.name.as_str())
-            && !alias_at(checked, target, span)
-        {
-            found.edits.push(RenameEdit {
-                span,
-                new_text: String::new(),
-            });
-        }
-    }
-    found.references.sort_by_key(|span| (span.start, span.end));
-    found.references.dedup();
-    for (import, span) in &checked.imports {
-        let Some(spec) = &import.spec else {
-            continue;
-        };
-        for name in spec.items() {
-            if imported_function(checked, import, name.name.name.as_str()).as_ref() != Some(target)
-            {
-                continue;
-            }
-            let (span, _) =
-                find_named_import_spans(&checked.doc.source, span, name).ok_or_else(|| {
-                    refused(
-                        &target.source,
-                        "could not locate an imported function token",
-                    )
-                })?;
-            found.edits.push(RenameEdit {
-                span,
-                new_text: String::new(),
-            });
-        }
-    }
-    Ok(found)
-}
-
-fn declaration_span(checked: &Checked, target: &Function) -> Option<OffsetSpan> {
-    let output = checked.doc.type_output.as_ref()?;
-    output.defs.declarations().find_map(|(_, id)| {
-        let resolution = Resolution::Def(id);
-        if checked.function(resolution) != Some(target) {
-            return None;
-        }
-        hew_analysis::identity::declaration_name_span(
-            &checked.doc.source,
-            &checked.doc.parse_result,
-            &hew_analysis::identity::declaration_target(output, resolution)?,
-        )
-    })
-}
-
 fn apply(source: &str, edits: &[RenameEdit]) -> String {
     let mut changed = source.to_string();
     for edit in edits.iter().rev() {
         changed.replace_range(edit.span.start..edit.span.end, &edit.new_text);
     }
     changed
-}
-
-fn translated(span: OffsetSpan, edits: &[RenameEdit]) -> OffsetSpan {
-    let mut start = span.start;
-    let mut end = span.end;
-    for edit in edits {
-        if edit.span.end <= span.start {
-            start = start + edit.new_text.len() - (edit.span.end - edit.span.start);
-            end = end + edit.new_text.len() - (edit.span.end - edit.span.start);
-        } else if edit.span == span {
-            end = start + edit.new_text.len();
-        }
-    }
-    OffsetSpan { start, end }
-}
-
-fn selected(checked: &Checked, uri: &Uri, offset: usize) -> Option<Function> {
-    let target = selected_import_function(checked, offset)
-        .or_else(|| selected_function(uri, checked, offset))?;
-    let (_, span) = hew_analysis::util::simple_word_at_offset(&checked.doc.source, offset)?;
-    (!alias_at(checked, &target, span)).then_some(target)
 }
 
 fn query_source(snapshot: &HashMap<Uri, OpenDocument>, uri: &Uri) -> Option<Source> {
@@ -802,8 +558,7 @@ fn query_source(snapshot: &HashMap<Uri, OpenDocument>, uri: &Uri) -> Option<Sour
     })
 }
 
-/// Single-file targets and their peers use the same fresh authored text as
-/// the project planner.
+/// A plan from syntax reads the same authored text as the proof.
 fn legacy_documents(snapshot: &HashMap<Uri, OpenDocument>) -> dashmap::DashMap<Uri, DocumentState> {
     snapshot
         .iter()
@@ -845,19 +600,6 @@ fn potential_external_target(checked: &Checked, offset: usize) -> bool {
         })
     }) {
         return false;
-    }
-    if let Some(output) = &checked.doc.type_output {
-        if resolution_for_token(output, word)
-            .and_then(|(span, resolution)| {
-                checked.function(resolution).and_then(|target| {
-                    reference_leaf(&checked.tokens, span)
-                        .map(|leaf| alias_at(checked, target, leaf))
-                })
-            })
-            .unwrap_or(false)
-        {
-            return false;
-        }
     }
     if checked.doc.type_output.as_ref().is_some_and(|output| {
         matches!(resolution_for_token(output, word), Some((span, Resolution::Local(_))) if span == word)
@@ -934,6 +676,18 @@ fn exported_declaration_at(checked: &Checked, offset: usize) -> bool {
         })
 }
 
+/// Whether incomplete checking leaves open that other files share the name at
+/// `offset`. A plan from syntax alone would change it here only.
+fn hides_an_export(checked: &Checked, uri: &Uri, offset: usize) -> bool {
+    exported_declaration_at(checked, offset)
+        || ((!checked.resolved
+            || checked.doc.type_output.is_none()
+            || !checked.imports_complete
+            || checked.failure.is_some()
+            || uri.to_checked_file_path().is_none())
+            && potential_external_target(checked, offset))
+}
+
 pub(super) fn prepare(
     server: &HewLanguageServer,
     uri: &Uri,
@@ -959,28 +713,15 @@ pub(super) fn prepare(
             .filter(|cached| cached.generation == generation),
     );
     let offset = super::position_to_offset(&query.text, &checked.doc.line_offsets, position);
-    if selected(&checked, uri, offset).is_some() {
-        uri.to_checked_file_path()?;
-        return (|| {
-            let (_, span) = hew_analysis::util::simple_word_at_offset(&query.text, offset)?;
-            Some(PrepareRenameResponse::Range(offset_range_to_lsp(
-                &query.text,
-                &checked.doc.line_offsets,
-                span.start,
-                span.end,
-            )))
-        })();
+    if let Some(span) = proof::renames(&query, &checked, &overlay, offset) {
+        return Some(PrepareRenameResponse::Range(offset_range_to_lsp(
+            &query.text,
+            &checked.doc.line_offsets,
+            span.start,
+            span.end,
+        )));
     }
-    if (!checked.resolved
-        || checked.doc.type_output.is_none()
-        || !checked.imports_complete
-        || checked.failure.is_some()
-        || uri.to_checked_file_path().is_none())
-        && potential_external_target(&checked, offset)
-    {
-        return None;
-    }
-    if exported_declaration_at(&checked, offset) {
+    if hides_an_export(&checked, uri, offset) {
         return None;
     }
     super::navigation::build_prepare_rename_response(
@@ -1016,7 +757,7 @@ pub(super) async fn rename(
     // A rename that concerns only the files it edits is planned and proved
     // here. One that must check other files crosses a worker handoff, with its
     // full physical snapshot fence.
-    let project = match prepare_rename(
+    let proof = match prepare_rename(
         &snapshot,
         uri,
         position,
@@ -1038,12 +779,11 @@ pub(super) async fn rename(
         Some(PreparedRename::Unchanged(planned)) => {
             return complete_rename(server, &snapshot, *planned);
         }
-        Some(PreparedRename::Legacy(proof)) if proof.is_small() => {
+        Some(PreparedRename::Planned(proof)) if proof.is_small() => {
             let planned = proof.prove(roots, &server.extra_pkg_paths, &|| true)?;
             return complete_rename(server, &snapshot, planned);
         }
-        Some(PreparedRename::Legacy(proof)) => RenameJob::Legacy(proof),
-        Some(PreparedRename::Project(project)) => RenameJob::Project(project),
+        Some(PreparedRename::Planned(proof)) => proof,
     };
     drop(analysis);
     let roots =
@@ -1068,7 +808,6 @@ pub(super) async fn rename(
         ));
     }
     let pkg_paths = server.extra_pkg_paths.clone();
-    let worker_name = new_name.to_owned();
     // A changed snapshot or a cancelled request can never publish this plan.
     // The worker stops at its next source rather than finishing the analysis.
     // An editor event only prompts the comparison: opening and closing an
@@ -1085,11 +824,8 @@ pub(super) async fn rename(
                     .read()
                     .is_ok_and(|open| *open == planned_snapshot))
     };
-    let planned = spawn_rename_job(permit, move || match project {
-        RenameJob::Project(project) => {
-            plan_project(*project, &worker_name, roots, &pkg_paths, &current)
-        }
-        RenameJob::Legacy(proof) => proof.prove(Some(roots), &pkg_paths, &current),
+    let planned = spawn_rename_job(permit, move || {
+        proof.prove(Some(roots), &pkg_paths, &current)
     })
     .await
     .map_err(|_| {
@@ -1209,31 +945,11 @@ struct ProjectSnapshot {
     root_paths: Vec<PathBuf>,
 }
 
-struct ProjectPlan {
-    edit: Option<WorkspaceEdit>,
-    snapshot: Option<ProjectSnapshot>,
-}
-
 enum PreparedRename {
-    Project(Box<ProjectRenameInputs>),
-    /// An editor-level plan, with what the proof of its edits reads.
-    Legacy(Box<proof::Proof>),
+    /// What to rename, with what planning and proving its edits reads.
+    Planned(Box<proof::Proof>),
     /// An editor-level plan without edits.
     Unchanged(Box<PlannedRename>),
-}
-
-/// The part of a rename that analyzes other files, on a worker.
-enum RenameJob {
-    Project(Box<ProjectRenameInputs>),
-    Legacy(Box<proof::Proof>),
-}
-
-struct ProjectRenameInputs {
-    checkpoint: Option<hew_compile::SourceAnalysisBatch>,
-    query: Source,
-    target: Function,
-    open: BTreeMap<PathBuf, Source>,
-    overlay: hew_compile::SourceSet,
 }
 
 fn prepare_rename(
@@ -1256,21 +972,6 @@ fn prepare_rename(
     }
     let checked = check(&query, &overlay, pkg_paths, editor);
     let offset = super::position_to_offset(&query.text, &checked.doc.line_offsets, position);
-    if (!checked.resolved
-        || checked.doc.type_output.is_none()
-        || !checked.imports_complete
-        || checked.failure.is_some()
-        || uri.to_checked_file_path().is_none())
-        && potential_external_target(&checked, offset)
-    {
-        return Err(refused(
-            &path,
-            format!(
-                "cannot prove rename target identity: {}",
-                checked.failure.as_deref().unwrap_or("incomplete checking")
-            ),
-        ));
-    }
     if declares_main(&checked, offset) {
         return Err(refused(
             &path,
@@ -1286,19 +987,14 @@ fn prepare_rename(
             ),
         ));
     }
-    let prepared = if let Some(target) = selected(&checked, uri, offset) {
-        PreparedRename::Project(Box::new(ProjectRenameInputs {
-            checkpoint: checked.checkpoint,
-            query,
-            target,
-            open,
-            overlay,
-        }))
-    } else {
-        if exported_declaration_at(&checked, offset) {
+    let plan = |checked: &Checked| {
+        if hides_an_export(checked, uri, offset) {
             return Err(refused(
                 &path,
-                "cannot prove exported function declaration identity",
+                format!(
+                    "cannot prove rename target identity: {}",
+                    checked.failure.as_deref().unwrap_or("incomplete checking")
+                ),
             ));
         }
         let edit = super::navigation::plan_workspace_rename(
@@ -1310,23 +1006,23 @@ fn prepare_rename(
             workspace_index,
         )?;
         if edit.is_none() {
-            if let Some(name) = name_at(&checked, offset).filter(|name| name != new_name) {
+            if let Some(name) = name_at(checked, offset).filter(|name| name != new_name) {
                 return Err(refused(
                     &path,
                     format!("`{name}` cannot be renamed from here"),
                 ));
             }
         }
-        let planned = PlannedRename {
+        Ok(PlannedRename {
             edit,
             roots: None,
-            path,
+            path: path.clone(),
             physical_snapshot: None,
-        };
-        match proof::prepare(planned, &query, checked, offset, new_name, snapshot, roots)? {
-            Ok(proof) => PreparedRename::Legacy(Box::new(proof)),
-            Err(planned) => PreparedRename::Unchanged(Box::new(planned)),
-        }
+        })
+    };
+    let prepared = match proof::prepare(plan, &query, checked, offset, new_name, snapshot, roots)? {
+        Ok(proof) => PreparedRename::Planned(Box::new(proof)),
+        Err(planned) => PreparedRename::Unchanged(Box::new(planned)),
     };
     Ok(Some(prepared))
 }
@@ -1397,23 +1093,6 @@ fn declares_main(checked: &Checked, offset: usize) -> bool {
         })
 }
 
-fn plan_project(
-    inputs: ProjectRenameInputs,
-    new_name: &str,
-    roots: Vec<PathBuf>,
-    pkg_paths: &[PathBuf],
-    current: &(dyn Fn() -> bool + Sync),
-) -> Result<PlannedRename, RenameError> {
-    let path = inputs.query.path.clone();
-    let planned = plan(inputs, new_name, &roots, pkg_paths, current)?;
-    Ok(PlannedRename {
-        edit: planned.edit,
-        roots: Some(roots),
-        path,
-        physical_snapshot: planned.snapshot,
-    })
-}
-
 #[cfg(test)]
 fn rename_snapshot(
     snapshot: &HashMap<Uri, OpenDocument>,
@@ -1437,12 +1116,7 @@ fn rename_snapshot(
         &workspace_index,
         roots.as_deref(),
     )? {
-        Some(PreparedRename::Project(project)) => {
-            let roots = roots
-                .ok_or_else(|| refused(&project.query.path, "workspace roots are unavailable"))?;
-            plan_project(*project, new_name, roots, pkg_paths, &|| true).map(Some)
-        }
-        Some(PreparedRename::Legacy(proof)) => proof.prove(roots, pkg_paths, &|| true).map(Some),
+        Some(PreparedRename::Planned(proof)) => proof.prove(roots, pkg_paths, &|| true).map(Some),
         Some(PreparedRename::Unchanged(planned)) => Ok(Some(*planned)),
         None => Ok(None),
     }
@@ -1467,233 +1141,6 @@ fn version_document_edits(edit: &mut WorkspaceEdit, open: &HashMap<Uri, OpenDocu
             })
             .collect(),
     ));
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "atomic discover, plan and verify phases remain one transaction"
-)]
-fn plan(
-    ProjectRenameInputs {
-        checkpoint,
-        query,
-        target,
-        open,
-        mut overlay,
-    }: ProjectRenameInputs,
-    new_name: &str,
-    workspace_roots: &[PathBuf],
-    pkg_paths: &[PathBuf],
-    current: &(dyn Fn() -> bool + Sync),
-) -> Result<ProjectPlan, RenameError> {
-    hew_analysis::rename::validate_new_name(new_name)?;
-    let (query, target, open) = (&query, &target, &open);
-    if target.name == new_name {
-        return Ok(ProjectPlan {
-            edit: None,
-            snapshot: None,
-        });
-    }
-    let mut root_paths = workspace_roots.to_vec();
-    if root_paths.is_empty() {
-        if let Some(root) = super::workspace::find_workspace_root_for_uri(&query.uri) {
-            root_paths.push(root);
-        }
-    }
-    let roots: Vec<_> = root_paths.iter().map(|root| physical_path(root)).collect();
-    if !within(&query.path, &roots) || !within(&target.source, &roots) {
-        return Err(refused(&target.source, "exported function rename requires its declaration and request inside configured workspace roots"));
-    }
-    let sources = project_sources(&root_paths, open, &mut overlay)?;
-    // Dependency checkpoints belong to this exact original source snapshot.
-    // Real roots still resolve independently and keep their physical facts.
-    let originals: Vec<_> = sources.values().collect();
-    let mut changes: BTreeMap<PathBuf, Occurrences> = BTreeMap::new();
-    let names = proof::Names {
-        old: target.name.clone(),
-        new: new_name.to_string(),
-    };
-    let mut sighted = BTreeMap::new();
-    let mut proved_edits = proof::Edits::default();
-    let mut definition = None;
-    proof::check_files(
-        &originals,
-        &overlay,
-        pkg_paths,
-        checkpoint.as_ref(),
-        current,
-        |path, checked| {
-            if !checked.resolved {
-                return Err(refused(
-                    path,
-                    format!(
-                        "cannot prove rename completeness: {}",
-                        checked
-                            .failure
-                            .as_deref()
-                            .unwrap_or("incomplete import resolution")
-                    ),
-                ));
-            }
-            let relevant = path == target.source
-                || checked
-                    .dependencies
-                    .iter()
-                    .any(|path| path == &target.source);
-            if !relevant {
-                return Ok(());
-            }
-            if let Some(failure) = &checked.failure {
-                return Err(refused(
-                    path,
-                    format!("cannot prove rename completeness in a function consumer: {failure}"),
-                ));
-            }
-            if !checked.imports_complete {
-                return Err(refused(path, "cannot prove rename completeness: resolved import source provenance is unavailable"));
-            }
-            let mut found = occurrences(checked, target)?;
-            if path == target.source {
-                let span = declaration_span(checked, target).ok_or_else(|| {
-                    refused(
-                        path,
-                        "selected declaration no longer matches checked source",
-                    )
-                })?;
-                found.edits.push(RenameEdit {
-                    span,
-                    new_text: String::new(),
-                });
-                definition = Some(span);
-            }
-            for edit in &mut found.edits {
-                edit.new_text = new_name.to_string();
-            }
-            super::navigation::sort_and_dedup_rename_edits(&mut found.edits);
-            proved_edits.insert(path.to_path_buf(), found.edits.clone());
-            if names.occur_in(&checked.doc.source) {
-                let sightings = proof::sightings(path, checked, &overlay, &names)?;
-                sightings.refuse_unexplained(path, &names, None, &proved_edits)?;
-                sighted.insert(path.to_path_buf(), sightings);
-            }
-            if !found.edits.is_empty() || !found.references.is_empty() {
-                changes.insert(path.to_path_buf(), found);
-            }
-            Ok(())
-        },
-    )?;
-    let definition = definition.ok_or_else(|| {
-        refused(
-            &target.source,
-            "function declaration is outside the editable project",
-        )
-    })?;
-    let mut proposed = sources.clone();
-    for (path, found) in &changes {
-        let source = proposed
-            .get_mut(path)
-            .expect("edits belong to discovered sources");
-        source.text = apply(&source.text, &found.edits);
-        // Missing leaves reached through a symlink cannot canonicalize in the
-        // resolver. Keep its original URI lookup coherent with the physical key.
-        if let Some(original) = source.uri.to_checked_file_path() {
-            overlay.insert(original.into_owned(), source.text.clone());
-        }
-        overlay.insert(path.clone(), source.text.clone());
-    }
-    // Only unchanged dependency closures can match after re-resolution.
-    let mut proposed_batch = Checks::new(&overlay, pkg_paths, checkpoint.as_ref());
-    let new_definition = translated(definition, &changes[&target.source].edits);
-    let defining_source = &proposed[&target.source];
-    let checked_definition = proposed_batch.check(defining_source);
-    if let Some(failure) = &checked_definition.failure {
-        return Err(refused(
-            &target.source,
-            format!("rename would introduce a conflict: {failure}"),
-        ));
-    }
-    let new_target = selected_function(
-        &defining_source.uri,
-        &checked_definition,
-        new_definition.start,
-    )
-    .ok_or_else(|| {
-        refused(
-            &target.source,
-            "renamed function has no checked declaration identity",
-        )
-    })?;
-    verify_references(
-        &target.source,
-        &checked_definition,
-        &changes[&target.source],
-        &new_target,
-    )?;
-    let prove = |path: &Path, checked: &Checked| match sighted.get(path) {
-        Some(before) => before.verify(path, checked, &overlay, &names, &proved_edits),
-        None => Ok(()),
-    };
-    prove(&target.source, &checked_definition)?;
-    let consumers: Vec<_> = sighted
-        .keys()
-        .filter(|path| !changes.contains_key(*path))
-        .chain(changes.keys())
-        .filter(|path| **path != target.source)
-        .map(|path| &proposed[path])
-        .collect();
-    proof::check_files(
-        &consumers,
-        &overlay,
-        pkg_paths,
-        Some(&proposed_batch.batch),
-        current,
-        |path, checked| {
-            if let Some(failure) = &checked.failure {
-                return Err(refused(
-                    path,
-                    format!("rename would introduce a conflict: {failure}"),
-                ));
-            }
-            verify_references(
-                path,
-                checked,
-                changes.get(path).unwrap_or(&Occurrences::default()),
-                &new_target,
-            )?;
-            prove(path, checked)
-        },
-    )?;
-    // A changed or newly created closed consumer invalidates the proof too,
-    // even when the first snapshot contained no references in that file.
-    verify_source_snapshot(&query.path, &sources, &root_paths, open)?;
-    let mut lsp_changes = HashMap::new();
-    for (path, found) in changes {
-        if found.edits.is_empty() {
-            continue;
-        }
-        let source = &sources[&path];
-        let offsets = hew_analysis::util::compute_line_offsets(&source.text);
-        let edits = found
-            .edits
-            .into_iter()
-            .map(|edit| tower_lsp_server::ls_types::TextEdit {
-                range: offset_range_to_lsp(&source.text, &offsets, edit.span.start, edit.span.end),
-                new_text: edit.new_text,
-            })
-            .collect();
-        lsp_changes.insert(source.uri.clone(), edits);
-    }
-    Ok(ProjectPlan {
-        edit: Some(WorkspaceEdit {
-            changes: Some(lsp_changes),
-            ..Default::default()
-        }),
-        snapshot: Some(ProjectSnapshot {
-            sources,
-            roots,
-            root_paths,
-        }),
-    })
 }
 
 fn verify_source_snapshot(
@@ -1727,32 +1174,6 @@ fn verify_source_snapshot(
             query,
             "project sources changed during rename; retry the request",
         ));
-    }
-    Ok(())
-}
-
-fn verify_references(
-    path: &Path,
-    checked: &Checked,
-    found: &Occurrences,
-    target: &Function,
-) -> Result<(), RenameError> {
-    let output = checked.doc.type_output.as_ref().ok_or_else(|| {
-        refused(
-            path,
-            "renamed consumer has no checked declaration identities",
-        )
-    })?;
-    for original in &found.references {
-        let span = translated(*original, &found.edits);
-        let resolved = resolution_for_token(output, span)
-            .and_then(|(_, resolution)| checked.function(resolution));
-        if resolved != Some(target) {
-            return Err(refused(
-                path,
-                "rename would capture a function reference with another binding",
-            ));
-        }
     }
     Ok(())
 }
@@ -1896,7 +1317,13 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn rename_refuses_workspace_root_changes_while_waiting_for_worker() {
         let original = "pub fn greet() -> i32 { 7 }\n";
-        let project = Project::new(&[("greeting.hew", original)]);
+        let project = Project::new(&[
+            ("greeting.hew", original),
+            (
+                "main.hew",
+                "import greeting;\nfn main() { greeting.greet(); }\n",
+            ),
+        ]);
         let other = Project::new(&[("unrelated.hew", "fn main() {}\n")]);
         let (service, _socket) = tower_lsp_server::LspService::new(HewLanguageServer::new);
         let server = service.inner();
@@ -2131,7 +1558,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn legacy_imported_type_rename_stays_synchronous_and_reads_current_disk() {
+    async fn an_imported_type_rename_reads_current_disk() {
         let consumer = "import model.{ Thing };\nfn main() {}\n";
         let model = "// 🍁 moved before request\npub type Thing { value: i32; }\n";
         let project = Project::new(&[
@@ -2151,24 +1578,12 @@ mod tests {
         );
         *server.workspace_roots.write().unwrap() = vec![project.0.clone()];
         *server.rename_document_changes.write().unwrap() = true;
-        let occupied = std::sync::Arc::clone(&server.rename_jobs)
-            .acquire_owned()
-            .await
-            .unwrap();
         std::fs::write(project.0.join("model.hew"), model).unwrap();
         let character = u32::try_from(consumer.find("Thing").unwrap()).unwrap();
-        let mut request = Box::pin(rename(server, &uri, Position::new(0, character), "Renamed"));
-        let edit = std::future::poll_fn(|context| {
-            match std::future::Future::poll(request.as_mut(), context) {
-                std::task::Poll::Ready(result) => std::task::Poll::Ready(result),
-                std::task::Poll::Pending => {
-                    panic!("legacy planning must finish without an async handoff")
-                }
-            }
-        })
-        .await
-        .unwrap()
-        .unwrap();
+        let edit = rename(server, &uri, Position::new(0, character), "Renamed")
+            .await
+            .unwrap()
+            .unwrap();
         let Some(DocumentChanges::Edits(edits)) = edit.document_changes else {
             panic!("versioned edits required");
         };
@@ -2193,8 +1608,6 @@ mod tests {
             std::fs::read_to_string(project.0.join("model.hew")).unwrap(),
             model
         );
-        assert_eq!(server.rename_jobs.available_permits(), 0);
-        drop(occupied);
     }
 
     struct Project(PathBuf);
@@ -2251,33 +1664,34 @@ mod tests {
             // The editor names the file through the root it opened; the
             // physical path is only the source's identity.
             let spelled = self.0.join(file);
-            let path = physical_path(&spelled);
-            let source = Source {
-                uri: Uri::from_checked_file_path(&spelled).unwrap(),
-                text: std::fs::read_to_string(&path).unwrap(),
-                path: path.clone(),
-            };
-            let mut overlay = hew_compile::SourceSet::new();
-            overlay.insert(path.clone(), source.text.clone());
-            let checked = check(&source, &overlay, &[], None);
-            let offset = source.text.find("fn greet").unwrap() + 3;
-            let target =
-                selected(&checked, &source.uri, offset).expect("checked exported function");
-            let inputs = ProjectRenameInputs {
-                checkpoint: checked.checkpoint,
-                open: BTreeMap::from([(path, source.clone())]),
-                query: source,
-                target,
-                overlay,
-            };
-            plan(
-                inputs,
-                new_name,
-                std::slice::from_ref(&self.0),
-                &[],
-                current,
+            let source = std::fs::read_to_string(&spelled).unwrap();
+            let uri = Uri::from_checked_file_path(&spelled).unwrap();
+            let offset = source.find("fn greet").unwrap() + 3;
+            let position = offset_range_to_lsp(
+                &source,
+                &hew_analysis::util::compute_line_offsets(&source),
+                offset,
+                offset,
             )
-            .map(|planned| planned.edit)
+            .start;
+            let snapshot = HashMap::from([(uri.clone(), OpenDocument { source, version: 1 })]);
+            let roots = vec![self.0.clone()];
+            let index = super::super::workspace_index::WorkspaceIndex::with_pkg_paths(vec![]);
+            let Some(PreparedRename::Planned(proof)) = prepare_rename(
+                &snapshot,
+                &uri,
+                position,
+                new_name,
+                (&[], None),
+                &index,
+                Some(&roots),
+            )?
+            else {
+                panic!("a checked declaration");
+            };
+            proof
+                .prove(Some(roots), &[], current)
+                .map(|planned| planned.edit)
         }
     }
 
@@ -2349,7 +1763,7 @@ mod tests {
         ]);
         let error = project.rename("greeting.hew", "salute").unwrap_err();
         assert!(
-            matches!(&error, RenameError::Io { message, .. } if message.contains("capture")),
+            matches!(&error, RenameError::Io { message, .. } if message.contains("would change what `greet` on line 2 means")),
             "{error:?}"
         );
     }

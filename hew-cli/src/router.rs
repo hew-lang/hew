@@ -662,6 +662,7 @@ mod tests {
                 dump_defs: false,
                 target: None,
                 opt_level: vec!["0".to_string()],
+                link: crate::link::RuntimeLink::Static,
                 deterministic: false,
                 format: crate::args::OutputFormat::Text,
             }),

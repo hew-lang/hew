@@ -1611,12 +1611,56 @@ impl Checker {
             .cloned()
             .collect();
         missing.sort_unstable();
+        // Extra: an impl method that is not declared on the trait at all.
+        let mut extra: Vec<String> = impl_methods
+            .iter()
+            .map(|m| m.name.to_string())
+            .filter(|name| !known.contains(name.as_str()))
+            .collect();
+        extra.sort_unstable();
+        extra.dedup();
+        self.report_impl_method_differences(
+            &type_name,
+            trait_name,
+            impl_methods,
+            impl_span,
+            &missing,
+            &extra,
+        );
+    }
+
+    fn report_impl_method_differences(
+        &mut self,
+        type_name: &str,
+        trait_name: &str,
+        impl_methods: &[FnDecl],
+        impl_span: &Span,
+        missing: &[String],
+        extra: &[String],
+    ) {
+        // A single renamed method accounts for both differences. Anchor
+        // the diagnostic on the old name and show the required one.
+        if let ([required], [written]) = (missing, extra) {
+            let method = impl_methods
+                .iter()
+                .find(|m| m.name.name.as_str() == written)
+                .expect("extra method comes from this impl");
+            self.report_error_with_suggestions(
+                TypeErrorKind::TraitImplExtraMethods {
+                    trait_name: trait_name.to_owned(), type_name: type_name.to_owned(), methods: extra.to_vec()
+                },
+                &method.decl_span,
+                format!("trait `{trait_name}` has no method `{written}` and the impl for `{type_name}` is missing `{required}`"),
+                vec![required.clone()],
+            );
+            return;
+        }
         if !missing.is_empty() {
             self.report_error_with_note(
                 TypeErrorKind::TraitImplMissingMethods {
-                    trait_name: trait_name.clone(),
-                    type_name: type_name.clone(),
-                    methods: missing.clone(),
+                    trait_name: trait_name.to_owned(),
+                    type_name: type_name.to_owned(),
+                    methods: missing.to_vec(),
                 },
                 impl_span,
                 format!(
@@ -1635,20 +1679,12 @@ impl Checker {
             );
         }
 
-        // Extra: an impl method that is not declared on the trait at all.
-        let mut extra: Vec<String> = impl_methods
-            .iter()
-            .map(|m| m.name.to_string())
-            .filter(|name| !known.contains(name.as_str()))
-            .collect();
-        extra.sort_unstable();
-        extra.dedup();
         if !extra.is_empty() {
             self.report_error_with_note(
                 TypeErrorKind::TraitImplExtraMethods {
-                    trait_name: trait_name.clone(),
-                    type_name: type_name.clone(),
-                    methods: extra.clone(),
+                    trait_name: trait_name.to_owned(),
+                    type_name: type_name.to_owned(),
+                    methods: extra.to_vec(),
                 },
                 impl_span,
                 format!(
@@ -1658,7 +1694,7 @@ impl Checker {
                 impl_span,
                 format!("trait `{trait_name}` declares no such method(s)"),
             );
-            if let ([name], Some(error)) = (extra.as_slice(), self.errors.last_mut()) {
+            if let ([name], Some(error)) = (extra, self.errors.last_mut()) {
                 error.suggestions =
                     crate::error::find_similar(name, missing.iter().map(String::as_str));
             }

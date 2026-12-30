@@ -255,7 +255,7 @@ impl Division {
     ) -> CodegenResult<Vec<Emitted>> {
         // SAFETY: this query reads how the linked LLVM library was built.
         let threaded = unsafe { inkwell::llvm_sys::core::LLVMIsMultithreaded() } != 0;
-        let helpers = hew_sir::Helpers::claim(if threaded {
+        let helpers = hew_mir::Helpers::claim(if threaded {
             objects.len().saturating_sub(1)
         } else {
             0

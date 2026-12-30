@@ -15,7 +15,6 @@ hew-cabi = { path = "../hew-cabi" }
 hew-codec = { path = "../hew-codec" }
 hew-debug-abi = { path = "../hew-debug-abi" }
 hew-mir = { path = "../hew-mir" }
-hew-sir = { path = "../hew-sir" }
 hew-types = { path = "../hew-types" }
 hew-parser = { path = "../hew-parser" }
 # Trap discriminants remain shared with the runtime.
@@ -45,4 +44,5 @@ hew-live = { path = "../hew-live" }
 hew-compile = { path = "../hew-compile" }
 hew-std = { path = "../hew-std" }
 hew-hir = { path = "../hew-hir" }
+hew-sir = { path = "../hew-sir" }
 hew-types = { path = "../hew-types", features = ["test"] }

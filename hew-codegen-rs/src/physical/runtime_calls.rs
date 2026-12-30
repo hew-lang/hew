@@ -781,11 +781,15 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 }
                 return self.emit_result_edge(result, normal);
             }
+            RuntimeCallFamily::StringGet => {
+                let option = variant_carrier(action)?;
+                let destination = self.slots[required_result()?.0 as usize];
+                self.emit_string_get(source(0)?, source(1)?, destination, option)?;
+            }
             RuntimeCallFamily::CharFromI64
             | RuntimeCallFamily::CharFromU64
             | RuntimeCallFamily::CharToDigit
             | RuntimeCallFamily::StringFind
-            | RuntimeCallFamily::StringGet
             | RuntimeCallFamily::StringFindFrom => {
                 let option = variant_carrier(action)?;
                 let (symbol, function_type) = match action.family {
@@ -801,12 +805,6 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                             &[self.ctx.i32_type().into(), self.ctx.i64_type().into()],
                             false,
                         ),
-                    ),
-                    RuntimeCallFamily::StringGet => (
-                        "hew_string_get",
-                        self.ctx
-                            .i32_type()
-                            .fn_type(&[ptr.into(), self.ctx.i64_type().into()], false),
                     ),
                     RuntimeCallFamily::StringFindFrom => (
                         "hew_string_find_from",

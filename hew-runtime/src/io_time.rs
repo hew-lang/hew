@@ -180,7 +180,8 @@ mod platform {
         ) -> io::Result<()> {
             static HIGH_RESOLUTION: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(true);
-            let mut events = [libc::epoll_event { events: 0, u64: 0 }; MAX_EVENTS];
+            let mut events =
+                [const { std::mem::MaybeUninit::<libc::epoll_event>::uninit() }; MAX_EVENTS];
             // Old kernels retain the rounded-up millisecond fallback. Never
             // spin for a fractional deadline or request a shorter timeout.
             let mut count = -1;
@@ -203,7 +204,7 @@ mod platform {
                     libc::syscall(
                         libc::SYS_epoll_pwait2,
                         self.epfd,
-                        events.as_mut_ptr(),
+                        events.as_mut_ptr().cast::<libc::epoll_event>(),
                         MAX_EVENTS as c_int,
                         spec_ptr,
                         std::ptr::null::<libc::sigset_t>(),
@@ -227,13 +228,15 @@ mod platform {
                 count = check(unsafe {
                     libc::epoll_wait(
                         self.epfd,
-                        events.as_mut_ptr(),
+                        events.as_mut_ptr().cast::<libc::epoll_event>(),
                         MAX_EVENTS as c_int,
                         timeout_ms,
                     )
                 })?;
             }
             for event in &events[..count as usize] {
+                // SAFETY: epoll wrote the first `count` entries.
+                let event = unsafe { event.assume_init_ref() };
                 if event.u64 == WAKE_TOKEN {
                     let mut drained: u64 = 0;
                     // SAFETY: reads eight bytes into a local; EAGAIN is benign.
@@ -380,8 +383,8 @@ mod platform {
             timeout: Option<std::time::Duration>,
             out: &mut Vec<Event>,
         ) -> io::Result<()> {
-            // SAFETY: kevent is plain data; all-zero is a valid value.
-            let mut events: [libc::kevent; MAX_EVENTS] = unsafe { std::mem::zeroed() };
+            let mut events =
+                [const { std::mem::MaybeUninit::<libc::kevent>::uninit() }; MAX_EVENTS];
             let spec = timeout.map(|duration| libc::timespec {
                 tv_sec: libc::time_t::try_from(duration.as_secs()).unwrap_or(libc::time_t::MAX),
                 // Duration fractions are below 1e9 and fit a 32-bit c_long.
@@ -398,7 +401,7 @@ mod platform {
                     self.kq,
                     std::ptr::null(),
                     0,
-                    events.as_mut_ptr(),
+                    events.as_mut_ptr().cast::<libc::kevent>(),
                     MAX_EVENTS as c_int,
                     timeout,
                 )
@@ -407,6 +410,8 @@ mod platform {
                 return Err(io::Error::last_os_error());
             }
             for event in &events[..count as usize] {
+                // SAFETY: kevent wrote the first `count` entries.
+                let event = unsafe { event.assume_init_ref() };
                 if event.filter == libc::EVFILT_USER {
                     continue;
                 }
@@ -899,8 +904,8 @@ mod platform {
             timeout: Option<std::time::Duration>,
             out: &mut Vec<Event>,
         ) -> io::Result<()> {
-            // SAFETY: plain data; all-zero is valid.
-            let mut entries: [OVERLAPPED_ENTRY; MAX_EVENTS] = unsafe { std::mem::zeroed() };
+            let mut entries =
+                [const { std::mem::MaybeUninit::<OVERLAPPED_ENTRY>::uninit() }; MAX_EVENTS];
             let mut removed: u32 = 0;
             // IOCP's wait API is millisecond based. Keep exact eligibility in
             // the wheel and round only at this OS boundary.
@@ -915,7 +920,7 @@ mod platform {
             let ok = unsafe {
                 GetQueuedCompletionStatusEx(
                     self.iocp,
-                    entries.as_mut_ptr(),
+                    entries.as_mut_ptr().cast::<OVERLAPPED_ENTRY>(),
                     MAX_EVENTS as u32,
                     ptr::addr_of_mut!(removed),
                     timeout,
@@ -930,6 +935,8 @@ mod platform {
                 return Err(io::Error::last_os_error());
             }
             for entry in &entries[..removed as usize] {
+                // SAFETY: GetQueuedCompletionStatusEx wrote the first `removed` entries.
+                let entry = unsafe { entry.assume_init_ref() };
                 if entry.lpCompletionKey == AFD_KEY {
                     out.push(Event {
                         token: entry.lpOverlapped as usize as u64,

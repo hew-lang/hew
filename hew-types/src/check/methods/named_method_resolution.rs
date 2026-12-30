@@ -990,6 +990,18 @@ impl Checker {
         receiver_ty: &Ty,
         method_name: &str,
     ) -> Vec<String> {
+        if let Ty::Named {
+            head: crate::TypeHead::Param(parameter),
+            ..
+        } = receiver_ty
+        {
+            let bounds = self.active_bounds_of(parameter.id);
+            let names = bounds
+                .iter()
+                .filter_map(|bound| self.trait_info(bound.trait_id))
+                .flat_map(|info| info.methods.iter().map(|method| method.name.name.as_str()));
+            return crate::error::find_similar(method_name, names);
+        }
         let methods =
             collect_method_sigs_for_receiver(&self.defs, &self.type_defs, self.sigs(), receiver_ty);
         let names = || methods.iter().map(|(name, _)| name.as_str());
@@ -1039,6 +1051,7 @@ impl Checker {
 /// such as `len` for `length`. A receiver answers to the first it has.
 pub(in crate::check) fn foreign_method_aliases(method: &str) -> &'static [&'static str] {
     match method {
+        "receive" | "recieve" => &["recv"],
         "length" | "size" | "count" => &["len"],
         "toUpperCase" | "upper" | "uppercase" | "to_uppercase" => &["to_upper"],
         "toLowerCase" | "lower" | "lowercase" | "to_lowercase" => &["to_lower"],

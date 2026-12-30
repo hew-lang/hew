@@ -163,6 +163,20 @@ fn explicit_error_code(trimmed: &str) -> bool {
 /// letter case, and a short library name can match several declarations.
 fn lookup(query: &str) -> Vec<Topic> {
     let trimmed = query.trim();
+    // Accept a whole pasted diagnostic, including the location and message.
+    if let Some((prefix, rest)) = trimmed.split_once('[') {
+        if prefix.ends_with("warning") || prefix.ends_with("error") || prefix.is_empty() {
+            if let Some((name, _)) = rest.split_once(']') {
+                if let Some(id) = LintId::from_name(name) {
+                    return vec![Topic::Lint(id)];
+                }
+                return error_pages::find(name)
+                    .map(Topic::Error)
+                    .into_iter()
+                    .collect();
+            }
+        }
+    }
     if explicit_error_code(trimmed) {
         return error_pages::find(trimmed)
             .map(Topic::Error)
@@ -613,6 +627,19 @@ mod tests {
             .iter()
             .map(|topic| format!("{} {}", topic.kind(), topic.name()))
             .collect()
+    }
+
+    #[test]
+    fn pasted_lint_headers_name_the_registry_entry() {
+        for id in LintId::ALL {
+            let name = id.as_str();
+            for level in ["warning", "error"] {
+                assert_eq!(
+                    names(&format!("file.hew:2:3: {level}[{name}]: detail")),
+                    [format!("lint {name}")]
+                );
+            }
+        }
     }
 
     #[test]

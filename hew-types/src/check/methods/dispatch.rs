@@ -26,18 +26,6 @@ use crate::runtime_call::{FloatMethodOp, IntArithKind, IntBitOp, IntMethodWidth}
 use crate::stdlib::{STD_NET_CONNECTION, STD_NET_LISTENER};
 use crate::BuiltinType;
 
-/// The methods `check_rc_method` and `check_weak_method` answer themselves.
-const RC_METHODS: &[&str] = &[
-    "clone",
-    "get",
-    "set",
-    "downgrade",
-    "strong_count",
-    "weak_count",
-    "is_unique",
-];
-const WEAK_METHODS: &[&str] = &["clone", "upgrade"];
-
 impl Checker {
     /// A dot call reaches only a method declared with a `self` receiver. An
     /// associated function is refused here and called through its type.
@@ -1190,8 +1178,9 @@ impl Checker {
         // A trait impl on one of these is reached through the declared-method
         // arm, once the type's own methods have had their say.
         let own_method = match resolved.head().and_then(crate::TypeHead::builtin) {
-            Some(BuiltinType::Rc) => RC_METHODS.contains(&method),
-            Some(BuiltinType::Weak) => WEAK_METHODS.contains(&method),
+            Some(owner) => catalogue::reference_methods(owner)
+                .iter()
+                .any(|row| row.0 == method),
             _ => false,
         };
         let trait_method = match resolved.head().and_then(crate::TypeHead::builtin) {
@@ -1278,24 +1267,15 @@ impl Checker {
                 };
                 self.check_hashset_method(receiver, original_type_args, method, args, span)
             }
-            // Rc<T> methods
             (
                 Ty::Named {
-                    head: crate::TypeHead::Builtin(BuiltinType::Rc),
+                    head: crate::TypeHead::Builtin(owner @ (BuiltinType::Rc | BuiltinType::Weak)),
                     args: type_args,
-                    ..
                 },
                 _,
-            ) if !trait_method => self.check_rc_method(type_args, method, args, span),
-            // Weak<T> methods
-            (
-                Ty::Named {
-                    head: crate::TypeHead::Builtin(BuiltinType::Weak),
-                    args: type_args,
-                    ..
-                },
-                _,
-            ) if !trait_method => self.check_weak_method(type_args, method, args, span),
+            ) if !trait_method => {
+                self.check_reference_method(*owner, type_args, method, args, span)
+            }
             // bytes methods are declared in `std/io.hew` with monomorphic
             // `#[extern_symbol]` annotations over the current Vec<i32>-backed
             // bytes ABI.
@@ -1406,23 +1386,9 @@ impl Checker {
                 self.check_primitive_receiver_method_fallback(resolved, name, method, args, span)
             }
             // Exact fallible numeric conversion: `.try_to_<W>() -> Option<W>`.
-            (resolved, method) if resolved.is_numeric() && method.starts_with("try_to_") => {
-                let suffix = &method["try_to_".len()..];
-                let target_opt: Option<Ty> = match suffix {
-                    "i8" => Some(Ty::I8),
-                    "i16" => Some(Ty::I16),
-                    "i32" => Some(Ty::I32),
-                    "i64" => Some(Ty::I64),
-                    "isize" => Some(Ty::Isize),
-                    "u8" => Some(Ty::U8),
-                    "u16" => Some(Ty::U16),
-                    "u32" => Some(Ty::U32),
-                    "u64" => Some(Ty::U64),
-                    "usize" => Some(Ty::Usize),
-                    "f32" => Some(Ty::F32),
-                    "f64" => Some(Ty::F64),
-                    _ => None,
-                };
+            (resolved, method) if resolved.is_numeric() && method.starts_with(catalogue::EXACT) => {
+                let suffix = &method[catalogue::EXACT.len()..];
+                let target_opt = catalogue::conversion_target(suffix, catalogue::EXACT);
                 if let Some(target) = target_opt {
                     if !self.check_arity(args, 0, method, span) {
                         for arg in args {
@@ -1470,22 +1436,10 @@ impl Checker {
             //
             // Guard: `wrapping_as_` must be checked BEFORE the arithmetic `wrapping_*`
             // arm so the suffix "as_<W>" does not fall through to the op-name matcher.
-            (resolved, method) if resolved.is_integer() && method.starts_with("wrapping_as_") => {
+            (resolved, method) if resolved.is_integer() && method.starts_with(catalogue::WRAP) => {
                 self.require_integer_class(&receiver_ty, &receiver.1);
-                let suffix = &method["wrapping_as_".len()..];
-                let target_opt: Option<Ty> = match suffix {
-                    "i8" => Some(Ty::I8),
-                    "i16" => Some(Ty::I16),
-                    "i32" => Some(Ty::I32),
-                    "i64" => Some(Ty::I64),
-                    "isize" => Some(Ty::Isize),
-                    "u8" => Some(Ty::U8),
-                    "u16" => Some(Ty::U16),
-                    "u32" => Some(Ty::U32),
-                    "u64" => Some(Ty::U64),
-                    "usize" => Some(Ty::Usize),
-                    _ => None,
-                };
+                let suffix = &method[catalogue::WRAP.len()..];
+                let target_opt = catalogue::conversion_target(suffix, catalogue::WRAP);
                 if let Some(target) = target_opt {
                     if !self.check_arity(args, 0, method, span) {
                         for arg in args {
@@ -1533,22 +1487,12 @@ impl Checker {
             //
             // Guard: `saturating_as_` must be checked BEFORE the arithmetic `saturating_*`
             // arm so the suffix "as_<W>" does not fall through to the op-name matcher.
-            (resolved, method) if resolved.is_integer() && method.starts_with("saturating_as_") => {
+            (resolved, method)
+                if resolved.is_integer() && method.starts_with(catalogue::SATURATE) =>
+            {
                 self.require_integer_class(&receiver_ty, &receiver.1);
-                let suffix = &method["saturating_as_".len()..];
-                let target_opt: Option<Ty> = match suffix {
-                    "i8" => Some(Ty::I8),
-                    "i16" => Some(Ty::I16),
-                    "i32" => Some(Ty::I32),
-                    "i64" => Some(Ty::I64),
-                    "isize" => Some(Ty::Isize),
-                    "u8" => Some(Ty::U8),
-                    "u16" => Some(Ty::U16),
-                    "u32" => Some(Ty::U32),
-                    "u64" => Some(Ty::U64),
-                    "usize" => Some(Ty::Usize),
-                    _ => None,
-                };
+                let suffix = &method[catalogue::SATURATE.len()..];
+                let target_opt = catalogue::conversion_target(suffix, catalogue::SATURATE);
                 if let Some(target) = target_opt {
                     if !self.check_arity(args, 0, method, span) {
                         for arg in args {
@@ -1626,18 +1570,7 @@ impl Checker {
             // has. The selected width identifies the intrinsic; a method returning
             // the receiver's width keeps its inference identity.
             (resolved, method)
-                if resolved.is_integer()
-                    && matches!(
-                        method,
-                        "count_ones"
-                            | "count_zeros"
-                            | "leading_zeros"
-                            | "trailing_zeros"
-                            | "swap_bytes"
-                            | "reverse_bits"
-                            | "rotate_left"
-                            | "rotate_right"
-                    ) =>
+                if resolved.is_integer() && catalogue::bit_method(method).is_some() =>
             {
                 self.require_integer_class(&receiver_ty, &receiver.1);
                 let Some(width) = int_method_width(resolved) else {
@@ -1656,17 +1589,7 @@ impl Checker {
                     );
                     return Ty::Error;
                 };
-                let op = match method {
-                    "count_ones" => IntBitOp::CountOnes,
-                    "count_zeros" => IntBitOp::CountZeros,
-                    "leading_zeros" => IntBitOp::LeadingZeros,
-                    "trailing_zeros" => IntBitOp::TrailingZeros,
-                    "swap_bytes" => IntBitOp::SwapBytes,
-                    "reverse_bits" => IntBitOp::ReverseBits,
-                    "rotate_left" => IntBitOp::RotateLeft,
-                    "rotate_right" => IntBitOp::RotateRight,
-                    _ => unreachable!("method matched the guard above"),
-                };
+                let op = catalogue::bit_method(method).expect("the guard found the method");
                 let is_rotate = matches!(op, IntBitOp::RotateLeft | IntBitOp::RotateRight);
                 self.check_arity(args, usize::from(is_rotate), &format!("`{method}`"), span);
                 if is_rotate {
@@ -1717,27 +1640,8 @@ impl Checker {
                         || method.starts_with("saturating_")) =>
             {
                 self.require_integer_class(&receiver_ty, &receiver.1);
-                let is_wrapping = method.starts_with("wrapping_");
                 let is_checked = method.starts_with("checked_");
-                let op_name = if is_wrapping {
-                    &method["wrapping_".len()..]
-                } else if is_checked {
-                    &method["checked_".len()..]
-                } else {
-                    &method["saturating_".len()..]
-                };
-                let kind = match (is_wrapping, is_checked, op_name) {
-                    (true, _, "add") => Some(IntArithKind::WrappingAdd),
-                    (true, _, "sub") => Some(IntArithKind::WrappingSub),
-                    (true, _, "mul") => Some(IntArithKind::WrappingMul),
-                    (false, false, "add") => Some(IntArithKind::SaturatingAdd),
-                    (false, false, "sub") => Some(IntArithKind::SaturatingSub),
-                    (false, false, "mul") => Some(IntArithKind::SaturatingMul),
-                    (false, true, "add") => Some(IntArithKind::CheckedAdd),
-                    (false, true, "sub") => Some(IntArithKind::CheckedSub),
-                    (false, true, "mul") => Some(IntArithKind::CheckedMul),
-                    _ => None,
-                };
+                let kind = catalogue::arithmetic_method(method);
                 // Name the receiver's settled width in the refusal.
                 if kind.is_none() && receiver_ty.is_numeric_literal() {
                     return self.defer_numeric_method(
@@ -1994,7 +1898,7 @@ impl Checker {
             (Ty::String, _) => self.dispatch_string_method(method, args, span),
             // Generator methods route through the Iterator contract:
             // .next() returns Option<yielded type>.
-            (generator, "next") if generator.as_generator().is_some() => {
+            (generator, catalogue::GENERATOR_NEXT) if generator.as_generator().is_some() => {
                 let yield_ty = generator.as_generator().expect("generator guard").0.clone();
                 // Record the consumption rewrite so HIR lowering emits the
                 // dedicated `GeneratorNext` node (codegen drives `hew_gen_next`
@@ -2144,11 +2048,12 @@ impl Checker {
                     args: range_args,
                     ..
                 },
-                "rev" | "step_by",
-            ) => {
+                method,
+            ) if catalogue::range_adapter(method).is_some() => {
+                let adapter = catalogue::range_adapter(method).expect("range adapter guard");
                 let elem_ty = range_args.first().cloned().unwrap_or(Ty::I64);
                 let range_ty = Ty::range(elem_ty.clone());
-                if method == "rev" {
+                if adapter == crate::range_value::RangeAdapter::Reverse {
                     self.check_arity(args, 0, "`Range.rev`", span);
                 } else {
                     self.check_arity(args, 1, "`Range.step_by`", span);
@@ -2180,14 +2085,7 @@ impl Checker {
                 // their checked operation so HIR and effect analysis share
                 // the same selection, including through imported impls.
                 self.record_construct_call(span);
-                self.record_direct_call_target(
-                    span,
-                    crate::CallTarget::RangeAdapter(if method == "rev" {
-                        crate::range_value::RangeAdapter::Reverse
-                    } else {
-                        crate::range_value::RangeAdapter::Step
-                    }),
-                );
+                self.record_direct_call_target(span, crate::CallTarget::RangeAdapter(adapter));
                 range_ty
             }
             // User-defined struct/actor methods from type_defs

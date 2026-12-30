@@ -510,6 +510,12 @@ impl RequestBody {
         let Some(incoming) = &mut self.incoming else {
             return Ok(());
         };
+        // Refuse a declared length before asking the client to send any of it.
+        let declared = http_body::Body::size_hint(incoming).lower();
+        let room = limit.saturating_sub(inner.read().len());
+        if usize::try_from(declared).map_or(true, |declared| declared > room) {
+            return Err(BodyError::TooLarge);
+        }
         loop {
             let frame = std::future::poll_fn(|cx| Pin::new(&mut *incoming).poll_frame(cx));
             match tokio::time::timeout_at(deadline, frame).await {
@@ -587,27 +593,25 @@ async fn read_body(
         Some(Err(error)) => error,
     };
     let exchange = slot.take().expect("the exchange this read holds");
-    let (answer, refusal) = match error {
+    let (answer, (status, text)) = match error {
         BodyError::TooLarge => (
             ReadBody::Failed(format!("http.request.body: exceeds {limit} bytes")),
-            Some((StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large")),
+            (StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large"),
         ),
         BodyError::TimedOut => (
             ReadBody::TimedOut,
-            Some((StatusCode::REQUEST_TIMEOUT, "Request Timeout")),
+            (StatusCode::REQUEST_TIMEOUT, "Request Timeout"),
         ),
-        // The client observes a closed connection.
+        // A client that ended its body early may still read the answer.
         BodyError::Failed(error) => (
             ReadBody::Failed(format!("http.request.body: {error}")),
-            None,
+            (StatusCode::BAD_REQUEST, "Bad Request"),
         ),
     };
-    if let Some((status, text)) = refusal {
-        let wire = Arc::clone(&inner.wire);
-        let _ = exchange
-            .response
-            .send(plain_response(status, text, Outgoing::Unwatched, wire));
-    }
+    let wire = Arc::clone(&inner.wire);
+    let _ = exchange
+        .response
+        .send(plain_response(status, text, Outgoing::Unwatched, wire));
     drop(slot);
     operation.complete(answer);
 }

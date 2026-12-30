@@ -53,7 +53,15 @@ pub(crate) enum SourceContent {
     Prepared {
         source: Arc<str>,
         program: Arc<Program>,
+        kind: PreparedKind,
     },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum PreparedKind {
+    Session,
+    InlineExample,
+    StandaloneExample(PathBuf),
 }
 
 impl SourceContent {
@@ -361,6 +369,33 @@ impl SourceSet {
         }
     }
 
+    /// Retain a documentation example whose spans already index the authored
+    /// text. Store only the example, so every fence can share one source file.
+    pub fn insert_example(
+        &mut self,
+        path: &Path,
+        origin: &Path,
+        source: Arc<str>,
+        example: Program,
+    ) {
+        let kind = if path == origin {
+            PreparedKind::InlineExample
+        } else {
+            PreparedKind::StandaloneExample(origin.to_path_buf())
+        };
+        self.insert_syntax(path.to_path_buf(), source, example, kind);
+    }
+
+    pub(crate) fn standalone_origin(&self, path: &Path) -> Option<&Path> {
+        match self.content(path)? {
+            SourceContent::Prepared {
+                kind: PreparedKind::StandaloneExample(origin),
+                ..
+            } => Some(origin),
+            _ => None,
+        }
+    }
+
     /// Retain compiler-prepared syntax with its original diagnostic source.
     /// Session declaration snapshots keep expansion hygiene and source spans;
     /// rendering and reparsing their text would discard those identities.
@@ -368,9 +403,20 @@ impl SourceSet {
         if !program.expansions.templates.is_empty() || !program.expansions.expansions.is_empty() {
             self.prepared_expansions = Arc::new(std::mem::take(&mut program.expansions));
         }
-        self.insert(path.clone(), source.clone());
+        self.insert_syntax(path, source.into(), program, PreparedKind::Session);
+    }
+
+    fn insert_syntax(
+        &mut self,
+        path: PathBuf,
+        source: Arc<str>,
+        program: Program,
+        kind: PreparedKind,
+    ) {
+        self.leave_admission();
         let content = SourceContent::Prepared {
-            source: source.into(),
+            source,
+            kind,
             program: program.into(),
         };
         if let Some(canonical) = self.filesystem.then(|| buffer_identity(&path)).flatten() {
@@ -397,9 +443,15 @@ impl SourceSet {
         if let Some(SourceContent::Prepared {
             source: retained,
             program,
+            kind,
         }) = self.content(path)
         {
             if retained.as_ref() == source {
+                if matches!(kind, PreparedKind::InlineExample) {
+                    let mut parsed = hew_parser::parse(source);
+                    parsed.program.items.extend(program.items.iter().cloned());
+                    return parsed;
+                }
                 return hew_parser::ParseResult {
                     program: (**program).clone(),
                     errors: Vec::new(),

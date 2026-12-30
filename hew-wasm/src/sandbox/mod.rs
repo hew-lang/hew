@@ -240,7 +240,12 @@ pub fn compile_tests_to_sandbox_bytecode(
     )
 }
 
-fn compile_tests_with_inputs(
+/// Compile selected tests with their prepared documents, including examples
+/// whose tokens retain positions in the authored source.
+///
+/// # Errors
+/// Returns compiler diagnostics in the output, or an internal projection error.
+pub fn compile_tests_with_inputs(
     source: &str,
     source_path: &std::path::Path,
     selections: &[hew_types::DeclarationOccurrence],
@@ -498,7 +503,11 @@ fn compile_from_semantics(
     // width into browser VM semantics.
     options.target = hew_compile::SessionTarget::browser();
     add_embedded_standard_library(&mut options);
-    let state = hew_compile::run_source_frontend(source, source_label, &options);
+    let state = if options.documents.get(std::path::Path::new(source_label)) == Some(source) {
+        hew_compile::run_document_frontend(source_label, &options)
+    } else {
+        hew_compile::run_source_frontend(source, source_label, &options)
+    };
     let inputs = state.typecheck_result.as_ref().map_or_else(
         || {
             state

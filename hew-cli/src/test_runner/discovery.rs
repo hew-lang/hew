@@ -38,13 +38,13 @@ pub struct TestCase {
     pub doc: Option<DocTest>,
 }
 
-/// Metadata retained while a doc fence runs from a generated source file.
+/// The authored document and execution contract of one documentation fence.
 #[derive(Debug, Clone)]
 pub struct DocTest {
     pub identity: String,
     pub selector: String,
     pub origin: String,
-    pub overlay: Option<std::sync::Arc<str>>,
+    pub documents: hew_compile::SourceSet,
     pub project_dir: std::path::PathBuf,
     pub expected_stdout: Option<String>,
     pub no_run: bool,
@@ -84,7 +84,7 @@ impl DiscoveredTestFile {
     }
 }
 
-fn discover_entries(program: &Program, file: &str, benchmark: bool) -> Vec<TestCase> {
+pub(super) fn discover_entries(program: &Program, file: &str, benchmark: bool) -> Vec<TestCase> {
     discover_module_entries(program, file, benchmark, None)
 }
 
@@ -184,7 +184,9 @@ impl Discovery {
     ) -> Result<DiscoveredTestFile, DiscoveryError> {
         let source =
             std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
-        self.source(path, source, benchmark, None)
+        let mut options = hew_compile::FrontendOptions::default();
+        options.documents.insert(path, source.clone());
+        self.source(path, source, benchmark, options)
     }
 
     pub(super) fn source(
@@ -192,7 +194,7 @@ impl Discovery {
         path: &str,
         source: String,
         benchmark: bool,
-        project_dir: Option<&Path>,
+        mut options: hew_compile::FrontendOptions,
     ) -> Result<DiscoveredTestFile, DiscoveryError> {
         let file = Path::new(path)
             .canonicalize()
@@ -205,12 +207,7 @@ impl Discovery {
                 parse_errors: Vec::new(),
             });
         }
-        let mut options = hew_compile::FrontendOptions {
-            no_typecheck: true,
-            project_dir: project_dir.map(std::path::Path::to_path_buf),
-            ..hew_compile::FrontendOptions::default()
-        };
-        options.documents.insert(path, source.clone());
+        options.no_typecheck = true;
         let state = hew_compile::run_document_frontend(path, &options);
         let (mut program, parse_errors) = match state.stopped {
             None => (state.program, Vec::new()),

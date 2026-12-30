@@ -2,7 +2,8 @@
 
 - `hew test` runs inline tests with their module on both the native and VM
   engines. Tests and documentation examples can use private helpers in peer
-  files. Coverage and failure locations point to the file that owns each line.
+  files, including in examples on methods, fields and variants. Diagnostics,
+  failures and coverage point to the original file and line.
 
 ### Changed (breaking)
 

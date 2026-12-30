@@ -617,7 +617,11 @@ pub(crate) fn build_module_source_map(
         .unwrap_or_else(|_| Arc::from(root_source));
     let mut snapshot = SourceSnapshot {
         root_source,
-        root_filename: root_filename.to_string(),
+        // A fence that imports its own module needs a distinct root for
+        // resolution. Its source locations still belong to the document.
+        root_filename: documents
+            .standalone_origin(Path::new(root_filename))
+            .map_or_else(|| root_filename.to_string(), display_path),
         modules: HashMap::new(),
         documents: documents.clone(),
     };

@@ -13,7 +13,9 @@ const compiler = path.resolve(
 
 test(
   "VM tests run in their module and report the peer that failed",
-  { skip: !fs.existsSync(compiler) && "set HEW_NATIVE_BIN to the Hew compiler" },
+  {
+    skip: !fs.existsSync(compiler) && "set HEW_NATIVE_BIN to the Hew compiler",
+  },
   (t) => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "hew module "));
     t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
@@ -44,5 +46,121 @@ test(
       .readFileSync(path.join(cwd, ".hew/coverage/lcov.info"), "utf8")
       .replaceAll("\\", "/");
     assert.match(coverage, /depot\/rates\.hew\nDA:4,1\b/);
+  },
+);
+
+test(
+  "native and VM doc examples keep nested source locations",
+  {
+    skip: !fs.existsSync(compiler) && "set HEW_NATIVE_BIN to the Hew compiler",
+  },
+  (t) => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "hew docs "));
+    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(cwd, "demo"));
+    fs.writeFileSync(
+      path.join(cwd, "hew.toml"),
+      '[package]\nname = "sample"\nversion = "0.1.0"\n',
+    );
+    fs.writeFileSync(
+      path.join(cwd, "demo/peer.hew"),
+      "fn twice(n: i64) -> i64 { n * 2 }\n",
+    );
+    const source = [
+      "//! ```hew",
+      "//! assert(helper(2) == 4);",
+      "//! ```",
+      "import std.math;",
+      "type Counter {",
+      "    /// ```hew",
+      "    /// assert(math.abs(-helper(3)) == 6);",
+      "    /// ```",
+      "    n: i64;",
+      "}",
+      "impl Counter {",
+      "    /// ```hew",
+      "    /// fn scale(n: i64) -> i64 {",
+      "    ///     helper(n) + 1",
+      "    /// }",
+      "    /// let num = scale(3); // trailing",
+      "    /// // between statements",
+      "    /// assert(num == 8);",
+      "    /// ```",
+      "    /// ```hew",
+      "    /// assert(helper(3) == 6);",
+      "    /// ```",
+      "    fn read(self) -> i64 { self.n }",
+      "}",
+      "trait Sample {",
+      "    /// ```hew",
+      "    /// assert(helper(4) == 8);",
+      "    /// ```",
+      "    fn sample(self) -> i64;",
+      "}",
+      "actor Server {",
+      "    /// ```hew",
+      "    /// assert(helper(5) == 10);",
+      "    /// ```",
+      "    receive fn value() -> i64 { helper(2) }",
+      "}",
+      "enum Colour {",
+      "    /// ```hew",
+      '    /// let n: i64 = "bad";',
+      "    /// ```",
+      "    Red;",
+      "}",
+      "fn helper(n: i64) -> i64 { twice(n) }",
+    ];
+    fs.writeFileSync(path.join(cwd, "demo/demo.hew"), source.join("\r\n"));
+    for (const engine of ["native", "vm"]) {
+      const run = spawnSync(
+        compiler,
+        [
+          "test",
+          "--doc",
+          "--engine",
+          engine,
+          "--coverage",
+          "--format",
+          "json",
+          "-j",
+          "2",
+        ],
+        { cwd, encoding: "utf8", timeout: 120_000 },
+      );
+      assert.equal(run.status, 1, run.error?.message ?? run.stderr);
+      const events = run.stdout
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const passed = events.filter((event) => event.outcome === "passed");
+      assert.equal(passed.length, 5, run.stdout);
+      const failed = events.find((event) => event.outcome === "failed");
+      assert.equal(failed.identity, "demo/demo.hew::doc(read)#1");
+      assert.match(failed.report.site.file, /demo\.hew$/);
+      assert.equal(failed.report.site.line, 18);
+      const error = events.find(
+        (event) => event.event === "file_compiled" && !event.ok,
+      );
+      assert.match(error.diagnostics, /demo\.hew:39:/);
+      const coverage = fs
+        .readFileSync(path.join(cwd, ".hew/coverage/lcov.info"), "utf8")
+        .replaceAll("\\", "/")
+        .split("end_of_record")
+        .find((record) => record.includes("/demo/demo.hew\n"));
+      const hits = [...coverage.matchAll(/^DA:(\d+),(\d+)/gm)];
+      for (const line of [14, 18, 43]) {
+        assert.ok(
+          hits.some(
+            ([, at, count]) => Number(at) === line && Number(count) > 0,
+          ),
+          coverage,
+        );
+      }
+      assert.ok(
+        hits.every(([, at]) => Number(at) <= source.length),
+        coverage,
+      );
+    }
   },
 );

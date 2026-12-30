@@ -672,12 +672,12 @@ fn compile_test(
     let binary_path = compile_paths
         .target
         .executable_path(emit_dir.path(), binary_name);
-    let mut documents = hew_compile::SourceSet::default();
-    if let Some(source) = test.doc.as_ref().and_then(|doc| doc.overlay.as_deref()) {
-        documents.insert(source_path, source);
-    }
     let compile_options = crate::compile::CompileOptions {
-        documents,
+        documents: test
+            .doc
+            .as_ref()
+            .map(|doc| doc.documents.clone())
+            .unwrap_or_default(),
         project_dir: test.doc.as_ref().map(|doc| doc.project_dir.clone()),
         opt_level: Some(options.opt_level),
         coverage_map: options

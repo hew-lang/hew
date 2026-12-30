@@ -44,7 +44,12 @@ pub(super) fn compile_test(
         .first()
         .ok_or("VM test file has no selected entries")?;
     let source_path = Path::new(&test.file);
-    let source = match test.doc.as_ref().and_then(|doc| doc.overlay.as_deref()) {
+    let documents = test
+        .doc
+        .as_ref()
+        .map(|doc| doc.documents.clone())
+        .unwrap_or_default();
+    let source = match documents.get(source_path) {
         Some(source) => source.to_owned(),
         None => std::fs::read_to_string(source_path)
             .map_err(|error| format!("cannot read {}: {error}", source_path.display()))?,
@@ -61,12 +66,13 @@ pub(super) fn compile_test(
         },
         |doc| doc.project_dir.as_path(),
     );
-    let output = hew_wasm::sandbox::compile_tests_to_sandbox_bytecode(
+    let output = hew_wasm::sandbox::compile_tests_with_inputs(
         &source,
         source_path,
         &selections,
         project_dir,
         coverage_enabled,
+        documents,
     )
     .map_err(|error| error.to_string())?;
     let location = |file: Option<&str>, offset: usize| {

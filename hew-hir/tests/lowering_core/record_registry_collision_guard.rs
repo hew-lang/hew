@@ -19,7 +19,8 @@ fn parsed_module(id: ModulePath, source: &str) -> Module {
             .items
             .into_iter()
             .filter(|(item, _)| !matches!(item, Item::Import(_)))
-            .collect(),
+            .collect::<Vec<_>>()
+            .into(),
         imports: Vec::new(),
         source_paths: Vec::new(),
         doc: None,
@@ -48,7 +49,7 @@ fn main() -> i64 {
     let root_id = ModulePath::root();
     let root_module = Module {
         id: root_id.clone(),
-        items: root.program.items.clone(),
+        items: root.program.items.clone().into(),
         imports: Vec::new(),
         source_paths: Vec::new(),
         doc: None,

@@ -1388,14 +1388,14 @@ fn main() -> i64 {
 
         let alpha_module = Module {
             id: alpha_id.clone(),
-            items: alpha_parsed.program.items,
+            items: alpha_parsed.program.items.into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
         };
         let beta_module = Module {
             id: beta_id.clone(),
-            items: beta_parsed.program.items,
+            items: beta_parsed.program.items.into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -1493,7 +1493,7 @@ fn main() -> i64 {
         let mod_id = ModulePath::new(["a", "b"]);
         let module = Module {
             id: mod_id.clone(),
-            items: parsed.program.items,
+            items: parsed.program.items.into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,

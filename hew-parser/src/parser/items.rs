@@ -675,9 +675,11 @@ impl Parser<'_> {
             other_item => other_item,
         };
 
-        // An import ends at its semicolon. Following whitespace and comments
-        // may extend all the way to the next declaration's header.
-        let end = if matches!(item, Item::Import(_)) {
+        // An import ends at its semicolon and a function at its closing brace,
+        // which debuggers and coverage read as the end of its body. Following
+        // whitespace and comments may extend all the way to the next
+        // declaration's header.
+        let end = if matches!(item, Item::Import(_) | Item::Function(_)) {
             self.last_token_end
         } else {
             self.peek_span().start

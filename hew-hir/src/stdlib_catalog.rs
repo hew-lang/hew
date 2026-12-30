@@ -2009,7 +2009,7 @@ mod utf8_floor_tests {
         graph
             .add_module(Module {
                 id: floor_id.clone(),
-                items: floor.program.items,
+                items: floor.program.items.into(),
                 imports: vec![],
                 source_paths: if canonical { vec![source_path] } else { vec![] },
                 doc: None,
@@ -2018,7 +2018,7 @@ mod utf8_floor_tests {
         graph
             .add_module(Module {
                 id: root_id.clone(),
-                items: root.program.items.clone(),
+                items: root.program.items.clone().into(),
                 imports: vec![],
                 source_paths: vec![],
                 doc: None,

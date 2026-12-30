@@ -1,4 +1,4 @@
-### Fixed
+### Changed (breaking)
 
 - Hew warns about each unused name in a selective import. `hew fix` removes
   the unused names and keeps imports needed for method calls and operators.

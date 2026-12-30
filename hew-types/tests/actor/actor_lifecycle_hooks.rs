@@ -92,7 +92,7 @@ fn typecheck_module_body(module_path: &[&str], source: &str) -> hew_types::TypeC
     graph
         .add_module(Module {
             id: module_id.clone(),
-            items: common::parse_program(source).items,
+            items: common::parse_program(source).items.into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -101,7 +101,7 @@ fn typecheck_module_body(module_path: &[&str], source: &str) -> hew_types::TypeC
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -189,7 +189,7 @@ fn typecheck_link_monitor_import_edge(
     graph
         .add_module(Module {
             id: target_id.clone(),
-            items: target_items,
+            items: target_items.into(),
             imports: vec![],
             source_paths: if target_path == ["std", "failure"] {
                 vec![common::repo_root().join("std/failure.hew")]
@@ -202,7 +202,7 @@ fn typecheck_link_monitor_import_edge(
     graph
         .add_module(Module {
             id: consumer_id.clone(),
-            items: consumer.items,
+            items: consumer.items.into(),
             imports: vec![ModuleImport {
                 target: target_id.clone(),
                 spec: None,
@@ -215,7 +215,7 @@ fn typecheck_link_monitor_import_edge(
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,

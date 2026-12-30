@@ -159,7 +159,11 @@ pub(crate) fn order_handlers(
             } else {
                 path.dotted()
             };
-            order_item_handlers(&mut module.items, &path, order);
+            order_item_handlers(
+                Arc::make_mut(&mut module.items).as_mut_slice(),
+                &path,
+                order,
+            );
             modules.push((module.source_paths.clone(), path));
         }
     }

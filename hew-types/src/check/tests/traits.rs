@@ -160,7 +160,7 @@ fn module_local_dyn_trait_method_records_vtable_call() {
     module_graph
         .add_module(Module {
             id: shapes_id.clone(),
-            items: module_items,
+            items: module_items.into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -169,7 +169,7 @@ fn module_local_dyn_trait_method_records_vtable_call() {
     module_graph
         .add_module(Module {
             id: root_id.clone(),
-            items: root.program.items.clone(),
+            items: root.program.items.clone().into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -224,7 +224,7 @@ fn qualified_dyn_trait_keeps_foreign_method_order_and_identity() {
         graph
             .add_module(Module {
                 id,
-                items,
+                items: items.into(),
                 imports: Vec::new(),
                 source_paths: vec![std::path::PathBuf::from(path)],
                 doc: None,
@@ -3047,7 +3047,7 @@ pub fn make() -> Thing {
     graph
         .add_module(Module {
             id: thing_id.clone(),
-            items: std::mem::take(&mut thing.program.items),
+            items: std::mem::take(&mut thing.program.items).into(),
             imports: vec![],
             source_paths: vec![thing_path.clone()],
             doc: None,
@@ -3056,7 +3056,7 @@ pub fn make() -> Thing {
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec!["main.hew".into()],
             doc: None,

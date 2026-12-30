@@ -167,6 +167,14 @@ impl InputProvider for Inputs {
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
         self.documents.read_bytes(path)
     }
+    fn std_parse(&self, path: &Path) -> Option<&hew_types::stdlib_loader::StdParse> {
+        let file = self
+            .documents
+            .std_file(&self.documents.input_identity(path))?;
+        self.documents.read_text(path).ok()?;
+        Some(file.parse())
+    }
+
     fn exists(&self, path: &Path) -> bool {
         self.documents.is_file(path)
     }

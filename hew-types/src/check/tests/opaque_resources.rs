@@ -433,7 +433,7 @@ fn checker_with_registered_module(source: &str, module_path: &[&str]) -> Checker
     let module_id = ModulePath::new(module_path.iter());
     let module = Module {
         id: module_id.clone(),
-        items: parsed.program.items,
+        items: parsed.program.items.into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -492,7 +492,7 @@ fn checker_with_resolved_module_graph(sources: &[(&[&str], &str)]) -> Checker {
         module_graph
             .add_module(Module {
                 id: module_id.clone(),
-                items,
+                items: items.into(),
                 imports,
                 source_paths: vec![],
                 doc: None,

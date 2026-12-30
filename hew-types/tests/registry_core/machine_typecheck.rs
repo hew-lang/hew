@@ -1086,7 +1086,7 @@ fn main() {
 fn module_node_with_items(id: &str, items: Vec<Spanned<Item>>) -> Module {
     Module {
         id: ModulePath::new([id.to_string()]),
-        items,
+        items: items.into(),
         imports: vec![],
         source_paths: Vec::new(),
         doc: None,

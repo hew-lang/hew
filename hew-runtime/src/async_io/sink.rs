@@ -7,7 +7,6 @@ use crate::wake::HewWaker;
 #[cfg(not(target_arch = "wasm32"))]
 mod finish {
     use super::{Arc, HewAsyncIo, IoValue};
-    use crate::util::MutexExt;
 
     pub(crate) struct Finish {
         pending: Option<hew_cabi::sink::PendingFinish>,
@@ -83,7 +82,7 @@ mod finish {
             }
             // SAFETY: the quiescent producer retains one completed, uniquely consumed result.
             let result = match std::mem::replace(
-                &mut *unsafe { &*self.child }.state.lock_or_recover(),
+                &mut *unsafe { &*self.child }.state.lock(),
                 super::super::State::Taken,
             ) {
                 super::super::State::Ready(result) => result,

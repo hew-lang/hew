@@ -1,4 +1,4 @@
-### Fixed
+### Changed (breaking)
 
 - A record or tuple `match` copies each part once, for the arm that binds it.
   It copied each part twice, so an authored `Clone` ran twice and

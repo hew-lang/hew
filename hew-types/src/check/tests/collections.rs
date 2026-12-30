@@ -3212,7 +3212,7 @@ fn helper() {
     let mod_id = ModulePath::new(["helpers"]);
     let module = Module {
         id: mod_id.clone(),
-        items: parsed.program.items,
+        items: parsed.program.items.into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -3267,7 +3267,7 @@ fn helper() {}
     let mod_id = ModulePath::new(["testffi"]);
     let module = Module {
         id: mod_id.clone(),
-        items: parsed.program.items,
+        items: parsed.program.items.into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -3339,7 +3339,7 @@ fn same_bare_name_imported_replies_derive_send_per_module() {
     let mut mg = ModuleGraph::new(root_id.clone());
     mg.add_module(Module {
         id: bad_id.clone(),
-        items: bad.program.items,
+        items: bad.program.items.into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -3347,7 +3347,7 @@ fn same_bare_name_imported_replies_derive_send_per_module() {
     .expect("the value is present");
     mg.add_module(Module {
         id: good_id.clone(),
-        items: good.program.items,
+        items: good.program.items.into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,

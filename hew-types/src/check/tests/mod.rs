@@ -120,7 +120,7 @@ fn check_source_in_module_with_prelude_policy(
     let mod_id = ModulePath::new(module_path);
     let module = Module {
         id: mod_id.clone(),
-        items: parsed.program.items,
+        items: parsed.program.items.into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -180,7 +180,7 @@ pub(super) fn check_source_in_canonical_std_module_with_index(
     };
     let module = Module {
         id: mod_id.clone(),
-        items: parsed.program.items,
+        items: parsed.program.items.into(),
         imports: vec![],
         source_paths: vec![source_path],
         doc: None,
@@ -439,14 +439,14 @@ pub(super) fn make_program_with_module_graph(non_root_items: Vec<Spanned<Item>>)
 
     let root_module = Module {
         id: root_id.clone(),
-        items: vec![],
+        items: vec![].into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
     };
     let non_root_module = Module {
         id: non_root_id.clone(),
-        items: non_root_items,
+        items: non_root_items.into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,

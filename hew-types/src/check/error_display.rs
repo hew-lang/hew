@@ -507,7 +507,7 @@ fn append_items(
         if mirrors_root {
             program.items.push(item.clone());
         }
-        entry.items.push(item);
+        std::sync::Arc::make_mut(&mut entry.items).push(item);
     }
 }
 

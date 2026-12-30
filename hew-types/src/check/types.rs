@@ -521,10 +521,12 @@ pub struct TypeCheckOutput {
     /// File discriminators for the exact normalized graph admitted by this check.
     /// Every span-key producer and checked consumer shares this allocation.
     pub file_span_indices: std::sync::Arc<hew_parser::module::FileSpanIndices>,
+    /// Embedded declarations available to lowering without another parse.
+    pub embedded_prelude: std::sync::Arc<super::EmbeddedPrelude>,
     /// Full canonical builtin source selected for this compilation. Registration,
     /// effect checking and HIR must share its exact declaration occurrences.
     /// Present after program preparation; absent only in unprepared fixtures.
-    pub selected_builtin_program: Option<std::sync::Arc<hew_parser::ast::Program>>,
+    pub selected_builtin_items: Option<std::sync::Arc<Vec<Spanned<hew_parser::ast::Item>>>>,
     /// Module-graph modules whose resolved source is the canonical std below
     /// the std roots this compilation was given. Lowering consumes this
     /// instead of judging source provenance itself.
@@ -1910,12 +1912,19 @@ impl TypeCheckOutput {
         self.focused_file.or_else(|| self.defs.root_module())
     }
 
+    /// What a dotted name denotes in the viewed source file: an item it
+    /// declares or imports, a module, or a member of one.
+    #[must_use]
+    pub fn visible_name(&self, path: &str) -> Option<super::scope::Resolution> {
+        let segments: Vec<_> = path.split('.').collect();
+        self.scopes
+            .lookup_type_path(self.viewed_source()?, &segments)
+    }
+
     /// Resolve a type name in the viewed source file.
     #[must_use]
     pub fn visible_type_head(&self, path: &str) -> Option<crate::TypeHead> {
-        let file = self.viewed_source()?;
-        let segments: Vec<_> = path.split('.').collect();
-        match self.scopes.lookup_type_path(file, &segments)? {
+        match self.visible_name(path)? {
             super::scope::Resolution::Nominal(id) => {
                 Some(crate::TypeHead::of_declaration(&self.defs, id))
             }
@@ -4502,6 +4511,10 @@ pub struct Checker {
     /// Conformance answers for types without inference variables, by receiver
     /// and bound. A type can repeat a member many times.
     pub(super) conformance: HashMap<(Ty, TraitRef), ConformanceAnswer>,
+    /// Closed types that have value equality or hashing. Proving one copies
+    /// every declaration, and each call on a map or set asks again. Kept once
+    /// every impl is registered, because an impl can change an answer.
+    pub(super) proven_capabilities: std::sync::Mutex<HashSet<(ResolvedTy, crate::ValueCapability)>>,
     /// How many proofs have answered with a provisional default, for a cycle
     /// or the query budget. An answer computed while this changed is not kept.
     pub(super) provisional_trait_proofs: usize,
@@ -4995,7 +5008,8 @@ pub struct Checker {
     /// `Display`, `Option`, `Result`) in the root module.
     pub(crate) allow_prelude_redeclaration: bool,
     /// The compilation's one builtin AST, including nested builtin checking.
-    pub(super) selected_builtin_program: Option<std::sync::Arc<hew_parser::ast::Program>>,
+    pub(super) embedded_prelude: std::sync::Arc<super::EmbeddedPrelude>,
+    pub(super) selected_builtin_items: Option<std::sync::Arc<Vec<Spanned<hew_parser::ast::Item>>>>,
     /// Canonical receiver stdlib modules (`std.string`, `std.io`, `std.option`,
     /// `std.result`) selected from the program's module graph so on-disk `HEW_STD`
     /// edits share exact declaration spans and ordinals with `collect_declarations`.
@@ -5415,6 +5429,7 @@ impl Checker {
             trait_method_selections: None,
             active_trait_proofs: Vec::new(),
             conformance: HashMap::new(),
+            proven_capabilities: std::sync::Mutex::default(),
             provisional_trait_proofs: 0,
             trait_proof_limit_reached: false,
             assumed_facts: None,
@@ -5525,7 +5540,8 @@ impl Checker {
             is_stdlib_source: false,
             in_stdlib_registration: false,
             allow_prelude_redeclaration: false,
-            selected_builtin_program: None,
+            embedded_prelude: std::sync::Arc::default(),
+            selected_builtin_items: None,
             selected_receiver_modules: HashMap::new(),
             must_use_types: HashSet::new(),
             has_checked_program: false,

@@ -5,13 +5,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hew_lexer::Token;
+use hew_lexer::{Span, Token};
 use hew_parser::contextual::{ContextualPosition, CONTEXTUAL_WORDS};
 use hew_parser::ParseResult;
 use hew_types::check::scope::Resolution;
 use hew_types::{DeclarationKind, Ty, TypeCheckOutput};
 
-use crate::{token_modifiers, token_types, SemanticToken};
+use crate::describe::Viewed;
+use crate::{token_modifiers, token_types, OffsetSpan, SemanticToken};
 
 /// Classify a single lexer token into a semantic token type index.
 fn classify_token(token: &Token<'_>) -> Option<u32> {
@@ -80,7 +81,8 @@ pub fn build_semantic_tokens_with_analysis(
 
 /// What the checker published for the name starting at each offset of the
 /// open file.
-struct NameFacts {
+struct NameFacts<'a> {
+    viewed: Viewed<'a>,
     /// The resolution of the narrowest segment starting there, with its end.
     resolutions: HashMap<usize, (usize, Resolution)>,
     /// Starts of written type annotations. A builtin type has no resolution of
@@ -89,9 +91,18 @@ struct NameFacts {
     /// Starts of a trait receiver written `self`: the checker resolves it to
     /// the `Self` binder, though the token names the receiver value.
     receivers: HashSet<usize>,
+    parameters: HashSet<hew_types::env::TypeBindingId>,
+    /// The names of this file's own declarations.
+    declared: HashSet<&'a str>,
+    /// The import statements.
+    imports: Vec<Span>,
 }
 
-fn name_facts(source: &str, output: &TypeCheckOutput) -> NameFacts {
+fn name_facts<'a>(
+    source: &'a str,
+    parsed: &'a ParseResult,
+    output: &'a TypeCheckOutput,
+) -> NameFacts<'a> {
     let mut resolutions: HashMap<usize, (usize, Resolution)> = HashMap::new();
     for (key, resolution) in &output.resolutions {
         if key.module_idx != 0 || key.start >= key.end {
@@ -121,27 +132,119 @@ fn name_facts(source: &str, output: &TypeCheckOutput) -> NameFacts {
             }
         }
     }
+    let parameters = crate::identity::parameters(parsed)
+        .into_iter()
+        .filter_map(|parameter| resolutions.get(&parameter.name_span.start))
+        .filter_map(|(_, resolution)| match resolution {
+            Resolution::Local(binding) => Some(*binding),
+            _ => None,
+        })
+        .collect();
+    let imports = parsed
+        .program
+        .items
+        .iter()
+        .filter(|(item, _)| matches!(item, hew_parser::ast::Item::Import(_)))
+        .map(|(_, span)| Span {
+            start: span.start,
+            end: span.end,
+        })
+        .collect();
+    let defs = &output.defs;
+    let declared = defs
+        .ids()
+        .filter(|id| {
+            defs.site(*id)
+                .is_some_and(|site| site.module() == defs.root_module())
+        })
+        .map(|id| defs.name(id).as_str())
+        .collect();
     NameFacts {
+        viewed: Viewed {
+            source,
+            parsed,
+            output,
+        },
         resolutions,
         annotations,
         receivers,
+        parameters,
+        declared,
+        imports,
     }
 }
 
-/// The token kind a resolved name has.
-fn resolution_kind(output: &TypeCheckOutput, resolution: Resolution) -> u32 {
-    match resolution {
-        Resolution::Nominal(_) | Resolution::Param(_) | Resolution::Builtin(_) => token_types::TYPE,
-        Resolution::Local(_)
-        | Resolution::Module(_)
-        | Resolution::Variant(..)
-        | Resolution::Field(..) => token_types::VARIABLE,
-        Resolution::Member(_) => token_types::FUNCTION,
-        Resolution::Def(id) => match output.defs.kind(id) {
-            DeclarationKind::Const
-            | DeclarationKind::Variant
+/// The token kind and modifiers of a name in code the checker read.
+fn checked_name_kind(
+    facts: &NameFacts,
+    name: &str,
+    span: OffsetSpan,
+    prev: Option<&Token<'_>>,
+    next: Option<&Token<'_>>,
+) -> (u32, u32) {
+    if facts.receivers.contains(&span.start) {
+        return (token_types::PARAMETER, 0);
+    }
+    let resolved = facts
+        .resolutions
+        .get(&span.start)
+        .map(|(_, resolution)| *resolution);
+    // `left` in `Pair { left: 1 }`, or in the declaration of its variant.
+    if resolved.is_none()
+        && matches!(next, Some(Token::Colon))
+        && !matches!(prev, Some(Token::Let | Token::Var | Token::Const))
+    {
+        return (token_types::PROPERTY, 0);
+    }
+    let imported = facts
+        .imports
+        .iter()
+        .any(|import| import.start <= span.start && span.end <= import.end);
+    let named = || facts.viewed.named(name, span);
+    let (kind, modifiers) = if let Some(resolution) =
+        resolved.or_else(|| (imported || facts.declared.contains(name)).then(named)?)
+    {
+        resolution_kind(facts, resolution)
+    } else if facts.annotations.contains(&span.start) {
+        (token_types::TYPE, 0)
+    } else if imported {
+        (token_types::NAMESPACE, 0)
+    } else {
+        (token_types::VARIABLE, 0)
+    };
+    // A call names a function, whatever else the checker could publish about
+    // it: builtins have no declaration of their own.
+    match (kind, next, prev) {
+        (
+            token_types::VARIABLE | token_types::PARAMETER,
+            Some(Token::LeftParen),
+            Some(Token::Dot),
+        ) => (token_types::METHOD, modifiers),
+        (token_types::VARIABLE | token_types::PARAMETER, Some(Token::LeftParen), _) => {
+            (token_types::FUNCTION, modifiers)
+        }
+        _ => (kind, modifiers),
+    }
+}
+
+/// The token kind and modifiers a resolved name has.
+fn resolution_kind(facts: &NameFacts, resolution: Resolution) -> (u32, u32) {
+    let kind = match resolution {
+        Resolution::Nominal(_) | Resolution::Builtin(_) => token_types::TYPE,
+        Resolution::Param(_) => token_types::TYPE_PARAMETER,
+        Resolution::Local(binding) if facts.parameters.contains(&binding) => token_types::PARAMETER,
+        Resolution::Local(_) => token_types::VARIABLE,
+        Resolution::Module(_) => token_types::NAMESPACE,
+        Resolution::Variant(..) => token_types::ENUM_MEMBER,
+        Resolution::Field(..) => token_types::PROPERTY,
+        Resolution::Member(_) => token_types::METHOD,
+        Resolution::Def(id) => match facts.viewed.output.defs.kind(id) {
+            DeclarationKind::Const => {
+                return (token_types::VARIABLE, token_modifiers::READONLY);
+            }
+            DeclarationKind::Variant
             | DeclarationKind::MachineState
-            | DeclarationKind::MachineEvent => token_types::VARIABLE,
+            | DeclarationKind::MachineEvent => token_types::ENUM_MEMBER,
             DeclarationKind::Type
             | DeclarationKind::TypeAlias
             | DeclarationKind::Record
@@ -157,7 +260,8 @@ fn resolution_kind(output: &TypeCheckOutput, resolution: Resolution) -> u32 {
             | DeclarationKind::RequestProtocol => token_types::TYPE,
             _ => token_types::FUNCTION,
         },
-    }
+    };
+    (kind, 0)
 }
 
 /// Classify an identifier by the tokens around it. This is the whole story
@@ -202,35 +306,80 @@ fn is_anywhere_word(name: &str) -> bool {
         .any(|entry| entry.position == ContextualPosition::Anywhere && entry.word == name)
 }
 
+/// The tokens of `source`, with each f-string split into the tokens of its
+/// interpolations and, as `None`, the text around them.
+fn tokens_and_text(source: &str) -> Vec<(Option<Token<'_>>, Span)> {
+    let mut code = hew_lexer::lex_with_interpolations(source)
+        .into_iter()
+        .peekable();
+    let mut out = Vec::new();
+    for (token, span) in hew_lexer::lex(source) {
+        if !matches!(token, Token::InterpolatedString(_)) {
+            code.next();
+            out.push((Some(token), span));
+            continue;
+        }
+        let mut text = span.start;
+        let add_text = |out: &mut Vec<_>, start: usize, end: usize| {
+            if !source[start..end].trim().is_empty() {
+                out.push((None, Span { start, end }));
+            }
+        };
+        while let Some((token, inner)) = code.next_if(|(_, inner)| inner.start < span.end) {
+            add_text(&mut out, text, inner.start);
+            text = inner.end;
+            out.push((Some(token), inner));
+        }
+        add_text(&mut out, text, span.end);
+    }
+    out
+}
+
 fn build_tokens(
     source: &str,
     parsed: &ParseResult,
     type_output: Option<&TypeCheckOutput>,
 ) -> Vec<SemanticToken> {
-    let lexer_tokens = hew_lexer::lex(source);
+    let lexer_tokens = tokens_and_text(source);
     let contextual_starts: HashSet<usize> =
         parsed.contextual_keyword_starts.iter().copied().collect();
-    let facts = type_output.map(|output| name_facts(source, output));
+    let facts = type_output.map(|output| name_facts(source, parsed, output));
     let unchecked = unchecked_ranges(parsed);
     let mut result = Vec::new();
 
     for (i, (token, span)) in lexer_tokens.iter().enumerate() {
+        let Some(token) = token else {
+            result.push(SemanticToken {
+                start: span.start,
+                length: span.end - span.start,
+                token_type: token_types::STRING,
+                modifiers: 0,
+            });
+            continue;
+        };
         let Some(mut token_type) = classify_token(token) else {
             continue;
         };
         let prev = i
             .checked_sub(1)
-            .and_then(|idx| lexer_tokens.get(idx).map(|(prev, _)| prev));
-        let next = lexer_tokens.get(i + 1).map(|(t, _)| t);
-        let resolved = facts
-            .as_ref()
-            .and_then(|facts| facts.resolutions.get(&span.start))
-            .map(|&(end, resolution)| (end, resolution));
+            .and_then(|idx| lexer_tokens[idx].0.as_ref());
+        let next = lexer_tokens.get(i + 1).and_then(|(next, _)| next.as_ref());
+        let mut modifiers: u32 = 0;
         if let Token::Identifier(name) = token {
+            let word = OffsetSpan {
+                start: span.start,
+                end: span.end,
+            };
             token_type = if contextual_starts.contains(&span.start) {
                 token_types::KEYWORD
             } else if is_function_decl_context(prev) {
-                token_types::FUNCTION
+                match facts
+                    .as_ref()
+                    .and_then(|facts| facts.viewed.named(name, word))
+                {
+                    Some(Resolution::Member(_)) => token_types::METHOD,
+                    _ => token_types::FUNCTION,
+                }
             } else if is_type_decl_context(prev) {
                 token_types::TYPE
             } else if unchecked.iter().any(|range| range.contains(&span.start)) {
@@ -241,55 +390,39 @@ fn build_tokens(
                 } else {
                     lexical_identifier_kind(name, prev, next)
                 }
-            } else if let (Some(output), Some(facts)) = (type_output, facts.as_ref()) {
-                let kind = match resolved {
-                    _ if facts.receivers.contains(&span.start) => token_types::VARIABLE,
-                    Some((_, resolution)) => resolution_kind(output, resolution),
-                    None if facts.annotations.contains(&span.start) => token_types::TYPE,
-                    None => token_types::VARIABLE,
-                };
-                // A call names a function, whatever else the checker could
-                // publish about it: builtins and variant constructors have no
-                // declaration of their own.
-                if kind == token_types::VARIABLE && matches!(next, Some(Token::LeftParen)) {
-                    token_types::FUNCTION
-                } else {
-                    kind
-                }
+            } else if let Some(facts) = &facts {
+                let (kind, more) = checked_name_kind(facts, name, word, prev, next);
+                modifiers = more;
+                kind
             } else {
                 lexical_identifier_kind(name, prev, next)
             };
-        } else if let (true, Some(output), Some((end, resolution))) = (
-            hew_parser::parser::Parser::is_ident_token(token),
-            type_output,
-            resolved,
-        ) {
+        } else if let (true, Some(facts)) =
+            (hew_parser::parser::Parser::is_ident_token(token), &facts)
+        {
             // A contextual keyword written as a name (`let after = 0`) is the
             // name when the checker resolved exactly that span.
-            if end == span.end {
-                token_type = resolution_kind(output, resolution);
+            if let Some((end, resolution)) = facts.resolutions.get(&span.start) {
+                if *end == span.end {
+                    (token_type, modifiers) = resolution_kind(facts, *resolution);
+                }
             }
         }
 
         let length = span.end - span.start;
 
-        let mut modifiers: u32 = 0;
-
         if matches!(token, Token::Identifier(_)) {
-            if i > 0 && lexer_tokens[i - 1].0.is_decl_keyword() {
+            if prev.is_some_and(Token::is_decl_keyword) {
                 modifiers |= token_modifiers::DECLARATION;
             }
-            if i > 0 && matches!(lexer_tokens[i - 1].0, Token::Const) {
+            if matches!(prev, Some(Token::Const)) {
                 modifiers |= token_modifiers::READONLY;
             }
         }
 
         // Mark labels at definition sites ('label:) with DECLARATION modifier.
-        if matches!(token, Token::Label(_)) {
-            let next = lexer_tokens.get(i + 1).map(|(t, _)| t);
-            if matches!(next, Some(Token::Colon)) {
-                modifiers |= token_modifiers::DECLARATION;
-            }
+        if matches!(token, Token::Label(_)) && matches!(next, Some(Token::Colon)) {
+            modifiers |= token_modifiers::DECLARATION;
         }
 
         result.push(SemanticToken {
@@ -1010,15 +1143,17 @@ fn main() { let p = Point { x: 1, y: 2 }; let t = p.sum(); }
                 lexical.token_type,
                 token_types::TYPE | token_types::FUNCTION
             ) {
+                let called = source[lexical.start + lexical.length..].starts_with('(');
                 assert_eq!(
-                    checked.token_type, lexical.token_type,
+                    token_types::basic(checked.token_type, called),
+                    lexical.token_type,
                     "`{text}` at {} changed kind with checker output",
                     lexical.start
                 );
             }
         }
         // The trait receiver is a value, though the checker resolves it to `Self`.
-        assert_eq!(kind_of(source, &checked, "self", 0), token_types::VARIABLE);
+        assert_eq!(kind_of(source, &checked, "self", 0), token_types::PARAMETER);
     }
 
     #[test]
@@ -1037,8 +1172,14 @@ fn main() { let k = spawn Counter { n: 0 }; let p = Pair { first: 1, second: 2 }
 ";
         let (tokens, _) = checked_tokens(source);
         // `type Pair<T>` and `fn first_of<T>` declare their parameters.
-        assert_eq!(kind_of(source, &tokens, "T", 0), token_types::TYPE);
-        assert_eq!(kind_of(source, &tokens, "T", 3), token_types::TYPE);
+        assert_eq!(
+            kind_of(source, &tokens, "T", 0),
+            token_types::TYPE_PARAMETER
+        );
+        assert_eq!(
+            kind_of(source, &tokens, "T", 3),
+            token_types::TYPE_PARAMETER
+        );
         // The enum named by a variant pattern's path.
         assert_eq!(kind_of(source, &tokens, "Shape", 2), token_types::TYPE);
         assert_eq!(kind_of(source, &tokens, "Shape", 3), token_types::TYPE);
@@ -1071,7 +1212,7 @@ machine Door {
         let output =
             hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]))
                 .check_program(&parsed.program);
-        let facts = name_facts(source, &output);
+        let facts = name_facts(source, &parsed, &output);
         for (name, nth) in [
             ("Shut", 1),
             ("Shut", 2),
@@ -1089,7 +1230,10 @@ machine Door {
                 matches!(resolution, Resolution::Variant(..)),
                 "{name} #{nth}: {resolution:?}"
             );
-            assert_eq!(kind_of(source, &tokens, name, nth), token_types::VARIABLE);
+            assert_eq!(
+                kind_of(source, &tokens, name, nth),
+                token_types::ENUM_MEMBER
+            );
         }
     }
 
@@ -1109,5 +1253,82 @@ fn main() { let p = make!(1); }
         assert_eq!(kind_of(source, &tokens, "within", 1), token_types::FUNCTION);
         // The rule's expansion category, which the parser reads.
         assert_eq!(kind_of(source, &tokens, "expr", 1), token_types::KEYWORD);
+    }
+
+    /// Every name in `source` that has one of the listed kinds, in order.
+    fn names_by_kind(source: &str) -> Vec<(String, &'static str)> {
+        let (tokens, _) = checked_tokens(source);
+        tokens
+            .iter()
+            .map(|token| {
+                (
+                    source[token.start..token.start + token.length].to_string(),
+                    token_types::LEGEND[token.token_type as usize],
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn names_show_what_they_denote() {
+        let source = "import std.fs;
+enum Shape { Dot; Circle(i64); Pair { left: i64; right: i64; } }
+fn pair(self_: Shape) -> Shape { Shape.Pair { left: 1, right: 2 } }
+type Sized<T> { shape: T; }
+const LIMIT: i64 = 3;
+trait Area { fn area(self) -> i64; }
+impl Area for Shape { fn area(self) -> i64 { LIMIT } }
+fn show(sized: Sized<Shape>) -> i64 {
+    let shape = Shape.Circle(1);
+    match shape { .Dot => 0, .Circle(r) => r + sized.shape.area(), .Pair { left: l, right: r } => l + r }
+}
+";
+        let names = names_by_kind(source);
+        let kinds = |name: &str| {
+            names
+                .iter()
+                .filter(|(text, _)| text == name)
+                .map(|(_, kind)| *kind)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds("Dot"), ["enumMember"; 2]);
+        assert_eq!(kinds("Circle"), ["enumMember"; 3]);
+        assert_eq!(kinds("std"), ["namespace"]);
+        assert_eq!(kinds("left"), ["property"; 3]);
+        assert_eq!(kinds("T"), ["typeParameter"; 2]);
+        assert_eq!(kinds("sized"), ["parameter"; 2]);
+        assert_eq!(
+            kinds("shape"),
+            ["property", "variable", "variable", "property"]
+        );
+        assert_eq!(kinds("area"), ["method"; 3]);
+        assert_eq!(kinds("show"), ["function"]);
+        assert_eq!(kinds("LIMIT"), ["variable"; 2]);
+    }
+
+    #[test]
+    fn code_inside_an_f_string_is_coloured_as_code() {
+        let source = "fn show(n: i64) -> string { f\"n: {n + 1}, {f\"é{n}\"}\" }";
+        let names = names_by_kind(source);
+        let from = names
+            .iter()
+            .position(|(text, _)| text.starts_with("f\""))
+            .unwrap();
+        let shown: Vec<_> = names[from..]
+            .iter()
+            .map(|(text, kind)| (text.as_str(), *kind))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("f\"n: {", "string"),
+                ("n", "parameter"),
+                ("+", "operator"),
+                ("1", "number"),
+                ("}, {f\"é{", "string"),
+                ("n", "parameter"),
+                ("}\"}\"", "string"),
+            ]
+        );
     }
 }

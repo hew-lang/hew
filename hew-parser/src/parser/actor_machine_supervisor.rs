@@ -171,7 +171,7 @@ impl Parser<'_> {
                     let where_clause = self.parse_opt_where_clause()?;
                     let body = self.parse_block()?;
                     self.refuse_mark_after_body();
-                    (where_clause, body, self.peek_span().start)
+                    (where_clause, body, self.last_token_end)
                 };
                 receive_fns.push(ReceiveFnDecl {
                     is_generator,

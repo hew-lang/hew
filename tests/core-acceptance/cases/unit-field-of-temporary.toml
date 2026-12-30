@@ -1,0 +1,44 @@
+[[case]]
+id = "unit-field-of-temporary"
+intent = "Reading a () field of a temporary runs its effects and releases the rest of the temporary once."
+source = "cases/unit-field-of-temporary.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """se
+q
+se
+s
+make
+se
+closed 2
+statement
+make
+se
+closed 2
+bound
+make
+se
+closed 2
+tail
+make
+se
+closed 2
+return
+se
+se
+closed 3
+nested
+generic
+se
+true
+make
+se
+closed 2
+true
+se
+end
+"""
+exit = 0

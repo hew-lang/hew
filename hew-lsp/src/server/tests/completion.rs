@@ -1,13 +1,19 @@
 use super::*;
 
 #[test]
-fn import_completion_skips_internal_modules() {
+fn import_completion_offers_visible_modules_and_their_public_names() {
     let dir = TestDir::new("import-completion");
     let file = dir.path().join("main.hew");
     for name in ["builtins", "prelude", "bench"] {
         std::fs::write(dir.path().join(format!("{name}.hew")), "pub fn local() {}").unwrap();
     }
-    let source = "import std.\npub import std.b\nimport std.machines.\nimport ";
+    std::fs::write(
+        dir.path().join("shapes.hew"),
+        "pub type Square { side: i64; }\npub fn area(square: Square) -> i64 { 1 }\npub fn grow() {}\nfn hidden() {}\n",
+    )
+    .unwrap();
+    let source =
+        "import std.\npub import std.b\nimport std.machines.\nimport \nimport shapes.{area, ";
     std::fs::write(&file, source).unwrap();
     let uri = Url::from_checked_file_path(file).unwrap();
     let (service, _socket) = tower_lsp_server::LspService::new(HewLanguageServer::new);
@@ -51,6 +57,11 @@ fn import_completion_skips_internal_modules() {
     for visible in ["builtins", "prelude", "bench", "std"] {
         assert!(local.contains(visible), "{local:?}");
     }
+    let selected = offered(4);
+    assert_eq!(
+        selected,
+        HashSet::from(["Square", "grow"].map(String::from))
+    );
 }
 
 #[test]

@@ -1,4 +1,4 @@
-### Fixed
+### Changed (breaking)
 
 - A `match` on an enum that is read again copies only the payloads its arm
   binds. It copied the whole enum, so an authored `Clone` ran for payloads no

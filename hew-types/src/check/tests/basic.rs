@@ -2157,7 +2157,7 @@ fn checker_reuse_does_not_leak_result_shadowing_into_stdlib() {
     let mod_id = ModulePath::new(["std", "string"]);
     let module = Module {
         id: mod_id.clone(),
-        items: parsed.program.items,
+        items: parsed.program.items.into(),
         imports: vec![],
         source_paths: vec![string_path],
         doc: None,
@@ -2273,7 +2273,7 @@ fn call(listener: Listener) -> i64 {
     let module_id = ModulePath::new(["net"]);
     let module = Module {
         id: module_id.clone(),
-        items: second.program.items,
+        items: second.program.items.into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,

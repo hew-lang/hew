@@ -88,7 +88,7 @@ impl Checker {
         }
         if let Some(mg) = &program.module_graph {
             for module in mg.modules.values() {
-                for (item, _) in &module.items {
+                for (item, _) in module.items.iter() {
                     self.collect_item_type_param_names(item);
                     self.collect_item_nominal_type_name(item);
                 }
@@ -202,7 +202,7 @@ impl Checker {
                     // Scope local declarations to the module being registered.
                     let saved_local_type_defs = std::mem::take(&mut self.local_type_defs);
                     let saved_source_type_defs = std::mem::take(&mut self.source_type_defs);
-                    for (item, _) in &module.items {
+                    for (item, _) in module.items.iter() {
                         match item {
                             Item::TypeDecl(td) => {
                                 self.local_type_defs.insert(td.name.to_string());

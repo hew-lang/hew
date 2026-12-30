@@ -672,17 +672,17 @@ fn compiler_method_documentation_follows_the_checked_receiver() {
         .unwrap();
     assert!(!description.is_empty());
     for signature in [
-        "downgrade() -> Weak<T>",
-        "upgrade() -> Option<Rc<T>>",
-        "step_by(step: T) -> Range<T>",
-        "try_to_i32() -> Option<i32>",
-        "wrapping_as_i8() -> i8",
-        "saturating_as_i8() -> i8",
+        "downgrade(self) -> Weak<T>",
+        "upgrade(self) -> Option<Rc<T>>",
+        "step_by(self, step: T) -> Range<T>",
+        "try_to_i32(self) -> Option<i32>",
+        "wrapping_as_i8(self) -> i8",
+        "saturating_as_i8(self) -> i8",
     ] {
         assert!(reference.contains(signature), "{signature}");
     }
     for text in [page, hover, reference] {
-        assert!(text.contains("is_empty() -> bool"));
+        assert!(text.contains("is_empty(self) -> bool"));
         assert!(text.contains(&description));
     }
 }

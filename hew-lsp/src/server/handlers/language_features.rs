@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use dashmap::DashMap;
@@ -250,7 +250,9 @@ pub(crate) fn completion(
     let items = match server.documents.get(uri) {
         Some(doc) => {
             let offset = position_to_offset(&doc.source, &doc.line_offsets, position);
-            if let Some(items) = import_completions(server, uri, &doc.source, offset) {
+            if let Some(items) = import_completions(server, uri, &doc.source, offset)
+                .or_else(|| selection_completions(server, uri, &doc.source, offset))
+            {
                 return CompletionResponse::Array(items);
             }
             let analysis_items = hew_analysis::completions::complete(
@@ -314,6 +316,79 @@ fn import_completions(
     )
 }
 
+/// The public names of the module whose import selection `offset` is in, as in
+/// `import orders.{Order, `, without the ones it lists already.
+fn selection_completions(
+    server: &HewLanguageServer,
+    uri: &Url,
+    source: &str,
+    offset: usize,
+) -> Option<Vec<CompletionItem>> {
+    let (before, listed) = source[..offset].rsplit_once('{')?;
+    if listed.contains(['}', ';']) {
+        return None;
+    }
+    let path = before
+        .rsplit('\n')
+        .next()?
+        .trim_start()
+        .trim_start_matches("pub ")
+        .trim_start()
+        .strip_prefix("import ")?
+        .trim()
+        .strip_suffix('.')?;
+    let parsed = hew_parser::parse(&format!("import {path};"));
+    let [(hew_parser::ast::Item::Import(import), _)] = parsed.program.items.as_slice() else {
+        return None;
+    };
+    let entry = super::super::navigation::compute_import_uri(
+        uri,
+        import,
+        server.documents.iter().map(|entry| entry.key().clone()),
+        &server.extra_pkg_paths,
+    )?
+    .to_checked_file_path()?
+    .into_owned();
+    // The files beside a directory module's entry are part of it.
+    let directory = entry.parent()?;
+    let mut files = vec![entry.clone()];
+    if directory.file_name() == entry.file_stem() {
+        files.extend(
+            std::fs::read_dir(directory)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|file| file.path())
+                .filter(|file| {
+                    let name = file.file_stem().and_then(std::ffi::OsStr::to_str);
+                    *file != entry
+                        && file.extension().is_some_and(|extension| extension == "hew")
+                        && name.is_some_and(|name| !name.ends_with("_test"))
+                }),
+        );
+    }
+    let mut offered: HashSet<_> = listed
+        .rsplit_once(',')
+        .map_or("", |(names, _)| names)
+        .split(',')
+        .filter_map(|name| name.split_whitespace().next())
+        .map(str::to_string)
+        .collect();
+    let mut items = Vec::new();
+    for file in files {
+        let Some(text) = super::super::analysis::source_for_path(&file, &server.documents) else {
+            continue;
+        };
+        items.extend(
+            hew_analysis::completions::public_items(&hew_parser::parse(&text))
+                .into_iter()
+                .filter(|item| offered.insert(item.label.clone()))
+                .map(to_lsp_completion),
+        );
+    }
+    Some(items)
+}
+
 pub(super) fn append_concurrency_snippets(
     items: &mut Vec<CompletionItem>,
     source: &str,
@@ -348,7 +423,7 @@ pub(super) fn append_concurrency_snippets(
             detail: Some(detail.to_string()),
             insert_text: Some(insert_text.to_string()),
             insert_text_format: Some(InsertTextFormat::SNIPPET),
-            sort_text: Some(format!("0_{label}")),
+            sort_text: Some(format!("5_{label}")),
             ..Default::default()
         });
     }
@@ -463,8 +538,11 @@ pub(crate) fn hover(server: &HewLanguageServer, params: &HoverParams) -> Option<
             contents.push_str("\n\n---\n\n");
         }
         contents.push_str("**Compiler costs:**");
-        for event in cost_matches {
-            let _ = write!(contents, "\n- {}", cost_hover_line(event));
+        let mut shown = HashSet::new();
+        for line in cost_matches.into_iter().map(cost_hover_line) {
+            if shown.insert(line.clone()) {
+                let _ = write!(contents, "\n- {line}");
+            }
         }
     }
     Some(Hover {
@@ -569,35 +647,33 @@ fn position_in_range(position: Position, range: tower_lsp_server::ls_types::Rang
             || (position.line == range.end.line && position.character < range.end.character))
 }
 
+/// The costs of the smallest piece of code at the cursor that has any. What an
+/// enclosing statement costs says nothing about the word there.
 fn matching_cost_events(
     report: Option<&hew_compile::CostReport>,
     offset: usize,
 ) -> Vec<&hew_compile::CostEvent> {
-    let Some(report) = report else {
-        return Vec::new();
-    };
-    let strict: Vec<_> = report
-        .events
-        .iter()
-        .filter(|event| {
-            event.byte_span.as_ref().is_some_and(|span| {
-                (span.start <= offset && offset < span.end)
-                    || (span.start == span.end && span.start == offset)
+    let events = |at_end: bool| {
+        report
+            .into_iter()
+            .flat_map(|report| &report.events)
+            .filter_map(move |event| {
+                let span = event.byte_span.as_ref()?;
+                let holds = span.start <= offset
+                    && (offset < span.end || offset == span.start || at_end && offset == span.end);
+                holds.then_some((span.end - span.start, event))
             })
-        })
-        .collect();
-    if !strict.is_empty() {
-        return strict;
+            .collect::<Vec<_>>()
+    };
+    let mut found = events(false);
+    if found.is_empty() {
+        found = events(true);
     }
-    report
-        .events
-        .iter()
-        .filter(|event| {
-            event
-                .byte_span
-                .as_ref()
-                .is_some_and(|span| span.start <= offset && offset <= span.end)
-        })
+    let narrowest = found.iter().map(|(length, _)| *length).min();
+    found
+        .into_iter()
+        .filter(|(length, _)| Some(*length) == narrowest)
+        .map(|(_, event)| event)
         .collect()
 }
 

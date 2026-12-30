@@ -71,8 +71,8 @@ pub struct HirSourceFacts {
     pub item_receivers: HashMap<crate::ids::ItemId, hew_types::ResolvedTy>,
     /// Sites corresponding to `return` statements or return expressions.
     pub return_sites: HashSet<SiteId>,
-    /// Sites corresponding to lexical block closing delimiters.
-    pub scope_exit_sites: HashSet<SiteId>,
+    /// Sites of lexical block closing delimiters, with the block's tail.
+    pub scope_exit_sites: HashMap<SiteId, Option<SiteId>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,7 +139,7 @@ struct Verifier {
     current_scope: Option<ScopeId>,
     scope_extents: HashMap<ScopeId, HirScopeExtent>,
     return_sites: HashSet<SiteId>,
-    scope_exit_sites: HashSet<SiteId>,
+    scope_exit_sites: HashMap<SiteId, Option<SiteId>>,
 }
 
 impl Verifier {
@@ -400,7 +400,8 @@ impl Verifier {
         self.node(block.node, 0..0);
         if let Some((site, span)) = &block.exit {
             self.site(*site, span.clone());
-            self.scope_exit_sites.insert(*site);
+            self.scope_exit_sites
+                .insert(*site, block.tail.as_ref().map(|tail| tail.site));
         }
         let enclosing = self.current_scope;
         self.enter_scope(block.scope, block.span.clone());

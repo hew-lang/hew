@@ -89,6 +89,7 @@ impl Checker {
             );
             return Some(Ty::Error);
         };
+        self.record_context_variant_resolution(expected, context.name.name, &context.name_span);
         let call = matches!(usage, DottedTypeMemberUse::Call { .. });
         if context.record.is_some() || call == variant.payload_type_args.is_empty() {
             self.report_error(

@@ -472,8 +472,11 @@ impl World {
         let mut path = self.sups[&node].path.clone();
         path.push(role_index(role));
         let roles: Vec<_> = path.iter().copied().map(ix).collect();
-        // One that ends for another reason leaves the request waiting.
-        let owed = !self.forest.holds_request_for(ROOT, &roles) && self.owed.remove(&path);
+        // One that ends for another reason, as with the supervisor above it,
+        // leaves the request waiting.
+        let owed = self.forest.outermost_ending(node).is_none()
+            && !self.forest.holds_request_for(ROOT, &roles)
+            && self.owed.remove(&path);
         if owed {
             self.asked_roles.insert((node, role, request));
             self.failing.insert((node, role));
@@ -1365,28 +1368,16 @@ impl World {
                 step(false, format!("{request:?} {node:?}"), &|w| {
                     w.left.node_requests.remove(at);
                     w.disturbed |= request == Request::Terminate;
+                    let path = w.sups[&node].path.clone();
+                    if !path.is_empty() {
+                        // A nested supervisor is asked through its role.
+                        w.request_role(case, ROOT, &path, request);
+                        return;
+                    }
                     w.asked_nodes.insert((node, request));
                     w.asked_sups.insert(node);
-                    w.failing.extend(w.sups[&node].parent);
-                    w.ended_nested.extend(w.sups[&node].parent);
-                    let role = w.sups[&node].parent.map(|(at, role)| (at, role, request));
-                    // One that ends already is past asking.
-                    if w.forest.outermost_ending(node).is_none() {
-                        w.asked_roles.extend(role);
-                    }
-                    // One a restart is about to replace passes the request on.
-                    let cut = request == Request::Terminate
-                        && (w.is_ending(node)
-                            || w.sups[&node].parent.is_none_or(|(at, role)| {
-                                w.forest.ruling(at, role) == Ruling::Live
-                            }));
-                    let path = w.sups[&node].path.clone();
                     w.event(case, Event::RequestNode { node, request });
-                    let roles: Vec<_> = path.iter().copied().map(ix).collect();
-                    if w.forest.holds_request_for(ROOT, &roles) {
-                        w.owed.insert(path);
-                    }
-                    if cut {
+                    if request == Request::Terminate {
                         assert_eq!(
                             w.sups.get(&node).map(|sup| sup.asked),
                             Some(Some(Request::Terminate)),

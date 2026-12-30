@@ -783,6 +783,55 @@ fn a_cancelled_caller_answers_a_start_parked_behind_a_group_restart() {
     a_start_parked_behind_a_group_restart(ParkedEnd::Cancel);
 }
 
+/// A stop held behind a group restart refuses a parked start. The refusal
+/// stands when the group ends and the held stop begins before the start has
+/// answered: the member never joins the set.
+#[test]
+fn a_start_refused_by_a_held_stop_is_not_published_as_the_stop_begins() {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order::Reset::install();
+    let tree = Tree::spawn(STRATEGY_ONE_FOR_ALL);
+    let who = tree.sup as usize;
+    let published = tree.start(spawn_quick);
+    published.finish();
+    let (outcome, sibling_token) = published.take();
+    assert_eq!(outcome, 0);
+    order::hold(
+        Point::ActorEnd,
+        usize::try_from(actor_id(sibling_token)).expect("an actor id fits"),
+    );
+    let parked = tree.start(spawn_gated);
+    assert!(!parked.poll(), "the gated init waits");
+    fail(latest(NAMED));
+    order::wait_held(Point::ActorEnd);
+    OPEN.store(true, Ordering::Release);
+    assert!(!parked.poll(), "publication waits for the group restart");
+
+    hew_supervisor_stop_native(tree.owner);
+    order::hold(Point::StartRefused, who);
+    order::hold(Point::HeldStopTaken, who);
+    std::thread::scope(|scope| {
+        let poller = scope.spawn(|| {
+            parked.finish();
+            parked
+        });
+        order::wait_held(Point::StartRefused);
+        order::release(Point::ActorEnd);
+        order::wait_held(Point::HeldStopTaken);
+        order::release(Point::StartRefused);
+        let (outcome, token) = poller.join().expect("poller").take();
+        order::release(Point::HeldStopTaken);
+        assert_eq!(outcome, 5, "the start reports Stopping(None)");
+        assert_eq!(token, HewLocalPidId::INVALID);
+    });
+    local_handles::hew_actor_handle_release(sibling_token);
+    crate::supervisor::lifecycle::tests::wait_for_published_stops();
+    local_handles::hew_actor_handle_release(tree.owner);
+    wait_all_released();
+    crate::exit_status::reset_process_exit_status();
+}
+
 /// The member start a replacement `named`'s `init` waits on, and how many
 /// times that `init` found it still waiting.
 static SELF_START: Mutex<Option<Start>> = Mutex::new(None);

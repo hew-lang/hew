@@ -29,7 +29,35 @@ pub(super) struct Ledger {
     pub(super) live: u64,
     pub(super) reserved: u64,
     pub(super) storage: HashMap<usize, Retention>,
+    /// Shared storage, by address and size, that pending changes have retired
+    /// and still pay for in `reserved`.
+    retiring: HashMap<(usize, u64), u64>,
     pub(super) cleanup: CleanupWindow,
+}
+
+impl Ledger {
+    /// What taking in this storage adds to the account's use. An alias of
+    /// storage that a pending change is retiring is paid for by that change.
+    pub(super) fn charge_of(&self, identity: usize, bytes: u64) -> u64 {
+        if self.retiring.contains_key(&(identity, bytes)) {
+            0
+        } else {
+            bytes
+        }
+    }
+
+    /// The bytes that both a pending change and a held value account for.
+    fn counted_twice(&self) -> u64 {
+        self.retiring
+            .keys()
+            .filter(|(identity, bytes)| {
+                self.storage
+                    .get(identity)
+                    .is_some_and(|held| held.bytes == *bytes)
+            })
+            .map(|(_, bytes)| bytes)
+            .sum()
+    }
 }
 
 /// The fault cleanup window of one account. It is open while a fault that
@@ -41,6 +69,19 @@ pub(super) struct CleanupWindow {
     faults: u64,
     terminal: bool,
     ended: bool,
+    balance: Balance,
+}
+
+/// Whether an account must be empty when its last holder goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Balance {
+    /// Checked cleanup hasn't released what the actor owned. An actor that
+    /// skips it drops its state uncounted.
+    #[default]
+    Open,
+    Due,
+    /// A trap unwound a turn, whose frames never released their values.
+    Lost,
 }
 
 impl CleanupWindow {
@@ -70,6 +111,35 @@ pub(super) struct Account {
     pub(super) limit: Option<u64>,
     pub(super) ledger: Mutex<Ledger>,
     pub(super) incarnation: std::sync::OnceLock<crate::lifetime::live_actors::ActorIncarnation>,
+}
+
+/// The last holder of an actor's account goes after everything the actor owned,
+/// so nothing may be left on it: a charge that stays would, in a longer life,
+/// have ended the actor at a limit it never reached.
+#[cfg(all(debug_assertions, not(test)))]
+impl Drop for Account {
+    fn drop(&mut self) {
+        let Some(actor) = self.incarnation.get() else {
+            return;
+        };
+        let ledger = self
+            .ledger
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if ledger.cleanup.balance != Balance::Due {
+            return;
+        }
+        if ledger.live != 0 || ledger.reserved != 0 || !ledger.storage.is_empty() {
+            eprintln!(
+                "fatal: actor {} ended with {} byte(s) charged and {} reserved: {:?}",
+                actor.actor_id(),
+                ledger.live,
+                ledger.reserved,
+                ledger.storage,
+            );
+            std::process::abort();
+        }
+    }
 }
 
 /// Stable actor-incarnation identity, independent of its current worker.
@@ -150,7 +220,8 @@ impl ValueOwner {
 
     pub(super) fn check(&self, ledger: &Ledger, bytes: u64) -> Result<(), BudgetExceeded> {
         let limit = super::budget_limit::window_limit(self.0.limit, ledger.cleanup.is_open());
-        if super::budget_limit::admits(ledger.live, ledger.reserved, bytes, limit) {
+        let reserved = ledger.reserved - ledger.counted_twice();
+        if super::budget_limit::admits(ledger.live, reserved, bytes, limit) {
             Ok(())
         } else {
             Err(BudgetExceeded {
@@ -186,6 +257,19 @@ impl ValueOwner {
         self.ledger().cleanup.ended = true;
     }
 
+    /// Checked cleanup has released what the actor owned.
+    pub(crate) fn settle(&self) {
+        let balance = &mut self.ledger().cleanup.balance;
+        if *balance == Balance::Open {
+            *balance = Balance::Due;
+        }
+    }
+
+    /// A trap unwound a turn, and the values in its frames are lost.
+    pub(crate) fn lose_turn(&self) {
+        self.ledger().cleanup.balance = Balance::Lost;
+    }
+
     #[must_use]
     pub fn cleanup_reserve_open(&self) -> bool {
         self.ledger().cleanup.is_open()
@@ -204,7 +288,12 @@ impl ValueOwner {
             live: ledger.live,
             requested: u64::MAX,
         })?;
-        self.check(&ledger, bytes)?;
+        let charge = pending
+            .iter()
+            .filter(|(identity, _)| !ledger.storage.contains_key(identity))
+            .map(|(identity, acquired)| ledger.charge_of(*identity, acquired.bytes))
+            .sum();
+        self.check(&ledger, charge)?;
         insert_storage(&mut ledger, pending);
         ledger.live += bytes;
         Ok(Acquisition {
@@ -325,6 +414,11 @@ impl ValueOwner {
     }
 
     /// Reserve a replacement that retires several flat backing interests.
+    /// They leave the ledger here, with their bytes held by the reservation,
+    /// because the mutation frees them before it commits: another thread can
+    /// then build a value at the same address and move it into this account.
+    /// An abandoned change puts them back.
+    ///
     /// Each boolean permits credit for an allocation moved without a semantic
     /// copy. Credit applies once per identity and only when all its interests
     /// retire; surviving aliases and COW copies keep the old payload charged.
@@ -339,10 +433,36 @@ impl ValueOwner {
         retired: &[(ManagedStorage, bool)],
         bytes: u64,
     ) -> Result<BackingChange, BudgetExceeded> {
+        self.prepare_change(retired, bytes, false)
+    }
+
+    /// Reserve another payload size for a backing that keeps its allocation.
+    /// Its interest stays in the ledger until the commit, so its other
+    /// holders can come and go while the change waits.
+    ///
+    /// # Errors
+    /// Returns the unchanged account's budget refusal when growth will not fit.
+    /// # Panics
+    /// Panics if `storage` does not describe this owner's current backing.
+    pub(crate) fn prepare_in_place_change(
+        &self,
+        storage: ManagedStorage,
+        bytes: u64,
+    ) -> Result<BackingChange, BudgetExceeded> {
+        self.prepare_change(&[(storage, true)], bytes, true)
+    }
+
+    fn prepare_change(
+        &self,
+        retired: &[(ManagedStorage, bool)],
+        bytes: u64,
+        in_place: bool,
+    ) -> Result<BackingChange, BudgetExceeded> {
         let old: Vec<_> = retired.iter().map(|(storage, _)| *storage).collect();
         let counts = storage_counts(&old);
         let mut ledger = self.ledger();
         let mut credit = 0_u64;
+        let mut shared = Vec::new();
         for (identity, interests) in &counts {
             let held = ledger
                 .storage
@@ -350,12 +470,16 @@ impl ValueOwner {
                 .expect("unowned managed mutation");
             assert_eq!(held.bytes, interests.bytes);
             assert!(interests.references <= held.references);
-            if interests.references == held.references
-                && retired
-                    .iter()
-                    .filter(|(storage, _)| storage.identity == *identity)
-                    .all(|(_, allow_credit)| *allow_credit)
+            if interests.references != held.references {
+                continue;
+            }
+            if retired
+                .iter()
+                .filter(|(storage, _)| storage.identity == *identity)
+                .any(|(_, allow_credit)| !*allow_credit)
             {
+                shared.push((*identity, held.bytes));
+            } else {
                 credit = credit
                     .checked_add(held.bytes)
                     .expect("invalid backing credit");
@@ -363,12 +487,24 @@ impl ValueOwner {
         }
         let reserved = bytes.saturating_sub(credit);
         self.check(&ledger, reserved)?;
-        ledger.reserved += reserved;
+        let retired = if in_place {
+            shared.clear();
+            0
+        } else {
+            for storage in &shared {
+                *ledger.retiring.entry(*storage).or_default() += 1;
+            }
+            retire_interests(&mut ledger, &old)
+        };
+        ledger.reserved += reserved + retired;
         Ok(BackingChange {
             owner: self.clone(),
             old,
             bytes,
             reserved,
+            retired,
+            shared,
+            in_place,
             committed: false,
         })
     }
@@ -452,6 +588,25 @@ fn additional_bytes(ledger: &Ledger, pending: &HashMap<usize, Retention>) -> Opt
         })
 }
 
+/// End one interest for each of `storage`, and return the bytes no interest
+/// keeps any more.
+fn retire_interests(ledger: &mut Ledger, storage: &[ManagedStorage]) -> u64 {
+    let mut retired = 0;
+    for old in storage {
+        let entry = ledger
+            .storage
+            .get_mut(&old.identity)
+            .expect("lost managed backing");
+        entry.references -= 1;
+        if entry.references == 0 {
+            ledger.storage.remove(&old.identity);
+            ledger.live -= old.bytes;
+            retired += old.bytes;
+        }
+    }
+    retired
+}
+
 fn insert_storage(ledger: &mut Ledger, pending: HashMap<usize, Retention>) {
     for (identity, acquired) in pending {
         let retained = ledger.storage.entry(identity).or_insert(Retention {
@@ -473,28 +628,36 @@ pub struct BackingChange {
     old: Vec<ManagedStorage>,
     bytes: u64,
     reserved: u64,
+    /// The bytes whose last interest this change has retired.
+    retired: u64,
+    /// The part of that storage which something else may still share.
+    shared: Vec<(usize, u64)>,
+    in_place: bool,
     committed: bool,
 }
 impl BackingChange {
+    /// Give back what the change held while it was pending.
+    fn settle(&self, ledger: &mut Ledger) {
+        ledger.reserved -= self.reserved + self.retired;
+        for storage in &self.shared {
+            let changes = ledger.retiring.get_mut(storage).expect("retiring storage");
+            *changes -= 1;
+            if *changes == 0 {
+                ledger.retiring.remove(storage);
+            }
+        }
+    }
+
     /// Publish the replacement backing after the reserved mutation succeeds.
     /// # Panics
     /// Panics if its actual identity contradicts the reserved storage plan.
     pub fn commit(mut self, identity: usize) {
         let mut ledger = self.owner.ledger();
-        let mut retired = 0_u64;
-        for old in &self.old {
-            let entry = ledger
-                .storage
-                .get_mut(&old.identity)
-                .expect("lost managed backing");
-            entry.references -= 1;
-            if entry.references == 0 {
-                ledger.storage.remove(&old.identity);
-                ledger.live -= old.bytes;
-                retired += old.bytes;
-            }
+        self.settle(&mut ledger);
+        if self.in_place {
+            assert_eq!(identity, self.old[0].identity, "backing changed its place");
+            self.retired = retire_interests(&mut ledger, &self.old);
         }
-        ledger.reserved -= self.reserved;
         let new = storage_counts(&[ManagedStorage {
             identity,
             bytes: self.bytes,
@@ -503,7 +666,7 @@ impl BackingChange {
         // A reservation admitted inside a cleanup window that has closed since
         // commits within its plan even though the plain limit now refuses it.
         assert!(
-            added <= self.reserved + retired || self.owner.check(&ledger, added).is_ok(),
+            added <= self.reserved + self.retired || self.owner.check(&ledger, added).is_ok(),
             "reserved managed replacement exceeded its plan"
         );
         ledger.live += added;
@@ -514,7 +677,13 @@ impl BackingChange {
 impl Drop for BackingChange {
     fn drop(&mut self) {
         if !self.committed {
-            self.owner.ledger().reserved -= self.reserved;
+            let mut ledger = self.owner.ledger();
+            self.settle(&mut ledger);
+            if !self.in_place {
+                let old = storage_counts(&self.old);
+                ledger.live += additional_bytes(&ledger, &old).expect("restored storage");
+                insert_storage(&mut ledger, old);
+            }
         }
     }
 }

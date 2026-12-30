@@ -197,6 +197,10 @@ The optional `deferrals` dispatch input accepts JSON notes, for example:
 }
 ```
 
+For a final X.Y.0, `scripts/check-release-qualification.py` refuses unless the
+gate's macOS, Windows and FreeBSD jobs all passed; for candidates and patch
+releases it prints their results for this assessment.
+
 Notes are informational and do not change product requirements. Use qualification
 evidence to assess impact; a generic packaging failure does not establish a major
 compiler/runtime regression. Known major build/run regressions still block a
@@ -716,8 +720,9 @@ git merge-base --is-ancestor "$release_sha" origin/main
    dependencies, an executed ASan step and assembled release assets. For
    Linux x86-64 it requires a complete CI run: a push of that commit with
    every job successful, none skipped, and no Linux row in
-   `tests/expected-failures.tsv`. It prints the secondary platform results
-   for the assessment in step 1. Its last line is `qualified`, or
+   `tests/expected-failures.tsv`. For a final X.Y.0 it also requires
+   every other platform; otherwise it prints their results for the
+   assessment in step 1. Its last line is `qualified`, or
    `not qualified:` and what is missing, whatever the other platforms are
    still running.
 

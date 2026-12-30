@@ -60,6 +60,17 @@ impl DependencyAnalysisCache {
         }
     }
 
+    /// Adopt the sealed dependencies a fork added, as the most recently used.
+    pub fn retain(&mut self, fork: &Self) {
+        for seed in &fork.seeds {
+            self.seeds
+                .retain(|kept| !std::sync::Arc::ptr_eq(kept, seed) && kept.key != seed.key);
+            self.seeds.push(std::sync::Arc::clone(seed));
+        }
+        let excess = self.seeds.len().saturating_sub(MAX_CHECKPOINTS);
+        self.seeds.drain(..excess);
+    }
+
     /// Number of roots checked from a dependency checkpoint in this batch.
     #[must_use]
     pub fn reused_roots(&self) -> usize {
@@ -180,7 +191,10 @@ impl DependencyAnalysisCache {
         };
         let seed_index = self.seeds.iter().position(|seed| seed.key == key);
         let index = if let Some(index) = seed_index {
-            index
+            // The first seed is the next one evicted.
+            let used = self.seeds.remove(index);
+            self.seeds.push(used);
+            self.seeds.len() - 1
         } else {
             let mut dependency_checker = checker.fork_input_state();
             let inputs = || {

@@ -346,8 +346,8 @@ minor and the release finishes on its own branch.
 
    Don't run those two on the release commit. They would compete with the gate
    for GitHub's five macOS machines, and the gate repeats their suites there.
-   Only Clippy on macOS and Windows, the lexer and parser unit tests, and the
-   macOS leak checks run in the nightly alone. Run the others, which need only
+   Only Clippy on macOS and Windows and the macOS leak checks run in the
+   nightly alone. Run the others, which need only
    Linux machines, on the release commit:
 
    ```bash

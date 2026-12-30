@@ -97,36 +97,17 @@ pub struct HirScopeExtent {
 /// Analyze structural contracts and collect source attribution together.
 #[must_use]
 pub fn analyze_hir(module: &HirModule) -> HirAnalysis<'_> {
+    let sites = module.checked_sites.len();
     let mut verifier = Verifier {
+        origins: std::sync::Arc::clone(&module.source_origins),
         pattern_scopes: module.pattern_scopes.clone(),
+        site_spans: HashMap::with_capacity(sites),
+        site_parents: HashMap::with_capacity(sites),
+        nodes: HashSet::with_capacity(sites + module.items.len()),
+        bindings: HashMap::with_capacity((module.first_synthetic_binding.0 as usize).min(sites)),
         ..Verifier::default()
     };
     verifier.module(module);
-    for source in verifier.site_spans.values_mut() {
-        if let Some(origin) = module.source_origins.source_span(&source.span) {
-            source.span = origin.clone();
-        }
-    }
-    for (scope, extent) in &mut verifier.scope_extents {
-        let Some(parts) = verifier.scope_parts.get(scope) else {
-            continue;
-        };
-        // A block extent combines statement and tail spans. Generated machine
-        // bodies can contain many distinct synthetic spans, so the combined
-        // range is not itself an origin-map key. Project each constituent first.
-        let mut projected = parts.iter().map(|span| {
-            module
-                .source_origins
-                .source_span(span)
-                .cloned()
-                .unwrap_or_else(|| span.clone())
-        });
-        if let Some(first) = projected.next() {
-            extent.span = projected.fold(first, |range, part| {
-                range.start.min(part.start)..range.end.max(part.end)
-            });
-        }
-    }
     HirAnalysis {
         module,
         diagnostics: verifier.diagnostics,
@@ -147,7 +128,7 @@ pub fn analyze_hir(module: &HirModule) -> HirAnalysis<'_> {
 struct Verifier {
     bindings: HashMap<BindingId, Option<ScopeId>>,
     pattern_scopes: crate::HirPatternScopes,
-    sites: HashSet<SiteId>,
+    origins: std::sync::Arc<hew_types::check::SourceSpanOrigins>,
     nodes: HashSet<HirNodeId>,
     diagnostics: Vec<HirDiagnostic>,
     current_source_module: Option<String>,
@@ -157,7 +138,6 @@ struct Verifier {
     site_parents: HashMap<SiteId, Option<SiteId>>,
     current_scope: Option<ScopeId>,
     scope_extents: HashMap<ScopeId, HirScopeExtent>,
-    scope_parts: HashMap<ScopeId, Vec<Range<usize>>>,
     return_sites: HashSet<SiteId>,
     scope_exit_sites: HashSet<SiteId>,
 }
@@ -424,16 +404,33 @@ impl Verifier {
         }
         let enclosing = self.current_scope;
         self.enter_scope(block.scope, block.span.clone());
-        self.scope_parts.entry(block.scope).or_insert_with(|| {
+        self.block_body(block);
+        self.project_extent(
+            block.scope,
             block
                 .statements
                 .iter()
-                .map(|stmt| stmt.span.clone())
-                .chain(block.tail.iter().map(|expr| expr.span.clone()))
-                .collect()
-        });
-        self.block_body(block);
+                .map(|stmt| &stmt.span)
+                .chain(block.tail.iter().map(|expr| &expr.span)),
+        );
         self.current_scope = enclosing;
+    }
+
+    // Keep the lexical end for pattern continuations until the scope closes.
+    // Generated spans can have different origins, so project each part
+    // before combining them. Empty blocks keep their declared span.
+    fn project_extent<'a>(
+        &mut self,
+        scope: ScopeId,
+        spans: impl Iterator<Item = &'a Range<usize>>,
+    ) {
+        let parts = spans.map(|span| self.origins.source_span(span).unwrap_or(span).clone());
+        if let Some(extent) = parts.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end)) {
+            self.scope_extents
+                .get_mut(&scope)
+                .expect("entered scope")
+                .span = extent;
+        }
     }
 
     fn block_body(&mut self, block: &HirBlock) {
@@ -1197,14 +1194,6 @@ impl Verifier {
                     let enclosing = self.current_scope;
                     if let Some(scope) = arm.scope {
                         self.enter_scope(scope, arm.span.clone());
-                        self.scope_parts.insert(
-                            scope,
-                            arm.guard
-                                .iter()
-                                .map(|guard| guard.span.clone())
-                                .chain(std::iter::once(arm.body.span.clone()))
-                                .collect(),
-                        );
                     }
                     match &arm.predicate {
                         HirMatchArmPredicate::Literal { lit, ty } => {
@@ -1265,6 +1254,15 @@ impl Verifier {
                         self.expr(guard);
                     }
                     self.expr(&arm.body);
+                    if let Some(scope) = arm.scope {
+                        self.project_extent(
+                            scope,
+                            arm.guard
+                                .iter()
+                                .map(|guard| &guard.span)
+                                .chain(std::iter::once(&arm.body.span)),
+                        );
+                    }
                     self.current_scope = enclosing;
                 }
             }
@@ -1477,13 +1475,14 @@ impl Verifier {
     }
 
     fn site(&mut self, id: SiteId, span: Range<usize>) {
-        self.site_spans.entry(id).or_insert_with(|| HirSiteSource {
-            scope: self.current_scope,
-            span: span.clone(),
-            source_module: self.current_source_module.clone(),
-            file: self.current_source_file,
-        });
-        if !self.sites.insert(id) {
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.site_spans.entry(id) {
+            entry.insert(HirSiteSource {
+                scope: self.current_scope,
+                span: self.origins.source_span(&span).cloned().unwrap_or(span),
+                source_module: self.current_source_module.clone(),
+                file: self.current_source_file,
+            });
+        } else {
             self.diagnostics.push(self.diagnostic(
                 HirDiagnosticKind::DuplicateSiteId { id },
                 span,

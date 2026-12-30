@@ -703,7 +703,7 @@ pub(crate) fn verify(
     projections: &crate::PlacePlan,
     facts: &crate::ownership::TypeFactTable,
     shapes: &[crate::SemAggregateShape],
-    cleanup_suffixes: BTreeMap<BlockId, usize>,
+    cleanup: Cleanup,
     resources: &BTreeMap<hew_types::ResolvedTy, crate::ResourceRelease>,
     release_may_fault: &dyn Fn(&hew_types::ResolvedTy, ReleaseDisposition) -> bool,
 ) -> Analysis {
@@ -715,7 +715,7 @@ pub(crate) fn verify(
         projections,
         facts,
         shapes,
-        cleanup_suffixes,
+        cleanup,
         fault_releases(function, &lifetimes, release_may_fault),
     );
     flow.abandon_action = function.terminal_receiver.is_some()
@@ -985,11 +985,28 @@ pub(crate) fn is_plain_copy(op: &crate::SemOp) -> bool {
         (SemOpKind::LoadCopy { .. }, [copy]) if copy.own == OwnKind::None)
 }
 
+/// The same defer boundaries justify cleanup edges and drive lifetime flow.
+pub(crate) struct Cleanup {
+    pub(crate) suffixes: BTreeMap<BlockId, usize>,
+    defers: crate::defer::Plan,
+}
+
+impl Cleanup {
+    pub(crate) fn new(
+        function: &SemFunction,
+        defers: Result<crate::defer::Plan, &'static str>,
+    ) -> Self {
+        Self {
+            suffixes: cleanup_suffixes(function, defers.is_ok()),
+            defers: defers.unwrap_or_default(),
+        }
+    }
+}
+
 /// A least fixed point admits only cleanup suffixes with a finite trap exit.
 /// A cycle cannot justify itself, and an ordinary operation cannot enter the
 /// region merely because a later terminator happens to trap.
-pub(crate) fn cleanup_suffixes(function: &SemFunction) -> BTreeMap<BlockId, usize> {
-    let boundaries = crate::defer::plan(function).ok();
+fn cleanup_suffixes(function: &SemFunction, valid_boundaries: bool) -> BTreeMap<BlockId, usize> {
     let mut suffixes = BTreeMap::new();
     loop {
         let before = suffixes.len();
@@ -1020,7 +1037,7 @@ pub(crate) fn cleanup_suffixes(function: &SemFunction) -> BTreeMap<BlockId, usiz
                 }
                 SemTerminator::EnterDefer { .. }
                 | SemTerminator::FinishDefer { .. }
-                | SemTerminator::CheckedRaiseFault { .. } => boundaries.is_some(),
+                | SemTerminator::CheckedRaiseFault { .. } => valid_boundaries,
                 SemTerminator::Goto(edge) => suffixes.get(&edge.target) == Some(&0),
                 SemTerminator::RtCall { family, normal, .. } if family.is_slot_refill() => {
                     suffixes.get(&normal.target) == Some(&0)
@@ -1117,7 +1134,7 @@ impl<'a> Flow<'a> {
         projections: &'a crate::PlacePlan,
         facts: &crate::ownership::TypeFactTable,
         shapes: &[crate::SemAggregateShape],
-        cleanup_suffixes: BTreeMap<BlockId, usize>,
+        cleanup: Cleanup,
         (fault_releases, fault_release_places): (BTreeSet<crate::OpId>, BTreeSet<crate::PlaceId>),
     ) -> Self {
         let mut values = BTreeSet::new();
@@ -1143,7 +1160,7 @@ impl<'a> Flow<'a> {
         let mut linear_values = BTreeSet::new();
         let mut record = |value, own, ty: &hew_types::ResolvedTy| {
             if facts
-                .get(&hew_types::TypeInstanceKey(ty.clone()))
+                .get(ty)
                 .is_some_and(|row| row.class == hew_types::ValueClass::Linear)
             {
                 linear_values.insert(value);
@@ -1305,7 +1322,7 @@ impl<'a> Flow<'a> {
             .iter()
             .filter(|place| {
                 facts
-                    .get(&hew_types::TypeInstanceKey(place.ty.clone()))
+                    .get(&place.ty)
                     .is_some_and(|row| row.class == hew_types::ValueClass::Linear)
             })
             .map(|place| place.id)
@@ -1368,7 +1385,7 @@ impl<'a> Flow<'a> {
             .map(|place| place.id)
             .collect();
         Self {
-            defers: crate::defer::plan(function).unwrap_or_default(),
+            defers: cleanup.defers,
             fault_releases,
             fault_release_places,
             terminal_receiver: function.terminal_receiver,
@@ -1378,7 +1395,7 @@ impl<'a> Flow<'a> {
                     .find(|shape| shape.aggregate_ty == receiver.ty)?;
                 let field = shape.fields.iter().position(|field| {
                     facts
-                        .get(&hew_types::TypeInstanceKey(field.ty.clone()))
+                        .get(&field.ty)
                         .is_some_and(|row| row.class == hew_types::ValueClass::Linear)
                 })?;
                 Some((
@@ -1419,7 +1436,7 @@ impl<'a> Flow<'a> {
             local_release_places,
             linear_places,
             linear_values,
-            cleanup_suffixes,
+            cleanup_suffixes: cleanup.suffixes,
             places_by_owner: places.iter().enumerate().fold(
                 BTreeMap::<OwnerRoot, Vec<usize>>::new(),
                 |mut grouped, (index, (_, owner))| {
@@ -3465,7 +3482,7 @@ mod tests {
             .unwrap(),
             &crate::ownership::TypeFactTable::new(),
             &[],
-            super::cleanup_suffixes(function),
+            super::Cleanup::new(function, crate::defer::plan(function)),
             &std::collections::BTreeMap::new(),
             &|_, _| false,
         )
@@ -3612,7 +3629,7 @@ mod tests {
             &plan,
             facts.rows(),
             &[],
-            super::cleanup_suffixes(&body),
+            super::Cleanup::new(&body, crate::defer::plan(&body)),
             &std::collections::BTreeMap::new(),
             &|_, _| false,
         );
@@ -3874,7 +3891,7 @@ mod tests {
             &plan,
             &rows,
             &[],
-            super::cleanup_suffixes(&f),
+            super::Cleanup::new(&f, crate::defer::plan(&f)),
             &std::collections::BTreeMap::new(),
             release_may_fault,
         )

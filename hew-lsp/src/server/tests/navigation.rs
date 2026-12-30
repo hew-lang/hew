@@ -988,7 +988,7 @@ fn references_include_qualified_calls_and_methods_from_other_files() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rename_refuses_to_leave_uses_behind() {
+async fn rename_leaves_no_uses_behind() {
     check_rename_leaves_no_uses(|root| root).await;
 }
 
@@ -1066,14 +1066,16 @@ async fn check_rename_leaves_no_uses(
     };
 
     // main.hew is closed for the first requests.
-    for (at, left) in [
-        ("Box", "main.hew: line 2 also uses `Box`"),
-        ("side", "main.hew: line 2 also uses `side`"),
-        ("size", "main.hew: line 2 also uses `size`"),
-        ("show", "shapes.hew: line 4 also uses `show`"),
+    for (at, in_shapes, in_main) in [
+        ("Box", 3, 1),
+        ("side", 2, 1),
+        ("size", 1, 1),
+        ("show", 2, 0),
     ] {
-        let error = rename(&shapes_uri, shapes, at).await.unwrap_err();
-        assert!(error.message.contains(left), "{at}: {}", error.message);
+        let edit = rename(&shapes_uri, shapes, at).await.unwrap().unwrap();
+        let changes = edit.changes.unwrap();
+        assert_eq!(changes[&shapes_uri].len(), in_shapes, "{at}");
+        assert_eq!(changes.get(&main_uri).map_or(0, Vec::len), in_main, "{at}");
     }
     // The local `deep` in main.hew is another name.
     let edit = rename(&shapes_uri, shapes, "deep").await.unwrap().unwrap();
@@ -1081,13 +1083,7 @@ async fn check_rename_leaves_no_uses(
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[&shapes_uri].len(), 2);
 
-    // A use does not leave its declaration behind either.
-    let error = rename(&main_uri, main, "size").await.unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("shapes.hew: line 2 also uses `size`"),
-        "{}",
-        error.message
-    );
+    // A use takes its declaration along.
+    let edit = rename(&main_uri, main, "size").await.unwrap().unwrap();
+    assert_eq!(edit.changes.unwrap().len(), 2);
 }

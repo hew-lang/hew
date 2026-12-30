@@ -155,7 +155,7 @@ fn name_facts<'a>(
         .ids()
         .filter(|id| {
             defs.site(*id)
-                .is_some_and(|site| site.module() == defs.root_module())
+                .is_some_and(|site| site.module() == output.viewed_source())
         })
         .map(|id| defs.name(id).as_str())
         .collect();

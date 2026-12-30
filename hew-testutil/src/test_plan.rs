@@ -483,11 +483,13 @@ impl Plan {
         if self.filters.is_empty() {
             return None;
         }
-        // Statically linked WASI modules repeat, at both levels, the cases
-        // that the browser host runs as side modules. A few shards keep
-        // static linking and wasmtime covered; main runs all of them.
+        // A change to the runtime or to code generation can break any WASI
+        // program, at either level alike, so it runs them all at O2. A few
+        // shards cover the other changes; main runs everything.
+        let backend = BACKEND.iter().all(|&lane| self.runs(lane));
+        let level = if backend { "0" } else { "[02]" };
         Some(format!(
-            "({}) - {NODE_HOST} - test(/^wasi_manifest_shard_\\d*[1-9]::o[02]/)",
+            "({}) - {NODE_HOST} - test(/^wasi_manifest_shard_\\d*[1-9]::o{level}/)",
             self.selected()
         ))
     }
@@ -720,6 +722,24 @@ mod tests {
         }
         assert!(Plan::for_paths(["hew-sandbox-vm/src/vm.ts"]).runs(Lane::SandboxParity));
         assert!(Plan::for_paths(["hew-wasm-host/index.js"]).runs(Lane::WasmHost));
+    }
+
+    #[test]
+    fn runtime_changes_run_every_wasi_program_once() {
+        let sample = "test(/^wasi_manifest_shard_\\d*[1-9]::o[02]/)";
+        let one_level = "test(/^wasi_manifest_shard_\\d*[1-9]::o0/)";
+        for path in [
+            "hew-runtime/src/actor.rs",
+            "hew-codegen-rs/src/lib.rs",
+            "hew-codec/src/lib.rs",
+        ] {
+            let tests = Plan::for_paths([path]).nextest().unwrap();
+            assert!(tests.ends_with(one_level), "{path}: {tests}");
+        }
+        let tests = Plan::for_paths(["hew-types/src/check/mod.rs"])
+            .nextest()
+            .unwrap();
+        assert!(tests.ends_with(sample), "{tests}");
     }
 
     #[test]

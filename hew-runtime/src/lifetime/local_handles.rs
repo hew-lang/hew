@@ -664,13 +664,21 @@ impl SupervisorControl {
         self.pins.has_pins()
     }
 
-    /// Whether a pin is held that its runtime call releases, with an edge
-    /// when it is the last: the wait for it ends without anything else
-    /// moving. Its holder may be a thread no turn counts, such as the process
-    /// thread reading an armed restart's supervisors for a stall.
+    /// Whether a teardown parked on this closed supervisor's pins moves
+    /// again without anything else moving: a pin is held that its runtime
+    /// call releases, or the pins have drained and the last release's edge
+    /// is in flight. The holder may be a thread no turn counts, such as the
+    /// process thread reading an armed restart's supervisors for a stall.
+    ///
+    /// A drained count cannot stay true for a parked teardown: once the
+    /// supervisor closes, its count reaches zero only through a release that
+    /// then raises an edge, which takes every parked teardown off the parked
+    /// list, and a teardown that parks after the drain sampled its edges
+    /// before it looked, so it runs again at once.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn has_scoped_pins(&self) -> bool {
-        self.pins.pin_count() > self.held_pins.load(Ordering::SeqCst)
+    pub(crate) fn pins_end_by_themselves(&self) -> bool {
+        let pins = self.pins.pin_count();
+        pins == 0 || pins > self.held_pins.load(Ordering::SeqCst)
     }
 
     /// Wait until every pin is released. The last release raises an edge.
@@ -723,6 +731,11 @@ impl SupervisorPin {
 impl Drop for SupervisorPin {
     fn drop(&mut self) {
         if self.0.pins.release_pin() {
+            #[cfg(test)]
+            crate::supervisor::order_hooks::hit(
+                crate::supervisor::order_hooks::Point::PinsDrained,
+                self.0.supervisor() as usize,
+            );
             let _guard = self
                 .0
                 .drain_mutex

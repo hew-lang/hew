@@ -278,7 +278,8 @@ pub(crate) trait EdgeWaiter: Send + Sync {
 
     /// Whether what the parked work waits on ends with an edge whatever the
     /// program does: a supervisor pin that its holder drops within the
-    /// runtime call that took it. That holder is progress no turn counts.
+    /// runtime call that took it, or drained pins whose last release is
+    /// about to raise its edge. That holder is progress no turn counts.
     /// Read live at each look for a stall, with the parked list locked.
     #[cfg(not(target_arch = "wasm32"))]
     fn ends_by_itself(&self) -> bool {

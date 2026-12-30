@@ -539,7 +539,7 @@ enum PinHold {
 #[test]
 fn a_pin_held_for_a_call_across_the_nested_teardown_leaves_the_program_moving() {
     assert!(
-        pin_held_across_the_nested_teardown(PinHold::Call),
+        pin_held_across_the_nested_teardown(PinHold::Call).while_held,
         "a teardown waiting for a pin its call releases is not a stall"
     );
 }
@@ -547,16 +547,44 @@ fn a_pin_held_for_a_call_across_the_nested_teardown_leaves_the_program_moving() 
 #[test]
 fn a_pin_held_past_its_call_across_the_nested_teardown_can_stall_the_program() {
     assert!(
-        !pin_held_across_the_nested_teardown(PinHold::PastTheCall),
+        !pin_held_across_the_nested_teardown(PinHold::PastTheCall).while_held,
         "only program work releases a pin held past its call"
     );
 }
 
+#[test]
+fn a_teardown_whose_pin_for_a_call_drained_moves_before_the_edge_is_raised() {
+    assert!(
+        pin_held_across_the_nested_teardown(PinHold::Call).drained,
+        "the drained pins' edge is still to come"
+    );
+}
+
+#[test]
+fn a_teardown_whose_pin_held_past_its_call_drained_moves_before_the_edge_is_raised() {
+    assert!(
+        pin_held_across_the_nested_teardown(PinHold::PastTheCall).drained,
+        "the drained pins' edge is still to come"
+    );
+}
+
+/// Whether the program could progress with every worker asleep on
+/// `Branch`'s teardown.
+struct Moving {
+    /// While the pin is held.
+    while_held: bool,
+    /// Once its release drained `Branch`'s pins, before it raised the edge.
+    drained: bool,
+}
+
 /// Run the escalation with a pin on `Branch` held across the teardown that
 /// the escalation's restart begins, and report whether the program can still
-/// progress once every worker sleeps on that teardown.
-fn pin_held_across_the_nested_teardown(hold: PinHold) -> bool {
+/// progress once every worker sleeps on that teardown: while the pin is held,
+/// and once its release has drained `Branch`'s pins and not yet raised the
+/// edge that says so.
+fn pin_held_across_the_nested_teardown(hold: PinHold) -> Moving {
     let _rt = crate::runtime_test_guard();
+    let _hooks = order::Reset::install();
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
     crate::exit_status::reset_process_exit_status();
     *BUILT.lock_or_recover() = [const { Vec::new() }; 5];
@@ -581,6 +609,7 @@ fn pin_held_across_the_nested_teardown(hold: PinHold) -> bool {
         let branch =
             local_handles::current_supervisor_control_for_raw(latest(BRANCH), pin.supervisor())
                 .expect("Branch has a control");
+        let branch_sup = pin.supervisor() as usize;
         let (call, past_the_call) = match hold {
             PinHold::Call => (Some(pin), None),
             PinHold::PastTheCall => (None, Some(pin.hold())),
@@ -601,8 +630,13 @@ fn pin_held_across_the_nested_teardown(hold: PinHold) -> bool {
 
         // Every worker sleeps and the restart waits on `Branch`'s teardown,
         // which waits on the pin. Dropping it is what moves the program next.
-        let moving = crate::shutdown::can_progress();
-        drop((call, past_the_call));
+        let while_held = crate::shutdown::can_progress();
+        order::hold(Point::PinsDrained, branch_sup);
+        let release = std::thread::spawn(move || drop((call, past_the_call)));
+        order::wait_held(Point::PinsDrained);
+        let drained = crate::shutdown::can_progress();
+        order::release(Point::PinsDrained);
+        release.join().expect("the release raises its edge");
 
         wait_for("rebuilt tree", || {
             built(BRANCH) == 2 && built(LEAF) == 3 && is_idle(rest) && group_stops(rest).is_none()
@@ -610,7 +644,10 @@ fn pin_held_across_the_nested_teardown(hold: PinHold) -> bool {
         assert_eq!(built(BEFORE), 1, "rest_for_one keeps the earlier sibling");
         assert_eq!((built(AFTER), built(LAST)), (2, 2));
         hew_supervisor_stop(rest);
-        moving
+        Moving {
+            while_held,
+            drained,
+        }
     };
     crate::supervisor::lifecycle::tests::wait_for_published_stops();
     let all_built = built(BEFORE) + built(LEAF) + built(AFTER) + built(LAST);

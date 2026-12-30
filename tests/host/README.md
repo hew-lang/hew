@@ -144,8 +144,8 @@ the supported LLVM installation; macOS requires the normal Apple development
 tools. The client links the compiler's matching `libhew.a` or `hew.lib`.
 
 For Linux safety evidence, run `make test-host-safety`. It builds the compiler
-and runtime with the existing `core-safety-build` target. This instruments the
-generated Hew object and C/C++ client as well as the Rust archive, and enables
+and the instrumented runtime with the `core-safety-build` target. This instruments
+the generated Hew object and C/C++ client as well as the Rust archive, and enables
 unsuppressed ASan/LSan for the C/C++ clients. The Python shared-library consumer
 runs in the ordinary host target. Ordinary host-client success is not sanitizer evidence.
 The Linux async client waits on wake callbacks to cancel pending work, checks

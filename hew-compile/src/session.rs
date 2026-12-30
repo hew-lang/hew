@@ -184,6 +184,7 @@ impl Session {
         program: &hew_parser::ast::Program,
         tco: &hew_types::TypeCheckOutput,
     ) -> Result<hew_hir::HirModule, SessionError> {
+        let _phase = hew_types::timing::Phase::start("HIR lowering");
         let mut lowered =
             hew_hir::lower_program(program, tco, &hew_hir::ResolutionCtx, self.target.hir_arch);
         if !lowered.diagnostics.is_empty() {
@@ -283,7 +284,10 @@ impl Session {
         tco: &hew_types::TypeCheckOutput,
         roots: &[hew_types::DefId],
     ) -> Result<SessionOutput, SessionError> {
-        self.lower_analyzed_hir(hew_hir::analyze_hir(module), tco, roots)
+        let phase = hew_types::timing::Phase::start("HIR verification");
+        let analysis = hew_hir::analyze_hir(module);
+        drop(phase);
+        self.lower_analyzed_hir(analysis, tco, roots)
     }
 
     /// Reuse structural and source facts for an unchanged HIR module.
@@ -302,29 +306,37 @@ impl Session {
         }
         let mut roots = roots.to_vec();
         roots.extend(tco.c_abi.exports.keys().copied());
-        let sir =
-            hew_sir::lower_analyzed_module_with_roots(analysis, tco, &roots).map_err(|errors| {
-                let Some(error) = errors.into_iter().next() else {
-                    return SessionError::Lowering {
-                        callable: None,
-                        error: hew_sir::SirLoweringError::Internal(
-                            "root selection failed without reporting a cause".into(),
-                        ),
-                        site: None,
-                    };
-                };
-                SessionError::Lowering {
+        let phase = hew_types::timing::Phase::start("SIR lowering");
+        let sir = hew_sir::lower_for_verification(analysis, tco, &roots).map_err(|errors| {
+            let Some(error) = errors.into_iter().next() else {
+                return SessionError::Lowering {
                     callable: None,
-                    error: error.reason.with_context(&format!(
-                        "SIR root `{}`",
-                        module.defs.path(error.declaration)
-                    )),
+                    error: hew_sir::SirLoweringError::Internal(
+                        "root selection failed without reporting a cause".into(),
+                    ),
                     site: None,
-                }
-            })?;
-        require_complete_semantics(&sir, module.entry_exit_plan.is_some(), &module.defs)?;
-        let mut sir =
-            hew_sir::VerifiedModule::new(sir).map_err(SessionError::from_semantic_diagnostics)?;
+                };
+            };
+            SessionError::Lowering {
+                callable: None,
+                error: error.reason.with_context(&format!(
+                    "SIR root `{}`",
+                    module.defs.path(error.declaration)
+                )),
+                site: None,
+            }
+        })?;
+        require_complete_semantics(
+            sir.lowered(),
+            module.entry_exit_plan.is_some(),
+            &module.defs,
+        )?;
+        drop(phase);
+        let phase = hew_types::timing::Phase::start("SIR verification");
+        let mut sir = sir
+            .verify()
+            .map_err(SessionError::from_semantic_diagnostics)?;
+        drop(phase);
         let semantic = &sir.lowered().module;
         if semantic.test_entries.len() != module.test_entry_plans.len()
             || semantic
@@ -369,6 +381,7 @@ impl Session {
         compiled_roots.sort_unstable();
         compiled_roots.dedup();
         if self.checks == CheckSet::Build {
+            let _phase = hew_types::timing::Phase::start("SIR optimization");
             sir = sir
                 .optimize()
                 .map_err(SessionError::from_semantic_diagnostics)?;

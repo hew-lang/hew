@@ -249,7 +249,7 @@ impl PhysicalTarget {
 
     #[must_use]
     pub fn layout(&self, ty: &ResolvedTy) -> Option<&PhysicalLayout> {
-        self.layouts.get(&TypeInstanceKey(ty.clone()))
+        self.layouts.get(ty)
     }
 
     /// The one layout row for `ty`, failing closed when the target never
@@ -276,7 +276,7 @@ impl PhysicalTarget {
 
     #[must_use]
     pub fn environment_layout(&self, ty: &ResolvedTy) -> Option<&PhysicalLayout> {
-        self.environment_layouts.get(&TypeInstanceKey(ty.clone()))
+        self.environment_layouts.get(ty)
     }
 
     pub fn insert_variant_layout(&mut self, layout: PhysicalVariantLayout) {
@@ -286,7 +286,7 @@ impl PhysicalTarget {
 
     #[must_use]
     pub fn variant_layout(&self, ty: &ResolvedTy) -> Option<&PhysicalVariantLayout> {
-        self.variant_layouts.get(&TypeInstanceKey(ty.clone()))
+        self.variant_layouts.get(ty)
     }
 }
 

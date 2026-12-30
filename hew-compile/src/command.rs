@@ -1,0 +1,317 @@
+//! One command's own arguments, output and exit status.
+//!
+//! Most `hew` processes run one command and print straight to their standard
+//! streams. A process that runs many at once gives each a [`run`] of its own,
+//! which keeps what the command prints and turns an exit into its result.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::ffi::OsString;
+use std::fmt;
+use std::io::Write as _;
+use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// What a contained command was started with.
+#[derive(Debug, Clone, Default)]
+pub struct Invocation {
+    /// The arguments after the program's name.
+    pub args: Vec<OsString>,
+    /// Whether the command reports its own failures as JSON.
+    pub json: bool,
+    /// Whether what it prints may use the terminal's colours.
+    pub colour: bool,
+}
+
+/// How a contained command ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Output {
+    pub exit: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Where a contained command prints. It keeps the text until it goes live.
+#[derive(Debug, Clone, Default)]
+pub struct Console(Arc<Mutex<Printed>>);
+
+#[derive(Debug, Default)]
+struct Printed {
+    stdout: String,
+    stderr: String,
+    live: bool,
+}
+
+impl Console {
+    fn printed(&self) -> MutexGuard<'_, Printed> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Print what the command has printed so far on the process's streams, and
+    /// everything after it at once.
+    ///
+    /// # Panics
+    ///
+    /// As `print!` does, when a stream cannot be written.
+    pub fn go_live(&self) {
+        let mut printed = self.printed();
+        printed.live = true;
+        let (stdout, stderr) = printed.take();
+        print_out(format_args!("{stdout}"));
+        print_err(format_args!("{stderr}"));
+    }
+
+    /// The text kept for standard output and standard error.
+    #[must_use]
+    pub fn take(&self) -> (String, String) {
+        self.printed().take()
+    }
+
+    fn write_out(&self, text: fmt::Arguments<'_>) {
+        let mut printed = self.printed();
+        if printed.live {
+            print_out(text);
+        } else {
+            let _ = fmt::Write::write_fmt(&mut printed.stdout, text);
+        }
+    }
+
+    fn write_err(&self, text: fmt::Arguments<'_>) {
+        let mut printed = self.printed();
+        if printed.live {
+            print_err(text);
+        } else {
+            let _ = fmt::Write::write_fmt(&mut printed.stderr, text);
+        }
+    }
+}
+
+impl Printed {
+    fn take(&mut self) -> (String, String) {
+        (
+            std::mem::take(&mut self.stdout),
+            std::mem::take(&mut self.stderr),
+        )
+    }
+}
+
+fn print_out(text: fmt::Arguments<'_>) {
+    std::io::stdout()
+        .write_fmt(text)
+        .expect("failed printing to stdout");
+}
+
+fn print_err(text: fmt::Arguments<'_>) {
+    std::io::stderr()
+        .write_fmt(text)
+        .expect("failed printing to stderr");
+}
+
+struct Current {
+    invocation: Invocation,
+    console: Console,
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Current>> = const { RefCell::new(None) };
+}
+
+/// The unwinding payload of [`exit`] in a contained command.
+struct Exit(i32);
+
+/// Restores the enclosing command, if any, also when the work panics.
+struct Restore(Option<Current>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        CURRENT.set(self.0.take());
+    }
+}
+
+/// Run `work` as a command of its own on this thread and keep its output.
+/// See [`run_on`].
+///
+/// # Errors
+///
+/// Returns the payload of a panic. What the command was doing is then in an
+/// unknown state, so its output is not worth keeping.
+pub fn run(
+    invocation: Invocation,
+    work: impl FnOnce() -> i32,
+) -> Result<Output, Box<dyn Any + Send>> {
+    let console = Console::default();
+    let exit = run_on(&console, invocation, work)?;
+    let (stdout, stderr) = console.take();
+    Ok(Output {
+        exit,
+        stdout,
+        stderr,
+    })
+}
+
+/// Run `work` as a command of its own on this thread and return its exit
+/// status. What it prints through this module goes to `console`, its
+/// presentation paths and its type variables are its own, and [`exit`] ends
+/// the command, not the process.
+///
+/// # Errors
+///
+/// Returns the payload of a panic.
+pub fn run_on(
+    console: &Console,
+    invocation: Invocation,
+    work: impl FnOnce() -> i32,
+) -> Result<i32, Box<dyn Any + Send>> {
+    let _restore = Restore(CURRENT.replace(Some(Current {
+        invocation,
+        console: console.clone(),
+    })));
+    let _paths = crate::SourcePathPolicy::default().enter();
+    let _variables = hew_types::ty::TypeVarScope::enter();
+    let _busy = hew_sir::compiling();
+    // Everything the closure can reach is dropped or replaced with the scopes
+    // above, and a caller that sees a panic discards the command.
+    std::panic::catch_unwind(AssertUnwindSafe(work))
+        .or_else(|payload| payload.downcast::<Exit>().map(|exit| exit.0))
+}
+
+/// Whether this thread runs a contained command.
+#[must_use]
+pub fn contained() -> bool {
+    CURRENT.with_borrow(Option::is_some)
+}
+
+/// The arguments after the program's name.
+#[must_use]
+pub fn args() -> Vec<OsString> {
+    CURRENT
+        .with_borrow(|current| {
+            current
+                .as_ref()
+                .map(|current| current.invocation.args.clone())
+        })
+        .unwrap_or_else(|| std::env::args_os().skip(1).collect())
+}
+
+/// Whether a contained command reports its failures as JSON; `None` outside
+/// one.
+#[must_use]
+pub fn json() -> Option<bool> {
+    CURRENT.with_borrow(|current| current.as_ref().map(|current| current.invocation.json))
+}
+
+/// Whether a contained command may use colours; `None` outside one.
+#[must_use]
+pub fn colour() -> Option<bool> {
+    CURRENT.with_borrow(|current| current.as_ref().map(|current| current.invocation.colour))
+}
+
+/// End the command: the process, or only the contained command.
+pub fn exit(code: i32) -> ! {
+    if contained() {
+        std::panic::resume_unwind(Box::new(Exit(code)));
+    }
+    std::process::exit(code)
+}
+
+fn console() -> Option<Console> {
+    CURRENT.with_borrow(|current| current.as_ref().map(|current| current.console.clone()))
+}
+
+/// Write to the command's standard output.
+///
+/// # Panics
+///
+/// As `print!` does, when the process's standard output cannot be written.
+pub fn write_out(text: fmt::Arguments<'_>) {
+    match console() {
+        Some(console) => console.write_out(text),
+        None => print_out(text),
+    }
+}
+
+/// Write to the command's standard error.
+///
+/// # Panics
+///
+/// As `eprint!` does, when the process's standard error cannot be written.
+pub fn write_err(text: fmt::Arguments<'_>) {
+    match console() {
+        Some(console) => console.write_err(text),
+        None => print_err(text),
+    }
+}
+
+/// `print!` for the command that runs on this thread.
+#[macro_export]
+macro_rules! out {
+    ($($arg:tt)*) => { $crate::command::write_out(::std::format_args!($($arg)*)) };
+}
+
+/// `println!` for the command that runs on this thread.
+#[macro_export]
+macro_rules! outln {
+    () => { $crate::out!("\n") };
+    ($($arg:tt)*) => {
+        $crate::command::write_out(::std::format_args!("{}\n", ::std::format_args!($($arg)*)))
+    };
+}
+
+/// `eprint!` for the command that runs on this thread.
+#[macro_export]
+macro_rules! err {
+    ($($arg:tt)*) => { $crate::command::write_err(::std::format_args!($($arg)*)) };
+}
+
+/// `eprintln!` for the command that runs on this thread.
+#[macro_export]
+macro_rules! errln {
+    () => { $crate::err!("\n") };
+    ($($arg:tt)*) => {
+        $crate::command::write_err(::std::format_args!("{}\n", ::std::format_args!($($arg)*)))
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_contained_command_keeps_its_output_arguments_and_exit() {
+        let invocation = Invocation {
+            args: vec!["check".into()],
+            json: true,
+            colour: false,
+        };
+        let output = run(invocation, || {
+            assert_eq!(args(), ["check"]);
+            assert_eq!(json(), Some(true));
+            crate::outln!("one {}", 1);
+            let inner = run(Invocation::default(), || {
+                crate::errln!("inner");
+                exit(3)
+            });
+            assert_eq!(inner.unwrap().stderr, "inner\n");
+            crate::err!("two");
+            exit(4)
+        })
+        .unwrap();
+        assert_eq!(
+            output,
+            Output {
+                exit: 4,
+                stdout: "one 1\n".into(),
+                stderr: "two".into()
+            }
+        );
+        assert!(!contained());
+    }
+
+    #[test]
+    fn a_panic_ends_only_its_command() {
+        let ended = run(Invocation::default(), || std::panic::panic_any("broken"));
+        assert_eq!(ended.unwrap_err().downcast_ref(), Some(&"broken"));
+        assert!(!contained());
+        assert_eq!(run(Invocation::default(), || 0).unwrap().exit, 0);
+    }
+}

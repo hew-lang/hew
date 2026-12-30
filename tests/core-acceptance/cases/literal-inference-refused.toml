@@ -47,32 +47,32 @@ line = 99
 column = 24
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_LITERAL_OUT_OF_RANGE"
 line = 29
 column = 31
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_LITERAL_OUT_OF_RANGE"
 line = 35
 column = 17
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_LITERAL_OUT_OF_RANGE"
 line = 40
 column = 17
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_LITERAL_OUT_OF_RANGE"
 line = 45
 column = 16
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_LITERAL_OUT_OF_RANGE"
 line = 91
 column = 13
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_LITERAL_OUT_OF_RANGE"
 line = 97
 column = 18
 

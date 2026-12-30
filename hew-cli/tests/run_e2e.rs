@@ -1561,7 +1561,7 @@ fn check_closure_ownership_rejects_fail_closed() {
     let cases: &[(&str, &[&str], &[&str])] = &[
         (
             "tests/vertical-slice/reject/vec_of_record_with_fn_field.hew",
-            &["the element type contains a function value"],
+            &["E_COLLECTION_ELEMENT"],
             &[],
         ),
         (

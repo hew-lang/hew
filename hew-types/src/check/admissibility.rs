@@ -745,11 +745,11 @@ impl Checker {
                 .cloned()
                 .unwrap_or(0..0);
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::CheckerInvariant,
                 &span,
                 format!(
                     "type `{name}` is registered as an opaque handle but also declares \
-                     fields; remove the fields or remove the handle registration"
+                     fields; report this conflicting registration to the compiler maintainers"
                 ),
             );
             type_defs.remove(id);
@@ -1127,7 +1127,7 @@ impl Checker {
                 ty.user_facing()
             );
             if !self.errors.iter().any(|error| error.message == message) {
-                self.report_error(TypeErrorKind::InvalidOperation, span, message);
+                self.report_error(TypeErrorKind::LinearElementRelease, span, message);
             }
             return false;
         }
@@ -1235,6 +1235,11 @@ impl Checker {
     /// abstract parameter is substituted before the element ABI is chosen, so
     /// it refuses nothing here.
     pub(super) fn element_admission_refusal(&self, ty: &Ty) -> Option<(TypeErrorKind, String)> {
+        // A failed type lookup already has a diagnostic. Its placeholder
+        // has no declaration and must never look like a broken class table.
+        if ty.contains_error() {
+            return None;
+        }
         match self.element_value_facts(ty) {
             Ok(_) | Err(ClassError::TypeParam { .. }) => None,
             // A declaration with no finite member walk is the class rule's own
@@ -1242,9 +1247,22 @@ impl Checker {
             // declaration produces one named refusal.
             Err(error @ ClassError::RecursiveInstantiation { .. }) => Some((
                 TypeErrorKind::ClassRecursion,
-                format!("E_LIMIT_CLASS_RECURSION: {error}"),
+                format!("{error}; break the cycle by keeping the recursive type arguments fixed"),
             )),
-            Err(error) => Some((TypeErrorKind::InvalidOperation, error.to_string())),
+            Err(error @ ClassError::UnknownDeclaration { .. }) if ty.has_inference_var() => Some((
+                TypeErrorKind::InferenceFailed,
+                format!("{error}; specify the element type"),
+            )),
+            // Stream annotations can name a trait or an internal carrier.
+            // Neither describes a value the stream can yield.
+            Err(error @ (ClassError::NotAValueType { .. } | ClassError::UnknownDeclaration { .. })) => Some((
+                TypeErrorKind::CollectionElement,
+                format!("{error}; specify the concrete type of the values stored or yielded"),
+            )),
+            Err(error @ (ClassError::CallableCloneConflict | ClassError::ImplConditionUnmet { .. })) => Some((
+                TypeErrorKind::CheckerInvariant,
+                format!("{error}; report this inconsistent element classification to the compiler maintainers"),
+            )),
         }
     }
 
@@ -1335,10 +1353,10 @@ impl Checker {
             .clone()
             .map_or_else(String::new, |name| format!(" of `{name}`"));
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::ElementNoCopy,
             span,
             format!(
-                "E_ELEMENT_NO_COPY: `{operation}` needs a copy of `{param}`, but `{param}` has \
+                "`{operation}` needs a copy of `{param}`, but `{param}` has \
                  no `Clone` bound, so not every instantiation{owner} can supply one; declare \
                  `{param}: Clone`"
             ),
@@ -1416,10 +1434,10 @@ impl Checker {
         }
         let blocker = blocker.concrete_text();
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::ElementNoCopy,
             span,
             format!(
-                "E_ELEMENT_NO_COPY: `Vec<{}>` cannot be range-sliced: a slice copies each \
+                "`Vec<{}>` cannot be range-sliced: a slice copies each \
                  element into an independent `Vec`, but {blocker} has no copy operation; use \
                  an owning removal such as `pop()` to move the elements out instead",
                 resolved.user_facing()
@@ -1446,10 +1464,10 @@ impl Checker {
         }
         let blocker = blocker.concrete_text();
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::ElementNoCopy,
             span,
             format!(
-                "E_ELEMENT_NO_COPY: `Vec<{}>` cannot `append`: it copies each element of its \
+                "`Vec<{}>` cannot `append`: it copies each element of its \
                  argument and leaves the argument its own, but {blocker} has no copy \
                  operation; move the elements with `for item in other.into_iter() {{ \
                  xs.push(item); }}` instead",
@@ -1489,10 +1507,10 @@ impl Checker {
         }
         let blocker = blocker.concrete_text();
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::ElementNoCopy,
             span,
             format!(
-                "E_ELEMENT_NO_COPY: `Vec<{}>` cannot be read with `get`: `get` copies the \
+                "`Vec<{}>` cannot be read with `get`: `get` copies the \
                  element out and leaves the vector's own in place, but {blocker} has no copy \
                  operation; use an owning removal such as `pop()` or `remove(i)`, or consuming \
                  iteration, to move the element out instead",
@@ -1563,18 +1581,18 @@ impl Checker {
             let blocker = blocker.concrete_text();
             let message = match collection {
                 BuiltinType::HashMap => format!(
-                    "E_ELEMENT_NO_COPY: `{operation}` copies each value out of the map, but \
+                    "`{operation}` copies each value out of the map, but \
                      the value type {blocker} has no copy operation; read it with `get(k)`, \
                      which borrows, or move it out with `remove(k)`"
                 ),
                 BuiltinType::HashSet => format!(
-                    "E_ELEMENT_NO_COPY: `{operation}` copies each element out of the set, but \
+                    "`{operation}` copies each element out of the set, but \
                      the element type {blocker} has no copy operation; move the set instead \
                      of copying its elements"
                 ),
                 _ => unreachable!("copy projection admission names a map or set"),
             };
-            self.report_error(TypeErrorKind::InvalidOperation, span, message);
+            self.report_error(TypeErrorKind::ElementNoCopy, span, message);
             return false;
         }
         true
@@ -1633,14 +1651,14 @@ impl Checker {
             return true;
         }
         let message = format!(
-            "`HashMap<_, {}>` is not supported: a callable value has no map ingress; \
+            "`HashMap<_, {}>` is not supported: a map cannot store a function directly; \
              store it in a record field or a `Vec` instead",
             val_ty.user_facing()
         );
         // The same annotation is admitted from both the declaration and the
         // operation that reads it; one diagnostic answers both.
         if !self.errors.iter().any(|error| error.message == message) {
-            self.report_error(TypeErrorKind::InvalidOperation, span, message);
+            self.report_error(TypeErrorKind::CollectionElement, span, message);
         }
         false
     }
@@ -1838,12 +1856,12 @@ impl Checker {
         // A direct Vec<fn(...)> element is the supported boxed-pair class.
         if resolved.callable_signature().is_none() && self.vec_element_contains_fn_value(resolved) {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::CollectionElement,
                 span,
                 format!(
                     "`Vec<{}>` is not supported: the element type contains a function \
                          value, and each closure environment has a sole owner — store \
-                         the functions directly in a Vec<fn(...)> instead",
+                         the functions directly in a vector instead",
                     resolved.user_facing()
                 ),
             );
@@ -2138,12 +2156,11 @@ impl Checker {
             matches!(&resolved, Ty::Var(_)) || Self::bare_param(&resolved).is_some();
         if unresolved_generic {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::RcPayload,
                 span,
                 format!(
-                    "`Rc<{}>` is not currently supported; Rc only accepts Copy payloads \
-                     or concrete payloads with a proven aggregate clone/drop strategy; \
-                     unresolved generic payloads fail closed",
+                    "`Rc<{}>` needs a concrete payload type; construct the handle after \
+                     choosing a Copy type or a type with known clone and drop operations",
                     resolved.user_facing()
                 ),
             );
@@ -2154,13 +2171,12 @@ impl Checker {
         }
 
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::RcPayload,
             span,
             format!(
                 "`Rc<{}>` is not supported because its payload has no complete \
-                 aggregate clone/drop strategy; use Copy values, strings, bytes, \
-                 Rc/Weak handles, supported collections, tuples, arrays, records, \
-                 or enums, and move opaque or affine resources outside the payload",
+                 aggregate clone/drop strategy; keep linear values and opaque handles \
+                 outside the payload and store a copyable identifier instead",
                 resolved.user_facing()
             ),
         );
@@ -3133,12 +3149,12 @@ mod tests {
         let overlap_errors: Vec<_> = checker
             .errors
             .iter()
-            .filter(|e| e.kind == TypeErrorKind::InvalidOperation)
+            .filter(|e| e.kind == TypeErrorKind::CheckerInvariant)
             .collect();
         assert_eq!(
             overlap_errors.len(),
             1,
-            "exactly one InvalidOperation error must be emitted for the overlap: {:?}",
+            "exactly one CheckerInvariant error must be emitted for the overlap: {:?}",
             checker.errors
         );
         assert!(
@@ -3274,11 +3290,11 @@ mod tests {
             "qualified handle-type key with fields must be pruned from type_defs"
         );
 
-        // Exactly one InvalidOperation diagnostic must be reported.
+        // Exactly one CheckerInvariant diagnostic must be reported.
         let overlap_errors: Vec<_> = checker
             .errors
             .iter()
-            .filter(|e| e.kind == TypeErrorKind::InvalidOperation)
+            .filter(|e| e.kind == TypeErrorKind::CheckerInvariant)
             .collect();
         assert_eq!(
             overlap_errors.len(),

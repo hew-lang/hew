@@ -313,7 +313,7 @@ impl Cycle {
             ));
         } else {
             self.selection
-                .error(checker, TypeErrorKind::InvalidOperation, message.to_owned());
+                .error(checker, TypeErrorKind::InferenceFailed, message.to_owned());
         }
     }
 }

@@ -1,6 +1,6 @@
 // A linear type as a `HashSet` element.
 // Rule: unmodelled: HashSet
-// Refused: InvalidOperation
+// Refused: E_OWN_ELEMENT_RELEASE
 
 #[linear]
 type Txn {

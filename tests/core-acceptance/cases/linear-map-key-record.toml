@@ -8,6 +8,6 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_OWN_ELEMENT_RELEASE"
 line = 21
 column = 12

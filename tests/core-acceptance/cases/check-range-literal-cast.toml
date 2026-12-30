@@ -14,6 +14,6 @@ column = 17
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_LITERAL_OUT_OF_RANGE"
 line = 5
 column = 27

@@ -788,9 +788,10 @@ impl Checker {
                     args,
                 } if args.is_empty() => {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::CheckerInvariant,
                         &iterable.1,
-                        "`for` over a Vec requires a resolved element type".to_string(),
+                        "`for` reached a Vec without an element type; report this compiler bug"
+                            .to_string(),
                     );
                     return Some(Ty::Error);
                 }
@@ -880,9 +881,9 @@ impl Checker {
         self.mark_body_suspends("stream iteration", &iterable.1);
         let Some(inner) = args.first() else {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::InferenceFailed,
                 &iterable.1,
-                "`for` over a stream requires a resolved element type".to_string(),
+                "`for` over a stream requires a resolved element type; specify the type yielded by the stream".to_string(),
             );
             return Ty::Error;
         };
@@ -901,9 +902,9 @@ impl Checker {
             let resolved_inner = self.subst.resolve(inner);
             if resolved_inner.has_inference_var() {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::InferenceFailed,
                     &iterable.1,
-                    "`for` over a generator receive fn requires a resolved element type"
+                    "`for` over a generator receive fn requires a resolved element type; declare the yielded type"
                         .to_string(),
                 );
                 return Ty::Error;
@@ -1720,11 +1721,11 @@ impl Checker {
                     if resolved.as_option().is_none() && !matches!(resolved, Ty::Var(_) | Ty::Error)
                     {
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::Mismatch { expected: "Option".into(), actual: resolved.user_facing().to_string() },
                             &pattern.1,
                             format!(
                                 "a required binding with `else` requires Option, found \
-                                 `{}`; handle Result errors explicitly",
+                                 `{}`; remove `else` for a plain value or match a Result explicitly",
                                 resolved.user_facing()
                             ),
                         );
@@ -2227,13 +2228,12 @@ impl Checker {
                                 .is_some_and(|td| td.kind == TypeDefKind::Record)
                         {
                             self.report_error(
-                                TypeErrorKind::InvalidOperation,
+                                TypeErrorKind::MutabilityError,
                                 span,
                                 format!(
                                     "cannot assign to field `{field}` of record `{name}` through \
-                                    an immutable binding; declare the binding mutable or use \
-                                    functional update syntax `{name} {{ {field}: <value>, ..old }}` \
-                                    instead",
+                                    an immutable binding; declare it with `var`, or build a new \
+                                    value with `{name} {{ {field}: <value>, ..old }}`",
                                     field = field.0
                                 ),
                             );

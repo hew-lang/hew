@@ -142,8 +142,8 @@ fn checked_extern_function_values_execute_through_ordinary_callables() {
 fn unavailable_constant_and_structural_forms_fail_before_artifact_emission() {
     let dir = support::tempdir();
     for (name, source, detail) in [
-        ("open-range", "fn main() { let values = ..4; }", "an open range requires an indexed receiver"),
-        ("enum-update", "enum Choice { Data { value: i64; } Empty; } fn main() { let base: Choice = .Data { value: 1 }; let value: Choice = .Data { value: 2, ..base }; }", "enum variant constructors do not support record update syntax"),
+        ("open-range", "fn main() { let values = ..4; }", "E_OPEN_RANGE"),
+        ("enum-update", "enum Choice { Data { value: i64; } Empty; } fn main() { let base: Choice = .Data { value: 1 }; let value: Choice = .Data { value: 2, ..base }; }", "E_PATH_KIND_MISMATCH"),
         ("runtime-constant", "fn number() -> i64 { 3 } const VALUE: i64 = number(); fn main() {}", "constant initializer contains an ordinary function call"),
         ("legacy-supervisor", "fn main() { supervisor_stop(0); }", "supervisor_stop` was replaced"),
         ("legacy-child", "fn main() { let get: fn(i64, i64) -> i64 = supervisor_child; }", "supervisor_child` was replaced"),

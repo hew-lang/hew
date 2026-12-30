@@ -1,6 +1,6 @@
 # E_ELEMENT_NO_COPY
 
-An element was copied out of a collection whose element type cannot be copied.
+A collection operation needs a copy of an element that cannot be copied.
 
 `append` copies each element of its argument. A resource type has exactly
 one owner, so it has no copy. A plain trait object also has one owner.
@@ -25,7 +25,9 @@ fn main() {
 ## How to fix
 
 Move the element out with an owning operation such as `pop()` or `remove(i)`,
-or iterate the collection by value.
+or iterate the collection by value. For an array repeat, build each
+element separately. If a generic operation needs copies, declare a `Clone`
+bound on its element type.
 
 ```hew
 #[resource]

@@ -32,19 +32,19 @@ column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_PATH_KIND_MISMATCH"
 line = 58
 column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_PATH_KIND_MISMATCH"
 line = 65
 column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_PATH_KIND_MISMATCH"
 line = 72
 column = 9
 

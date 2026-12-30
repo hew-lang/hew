@@ -2814,10 +2814,7 @@ fn main() {
 ";
     let tco = check_source(source);
     assert!(
-        tco.errors.iter().any(|e| {
-            e.kind == TypeErrorKind::InvalidOperation
-                && e.message.contains("cannot include explicit type arguments")
-        }),
+        tco.errors.iter().any(|e| e.kind == TypeErrorKind::PathKindMismatch),
         "explicit type args on enum variant struct form in check_against should produce an error, got: {:?}",
         tco.errors
     );
@@ -4870,7 +4867,7 @@ fn contextual_generic_results_check_literal_arguments_at_the_selected_width() {
             output
                 .errors
                 .iter()
-                .any(|error| error.kind == TypeErrorKind::InvalidOperation),
+                .any(|error| error.kind == TypeErrorKind::LiteralOutOfRange),
             "{:?}",
             output.errors
         );

@@ -343,6 +343,8 @@ pub(crate) enum Command {
     EndNode {
         node: NodeId,
         request: Request,
+        /// It gave up, which observers of the supervisor hear as a crash.
+        failed: bool,
     },
     Build {
         recovery: RecoveryId,
@@ -856,7 +858,12 @@ impl Forest {
             Some(_) => return,
         }
         state.held = false;
-        self.commands.push(Command::EndNode { node, request });
+        let failed = state.end == Some(End::GaveUp);
+        self.commands.push(Command::EndNode {
+            node,
+            request,
+            failed,
+        });
         let below: Vec<_> = self
             .recoveries
             .iter()

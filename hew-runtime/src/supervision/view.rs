@@ -1,6 +1,6 @@
 //! How a role reads to a caller, worked out from the state (spec 5.10.1).
 
-use super::{FaultId, Forest, NodeId, Occupant, Phase, RecoveryId, RoleIx, State};
+use super::{ArmingId, FaultId, Forest, NodeId, Occupant, Phase, RecoveryId, RoleIx, State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Ruling {
@@ -75,6 +75,19 @@ impl Forest {
         self.recoveries
             .get(&recovery)
             .is_some_and(|recovery| recovery.phase == Phase::Building { role })
+    }
+
+    /// Whether `node` still starts its children for the first time.
+    pub(crate) fn is_starting(&self, node: NodeId) -> bool {
+        self.nodes.get(&node).is_some_and(|node| node.starting)
+    }
+
+    /// Whether a role of `node` still waits out the delay `arming`.
+    pub(crate) fn awaits(&self, node: NodeId, arming: ArmingId) -> bool {
+        self.recoveries.values().any(|recovery| {
+            recovery.node == node
+                && matches!(recovery.phase, Phase::Delayed { arming: at, .. } if at == arming)
+        })
     }
 
     /// The roles that wait out a restart delay.

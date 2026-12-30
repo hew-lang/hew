@@ -8783,8 +8783,8 @@ whether to save, so its reads of standard input still wait. So does a read
 after a `shutdown()` that the program itself requested.
 
 Listeners stop admitting connections everywhere and their `incoming` streams
-end. Every `main` may spawn an actor and submit its first handler turn after
-Close.
+end. Every `main` may still spawn an actor, which is no work until something
+calls it.
 
 **Observing Close.** `os.wait_for_shutdown() -> ()` suspends until Close takes
 effect. All observers wake, including for a program's own `shutdown()`.

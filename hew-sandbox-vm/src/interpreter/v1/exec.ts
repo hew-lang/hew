@@ -425,7 +425,6 @@ interface ActorInstance {
   busy: boolean;
   constructing: boolean;
   /// Main may hand accepted work to an actor it finishes spawning after Close.
-  firstMainTurn?: boolean;
   /// Constructed by a supervisor's restart rather than by a running `spawn`.
   restarting: boolean;
   alive: boolean;
@@ -7847,8 +7846,6 @@ class ExecutorV1 {
           act.context.cancel = undefined;
           act.rcOwner = null;
           actor.busy = false;
-          actor.firstMainTurn =
-            act.context === this.root && this.phase === "requested";
           this.startPeriodicTimers(actor);
           this.dispatchActor(actor);
           this.completeShim(act, term, handle);
@@ -9821,16 +9818,10 @@ class ExecutorV1 {
       const admitted = this.admissionTarget(target, null);
       if ("refused" in admitted && admitted.refused === "Dead") return false;
     }
-    return !(
-      context === this.root &&
-      this.phase === "requested" &&
-      target.kind === "actor" &&
-      this.actors.live.get(target.id)?.firstMainTurn
-    );
+    return true;
   }
 
   private dispatchActor(actor: ActorInstance): void {
-    if (actor.mailbox.length > 0) actor.firstMainTurn = false;
     if (actor.closing && actor.stream?.release) {
       actor.stream.release();
       return;

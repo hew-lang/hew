@@ -527,8 +527,8 @@ mod tests {
             "undefined symbol `missing`",
         );
         let diag = from_hir_diagnostic(Some("abcd"), Some("main.hew"), &diagnostic);
-        assert_eq!(diag.code, "UnresolvedSymbol");
-        assert_eq!(diag.channel, "user");
+        assert_eq!(diag.code, "HirInvariant");
+        assert_eq!(diag.channel, "internal");
         assert_eq!(diag.message, "undefined symbol `missing`");
     }
 }

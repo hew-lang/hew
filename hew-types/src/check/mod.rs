@@ -4341,6 +4341,7 @@ impl Checker {
             }
             typed
         };
+        self.check_vector_reads(&resolved_expr_types_typed);
 
         let mut resolved_annotation_types = HashMap::new();
         let saved_module = self.current_module.clone();

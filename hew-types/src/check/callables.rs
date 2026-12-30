@@ -1138,7 +1138,14 @@ impl Checker {
                     projection_base: false,
                 },
             );
-            if moving {
+            if self
+                .diagnostic_sites
+                .actor_handles
+                .contains(&fact.binding_id)
+            {
+                self.report_error(TypeErrorKind::RecursiveLambdaActor, &fact.use_span,
+                    format!("a lambda actor cannot capture its own handle `{}`. Declare a named actor and spawn it instead", fact.name));
+            } else if moving {
                 self.mark_expr_moved(&Expr::Ident(Ident::new(&fact.name)), span);
                 // An enclosing closure gives this capture up where the inner
                 // one takes it.

@@ -30,6 +30,105 @@ pub struct TypeCheckResult {
     pub module_registry: hew_types::module_registry::ModuleRegistry,
 }
 
+/// `true` when `input` is a compiler-owned, import-only stdlib substrate in a
+/// Hew source checkout. Recognized by canonical path shape plus an enclosing
+/// checkout root, so lookalike external paths cannot skip deep gates.
+fn is_embedded_stdlib_substrate(input: &str, source: &str) -> bool {
+    let Ok(path) = std::path::Path::new(input).canonicalize() else {
+        return false;
+    };
+    if !path.ends_with(source) {
+        return false;
+    }
+    hew_types::module_registry::find_enclosing_hew_root(&path).is_some()
+}
+
+impl TypeCheckResult {
+    /// Complete checking with the ownership and effect rules that depend
+    /// on concrete instantiations and control flow. A build reuses the same
+    /// analysis and may also request the optimized program.
+    ///
+    /// # Errors
+    ///
+    /// Returns source diagnostics with their original spans and channels.
+    pub fn check_semantics(
+        &self,
+        program: &Program,
+        input: &str,
+        session_target: crate::SessionTarget,
+        checks: crate::CheckSet,
+    ) -> Result<Option<crate::SessionOutput>, Vec<crate::FrontendDiagnostic>> {
+        // `std/builtins.hew` is compiler-embedded, while `std/prelude.hew` is an
+        // import-only authority manifest. Neither has a standalone lowering
+        // surface: the former is pre-registered by the checker and the latter's
+        // imports are consumed by later user programs. Their type-check above is
+        // authoritative, so do not lower their imported implementation bodies as
+        // though they belonged to a standalone executable.
+        if is_embedded_stdlib_substrate(input, "std/builtins.hew")
+            || is_embedded_stdlib_substrate(input, "std/prelude.hew")
+        {
+            return Ok(None);
+        }
+        let Some(tco) = self.tco.as_ref() else {
+            return Ok(None);
+        };
+
+        let mut session = crate::Session::new(session_target, crate::DiagnosticPolicy::default());
+        session.checks = checks;
+        let output = session
+            .lower_program_with_sources(program, tco, Some(&self.sources))
+            .map_err(|error| crate::session_error_to_frontend(error, &self.sources))?;
+        // The tag budget is independent of pointer width. Check instantiated
+        // enums only, so an unused declaration needs no representation.
+        if !output.target().sandbox {
+            for shape in &output.semantics().module.variant_shapes {
+                hew_mir::physical::variant_tag_bits(
+                    shape.variants.len(),
+                    shape.is_indirect,
+                    &shape.enum_ty,
+                )
+                .map_err(|error| {
+                    vec![FrontendDiagnostic::stage_message(
+                        "E_LIMIT_LAYOUT",
+                        hew_types::error::DiagChannel::Limitation,
+                        crate::diagnostics::DiagnosticSource::Frontend,
+                        error.message,
+                        None,
+                        Vec::new(),
+                        Vec::new(),
+                    )]
+                })?;
+            }
+        }
+        Ok(Some(output.with_sources(Arc::clone(&self.sources))))
+    }
+
+    fn require_semantics(
+        &self,
+        program: &Program,
+        input: &str,
+        options: &FrontendOptions,
+        diagnostics: &[FrontendDiagnostic],
+    ) -> Result<(), FrontendFailure> {
+        self.check_semantics(
+            program,
+            input,
+            options.target.clone(),
+            crate::CheckSet::Check,
+        )
+        .map(|_| ())
+        .map_err(|errors| {
+            let mut all = diagnostics.to_vec();
+            all.extend(errors);
+            FrontendFailure {
+                message: "semantic errors found".into(),
+                diagnostics: all,
+                inputs: self.sources.inputs(),
+            }
+        })
+    }
+}
+
 fn parse_source_with_diagnostics(
     source: &str,
     input: &str,
@@ -263,7 +362,7 @@ fn type_check_failed(result: &TypeCheckResult) -> bool {
         .is_some_and(|tco| !tco.errors.is_empty())
 }
 
-/// Resolve imports and type-check an already-parsed in-memory program.
+/// Resolve imports and check types, ownership and effects in a parsed program.
 ///
 /// This is the in-memory counterpart to [`check_file`]: it runs the same
 /// project-aware pipeline (manifest validation, import resolution, type
@@ -320,6 +419,7 @@ pub fn check_program(
         }
     }
     let diagnostics = fail_on_warning_diagnostics(diagnostics, options)?;
+    tcr.require_semantics(&program, source_label, options, &diagnostics)?;
     let stack_hints = tcr
         .tco
         .as_ref()
@@ -1017,7 +1117,13 @@ pub fn run_program_frontend(
 /// Returns [`FrontendFailure`] when parsing, import resolution, or type
 /// checking fails.
 pub fn check_file(input: &str, options: &FrontendOptions) -> Result<CheckOutput, FrontendFailure> {
-    let (output, _) = check_file_with_state(input, options)?;
+    let (output, state) = check_file_with_state(input, options)?;
+    state.typecheck_result.require_semantics(
+        &state.program,
+        input,
+        options,
+        &output.diagnostics,
+    )?;
     Ok(output)
 }
 
@@ -1135,4 +1241,30 @@ pub(crate) fn companion_import_path(source_file: &Path, companion: &Path) -> Str
     }
 
     companion_norm
+}
+
+#[cfg(test)]
+mod embedded_stdlib_tests {
+    use super::is_embedded_stdlib_substrate;
+    use std::path::PathBuf;
+
+    #[test]
+    fn embedded_stdlib_substrates_require_their_canonical_checkout_path() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("hew-compile is in the workspace root")
+            .to_path_buf();
+        assert!(is_embedded_stdlib_substrate(
+            &root.join("std/builtins.hew").display().to_string(),
+            "std/builtins.hew"
+        ));
+        assert!(is_embedded_stdlib_substrate(
+            &root.join("std/prelude.hew").display().to_string(),
+            "std/prelude.hew"
+        ));
+        assert!(!is_embedded_stdlib_substrate(
+            &root.join("std/prelude.hew").display().to_string(),
+            "std/builtins.hew"
+        ));
+    }
 }

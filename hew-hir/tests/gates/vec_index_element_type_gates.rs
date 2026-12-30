@@ -8,7 +8,7 @@
 //! named elements. Strings retain header-aware elements into the fresh vec;
 //! owned records/tuples route through the descriptor-backed owned slice ABI.
 
-use hew_hir::{lower_program, HirDiagnosticKind, ResolutionCtx, TargetArch};
+use hew_hir::{lower_program, ResolutionCtx, TargetArch};
 use hew_types::{module_registry::ModuleRegistry, Checker};
 
 fn lower(source: &str) -> hew_hir::LowerOutput {
@@ -31,30 +31,6 @@ fn lower(source: &str) -> hew_hir::LowerOutput {
         &ResolutionCtx,
         TargetArch::host(),
     )
-}
-
-fn index_diagnostics(out: &hew_hir::LowerOutput) -> Vec<String> {
-    out.diagnostics
-        .iter()
-        .filter_map(|d| match &d.kind {
-            HirDiagnosticKind::VecIndexElementTypeUnsupported { element_ty } => {
-                Some(element_ty.clone())
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-fn slice_diagnostics(out: &hew_hir::LowerOutput) -> Vec<String> {
-    out.diagnostics
-        .iter()
-        .filter_map(|d| match &d.kind {
-            HirDiagnosticKind::VecSliceElementTypeUnsupported { element_ty } => {
-                Some(element_ty.clone())
-            }
-            _ => None,
-        })
-        .collect()
 }
 
 #[test]
@@ -170,14 +146,7 @@ fn pick_instant(xs: Vec<instant>, i: i64) -> instant {
 ",
     );
 
-    let index_diags = index_diagnostics(&out);
-    let slice_diags = slice_diagnostics(&out);
-    assert!(
-        index_diags.is_empty() && slice_diags.is_empty(),
-        "supported element types must not emit gate diagnostics; got index={index_diags:?} slice={slice_diags:?}; \
-         full diagnostics: {:#?}",
-        out.diagnostics
-    );
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
     assert!(
         out.into_result().is_ok(),
         "supported element-type indexing must lower without fatal diagnostics"
@@ -263,56 +232,32 @@ fn slice_instant(xs: Vec<instant>) -> Vec<instant> {
 ",
     );
 
-    let index_diags = index_diagnostics(&out);
-    let slice_diags = slice_diagnostics(&out);
-    assert!(
-        index_diags.is_empty() && slice_diags.is_empty(),
-        "supported element types must not emit gate diagnostics; got index={index_diags:?} slice={slice_diags:?}; \
-         full diagnostics: {:#?}",
-        out.diagnostics
-    );
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
     assert!(
         out.into_result().is_ok(),
         "supported element-type range-slicing must lower without fatal diagnostics"
     );
 }
 
-// ── Machine walker coverage: state entry/exit + transition guard/body ──
-//
-// Per `.tmp/orchestration/dispatch-invariants.md` →
-// `machine-body-walker-coverage`, every `Item::Machine` walker must visit
-// all four user-expression positions: state entry, state exit, transition
-// guard, transition body. These regression tests pin coverage on each one.
-//
-// Note on state entry/exit: the AST walker now visits these positions
-// (this slice's fix), so when an unsupported `Vec<T>` index/slice
-// expression appears inside an entry/exit body whose enclosing
-// expression-type was recorded into `tc.expr_types`, the gate fires.
-// Today the type-checker does not yet traverse entry/exit bodies, so a
-// diagnostic that asserts "fires for entry/exit" would be vacuous; once
-// the parallel checker-side traversal lands, the gate is already wired
-// and these positions are covered. The transition-body and
-// transition-guard arms below exercise the live code path end-to-end.
-
-/// Element declarations shared by the machine-walker gate tests. `()` is a
-/// machine-pure element the checker admits and the runtime Vec element ABI
-/// does not carry, so `Vec<()>` scalar indexing stays fail-closed at the HIR
-/// gate. Trait objects would also trip the gate but the machine purity check
-/// refuses them first, so they cannot reach the walker.
-const UNIT_ELEM_DECLS: &str = r"        fn make_units() -> Vec<()> { [] }";
-
-fn vec_index_diag_for_elem(out: &hew_hir::LowerOutput, elem: &str) -> bool {
-    index_diagnostics(out).iter().any(|e| e == elem)
+fn check_limit(source: &str) {
+    let parsed = hew_parser::parse(source);
+    assert!(parsed.errors.is_empty());
+    let output = Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program);
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| error.kind == hew_types::error::TypeErrorKind::VecElementLimit),
+        "{:?}",
+        output.errors
+    );
 }
+
+const UNIT_ELEM_DECLS: &str = r"        fn make_units() -> Vec<()> { [] }";
 
 #[test]
 fn vec_index_in_machine_transition_body_rejected() {
-    // A unit element scalar-indexed inside a transition body must trip the
-    // gate. Transition bodies are type-checked (registration.rs ~
-    // check_against), so `tc.expr_types` carries the container type at the
-    // indexing site. `bytes` is a supported element today; `()` has no Vec
-    // element ABI, so it carries this walker regression.
-    let out = lower(&format!(
+    check_limit(&format!(
         r"
 {UNIT_ELEM_DECLS}
 
@@ -335,26 +280,11 @@ fn vec_index_in_machine_transition_body_rejected() {
         }}
         "
     ));
-
-    assert!(
-        vec_index_diag_for_elem(&out, "()"),
-        "expected VecIndexElementTypeUnsupported(()) inside transition body; got diagnostics: {:#?}",
-        out.diagnostics
-    );
-    assert!(
-        out.into_result().is_err(),
-        "into_result() must be Err when the gate fires inside transition body"
-    );
 }
 
 #[test]
 fn vec_index_in_machine_transition_guard_rejected() {
-    // A unit element scalar-indexed inside a transition `when` guard must
-    // trip the gate. Guards are type-checked against `Ty::Bool`
-    // (registration.rs:2663 check_against), so `tc.expr_types` carries the
-    // container type at the indexing site. `bytes` is a supported element
-    // today; `()` has no Vec element ABI.
-    let out = lower(&format!(
+    check_limit(&format!(
         r"
 {UNIT_ELEM_DECLS}
 
@@ -374,31 +304,10 @@ fn vec_index_in_machine_transition_guard_rejected() {
         }}
         "
     ));
-
-    assert!(
-        vec_index_diag_for_elem(&out, "()"),
-        "expected VecIndexElementTypeUnsupported(()) inside transition guard; got diagnostics: {:#?}",
-        out.diagnostics
-    );
-    assert!(
-        out.into_result().is_err(),
-        "into_result() must be Err when the gate fires inside transition guard"
-    );
 }
 
 #[test]
-fn machine_state_entry_exit_blocks_are_walked_by_vec_index_gate() {
-    // Structural regression: the AST walker descends into both state.entry
-    // and state.exit blocks. Pre-fix, the `Item::Machine` arm of
-    // `scan_item_for_vec_index_gate` skipped these, so any index expression
-    // there was invisible to the gate even after the type-checker is
-    // extended to visit them. Today the checker does not type-check
-    // entry/exit bodies, so this test asserts the lowering pipeline does
-    // not panic when entry/exit contain user expressions — exercising the
-    // walker arm without depending on `tc.expr_types` being populated.
-    // When the parallel checker-side traversal lands, this same fixture
-    // will start accepting the bool entry and exit indexings without any
-    // further walker change.
+fn machine_state_entry_and_exit_accept_supported_indices() {
     let out = lower(
         r"fn make_bools() -> Vec<bool> {
     []
@@ -429,10 +338,5 @@ machine M {
 ",
     );
 
-    // The pre-fix walker would skip state.entry/state.exit entirely. The
-    // post-fix walker descends into them. Either way the gate's element-
-    // type check is a no-op when `tc.expr_types` lacks the container type
-    // span, so we assert the pipeline survives end-to-end with no panic
-    // and no spurious extra diagnostics from the walker change itself.
-    let _ = &out.diagnostics; // touch to ensure lowering completed.
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
 }

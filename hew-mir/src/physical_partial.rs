@@ -356,7 +356,7 @@ pub(super) fn verify_storage(
                 sibling.push(PhysicalAggregateStep {
                     glue: last.glue,
                     field: u32::try_from(field)
-                        .map_err(|_| PhysicalError::new("aggregate field count exceeds u32"))?,
+                        .map_err(|_| PhysicalError::limit("aggregate field count exceeds u32"))?,
                 });
                 if !paths.contains_key(&(entry.root, sibling)) {
                     return Err(PhysicalError::new(

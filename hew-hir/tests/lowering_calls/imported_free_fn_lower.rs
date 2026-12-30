@@ -142,21 +142,7 @@ fn call_callee_name(expr: &HirExpr) -> Option<&str> {
 }
 
 fn assert_no_imported_free_fn_closure_diagnostics(output: &hew_hir::LowerOutput) {
-    let blocked: Vec<_> = output
-        .diagnostics
-        .iter()
-        .filter(|d| {
-            matches!(
-                d.kind,
-                HirDiagnosticKind::ImportedFreeFnBodyUnresolvedBareCall { .. }
-                    | HirDiagnosticKind::ImportedBodyMissingPrivateHelper { .. }
-            )
-        })
-        .collect();
-    assert!(
-        blocked.is_empty(),
-        "imported free-function closure should lower without Stage 1 blockers; got: {blocked:#?}"
-    );
+    assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
 }
 
 #[test]
@@ -483,7 +469,10 @@ pub fn entry(n: i64) -> i64 { totally_unknown(n) }
     );
     let (output, _tco) = lower_with_checker(&program);
 
-    assert_no_imported_free_fn_closure_diagnostics(&output);
+    assert!(output
+        .diagnostics
+        .iter()
+        .all(|d| d.kind.channel() == hew_types::error::DiagChannel::Internal));
     assert!(
         output.diagnostics.iter().any(|d| matches!(
             &d.kind,

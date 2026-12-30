@@ -1086,10 +1086,7 @@ pub(super) mod tests {
             },
             "undefined symbol `missing`",
         );
-        assert_eq!(
-            message,
-            "UnresolvedSymbol\n\nnote: undefined symbol `missing`"
-        );
+        assert_eq!(message, "HirInvariant\n\nnote: undefined symbol `missing`");
     }
 
     #[test]
@@ -1178,7 +1175,7 @@ pub(super) mod tests {
                 .as_ref()
                 .and_then(|data| data.get("kind"))
                 .and_then(serde_json::Value::as_str),
-            Some("TaskCannotEscape")
+            Some("HirInvariant")
         );
     }
 
@@ -1320,7 +1317,7 @@ pub(super) mod tests {
                 .as_ref()
                 .and_then(|data| data.get("kind"))
                 .and_then(serde_json::Value::as_str),
-            Some("DuplicateNodeId")
+            Some("HirInvariant")
         );
     }
 
@@ -1568,7 +1565,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn analyze_document_publishes_hir_diagnostics_after_successful_typecheck() {
+    fn analyze_document_reports_vector_limit_during_typecheck() {
         let main_uri = Url::parse("file:///project/main.hew").unwrap();
         let document = analyze_document(
             &main_uri,
@@ -1582,10 +1579,12 @@ pub(super) mod tests {
             .expect("root document should always have a diagnostics entry");
 
         assert!(
-            root_diags
-                .iter()
-                .any(|diagnostic| diagnostic.source.as_deref() == Some("hew-hir")),
-            "expected HIR diagnostics after successful typecheck: {root_diags:?}"
+            root_diags.iter().any(
+                |diagnostic| diagnostic.source.as_deref() == Some("hew-types")
+                    && diagnostic.code
+                        == Some(NumberOrString::String("E_LIMIT_VEC_ELEMENT".into()))
+            ),
+            "expected vector limit: {root_diags:?}"
         );
     }
 
@@ -1731,7 +1730,7 @@ pub(super) mod tests {
         );
         match &diag.code {
             Some(NumberOrString::String(s)) => {
-                assert_eq!(s, "TaskCannotEscape");
+                assert_eq!(s, "HirInvariant");
             }
             other => panic!("expected NumberOrString::String, got {other:?}"),
         }

@@ -1,0 +1,34 @@
+// Replacing or dropping one copy of a character leaves its other copies usable.
+type Key {
+    id: i64;
+    mark: char;
+}
+
+fn replace_first<T: Clone + Debug>(x: T) {
+    var items: Vec<T> = [x, x];
+    items[0] = items[1];
+    println(f"{items[1]:?} {x:?}");
+}
+
+fn main() {
+    replace_first('q');
+    replace_first('é');
+    replace_first((1, '🦊'));
+    let text = "añz";
+    let middle = text[1];
+    var marks = [middle, middle];
+    marks[0] = marks[1];
+    marks.clear();
+    println(middle);
+    let last = text.get(2).expect("three characters");
+    var shouted = [last.to_upper(), last];
+    shouted[0] = shouted[1];
+    println(f"{shouted[0]}{shouted[1]}{last}");
+    let key = Key { id: 7, mark: 'k' };
+    var held: HashMap<i64, Key> = HashMap.new();
+    held.insert(1, key);
+    held.insert(2, key);
+    held.insert(1, key);
+    held.remove(2);
+    println(f"{held[1].mark}{key.mark}");
+}

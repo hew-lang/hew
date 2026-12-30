@@ -1,0 +1,17 @@
+[[case]]
+id = "char-copies-in-collections"
+intent = "A character copied between collection elements, records and bindings stays readable after one copy is replaced, removed or cleared."
+source = "cases/char-copies-in-collections.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """q q
+é é
+(1, 🦊) (1, 🦊)
+ñ
+zzz
+kk
+"""
+exit = 0

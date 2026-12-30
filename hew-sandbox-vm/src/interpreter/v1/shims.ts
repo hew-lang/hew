@@ -31,6 +31,7 @@ import type { CompiledRegex, WasmBridgeOptions } from "../types.js";
 /// execution consume the same ordinary, resumable or refused disposition.
 
 import {
+  charValue,
   UNIT,
   byteVectorValue,
   bytesValue,
@@ -828,7 +829,7 @@ const UNIT_FAMILIES = {
     return {
       kind: "record",
       typeId: "",
-      fields: [str(scalar), int(BigInt(next))],
+      fields: [charValue(scalar), int(BigInt(next))],
     };
   },
   StringIndex: (_host, args) => {
@@ -840,14 +841,14 @@ const UNIT_FAMILIES = {
         "vector_bounds",
         `string index ${at} out of bounds for length ${value.scalarLength}`,
       );
-    return str(scalar);
+    return charValue(scalar);
   },
   StringGet: (host, args, shape) => {
     if (!shape) throw new TypeError("string get requires its Option shape");
     const scalar = indexed(args, 0).at(index(args, 1));
     return scalar === undefined
       ? host.enumValue(shape, "OptionNone", [])
-      : host.enumValue(shape, "OptionSome", [str(scalar)]);
+      : host.enumValue(shape, "OptionSome", [charValue(scalar)]);
   },
   StringFind: (host, args, shape) => {
     if (!shape) throw new TypeError("string find requires its Option shape");
@@ -1014,13 +1015,13 @@ const UNIT_FAMILIES = {
   ),
   CharLenUtf8: (_host, args) => int(BigInt(indexed(args, 0).byteLength)),
   CharToUpper: bridged("unicodeBridge", (host, args) =>
-    str(charCase(host.unicodeBridge, text(args, 0), "upper")),
+    charValue(charCase(host.unicodeBridge, text(args, 0), "upper")),
   ),
   CharToLower: bridged("unicodeBridge", (host, args) =>
-    str(charCase(host.unicodeBridge, text(args, 0), "lower")),
+    charValue(charCase(host.unicodeBridge, text(args, 0), "lower")),
   ),
   CharToTitle: bridged("unicodeBridge", (host, args) =>
-    str(charCase(host.unicodeBridge, text(args, 0), "title")),
+    charValue(charCase(host.unicodeBridge, text(args, 0), "title")),
   ),
   CharToDigit: (host, args, shape) => {
     if (!shape) throw new TypeError("char to_digit requires its Option shape");
@@ -2594,7 +2595,7 @@ function checkedChar(
     (value >= 0xd800n && value <= 0xdfffn)
     ? host.enumValue(shape, "OptionNone", [])
     : host.enumValue(shape, "OptionSome", [
-        str(String.fromCodePoint(Number(value))),
+        charValue(String.fromCodePoint(Number(value))),
       ]);
 }
 

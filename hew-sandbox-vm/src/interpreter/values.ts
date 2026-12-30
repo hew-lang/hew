@@ -2,7 +2,12 @@ import { chargeAllocation, ELEMENT_BYTES, SLOT_BYTES } from "./allocation.js";
 import type { CompiledRegex, JsonValue } from "./types.js";
 import { IndexedString, stringValue } from "./strings.js";
 import { cloneEncoding } from "./v1/encoding-storage.js";
-export { boolStringValue, literalValue, stringValue } from "./strings.js";
+export {
+  boolStringValue,
+  charValue,
+  literalValue,
+  stringValue,
+} from "./strings.js";
 
 /** The immutable context sealed with a request, separate from its Hew fields. */
 export interface DeliveryContext {

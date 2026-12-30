@@ -1,4 +1,5 @@
 import {
+  charValue,
   occupiedSlots,
   bytesValue,
   vectorItems,
@@ -142,7 +143,8 @@ function* fromBridge(
   const variant = shape.variants[id];
   if (node === "Unit") return UNIT;
   if (node === "Bool") return { kind: "bool", value: Boolean(value) };
-  if (node === "Char" || node === "String") return stringValue(String(value));
+  if (node === "Char") return charValue(String(value));
+  if (node === "String") return stringValue(String(value));
 
   if (node === "Bytes")
     return bytesValue(array(value).map((byte) => Number(String(byte))));

@@ -44,12 +44,6 @@ Old spellings and layouts quoted below are history, not current guidance.
   comment what to use instead. The `deprecated` modifier on a wire field is
   unchanged.
 
-### Behaviour changes
-
-- `hew eval` with lines piped into its prompt exits 1 when one of them failed,
-  where it exited 0. The lines after it still run. A script that expects some
-  lines to fail can ignore the status.
-
 ## Hew 0.15.0
 
 Most programs need the changes under **Source changes** only: each entry

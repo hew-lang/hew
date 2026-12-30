@@ -9,8 +9,6 @@
 - The wire field qualifier `since N` and the `min_version` argument of
   `#[wire(...)]` are removed, and an unknown argument on a wire type is refused
   with `E_ATTRIBUTE_ARGUMENT`. `hew wire check` compares schemas by shape.
-- `hew eval` with lines piped into its prompt exits 1 when one of them failed.
-  The lines after it still run.
 
 ### Changed
 
@@ -21,9 +19,6 @@
 - Taking a collection out of a record field or an enum payload, changing it and
   building the value again no longer copies the collection when nothing else
   holds it, so a loop over such an update is no longer quadratic.
-- `hew doc` leaves a directory's test files (`*_test.hew`) out of the pages.
-- A call refused because the program is shutting down, for example after
-  Ctrl-C, says so instead of naming only the local node.
 
 ## [0.15.0-rc2]
 

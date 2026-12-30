@@ -2550,9 +2550,10 @@ impl Parser<'_> {
     }
 
     /// Whether the current token, which cannot name a member, closes the
-    /// statement or list around a member access.
+    /// member access, including an operator after a deleted member name.
     fn peek_ends_member_access(&self) -> bool {
         self.peek_ends_statement()
+            || self.peek().and_then(infix_bp).is_some()
             || matches!(
                 self.peek(),
                 Some(Token::RightParen | Token::RightBracket | Token::Comma)

@@ -53,26 +53,18 @@ fn explain_missing_debug_info(path: &Path, info: &DebuggerInfo) {
         eprintln!("Stop the program, rebuild from the source directory and restart it.");
         eprintln!(
             "  hew build -g {} -o {}",
-            command_path(source),
-            command_path(&path.to_string_lossy())
+            hew_pkg::cli::shell_word(source),
+            hew_pkg::cli::shell_word(&path.to_string_lossy())
         );
     } else {
         eprintln!("Rebuild with debug information and restart the program. For example, run `hew build -g main.hew -o app`.");
     }
 }
 
-/// Quote paths from the target image before suggesting a shell command.
-fn command_path(path: &str) -> String {
-    if path
-        .chars()
-        .all(|c| c.is_alphanumeric() || "/._-".contains(c))
-    {
-        path.to_owned()
-    } else if cfg!(windows) {
-        format!("\"{path}\"")
-    } else {
-        format!("'{}'", path.replace('\'', "'\\''"))
-    }
+/// A double-quoted argument for the debugger's command interpreter.
+pub(super) fn quoted_argument(text: &str) -> String {
+    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
 }
 
 impl Debugger {
@@ -109,10 +101,9 @@ impl Debugger {
             }
             Self::Lldb => {
                 if let Some(script) = crate::find_debug_script("hew_lldb.py") {
-                    let escaped = script.replace('\\', "\\\\").replace('"', "\\\"");
                     args.extend([
                         "-o".to_owned(),
-                        format!("command script import \"{escaped}\""),
+                        format!("command script import {}", quoted_argument(&script)),
                     ]);
                 }
                 if let Session::Attach(pid) = session {

@@ -32,10 +32,13 @@ pub(crate) fn request_supervisor_shutdown(sup: *mut HewSupervisor) {
     if sup.is_null() {
         return;
     }
-    begin_supervisor_end(sup, crate::actor_native::EndCause::Stop);
-    publish_supervisor_cancellation(sup);
     // SAFETY: caller guarantees `sup` is a valid live supervisor pointer.
-    unsafe { (*sup).running.store(0, Ordering::Release) };
+    let (completion, book) = unsafe { (&(*sup).completion, Arc::clone(&(*sup).book)) };
+    completion.begin(crate::actor_native::EndCause::Stop);
+    publish_supervisor_cancellation(sup);
+    // Runtime cleanup stops a root without asking its tree first.
+    book.tree
+        .report(crate::supervision::Event::Ending { node: book.node });
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -44,63 +47,6 @@ thread_local! {
     /// pending constructor, before the rest of the publication.
     pub(crate) static CONSTRUCTION_CANCELLED_HOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
-}
-
-/// Record why `sup`'s end begins on the completion its observers hold, and
-/// rule its roles (`OwnerEnding`), before its stop is published or anything
-/// wakes: a nested role in its parent is ruled by its restart kind applied to
-/// how the end began, and every role below it answers by that ruling, or by
-/// `Gone` for a root (spec 5.10.1 and 5.10.3, rule 2).
-pub(crate) fn begin_supervisor_end(sup: *mut HewSupervisor, cause: crate::actor_native::EndCause) {
-    // SAFETY: callers keep `sup` live; its links are immutable.
-    let (token, parent, index) = unsafe {
-        (
-            (*sup).local_pid_id,
-            (*sup).parent(),
-            (*sup).index_in_parent(),
-        )
-    };
-    let completion = crate::lifetime::local_handles::current_supervisor_completion(token);
-    if let Some(completion) = &completion {
-        completion.begin(cause);
-    }
-    let gone = role::Ruling::Gone(ChildSlotReason::SupervisorShutdown);
-    let ruling = match u32::try_from(index) {
-        Ok(index) if !parent.is_null() => {
-            let slot = role_book::Slot::nested(index);
-            // The parent's nested role is written first, in the order a
-            // reader walks the path.
-            // SAFETY: a parent outlives its nested supervisors.
-            let parent_book = unsafe { &(*parent).book };
-            parent_book.write(
-                slot,
-                role_book::Event::EndRequested {
-                    target: role_book::Occupant::Nested {
-                        token,
-                        // SAFETY: callers keep `sup` live.
-                        book: Arc::clone(unsafe { &(*sup).book }),
-                        target: completion.map(|completion| {
-                            crate::actor_native::NativeWaitTarget {
-                                completion,
-                                actor: crate::lifetime::live_actors::ActorIncarnation::NONE,
-                            }
-                        }),
-                    },
-                    cause,
-                    budget: true,
-                },
-            );
-            parent_book
-                .read(|roles| roles.get(slot).map(role_book::RoleState::own))
-                .filter(|ruling| matches!(ruling, role::Ruling::Returning(_)))
-                .unwrap_or(gone)
-        }
-        _ => gone,
-    };
-    // SAFETY: callers keep `sup` live.
-    let book = unsafe { &(*sup).book };
-    book.begin_ending(ruling);
-    book.wake();
 }
 
 /// Refuse every later publication, cancel what is being constructed and wake

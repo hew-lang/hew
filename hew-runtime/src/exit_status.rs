@@ -118,178 +118,82 @@ pub(crate) fn record_unrecovered_actor_fault() {
 }
 
 /// Open a supervised crash's record, at the crash site, before its supervisor
-/// is notified.
+/// hears of it, with how its role is named.
 ///
 /// The returned id must reach a ruling. Until it does the fault counts as
-/// failing, so a ruling that is never delivered — a stopping supervisor, a
-/// closed mailbox, workers joined by an immediate shutdown — leaves the status
-/// non-zero rather than silently successful.
-pub(crate) fn open_supervised_fault() -> FaultRecord {
-    AUTHORITY.open_record()
+/// failing, so a ruling that is never made, as when an immediate shutdown
+/// joins the workers first, leaves the status non-zero rather than silently
+/// successful.
+pub(crate) fn open_supervised_fault(label: RoleLabel) -> FaultRecord {
+    let record = AUTHORITY.open_record();
+    if record.is_some() {
+        LABELS.lock_or_recover().push((record, label));
+    }
+    record
 }
 
-/// Apply an authority's ruling to one record.
-///
-/// A ruling that settles the record here also clears its role attribution and
-/// releases every restart barrier waiting on those roles. Routing both through
-/// this one function is what makes "a settled record is never still pending
-/// under a role" structural rather than a rule each of the six settle sites
-/// has to remember.
-///
-/// A crash in a subtree that an ancestor's restart has taken over is that
-/// restart's to rule on (spec 5.3, 5.5): an `Unrecovered` ruling made below,
-/// where the subtree's own supervisor can no longer act, joins the record the
-/// restart answers and settles with it, or takes that record's ruling when
-/// the restart has already settled. Which of the two depends only on when
-/// the ruling made below arrives, so both give the same answer.
+/// Settle a supervised crash with its tree's one ruling.
 pub(crate) fn settle_supervised_fault(record: FaultRecord, ruling: FaultRuling) {
-    let ruling = if ruling == FaultRuling::Unrecovered {
-        match join_handed_over(record) {
-            HandOver::Joined => return,
-            HandOver::Answered(answer) => answer,
-            HandOver::None => ruling,
-        }
-    } else {
-        ruling
-    };
-    let settled = {
-        // The record closes and its hand-overs learn the ruling as one step:
-        // a join finds the record open or the ruling, never neither.
-        let mut handed = HANDED_OVER.lock_or_recover();
-        let settled = AUTHORITY.settle(record, ruling);
-        if settled {
-            for subtree in handed
-                .iter_mut()
-                .filter(|subtree| subtree.into == record.as_raw())
-            {
-                subtree.answer.get_or_insert(ruling);
-            }
-        }
-        settled
-    };
-    if settled {
-        release_marks(record);
-        for joined in take_joined(record) {
-            settle_supervised_fault(joined, ruling);
-        }
-        forget_answered_subtrees();
-    }
-    // The parent can arm its restart before the child acknowledges the
-    // escalation. Only a final ruling can retire the parent's work.
-    if settled {
-        ARMED_RESTARTS
-            .lock_or_recover()
-            .retain(|restart| *restart != record);
-    } else if ruling == FaultRuling::ArmedForRestart {
-        let mut armed = ARMED_RESTARTS.lock_or_recover();
-        if AUTHORITY.is_open(record) && !armed.contains(&record) {
-            armed.push(record);
-        }
+    if AUTHORITY.settle(record, ruling) {
+        LABELS.lock_or_recover().retain(|(held, _)| *held != record);
     }
     crate::program_end::idle_edge();
 }
 
-/// The records of crashed children whose restart is in progress inside a
-/// supervisor turn that waits for a replacement's construction, which a
-/// resumable restart would instead have armed and returned from.
-static RESTARTING: std::sync::Mutex<Vec<FaultRecord>> = std::sync::Mutex::new(Vec::new());
-
-/// Count `records` as armed restarts while the guard lives: a restart that
-/// runs a replacement's construction, which may wait.
-pub(crate) fn restarting(records: Vec<FaultRecord>) -> Restarting {
-    RESTARTING.lock_or_recover().extend_from_slice(&records);
-    Restarting(records)
+/// The crashes a restart under way answers, with whether that restart waits
+/// out a delay.
+fn restarting() -> Vec<(FaultRecord, bool)> {
+    crate::supervisor::restarting_faults()
+        .into_iter()
+        .map(|(fault, delayed)| (FaultRecord::from_raw(fault.0.get()), delayed))
+        .collect()
 }
 
-/// See [`restarting`].
-pub(crate) struct Restarting(Vec<FaultRecord>);
-
-impl Drop for Restarting {
-    fn drop(&mut self) {
-        let mut restarting = RESTARTING.lock_or_recover();
-        for record in &self.0 {
-            if let Some(at) = restarting.iter().position(|held| held == record) {
-                restarting.swap_remove(at);
-            }
-        }
-    }
-}
-
-/// Armed restarts and those in progress, each once.
-fn pending_restarts() -> Vec<FaultRecord> {
-    let mut records = ARMED_RESTARTS.lock_or_recover().clone();
-    for record in RESTARTING.lock_or_recover().iter() {
-        if !records.contains(record) {
-            records.push(*record);
-        }
-    }
-    records
-}
-
-/// Bounded by [`state::MAX_OPEN_RECORDS`], since a record is settled once.
-static ARMED_RESTARTS: std::sync::Mutex<Vec<FaultRecord>> = std::sync::Mutex::new(Vec::new());
-
-/// Whether a crashed child's restart is armed and has yet to take effect.
+/// Whether a crashed child's restart has yet to take effect.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_armed_restarts() -> bool {
-    !pending_restarts().is_empty()
+    !restarting().is_empty()
 }
 
-/// Whether an armed restart can wake the program by itself. A group restart
-/// waiting for the siblings it stops, or for a replacement's `init`, cannot:
-/// what it waits on is the program's own work, so a stop hook or an `init`
-/// stuck there is a stall the ladder reports (HEW-SPEC-2026 §5.9.5). The
-/// restart is that of the crashed role's supervisor, or of one above it that
-/// rebuilds a subtree which escalated.
+/// Whether a restart can wake the program by itself, as one that waits out its
+/// delay does. One that waits for the siblings it stops, or for a
+/// replacement's `init`, cannot: that is the program's own work, so a stop
+/// hook or an `init` stuck there is a stall the ladder reports (HEW-SPEC-2026
+/// §5.9.5).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_waking_armed_restarts() -> bool {
-    pending_restarts().into_iter().any(|record| {
-        !fault_chain(record).into_iter().any(|supervisor| {
-            crate::lifetime::local_handles::pin_current_supervisor(supervisor)
-                .is_some_and(|pin| crate::supervisor::group_waits_on_program(pin.supervisor()))
-        })
-    })
+    restarting().into_iter().any(|(_, delayed)| delayed)
 }
 
-/// Each armed restart, with whether a supervisor on its fault chain still
-/// holds a group restart the program waits on.
+/// Each crash a restart under way answers.
 #[cfg(feature = "stall-dump")]
 pub(crate) fn describe_armed_restarts(out: &mut String) {
     use std::fmt::Write as _;
-    for record in pending_restarts() {
+    for (record, delayed) in restarting() {
         let label = fault_label(record).map(|label| label.path);
-        for supervisor in fault_chain(record) {
-            let waits = crate::lifetime::local_handles::pin_current_supervisor(supervisor)
-                .map(|pin| crate::supervisor::group_waits_on_program(pin.supervisor()));
-            let _ = writeln!(
-                out,
-                "armed restart record={} role={label:?} supervisor_group_waits={waits:?}",
-                record.as_raw()
-            );
-        }
+        let _ = writeln!(
+            out,
+            "armed restart record={} role={label:?} delayed={delayed}",
+            record.as_raw()
+        );
     }
 }
 
-/// Whether a restart of a child that is not `#[background]` is armed and has
-/// yet to take effect. A `#[background]` child's backoff is not work
-/// (HEW-SPEC-2026 §5.9.1).
+/// Whether a restart of a child that is not `#[background]` has yet to take
+/// effect. A `#[background]` child's backoff is not work (HEW-SPEC-2026
+/// §5.9.1).
 pub(crate) fn has_foreground_armed_restarts() -> bool {
-    pending_restarts()
+    restarting()
         .into_iter()
-        .any(|record| !restarts_background_child(record))
+        .any(|(record, _)| !fault_label(record).is_some_and(|label| label.background))
 }
 
-/// Whether `record`'s armed restart brings back a `#[background]` child.
-fn restarts_background_child(record: FaultRecord) -> bool {
-    fault_label(record).is_some_and(|label| label.background)
-}
-
-/// The role path of each child whose armed restart holds the program, as its
-/// crash report names it.
+/// The role path of each child whose restart holds the program, as its crash
+/// report names it.
 pub(crate) fn armed_restart_roles() -> Vec<String> {
-    let mut roles: Vec<String> = pending_restarts()
+    let mut roles: Vec<String> = restarting()
         .into_iter()
-        .filter_map(fault_label)
+        .filter_map(|(record, _)| fault_label(record))
         .filter(|label| !label.background)
         .map(|label| label.path)
         .collect();
@@ -319,283 +223,17 @@ pub(crate) struct RoleLabel {
     pub(crate) background: bool,
 }
 
-/// The roles one open supervised record is pending under: the role that
-/// crashed, and each book slot its crash marked.
-struct FaultMarks {
-    record: u64,
-    label: RoleLabel,
-    /// The supervisor of the crashed role and each one above it, innermost
-    /// first.
-    chain: Vec<crate::lifetime::local_handles::HewLocalPidId>,
-    marks: Vec<(
-        std::sync::Arc<crate::supervisor::RoleBook>,
-        crate::supervisor::Slot,
-    )>,
-}
+/// How each open record's role is named. Bounded by
+/// [`state::MAX_OPEN_RECORDS`].
+static LABELS: std::sync::Mutex<Vec<(FaultRecord, RoleLabel)>> =
+    std::sync::Mutex::new(Vec::new());
 
-/// Bounded by [`state::MAX_OPEN_RECORDS`]: a record is marked once and
-/// released when it settles.
-static FAULT_MARKS: std::sync::Mutex<Vec<FaultMarks>> = std::sync::Mutex::new(Vec::new());
-
-/// Keep the slots `record`'s crash marked, to clear when it settles.
-pub(crate) fn mark_supervised_fault(
-    record: FaultRecord,
-    label: RoleLabel,
-    chain: Vec<crate::lifetime::local_handles::HewLocalPidId>,
-    marks: Vec<(
-        std::sync::Arc<crate::supervisor::RoleBook>,
-        crate::supervisor::Slot,
-    )>,
-) {
-    if !record.is_some() {
-        return;
-    }
-    let mut open = FAULT_MARKS.lock_or_recover();
-    // A settle releases the marks after it takes this lock, so a record still
-    // open here is released later.
-    if AUTHORITY.is_open(record) {
-        open.push(FaultMarks {
-            record: record.as_raw(),
-            label,
-            chain,
-            marks,
-        });
-        return;
-    }
-    drop(open);
-    // Settled before its marks were kept: clear them now.
-    for (book, slot) in marks {
-        crate::supervisor::end_held(
-            book.write(slot, crate::supervisor::Event::Settled(record.as_raw()))
-                .end,
-        );
-    }
-}
-
-/// A subtree an ancestor's restart has taken over.
-struct HandedOver {
-    /// The subtree's supervisor. A token names one incarnation and is never
-    /// reused, so a crash under the replacement never matches.
-    token: crate::lifetime::local_handles::HewLocalPidId,
-    /// The record whose ruling decides the subtree.
-    into: u64,
-    /// That ruling, once the record has settled.
-    answer: Option<FaultRuling>,
-    /// The end of the subtree's supervisor, which follows the end of every
-    /// actor below it; `None` when no supervisor holds the token.
-    end: Option<std::sync::Arc<crate::actor_native::NativeActorCompletion>>,
-}
-
-impl HandedOver {
-    /// Whether no crash of the subtree can ask for the ruling unless it is
-    /// still marked: the ruling is known and the subtree's supervisor has
-    /// ended. Both only ever become true.
-    fn has_ended(&self) -> bool {
-        self.answer.is_some() && self.end.as_ref().is_none_or(|end| end.is_settled())
-    }
-}
-
-/// Subtrees an ancestor's restart has taken over. An entry stays while a
-/// crash of its subtree can still ask for the ruling (see
-/// [`forget_answered_subtrees`]): a ruling that settles at once, as one
-/// for a `temporary` role does, comes before the subtree has stopped, and a
-/// sibling can still crash while it stops. One entry per handed-over
-/// supervisor that has not ended, or whose crashes are still open: bounded
-/// by the live supervisors and [`state::MAX_OPEN_RECORDS`].
-static HANDED_OVER: std::sync::Mutex<Vec<HandedOver>> = std::sync::Mutex::new(Vec::new());
-
-/// Records waiting on the record of the restart that took their subtree:
-/// `(joined, into)`. Bounded by [`state::MAX_OPEN_RECORDS`].
-static JOINED: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
-
-/// Hand the subtree of the supervisor `token` to the restart that answers
-/// `record`: an escalation it made, or a parent's restart that stops it. The
-/// first hand-over stands until its record settles.
-pub(crate) fn hand_over_subtree(
-    token: crate::lifetime::local_handles::HewLocalPidId,
-    record: FaultRecord,
-) {
-    let end = crate::lifetime::local_handles::current_supervisor_completion(token);
-    let mut handed = HANDED_OVER.lock_or_recover();
-    // A record closes under this lock, so one open here answers the entry
-    // when it settles.
-    if AUTHORITY.is_open(record)
-        && !handed
-            .iter()
-            .any(|subtree| subtree.token == token && subtree.answer.is_none())
-    {
-        // A later hand-over of the same subtree replaces a settled one.
-        handed.retain(|subtree| subtree.token != token);
-        handed.push(HandedOver {
-            token,
-            into: record.as_raw(),
-            answer: None,
-            end,
-        });
-    }
-}
-
-/// How a restart that took over the subtree of a record's crash rules on it.
-enum HandOver {
-    /// No restart took the subtree over.
-    None,
-    /// The record waits on the restart's open record and settles with it.
-    Joined,
-    /// The restart's record has settled with this ruling.
-    Answered(FaultRuling),
-}
-
-/// Join `record` to the record of a restart that took over a subtree its
-/// crash is in, or read that record's ruling when it has settled.
-fn join_handed_over(record: FaultRecord) -> HandOver {
-    if !AUTHORITY.is_open(record) {
-        return HandOver::None;
-    }
-    let chain = FAULT_MARKS
-        .lock_or_recover()
-        .iter()
-        .find(|marks| marks.record == record.as_raw())
-        .map(|marks| marks.chain.clone())
-        .unwrap_or_default();
-    // Held across the join: the restart's record settles under this lock and
-    // takes its joined records afterwards.
-    let handed = HANDED_OVER.lock_or_recover();
-    let Some(subtree) = chain.iter().find_map(|token| {
-        handed
-            .iter()
-            .find(|subtree| subtree.token == *token && subtree.into != record.as_raw())
-    }) else {
-        return HandOver::None;
-    };
-    if let Some(answer) = subtree.answer {
-        return HandOver::Answered(answer);
-    }
-    let into = subtree.into;
-    let mut joined = JOINED.lock_or_recover();
-    for entry in joined.iter_mut() {
-        if entry.1 == record.as_raw() {
-            entry.1 = into;
-        }
-    }
-    joined.push((record.as_raw(), into));
-    HandOver::Joined
-}
-
-/// Forget each settled hand-over that no crash of its subtree can still ask
-/// about. Run as a record settles and as a supervisor ends.
-///
-/// The ends are read before the marks. A crash marks its record before the
-/// actor that crashed ends, and so before its supervisor ends; an end seen
-/// here therefore comes after every mark below it, and the marks read next
-/// include them all. Read the other way round, a crash could mark and its
-/// supervisor end between the two reads, and the ruling it needs would go.
-pub(crate) fn forget_answered_subtrees() {
-    let ended: Vec<_> = HANDED_OVER
-        .lock_or_recover()
-        .iter()
-        .filter(|subtree| subtree.has_ended())
-        .map(|subtree| (subtree.token, subtree.into))
-        .collect();
-    #[cfg(test)]
-    crate::supervisor::order_hooks::hit(
-        crate::supervisor::order_hooks::Point::HandOverSweep,
-        crate::supervisor::order_hooks::thread_mark(),
-    );
-    if ended.is_empty() {
-        return;
-    }
-    let pending: Vec<_> = FAULT_MARKS
-        .lock_or_recover()
-        .iter()
-        .flat_map(|marks| marks.chain.iter().copied())
-        .collect();
-    HANDED_OVER.lock_or_recover().retain(|subtree| {
-        !ended.contains(&(subtree.token, subtree.into)) || pending.contains(&subtree.token)
-    });
-}
-
-/// Join `record` to `into`, the record a delayed restart carries for both:
-/// it settles with `into`'s ruling.
-pub(crate) fn join_supervised_fault(record: FaultRecord, into: FaultRecord) {
-    if record == into || !AUTHORITY.is_open(record) {
-        return;
-    }
-    {
-        let mut joined = JOINED.lock_or_recover();
-        // `into` settles before it takes this lock, so one still open here
-        // takes `record` with it when it does.
-        if AUTHORITY.is_open(into) {
-            for entry in joined.iter_mut() {
-                if entry.1 == record.as_raw() {
-                    entry.1 = into.as_raw();
-                }
-            }
-            joined.push((record.as_raw(), into.as_raw()));
-            return;
-        }
-    }
-    settle_supervised_fault(record, FaultRuling::Unrecovered);
-}
-
-/// The records joined to `record`, now that it settled.
-fn take_joined(record: FaultRecord) -> Vec<FaultRecord> {
-    let mut joined = JOINED.lock_or_recover();
-    let mut taken = Vec::new();
-    joined.retain(|&(held, into)| {
-        let keep = into != record.as_raw();
-        if !keep {
-            taken.push(FaultRecord::from_raw(held));
-        }
-        keep
-    });
-    taken
-}
-
-/// Clear `record`'s marks: each role it held returns to its own ruling, and
-/// a request held behind it applies to the running occupant.
-fn release_marks(record: FaultRecord) {
-    let released = {
-        let mut open = FAULT_MARKS.lock_or_recover();
-        open.iter()
-            .position(|marks| marks.record == record.as_raw())
-            .map(|position| open.swap_remove(position))
-    };
-    for (book, slot) in released.into_iter().flat_map(|marks| marks.marks) {
-        crate::supervisor::end_held(
-            book.write(slot, crate::supervisor::Event::Settled(record.as_raw()))
-                .end,
-        );
-    }
-}
-
-/// Whether `record` still holds its marks.
-#[cfg(test)]
-pub(crate) fn fault_is_marked(record: FaultRecord) -> bool {
-    FAULT_MARKS
-        .lock_or_recover()
-        .iter()
-        .any(|marks| marks.record == record.as_raw())
-}
-
-/// How the role `record`'s crash occupied is named and counted.
 fn fault_label(record: FaultRecord) -> Option<RoleLabel> {
-    FAULT_MARKS
+    LABELS
         .lock_or_recover()
         .iter()
-        .find(|marks| marks.record == record.as_raw())
-        .map(|marks| marks.label.clone())
-}
-
-/// The supervisor of the role `record`'s crash occupied and each one above
-/// it, innermost first.
-#[cfg(not(target_arch = "wasm32"))]
-fn fault_chain(record: FaultRecord) -> Vec<crate::lifetime::local_handles::HewLocalPidId> {
-    FAULT_MARKS
-        .lock_or_recover()
-        .iter()
-        .find(|marks| marks.record == record.as_raw())
-        .map(|marks| marks.chain.clone())
-        .unwrap_or_default()
+        .find(|(held, _)| *held == record)
+        .map(|(_, label)| label.clone())
 }
 
 /// Whether this runtime's fault accounting is still moving.

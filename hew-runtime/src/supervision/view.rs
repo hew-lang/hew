@@ -100,6 +100,23 @@ impl Forest {
             })
     }
 
+    /// The crashes a restart under way answers, with whether that restart waits
+    /// out a delay.
+    pub(crate) fn restarting_faults(&self) -> impl Iterator<Item = (FaultId, bool)> + '_ {
+        self.faults.iter().filter_map(|(fault, state)| {
+            let recovery = self.recoveries.get(&state.owner?)?;
+            Some((*fault, matches!(recovery.phase, Phase::Delayed { .. })))
+        })
+    }
+
+    /// Whether a restart is under way: any, or one that is not waiting out a
+    /// delay.
+    pub(crate) fn is_restarting(&self, delayed: bool) -> bool {
+        self.recoveries
+            .values()
+            .any(|recovery| delayed || !matches!(recovery.phase, Phase::Delayed { .. }))
+    }
+
     /// The crashes nothing has answered yet.
     pub(crate) fn open_faults(&self) -> impl Iterator<Item = FaultId> + '_ {
         self.faults.keys().copied()

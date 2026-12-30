@@ -327,6 +327,10 @@ pub(crate) enum Event {
         node: NodeId,
         request: Request,
     },
+    /// A top-level supervisor's teardown has begun, whatever it waited for.
+    Ending {
+        node: NodeId,
+    },
     /// A shutdown request or a termination signal arrived.
     ProgramEnd,
     /// No restart may run from here on.
@@ -512,6 +516,7 @@ impl Forest {
                 }
             }
             Event::RequestNode { node, request } => self.request_node(node, request, now),
+            Event::Ending { node } => self.begin_end(node, End::Asked(Request::Stop)),
             Event::ProgramEnd => self.program_end(now),
             Event::Cut => {
                 self.cut = true;

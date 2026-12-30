@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, Weak};
 use crate::lifetime::live_actors::ActorPin;
 use crate::lifetime::local_handles::HewLocalPidId;
 use crate::supervision::{
-    Admission, ArmingId, Command, Declared, Event, Forest, NodeId, RoleIx, Ruling,
+    Admission, ArmingId, Command, Declared, Event, FaultId, Forest, NodeId, RoleIx, Ruling,
 };
 use crate::timer_wheel::HewTimerHandle;
 use crate::util::MutexExt as _;
@@ -298,16 +298,20 @@ pub(crate) fn reset() {
     trees.cut = false;
 }
 
-/// The roles that wait out a restart delay, in every tree.
-pub(crate) fn delayed_roles() -> Vec<(Arc<Tree>, NodeId, RoleIx)> {
-    let mut found = Vec::new();
-    for tree in trees() {
-        let roles: Vec<_> = tree.read(|forest| forest.delayed().collect());
-        found.extend(
-            roles
-                .into_iter()
-                .map(|(node, role)| (Arc::clone(&tree), node, role)),
-        );
-    }
-    found
+/// The crashes a restart under way answers, in every tree, with whether that
+/// restart waits out a delay.
+pub(crate) fn restarting_faults() -> Vec<(FaultId, bool)> {
+    trees()
+        .iter()
+        .flat_map(|tree| tree.read(|forest| forest.restarting_faults().collect::<Vec<_>>()))
+        .collect()
+}
+
+/// Whether a restart is under way in any tree: any, or one that is not
+/// waiting out a delay.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn is_restarting(delayed: bool) -> bool {
+    trees()
+        .iter()
+        .any(|tree| tree.read(|forest| forest.is_restarting(delayed)))
 }

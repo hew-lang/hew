@@ -298,7 +298,6 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
                 Releasing::Crash => {
                     let context = work.crash.take().expect("owned crash hook context");
                     let action = if failed { 0 } else { context.action };
-                    native.crash_action.store(action, Ordering::Release);
                     let _ = native
                         .completion
                         .answer

@@ -99,9 +99,10 @@ impl Tree {
         role: RoleIx,
         declared: Declared,
         actor: u64,
+        waited: bool,
     ) -> (Admission, Orders) {
         self.change(|forest, now| {
-            let admission = forest.join(node, role, declared, actor, now);
+            let admission = forest.join(node, role, declared, actor, waited, now);
             (admission, Vec::new())
         })
     }

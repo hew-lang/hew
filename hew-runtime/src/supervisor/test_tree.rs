@@ -1,6 +1,6 @@
 //! Small supervisor trees for the runtime's own tests, built through the
-//! construction interface compiled programs use. Their children are plain
-//! actors: no compiled state, and no completion of their own.
+//! construction interface compiled programs use. Their children are native
+//! actors without compiled state.
 
 use super::*;
 use crate::coro_state::HewCoroState;
@@ -16,6 +16,22 @@ pub(crate) unsafe extern "C-unwind" fn noop_child_dispatch(
     _borrow_mode: i32,
 ) -> *mut c_void {
     ptr::null_mut()
+}
+
+/// Give the fresh `actor` the completion a supervisor follows, and the runtime
+/// its allocation, as native construction does.
+///
+/// # Safety
+/// Nothing else reads `actor` yet.
+pub(crate) unsafe fn make_native(actor: *mut HewActor) {
+    // SAFETY: forwarded from this function's contract.
+    unsafe {
+        if (*actor).native.is_none() {
+            (*actor).native = Some(crate::actor_native::NativeActor::default());
+            crate::lifetime::live_actors::retain_completion_for_test(&*actor);
+        }
+        crate::lifetime::live_actors::mark_runtime_owned(&*actor);
+    }
 }
 
 /// Finish a role's construction with the occupant `token` names.
@@ -54,6 +70,7 @@ macro_rules! child_constructor {
             // rest is the constructor's own contract.
             unsafe {
                 let actor: *mut crate::actor::HewActor = $build;
+                $crate::supervisor::test_tree::make_native(actor);
                 let token = crate::lifetime::local_handles::hew_actor_handle_retain(
                     (*actor).local_pid_id,
                 );
@@ -63,6 +80,38 @@ macro_rules! child_constructor {
     };
 }
 pub(crate) use child_constructor;
+
+/// A role's constructor that builds a nested supervisor over one `temporary`
+/// child, which `$child` constructs.
+macro_rules! nested_constructor {
+    ($name:ident, $child:ident) => {
+        unsafe extern "C-unwind" fn $name(
+            owner: crate::lifetime::local_handles::HewLocalPidId,
+            _config: *const std::ffi::c_void,
+            result: *mut crate::lifetime::local_handles::HewLocalPidId,
+            _fault: *mut *mut crate::fault::HewFault,
+            state: *mut crate::coro_state::HewCoroState,
+        ) -> *mut std::ffi::c_void {
+            // SAFETY: the child's constructor never waits, and the rest is
+            // this constructor's own contract.
+            unsafe {
+                let token = $crate::supervisor::test_tree::spawn_under(
+                    true,
+                    $crate::supervisor::STRATEGY_ONE_FOR_ONE,
+                    1,
+                    &[$crate::supervisor::test_tree::role(
+                        $crate::supervisor::ROLE_KIND_ACTOR,
+                        $crate::supervisor::RESTART_TEMPORARY,
+                        0,
+                        $child,
+                    )],
+                );
+                $crate::supervisor::test_tree::finish_construction(owner, token, result, state)
+            }
+        }
+    };
+}
+pub(crate) use nested_constructor;
 
 child_constructor!(
     /// A child with no state whose handler does nothing.
@@ -94,7 +143,46 @@ pub(crate) fn role(
 }
 
 /// Build and start a supervisor over `roles`, whose restart window is a
-/// minute.
+/// minute: in the role under construction when `nested`, else on its own.
+///
+/// # Safety
+/// The roles' constructors finish without waiting.
+pub(crate) unsafe fn spawn_under(
+    nested: bool,
+    strategy: c_int,
+    max_restarts: i64,
+    roles: &[HewNativeChildSpec],
+) -> HewLocalPidId {
+    let mut fault: *mut HewFault = ptr::null_mut();
+    let (ready, waker) = crate::wake::blocking::Readiness::new();
+    // SAFETY: the descriptors are live for the call and carry no config, and
+    // this host polls the operation to its end.
+    let token = unsafe {
+        let op = hew_supervisor_native_spawn_new(
+            strategy,
+            max_restarts,
+            60_000_000_000,
+            ptr::null_mut(),
+            None,
+            roles.as_ptr(),
+            roles.len(),
+            waker.descriptor(),
+            ptr::null(),
+            ptr::null(),
+            c_int::from(nested),
+        );
+        while hew_supervisor_native_spawn_poll(op, 0) == 0 {
+            ready.wait();
+        }
+        let token = hew_supervisor_native_spawn_take(op, &raw mut fault);
+        hew_supervisor_native_spawn_free(op);
+        token
+    };
+    assert!(fault.is_null(), "the tree starts");
+    token
+}
+
+/// Build and start a top-level supervisor over `roles`.
 ///
 /// # Safety
 /// The roles' constructors finish without waiting.
@@ -103,21 +191,8 @@ pub(crate) unsafe fn spawn_tree(
     max_restarts: i64,
     roles: &[HewNativeChildSpec],
 ) -> *mut HewSupervisor {
-    let mut fault: *mut HewFault = ptr::null_mut();
-    // SAFETY: the descriptors are live for the call and carry no config.
-    let token = unsafe {
-        native::native_spawn_for_test(
-            strategy,
-            max_restarts,
-            60_000_000_000,
-            ptr::null_mut(),
-            None,
-            roles.as_ptr(),
-            roles.len(),
-            &raw mut fault,
-        )
-    };
-    assert!(fault.is_null(), "the tree starts");
+    // SAFETY: forwarded from this function's contract.
+    let token = unsafe { spawn_under(false, strategy, max_restarts, roles) };
     let sup = local_handles::pin_current_supervisor(token)
         .expect("the tree is live")
         .supervisor();
@@ -144,32 +219,7 @@ pub(crate) unsafe fn make_supervisor_with_child(
     }
 }
 
-/// Give `parent` the started root `child` as a further `temporary` role.
-///
-/// # Safety
-/// Both are live and owned by the caller; `child` has no parent.
-pub(crate) unsafe fn attach_nested(parent: *mut HewSupervisor, child: *mut HewSupervisor) {
-    // SAFETY: forwarded from this function's contract.
-    unsafe {
-        let index = (*parent).roster.lock_or_recover().push_nested(
-            &(*parent).book,
-            ptr::null_mut(),
-            HewLocalPidId::INVALID,
-            None,
-        );
-        assert!(
-            declaration::adopt_native_child(
-                parent,
-                index,
-                ROLE_KIND_SUPERVISOR,
-                (*child).local_pid_id,
-            ),
-            "the parent takes the nested tree"
-        );
-    }
-}
-
 /// A supervisor with no roles that has not started.
 pub(crate) fn unstarted() -> *mut HewSupervisor {
-    lifecycle::new_supervisor(STRATEGY_ONE_FOR_ALL, 3, 60_000_000_000)
+    lifecycle::new_supervisor(STRATEGY_ONE_FOR_ALL, 3, 60_000_000_000, None)
 }

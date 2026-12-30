@@ -99,16 +99,6 @@ pub(super) unsafe fn actor_slot_lookup(
     (ruling, ptr::null_mut())
 }
 
-/// The ruling of the role `owner` and `slot` name.
-#[cfg(all(test, not(target_arch = "wasm32")))]
-pub(crate) fn role_ruling(
-    owner: crate::lifetime::local_handles::HewLocalPidId,
-    slot: u32,
-    nested: bool,
-) -> Ruling {
-    read_role(owner, Slot::new(slot, nested), None).map_or_else(|ruling| ruling, |view| view.ruling)
-}
-
 /// The ruling of the actor role `token` names, with the incarnation in its
 /// slot. A direct actor handle names no
 /// role: its actor reads as `Gone` once it ends.

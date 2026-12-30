@@ -17,7 +17,6 @@ pub(crate) struct NativeActor {
     pub(crate) completion: Arc<NativeActorCompletion>,
     pub(crate) cleanup: super::cleanup::Cleanup,
     pub(crate) crash: Option<crate::actor::HewNativeCrashFn>,
-    pub(crate) crash_action: AtomicI32,
     /// `#[background]`: its turns, waits and timers are not work, and it is
     /// terminated when the program is done.
     pub(crate) background: bool,
@@ -84,12 +83,6 @@ impl NativeActor {
             .lock()
             .as_ref()
             .is_some_and(|wake| !wake.is_requested())
-    }
-
-    pub(crate) fn crash_action(&self) -> Option<i32> {
-        self.crash
-            .filter(|_| self.completion.phase.load(Ordering::Acquire) >= 2)
-            .map(|_| self.crash_action.load(Ordering::Relaxed))
     }
 
     pub(crate) fn defer_terminal_notification(&self, notice: crate::actor::TerminalNotification) {
@@ -666,6 +659,11 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
         );
     }
     // The actor leaves its role before it can be freed.
+    #[cfg(test)]
+    crate::supervisor::order_hooks::hit(
+        crate::supervisor::order_hooks::Point::ActorEnd,
+        usize::try_from(actor_id).unwrap_or(usize::MAX),
+    );
     // SAFETY: the completion has yet to finish.
     let orders = unsafe { crate::supervisor::actor_ended(&completion, ended) };
     // Observers hold the completion, not the allocation: an unsupervised
@@ -673,11 +671,6 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
     // before `stopped` can return, so no observer then reaches it.
     // SAFETY: terminal cleanup is complete and the caller retains the actor.
     unsafe { crate::actor::retire_terminal_runtime_actor(actor) };
-    #[cfg(test)]
-    crate::supervisor::order_hooks::hit(
-        crate::supervisor::order_hooks::Point::ActorEnd,
-        usize::try_from(actor_id).unwrap_or(usize::MAX),
-    );
     completion.finish(result);
     if let Some(orders) = orders {
         orders.carry_out();
@@ -725,7 +718,7 @@ pub struct HewNativeActorWait {
     pub(crate) target: live_actors::ActorIncarnation,
     /// The end of a retired set member whose slot has since been reused.
     retired: Option<crate::monitor::TerminalMonitorReason>,
-    /// For `stopped(role)`: the role's book and slot, read again after every
+    /// For `stopped(role)`: the role's owner and slot, read again after every
     /// write while a request is held for the incarnation that returns.
     role: Option<(local_handles::HewLocalPidId, crate::supervisor::Slot)>,
     waker: Arc<OwnedWaker>,
@@ -1344,7 +1337,11 @@ mod tests {
         }
 
         crate::exit_status::reset_process_exit_status();
-        let crash_record = crate::exit_status::open_supervised_fault();
+        let crash_record =
+            crate::exit_status::open_supervised_fault(crate::exit_status::RoleLabel {
+                path: String::from("App/child"),
+                background: false,
+            });
         let mut actor = crate::test_actor::stub_actor();
         let native = NativeActor::default();
         let completion = native.completion.clone();

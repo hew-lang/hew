@@ -41,9 +41,11 @@ pub(super) fn carry_out(tree: &Arc<Tree>, commands: Vec<Command>) {
         return;
     }
     let running = QUEUE.with_borrow_mut(|queue| {
-        queue
-            .commands
-            .extend(commands.into_iter().map(|command| (Arc::clone(tree), command)));
+        queue.commands.extend(
+            commands
+                .into_iter()
+                .map(|command| (Arc::clone(tree), command)),
+        );
         std::mem::replace(&mut queue.running, true)
     });
     if !running {
@@ -110,6 +112,11 @@ fn execute(tree: &Arc<Tree>, command: Command) {
             role,
         } => {
             if let Some(pin) = pin(node) {
+                #[cfg(test)]
+                super::order_hooks::hit(
+                    super::order_hooks::Point::Constructing,
+                    pin.supervisor() as usize,
+                );
                 // SAFETY: the pin keeps the supervisor live.
                 unsafe { &(*pin.supervisor()).builder }.push(recovery, role);
                 super::builder::signal(token_of(node.0));

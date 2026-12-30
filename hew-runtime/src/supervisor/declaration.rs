@@ -74,14 +74,6 @@ impl HewNativeChildSpec {
         }
     }
 
-    pub(super) fn kind(&self) -> c_int {
-        if self.role_kind == ROLE_KIND_SET {
-            ROLE_KIND_ACTOR
-        } else {
-            self.role_kind
-        }
-    }
-
     /// Both zero, or a positive initial delay no larger than the maximum.
     pub(crate) const fn valid_backoff(&self) -> bool {
         (self.backoff_initial_ns == 0 && self.backoff_maximum_ns == 0)
@@ -469,14 +461,6 @@ pub(crate) fn nested_child_token(
 mod tests {
     use std::sync::atomic::AtomicUsize;
 
-    macro_rules! locked_roster {
-        ($sup:expr) => {{
-            unsafe { &(*$sup).roster }
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        }};
-    }
-
     use super::*;
     use crate::supervisor::test_tree::noop_child_dispatch;
 
@@ -498,8 +482,6 @@ mod tests {
             let token = (|| {
                 let pin = crate::lifetime::local_handles::pin_current_supervisor(owner).unwrap();
                 // SAFETY: the pin retains the supervisor for this roster snapshot.
-                let running = unsafe { &(*pin.supervisor()).running };
-                assert_eq!(running.load(Ordering::Acquire), 0);
                 let roster = unsafe { &(*pin.supervisor()).roster }.lock_or_recover();
                 assert_eq!(roster.child_specs.len(), 2);
                 assert_eq!(roster.child_specs[0].identity, 1);
@@ -523,6 +505,8 @@ mod tests {
                 let actor = unsafe {
                     actor::hew_actor_spawn(ptr::null_mut(), 0, Some(noop_child_dispatch))
                 };
+                // SAFETY: nothing else reads the fresh actor yet.
+                unsafe { crate::supervisor::test_tree::make_native(actor) };
                 // SAFETY: successful spawn publishes the direct token.
                 crate::lifetime::local_handles::hew_actor_handle_retain(unsafe {
                     (*actor).local_pid_id
@@ -550,6 +534,8 @@ mod tests {
                 let actor = unsafe {
                     actor::hew_actor_spawn(ptr::null_mut(), 0, Some(noop_child_dispatch))
                 };
+                // SAFETY: nothing else reads the fresh actor yet.
+                unsafe { crate::supervisor::test_tree::make_native(actor) };
                 // SAFETY: successful spawn publishes the direct token.
                 crate::lifetime::local_handles::hew_actor_handle_retain(unsafe {
                     (*actor).local_pid_id

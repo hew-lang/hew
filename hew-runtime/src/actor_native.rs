@@ -1820,7 +1820,7 @@ mod tests {
                 actor
                     .native
                     .as_ref()
-                    .and_then(super::NativeActor::crash_action),
+                    .and_then(|native| native.completion.answer.get().copied()),
                 None
             );
 
@@ -1847,8 +1847,8 @@ mod tests {
                 actor
                     .native
                     .as_ref()
-                    .and_then(super::NativeActor::crash_action),
-                Some(crate::supervisor::CRASH_ACTION_GIVE_UP)
+                    .and_then(|native| native.completion.answer.get().copied()),
+                Some(crate::supervision::Answer::GiveUp)
             );
             super::finish_native_terminal(&actor);
             assert_eq!((hooks.calls, hooks.drops), (1, 1));

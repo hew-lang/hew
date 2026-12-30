@@ -28,6 +28,15 @@ impl Forest {
                     }
                     _ => Ruling::Gone,
                 });
+            } else if let Some((parent, role)) = state.parent {
+                // So does one that a restart is about to take, or has just
+                // brought back.
+                if self.holds(parent, role, Occupant::Supervisor(at)) {
+                    let above = self.own_ruling(parent, role);
+                    if above != Ruling::Live {
+                        over = Some(above);
+                    }
+                }
             }
         }
         match over {
@@ -77,27 +86,12 @@ impl Forest {
             .is_some_and(|recovery| recovery.phase == Phase::Building { role })
     }
 
-    /// Whether `node` still starts its children for the first time.
-    pub(crate) fn is_starting(&self, node: NodeId) -> bool {
-        self.nodes.get(&node).is_some_and(|node| node.starting)
-    }
-
     /// Whether a role of `node` still waits out the delay `arming`.
     pub(crate) fn awaits(&self, node: NodeId, arming: ArmingId) -> bool {
         self.recoveries.values().any(|recovery| {
             recovery.node == node
                 && matches!(recovery.phase, Phase::Delayed { arming: at, .. } if at == arming)
         })
-    }
-
-    /// The roles that wait out a restart delay.
-    pub(crate) fn delayed(&self) -> impl Iterator<Item = (NodeId, RoleIx)> + '_ {
-        self.recoveries
-            .values()
-            .filter_map(|recovery| match recovery.phase {
-                Phase::Delayed { role, .. } => Some((recovery.node, role)),
-                _ => None,
-            })
     }
 
     /// The crashes a restart under way answers, with whether that restart waits
@@ -111,15 +105,11 @@ impl Forest {
 
     /// Whether a restart is under way: any, or one that is not waiting out a
     /// delay.
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn is_restarting(&self, delayed: bool) -> bool {
         self.recoveries
             .values()
             .any(|recovery| delayed || !matches!(recovery.phase, Phase::Delayed { .. }))
-    }
-
-    /// The crashes nothing has answered yet.
-    pub(crate) fn open_faults(&self) -> impl Iterator<Item = FaultId> + '_ {
-        self.faults.keys().copied()
     }
 
     /// Whether the occupant of `waiter`, or a supervisor above it, is being
@@ -219,7 +209,7 @@ impl Forest {
         self.recoveries.values().any(|recovery| {
             recovery.node == node
                 && !matches!(recovery.phase, Phase::Delayed { .. })
-                && recovery.taken.contains(&role)
+                && (recovery.taken.contains(&role) || recovery.back.contains(&role))
         }) || self.faults.values().any(|fault| {
             fault.node == node
                 && fault.owner.is_none()

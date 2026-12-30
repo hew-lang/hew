@@ -686,10 +686,6 @@ pub(crate) fn is_ending() -> bool {
     state.admission != Admission::Open || !matches!(state.stage, Stage::Running | Stage::Closed)
 }
 
-/// Counts each arrival of the program's end: each shutdown request and each
-/// termination signal. `main` returning is not one (spec 5.3).
-static END_EPOCH: AtomicU64 = AtomicU64::new(0);
-
 /// The program's end arrived: a restart still in its replacement's `init` is
 /// cancelled and a stop held behind a restart applies now.
 fn end_arrived() {
@@ -1374,10 +1370,11 @@ pub(crate) fn recover_stall(stuck: impl Fn() -> bool) -> Recovery {
     if main && crate::actor_native::wait_graph::join::report_cycle(true) {
         return Recovery::Changed;
     }
-    end_running_stage();
+    // Reported first: ending the stage gives up the restarts it names.
     if !stdin_released() {
         write_stall_report();
     }
+    end_running_stage();
     if main {
         cancel_main();
     }

@@ -741,11 +741,6 @@ impl HewSupervisor {
     fn place(&self) -> Option<&Seat> {
         self.completion.seat.get()
     }
-
-    #[cfg(test)]
-    pub(crate) fn token(&self) -> crate::lifetime::local_handles::HewLocalPidId {
-        self.local_pid_id
-    }
 }
 
 struct ClosedSupervisorAccess {
@@ -904,15 +899,6 @@ unsafe fn close_supervisor_access(sup: *mut HewSupervisor) -> Option<ClosedSuper
     Some(ClosedSupervisorAccess { control, handles })
 }
 
-unsafe fn begin_supervisor_teardown(
-    sup: *mut HewSupervisor,
-) -> Option<crate::lifetime::local_handles::SupervisorTeardownLease> {
-    // SAFETY: callers provide a live supervisor allocation.
-    let handles = unsafe { (*sup).handles };
-    // SAFETY: cleanup retains this authority until admitted teardown leases drain.
-    unsafe { handles.as_ref() }?.begin_supervisor_teardown()
-}
-
 fn finish_supervisor_reclamation(access: &ClosedSupervisorAccess) {
     access.control.finish_terminal();
     // SAFETY: the runtime remains installed while supervisor reclamation runs.
@@ -1019,14 +1005,20 @@ mod declaration;
 mod executor;
 mod lifecycle;
 mod member;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod member_order_tests;
 mod native;
 #[cfg(test)]
 pub(crate) mod order_hooks;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pin_order_tests;
 mod role;
 mod role_book;
 pub(crate) mod roots;
 mod seat;
 mod teardown;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod teardown_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod test_tree;
 mod tree;
@@ -1037,10 +1029,11 @@ pub(crate) use role_book::{Occupant, RoleBook, RoleView, Slot};
 pub(crate) use seat::{
     actor_ended, answer_of, publish_crash, supervisor_ended, Arrivals, Berth, Seat,
 };
+use tree::Orders;
+pub(crate) use tree::Tree;
 pub(crate) use tree::{
     cut_restarts, program_end, reset as reset_trees, restarting_faults, Membership,
 };
-use tree::{Orders, Tree};
 
 pub use child::*;
 #[cfg(not(target_arch = "wasm32"))]

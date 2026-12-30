@@ -13,6 +13,7 @@ use crate::coro_state::{self, HewCoroState};
 use crate::fault::HewFault;
 use crate::lifetime::local_handles::{self, HewLocalPidId};
 use crate::wake::blocking::Readiness;
+use std::sync::atomic::AtomicUsize;
 
 const NAMED: usize = 0;
 const MEMBER: usize = 1;
@@ -402,7 +403,7 @@ impl Tree {
     fn stop(self) {
         // SAFETY: the tree is live and this test owns its stop.
         unsafe { hew_supervisor_stop(self.sup) };
-        crate::supervisor::lifecycle::tests::wait_for_published_stops();
+        local_handles::wait_for_current_supervisor_teardowns();
         local_handles::hew_actor_handle_release(self.owner);
     }
 }
@@ -863,7 +864,7 @@ unsafe extern "C-unwind" fn spawn_named_self_starting(
 }
 
 /// A stop that arrives after a replacement's self-start has begun waiting
-/// does not wake it: the stop is held behind the restart, the restart waits
+/// does not end it: the stop is held behind the restart, the restart waits
 /// on the `init`, and the program's end counts the pending restart as able
 /// to wake nothing, so it reports the stall. A terminate then cancels the
 /// `init` and ends the wait.
@@ -879,40 +880,18 @@ fn a_stop_after_a_restarts_self_start_waits_leaves_it_waiting() {
     });
     // The init's first poll counts before its turn ends and marks the
     // restart as waiting in that turn.
-    spin_until("the pending restart waits on the program", || {
-        group_waits_on_program(tree.sup) && !crate::exit_status::has_waking_armed_restarts()
-    });
-    let woken_before = SELF_START
-        .lock_or_recover()
-        .as_ref()
-        .expect("the self-start exists")
-        .ready
-        .is_pending();
-    assert!(!woken_before, "nothing has woken the waiting self-start");
-
+    let waits_on_program = || {
+        crate::exit_status::has_armed_restarts() && !crate::exit_status::has_waking_armed_restarts()
+    };
+    spin_until("the pending restart waits on the program", waits_on_program);
     hew_supervisor_stop_native(tree.owner);
-    // SAFETY: the tree is live until it is terminated below.
-    let held = unsafe { &(*tree.sup).roster }.lock_or_recover().stop_held;
-    assert!(held.is_some(), "the stop is held behind the restart");
     spin_until("the stop's work runs", crate::scheduler::drain_is_idle);
-    assert_eq!(
-        SELF_START_WAITS.load(Ordering::Acquire),
-        1,
-        "the stop does not resume the waiting init"
-    );
-    let woken = SELF_START
-        .lock_or_recover()
-        .as_ref()
-        .expect("the self-start still waits")
-        .ready
-        .is_pending();
-    assert!(!woken, "the stop does not wake the waiting self-start");
     assert!(
-        group_waits_on_program(tree.sup),
-        "the supervisor's restart waits on the program"
+        SELF_START.lock_or_recover().is_some(),
+        "the stop does not end the waiting self-start"
     );
     assert!(
-        !crate::exit_status::has_waking_armed_restarts(),
+        waits_on_program(),
         "the program's end reports the pending restart as a stall"
     );
 
@@ -921,7 +900,7 @@ fn a_stop_after_a_restarts_self_start_waits_leaves_it_waiting() {
     spin_until("the terminate cancels the self-start", || {
         SELF_START.lock_or_recover().is_none()
     });
-    crate::supervisor::lifecycle::tests::wait_for_published_stops();
+    local_handles::wait_for_current_supervisor_teardowns();
     local_handles::hew_actor_handle_release(tree.owner);
     wait_all_released();
     crate::exit_status::reset_process_exit_status();
@@ -958,6 +937,6 @@ fn a_stop_waiting_on_a_held_reservation_is_not_progress() {
     // The poller comes back: the cancelled init ends and the stop goes on.
     held.finish();
     let _ = held.take();
-    crate::supervisor::lifecycle::tests::wait_for_published_stops();
+    local_handles::wait_for_current_supervisor_teardowns();
     local_handles::hew_actor_handle_release(tree.owner);
 }

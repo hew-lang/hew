@@ -8,77 +8,28 @@
 //! `hew_shutdown_wait`, the native `main`-return epilogue, the synthetic cancel
 //! return, and the `exit()` builtin alike.
 //!
-//! ## The fault-record state machine
+//! ## Fault records
 //!
-//! The rule this module exists to hold is that a crash is HANDLED only when a
-//! supervisor's recovery took EFFECT — a child that is alive again, a ruling
-//! that actually arrived. Not when one was intended: a non-null parent pointer,
-//! a message that was sent, a timer that was requested. Every one of those is a
-//! plan that can fail after it is made.
+//! A supervised crash opens one record at the crash site, before anyone hears
+//! of it. An open record counts as failing. Its supervisor tree
+//! (`supervision`) owns it from then on and settles it with exactly one
+//! ruling, once that ruling has taken effect: a crash is [`Handled`] when the
+//! restart that answers it has put every role back, not when it was decided.
 //!
-//! One record per SUPERVISED actor crash, created at the crash site before the
-//! supervisor is notified. An UNSUPERVISED crash creates no record — no
-//! authority exists to rule on it, so it is [`Unrecovered`] immediately.
+//! - [`Accepted`] is a ruling the program declared: a `temporary` child is
+//!   never restarted, and an `#[on(crash)]` hook that answers `GiveUp` chose
+//!   to leave the child down. Neither fails the run.
+//! - [`Unrecovered`] is terminal: no later ruling on another record retracts
+//!   it. A spent restart budget and a restart that was cut end here.
+//! - A record whose ruling never arrives, as when an immediate shutdown joins
+//!   the workers first, stays open and so fails the run.
 //!
-//! A record carries an id, and the id travels on the messages that transfer its
-//! ownership (`ChildEvent`, `ChildSupervisorEscalation`, `DelayedRestartEvent`),
-//! so a ruling settles exactly the record it is about.
+//! An unsupervised crash creates no record. Nothing can rule on it, so it is
+//! unrecovered at once.
 //!
-//! ```text
-//!                     ┌──────────────────────────────┐
-//!                     │  Open(child, supervisor)     │  COUNTS AS FAILING
-//!                     └──────────────┬───────────────┘
-//!        ┌──────────────┬────────────┼─────────────┬──────────────────┐
-//!        │              │            │             │                  │
-//!   restart returns   timer      escalation    recovery fails     ruling never
-//!   a NON-NULL child  ARMED      ACCEPTED      (breaker / spent   arrives
-//!   (or policy        (admitted   by a live     budget / spec          │
-//!   ACCEPTS: see 6)    + spawned) parent        retired)               │
-//!        │              │            │             │                   │
-//!        ▼              ▼            ▼             │                   │
-//!    ┌────────┐   ┌────────────┐ ┌───────────┐     │                   │
-//!    │Handled │   │ArmedFor    │ │Escalated  │     │              stays Open
-//!    │        │   │Restart     │ │(to parent)│     │              (failing)
-//!    └────────┘   └─────┬──────┘ └─────┬─────┘     │
-//!    terminal-       PROVISIONAL    PROVISIONAL    │
-//!     success        record stays   record stays   │
-//!                    Open, owned    Open, owned    │
-//!                    by the timer   by the parent  │
-//!                          │              │        │
-//!            fires: restart│      parent's│ruling  │
-//!            effect rules  │      rules   │        │
-//!                          └──────┬───────┘        │
-//!                                 ▼                ▼
-//!                          ┌─────────────────────────────┐
-//!                          │        Unrecovered          │ terminal-failure
-//!                          └─────────────────────────────┘
-//! ```
-//!
-//! ### Rules
-//!
-//! 1. A record is settled by EXACTLY ONE ruling. [`FaultRuling::Escalated`] and
-//!    [`FaultRuling::ArmedForRestart`] are explicitly NOT settles: they hand the
-//!    SAME record to the next authority, which settles it.
-//! 2. A provisional escalation the parent then RECOVERS clears the record.
-//!    Nested budget exhaustion followed by a successful parent restart is not
-//!    terminal — the subtree was recovered, which is what the tree is for.
-//! 3. A transfer that FAILS settles `Unrecovered`, never `Handled`: a null
-//!    parent actor, an un-representable child-supervisor index, a refused
-//!    `send_system_message` to a stopped or closed parent, a refused timer
-//!    admission, a failed timer thread spawn, or an armed timer SHUTDOWN
-//!    CANCELS before it fires. Handing a record to an authority that never
-//!    receives it — or cancelling that authority before it acts — is not
-//!    recovery.
-//! 4. A record whose ruling never arrives stays Open, and Open counts as
-//!    failing. Shutdown quiesces (bounded) so a ruling that IS coming lands
-//!    first; what remains open after that genuinely never came.
-//! 5. `Unrecovered` is terminal and monotonic. A later `Handled` on a DIFFERENT
-//!    record cannot retract it.
-//! 6. A ruling the program declared settles [`FaultRuling::Accepted`]: a
-//!    `temporary` child is never restarted, and an `#[on(crash)]` hook that
-//!    answers `GiveUp` chose to leave the child down. The supervisor ruled as
-//!    asked, so neither fails the run. A spent restart budget is a recovery
-//!    that failed, and stays `Unrecovered`.
+//! [`Handled`]: FaultRuling::Handled
+//! [`Accepted`]: FaultRuling::Accepted
+//! [`Unrecovered`]: FaultRuling::Unrecovered
 //!
 //! ## The final exit code
 //!
@@ -199,15 +150,6 @@ pub(crate) fn armed_restart_roles() -> Vec<String> {
         .collect();
     roles.sort();
     roles
-}
-
-/// Whether ONE named record is still awaiting a ruling.
-///
-/// Tests assert on their own record rather than on the table's total, so a
-/// record another test opens concurrently cannot confound the answer.
-#[cfg(test)]
-pub(crate) fn supervised_fault_is_open(record: FaultRecord) -> bool {
-    AUTHORITY.is_open(record)
 }
 
 // ── Role attribution ────────────────────────────────────────────────────────
@@ -510,243 +452,6 @@ mod tests {
         assert!(!authority.faulted());
     }
 
-    /// Escalation is a TRANSFER, not a settle: the record stays open until the
-    /// parent rules. Concluding "handled" from the send is the bug this pins.
-    #[test]
-    fn escalation_leaves_the_record_open_for_the_parent() {
-        let authority = ExitStatusAuthority::new();
-        let record = authority.open_record();
-        assert!(!authority.settle(record, FaultRuling::Escalated));
-        assert!(
-            authority.faulted(),
-            "an escalated record is provisional, not recovered"
-        );
-        // The parent recovers the subtree: the SAME record is cleared.
-        assert!(authority.settle(record, FaultRuling::Handled));
-        assert!(!authority.faulted());
-    }
-
-    /// One run of the hand-over rules: two children of a supervisor crash,
-    /// it gives up on the first crash, and its parent's restart takes the
-    /// subtree over.
-    struct HandOverRun {
-        _runtime: crate::RuntimeTestGuard,
-        subtree: crate::lifetime::local_handles::HewLocalPidId,
-        first: FaultRecord,
-        second: FaultRecord,
-    }
-
-    impl HandOverRun {
-        /// Both crashes are open and marked, as each crash frame leaves them,
-        /// and the supervisor has given up on the first.
-        fn begin() -> Self {
-            let runtime = crate::runtime_test_guard();
-            super::reset_process_exit_status();
-            let subtree = token(0x51);
-            let first = crash_under(subtree);
-            let second = crash_under(subtree);
-            super::hand_over_subtree(subtree, first);
-            super::settle_supervised_fault(first, FaultRuling::Escalated);
-            Self {
-                _runtime: runtime,
-                subtree,
-                first,
-                second,
-            }
-        }
-
-        /// The stopped supervisor hears of the second crash, which it can no
-        /// longer rule on.
-        fn second_crash_is_heard(&self) {
-            super::settle_supervised_fault(self.second, FaultRuling::Unrecovered);
-        }
-
-        /// The exit code of the run, then the exit code once a later crash
-        /// under the subtree is ruled unrecovered: a ruling still kept for
-        /// the subtree would answer it instead.
-        fn end(self) -> (i64, i64) {
-            let run = super::final_exit_code(0);
-            let later = crash_under(self.subtree);
-            super::settle_supervised_fault(later, FaultRuling::Unrecovered);
-            let outcome = (run, super::final_exit_code(0));
-            super::reset_process_exit_status();
-            drop(self);
-            outcome
-        }
-    }
-
-    fn token(address: u64) -> crate::lifetime::local_handles::HewLocalPidId {
-        crate::lifetime::local_handles::HewLocalPidId::for_actor_address(address)
-    }
-
-    /// Open and mark the record of a crash under the supervisor `subtree`.
-    fn crash_under(subtree: crate::lifetime::local_handles::HewLocalPidId) -> FaultRecord {
-        let record = super::open_supervised_fault();
-        let label = super::RoleLabel {
-            path: String::from("Root/Inner/leaf"),
-            background: false,
-        };
-        super::mark_supervised_fault(record, label, vec![subtree], Vec::new());
-        record
-    }
-
-    /// A crash in a subtree that a restart took over is answered by that
-    /// restart, whether the stopped supervisor hears of the crash before the
-    /// restart settles or after. Once both have settled, the ruling answers
-    /// no later crash.
-    #[test]
-    fn a_crash_in_a_restarted_subtree_is_answered_by_the_restart_at_any_time() {
-        let before = HandOverRun::begin();
-        before.second_crash_is_heard();
-        super::settle_supervised_fault(before.first, FaultRuling::Handled);
-        let before = before.end();
-
-        let after = HandOverRun::begin();
-        super::settle_supervised_fault(after.first, FaultRuling::Handled);
-        after.second_crash_is_heard();
-        let after = after.end();
-
-        assert_eq!(
-            (before, after),
-            ((0, 1), (0, 1)),
-            "(exit code, then after a later crash) heard before the restart settled, and after"
-        );
-    }
-
-    /// A ruling can settle before the subtree it answers has stopped, as one
-    /// for a `temporary` role does at once, and a sibling can still crash
-    /// while the subtree stops. That crash takes the ruling, which is kept
-    /// until the subtree's supervisor has ended, and answers no crash after.
-    #[test]
-    fn a_crash_while_its_subtree_stops_takes_a_ruling_that_settled_first() {
-        let _runtime = crate::runtime_test_guard();
-        super::reset_process_exit_status();
-        let sup = crate::supervisor::test_tree::unstarted();
-        // SAFETY: the test owns the supervisor until it stops it.
-        let subtree = unsafe { (*sup).token() };
-        let first = crash_under(subtree);
-        super::hand_over_subtree(subtree, first);
-        super::settle_supervised_fault(first, FaultRuling::Escalated);
-        super::settle_supervised_fault(first, FaultRuling::Accepted);
-        let late = crash_under(subtree);
-        super::settle_supervised_fault(late, FaultRuling::Unrecovered);
-        let stopping = super::final_exit_code(0);
-        // SAFETY: as above.
-        unsafe { crate::supervisor::hew_supervisor_stop(sup) };
-        let after_end = crash_under(subtree);
-        super::settle_supervised_fault(after_end, FaultRuling::Unrecovered);
-        let ended = super::final_exit_code(0);
-        super::reset_process_exit_status();
-        assert_eq!(
-            (stopping, ended),
-            (0, 1),
-            "(exit code while the subtree stops, after a crash once it ended)"
-        );
-    }
-
-    /// A sweep that runs while a late crash marks its record and the
-    /// subtree's supervisor ends keeps the ruling for that crash, whichever
-    /// table it read first.
-    #[test]
-    fn a_sweep_racing_a_late_crash_and_the_end_keeps_the_ruling() {
-        use crate::supervisor::order_hooks::{self, Point};
-        let _runtime = crate::runtime_test_guard();
-        super::reset_process_exit_status();
-        let _hooks = order_hooks::Reset::install();
-        let sup = crate::supervisor::test_tree::unstarted();
-        // SAFETY: the test owns the supervisor until it stops it.
-        let subtree = unsafe { (*sup).token() };
-        let first = crash_under(subtree);
-        super::hand_over_subtree(subtree, first);
-        super::settle_supervised_fault(first, FaultRuling::Escalated);
-        super::settle_supervised_fault(first, FaultRuling::Accepted);
-        let (mark_tx, mark_rx) = std::sync::mpsc::channel();
-        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-        let sweep = std::thread::spawn(move || {
-            mark_tx.send(order_hooks::thread_mark()).expect("send mark");
-            go_rx.recv().expect("go");
-            super::forget_answered_subtrees();
-        });
-        order_hooks::hold(Point::HandOverSweep, mark_rx.recv().expect("mark"));
-        go_tx.send(()).expect("go");
-        order_hooks::wait_held(Point::HandOverSweep);
-        let late = crash_under(subtree);
-        // SAFETY: as above.
-        unsafe { crate::supervisor::hew_supervisor_stop(sup) };
-        order_hooks::release(Point::HandOverSweep);
-        sweep.join().expect("sweep");
-        super::settle_supervised_fault(late, FaultRuling::Unrecovered);
-        let code = super::final_exit_code(0);
-        super::reset_process_exit_status();
-        assert_eq!(code, 0, "the late crash takes the ruling it was handed");
-    }
-
-    /// A restart that fails leaves a crash heard afterwards unrecovered, and
-    /// one that escalates further up leaves it to the ruling made there.
-    #[test]
-    fn a_crash_heard_late_takes_the_answer_its_subtrees_restart_got() {
-        let failed = HandOverRun::begin();
-        super::settle_supervised_fault(failed.first, FaultRuling::Unrecovered);
-        // The late crash adds nothing to an already failed run, and does not
-        // clear it either.
-        failed.second_crash_is_heard();
-        let failed = failed.end();
-
-        let escalated = HandOverRun::begin();
-        // The parent gives up in turn: the record stays open further up.
-        super::settle_supervised_fault(escalated.first, FaultRuling::Escalated);
-        escalated.second_crash_is_heard();
-        let open_above = super::final_exit_code(0);
-        super::settle_supervised_fault(escalated.first, FaultRuling::Handled);
-        let escalated = escalated.end();
-
-        assert_eq!(
-            (failed, open_above, escalated),
-            ((1, 1), 1, (0, 1)),
-            "(failed restart, while open further up, restarted further up)"
-        );
-    }
-
-    /// The kept ruling answers only the subtree the restart replaced: a crash
-    /// in the replacement, which no supervisor recovers, fails the run.
-    #[test]
-    fn a_crash_in_the_replacement_subtree_is_not_answered_by_the_old_restart() {
-        let run = HandOverRun::begin();
-        super::settle_supervised_fault(run.first, FaultRuling::Handled);
-        // The old subtree's second crash is still to be heard, so the ruling
-        // is kept while the replacement crashes.
-        let replacement = crash_under(token(0x52));
-        super::settle_supervised_fault(replacement, FaultRuling::Unrecovered);
-        run.second_crash_is_heard();
-        assert_eq!(run.end(), (1, 1));
-    }
-
-    /// A subtree handed over again before a late crash is heard is ruled by
-    /// the later hand-over, not by the settled one.
-    #[test]
-    fn a_later_hand_over_of_a_subtree_replaces_its_settled_one() {
-        let run = HandOverRun::begin();
-        super::settle_supervised_fault(run.first, FaultRuling::Handled);
-        let third = crash_under(run.subtree);
-        super::hand_over_subtree(run.subtree, third);
-        super::settle_supervised_fault(third, FaultRuling::Escalated);
-        run.second_crash_is_heard();
-        let joined = super::final_exit_code(0);
-        super::settle_supervised_fault(third, FaultRuling::Unrecovered);
-        assert_eq!((joined, run.end()), (1, (1, 1)));
-    }
-
-    /// Arming a restart timer is likewise a transfer: the timer's fire rules.
-    #[test]
-    fn arming_a_restart_timer_leaves_the_record_open_for_the_timer() {
-        let authority = ExitStatusAuthority::new();
-        let record = authority.open_record();
-        assert!(!authority.settle(record, FaultRuling::ArmedForRestart));
-        assert!(authority.faulted());
-        assert!(authority.settle(record, FaultRuling::Unrecovered));
-        assert!(authority.faulted(), "the fire found no child to restart");
-    }
-
     /// A ruling settles exactly one record; a second ruling on the same record
     /// does not settle a sibling's.
     #[test]
@@ -815,32 +520,6 @@ mod tests {
         assert_eq!(exit_code_rule(0, true), 1);
         assert_eq!(exit_code_rule(7, false), 7);
         assert_eq!(exit_code_rule(7, true), 7);
-    }
-
-    /// An armed restart is work from the ruling that arms it until the ruling
-    /// that settles it; a record settled before it was armed never is.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn an_armed_restart_is_work_until_it_is_settled() {
-        use super::{has_armed_restarts, open_supervised_fault, settle_supervised_fault};
-        let _runtime = crate::runtime_test_guard();
-        super::reset_process_exit_status();
-        let record = open_supervised_fault();
-        assert!(!has_armed_restarts(), "a ruling is still to come");
-        settle_supervised_fault(record, FaultRuling::ArmedForRestart);
-        assert!(has_armed_restarts());
-        assert!(crate::shutdown::work_remains());
-        // The parent can arm a replacement before the child returns from
-        // publishing the escalation. The child's acknowledgement comes last.
-        settle_supervised_fault(record, FaultRuling::Escalated);
-        assert!(has_armed_restarts(), "the parent still owns the restart");
-        assert!(crate::shutdown::work_remains());
-        settle_supervised_fault(record, FaultRuling::Handled);
-        assert!(!has_armed_restarts());
-        assert!(!crate::shutdown::work_remains());
-        settle_supervised_fault(record, FaultRuling::ArmedForRestart);
-        assert!(!has_armed_restarts(), "the record was already settled");
-        super::reset_process_exit_status();
     }
 
     /// The observed status is the code's low byte, except that a code whose

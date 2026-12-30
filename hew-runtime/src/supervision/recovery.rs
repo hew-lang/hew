@@ -33,7 +33,35 @@ pub(crate) struct Recovery {
     /// back.
     pub(super) failed: BTreeSet<RoleIx>,
     pub(crate) taken: BTreeSet<RoleIx>,
+    /// The roles it has brought back so far. They count as returning until
+    /// the last one is.
+    pub(super) back: BTreeSet<RoleIx>,
     pub(crate) phase: Phase,
+    /// The role whose delay has passed, while the restart waits to begin.
+    fired: Option<RoleIx>,
+}
+
+impl Recovery {
+    fn new(node: NodeId, failed: BTreeSet<RoleIx>, taken: BTreeSet<RoleIx>, phase: Phase) -> Self {
+        Self {
+            node,
+            failed,
+            taken,
+            back: BTreeSet::new(),
+            phase,
+            fired: None,
+        }
+    }
+
+    /// The role whose delay it waits out, also once that has passed but the
+    /// restart has yet to begin.
+    fn delayed(&self) -> Option<RoleIx> {
+        match self.phase {
+            Phase::Delayed { role, .. } => Some(role),
+            Phase::Waiting { granted: true } => self.fired,
+            _ => None,
+        }
+    }
 }
 
 impl Forest {
@@ -56,12 +84,9 @@ impl Forest {
             .iter()
             .find(|(_, recovery)| {
                 recovery.node == node
-                    && match recovery.phase {
-                        Phase::Delayed { role: at, .. } => {
-                            at == role || (vacant && recovery.taken.contains(&role))
-                        }
-                        _ => false,
-                    }
+                    && recovery
+                        .delayed()
+                        .is_some_and(|at| at == role || (vacant && recovery.taken.contains(&role)))
             })
             .map(|(id, _)| *id)
     }
@@ -200,12 +225,7 @@ impl Forest {
         let taken = self.selected(node, role);
         self.recoveries.insert(
             id,
-            Recovery {
-                node,
-                failed: BTreeSet::from([role]),
-                taken,
-                phase,
-            },
+            Recovery::new(node, BTreeSet::from([role]), taken, phase),
         );
         id
     }
@@ -301,6 +321,7 @@ impl Forest {
         let Some((id, recovery)) = found else {
             return;
         };
+        recovery.fired = recovery.delayed();
         let (id, failed) = (*id, recovery.failed.clone());
         for role in failed {
             let taken = self.selected(node, role);
@@ -315,8 +336,7 @@ impl Forest {
     /// with that one still return.
     pub(super) fn decline_delayed(&mut self, id: RecoveryId, role: RoleIx, now: u64) {
         let node = self.recoveries[&id].node;
-        let waits = self.recoveries[&id].phase;
-        if !matches!(waits, Phase::Delayed { role: at, .. } if at == role) {
+        if self.recoveries[&id].delayed() != Some(role) {
             // It only waits along with the role that failed.
             if let Some(recovery) = self.recoveries.get_mut(&id) {
                 recovery.taken.remove(&role);
@@ -338,12 +358,7 @@ impl Forest {
         if !rest.is_empty() {
             self.recoveries.insert(
                 id,
-                Recovery {
-                    node,
-                    failed: rest.clone(),
-                    taken: rest,
-                    phase: Phase::Waiting { granted: true },
-                },
+                Recovery::new(node, rest.clone(), rest, Phase::Waiting { granted: true }),
             );
             self.resume_waiting(node, now);
         }
@@ -355,6 +370,7 @@ impl Forest {
         if let Some(active) = self.active(node) {
             self.merge(id, active);
         } else if let Some(recovery) = self.recoveries.get_mut(&id) {
+            recovery.fired = None;
             recovery.phase = Phase::Stopping;
         }
         self.advance(node, now);
@@ -586,6 +602,7 @@ impl Forest {
             // Back in place: another failure of it is another restart.
             if let Some(recovery) = self.recoveries.get_mut(&id) {
                 recovery.taken.remove(&role);
+                recovery.back.insert(role);
             }
             self.build_next(id, now);
             return;
@@ -594,6 +611,7 @@ impl Forest {
         // now also answers for the roles already brought back.
         if let Some(recovery) = self.recoveries.get_mut(&id) {
             recovery.phase = Phase::Waiting { granted: true };
+            recovery.back.clear();
         }
         let alone = self.selected(node, role).len() == 1;
         if self.delay(id, role, now) {
@@ -608,12 +626,7 @@ impl Forest {
                 let other = RecoveryId(self.fresh());
                 self.recoveries.insert(
                     other,
-                    Recovery {
-                        node,
-                        failed: rest.clone(),
-                        taken: rest,
-                        phase: Phase::Stopping,
-                    },
+                    Recovery::new(node, rest.clone(), rest, Phase::Stopping),
                 );
                 if let Some(recovery) = self.recoveries.get_mut(&id) {
                     recovery.taken = BTreeSet::from([role]);

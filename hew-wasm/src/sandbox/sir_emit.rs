@@ -2614,7 +2614,7 @@ fn actor_operation(
         Op::LocalObservation { kind, .. } => Wire::LocalObservation {
             kind: observation_name(*kind).to_string(),
         },
-        Op::SupervisorSpawn(supervisor) => Wire::SupervisorSpawn {
+        Op::SupervisorSpawn { supervisor, .. } => Wire::SupervisorSpawn {
             supervisor: supervisor.0,
         },
         Op::SupervisorChild { supervisor, child } => Wire::SupervisorChild {

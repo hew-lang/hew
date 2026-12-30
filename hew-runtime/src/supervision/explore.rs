@@ -118,7 +118,6 @@ struct Budget {
     crashes: u32,
     /// Replacements that fault in `init`.
     failures: u32,
-    hook_faults: u32,
     /// Members the program starts.
     joins: u32,
     role_requests: Vec<Request>,
@@ -173,7 +172,6 @@ struct Build {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Raised {
     path: Vec<(NodeId, RoleIx)>,
-    in_hook: bool,
     answer: Option<Answer>,
     /// Nothing had asked anything to end when it was raised.
     undisturbed: bool,
@@ -188,6 +186,8 @@ struct World {
     builds: Vec<Build>,
     /// Members whose `init` returned, waiting for an answer.
     joining: BTreeSet<(NodeId, RoleIx)>,
+    /// Those of `joining` that were told to wait.
+    waited: BTreeSet<(NodeId, RoleIx)>,
     timers: BTreeSet<(NodeId, ArmingId)>,
     next: u64,
     left: Budget,
@@ -243,6 +243,7 @@ impl World {
             sups: BTreeMap::new(),
             builds: Vec::new(),
             joining: BTreeSet::new(),
+            waited: BTreeSet::new(),
             timers: BTreeSet::new(),
             next: 0,
             left: case.budget.clone(),
@@ -432,12 +433,11 @@ impl World {
             || (raised.answer.is_some()
                 && self.sups.contains_key(&node)
                 && case.child(self, node, role).kind == Temporary);
-        if stays_down && !raised.in_hook && raised.answer != Some(Answer::Escalate) {
+        if stays_down && raised.answer != Some(Answer::Escalate) {
             assert_eq!(outcome, Outcome::Accepted, "a declared crash is accepted");
         }
         match outcome {
             Outcome::Recovered => {
-                assert!(!raised.in_hook, "a stop hook's fault settled as recovered");
                 // A crash below a `temporary` supervisor that a group restart
                 // stops settles with that restart (spec 5.5).
                 assert!(
@@ -568,9 +568,6 @@ impl World {
             }
         }
         for raised in self.raised.values() {
-            if raised.in_hook && raised.outcome.is_some() {
-                assert_eq!(raised.outcome, Some(Outcome::Unrecovered));
-            }
             // Only a top-level supervisor that gives up leaves a crash
             // unanswered when nothing else interfered.
             if raised.undisturbed && raised.outcome == Some(Outcome::Unrecovered) {
@@ -719,9 +716,17 @@ impl World {
             let declared = declared.unwrap_or_else(|| actor(Temporary).declared(role));
             let mut asked = self.clone();
             let id = asked.id();
-            let answer = asked.forest.join(node, role, declared, id, self.now);
+            let waited = self.waited.contains(seat);
+            let answer = asked
+                .forest
+                .join(node, role, declared, id, waited, self.now);
             if answer == Admission::Wait {
                 assert_eq!(asked.forest, self.forest, "a start that waits acts");
+                if !waited {
+                    step(true, format!("the member of {seat:?} waits"), &|w| {
+                        w.waited.insert(*seat);
+                    });
+                }
                 continue;
             }
             step(
@@ -729,6 +734,7 @@ impl World {
                 format!("the member of {seat:?} is {answer:?}"),
                 &|w| {
                     w.joining.remove(seat);
+                    w.waited.remove(seat);
                     w.forest = asked.forest.clone();
                     w.next = asked.next;
                     let stopped = w
@@ -804,11 +810,7 @@ impl World {
                 if !state.reported {
                     continue;
                 }
-                let in_hook = self.raised[&fault].in_hook;
                 for answer in &case.answers {
-                    if in_hook && *answer != Answer::Restart {
-                        continue;
-                    }
                     step(true, format!("actor {id} ends, {answer:?}"), &|w| {
                         w.actors.remove(&id);
                         w.raised.get_mut(&fault).unwrap().answer = Some(*answer);
@@ -845,28 +847,14 @@ impl World {
             if !ending && state.reported {
                 self.own_end_steps(case, step, id, state);
             }
-            for in_hook in [false, true] {
-                let allowed = if in_hook {
-                    ending && self.left.hook_faults > 0
-                } else {
-                    self.left.crashes > 0
-                };
-                if !allowed {
-                    continue;
-                }
-                step(false, format!("actor {id} crashes, hook {in_hook}"), &|w| {
-                    if in_hook {
-                        w.left.hook_faults -= 1;
-                    } else {
-                        w.left.crashes -= 1;
-                    }
+            if self.left.crashes > 0 {
+                step(false, format!("actor {id} crashes"), &|w| {
+                    w.left.crashes -= 1;
                     let fault = FaultId(NonZeroU64::new(w.id()).unwrap());
                     let raised = Raised {
                         path: w.path_of(node, role),
-                        in_hook,
                         answer: None,
                         undisturbed: !w.disturbed
-                            && !in_hook
                             && w.asked_nodes.is_empty()
                             && w.asked_roles.is_empty(),
                         outcome: None,
@@ -880,7 +868,6 @@ impl World {
                             role,
                             occupant,
                             fault: Some(fault),
-                            in_stop_hook: in_hook,
                         },
                     );
                 });
@@ -1364,7 +1351,6 @@ fn budgets() -> Vec<Budget> {
             ..crash.clone()
         },
         Budget {
-            hook_faults: 1,
             node_requests: vec![Request::Stop],
             ..crash.clone()
         },

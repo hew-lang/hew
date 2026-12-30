@@ -73,6 +73,7 @@ impl Builder {
     }
 
     /// Whether a replacement is being built or waits for its turn.
+    #[cfg(any(target_arch = "wasm32", feature = "stall-dump"))]
     pub(super) fn is_busy(&self) -> bool {
         let state = self.state.lock_or_recover();
         state.current.is_some() || !state.queue.is_empty()

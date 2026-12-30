@@ -14,6 +14,7 @@ use hew_runtime::mailbox::{
     hew_mailbox_free, hew_mailbox_new, hew_mailbox_send, hew_mailbox_send_sys,
     hew_mailbox_try_recv, hew_mailbox_try_recv_sys, hew_msg_node_free,
 };
+use hew_runtime::mailbox_header::HewSysMsg;
 use hew_runtime::tracing::{hew_trace_enable, hew_trace_reset};
 use testkit::ensure_scheduler;
 
@@ -58,7 +59,7 @@ fn trap_originated_system_send_carries_zero_context_at_send_time() {
         // The exact FFI seam the trap path drives.
         hew_mailbox_send_sys(
             mb,
-            2,
+            HewSysMsg::Exit.as_i32(),
             (&raw const sys_val).cast_mut().cast(),
             std::mem::size_of::<i32>(),
         );

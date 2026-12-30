@@ -41,14 +41,6 @@ pub(crate) fn request_supervisor_shutdown(sup: *mut HewSupervisor) {
         .report(crate::supervision::Event::Ending { node: book.node });
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-thread_local! {
-    /// Runs once on the installing thread after its cancellation reaches a
-    /// pending constructor, before the rest of the publication.
-    pub(crate) static CONSTRUCTION_CANCELLED_HOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::Cell::new(None) };
-}
-
 /// Refuse every later publication, cancel what is being constructed and wake
 /// the member starts that wait for their turn.
 pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
@@ -59,10 +51,6 @@ pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
         crate::lifetime::local_handles::current_supervisor_control(sup.local_pid_id)
     {
         control.cancel_construction(crate::fault::HEW_FAULT_CANCELLED);
-        #[cfg(all(test, not(target_arch = "wasm32")))]
-        if let Some(hook) = CONSTRUCTION_CANCELLED_HOOK.take() {
-            hook();
-        }
     }
     sup.book.tree.wakers.notify();
 }
@@ -133,9 +121,9 @@ pub(super) unsafe fn return_supervisor_to_runtime_cleanup(sup: *mut HewSuperviso
 
 /// What a poll of a [`SupervisorTeardown`] found.
 pub(crate) enum TeardownPoll {
-    /// The teardown is over: true when it reclaimed the tree, false when it
-    /// handed the tree back to runtime cleanup.
-    Done(bool),
+    /// The teardown is over: it reclaimed the tree, or handed it back to
+    /// runtime cleanup.
+    Done,
     /// It waits; `moved` when it got further on the way.
     Waiting { moved: bool },
 }
@@ -148,7 +136,7 @@ pub(crate) enum TeardownPoll {
 /// program rather than beneath it.
 pub(crate) struct SupervisorTeardown {
     sup: *mut HewSupervisor,
-    teardown: crate::lifetime::local_handles::SupervisorTeardownLease,
+    _teardown: crate::lifetime::local_handles::SupervisorTeardownLease,
     stage: Stage,
     /// Set once every handle pin has drained.
     access: Option<ClosedSupervisorAccess>,
@@ -228,7 +216,7 @@ impl SupervisorTeardown {
         }
         Self {
             sup,
-            teardown,
+            _teardown: teardown,
             stage: Stage::SelfActor,
             access: None,
             children: Vec::new(),
@@ -254,11 +242,12 @@ impl SupervisorTeardown {
                 }
                 Move::HandBack(reason) => {
                     set_last_error(reason);
-                    return TeardownPoll::Done(self.hand_back());
+                    self.hand_back();
+                    return TeardownPoll::Done;
                 }
                 Move::Finished => {
                     self.finish();
-                    return TeardownPoll::Done(true);
+                    return TeardownPoll::Done;
                 }
             }
         }
@@ -566,11 +555,10 @@ impl SupervisorTeardown {
     }
 
     /// Give the live tree back to canonical runtime cleanup.
-    fn hand_back(&mut self) -> bool {
+    fn hand_back(&mut self) {
         self.stage = Stage::Done;
         // SAFETY: no ownership was consumed; the allocation is live.
         unsafe { return_supervisor_to_runtime_cleanup(self.sup) };
-        false
     }
 }
 
@@ -630,7 +618,7 @@ impl TeardownTask {
                 // What the stop asked of the tree runs on this thread too.
                 let carried = executor::drain();
                 match outcome {
-                    TeardownPoll::Done(_) => break,
+                    TeardownPoll::Done => break,
                     TeardownPoll::Waiting { moved: true } => {}
                     TeardownPoll::Waiting { moved: false } if carried || stop.can_advance() => {}
                     TeardownPoll::Waiting { moved: false } => {
@@ -654,19 +642,11 @@ impl crate::wake::scheduled::ReadyWork for TeardownTask {
         loop {
             // Sampled before the look, so an edge raised while it looks wakes
             // it again.
-            #[cfg(test)]
-            let who = self
-                .stop
-                .lock_or_recover()
-                .as_ref()
-                .map_or(0, |stop| stop.sup as usize);
-            #[cfg(test)]
-            order_hooks::hit(order_hooks::Point::TeardownPoll, who);
             let edge = crate::program_end::EdgeSample::take();
             let outcome = {
                 let mut guard = self.stop.lock_or_recover();
                 let outcome = guard.as_mut().map(SupervisorTeardown::poll);
-                if matches!(outcome, None | Some(TeardownPoll::Done(_))) {
+                if matches!(outcome, None | Some(TeardownPoll::Done)) {
                     *guard = None;
                 }
                 *self.pin_wait.lock_or_recover() =
@@ -678,9 +658,7 @@ impl crate::wake::scheduled::ReadyWork for TeardownTask {
                     let _ = self.ready.finish(true);
                     return;
                 }
-                Some(TeardownPoll::Done(_)) => {
-                    #[cfg(test)]
-                    order_hooks::hit(order_hooks::Point::TeardownDone, who);
+                Some(TeardownPoll::Done) => {
                     crate::program_end::waiter_moved();
                     let _ = self.ready.finish(true);
                     return;

@@ -58,9 +58,6 @@ impl PinState {
     pub(crate) fn pin_count(&self) -> usize {
         self.access.load(Ordering::Acquire) & PINS
     }
-    pub(crate) fn is_closed_and_drained(&self) -> bool {
-        self.access.load(Ordering::Acquire) == CLOSING
-    }
     pub(crate) fn claim_teardown(&self) -> bool {
         self.teardown
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)

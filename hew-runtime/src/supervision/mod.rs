@@ -139,7 +139,7 @@ impl Backoff {
         let healthy = self
             .installed
             .take()
-            .is_some_and(|since| now.saturating_sub(since) > window);
+            .is_some_and(|since| now.saturating_sub(since) >= window);
         self.delay = if self.delay == 0 || healthy {
             self.initial.min(self.maximum)
         } else {
@@ -530,16 +530,18 @@ impl Forest {
 
     /// Take in a set member whose `init` returned, as the occupant of a new
     /// `role`. The answer and the member's place are one step, so no stop
-    /// comes between them.
+    /// comes between them. `waited` is whether an earlier attempt was told to
+    /// wait.
     pub(crate) fn join(
         &mut self,
         node: NodeId,
         role: RoleIx,
         declared: Declared,
         actor: u64,
+        waited: bool,
         now: u64,
     ) -> Admission {
-        if self.refuses_starts(node) {
+        if self.is_ending(node) || (!waited && self.refuses_starts(node)) {
             return Admission::Refused;
         }
         let restarting = self.recoveries.values().any(|recovery| {
@@ -556,26 +558,16 @@ impl Forest {
         Admission::Joined
     }
 
-    /// Whether `node` takes in no more members: it, or a supervisor above it,
-    /// ends or was asked to.
+    /// Whether `node` takes in no more members: it ends, or it is a top-level
+    /// supervisor that was asked to. A start that already waited for a
+    /// construction goes on waiting behind such a stop, and one below a
+    /// nested supervisor does whenever the stop came (spec 5.2).
     pub(crate) fn refuses_starts(&self, node: NodeId) -> bool {
-        self.is_ending(node) || self.stop_waits(node)
-    }
-
-    /// Whether `node`, or a supervisor above it, was asked to stop and has
-    /// yet to begin.
-    fn stop_waits(&self, node: NodeId) -> bool {
-        self.upward(node).any(|at| {
-            self.nodes.get(&at).is_some_and(|state| {
-                state.held
-                    || state
-                        .parent
-                        .and_then(|(parent, role)| self.role(parent, role))
-                        .is_some_and(|slot| {
-                            slot.occupant == Some(Occupant::Supervisor(at)) && slot.held.is_some()
-                        })
-            })
-        })
+        self.is_ending(node)
+            || self
+                .nodes
+                .get(&node)
+                .is_some_and(|state| state.held && state.parent.is_none())
     }
 
     fn role(&self, node: NodeId, role: RoleIx) -> Option<&Role> {

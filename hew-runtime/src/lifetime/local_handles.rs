@@ -622,11 +622,6 @@ impl SupervisorControl {
         !self.pins.accepts_pins()
     }
 
-    /// Whether stable access is closed and every admitted operation drained.
-    pub(crate) fn is_closed_and_drained(&self) -> bool {
-        self.pins.is_closed_and_drained()
-    }
-
     /// Close new admission. Returns true only to the linearization winner.
     pub(crate) fn begin_close(&self) -> bool {
         self.pins.begin_close()
@@ -1512,6 +1507,7 @@ pub(crate) fn install_current_supervisor_teardown_drain_hook_for_test(
 
 /// Every supervisor incarnation whose route is still open on the current
 /// runtime.
+#[cfg(feature = "stall-dump")]
 pub(crate) fn current_supervisor_tokens() -> Vec<HewLocalPidId> {
     current_handles().map_or_else(Vec::new, |handles| {
         handles.state.access(|state| {
@@ -1851,13 +1847,29 @@ mod tests {
     /// A standalone authority with one registered supervisor and the
     /// program's first handle value to it.
     fn registered_supervisor(handles: &LocalHandles) -> HewLocalPidId {
+        register(handles).0
+    }
+
+    /// As [`registered_supervisor`], with the supervisor's role book.
+    fn register(handles: &LocalHandles) -> (HewLocalPidId, Arc<crate::supervisor::RoleBook>) {
+        let token = reserve_token().expect("a token");
+        let book = Arc::new(crate::supervisor::RoleBook::new(
+            crate::supervisor::Tree::new(),
+            crate::supervision::NodeId(token.as_usize() as u64),
+        ));
         let publication = handles.begin_publication().expect("publication lease");
-        let token = publication
-            .register_supervisor(RuntimeId::DEFAULT, ptr::dangling_mut(), Arc::default())
+        publication
+            .register_supervisor(
+                RuntimeId::DEFAULT,
+                token,
+                ptr::dangling_mut(),
+                Arc::clone(&book),
+                Arc::default(),
+            )
             .expect("supervisor identity");
         drop(publication);
         assert!(handles.state.access(|state| state.retain(token)));
-        token
+        (token, book)
     }
 
     fn mint(
@@ -1886,13 +1898,7 @@ mod tests {
     #[test]
     fn a_named_role_reaches_its_root_ends_after_the_root_is_reclaimed() {
         let handles = LocalHandles::new();
-        let ends = Arc::new(crate::supervisor::RoleBook::default());
-        let publication = handles.begin_publication().expect("publication lease");
-        let sup = publication
-            .register_supervisor(RuntimeId::DEFAULT, ptr::dangling_mut(), Arc::clone(&ends))
-            .expect("supervisor identity");
-        drop(publication);
-        assert!(handles.state.access(|state| state.retain(sup)));
+        let (sup, ends) = register(&handles);
         let inner = mint(&handles, sup, 1, SupervisorRoleKind::Supervisor).unwrap();
         let owner = mint(&handles, inner, 2, SupervisorRoleKind::Supervisor).unwrap();
         let path = |owner| {

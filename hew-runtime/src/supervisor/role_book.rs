@@ -106,14 +106,6 @@ impl RoleState {
         self
     }
 
-    pub(crate) fn role(&self) -> RoleIx {
-        self.role
-    }
-
-    pub(crate) fn occupant(&self) -> Option<&Occupant> {
-        self.occupant.as_ref()
-    }
-
     pub(crate) fn occupant_or_last(&self) -> Option<&Occupant> {
         self.occupant.as_ref().or(self.last.as_ref())
     }
@@ -234,14 +226,6 @@ impl Roles {
         }
         self.membership[index] = Some(set);
     }
-
-    /// The slot of `role`.
-    pub(super) fn slot_of(&self, role: RoleIx) -> Option<Slot> {
-        [false, true].into_iter().find_map(|nested| {
-            let index = self.list(nested).iter().position(|at| at.role == role)?;
-            Some(Slot::new(u32::try_from(index).ok()?, nested))
-        })
-    }
 }
 
 /// The roles of one supervisor incarnation.
@@ -324,12 +308,8 @@ impl RoleBook {
         }
     }
 
-    /// How many nested supervisor roles the book holds.
-    pub(crate) fn nested_roles(&self) -> u32 {
-        u32::try_from(self.lock().nested.len()).unwrap_or(u32::MAX)
-    }
-
     /// Read the roles under the book lock.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn read<T>(&self, read: impl FnOnce(&Roles) -> T) -> T {
         read(&self.lock())
     }

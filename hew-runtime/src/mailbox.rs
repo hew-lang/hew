@@ -6144,7 +6144,12 @@ mod tests {
             let mb = hew_mailbox_new();
             let s: i32 = 99;
 
-            hew_mailbox_send_sys(mb, 2, (&raw const s).cast_mut().cast(), size_of::<i32>());
+            hew_mailbox_send_sys(
+                mb,
+                HewSysMsg::Exit.as_i32(),
+                (&raw const s).cast_mut().cast(),
+                size_of::<i32>(),
+            );
 
             assert_eq!(
                 hew_mailbox_has_user_messages(mb),
@@ -6219,11 +6224,16 @@ mod tests {
 
             // Send a user message first, then a system message.
             hew_mailbox_send(mb, 1, (&raw const u).cast_mut().cast(), size_of::<i32>());
-            hew_mailbox_send_sys(mb, 2, (&raw const s).cast_mut().cast(), size_of::<i32>());
+            hew_mailbox_send_sys(
+                mb,
+                HewSysMsg::Exit.as_i32(),
+                (&raw const s).cast_mut().cast(),
+                size_of::<i32>(),
+            );
 
             // Recv should return the system message first.
             let node = hew_mailbox_try_recv(mb);
-            assert_eq!((*node).msg_type, 2);
+            assert_eq!((*node).msg_type, HewSysMsg::Exit.as_i32());
             hew_msg_node_free(node);
 
             let node = hew_mailbox_try_recv(mb);
@@ -6243,12 +6253,12 @@ mod tests {
             let p = (&raw const val).cast_mut().cast();
 
             hew_mailbox_send(mb, 1, p, size_of::<i32>());
-            hew_mailbox_send_sys(mb, 2, p, size_of::<i32>());
+            hew_mailbox_send_sys(mb, HewSysMsg::Exit.as_i32(), p, size_of::<i32>());
 
             // try_recv_sys should only return system messages.
             let node = hew_mailbox_try_recv_sys(mb);
             assert!(!node.is_null());
-            assert_eq!((*node).msg_type, 2);
+            assert_eq!((*node).msg_type, HewSysMsg::Exit.as_i32());
             hew_msg_node_free(node);
 
             // No more system messages.
@@ -6537,7 +6547,7 @@ mod tests {
             // member of the closed `HewSysMsg` set: this entry point refuses
             // anything else, so an arbitrary integer here would make the
             // assertion pass on the queued USER message alone.
-            hew_mailbox_send_sys(mb, HewSysMsg::ChildStopped.as_i32(), p, size_of::<i32>());
+            hew_mailbox_send_sys(mb, HewSysMsg::Exit.as_i32(), p, size_of::<i32>());
             assert_eq!(hew_mailbox_sys_len(mb), 1);
             assert_eq!(hew_mailbox_has_messages(mb), 1);
 
@@ -8315,7 +8325,7 @@ mod tests {
             );
             hew_mailbox_send_sys(
                 ptr::null_mut(),
-                HewSysMsg::ChildStopped.as_i32(),
+                HewSysMsg::Exit.as_i32(),
                 ptr::null_mut(),
                 0,
             );
@@ -8409,7 +8419,7 @@ mod tests {
                 let mb_send_sys = mb_send_sys;
                 assert!(mailbox_send_sys_checked(
                     mb_send_sys.as_ptr(),
-                    HewSysMsg::DelayedRestart,
+                    HewSysMsg::Down,
                     ptr::null_mut(),
                     0,
                 ));

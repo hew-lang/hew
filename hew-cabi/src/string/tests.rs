@@ -277,6 +277,65 @@ fn bool_strings_are_immortal_and_stable() {
 }
 
 #[test]
+fn single_ascii_strings_are_immortal_and_stable() {
+    use super::{
+        string_append_str, string_from_ascii_byte, string_from_str_nonnull, string_is_immortal,
+        string_join, string_try_from_str,
+    };
+
+    // SAFETY: static immortal handles outlive every retain, release, and read.
+    unsafe {
+        for byte in 0u8..128 {
+            let text = [byte];
+            let s = core::str::from_utf8(&text).unwrap();
+            let direct = string_from_ascii_byte(byte);
+            let from_str = string_from_str(s);
+            let from_nonnull = string_from_str_nonnull(s);
+            let from_try = string_try_from_str(s).unwrap();
+            let from_append = string_append_str(core::ptr::null_mut(), s);
+            let from_join = string_join(
+                &[core::ptr::null(), from_str, core::ptr::null()],
+                core::ptr::null(),
+            );
+            assert_eq!(from_str, direct);
+            assert_eq!(from_nonnull, direct);
+            assert_eq!(from_try, direct);
+            assert_eq!(from_append, direct);
+            assert_eq!(from_join, direct);
+            assert!(string_is_immortal(direct));
+            assert_eq!(string_as_bytes(direct), &text);
+            assert_eq!(string_scalar_len(direct), 1);
+            assert_eq!(string_retain(direct), direct);
+            string_release(direct);
+            string_release(direct);
+        }
+
+        // Joining two empty strings with a 1-byte ASCII separator is immortal.
+        let comma = string_from_str(",");
+        let joined_sep = string_join(&[core::ptr::null(), core::ptr::null()], comma);
+        assert_eq!(joined_sep, comma);
+        assert!(string_is_immortal(joined_sep));
+
+        // Appending onto an immortal 1-ASCII string detaches into a counted copy.
+        let a = string_from_str("a");
+        let grown = string_append_str(a, "b");
+        assert_ne!(grown, a);
+        assert!(!string_is_immortal(grown));
+        assert_eq!(string_as_str(grown), "ab");
+        assert_eq!(string_as_str(a), "a");
+        string_release(grown);
+
+        // Multi-byte single scalars remain ordinary heap-allocated strings.
+        for non_ascii in ["é", "🌍"] {
+            let owned = string_from_str(non_ascii);
+            assert!(!string_is_immortal(owned));
+            assert_eq!(string_as_str(owned), non_ascii);
+            string_release(owned);
+        }
+    }
+}
+
+#[test]
 fn string_join_handles_empty_single_and_multibyte_parts() {
     use super::string_join;
 

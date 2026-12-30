@@ -1,0 +1,23 @@
+[[case]]
+id = "one-char-ascii-strings"
+intent = "Runtime-produced single-byte ASCII strings share immortal storage across native and VM, detach cleanly on append/push, cross actors safely, and match max_heap accounting to the byte."
+source = "cases/one-char-ascii-strings.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+char x y nul=1:1
+split a-b-c lines p-q-r
+ops a a w , 0 9
+cow xyz a! km pq aa orig=x:a
+utf8 é:2 🌍:4
+actor q!:b:r still=q
+zero_ok 1
+zero_utf8 HeapExceeded
+zero_grow HeapExceeded
+exact_grow ok:2
+tight_grow HeapExceeded
+"""
+exit = 1

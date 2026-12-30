@@ -99,6 +99,10 @@ struct StaticAsciiString<const N: usize> {
 
 const _: () = {
     assert!(
+        core::mem::offset_of!(StaticAsciiString<1>, bytes)
+            == core::mem::size_of::<HewStringHeader>()
+    );
+    assert!(
         core::mem::offset_of!(StaticAsciiString<4>, bytes)
             == core::mem::size_of::<HewStringHeader>()
     );
@@ -132,6 +136,36 @@ impl<const N: usize> StaticAsciiString<N> {
 
 static IMMORTAL_TRUE: StaticAsciiString<4> = StaticAsciiString::new(*b"true");
 static IMMORTAL_FALSE: StaticAsciiString<5> = StaticAsciiString::new(*b"false");
+static IMMORTAL_ASCII: [StaticAsciiString<1>; 128] = {
+    let mut table = [const { StaticAsciiString::new([0]) }; 128];
+    let mut byte = 0usize;
+    while byte < 128 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "loop bound keeps byte in 0..128"
+        )]
+        {
+            table[byte] = StaticAsciiString::new([byte as u8]);
+        }
+        byte += 1;
+    }
+    table
+};
+
+/// Return an immortal managed string handle for one ASCII byte (`0x00..=0x7F`).
+///
+/// Retain, release, and budget accounting treat the returned handle as a
+/// zero-cost static literal; any append copies it into a counted allocation.
+///
+/// # Panics
+///
+/// Panics if `byte` is not ASCII (`byte >= 0x80`).
+#[inline]
+#[must_use]
+pub const fn string_from_ascii_byte(byte: u8) -> *mut HewString {
+    assert!(byte.is_ascii(), "string_from_ascii_byte requires ASCII");
+    IMMORTAL_ASCII[byte as usize].as_ptr()
+}
 
 /// Return an immortal managed string handle for `"true"` or `"false"`.
 ///
@@ -260,6 +294,7 @@ unsafe fn data(value: *const HewString) -> *const u8 {
 ///
 /// When `len > 0`, `source` must be readable for `len` bytes and those bytes
 /// must be valid UTF-8.
+#[inline]
 #[must_use]
 pub unsafe fn string_alloc_utf8_unchecked(source: *const u8, len: usize) -> *mut HewString {
     if len == 0 {
@@ -288,6 +323,9 @@ unsafe fn string_alloc_nonnull(source: *const u8, len: usize) -> *mut HewString 
     }
     // SAFETY: the caller supplies valid UTF-8 readable for its complete length.
     let bytes = unsafe { slice::from_raw_parts(source, len) };
+    if len == 1 && bytes[0].is_ascii() {
+        return string_from_ascii_byte(bytes[0]);
+    }
     let scalar_len = count_utf8_scalars(bytes);
     // SAFETY: one valid UTF-8 piece with its exact scalar count.
     unsafe { string_alloc_pieces(&[bytes], scalar_len) }
@@ -424,6 +462,15 @@ pub unsafe fn string_join(parts: &[*const HewString], sep: *const HewString) -> 
     if total_bytes == 0 {
         return core::ptr::null_mut();
     }
+    if total_bytes == 1 && total_scalars == 1 {
+        // SAFETY: all part handles are live managed strings per contract.
+        let byte = parts
+            .iter()
+            .find_map(|&part| unsafe { string_as_bytes(part) }.first().copied())
+            .or_else(|| sep_bytes.first().copied())
+            .unwrap_or_else(|| std::process::abort());
+        return string_from_ascii_byte(byte);
+    }
 
     let indexed = total_scalars != total_bytes;
     let total = allocation_size(total_bytes, indexed);
@@ -497,6 +544,9 @@ pub fn string_try_from_str(value: &str) -> Option<*mut HewString> {
         return Some(core::ptr::null_mut());
     }
     let len = value.len();
+    if len == 1 && value.as_bytes()[0].is_ascii() {
+        return Some(string_from_ascii_byte(value.as_bytes()[0]));
+    }
     let scalar_len = count_utf8_scalars(value.as_bytes());
     let indexed = scalar_len != len;
     let total = try_allocation_size(len, indexed)?;

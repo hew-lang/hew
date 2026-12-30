@@ -1,0 +1,167 @@
+// Single-byte ASCII strings produced at run time share immortal storage on
+// both native and sandbox VM: zero heap charge, copy-on-write on `+=`/`push`,
+// safe actor transfer, and normal heap charging for multi-byte or >1-byte text.
+
+fn ch_str(c: char) -> string {
+    f"{c}"
+}
+
+fn int_str(n: i64) -> string {
+    f"{n}"
+}
+
+actor Echo {
+    receive fn roundtrip(a: string, b: string, c: string) -> string {
+        var grown = a;
+        grown += "!";
+        f"{grown}:{b}:{c}"
+    }
+}
+
+// 8 bytes covers only the `i64` reply slot, leaving 0 bytes for heap strings.
+#[max_heap(8)]
+actor ZeroStringBudget {
+    receive fn ascii_producers() -> i64 {
+        let src = "abc";
+        let ch = 'a';
+        let digit = 7;
+        let c1 = ch_str(ch);
+        let c2 = f"{ch}";
+        let sl1 = src[0..1];
+        let sl2 = src[1..=1];
+        let sl3 = src[..1];
+        let sl4 = src[2..];
+        let repl = "ab".replace("b", "");
+        let dig = int_str(digit);
+        let rep = "q".repeat(1);
+        var app = "";
+        app += "k";
+        var psh = "";
+        psh.push('m');
+        let ok = c1 == "a"
+            && c2 == "a"
+            && sl1 == "a"
+            && sl2 == "b"
+            && sl3 == "a"
+            && sl4 == "c"
+            && repl == "a"
+            && dig == "7"
+            && rep == "q"
+            && app == "k"
+            && psh == "m";
+        if ok { 1 } else { 0 }
+    }
+
+    receive fn non_ascii_traps() -> i64 {
+        let a = ch_str('é');
+        let b = ch_str('à');
+        let c = ch_str('ü');
+        let d = ch_str('ö');
+        let e = ch_str('ñ');
+        a.byte_len() + b.byte_len() + c.byte_len() + d.byte_len() + e.byte_len()
+    }
+
+    receive fn grow_traps() -> i64 {
+        var s = "";
+        s += "a";
+        s += "b";
+        s.len()
+    }
+}
+
+// `s` grows to a 16-byte buffer (dropped before the 8-byte reply), so peak is 16 bytes.
+#[max_heap(16)]
+actor ExactGrowBudget {
+    receive fn grow_two() -> i64 {
+        var s = "";
+        s += "a";
+        s += "b";
+        s.len()
+    }
+}
+
+#[max_heap(15)]
+actor TightGrowBudget {
+    receive fn grow_two() -> i64 {
+        var s = "";
+        s += "a";
+        s += "b";
+        s.len()
+    }
+}
+
+fn trap_name(outcome: Result<i64, ActorError>) -> string {
+    match outcome {
+        .Ok(n) => f"ok:{n}",
+        .Err(.Trapped(info)) => match info.trap {
+            .Some(TrapKind.HeapExceeded) => "HeapExceeded",
+            _ => "other-trap",
+        },
+        .Err(_) => "other-err",
+    }
+}
+
+fn main() {
+    // Producers: char, slice, split, lines, repeat, replace, join, digits, NUL.
+    let from_char = ch_str('x');
+    let from_fmt = ch_str('y');
+    let nul = ch_str('\0');
+    println(f"char {from_char} {from_fmt} nul={nul.len()}:{nul.byte_len()}");
+
+    let parts = "a,b,c".split(",");
+    let lines = "p\nq\r\nr".lines();
+    println(f"split {parts[0]}-{parts[1]}-{parts[2]} lines {lines[0]}-{lines[1]}-{lines[2]}");
+
+    let rep = "a".repeat(1);
+    let repl = "ab".replace("b", "");
+    let j1 = ["", "w", ""].join("");
+    let j2 = ["", ""].join(",");
+    println(f"ops {rep} {repl} {j1} {j2} {int_str(0)} {int_str(9)}");
+
+    // Copy-on-write mutation must not alter shared immortal 1-ASCII handles.
+    var a = ch_str('x');
+    a += "yz";
+    var b = "abc"[0..1];
+    b.push('!');
+    var c = "";
+    c += "k";
+    c += "m";
+    var d = "";
+    d.push('p');
+    d.push('q');
+    var e = "a"[0..1];
+    e += e;
+    println(f"cow {a} {b} {c} {d} {e} orig={ch_str('x')}:{"abc"[0..1]}");
+
+    // Multi-byte single scalars stay intact and unaffected.
+    let accent = ch_str('é');
+    let globe = ch_str('🌍');
+    println(f"utf8 {accent}:{accent.byte_len()} {globe}:{globe.byte_len()}");
+
+    // Actor crossing with runtime-produced 1-ASCII strings.
+    let echo = spawn Echo;
+    var pushed = "";
+    pushed.push('r');
+    let reply = echo
+        .roundtrip(ch_str('q'), "abc"[1..2], pushed)
+        .expect("echo");
+    println(f"actor {reply} still={ch_str('q')}");
+    stop(echo);
+    stopped(echo);
+
+    // Zero-string-budget and exact-grow-budget parity across native and VM.
+    let z = spawn ZeroStringBudget;
+    println(f"zero_ok {z.ascii_producers().expect("zero")}");
+    println(f"zero_utf8 {trap_name(z.non_ascii_traps())}");
+
+    let z2 = spawn ZeroStringBudget;
+    println(f"zero_grow {trap_name(z2.grow_traps())}");
+
+    let exact = spawn ExactGrowBudget;
+    println(f"exact_grow {trap_name(exact.grow_two())}");
+    stop(exact);
+    stopped(exact);
+
+    let tight = spawn TightGrowBudget;
+    println(f"tight_grow {trap_name(tight.grow_two())}");
+}

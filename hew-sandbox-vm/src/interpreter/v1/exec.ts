@@ -11779,7 +11779,9 @@ class ExecutorV1 {
         if (armed) {
           armed.cancel();
           owner.restartTimers.delete(index);
-          for (const debt of armed.debts) this.recoverFault(debt);
+          this.markDelayed(armed.debts, false);
+          failures.push({ child: index, debts: armed.debts });
+          owner.restarting?.push(...armed.debts);
         }
         // A temporary role, or one whose requested stop keeps it down, stops
         // with the group and does not start again (spec 5.2).

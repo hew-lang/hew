@@ -20,3 +20,7 @@
   that came after the start, or reached a nested supervisor, waited for ever.
 - A supervised actor whose replacement panics in `init` reports the panic.
 - Trace events and crash reports name a supervisor by its type.
+- A host program that shuts the runtime down no longer has its `permanent`
+  children rebuilt as they stop.
+- A program that is stuck behind a stop always reports its stall. The report
+  could be missed when another call used the supervisor at that moment.

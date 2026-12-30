@@ -830,6 +830,52 @@ fn a_held_stop_refuses_the_start_parked_behind_the_same_restart() {
     crate::exit_status::reset_process_exit_status();
 }
 
+/// An embedder tears its runtime down without the program's end: it stops
+/// each actor itself. A `permanent` child stopped that way is not built again.
+#[test]
+fn a_runtime_torn_down_by_its_embedder_restarts_nothing() {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let tree = Tree::spawn(STRATEGY_ONE_FOR_ONE);
+
+    assert!(crate::shutdown::stop_remaining_actors());
+    spin_until("the program is quiet", crate::scheduler::drain_is_idle);
+    assert_eq!(built(NAMED), 1, "nothing builds a stopped child again");
+
+    tree.stop();
+    wait_all_released();
+}
+
+/// A stop waits on a held reservation and on a runtime call's pin. While the
+/// call holds its pin the program is not stuck; the pin's release leaves only
+/// the reservation, so whatever judges the stall has to look again.
+#[test]
+fn a_calls_pin_released_beside_a_held_reservation_raises_an_edge() {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order::Reset::install();
+    let tree = Tree::spawn(STRATEGY_ONE_FOR_ALL);
+    let control = local_handles::current_supervisor_control_for_raw(tree.owner, tree.sup)
+        .expect("the tree has a control");
+    let held = tree.start(spawn_gated);
+    assert!(!held.poll(), "the gated init waits");
+    let call = local_handles::pin_current_supervisor(tree.owner).expect("a live tree");
+
+    crate::supervisor::hew_supervisor_stop_native(tree.owner);
+    spin_until("the stop waits on both pins", || {
+        control.is_closing() && crate::scheduler::drain_is_idle()
+    });
+    let edge = crate::program_end::EdgeSample::take();
+    drop(call);
+    assert!(!edge.is_current(), "the release raises an edge");
+    drop(edge);
+
+    held.finish();
+    let _ = held.take();
+    local_handles::wait_for_current_supervisor_teardowns();
+    local_handles::hew_actor_handle_release(tree.owner);
+}
+
 /// A start whose poller does not come back keeps its set's reservation, and
 /// with it a pin on the supervisor, past the call that took it. A stop then
 /// waits for that pin, which only the start's next poll releases: with

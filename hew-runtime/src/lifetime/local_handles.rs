@@ -649,6 +649,16 @@ impl SupervisorControl {
         pins == 0 || pins > self.held_pins.load(Ordering::SeqCst)
     }
 
+    /// Raise an edge once only held pins keep a closed supervisor from its
+    /// teardown. A stall check that found a runtime call's pin left the
+    /// decision to that call's end.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn edge_if_only_held(&self) {
+        if !self.pins.accepts_pins() && !self.pins_end_by_themselves() {
+            crate::program_end::idle_edge();
+        }
+    }
+
     /// Wait until every pin is released. The last release raises an edge.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn wait_for_pins(&self) {
@@ -684,6 +694,8 @@ impl SupervisorPin {
     /// work, so a teardown waiting on it waits like on any other.
     pub(crate) fn hold(self) -> HeldSupervisorPin {
         self.0.held_pins.fetch_add(1, Ordering::SeqCst);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.0.edge_if_only_held();
         HeldSupervisorPin(self)
     }
 
@@ -704,14 +716,18 @@ impl Drop for SupervisorPin {
                 crate::supervisor::order_hooks::Point::PinsDrained,
                 self.0.supervisor() as usize,
             );
-            let _guard = self
+            let guard = self
                 .0
                 .drain_mutex
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             self.0.drained.notify_all();
+            drop(guard);
             crate::program_end::idle_edge();
+            return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.0.edge_if_only_held();
     }
 }
 

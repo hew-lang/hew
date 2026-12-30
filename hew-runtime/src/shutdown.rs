@@ -521,6 +521,8 @@ pub(crate) fn stop_remaining_actors() -> bool {
     if rt_default().is_none() {
         return true;
     }
+    // The runtime ends with these stops, so none of them is a role to refill.
+    crate::supervisor::cut_restarts();
     crate::program_end::ProgramStop::begin(StopSelection::All).run()
 }
 

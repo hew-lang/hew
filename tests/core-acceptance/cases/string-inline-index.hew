@@ -54,6 +54,8 @@ fn check_empty_and_ascii() {
     assert(ascii.get(5) == .Some('!'));
     assert(ascii.get(6).is_none());
     assert(ascii.get(-1).is_none());
+    // The low 32 bits of this index are zero.
+    assert(ascii.get(4294967296).is_none());
     println(f"ascii={ascii[0]}{ascii[5]}");
 }
 
@@ -106,6 +108,7 @@ fn check_bounds_faults() {
         ("empty_neg", "", -1),
         ("ascii_past", "abc", 3),
         ("ascii_neg", "abc", -1),
+        ("ascii_far", "abc", 4294967296),
         ("utf8_past", "a\u{00E9}\u{1F30D}z", 4),
         ("utf8_neg", "a\u{00E9}\u{1F30D}z", -1),
     ];

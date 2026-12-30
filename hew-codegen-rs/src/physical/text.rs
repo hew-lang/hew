@@ -622,13 +622,14 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     /// Read one checked Unicode scalar from a non-null `HewString` whose
     /// `index_value` has already been verified in `0..scalar_len`.
     /// When `byte_len == scalar_len`, every scalar is a single ASCII byte
-    /// directly after `HewStringHeader`; otherwise call `hew_string_index`.
+    /// directly after `HewStringHeader`; otherwise call `runtime_read`.
     fn emit_string_char_checked(
         &self,
         text_ptr: PointerValue<'ctx>,
         byte_len: inkwell::values::IntValue<'ctx>,
         scalar_len: inkwell::values::IntValue<'ctx>,
         index_value: inkwell::values::IntValue<'ctx>,
+        runtime_read: &str,
     ) -> CodegenResult<inkwell::values::IntValue<'ctx>> {
         let word = self.ctx.ptr_sized_int_type(self.target_data, None);
         let i8_ty = self.ctx.i8_type();
@@ -688,7 +689,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         self.builder.position_at_end(utf8_bb);
         let function = get_or_declare_external(
             self.llvm,
-            "hew_string_index",
+            runtime_read,
             i32_ty.fn_type(
                 &[
                     self.ctx.ptr_type(AddressSpace::default()).into(),
@@ -722,7 +723,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
 
     /// `s.get(i)` — optional codepoint read on `string`. Inlines the null,
     /// bounds and single-byte ASCII load; multi-byte strings call
-    /// `hew_string_index`.
+    /// `hew_string_get`.
     pub(super) fn emit_string_get(
         &self,
         text: StorageId,
@@ -776,7 +777,13 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         attach_branch_weights(self.ctx, bounds_branch, 1 << 12, 1)?;
 
         self.builder.position_at_end(in_bounds_bb);
-        let scalar = self.emit_string_char_checked(text_ptr, byte_len, scalar_len, index_value)?;
+        let scalar = self.emit_string_char_checked(
+            text_ptr,
+            byte_len,
+            scalar_len,
+            index_value,
+            "hew_string_get",
+        )?;
         self.write_variant_value(destination, 0, &[scalar.into()], option)?;
         self.builder
             .build_unconditional_branch(complete)
@@ -870,7 +877,13 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         self.emit_edge(failure)?;
 
         self.builder.position_at_end(safe);
-        let value = self.emit_string_char_checked(text_ptr, byte_len, scalar_len, index_value)?;
+        let value = self.emit_string_char_checked(
+            text_ptr,
+            byte_len,
+            scalar_len,
+            index_value,
+            "hew_string_index",
+        )?;
         self.store(result, value.into())?;
         self.emit_result_edge(Some(result), normal)
     }

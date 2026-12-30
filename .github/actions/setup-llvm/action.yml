@@ -103,7 +103,9 @@ runs:
             version="${series}-windows-msvc"
             asset="hew-llvm-${version}.tar.gz"
             url="https://github.com/hew-lang/llvm-toolchain/releases/download/toolchain/llvm-${version}/${asset}"
-            sha256="$(curl -fsSL --retry 3 --retry-all-errors "${url}.sha256" | awk '{print $1}')"
+            # Windows' curl fails when a certificate's revocation server is
+            # offline; best effort still refuses a revoked certificate.
+            sha256="$(curl -fsSL --ssl-revoke-best-effort --retry 3 --retry-all-errors "${url}.sha256" | awk '{print $1}')"
             [[ "${sha256}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Bad checksum sidecar for ${asset}"; exit 1; }
             # The archive root is llvm-<major>/.
             subdir="llvm-${major}"

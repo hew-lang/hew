@@ -169,8 +169,7 @@ impl Checker {
                 continue;
             };
             match element {
-                R::Unit
-                | R::Never
+                R::Never
                 | R::CancellationToken
                 | R::Slice(_)
                 | R::Generator { .. }

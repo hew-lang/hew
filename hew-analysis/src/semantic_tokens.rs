@@ -161,6 +161,7 @@ fn name_facts<'a>(
         .collect();
     NameFacts {
         viewed: Viewed {
+            read: None,
             source,
             parsed,
             output,

@@ -1,0 +1,16 @@
+[[case]]
+id = "vec-unit-index"
+intent = "A Vec<()> can be indexed, sliced and assigned like any other vector."
+source = "cases/vec-unit-index.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """2
+2
+true
+3
+false
+"""
+exit = 0

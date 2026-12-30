@@ -7,7 +7,7 @@ use hew_types::check::{FnSig, SpanKey};
 use hew_types::{ResolvedTy, Ty, TypeCheckOutput};
 
 use crate::ast_visit::{AstVisitor, VisitContext};
-use crate::describe::{code, signature_text, Viewed};
+use crate::describe::{code, signature_text, ReadFile, Viewed};
 use crate::{HoverResult, OffsetSpan};
 
 /// Compute hover information at the given byte offset.
@@ -20,6 +20,19 @@ pub fn hover(
     parse_result: &hew_parser::ParseResult,
     type_output: Option<&TypeCheckOutput>,
     offset: usize,
+) -> Option<HoverResult> {
+    hover_in_project(source, parse_result, type_output, offset, None)
+}
+
+/// As [`hover`], with documentation from the files that `read` gives the text
+/// of.
+#[must_use]
+pub fn hover_in_project(
+    source: &str,
+    parse_result: &hew_parser::ParseResult,
+    type_output: Option<&TypeCheckOutput>,
+    offset: usize,
+    read: Option<ReadFile>,
 ) -> Option<HoverResult> {
     let type_output = type_output?;
     if let Some((span, input)) = type_output.source_input_at(0, offset) {
@@ -38,6 +51,7 @@ pub fn hover(
             source,
             parsed: parse_result,
             output: type_output,
+            read,
         };
         let named = blocking_on_hover(source, parse_result, type_output, word, *span, offset)
             .or_else(|| regex_object_hover(type_output, word, *span))
@@ -705,8 +719,8 @@ mod tests {
                 0,
                 "type Jar<T: Ord> {\n    zebra: i64;\n    apple: T;\n    middle: bool;\n    fn empty(consume self) -> T\n    fn weigh(self) -> i64\n}",
             ),
-            ("LIMIT", 1, "const LIMIT: i64\n\n---\n\nThe most a jar holds."),
-            ("LIMIT", 2, "const LIMIT: i64\n\n---\n\nThe most a jar holds."),
+            ("LIMIT", 1, "const LIMIT: i64 = 10\n\n---\n\nThe most a jar holds."),
+            ("LIMIT", 2, "const LIMIT: i64 = 10\n\n---\n\nThe most a jar holds."),
             ("Step", 0, "enum Step {\n    Zip;\n    Alpha;\n    Mid;\n}"),
             ("first", 0, "fn first<A: Ord + Display>(value: A) -> A"),
             ("first", 1, "fn first<A: Ord + Display>(value: A) -> A"),
@@ -715,6 +729,33 @@ mod tests {
         ] {
             let text = text_at(source, needle, nth);
             assert!(text.starts_with(expected), "{needle} {nth}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_declaration_shows_its_own_documentation() {
+        let source = "/// How to pay.\n\
+            enum Pay {\n\
+                /// By card.\n\
+                #[deprecated]\n\
+                Card(string);\n\
+                Cash;\n\
+            }\n\
+            /// Up or down.\n\
+            ///\n\
+            /// Never both.\n\
+            enum Way { Up; Down; }\n\
+            /// Primes.\n\
+            const PRIMES: [i64; 2] = [\n2, 3];\n\
+            const SPLIT: string = \"a;b\"; // odd; but fine\n";
+        for (needle, expected) in [
+            ("Card", "Pay.Card(string)\n\n---\n\nBy card."),
+            ("Cash", "Pay.Cash"),
+            ("Up;", "Way.Up"),
+            ("PRIMES", "const PRIMES: [i64; 2]\n\n---\n\nPrimes."),
+            ("SPLIT", "const SPLIT: string = \"a;b\""),
+        ] {
+            assert_eq!(text_at(source, needle, 0), expected);
         }
     }
 
@@ -1456,8 +1497,6 @@ trait Neat { /// Trait tidy.
 
     #[test]
     fn hover_machine_declaration_name_shows_type_def() {
-        // The machine desugars to an enum before it reaches `types`, so hover
-        // renders the enum form with the machine's states.
         let source = concat!(
             "machine Counter {\n",
             "    events {\n",
@@ -1481,8 +1520,8 @@ trait Neat { /// Trait tidy.
         );
         let hr = result.unwrap();
         assert!(
-            hr.contents.contains("Counter")
-                && hr.contents.contains("Idle")
+            hr.contents.contains("machine Counter")
+                && hr.contents.contains("state Idle;")
                 && hr.contents.contains("Running")
                 && hr.contents.contains("state_name"),
             "hover should name the machine, its states and its step surface; got: {}",
@@ -1856,11 +1895,17 @@ trait Neat { /// Trait tidy.
         let tc = type_check(&pr);
         assert!(tc.errors.is_empty(), "{:?}", tc.errors);
 
-        for (comment_needle, field_needle, name, expected_ty) in [
-            ("x: horizontal", "x: i32;", "x", "i32"),
-            ("y: vertical", "y: i64;", "y", "i64"),
-            ("z: nested", "z: f64;", "z", "f64"),
-            ("/* w */", "w /* w */", "w", "bool"),
+        for (comment_needle, field_needle, name, expected_ty, doc) in [
+            ("x: horizontal", "x: i32;", "x", "i32", ""),
+            (
+                "y: vertical",
+                "y: i64;",
+                "y",
+                "i64",
+                "\n\n---\n\ny: vertical coordinate (y)",
+            ),
+            ("z: nested", "z: f64;", "z", "f64", ""),
+            ("/* w */", "w /* w */", "w", "bool", ""),
         ] {
             let comment_offset = source.find(comment_needle).unwrap()
                 + usize::from(comment_needle.starts_with("/* ")) * 3;
@@ -1874,7 +1919,7 @@ trait Neat { /// Trait tidy.
                 .unwrap_or_else(|| panic!("hover on `{name}` field declaration must succeed"));
             assert_eq!(
                 result.contents,
-                format!("```hew\n(field) {name}: {expected_ty};\n```")
+                format!("```hew\n(field) {name}: {expected_ty};\n```{doc}")
             );
             assert_eq!(
                 result.span,

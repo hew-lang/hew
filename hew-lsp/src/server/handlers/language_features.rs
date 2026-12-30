@@ -612,11 +612,14 @@ pub(crate) fn hover(server: &HewLanguageServer, params: &HoverParams) -> Option<
     let doc = server.documents.get(uri)?;
     let offset = position_to_offset(&doc.source, &doc.line_offsets, position);
 
-    let result = hew_analysis::hover::hover(
+    let read =
+        |path: &std::path::Path| super::super::analysis::source_for_path(path, &server.documents);
+    let result = hew_analysis::hover::hover_in_project(
         &doc.source,
         &doc.parse_result,
         doc.type_output.as_ref(),
         offset,
+        Some(&read),
     );
     let generated = super::super::navigation::generated_expansion_at(uri, &doc, offset);
     let cost_matches = matching_cost_events(doc.cost_report.as_ref(), offset);

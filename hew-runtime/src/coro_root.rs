@@ -29,6 +29,22 @@ pub(crate) fn current_context_is_process_root() -> bool {
     !context.is_null() && ROOT_CONTEXT.with(Cell::get) == context
 }
 
+/// Whether the running code is a process root's own body, or what that body
+/// drives on its thread in a context of its own, such as a generator.
+pub(crate) fn runs_in_process_root_body() -> bool {
+    let root = ROOT_CONTEXT.with(Cell::get);
+    let mut current = current_context();
+    while !root.is_null() && !current.is_null() {
+        if current == root {
+            return true;
+        }
+        // SAFETY: the installed context, and each one it replaced, is live
+        // until its matching restore.
+        current = unsafe { (*current).prev_context };
+    }
+    false
+}
+
 /// Whether the running code belongs to a process root and not to an actor's
 /// turn: the root's body, a task, or what either one drives in a context of
 /// its own, such as a generator. The caller has ruled out accepted work.
@@ -217,6 +233,9 @@ pub unsafe extern "C" fn hew_coro_run_hook(
         let mut frame = start(arguments, result_out, fault_out, state);
         loop {
             if let Some(status) = poll_root(&mut frame, state, true) {
+                if deferred {
+                    crate::coro_state::hew_coro_safepoint_restore(state);
+                }
                 return status;
             }
         }
@@ -303,9 +322,11 @@ unsafe fn drive_root(
             }
             return status;
         }
-        match &main {
-            Some(main) => main.park(readiness),
-            None => readiness.wait(),
+        if let Some(main) = &main {
+            main.park(readiness);
+        } else {
+            let _blocks = crate::program_end::MainBlocks::begin();
+            readiness.wait();
         }
         ready = true;
     }
@@ -361,9 +382,11 @@ fn root_segment<R>(
         if ready_now {
             crate::turn_poll::note_parked(1);
         }
-        match main {
-            Some(main) => main.park(readiness),
-            None => readiness.wait(),
+        if let Some(main) = main {
+            main.park(readiness);
+        } else {
+            let _blocks = crate::program_end::MainBlocks::begin();
+            readiness.wait();
         }
         if ready_now {
             crate::turn_poll::note_parked(-1);
@@ -529,6 +552,14 @@ mod tests {
             let (nest, _, _) = run_nest(depth, observe);
             assert_eq!(nest.load, (depth + 2, depth + 2));
         }
+    }
+
+    #[test]
+    fn a_hook_in_a_deferred_region_leaves_polls_as_it_found_them() {
+        crate::turn_poll::suppress(1);
+        run_nest(3, observe);
+        crate::turn_poll::suppress(-1);
+        assert!(!crate::turn_poll::suppressed());
     }
 
     #[test]

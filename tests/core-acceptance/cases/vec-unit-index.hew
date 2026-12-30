@@ -1,0 +1,11 @@
+fn main() {
+    let units: Vec<()> = [(), (), ()];
+    let kept = [units[0], units[2]];
+    println(kept.len());
+    println(units[1..3].len());
+    println(units[1] == ());
+    var all = units;
+    all[0] = ();
+    println(all.len());
+    println(units.get(3).is_some());
+}

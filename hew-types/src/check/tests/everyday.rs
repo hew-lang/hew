@@ -95,11 +95,11 @@ fn consumed_capture_has_no_move_advice() {
 fn checker_owns_lowering_refusals() {
     for (src, kind) in [
         (
-            "fn get(xs: Vec<()>) { xs[0] }",
+            "fn get(xs: Vec<*const u8>) { let _ = xs[0]; }",
             TypeErrorKind::VecElementLimit,
         ),
         (
-            "fn get(xs: Vec<()>) -> Vec<()> { xs[0..1] }",
+            "fn main() { let xs = [|x: i64| x + 1]; let _ = xs[0..1]; }",
             TypeErrorKind::VecElementLimit,
         ),
         (
@@ -115,6 +115,15 @@ fn checker_owns_lowering_refusals() {
         assert_eq!(errors.len(), 1, "{src}: {errors:?}");
         assert_eq!(errors[0].kind, kind, "{src}: {errors:?}");
     }
+}
+
+#[test]
+fn unit_elements_can_be_read_from_a_vector() {
+    let errors = check_source(
+        "fn first(xs: Vec<()>) { xs[0] } fn some(xs: Vec<()>) -> Vec<()> { xs[0..1] }",
+    )
+    .errors;
+    assert!(errors.is_empty(), "{errors:?}");
 }
 
 #[test]

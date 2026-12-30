@@ -1080,9 +1080,15 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             self.builder.build_int_sub(count, one, "poll.release")
         }
         .llvm_ctx("adjust poll suppression")?;
-        self.builder
+        let store = self
+            .builder
             .build_store(slot, count)
             .llvm_ctx("save poll suppression")?;
+        // A shutdown deadline reads the count from another thread, so it must
+        // reach memory around an action that calls nothing.
+        store
+            .set_volatile(true)
+            .llvm_ctx("publish poll suppression")?;
         Ok(())
     }
 

@@ -60,6 +60,7 @@ mod members;
 mod native_link;
 mod node;
 mod observe;
+mod owned_temp;
 mod package;
 mod platform;
 mod playground;

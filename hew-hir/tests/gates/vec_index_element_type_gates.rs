@@ -239,71 +239,33 @@ fn slice_instant(xs: Vec<instant>) -> Vec<instant> {
     );
 }
 
-fn check_limit(source: &str) {
-    let parsed = hew_parser::parse(source);
-    assert!(parsed.errors.is_empty());
-    let output = Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program);
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|error| error.kind == hew_types::error::TypeErrorKind::VecElementLimit),
-        "{:?}",
-        output.errors
-    );
-}
-
-const UNIT_ELEM_DECLS: &str = r"        fn make_units() -> Vec<()> { [] }";
-
 #[test]
-fn vec_index_in_machine_transition_body_rejected() {
-    check_limit(&format!(
+fn unit_elements_index_in_machine_transition_bodies_and_guards() {
+    let out = lower(
         r"
-{UNIT_ELEM_DECLS}
+        fn make_units() -> Vec<()> { [()] }
 
-        machine M {{
-            events {{
+        machine M {
+            events {
                 Go;
                 Reset;
-            }}
+            }
 
             state Idle;
             state Done;
-            on Go: Idle => .Done {{
-                let xs: Vec<()> = make_units();
-                let _: () = xs[0];
+            on Go: Idle => .Done when make_units()[0] == () {
+                let xs = make_units();
+                let _ = xs[0];
                 .Done
-            }}
-            on Go: Done => .Done;
-            on Reset: Done => .Idle;
-            on Reset: Idle => .Idle;
-        }}
-        "
-    ));
-}
-
-#[test]
-fn vec_index_in_machine_transition_guard_rejected() {
-    check_limit(&format!(
-        r"
-{UNIT_ELEM_DECLS}
-
-        machine M {{
-            events {{
-                Go;
-                Reset;
-            }}
-
-            state Idle;
-            state Done;
-            on Go: Idle => .Done when make_units()[0] == ();
+            }
             on Go: Idle => .Idle;
             on Go: Done => .Done;
             on Reset: Done => .Idle;
             on Reset: Idle => .Idle;
-        }}
-        "
-    ));
+        }
+        ",
+    );
+    assert!(out.diagnostics.is_empty(), "{:#?}", out.diagnostics);
 }
 
 #[test]

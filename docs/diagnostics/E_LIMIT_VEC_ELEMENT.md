@@ -2,30 +2,28 @@
 
 The compiler cannot index or slice a vector of this element type.
 
-The element type can be valid in a function signature even when the compiler
-cannot read it out of a vector. For example, a unit value has no stored data.
+The vector itself can be valid even when the compiler cannot read its elements
+this way. For example, one closure can be read from a vector by its index, but
+a range of closures cannot be copied into a new vector.
 
 ## Example
 
 ```hew,compile_fail
-fn first(xs: Vec<()>) {
-    xs[0]
+fn main() {
+    let steps = [|x: i64| x + 1];
+    let first = steps[0..1];
+    println(first.len());
 }
-
-fn main() {}
 ```
 
 ## How to fix
 
-If you only need the number of entries, use a count. If each entry records
-whether a step finished, store that information in a Boolean.
+Read the elements you need one at a time.
 
 ```hew
-fn first(xs: Vec<bool>) -> bool {
-    xs[0]
-}
-
 fn main() {
-    println(first([true, false]));
+    let steps = [|x: i64| x + 1];
+    let first = steps[0];
+    println(first(1));
 }
 ```

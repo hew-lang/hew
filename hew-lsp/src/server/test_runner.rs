@@ -11,7 +11,7 @@ use tower_lsp_server::jsonrpc::Result;
 use tower_lsp_server::ls_types::{Diagnostic, MessageType, Uri as Url};
 use tower_lsp_server::Client;
 
-use super::analysis::{collect_published_diagnostics, open_document_uri};
+use super::analysis::{open_document_uri, published_diagnostics};
 use super::capabilities::RUN_TEST_COMMAND;
 use super::testing::TestFailureBatch;
 use super::uri::FileUriExt;
@@ -122,13 +122,11 @@ struct TestRunState {
 
 impl HewLanguageServer {
     async fn publish_test_diagnostics_for(&self, uris: &HashSet<Url>) {
-        let published = collect_published_diagnostics(&self.documents, uris.clone());
+        let published = published_diagnostics(&self.documents, uris.clone(), &self.outdated());
         for (uri, diagnostics) in with_test_diagnostics(published, &self.test_diagnostics) {
-            if uris.contains(&uri) {
-                self.client
-                    .publish_diagnostics(uri, diagnostics, None)
-                    .await;
-            }
+            self.client
+                .publish_diagnostics(uri, diagnostics, None)
+                .await;
         }
     }
 

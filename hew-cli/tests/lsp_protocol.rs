@@ -2961,8 +2961,9 @@ fn lsp_refreshes_importer_inlays_on_edit_close_and_watched_change() {
         );
     };
     session.open(&main, source, 1);
+    // The open buffer has the text `main` already read, so only the edit
+    // below changes its hints.
     session.open(&lib, library, 1);
-    acknowledge(&mut session);
     session.change_without_waiting(&lib, edited, 2);
     acknowledge(&mut session);
     send(

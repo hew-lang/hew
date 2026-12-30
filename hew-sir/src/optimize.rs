@@ -1,9 +1,8 @@
 //! Small, verifier-backed SIR canonicalization passes.
 //!
-//! This module intentionally starts with CFG canonicalization rather than a
-//! general pass manager. A pass assumes a module that already verifies and
-//! rewrites it in place; the caller verifies once after the last pass, so a
-//! pipeline pays for one whole-module verification, not one per pass.
+//! A pass works on verified input and returns the certificate of any
+//! accepted proposal. The module boundary checks the remaining rewrites
+//! and the effects of changed bodies on their callers.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,23 +32,68 @@ pub struct CfgCanonicalizationReport {
 
 /// Each rewrite consults only the unchanged module tables and its own
 /// body. Keep the pass order within a body and share one callable index.
-pub(crate) fn optimize_functions(module: &mut SemModule) -> Result<(), Vec<SirDiagnostic>> {
+pub(crate) fn optimize_functions(
+    module: &mut SemModule,
+    certificates: &mut BTreeMap<CallableId, crate::CheckedFunction>,
+) -> Result<(), Vec<SirDiagnostic>> {
     let (checks, functions) = BodyChecks::split(module);
-    crate::map_functions(functions.iter_mut(), |function| {
-        canonicalize_verified_function(&checks, function)?;
-        crate::element_loans::lend_elements(&checks, function);
-        transfer_dead_local_reads(
-            checks.defs,
-            function,
-            (checks.aggregates, checks.variants),
-            checks.facts,
-            checks.resources,
-        );
-        transfer_matched_local_reads(&checks, function);
-        transfer_dead_field_reads(&checks, function);
-        Ok(())
+    // Each pass either leaves the previous certificate valid, returns the
+    // one that admitted its rewrite, or invalidates it for a final check.
+    let inputs = functions.iter_mut().map(|function| {
+        let previous = certificates
+            .remove(&function.callable)
+            .expect("verified body");
+        (function, previous)
+    });
+    let results = crate::map_functions(inputs, |(function, previous)| {
+        let canonical = canonicalize_verified_function(&checks, function, previous.cfg())?;
+        let mut current = canonical.map_or(previous, |(_, checked)| checked);
+        if let Some(loaned) = crate::element_loans::lend_elements(&checks, function) {
+            current = loaned;
+        }
+        let mut certificate = Some(current);
+        if function
+            .blocks
+            .iter()
+            .flat_map(crate::SemBlock::operations)
+            .any(|op| matches!(op.kind, SemOpKind::LoadCopy { .. }))
+        {
+            if !transfer_dead_local_reads(
+                checks.defs,
+                function,
+                (checks.aggregates, checks.variants),
+                checks.facts,
+                checks.resources,
+            )
+            .is_empty()
+            {
+                certificate = None;
+            }
+            certificate = transfer_matched_local_reads(&checks, function).or(certificate);
+            certificate = transfer_dead_field_reads(&checks, function).or(certificate);
+        }
+        let checked = match certificate {
+            Some(checked) => Ok(checked),
+            None => checks.check(function),
+        };
+        Ok(checked)
     })
-    .collect()
+    .collect::<Result<Vec<_>, Vec<SirDiagnostic>>>()?;
+    let mut diagnostics = Vec::new();
+    for (function, result) in module.functions.iter().zip(results) {
+        match result {
+            Ok(verified) => {
+                certificates.insert(function.callable, verified);
+            }
+            Err(errors) => {
+                diagnostics.extend(crate::verify::at_user_source(module, function, errors));
+            }
+        }
+    }
+    if !diagnostics.is_empty() {
+        return Err(diagnostics);
+    }
+    Ok(())
 }
 
 /// Canonicalize every body of a verified module in place.
@@ -67,7 +111,15 @@ pub fn canonicalize_module_constant_cfg(
 ) -> Result<Vec<(CallableId, CfgCanonicalizationReport)>, Vec<SirDiagnostic>> {
     let (checks, functions) = BodyChecks::split(module);
     crate::map_functions(functions.iter_mut(), |function| {
-        let report = canonicalize_verified_function(&checks, function)?;
+        let cfg = build_cfg_index(function);
+        let report = canonicalize_verified_function(&checks, function, &cfg)?.map_or_else(
+            || CfgCanonicalizationReport {
+                folded_branches: 0,
+                removed_blocks: Vec::new(),
+                block_remap: function.blocks.iter().map(|b| (b.id, b.id)).collect(),
+            },
+            |(report, _)| report,
+        );
         Ok((function.callable, report))
     })
     .collect()
@@ -76,96 +128,67 @@ pub fn canonicalize_module_constant_cfg(
 fn canonicalize_verified_function(
     checks: &BodyChecks<'_>,
     function: &mut SemFunction,
-) -> Result<CfgCanonicalizationReport, Vec<SirDiagnostic>> {
-    let before_folding = function.clone();
+    initial_cfg: &crate::CfgIndex,
+) -> Result<Option<(CfgCanonicalizationReport, crate::CheckedFunction)>, Vec<SirDiagnostic>> {
+    // Keep the verified body in place until a reachable branch actually folds.
     let constants = direct_bool_constants(function);
-    let initial_cfg = build_cfg_index(function);
+    let mut before_folding = None;
     let mut folded_branches = 0;
-
-    for block in &mut function.blocks {
+    for index in 0..function.blocks.len() {
+        let block = &function.blocks[index];
+        let SemTerminator::Branch {
+            condition,
+            then_target,
+            else_target,
+        } = &block.terminator
+        else {
+            continue;
+        };
+        let Some(&take_then) = constants.get(&condition.value) else {
+            continue;
+        };
         if !initial_cfg.is_reachable(block.id) {
             continue;
         }
-        let selected = match &block.terminator {
-            SemTerminator::Branch {
-                condition,
-                then_target,
-                else_target,
-            } => constants.get(&condition.value).map(|is_true| {
-                if *is_true {
-                    then_target.clone()
-                } else {
-                    else_target.clone()
-                }
-            }),
-            SemTerminator::Return { .. }
-            | SemTerminator::Materialize { .. }
-            | SemTerminator::CheckedBinary { .. }
-            | SemTerminator::SwitchVariant { .. }
-            | SemTerminator::Call { .. }
-            | SemTerminator::WireCodec { .. }
-            | SemTerminator::RtCall { .. }
-            | SemTerminator::ExternCall { .. }
-            | SemTerminator::ActorCall { .. }
-            | SemTerminator::ValueCall { .. }
-            | SemTerminator::IndirectCall { .. }
-            | SemTerminator::DynCall { .. }
-            | SemTerminator::Goto(_)
-            | SemTerminator::Trap { .. }
-            | SemTerminator::EnterDefer { .. }
-            | SemTerminator::FinishDefer { .. }
-            | SemTerminator::CleanupDispatch { .. }
-            | SemTerminator::RecoverFault { .. }
-            | SemTerminator::CheckedRaiseFault { .. }
-            | SemTerminator::Panic { .. }
-            | SemTerminator::Safepoint { .. }
-            | SemTerminator::Suspend { .. }
-            | SemTerminator::ResumeUnwind { .. }
-            | SemTerminator::Unreachable => None,
-        };
-        if let Some(edge) = selected {
-            // Retain the whole selected edge: its forwarded values are part of
-            // the CFG meaning, and §1.4 pins their ownership kinds to the
-            // target's block arguments.
-            block.terminator = SemTerminator::Goto(edge);
-            folded_branches += 1;
-        }
+        let edge = if take_then { then_target } else { else_target }.clone();
+        before_folding.get_or_insert_with(|| function.clone());
+        function.blocks[index].terminator = SemTerminator::Goto(edge);
+        folded_branches += 1;
     }
 
-    // Keep the verifier boundary at the actual CFG rewrite, not only at the
-    // public call boundary. This deliberately makes dead-block compaction a
-    // separate audited transformation: later passes can follow this shape
-    // without inventing a second validation convention.
-    // A body with no folded branch is the verified input, byte for byte.
-    if folded_branches > 0 {
-        let diagnostics = checks.refusals(function);
-        if !diagnostics.is_empty() {
-            return Err(diagnostics);
+    // Audit the fold before discarding anything, then verify compaction
+    // independently. Reuse the control flow proven at each boundary.
+    let mut folded = None;
+    if let Some(original) = before_folding {
+        let checked = checks.check(function)?;
+        if verify_cfg_discard_safety(&original, initial_cfg, checked.cfg()).is_empty() {
+            folded = Some(checked);
+        } else {
+            // An unselected trap or ownership obligation prevents folding.
+            *function = original;
+            folded_branches = 0;
         }
     }
-    if folded_branches > 0 && !verify_cfg_discard_safety(&before_folding, function).is_empty() {
-        // Constant folding is optional. If removing the unselected region
-        // would erase a trap or ownership obligation, retain the original
-        // verified CFG instead of turning a refused optimization into a
-        // compilation failure.
-        *function = before_folding;
-        folded_branches = 0;
+    let cfg = folded
+        .as_ref()
+        .map_or(initial_cfg, crate::CheckedFunction::cfg);
+    let compact = function.entry != BlockId(0) || cfg.reachable().len() != function.blocks.len();
+    if !compact && folded.is_none() {
+        return Ok(None);
     }
-
-    let post_fold_cfg = build_cfg_index(function);
-    let (removed_blocks, block_remap) = compact_unreachable(function, post_fold_cfg.reachable());
-    let compacted = !removed_blocks.is_empty() || block_remap.iter().any(|(old, new)| old != new);
-    if compacted {
-        let diagnostics = checks.refusals(function);
-        if !diagnostics.is_empty() {
-            return Err(diagnostics);
-        }
-    }
-    Ok(CfgCanonicalizationReport {
-        folded_branches,
-        removed_blocks,
-        block_remap,
-    })
+    let (removed_blocks, block_remap) = compact_unreachable(function, cfg.reachable());
+    let checked = match folded {
+        Some(checked) if !compact => checked,
+        _ => checks.check(function)?,
+    };
+    Ok(Some((
+        CfgCanonicalizationReport {
+            folded_branches,
+            removed_blocks,
+            block_remap,
+        },
+        checked,
+    )))
 }
 
 fn direct_bool_constants(function: &SemFunction) -> BTreeMap<ValueId, bool> {
@@ -193,22 +216,16 @@ fn compact_unreachable(
     // Make the entry block `bb0` while retaining former order for all other
     // reachable blocks. That gives deterministic dumps even for hand-built
     // SIR whose entry started at a nonzero canonical block index.
-    let mut retained = Vec::with_capacity(function.blocks.len() - removed_blocks.len());
     let entry = function.entry;
-    retained.extend(
-        function
-            .blocks
+    let mut retained = std::mem::take(&mut function.blocks);
+    retained.retain(|block| reachable.contains(&block.id));
+    if entry != BlockId(0) {
+        let index = retained
             .iter()
-            .filter(|block| block.id == entry && reachable.contains(&block.id))
-            .cloned(),
-    );
-    retained.extend(
-        function
-            .blocks
-            .iter()
-            .filter(|block| block.id != entry && reachable.contains(&block.id))
-            .cloned(),
-    );
+            .position(|b| b.id == entry)
+            .expect("verified entry");
+        retained[..=index].rotate_right(1);
+    }
 
     let block_remap = retained
         .iter()
@@ -344,7 +361,8 @@ fn transfer_accepted(
     checks: &crate::verify::BodyChecks<'_>,
     function: &mut SemFunction,
     propose: &mut Proposer<'_>,
-) {
+) -> Option<crate::CheckedFunction> {
+    let mut changed = None;
     let mut attempts = crate::element_loans::MAX_ATTEMPTS;
     let mut pending: Vec<Option<Vec<crate::OpId>>> = vec![None];
     while let Some(only) = pending.pop() {
@@ -352,17 +370,19 @@ fn transfer_accepted(
             continue;
         };
         attempts -= 1;
-        if checks.accept(&proposed) {
+        if let Ok(checked) = checks.check(&proposed) {
             *function = proposed;
+            changed = Some(checked);
         } else if transferred.len() > 1 {
             let (first, second) = transferred.split_at(transferred.len() / 2);
             pending.push(Some(second.to_vec()));
             pending.push(Some(first.to_vec()));
         }
         if attempts == 0 {
-            return;
+            break;
         }
     }
+    changed
 }
 
 type Proposer<'a> =
@@ -375,7 +395,10 @@ type Proposer<'a> =
 /// The rest of the record stays where it is, so this only applies while the
 /// verifier can account for the hole: until the field or the whole local is
 /// written again or the local ends. A body it refuses keeps those copies.
-fn transfer_dead_field_reads(checks: &BodyChecks<'_>, function: &mut SemFunction) {
+fn transfer_dead_field_reads(
+    checks: &BodyChecks<'_>,
+    function: &mut SemFunction,
+) -> Option<crate::CheckedFunction> {
     let mut silent = checks.silent_types();
     let patterns = pattern_reads(function);
     // Any other moved field is released before the record that held it, so
@@ -398,7 +421,7 @@ fn transfer_dead_field_reads(checks: &BodyChecks<'_>, function: &mut SemFunction
         .map(|(operation, _)| operation)
         .collect();
     if copied.is_empty() {
-        return;
+        return None;
     }
     transfer_accepted(checks, function, &mut |function, only| {
         let plan = crate::projection::place_plan_for_body(
@@ -414,7 +437,7 @@ fn transfer_dead_field_reads(checks: &BodyChecks<'_>, function: &mut SemFunction
             copied.contains(&operation) && only.is_none_or(|only| only.contains(&operation))
         });
         (!transferred.is_empty()).then_some((proposed, transferred))
-    });
+    })
 }
 
 /// The reads a pattern makes of the parts it binds.
@@ -484,11 +507,14 @@ pub(crate) fn dead_pattern_reads(
 /// An arm without an owned payload can build the value again, so the
 /// arms that do carry one receive the original contents instead of a copy.
 /// A match the verifier refuses keeps its copy.
-fn transfer_matched_local_reads(checks: &BodyChecks<'_>, function: &mut SemFunction) {
+fn transfer_matched_local_reads(
+    checks: &BodyChecks<'_>,
+    function: &mut SemFunction,
+) -> Option<crate::CheckedFunction> {
     let mut silent = checks.silent_types();
     transfer_accepted(checks, function, &mut |function, only| {
         transfer_matched_locals(checks, &mut silent, function, only)
-    });
+    })
 }
 
 /// One match whose scrutinee is a copy of a local.
@@ -568,8 +594,8 @@ fn transfer_matched_locals(
         }
     }
     proposed.blocks.extend(added);
-    let reachable = build_cfg_index(&proposed).rpo().iter().copied().collect();
-    compact_unreachable(&mut proposed, &reachable);
+    let cfg = build_cfg_index(&proposed);
+    compact_unreachable(&mut proposed, cfg.reachable());
     let transferred = matched.iter().map(|local| local.operation).collect();
     Some((proposed, transferred))
 }
@@ -898,8 +924,8 @@ fn transfer_dead_reads(
         }
     }
     if !transferred.is_empty() {
-        let reachable = build_cfg_index(function).rpo().iter().copied().collect();
-        compact_unreachable(function, &reachable);
+        let cfg = build_cfg_index(function);
+        compact_unreachable(function, cfg.reachable());
     }
     transferred.sort_unstable();
     transferred
@@ -964,7 +990,7 @@ fn copy_runs_authored_clone(
         if !seen.insert(ty.clone()) {
             continue;
         }
-        let Some(row) = facts.get(&hew_types::TypeInstanceKey(ty.clone())) else {
+        let Some(row) = facts.get(&ty) else {
             return true;
         };
         match row.clone {
@@ -995,15 +1021,13 @@ fn copy_runs_authored_clone(
 /// immutable one, so the place it came from can hand over its contents
 /// instead. A bare `Rc` or `Weak` keeps its count, and a resource has no copy.
 fn copy_transfers(facts: &TypeFactTable, ty: &hew_types::ResolvedTy) -> bool {
-    facts
-        .get(&hew_types::TypeInstanceKey(ty.clone()))
-        .is_some_and(|row| {
-            matches!(
-                row.clone,
-                hew_types::CloneKind::DeepCopy | hew_types::CloneKind::FieldWise
-            ) || (row.class == hew_types::ValueClass::CowValue
-                && row.clone == hew_types::CloneKind::Retain)
-        })
+    facts.get(ty).is_some_and(|row| {
+        matches!(
+            row.clone,
+            hew_types::CloneKind::DeepCopy | hew_types::CloneKind::FieldWise
+        ) || (row.class == hew_types::ValueClass::CowValue
+            && row.clone == hew_types::CloneKind::Retain)
+    })
 }
 
 /// Whether a copy of `ty` runs no authored `Clone` and makes no holder a
@@ -1019,7 +1043,7 @@ pub(crate) fn copies_silently(
 
 fn class_of(facts: &TypeFactTable, ty: &hew_types::ResolvedTy) -> hew_types::ValueClass {
     facts
-        .get(&hew_types::TypeInstanceKey(ty.clone()))
+        .get(ty)
         .map_or(hew_types::ValueClass::AffineResource, |row| row.class)
 }
 

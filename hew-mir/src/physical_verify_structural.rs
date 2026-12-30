@@ -9,7 +9,7 @@ use super::{
     PhysicalSharedGlue, PhysicalSharedId, PhysicalStorage, PhysicalStructuralId,
     PhysicalStructuralShape, PhysicalValueRecipe, PhysicalVariantCase, PhysicalVariantGlue,
     PhysicalVariantId, PhysicalVectorGlue, PhysicalVectorId, ResolvedTy, SemParamPassing,
-    StorageId, StorageOrigin, TypeInstanceKey,
+    StorageId, StorageOrigin,
 };
 
 pub(crate) fn verify_resources(module: &PhysicalModule) -> Result<(), PhysicalError> {
@@ -428,15 +428,12 @@ pub(crate) fn semantic_type_facts<'a>(
     module: &'a PhysicalModule,
     ty: &ResolvedTy,
 ) -> Result<&'a hew_types::TypeFacts, PhysicalError> {
-    module
-        .type_facts
-        .get(&TypeInstanceKey(ty.clone()))
-        .ok_or_else(|| {
-            PhysicalError::new(format!(
-                "physical value `{}` has no retained semantic type facts",
-                ty.user_facing()
-            ))
-        })
+    module.type_facts.get(ty).ok_or_else(|| {
+        PhysicalError::new(format!(
+            "physical value `{}` has no retained semantic type facts",
+            ty.user_facing()
+        ))
+    })
 }
 
 pub(crate) fn verify_value_recipe(
@@ -733,11 +730,17 @@ pub(crate) fn verify_physical_function(
         }
     }
     if let Some(debug) = module.debug.functions.get(&function.callable) {
+        // Lowering emits blocks in ID order. Also accept sparse or reordered
+        // input without indexing outside the table during verification.
+        let has_block = |id: super::BlockId, operation: Option<u32>| {
+            let matches = |block: &super::PhysicalBlock| {
+                block.id == id && operation.is_none_or(|at| (at as usize) < block.ops.len())
+            };
+            function.blocks.get(id.0 as usize).is_some_and(matches)
+                || function.blocks.iter().any(matches)
+        };
         for (&block, available) in &debug.available {
-            if !function
-                .blocks
-                .iter()
-                .any(|candidate| candidate.id == block)
+            if !has_block(block, None)
                 || available
                     .iter()
                     .any(|slot| !debug.locals.contains_key(slot))
@@ -748,10 +751,7 @@ pub(crate) fn verify_physical_function(
             }
         }
         for (&(block, index), change) in &debug.changes {
-            if !function
-                .blocks
-                .iter()
-                .any(|candidate| candidate.id == block && (index as usize) < candidate.ops.len())
+            if !has_block(block, Some(index))
                 || change
                     .bound
                     .iter()

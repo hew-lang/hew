@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hew_types::runtime_call::{ArrayValueOp, MapValueOp};
-use hew_types::{ResolvedTy, RuntimeCallFamily, RuntimeResultEffect, TypeInstanceKey, VecValueOp};
+use hew_types::{ResolvedTy, RuntimeCallFamily, RuntimeResultEffect, VecValueOp};
 
 use crate::ownership::TypeFactTable;
 use crate::verify::BodyChecks;
@@ -26,12 +26,15 @@ use crate::{
 };
 
 /// Lend every indexed element whose copy this body only reads.
-pub(crate) fn lend_elements(checks: &BodyChecks<'_>, function: &mut SemFunction) {
+pub(crate) fn lend_elements(
+    checks: &BodyChecks<'_>,
+    function: &mut SemFunction,
+) -> Option<crate::CheckedFunction> {
     Pass {
         checks,
         silent: checks.silent_types(),
     }
-    .lend(function);
+    .lend(function)
 }
 
 /// How many versions of one body are verified. Two or three settle almost any
@@ -62,7 +65,7 @@ struct Pass<'a> {
 }
 
 impl Pass<'_> {
-    fn lend(&mut self, function: &mut SemFunction) {
+    fn lend(&mut self, function: &mut SemFunction) -> Option<crate::CheckedFunction> {
         let sites: Vec<BlockId> = function
             .blocks
             .iter()
@@ -70,7 +73,7 @@ impl Pass<'_> {
             .map(|block| block.id)
             .collect();
         if sites.is_empty() {
-            return;
+            return None;
         }
         let moved = crate::optimize::dead_local_reads(
             self.checks.defs,
@@ -79,7 +82,7 @@ impl Pass<'_> {
             self.checks.facts,
         );
         let mut attempts = MAX_ATTEMPTS;
-        self.lend_sites(function, &sites, &moved, &mut attempts);
+        self.lend_sites(function, &sites, &moved, &mut attempts)
     }
 
     /// Lend every site that can be lent. The checks name the loans that stand in
@@ -90,7 +93,7 @@ impl Pass<'_> {
         sites: &[BlockId],
         moved: &[OpId],
         attempts: &mut usize,
-    ) {
+    ) -> Option<crate::CheckedFunction> {
         let mut sites = sites.to_vec();
         while *attempts > 0 {
             *attempts -= 1;
@@ -100,11 +103,14 @@ impl Pass<'_> {
                 .filter_map(|&site| self.propose(&mut proposed, site))
                 .collect();
             if loans.is_empty() {
-                return;
+                return None;
             }
-            let Some(conflicts) = self.conflicts(&proposed, moved) else {
-                *function = proposed;
-                return;
+            let conflicts = match self.check_loans(&proposed, moved) {
+                Ok(checked) => {
+                    *function = proposed;
+                    return Some(checked);
+                }
+                Err(conflicts) => conflicts,
             };
             let kept: Vec<_> = loans
                 .iter()
@@ -114,34 +120,41 @@ impl Pass<'_> {
             if kept.len() == loans.len() {
                 if kept.len() > 1 {
                     let (first, second) = kept.split_at(kept.len() / 2);
-                    self.lend_sites(function, first, moved, attempts);
-                    self.lend_sites(function, second, moved, attempts);
+                    let changed = self.lend_sites(function, first, moved, attempts);
+                    return self
+                        .lend_sites(function, second, moved, attempts)
+                        .or(changed);
                 }
-                return;
+                return None;
             }
             sites = kept;
         }
+        None
     }
 
-    /// Why a rewritten body is refused, or nothing when it is accepted: each
-    /// block that needs a local back while something borrows it.
+    /// Return the checked body or each block that needs a local back
+    /// while something borrows it.
     ///
     /// A local that moved out at its last use must still do so. A loan held
     /// there would make that use share the whole collection.
-    fn conflicts(&self, function: &SemFunction, moved: &[OpId]) -> Option<Conflicts> {
-        let refused = self.checks.refusals(function);
-        if !refused.is_empty() {
-            return Some(
-                refused
-                    .into_iter()
-                    .filter_map(|diagnostic| match diagnostic.kind {
-                        crate::SirDiagnosticKind::PlaceLifetime { block, place, .. } => {
-                            Some((block, root_local(function, place)?))
-                        }
-                        _ => None,
-                    })
-                    .collect(),
-            );
+    fn check_loans(
+        &self,
+        function: &SemFunction,
+        moved: &[OpId],
+    ) -> Result<crate::CheckedFunction, Conflicts> {
+        let checked = self.checks.check(function).map_err(|refused| {
+            refused
+                .into_iter()
+                .filter_map(|diagnostic| match diagnostic.kind {
+                    crate::SirDiagnosticKind::PlaceLifetime { block, place, .. } => {
+                        Some((block, root_local(function, place)?))
+                    }
+                    _ => None,
+                })
+                .collect::<Conflicts>()
+        })?;
+        if moved.is_empty() {
+            return Ok(checked);
         }
         let still = crate::optimize::dead_local_reads(
             self.checks.defs,
@@ -159,7 +172,11 @@ impl Pass<'_> {
                 }
             }
         }
-        (!lost.is_empty()).then_some(lost)
+        if lost.is_empty() {
+            Ok(checked)
+        } else {
+            Err(lost)
+        }
     }
 
     fn propose(&mut self, function: &mut SemFunction, site: BlockId) -> Option<Loan> {
@@ -235,7 +252,7 @@ impl<'a> SilentTypes<'a> {
             && !crate::is_actor_reference(ty)
             && self
                 .facts
-                .get(&TypeInstanceKey(ty.clone()))
+                .get(ty)
                 .is_some_and(|row| crate::ownership::holders_are_silent(row.class))
             && crate::derived_capability_components(ty, self.aggregates, self.variants)
                 .is_ok_and(|parts| parts.iter().all(|part| self.contains(part)));

@@ -1,0 +1,198 @@
+// A crash hook may assign a field the failed turn left empty. The old value
+// closes only if the field still held one.
+#[resource]
+type Seat {
+    number: i64;
+}
+
+impl Seat {
+    fn close(consume self) {
+        println(f"close {self.number}");
+    }
+}
+
+fn take(consume s: Seat) {
+    println(f"take {s.number}");
+}
+
+actor Booth {
+    var seat: Seat = Seat { number: 1 };
+    var spare: Seat = Seat { number: 100 };
+
+    receive fn run(k: i64) {
+        take(seat);
+        if k == 0 {
+            panic("empty");
+        }
+        seat = Seat { number: 2 };
+        panic("full");
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        println(f"spare {spare.number}");
+        seat = Seat { number: 3 };
+        CrashAction.GiveUp
+    }
+}
+
+// This hook leaves the field as it found it.
+actor Quiet {
+    var seat: Seat = Seat { number: 10 };
+
+    fn clear() {
+        take(seat);
+        panic("empty");
+    }
+
+    // The deferred call uses no field, so it may run with the seat empty.
+    fn note<T: Display>(value: T) {
+        println(f"note {value}");
+    }
+
+    receive fn run() {
+        defer note("leaving");
+        clear();
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        println("quiet");
+        CrashAction.GiveUp
+    }
+}
+
+// Only the hook calls `swap`, so the field is full when the hook starts.
+actor Swapper {
+    var seat: Seat = Seat { number: 20 };
+
+    fn swap() {
+        let next = Seat { number: 21 };
+        let old = seat;
+        seat = next;
+        take(old);
+    }
+
+    receive fn run() {
+        panic("full");
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        swap();
+        CrashAction.GiveUp
+    }
+}
+
+// The hook assigns the field before it calls a method that reads it, and a
+// deferred action assigns it inside a scope whose failure is handled.
+actor Careful {
+    var seat: Seat = Seat { number: 30 };
+
+    fn number() -> i64 {
+        seat.number
+    }
+
+    receive fn run() {
+        take(seat);
+        panic("empty");
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        scope {
+            defer {
+                seat = Seat { number: 31 };
+            }
+        } handle e {
+            println("not reached");
+        };
+        seat = Seat { number: 32 };
+        println(f"number {number()}");
+        CrashAction.GiveUp
+    }
+}
+
+// No turn calls `replace`, and what the stop hook takes never reaches the
+// crash hook, so the field is full when the crash hook starts.
+actor Keeper {
+    var seat: Seat = Seat { number: 40 };
+    var spare: Seat = Seat { number: 50 };
+
+    fn replace() {
+        take(seat);
+        seat = Seat { number: 41 };
+    }
+
+    fn held() -> i64 {
+        spare.number
+    }
+
+    receive fn run() {
+        panic("full");
+    }
+
+    #[on(stop)]
+    fn stopping() {
+        take(spare);
+        panic("stop");
+        spare = Seat { number: 51 };
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        println(f"held {held()}");
+        replace();
+        CrashAction.GiveUp
+    }
+}
+
+supervisor Desk {
+    child booth: Booth;
+}
+
+supervisor Corner {
+    child quiet: Quiet;
+}
+
+supervisor Hall {
+    child swapper: Swapper;
+}
+
+supervisor Porch {
+    child careful: Careful;
+}
+
+supervisor Loft {
+    child keeper: Keeper;
+}
+
+fn main() {
+    for k in 0..2 {
+        let desk = spawn Desk;
+        let ran = desk.booth.run(k).is_ok();
+        stop(desk);
+        stopped(desk);
+        println(f"ran {ran}");
+    }
+    let corner = spawn Corner;
+    let ran = corner.quiet.run().is_ok();
+    stop(corner);
+    stopped(corner);
+    println(f"ran {ran}");
+    let hall = spawn Hall;
+    let swapped = hall.swapper.run().is_ok();
+    stop(hall);
+    stopped(hall);
+    println(f"ran {swapped}");
+    let porch = spawn Porch;
+    let refilled = porch.careful.run().is_ok();
+    stop(porch);
+    stopped(porch);
+    println(f"ran {refilled}");
+    let loft = spawn Loft;
+    let kept = loft.keeper.run().is_ok();
+    stop(loft);
+    stopped(loft);
+    println(f"ran {kept}");
+}

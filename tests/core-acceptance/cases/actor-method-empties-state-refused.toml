@@ -1,0 +1,37 @@
+[[case]]
+id = "actor-method-empties-state-refused"
+intent = "A caller may not carry on after one of its actor's methods fails with a state field moved out."
+source = "cases/actor-method-empties-state-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_UNSETTLED_SEAT"
+line = 29
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_UNSETTLED_SEAT"
+line = 51
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_UNSETTLED_SEAT"
+line = 63
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_USE_AFTER_MOVE"
+line = 89
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_UNSETTLED_SEAT"
+line = 106
+column = 13

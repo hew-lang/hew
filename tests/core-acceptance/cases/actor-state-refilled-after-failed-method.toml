@@ -1,0 +1,40 @@
+[[case]]
+id = "actor-state-refilled-after-failed-method"
+intent = "A handle block refills a state field that a failed method may have emptied, and each value closes once."
+source = "cases/actor-state-refilled-after-failed-method.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """take 1
+close 1
+note refill
+spare 100
+true
+3
+take 3
+close 3
+note refill
+spare 100
+close 2
+true
+3
+take 3
+close 3
+true
+2
+take 2
+close 2
+kept
+true
+4
+take 4
+close 4
+true
+4
+close 100
+close 4
+end
+"""
+exit = 0

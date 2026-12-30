@@ -181,13 +181,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .llvm_ctx("select unshared vector append")?;
         attach_branch_weights(self.ctx, unique_branch, 1 << 12, 1)?;
         self.builder.position_at_end(inline);
-        let slot = self.vector_element_slot(vector, len, element_ty, element_layout)?;
-        self.copy_plain_slot(
-            slot,
-            self.slots[element.0 as usize],
-            element_ty,
-            element_layout,
-        )?;
+        let slot = self.vector_element_slot(vector, len, element_ty)?;
+        self.copy_plain_slot(slot, self.slots[element.0 as usize], element_layout)?;
         let next = self
             .builder
             .build_int_nuw_add(len, word.const_int(1, false), "vector.push.next")
@@ -232,18 +227,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         vector: PointerValue<'ctx>,
         index: IntValue<'ctx>,
         element: BasicTypeEnum<'ctx>,
-        layout: &PhysicalLayout,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        let (abi_size, _) = measure_layout(self.target_data, element);
-        if abi_size != layout.size {
-            return Err(CodegenError::FailClosed(format!(
-                "vector element ABI stride {abi_size} disagrees with layout size {}",
-                layout.size
-            )));
-        }
-        // `data` is the first C-ABI field. `hew-runtime` allocates the backing
-        // buffer with `Layout::from_size_align(cap * elem_size, layout.align)`
-        // and enforces `elem_size == layout.size` as a multiple of `layout.align`.
+        // `data` is the first C-ABI field, and the element type is the stride.
         let data = self
             .builder
             .build_load(
@@ -261,25 +246,21 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         }
     }
 
-    /// Copy one whole non-zero-sized plain element slot using the exact byte
-    /// size and known alignment of both the `HewVec` backing slot and the
-    /// local LLVM `alloca` slot. Copying the whole slot preserves every byte
-    /// of tagged-enum payloads and struct padding.
+    /// Copy a whole plain element, so an enum keeps the bytes of whichever
+    /// variant it holds. The vector's buffer and a local both have the
+    /// element's own alignment.
     fn copy_plain_slot(
         &self,
         dst: PointerValue<'ctx>,
         src: PointerValue<'ctx>,
-        element: BasicTypeEnum<'ctx>,
         layout: &PhysicalLayout,
     ) -> CodegenResult<()> {
-        let (_, abi_align) = measure_layout(self.target_data, element);
-        let known_align = layout.align.min(abi_align);
         let size = self
             .ctx
             .ptr_sized_int_type(self.target_data, None)
             .const_int(layout.size, false);
         self.builder
-            .build_memcpy(dst, known_align, src, known_align, size)
+            .build_memcpy(dst, layout.align, src, layout.align, size)
             .llvm_ctx("copy plain vector element slot")?;
         Ok(())
     }
@@ -808,14 +789,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         .llvm_ctx("select unshared vector store")?;
                     attach_branch_weights(self.ctx, branch, 1 << 12, 1)?;
                     self.builder.position_at_end(inline);
-                    let slot =
-                        self.vector_element_slot(vector, index, element_ty, element_layout)?;
-                    self.copy_plain_slot(
-                        slot,
-                        self.slots[source(2)?.0 as usize],
-                        element_ty,
-                        element_layout,
-                    )?;
+                    let slot = self.vector_element_slot(vector, index, element_ty)?;
+                    self.copy_plain_slot(slot, self.slots[source(2)?.0 as usize], element_layout)?;
                     if moved {
                         self.clear_owned(source(2)?)?;
                     }
@@ -986,9 +961,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 }
                 self.builder.position_at_end(present);
                 if inline_plain {
-                    let slot =
-                        self.vector_element_slot(vector, index, element_ty, element_layout)?;
-                    self.copy_plain_slot(output, slot, element_ty, element_layout)?;
+                    let slot = self.vector_element_slot(vector, index, element_ty)?;
+                    self.copy_plain_slot(output, slot, element_layout)?;
                 }
                 if let Some(option) = optional {
                     let element = self

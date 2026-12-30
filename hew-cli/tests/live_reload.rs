@@ -833,6 +833,106 @@ fn main() {{
     live.wait("swapped 2");
 }
 
+#[test]
+fn an_edit_to_how_a_map_finds_its_keys_waits_for_a_restart() {
+    let source = r#"type Key {
+    row: i64;
+    column: i64;
+}
+
+type Other {
+    n: i64;
+}
+
+fn bucket(n: i64) -> i64 {
+    n
+}
+
+impl Eq for Key {
+    fn eq(self, other: Self) -> bool {
+        self.row == other.row && self.column == other.column
+    }
+}
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        bucket(self.row) + self.salt()
+    }
+}
+
+trait Salted {
+    fn salt(self) -> i64 {
+        3
+    }
+}
+
+impl Salted for Key {}
+
+impl Eq for Other {
+    fn eq(self, other: Self) -> bool {
+        self.n == other.n
+    }
+}
+
+actor Board {
+    var cells: HashMap<Key, i64> = HashMap.new();
+
+    init() {
+        for row in 0..100 {
+            cells.insert(Key { row: row, column: 0 }, row);
+        }
+    }
+
+    receive fn found() -> i64 {
+        var count = 0;
+        for row in 0..100 {
+            if cells.contains_key(Key { row: row, column: 0 }) {
+                count = count + 1;
+            }
+        }
+        count
+    }
+}
+
+fn main() {
+    let board = spawn Board;
+    loop {
+        if let .Ok(count) = board.found() {
+            let same = Other { n: 1 } == Other { n: 2 };
+            println(f"found {count} {same}");
+        }
+        sleep(20ms);
+    }
+}
+"#;
+    let mut live = Live::start(&[("app.hew", source)], &[]);
+    live.wait("found 100 false");
+
+    // No map has an `Other` as its key.
+    live.edit("app.hew", "self.n == other.n", "self.n < other.n");
+    live.wait("hew live: applied Other.eq in");
+    live.wait("found 100 true");
+
+    // A function that `hash` calls decides as much as `hash` itself.
+    live.edit("app.hew", "    n\n}", "    n * 31 + 7\n}");
+    live.wait("hew live: not applied, because bucket, which maps and sets find keys by, changed");
+    live.wait("found 100 true");
+
+    // So does a trait's default method.
+    let salted = source.replace("        3\n", "        4\n");
+    std::fs::write(live.path("app.hew"), salted).expect("save edit");
+    live.wait("salt, which maps and sets find keys by, changed");
+    live.wait("found 100 true");
+
+    let derived = source.split("impl Eq for Key").next().unwrap().to_owned()
+        + &source[source.find("impl Eq for Other").unwrap()..];
+    std::fs::write(live.path("app.hew"), derived).expect("save edit");
+    live.wait("Key.hash, which maps and sets find keys by, changed");
+    live.enter("r");
+    live.wait("hew live: running app.hew");
+    live.wait("found 100 false");
+}
+
 /// The `close` of a field runs either way, so only the type's own is missed.
 #[test]
 fn a_type_that_loses_its_close_but_not_its_fields_waits_for_a_restart() {

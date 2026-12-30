@@ -1,0 +1,12 @@
+[[case]]
+id = "wait-cycle-crash-hook"
+intent = "A wait cycle through a crashed actor's hook is reported, as one through a handler is."
+source = "cases/wait-cycle-crash-hook.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4]
+
+[case.expected]
+stdout = "ended\n"
+exit = 1

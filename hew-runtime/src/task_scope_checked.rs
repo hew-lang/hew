@@ -1252,7 +1252,11 @@ unsafe fn collect_scope_fault(
         let mut state = unsafe { checked(task.task) }.lock_or_recover();
         if !state.taken && state.status != 0 {
             state.taken = true;
+            let order = state.order;
             let mut owner = std::mem::replace(&mut state.fault, ptr::null_mut());
+            // Dropping a fault returns its bytes to the budget's ledger, whose
+            // own walks take task states.
+            drop(state);
             if wait.cancellation == ScopeCancellation::SelectLosers {
                 // SAFETY: this completed child transfers its optional fault owner.
                 owner = unsafe { crate::fault::finish_race_loser(owner) };
@@ -1267,7 +1271,7 @@ unsafe fn collect_scope_fault(
             // The cancellation marker may have been removed or a secondary
             // cleanup fault promoted; the remaining fault owns its status.
             if !owner.is_null() {
-                failures.push((state.order, owner));
+                failures.push((order, owner));
             }
         }
     }

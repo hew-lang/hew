@@ -957,13 +957,15 @@ sandbox-fixtures-record: sandbox-vm-deps $(XTASK_PREREQ) $(if $(strip $(HEW_WASM
 # Release dependency tools: cargo-deny 0.19.6 and cargo-about 0.9.0.
 # Duplicate crate versions are not a release defect. Enforce only actionable
 # licence, advisory and source policy, with no non-blocking warning backlog.
+# Resolve every feature: the release archive ships optional ones, such as
+# hew-live's component host in hew-live-node.
 dependency-policy:
-	cargo deny --locked check licenses advisories sources --deny warnings
+	cargo deny --all-features --locked check licenses advisories sources --deny warnings
 
 # Keep the committed notice intact if licence generation fails.
 licenses:
 	@notice=$$(mktemp ./THIRD-PARTY-LICENSES.XXXXXX); trap 'rm -f "$$notice"' EXIT; \
-	cargo about generate about.hbs --workspace --locked --fail > "$$notice" && \
+	cargo about generate about.hbs --workspace --all-features --locked --fail > "$$notice" && \
 	chmod 644 "$$notice" && \
 	mv "$$notice" THIRD-PARTY-LICENSES
 
@@ -1583,7 +1585,7 @@ core-acceptance: hew-native $(XTASK_PREREQ) ## Test: run audited native core acc
 .PHONY: test-blocking-on
 test-blocking-on: hew-native core-safety-build ## Test: resource pool latency, isolation and cancellation under ASan
 	python3 tests/host/blocking-on/run.py "$(call _abspath,$(DEBUG_HEW))" \
-		"$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew"
+		"$(CORE_SAFETY_HEW)"
 
 HOST_CLIENT_ARGS ?=
 EXTERN_BYTES_ARGS ?=
@@ -1594,7 +1596,7 @@ test-extern-bytes: hew-native ## Test: compare C byte return ABIs and execute ow
 
 test-extern-bytes-safety: core-safety-build ## Test: instrument C and Hew extern byte ownership
 	python3 tests/extern-bytes/run.py \
-		--hew-bin "$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
+		--hew-bin "$(CORE_SAFETY_HEW)" \
 		--out-dir "$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/extern-bytes" --sanitize $(EXTERN_BYTES_ARGS)
 
 .PHONY: test-host-client test-host-client-c
@@ -1605,9 +1607,12 @@ test-host-client-c: hew-native ## Test: execute C11 and C++17 clients calling co
 test-host-client: test-host-client-c ## Test: execute C11 and C++17 clients and host_export_e2e
 	HEW_BIN="$(DEBUG_HEW)" cargo test -p hew-cli --test host_export_e2e
 
-# Build the compiler and runtime together so the selected compiler resolves the
-# sanitizer archive from its own Cargo profile directory. The safety runner also
-# requires generated LLVM instrumentation and rejects unexpected stderr.
+# The safety suites check compiled programs and the runtime, so only those are
+# instrumented: the programs by the compiler, and the runtime archive by the
+# sanitizer nightly. The compiler is an ordinary optimized build. Under ASan and
+# without optimization it took most of the suite's time and tested nothing more.
+# The runner also requires generated LLVM instrumentation and rejects unexpected
+# stderr.
 # Derived from Cargo's own resolved target root, so an out-of-tree
 # CARGO_TARGET_DIR (or a build.target-dir in any .cargo/config.toml) keeps the
 # sanitizer build out of the checkout instead of writing a second multi-gigabyte
@@ -1615,23 +1620,24 @@ test-host-client: test-host-client-c ## Test: execute C11 and C++17 clients and 
 # The dated nightly the sanitizer, Miri and fuzz builds use.
 RUST_NIGHTLY ?= $(shell sed -n 's/^RUST_NIGHTLY=\([^[:space:]]*\).*/\1/p' tools/toolchain.env)
 CORE_SAFETY_TARGET_DIR ?= $(CARGO_TARGET_ROOT)/core-safety
+CORE_SAFETY_HEW = $(call _abspath,$(CORE_SAFETY_TARGET_DIR))/debug/hew
+# A compiler looks for the runtime archive under its target triple first, so
+# this one finds the instrumented archive.
+CORE_SAFETY_LIB = $(call _abspath,$(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/libhew_native.a
+CORE_SAFETY_XTASK = $(or $(XTASK_BIN),$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/debug/xtask)
 .PHONY: core-safety core-safety-build
 core-safety-build:
 	@test "$$(uname -s)" = Linux || { echo "core-safety requires Linux ASan/LSan" >&2; exit 1; }
-	$(MAKE) hew-native TARGET_TRIPLE="$(SANITIZER_RUST_TARGET)" \
-		RUSTUP_TOOLCHAIN=$(RUST_NIGHTLY) CARGO_TARGET_DIR="$(call _abspath,$(CORE_SAFETY_TARGET_DIR))" \
-		RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes -Cunsafe-allow-abi-mismatch=sanitizer"
+	CARGO_TARGET_DIR="$(call _abspath,$(CORE_SAFETY_TARGET_DIR))" \
+		cargo build --config .github/ci-compiler.toml -p hew-cli -p xtask --bin hew --bin xtask
+	RUSTUP_TOOLCHAIN=$(RUST_NIGHTLY) CARGO_TARGET_DIR="$(call _abspath,$(CORE_SAFETY_TARGET_DIR))" \
+		RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes -Cunsafe-allow-abi-mismatch=sanitizer" \
+		cargo build -p hew-runtime -p hew-lib --target "$(SANITIZER_RUST_TARGET)" $(HOST_BUILD_ARGS)
+	@grep -q __asan_report_load "$(CORE_SAFETY_LIB)" || { echo "$(CORE_SAFETY_LIB) is not instrumented" >&2; exit 1; }
 
-# The safety compiler is itself a debug build under ASan, and it instruments
-# and writes out each program's LLVM IR. The largest case, the owned pipeline
-# at O2, takes about 45 seconds even on an idle 4-core host and ran past the
-# default 120-second compile deadline on a loaded hosted runner. The deadline
-# is there to catch a hung compiler, so give this suite 300 seconds.
-CORE_SAFETY_COMPILE_TIMEOUT ?= 300
-core-safety: core-safety-build $(XTASK_PREREQ) ## Test: run native ownership cases with generated and runtime ASan/LSan
-	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" "$(XTASK)" core-acceptance --suite safety \
-		--hew-bin "$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
-		--compile-timeout-seconds $(CORE_SAFETY_COMPILE_TIMEOUT) $(CORE_ACCEPTANCE_ARGS)
+core-safety: core-safety-build ## Test: run native ownership cases with generated and runtime ASan/LSan
+	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" "$(CORE_SAFETY_XTASK)" core-acceptance --suite safety \
+		--hew-bin "$(CORE_SAFETY_HEW)" $(CORE_ACCEPTANCE_ARGS)
 
 # Race stress: run each matching case many times under ASan/LSan, with twice
 # as many jobs as cores so the runtime meets busy, varied schedules. It stays on
@@ -1643,10 +1649,9 @@ STRESS_MATCH ?= supervisor actor link monitor
 STRESS_REPEAT ?= 50
 STRESS_JOBS ?= $(shell echo $$(( $$(nproc) * 2 )))
 .PHONY: core-safety-stress
-core-safety-stress: core-safety-build $(XTASK_PREREQ) ## Test: repeat runtime cases under ASan/LSan to catch races
-	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" "$(XTASK)" core-acceptance --suite safety --kind run \
-		--hew-bin "$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
-		--compile-timeout-seconds $(CORE_SAFETY_COMPILE_TIMEOUT) \
+core-safety-stress: core-safety-build ## Test: repeat runtime cases under ASan/LSan to catch races
+	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" "$(CORE_SAFETY_XTASK)" core-acceptance --suite safety --kind run \
+		--hew-bin "$(CORE_SAFETY_HEW)" \
 		$(foreach part,$(STRESS_MATCH),--match $(part)) --repeat $(STRESS_REPEAT) \
 		--jobs $(STRESS_JOBS) $(CORE_ACCEPTANCE_ARGS)
 
@@ -1659,8 +1664,8 @@ test-stall-dump: ## Test: a forced stall writes the stall dump after its report
 .PHONY: test-host-safety
 test-host-safety: core-safety-build ## Test: instrument compiled Hew, C/C++ clients and Rust host runtime
 	python3 tests/host/run.py \
-		--hew-bin "$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
-		--hew-lib "$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/libhew_native.a" \
+		--hew-bin "$(CORE_SAFETY_HEW)" \
+		--hew-lib "$(CORE_SAFETY_LIB)" \
 		--out-dir "$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/host-client" --sanitize $(HOST_CLIENT_ARGS)
 
 # Cross-module package-import oracle: fixtures importing the in-tree

@@ -1295,35 +1295,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
         // consumer; `Stopping` is not quiescent, so no concurrent
         // `hew_actor_free` can be freeing the mailbox underneath the drain.
         unsafe { mailbox::mailbox_reclaim_queued_terminal(mailbox) };
-        if a.actor_state
-            .compare_exchange(
-                HewActorState::Stopping as i32,
-                HewActorState::Stopped as i32,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
-        {
-            crate::tracing::hew_trace_lifecycle(a.id, crate::tracing::SPAN_STOP);
-            // A clean self-stop notifies monitors with `Stopped`, as a crash
-            // trap does with `Crashed`; this is the only place
-            // Stopping → Stopped completes.
-            if a.native.is_none() {
-                // Native completion publishes DOWN after typed state cleanup.
-                crate::actor::notify_monitors_on_death(
-                    ActorIncarnation::from_parts(a.id, a.local_pid_id),
-                    crate::internal::types::ActorEndReason::from_terminal(
-                        HewActorState::Stopped as i32,
-                        // SAFETY: this terminal actor still owns its mailbox.
-                        unsafe { crate::mailbox::mailbox_terminate_requested(a.mailbox.cast()) },
-                    ),
-                    0,
-                    None,
-                );
-            }
-            // SAFETY: actor just transitioned to Stopped; dispatch is finished.
-            unsafe { crate::actor::call_terminate_fn(actor) };
-        }
+        finish_clean_end(actor, a, HewActorState::Stopping);
         return;
     }
 
@@ -1363,78 +1335,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
             sched_requeue_self(actor);
         }
     } else {
-        // No more messages: Running → Idle.
-        if a.actor_state
-            .compare_exchange(
-                HewActorState::Running as i32,
-                HewActorState::Idle as i32,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
-        {
-            // A sender that pushed while we were Running failed its
-            // Idle → Runnable CAS, so recheck.
-            if !mailbox.is_null()
-                // SAFETY: mailbox pointer is valid for the actor's lifetime.
-                && (unsafe { hew_mailbox_has_messages(mailbox) != 0 }
-                || a.native.as_ref().is_some_and(|native| native.cleanup.has_work()))
-            {
-                if a.actor_state
-                    .compare_exchange(
-                        HewActorState::Idle as i32,
-                        HewActorState::Runnable as i32,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    )
-                    .is_ok()
-                {
-                    sched_enqueue(actor);
-                }
-            } else if !mailbox.is_null()
-                // SAFETY: mailbox pointer is valid for the actor's lifetime.
-                && unsafe { mailbox::mailbox_is_closed(mailbox) }
-            {
-                // A producer admitted before close may still publish after
-                // the empty recheck. Keep the consumer alive until the shared
-                // admission state proves all such producers have exited.
-                // SAFETY: the actor retains its mailbox through dispatch.
-                if !unsafe { mailbox::mailbox_admissions_drained(mailbox) } {
-                    if a.actor_state
-                        .compare_exchange(
-                            HewActorState::Idle as i32,
-                            HewActorState::Runnable as i32,
-                            Ordering::AcqRel,
-                            Ordering::Acquire,
-                        )
-                        .is_ok()
-                    {
-                        sched_requeue_self(actor);
-                    }
-                    return;
-                }
-                if a.actor_state
-                    .compare_exchange(
-                        HewActorState::Idle as i32,
-                        HewActorState::Stopped as i32,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    )
-                    .is_ok()
-                {
-                    // Close can race a producer that already passed its open
-                    // check. If its enqueue lands after the empty recheck and
-                    // before its Idle -> Runnable CAS, this terminal CAS makes
-                    // the wake fail; retire that late node while this worker
-                    // still owns the live mailbox.
-                    // SAFETY: this activation is the mailbox's sole consumer.
-                    unsafe { mailbox::mailbox_reclaim_queued_terminal(mailbox) };
-                    crate::tracing::hew_trace_lifecycle(a.id, crate::tracing::SPAN_STOP);
-                    // SAFETY: actor just transitioned to Stopped; dispatch is finished.
-                    unsafe { crate::actor::call_terminate_fn(actor) };
-                }
-            }
-        }
+        settle_idle(actor, a, mailbox);
     }
 }
 #[cfg(test)]
@@ -1849,6 +1750,45 @@ pub(crate) unsafe fn settle_native_cleanup(actor: *mut HewActor) {
     settle_after_activation(actor, 0);
 }
 
+/// End an activation's actor cleanly from `from`, or publish the crash that
+/// was asked for first.
+fn finish_clean_end(actor: *mut HewActor, a: &HewActor, from: HewActorState) {
+    match crate::actor::end_cleanly(&a.actor_state, &a.external_trap, from) {
+        crate::actor::CleanEnd::Stopped => {}
+        crate::actor::CleanEnd::CrashWaits => {
+            publish_deferred_external_trap(actor, a);
+            return;
+        }
+        crate::actor::CleanEnd::Lost => return,
+    }
+    if from == HewActorState::Idle {
+        // A producer can have passed the mailbox's open check before the
+        // close, then queued its node after the empty recheck but before its
+        // own wake. That wake now fails, so this worker, still the sole
+        // consumer, retires the node.
+        // SAFETY: this activation owns the mailbox consumer and the actor
+        // remains live until the activation returns.
+        unsafe { mailbox::mailbox_reclaim_queued_terminal(a.mailbox.cast()) };
+    }
+    crate::tracing::hew_trace_lifecycle(a.id, crate::tracing::SPAN_STOP);
+    // A clean self-stop notifies monitors with `Stopped`, as a crash trap does
+    // with `Crashed`. Native completion publishes DOWN after state cleanup.
+    if from == HewActorState::Stopping && a.native.is_none() {
+        crate::actor::notify_monitors_on_death(
+            ActorIncarnation::from_parts(a.id, a.local_pid_id),
+            crate::internal::types::ActorEndReason::from_terminal(
+                HewActorState::Stopped as i32,
+                // SAFETY: this terminal actor still owns its mailbox.
+                unsafe { crate::mailbox::mailbox_terminate_requested(a.mailbox.cast()) },
+            ),
+            0,
+            None,
+        );
+    }
+    // SAFETY: actor just transitioned to Stopped; dispatch is finished.
+    unsafe { crate::actor::call_terminate_fn(actor) };
+}
+
 fn publish_deferred_external_trap(actor: *mut HewActor, a: &HewActor) -> bool {
     let Some(code) = crate::actor::take_deferred_external_trap(a) else {
         return false;
@@ -1864,10 +1804,6 @@ fn publish_deferred_external_trap(actor: *mut HewActor, a: &HewActor) -> bool {
     true
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "mailbox and consuming cleanup share one atomic idle recheck protocol"
-)]
 fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
     // SAFETY: caller owns `actor` via the Running CAS.
     let a = unsafe { &*actor };
@@ -1894,33 +1830,7 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
         // consumer; `Stopping` is not quiescent, so no concurrent
         // `hew_actor_free` can be freeing the mailbox underneath the drain.
         unsafe { mailbox::mailbox_reclaim_queued_terminal(mailbox) };
-        if a.actor_state
-            .compare_exchange(
-                HewActorState::Stopping as i32,
-                HewActorState::Stopped as i32,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
-        {
-            crate::tracing::hew_trace_lifecycle(a.id, crate::tracing::SPAN_STOP);
-            // Clean self-stop notifies monitors, as in `activate_actor`.
-            if a.native.is_none() {
-                // Native completion publishes DOWN after typed state cleanup.
-                crate::actor::notify_monitors_on_death(
-                    ActorIncarnation::from_parts(a.id, a.local_pid_id),
-                    crate::internal::types::ActorEndReason::from_terminal(
-                        HewActorState::Stopped as i32,
-                        // SAFETY: this terminal actor still owns its mailbox.
-                        unsafe { crate::mailbox::mailbox_terminate_requested(a.mailbox.cast()) },
-                    ),
-                    0,
-                    None,
-                );
-            }
-            // SAFETY: actor just transitioned to Stopped; dispatch is finished.
-            unsafe { crate::actor::call_terminate_fn(actor) };
-        }
+        finish_clean_end(actor, a, HewActorState::Stopping);
         return;
     }
     if cur_state == HewActorState::Stopped as i32 || cur_state == HewActorState::Crashed as i32 {
@@ -1953,74 +1863,64 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
         {
             sched_requeue_self(actor);
         }
-    } else if a
-        .actor_state
+    } else {
+        settle_idle(actor, a, mailbox);
+    }
+}
+
+/// Leave an activation that found no more work: `Running` to `Idle`, then look
+/// again for what arrived while the actor was still `Running`. A sender or a
+/// crash request that saw it `Running` woke nobody.
+fn settle_idle(actor: *mut HewActor, a: &HewActor, mailbox: *mut HewMailbox) {
+    // `SeqCst` here and at the slot's read below pairs with the crash request,
+    // which takes the slot and then reads this state: one of the two sees the
+    // other.
+    if a.actor_state
         .compare_exchange(
             HewActorState::Running as i32,
             HewActorState::Idle as i32,
-            Ordering::AcqRel,
+            Ordering::SeqCst,
             Ordering::Acquire,
         )
-        .is_ok()
+        .is_err()
+        || mailbox.is_null()
     {
-        if !mailbox.is_null()
-            // SAFETY: mailbox pointer is valid for the actor's lifetime.
-            && (unsafe { hew_mailbox_has_messages(mailbox) != 0 }
-                || a.native.as_ref().is_some_and(|native| native.cleanup.has_work()))
-        {
-            if a.actor_state
-                .compare_exchange(
-                    HewActorState::Idle as i32,
-                    HewActorState::Runnable as i32,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-            {
-                sched_enqueue(actor);
-            }
-        } else if !mailbox.is_null()
-            // SAFETY: mailbox pointer is valid for the actor's lifetime.
-            && unsafe { mailbox::mailbox_is_closed(mailbox) }
-        {
-            // SAFETY: the actor retains its mailbox through activation.
-            if !unsafe { mailbox::mailbox_admissions_drained(mailbox) } {
-                if a.actor_state
-                    .compare_exchange(
-                        HewActorState::Idle as i32,
-                        HewActorState::Runnable as i32,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    )
-                    .is_ok()
-                {
-                    sched_requeue_self(actor);
-                }
-                return;
-            }
-            if a.actor_state
-                .compare_exchange(
-                    HewActorState::Idle as i32,
-                    HewActorState::Stopped as i32,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-            {
-                // A producer can have passed the mailbox's open check before close,
-                // then publish its node after our empty recheck but before its own
-                // wake CAS. Winning Idle -> Stopped makes that CAS fail, so this
-                // worker is the last consumer that can retire the node.
-                // SAFETY: this activation owns the mailbox consumer and the actor
-                // remains live until the activation returns.
-                unsafe { mailbox::mailbox_reclaim_queued_terminal(mailbox) };
-                crate::tracing::hew_trace_lifecycle(a.id, crate::tracing::SPAN_STOP);
-                // SAFETY: actor just transitioned to Stopped; dispatch is finished.
-                unsafe { crate::actor::call_terminate_fn(actor) };
-            }
+        return;
+    }
+    let wake = || {
+        a.actor_state
+            .compare_exchange(
+                HewActorState::Idle as i32,
+                HewActorState::Runnable as i32,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    };
+    // SAFETY: mailbox pointer is valid for the actor's lifetime.
+    if unsafe { hew_mailbox_has_messages(mailbox) != 0 }
+        || a.native
+            .as_ref()
+            .is_some_and(|native| native.cleanup.has_work())
+        || a.external_trap.code().is_some()
+    {
+        if wake() {
+            sched_enqueue(actor);
+        }
+    // SAFETY: as above.
+    } else if unsafe { mailbox::mailbox_is_closed(mailbox) } {
+        // A producer admitted before close may still publish after the empty
+        // recheck. Keep the consumer alive until the shared admission state
+        // proves all such producers have exited.
+        // SAFETY: the actor retains its mailbox through activation.
+        if unsafe { mailbox::mailbox_admissions_drained(mailbox) } {
+            finish_clean_end(actor, a, HewActorState::Idle);
+        } else if wake() {
+            sched_requeue_self(actor);
         }
     }
 }
+
 /// RAII marker that an `activate_actor` frame owns an actor's in-flight
 /// activation: `dispatch_active` is set before the `Runnable -> Running` CAS
 /// and cleared on every exit.

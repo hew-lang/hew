@@ -1127,6 +1127,22 @@ fn wasi_cases() -> Vec<WasiCase> {
     cases
 }
 
+/// The cases this platform runs. A module and its result do not depend on the
+/// host that compiled it, so Linux x86-64 runs every case. Elsewhere the cases
+/// that read host files run, and a sample that covers building, linking and
+/// starting modules there.
+fn platform_cases() -> Vec<WasiCase> {
+    let mut cases = wasi_cases();
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let mut index = 0;
+        cases.retain(|case| {
+            index += 1;
+            case.fixtures.is_some() || index % 16 == 0
+        });
+    }
+    cases
+}
+
 /// How a shard runs its cases: a static module under wasmtime, or a side
 /// module linked by the browser host against the shared runtime module.
 #[derive(Clone, Copy, PartialEq)]
@@ -1169,7 +1185,7 @@ fn assert_wasi_shard(shard: usize, shards: usize, level: &str, engine: WasiEngin
     // Deal the cases out in manifest order so every shard holds the same
     // number, give or take one; a hash of the id left some shards twice the
     // size of others.
-    for (index, case) in wasi_cases().into_iter().enumerate() {
+    for (index, case) in platform_cases().into_iter().enumerate() {
         if index % shards != shard {
             continue;
         }

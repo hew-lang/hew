@@ -258,6 +258,11 @@ impl RetainedCancellation {
         unsafe { hew_cancel_token_cancel(self.token, reason) };
         self.waker.wake();
     }
+
+    pub(crate) fn is_requested(&self) -> bool {
+        // SAFETY: this registration retains the token.
+        unsafe { hew_cancel_token_is_requested(self.token) != 0 }
+    }
 }
 
 impl Drop for RetainedCancellation {
@@ -1196,13 +1201,10 @@ pub unsafe extern "C" fn hew_coro_state_cancel_code(state: *const HewCoroState) 
     let target = unsafe { &*state }.execution().actor_turn;
     let external = crate::lifetime::live_actors::with_live_incarnation(target, |actor| {
         // SAFETY: the send guard pins this incarnation.
-        actor
-            .actor()
-            .pending_external_trap_code
-            .load(Ordering::Acquire)
+        actor.actor().external_trap.code()
     })
-    .unwrap_or(0);
-    if external != 0 {
+    .flatten();
+    if let Some(external) = external {
         return external;
     }
     cancellation_code(reason)

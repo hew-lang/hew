@@ -2,6 +2,42 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `hew live` asks for a restart when an edit changes the `hash` or `eq` of a
+  type that a map or set has as its key, or a function either of them calls.
+  Before, it applied the edit, and maps the program already had could miss the
+  keys they held.
+- A crash asked for from another thread, such as a call refused by the
+  receiver's `#[max_heap]`, is no longer lost when the actor is just becoming
+  idle. It was recorded as a clean stop: nothing reported it, and a program
+  with no other failure exited 0.
+- `restarted(role)` right after a call answered `Trapped` because of the
+  receiver's `#[max_heap]` waits for the replacement. It could return before
+  the supervisor knew of the crash, so the next call was answered `Dead`.
+- A monitor's notice that an actor ended is handled before a call made because
+  of that end. On more than one worker the call could be handled first.
+- A socket write that timed out while the socket became ready again could
+  freeze all of the program's network I/O.
+- A node that stops while a peer is linking to one of its actors no longer
+  waits out its five-second limit for accepted requests. An actor that ended
+  during a node's stop also kept its worker waiting until the stop was over.
+- An actor whose link with a peer's actor is still being set up when its own
+  node stops no longer crashes as if the peer had been lost.
+
+### Security
+
+- `hew-live-node` moves to the Wasmtime 48.0.12 long-term-support release,
+  from 49.0.6, which no longer receives fixes. This clears 18 Wasmtime
+  advisories, among them `RUSTSEC-2026-0634` and `RUSTSEC-2026-0637`: in both,
+  Cranelift could miscompile a crafted component so that it ran arbitrary
+  native code in the node that hosted it. An authenticated deployment or job
+  peer could send such a component to `hew-live-node serve`.
+- The release dependency check and `THIRD-PARTY-LICENSES` now cover every
+  optional feature. Before, they missed the Wasmtime crates that ship in
+  `hew-live-node`, so its advisories went unreported and its licence notices
+  were missing from the release archive.
+
 ## [0.15.0-rc2] - 2026-12-29
 
 ### Changed (breaking)

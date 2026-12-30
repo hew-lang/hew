@@ -9238,9 +9238,10 @@ fn main() {
 A request moves the program through three phases.
 
 1. **Close.** Listeners end admission, shutdown observers wake, and a `main`
-   that has no part in the stop ends at the next new work it starts. Periodic
-   ticks and one-shot timers that are not yet due are cancelled. Armed restart
-   backoffs run under their existing policy, budget and deadline.
+   that has no part in the stop ends: at once when a signal made the request,
+   and otherwise at the next new work it starts. Periodic ticks and one-shot
+   timers that are not yet due are cancelled. Armed restart backoffs run under
+   their existing policy, budget and deadline.
 2. **Finish.** Accepted turns run to completion, including the calls, sleeps
    and connections they start. Supervisors keep restarting children within
    their budgets, so a call queued behind a crash still reports `Restarting`
@@ -9264,6 +9265,8 @@ expired: at its next suspension or safepoint, running its deferred actions and
 closing its resources. A `main` that returns before reaching either simply
 returns. The deadline therefore ends a program whose `main` sleeps or waits, so
 a daemon that parks `main` on a wait does not outlive its operator's deadline.
+A deferred action is not cut: one that has started, in `main` or in a turn,
+runs to its end, and the program waits for it.
 The runtime writes one report (§5.9.5) and the exit status becomes 1. A
 deadline with no work remaining changes nothing: `shutdown(within: 0s)` with
 every actor idle runs every hook and exits 0.
@@ -9271,23 +9274,37 @@ every actor idle runs every hook and exits 0.
 The deadline is measured on the runtime clock. Under the deterministic driver
 that is virtual time, so a cut happens at exactly its virtual instant.
 
-**`main` after Close.** `main` is work, and Close treats it by whether it hears
-of the stop. It does when `main`, or a task of it, has called
+**`main` after Close.** `main` is work, and Close treats it by whether it takes
+part in the stop. It does once `main`, or a task of it, has called
 `os.wait_for_shutdown()`, waited for a connection on a listener, opened
-`os.shutdown_signal()`, or called `shutdown`, before or after the request. Such
-a `main` finishes like an accepted turn: its calls, processes and connections
-are admitted until it returns. It can save through its actors before it ends.
+`os.shutdown_signal()`, or called `shutdown`. One such call counts for the rest
+of the run, also when it lost a `select` or its stream has been closed. Such a
+`main` finishes like an accepted turn: its calls, processes and connections are
+admitted until it returns. It can save through its actors before it ends.
 
-Any other `main` keeps what it already waits for. The first new work it or a
-task of it starts after Close ends it there, in place of a refusal: a call or
-submission to an actor, a call still waiting for room in a full mailbox, a
-process, a connection or a listener. `main` is cancelled as a scope whose
-deadline has expired: its deferred actions run and its resources close. What
-that cleanup starts, such as a submission to an actor, is admitted. The
-stop reports nothing for it and the exit status is the request's own (§5.8,
-§5.9.6), so a program that loops over calls to its actors needs no code for
-Ctrl-C. A `panic` that unwraps the refused start of a process or a listener is
-part of that end, not a failure. A panic in a deferred action still is.
+Close ends any other `main`. It is cancelled as a scope whose deadline has
+expired: its deferred actions run and its resources close. The stop reports
+nothing for it and the exit status is the request's own (§5.8, §5.9.6), so a
+program needs no code for Ctrl-C. A panic in a deferred action is still a
+failure. Where `main` ends depends on the request:
+
+- **A termination signal** ends it in the wait it is in: a `sleep`, a call, a
+  read, a `select` or the join of its tasks. A `main` that is running ends at
+  its next suspension or safepoint (§4.5), so a loop that computes ends too. If
+  it first makes one of the calls that take part, such as a first
+  `os.wait_for_shutdown()`, it stays and finishes.
+- **A `shutdown` from a handler, or a top-level supervisor that failed,** leaves
+  it what it already waits for. The first new work that `main` or a task of it
+  starts ends it, in place of a refusal: a call or submission to an actor, a
+  call still waiting for room in a full mailbox, a process, a connection or a
+  listener. After a signal, new work ends it the same way. A `panic` that
+  unwraps the refused start of a process or a listener is part of that end, not
+  a failure.
+
+A call that `main` made before the signal and that its actor accepted is
+accepted work, although nobody awaits the reply any more: the request stays
+queued and its turn runs in Finish. This differs from other cancellations,
+which withdraw a queued request (§4.5).
 
 Code outside `main` and every accepted turn, such as an embedding host, has
 nothing to cancel and is refused. The destination actor is still alive, so a
@@ -9309,8 +9326,9 @@ before or after Close. A stream reaches EOF when its source ends. Caller
 cancellation and an expired shutdown deadline can still cancel the operation.
 
 A wait for standard input does not hold a program open after a termination
-signal (§5.9.6). Once nothing else can move the program, the runtime cancels
-`main`, if it waits, and every parked handler turn: deferred actions and
+signal (§5.9.6). In a `main` that has no part in the stop it ends with `main`.
+Once nothing else can move the program, the runtime also cancels every other
+turn, and a `main` that takes part, that waits for one: deferred actions and
 closes run, and Stop follows. This is not a stall: it writes no report and
 leaves the exit status alone. Other work still finishes first, and input that
 arrives while it does is read as usual. A program that has called
@@ -9400,7 +9418,7 @@ failure: a server waiting on a socket is running, not stuck.
 | --- | --- | --- |
 | **Stalled**: work remains but nothing can ever wake it | no ready turn, no timer of any kind armed, no I/O wait, no host or blocking-pool operation and no signal that can wake the waiting work | the program reports it at once, recovers it as below, runs Stop and exits 1 |
 | **Cut**: a `within` deadline arrived with work remaining | the deadline is an ordinary runtime-clock timer | the cut report (§5.9.3), exit 1 |
-| **Unresponsive**: a cancelled turn never reaches a suspension or safepoint, which happens only inside foreign code | a fixed acknowledgement period of one second of wall-clock time after cancellation; it bounds noticing a cancellation, not doing work | the program reports it and exits 1 without freeing that actor |
+| **Unresponsive**: a cancelled turn never reaches a suspension or safepoint, which happens only inside foreign code | a fixed acknowledgement period of one second of wall-clock time after cancellation; it bounds noticing a cancellation, not doing work, and time inside a deferred action does not count | the program reports it and exits 1 without freeing that actor |
 
 **Recovering a stall.** A stall is recovered by the steps of §5.10.5, in Finish
 and in Stop alike. A cancelled turn unwinds as at a suspension and its caller
@@ -9509,7 +9527,12 @@ hew: main did not yield after cancellation; exiting without its cleanup
 ```
 
 The `stopping` line is printed at once when a signal requests shutdown while
-work remains; it is not printed when no work remains. The deadline in it is the
+work remains. A `main` that the signal ends is not such work, and nothing is
+printed when no other work remains. If the program is still running cleanup or
+a stop hook one second after a signal that printed nothing, the line is printed
+then, without the deadline once Stop has begun, which no deadline bounds:
+`hew: stopping; finishing 1 actor. Signal again to end now.` Under the
+deterministic driver that late line is never printed. The deadline in it is the
 one in force, the operator's or the program's, whichever is earlier. The
 `stopping`, stall and cut headings are followed by the lines of what they
 count, in the form above. A `main` that has not returned is listed first, as
@@ -9521,9 +9544,9 @@ when one was running.
 #### 5.9.6 Termination signals
 
 SIGTERM and SIGINT on Unix, and Ctrl-C and console close on Windows, are
-termination requests. By default a request is a shutdown request (§5.9.2);
-`main` ends at the next new work it starts, or finishes in its own time when it
-hears of the stop (§5.9.3). A program that never starts the actor runtime keeps the platform
+termination requests. By default a request is a shutdown request (§5.9.2): it
+ends `main` where it waits or at its next loop check, with its cleanup, unless
+`main` takes part in the stop, and accepted turns finish (§5.9.3). A program that never starts the actor runtime keeps the platform
 default and ends without cleanup. Actors and tasks start it, and so do library
 operations that wait on I/O, offload work or read a stream, such as
 `io.read_line`. SIGQUIT, SIGINFO and Ctrl-Break are not requests: they print the
@@ -9552,12 +9575,16 @@ reach the default reaction count: one that a subscriber receives does not, and
 neither does a shutdown the program requested or a program that is done and
 running Stop. The first signal that arrives in any of those states is an
 ordinary request, and the next one ends the process at once. A first signal
-that arrives while Stop is running prints no `stopping` line, since no work
-remains, and changes only how the process ends (below). At a terminal, a
-program with work in flight therefore needs a second Ctrl-C to end at once; the
-first starts an orderly stop and prints the `stopping` line (§5.9.5). A program
-that only waits at a prompt has no work in flight: one Ctrl-C ends it, after
-its cleanup (§5.9.3). `hew run` behaves the same way as the executable it runs.
+that arrives while Stop is running changes only how the process ends (below),
+and prints a `stopping` line only if the stop is still running a second later
+(§5.9.5).
+
+At a terminal, one Ctrl-C therefore ends a program whose `main` sleeps,
+computes, waits for its actors or waits at a prompt, after its cleanup and the
+turns its actors accepted. Those turns, and a `main` that takes part in the
+stop, may take longer: the first Ctrl-C prints the `stopping` line, and a
+second ends the program at once. `hew run`, with `--watch` too, behaves the
+same way as the executable it runs, and the watch ends with the program.
 
 When a requested shutdown completes, SIGTERM ends the process with the final
 exit status (§5.8). A shutdown that a SIGINT requested runs Stop and then ends

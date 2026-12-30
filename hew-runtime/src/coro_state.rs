@@ -1452,6 +1452,9 @@ pub unsafe extern "C" fn hew_coro_safepoint_suppress(state: *mut HewCoroState) {
     unsafe {
         (*state).invocation.poll_suppression += 1;
     }
+    // The region neither polls nor suspends: the thread's count tells a
+    // shutdown deadline that the action runs.
+    crate::turn_poll::suppress(1);
 }
 
 /// Leave a non-suspending deferred region.
@@ -1464,6 +1467,7 @@ pub unsafe extern "C" fn hew_coro_safepoint_restore(state: *mut HewCoroState) {
     unsafe {
         (*state).invocation.poll_suppression -= 1;
     }
+    crate::turn_poll::suppress(-1);
 }
 
 /// Whether polls in this invocation's deferred regions are suppressed.

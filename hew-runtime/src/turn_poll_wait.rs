@@ -421,6 +421,7 @@ pub unsafe extern "C" fn hew_stackful_wait(state: *mut HewCoroState) {
     } else {
         crate::turn_wait::mark_waiting(Some(Arc::clone(&signal)));
         wake_if_ended(&signal);
+        let _blocks = crate::program_end::MainBlocks::begin();
         if crate::driver::active() {
             drive_until(&signal);
         } else {

@@ -181,8 +181,9 @@ impl HewActorCall {
         unsafe {
             let (request, reply) = match &mut self.route {
                 CallRoute::Local(local) => {
-                    if !matches!(self.state, CallState::Taken | CallState::TakenClean)
-                        || self.kind.is_completion()
+                    if (!matches!(self.state, CallState::Taken | CallState::TakenClean)
+                        || self.kind.is_completion())
+                        && !crate::program_end::leaves_accepted_requests()
                     {
                         if let Some(request) = &local.request {
                             request.withdraw();

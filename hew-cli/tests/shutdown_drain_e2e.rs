@@ -257,17 +257,12 @@ fn main() {
                 "{stdout:?}"
             );
         }
-        // The request names the turn it waits for and the `main` that waits
-        // for it, and nothing else is said.
-        let mut actors = stopping_census(
-            &stderr,
-            "hew: stopping; finishing 1 actor (no deadline). Signal again to end now.",
-        );
+        // The request ends `main`, so it names only the turn it waits for.
+        let report: Vec<_> = stderr.lines().collect();
         assert!(
-            actors
-                .next()
-                .is_some_and(|line| line.starts_with("hew:   Service#"))
-                && actors.next().is_none(),
+            matches!(report.as_slice(),
+                ["hew: stopping; finishing 1 actor (no deadline). Signal again to end now.", service]
+                    if service.starts_with("hew:   Service#")),
             "the request reports the accepted turn: {stderr}"
         );
     }
@@ -434,7 +429,8 @@ fn the_operator_deadline_cuts_unfinished_work_at_its_instant() {
 #[test]
 fn a_deadline_cuts_main_and_its_actors() {
     require_codegen();
-    let source = r#"
+    let source = r#"import std.os;
+
 actor Worker {
     receive fn work() {
         println("STARTED");
@@ -444,6 +440,9 @@ actor Worker {
 }
 
 fn main() {
+    // A main that has watched for the stop is not ended by the signal.
+    let stop = os.shutdown_signal();
+    stop.close();
     let worker = spawn Worker;
     let _ = mailbox(worker).work();
     defer {
@@ -483,7 +482,8 @@ fn main() {
 #[test]
 fn a_main_that_returns_past_the_deadline_is_not_cut() {
     require_codegen();
-    let source = r#"
+    let source = r#"import std.os;
+
 extern "C" {
     fn usleep(micros: u32) -> i32;
 }
@@ -497,6 +497,8 @@ actor Idle {
 }
 
 fn main() {
+    let stop = os.shutdown_signal();
+    stop.close();
     let idle = spawn Idle;
     idle.ping().expect("a running actor answers");
     println("READY");
@@ -527,7 +529,8 @@ fn main() {
 #[test]
 fn a_main_the_close_leaves_waiting_is_a_stall() {
     require_codegen();
-    let source = r#"import std.stream;
+    let source = r#"import std.os;
+import std.stream;
 
 actor Holder {
     let out: Sink<i64>;
@@ -541,6 +544,8 @@ actor Holder {
 }
 
 fn main() {
+    let stop = os.shutdown_signal();
+    stop.close();
     let (out, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
     let holder = spawn Holder { out: out };
     let _ = mailbox(holder).arm();
@@ -658,17 +663,21 @@ fn main() {
     assert!(!stderr.contains("did not yield"), "{stderr}");
 }
 
-/// `main` is work until it returns: a termination request that finds only a
-/// running `main` says so, and how to end the program now.
+/// A `main` that has watched for the stop is work until it returns: a
+/// termination request that finds only that says so, and how to end the
+/// program now.
 #[test]
 fn a_request_that_waits_only_for_main_says_so() {
     require_codegen();
-    let source = r#"
+    let source = r#"import std.os;
+
 actor Idle {
     receive fn ping() {}
 }
 
 fn main() {
+    let stop = os.shutdown_signal();
+    stop.close();
     let idle = spawn Idle;
     idle.ping().expect("a running actor answers");
     println("READY");
@@ -1378,23 +1387,22 @@ fn a_request_ends_an_actors_parked_accept() {
 import std.net;
 
 actor Acceptor {
-    receive fn start() -> string {
+    receive fn start() {
         let listener = net.listen("127.0.0.1:0").expect("listen");
         println("READY");
-        match listener.accept() {
+        let outcome = match listener.accept() {
             .Ok(_) => "accepted",
             .Err(.Cancelled(_)) => "cancelled",
             .Err(_) => "failed",
-        }
+        };
+        println(f"ACCEPT:{outcome}");
     }
 }
 
 fn main() {
     let acceptor = spawn Acceptor;
-    match acceptor.start() {
-        .Ok(outcome) => println(f"ACCEPT:{outcome}"),
-        .Err(error) => println(f"CALL:{error}"),
-    }
+    acceptor.start().expect("start");
+    println("UNREACHABLE");
 }
 "#;
     for opt_level in [0, 2] {
@@ -1506,6 +1514,332 @@ fn main() {
         );
         assert!(!stderr.contains("failure"), "{work}: {stderr}");
     }
+}
+
+/// A signal ends a `main` that never watches for the stop, wherever it is:
+/// in a wait, in a loop, in a call to a worker or waiting for its children.
+/// Its deferred actions run, nothing is reported and the exit is clean.
+#[test]
+fn a_signal_ends_main_wherever_it_is() {
+    require_codegen();
+    let source = r#"
+actor Idle {
+    receive fn ping() {}
+}
+
+fn wait() {
+    sleep(1h);
+}
+
+gen fn silent() -> i64 {
+    var x = 1;
+    for i in 0..1000000000000 {
+        x = (x * 31 + i) % 1000003;
+    }
+    yield x;
+}
+
+type Label {
+    text: string;
+}
+
+impl Clone for Label {
+    fn clone(self) -> Self {
+        let text = scope { f"{self.text}!" } handle failure { "" };
+        Label { text: text }
+    }
+}
+
+fn copy_in_defer() {
+    let labels = [Label { text: "a" }];
+    defer {
+        println(labels[0..1].len());
+    }
+}
+
+fn compute() {
+    var x = 1;
+    for i in 0..1000000000000 {
+        x = (x * 31 + i) % 1000003;
+    }
+    println(f"{x}");
+}
+
+fn main() {
+    // Without an actor the platform ends the program, with no cleanup.
+    let idle = spawn Idle;
+    idle.ping().expect("ping");
+    defer {
+        println("CLEANUP");
+    }
+    println("READY");
+    WORK
+    println("UNREACHABLE");
+}
+"#;
+    let spin = r#"var x = 1;
+    for i in 0..1000000000000 {
+        x = (x * 31 + i) % 1000003;
+    }
+    println(f"{x}");"#;
+    let fork = "let first = fork wait();\n    let second = fork wait();\n    await first;\n    await second;";
+    for (opt_level, work) in [
+        (0, "sleep(1h);"),
+        (2, "sleep(1h);"),
+        (0, spin),
+        (2, spin),
+        (0, "for x in silent() { println(f\"{x}\"); }"),
+        (0, "copy_in_defer(); compute();"),
+        (0, fork),
+        (0, "loop { idle.ping().expect(\"ping\"); }"),
+    ] {
+        let source = source.replace("WORK", work);
+        let (status, stdout, stderr) = run_until_signalled(&source, opt_level);
+        assert!(status.success(), "O{opt_level} {work}: {status} {stderr}");
+        // `copy_in_defer` prints what its deferred copy holds.
+        let ended: Vec<_> = stdout.iter().filter(|line| *line != "1").collect();
+        assert_eq!(ended, ["READY", "CLEANUP"], "O{opt_level} {work}: {stderr}");
+    }
+}
+
+/// The signal ends `main`, and not what it asked for: the turn it waits on
+/// and the one queued behind it both finish before the program ends.
+#[test]
+fn a_signal_that_ends_main_finishes_the_calls_it_made() {
+    require_codegen();
+    let source = r#"
+actor Saver {
+    receive fn save(n: i64) -> i64 {
+        println(f"SAVING:{n}");
+        sleep(300ms);
+        println(f"SAVED:{n}");
+        n
+    }
+}
+
+fn save(saver: Saver, n: i64) -> i64 {
+    saver.save(n).expect("save")
+}
+
+fn main() {
+    let saver = spawn Saver;
+    let first = fork save(saver, 1);
+    sleep(100ms);
+    let second = fork save(saver, 2);
+    sleep(50ms);
+    println("READY");
+    println(f"UNREACHABLE:{await first} {await second}");
+}
+"#;
+    let (status, stdout, stderr) = run_until_signalled(source, 0);
+    assert!(status.success(), "{status} {stderr}");
+    assert_eq!(
+        stdout,
+        ["SAVING:1", "READY", "SAVED:1", "SAVING:2", "SAVED:2"],
+        "{stderr}"
+    );
+}
+
+/// A signal that lands before `main`'s first `os.wait_for_shutdown()` still
+/// leaves the end to it: `main` is only marked while it runs, and that wait
+/// makes it take part.
+#[test]
+fn a_signal_before_the_first_wait_for_shutdown_still_lets_main_save() {
+    require_codegen();
+    let source = r#"import std.os;
+
+extern "C" {
+    fn usleep(micros: u32) -> i32;
+}
+
+actor Saver {
+    receive fn save() {
+        println("SAVED");
+    }
+}
+
+fn main() {
+    let saver = spawn Saver;
+    println("READY");
+    // The request's own signal interrupts the first.
+    unsafe { usleep(500000) };
+    unsafe { usleep(500000) };
+    os.wait_for_shutdown();
+    saver.save().expect("save");
+    println("MAIN_DONE");
+}
+"#;
+    let (status, stdout, stderr) = run_until_signalled(source, 0);
+    assert!(status.success(), "{status} {stderr}");
+    assert_eq!(stdout, ["READY", "SAVED", "MAIN_DONE"], "{stderr}");
+}
+
+/// A deferred action that computes past the acknowledgement grace still runs
+/// to its end: in `main`, in a function it calls and in an actor's turn.
+#[test]
+fn a_deadline_does_not_cut_a_deferred_action() {
+    require_codegen();
+    let source = r#"import std.os;
+
+fn clean(name: string) {
+    let started = instant.now();
+    var x = 1;
+    while instant.now().duration_since(started) < 1500ms {
+        x = (x * 31 + 7) % 1000003;
+    }
+    println(f"{name}:{x > 0}");
+}
+
+fn hold() {
+    defer {
+        let started = instant.now();
+        while instant.now().duration_since(started) < 1500ms {}
+        println("CALL_CLEAN");
+    }
+    sleep(1h);
+}
+
+actor Worker {
+    receive fn work() {
+        defer {
+            clean("TURN_CLEAN");
+        }
+        println("STARTED");
+        sleep(1h);
+    }
+}
+
+fn main() {
+    let stop = os.shutdown_signal();
+    stop.close();
+    let worker = spawn Worker;
+    let _ = mailbox(worker).work();
+    defer {
+        clean("MAIN_CLEAN");
+    }
+    hold();
+}
+"#;
+    for opt_level in [0, 2] {
+        let dir = tempfile::tempdir().expect("create program-end fixture directory");
+        let binary = compile_fixture(source, dir.path(), opt_level);
+        let fixture = spawn_fixture_with_env(&binary, &[("HEW_SHUTDOWN_WITHIN", "0s")]);
+        wait_for_line(&fixture.lines, "STARTED");
+        signal(&fixture, libc::SIGTERM);
+        let (status, mut stdout, stderr) = finish_fixture(fixture);
+        assert_eq!(status.code(), Some(1), "O{opt_level}: {status} {stderr}");
+        stdout.sort();
+        assert_eq!(
+            stdout,
+            [
+                "CALL_CLEAN",
+                "MAIN_CLEAN:true",
+                "STARTED",
+                "TURN_CLEAN:true"
+            ],
+            "O{opt_level}: {stderr}"
+        );
+        assert!(!stderr.contains("did not yield"), "O{opt_level}: {stderr}");
+    }
+}
+
+/// A stop that has only cleanup or a stop hook left says nothing at first,
+/// and names it once it takes longer than a moment.
+#[test]
+fn a_slow_cleanup_says_what_the_stop_waits_for() {
+    require_codegen();
+    let source = r#"
+extern "C" {
+    fn usleep(micros: u32) -> i32;
+}
+
+actor Idle {
+    receive fn ping() {}
+    #[on(stop)]
+    fn stopped() {
+        HOOK
+        println("STOPPED");
+    }
+}
+
+fn main() {
+    let idle = spawn Idle;
+    idle.ping().expect("ping");
+    defer {
+        CLEANUP
+        println("CLEANUP");
+    }
+    println("READY");
+    sleep(1h);
+}
+"#;
+    for (hook, cleanup, line) in [
+        ("let _ = unsafe { usleep(30000000) };", "", "hew:   Idle#"),
+        (
+            "",
+            "let _ = unsafe { usleep(30000000) };",
+            "hew:   main: running",
+        ),
+    ] {
+        let source = source
+            .replace("HOOK", hook)
+            .replace("CLEANUP\n", &format!("{cleanup}\n"));
+        let dir = tempfile::tempdir().expect("create program-end fixture directory");
+        let binary = compile_fixture(&source, dir.path(), 0);
+        let fixture = spawn_fixture(&binary);
+        wait_for_line(&fixture.lines, "READY");
+        await_no_actor_work(&fixture);
+        signal(&fixture, libc::SIGTERM);
+        wait_for_line(&fixture.err_lines, "hew: stopping; finishing ");
+        wait_for_line(&fixture.err_lines, line);
+        signal(&fixture, libc::SIGTERM);
+        let (status, _, stderr) = finish_fixture(fixture);
+        assert_eq!(status.signal(), Some(libc::SIGTERM), "{status} {stderr}");
+    }
+}
+
+/// The signal ends a `main` that owns a supervisor too: the child's accepted
+/// turn finishes, its stop hook runs, and nothing restarts.
+#[test]
+fn a_signal_ends_main_over_a_supervisor() {
+    require_codegen();
+    let source = r#"
+actor Worker {
+    receive fn job() {
+        println("READY");
+        sleep(300ms);
+        println("JOB_DONE");
+    }
+    #[on(stop)]
+    fn stopped() {
+        println("STOPPED");
+    }
+}
+
+supervisor Tree {
+    child worker: Worker;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let _ = mailbox(tree.worker).job();
+    defer {
+        println("CLEANUP");
+    }
+    sleep(1h);
+    println("UNREACHABLE");
+}
+"#;
+    let (status, stdout, stderr) = run_until_signalled(source, 0);
+    assert!(status.success(), "{status} {stderr}");
+    let mut first = stdout.clone();
+    first.sort();
+    assert_eq!(
+        first,
+        ["CLEANUP", "JOB_DONE", "READY", "STOPPED"],
+        "{stderr}"
+    );
+    assert_eq!(stdout.last().map(String::as_str), Some("STOPPED"));
 }
 
 /// Signal `fixture`'s process once it prints READY and collect its run.
@@ -2251,7 +2585,8 @@ fn a_cut_drains_mains_children_without_hiding_cleanup_failure() {
     require_codegen();
     for cleanup_fails in [false, true] {
         let source = format!(
-            r#"
+            r#"import std.os;
+
 actor Idle {{
     receive fn ping() {{}}
 }}
@@ -2259,6 +2594,8 @@ actor Idle {{
 fn wait() {{ sleep(60s); }}
 
 fn main() {{
+    let stop = os.shutdown_signal();
+    stop.close();
     let idle = spawn Idle;
     let first = fork wait();
     let second = fork wait();
@@ -2508,7 +2845,7 @@ fn signal_shutdown_ends_a_listener_incoming_loop() {
 import std.net;
 
 actor Server {
-    receive fn serve() -> i64 {
+    receive fn serve() {
         let listener = net.listen("127.0.0.1:0").expect("listen");
         var served = 0;
         println("READY");
@@ -2516,16 +2853,14 @@ actor Server {
             served += 1;
             conn.close();
         }
-        served
+        println(f"ENDED:{served}");
     }
 }
 
 fn main() {
     let server = spawn Server;
-    match server.serve() {
-        .Ok(served) => println(f"ENDED:{served}"),
-        .Err(error) => println(f"ERROR:{error}"),
-    }
+    server.serve().expect("serve");
+    println("UNREACHABLE");
 }
 "#;
     for opt_level in [0, 2] {

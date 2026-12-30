@@ -750,13 +750,13 @@ fn summarize(
 
 pub(super) enum CompiledTestArtifact {
     Native {
-        _emit_dir: tempfile::TempDir,
+        _emit_dir: crate::owned_temp::OwnedTempDir,
         binary_path: PathBuf,
         coverage: Option<hew_compile::SourceCoverageMap>,
         properties: Vec<Vec<hew_codec::property::Shape>>,
     },
     Vm {
-        _emit_dir: tempfile::TempDir,
+        _emit_dir: crate::owned_temp::OwnedTempDir,
         packages: Vec<PathBuf>,
         coverage: Option<hew_compile::SourceCoverageMap>,
         properties: Vec<Vec<hew_codec::property::Shape>>,
@@ -794,9 +794,7 @@ fn compile_test(
     let compile_paths = options
         .compile_paths
         .ok_or("native test compilation has no compiler paths")?;
-    let emit_dir = tempfile::Builder::new()
-        .prefix("hew_test_emit_")
-        .tempdir_in(std::env::temp_dir())
+    let emit_dir = crate::owned_temp::OwnedTempDir::create("hew_test_emit_")
         .map_err(|e| format!("cannot create temp emit dir: {e}"))?;
 
     let source_path = Path::new(&test.file);
@@ -873,9 +871,9 @@ fn execute_test_run(
 ) -> (
     Result<crate::process::BinaryRunOutcome, String>,
     Option<TestReport>,
-    Option<tempfile::TempDir>,
+    Option<crate::owned_temp::OwnedTempDir>,
 ) {
-    let dir = match tempfile::Builder::new().prefix("hew_test_run_").tempdir() {
+    let dir = match crate::owned_temp::OwnedTempDir::create("hew_test_run_") {
         Ok(dir) => dir,
         Err(error) => {
             return (

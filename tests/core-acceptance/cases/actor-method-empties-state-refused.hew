@@ -94,7 +94,7 @@ actor Holds<T: Send> {
     var value: T;
 
     fn swap(k: i64, consume next: T) {
-        let old = value;
+        let _old = value;
         if k == 0 {
             panic("empty");
         }
@@ -115,7 +115,7 @@ fn main() {
     println(recovers.run().is_ok());
     let expires = spawn Expires;
     println(expires.run(2).is_ok());
-    let starts = spawn Starts;
+    let _starts = spawn Starts;
     let defers = spawn Defers;
     println(defers.run().is_ok());
     let numbers = spawn Holds { value: 1 };

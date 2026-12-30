@@ -1,9 +1,5 @@
-// Inline ASCII string character indexing (`s[i]` and `s.get(i)`):
-// - Empty text, ASCII text, and multi-byte UTF-8 text
-// - First and last index, one past the end, and negative indexes
-// - Exact IndexOutOfBounds faults (index, scalar length, source position) and .None
-// - Text changing while a loop runs (ASCII growth, ASCII -> multi-byte, empty)
-// - #[max_heap] actors reading ASCII and multi-byte strings without altering heap accounting
+// String character reads via `s[i]` and `s.get(i)` across ASCII, UTF-8,
+// bounds faults, mutating loops and `#[max_heap]` actors.
 
 actor BoundsProbe {
     receive fn at(text: string, idx: i64) -> char {

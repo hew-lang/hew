@@ -817,11 +817,20 @@ fn handle_inbound_original_link_req(
     None
 }
 
+/// Undo a link whose other half is not known to exist. The linked actor learns
+/// that it lost its partner, unless its own node is stopping: that ends a link
+/// without a notice, and the actor may still serve requests the node accepted.
 fn rollback_inbound_link_setup(
     payload: &crate::envelope::LinkReqPayload,
     reverse_ref: u64,
+    conn_mgr: SendConnMgr,
+    owner: &Weak<super::service::ServiceExports>,
     publication: u64,
 ) {
+    if with_setup_manager(conn_mgr, owner, |_| ()).is_none() {
+        discard_inbound_link_setup(payload, reverse_ref, publication);
+        return;
+    }
     let Some(rt) = crate::runtime::rt_current_opt() else {
         return;
     };
@@ -867,8 +876,36 @@ fn discard_inbound_link_setup(
 }
 
 /// Deferred setup owns no node allocation. The registry pins a matching live
-/// manager while taking a send claim; the canonical owner prevents address reuse
-/// from turning an old setup into authority over a replacement node.
+/// manager while `use_manager` runs; the canonical owner prevents address reuse
+/// from turning an old setup into authority over a replacement node. `None`
+/// means that the setup's own node has stopped or begun to.
+fn with_setup_manager<R>(
+    manager: SendConnMgr,
+    owner: &Weak<super::service::ServiceExports>,
+    use_manager: impl FnOnce(&HewConnMgr) -> R,
+) -> Option<R> {
+    super::with_known_nodes_opt(|nodes| {
+        nodes
+            .iter()
+            .find_map(|known| {
+                // SAFETY: the known-node registry excludes node teardown and removal.
+                let node = unsafe { &*known.0 };
+                if node.state.load(Ordering::Acquire) != super::NODE_STATE_RUNNING
+                    || node.conn_mgr != manager.0
+                {
+                    return None;
+                }
+                // SAFETY: a running node owns its manager under this registry guard.
+                let manager = unsafe { &*node.conn_mgr };
+                owner
+                    .ptr_eq(&Arc::downgrade(&manager.service_exports))
+                    .then_some(manager)
+            })
+            .map(use_manager)
+    })
+    .flatten()
+}
+
 fn send_deferred_setup_control(
     manager: SendConnMgr,
     owner: &Weak<super::service::ServiceExports>,
@@ -880,22 +917,8 @@ fn send_deferred_setup_control(
     let Some(bytes) = encode_node_control_frame(kind, payload) else {
         return -1;
     };
-    let claim = super::with_known_nodes_opt(|nodes| {
-        nodes.iter().find_map(|known| {
-            // SAFETY: the known-node registry excludes node teardown and removal.
-            let node = unsafe { &*known.0 };
-            if node.state.load(Ordering::Acquire) != super::NODE_STATE_RUNNING
-                || node.conn_mgr != manager.0
-            {
-                return None;
-            }
-            // SAFETY: a running node owns its manager under this registry guard.
-            let manager = unsafe { &*node.conn_mgr };
-            if !owner.ptr_eq(&Arc::downgrade(&manager.service_exports)) {
-                return None;
-            }
-            connection::claim_send(manager, connection, Some(publication))
-        })
+    let claim = with_setup_manager(manager, owner, |manager| {
+        connection::claim_send(manager, connection, Some(publication))
     })
     .flatten();
     if claim.is_some_and(|claim| claim.queue(bytes)) {
@@ -942,7 +965,7 @@ fn send_reverse_unlink(
     );
 }
 
-fn complete_inbound_link_setup(
+pub(super) fn complete_inbound_link_setup(
     payload: &crate::envelope::LinkReqPayload,
     reverse_ref: u64,
     status: u8,
@@ -959,7 +982,7 @@ fn complete_inbound_link_setup(
             send_reverse_unlink(payload, reverse_ref, conn_mgr, owner, conn_id, claim_token);
         }
         _ => {
-            rollback_inbound_link_setup(payload, reverse_ref, claim_token);
+            rollback_inbound_link_setup(payload, reverse_ref, conn_mgr, owner, claim_token);
             send_reverse_unlink(payload, reverse_ref, conn_mgr, owner, conn_id, claim_token);
         }
     }
@@ -983,7 +1006,7 @@ fn complete_inbound_link_setup(
             Ok(result) => result,
             Err(err) => {
                 if status == crate::envelope::SETUP_STATUS_ACCEPTED {
-                    rollback_inbound_link_setup(payload, reverse_ref, claim_token);
+                    rollback_inbound_link_setup(payload, reverse_ref, conn_mgr, owner, claim_token);
                     send_reverse_unlink(
                         payload,
                         reverse_ref,
@@ -1007,7 +1030,7 @@ fn complete_inbound_link_setup(
     ) != 0
         && status == crate::envelope::SETUP_STATUS_ACCEPTED
     {
-        rollback_inbound_link_setup(payload, reverse_ref, claim_token);
+        rollback_inbound_link_setup(payload, reverse_ref, conn_mgr, owner, claim_token);
         send_reverse_unlink(payload, reverse_ref, conn_mgr, owner, conn_id, claim_token);
     }
 }

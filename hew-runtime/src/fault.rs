@@ -1259,6 +1259,16 @@ fn publish(record: &FailureRecord) {
 #[no_mangle]
 #[inline(never)]
 pub unsafe extern "C" fn hew_fault_raise(record: *const FailureRecord) {
+    // Nothing is inlined here, so that a debugger that stops at the first
+    // instruction shows this function and not one of its callees.
+    // SAFETY: forwarded caller contract.
+    unsafe { apply_fault_policy(record) };
+}
+
+/// # Safety
+/// `record` is null or points at a record live for this call.
+#[inline(never)]
+unsafe fn apply_fault_policy(record: *const FailureRecord) {
     // SAFETY: forwarded caller contract.
     let Some(record) = (unsafe { record.as_ref() }) else {
         return;

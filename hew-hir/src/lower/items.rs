@@ -658,6 +658,12 @@ impl LowerCtx<'_> {
         } else {
             self.source_declaration(&span, hew_types::DeclarationKind::Function, 0)?
         };
+        if matches!(
+            self.defs.std_body(declaration),
+            Some(hew_types::def_table::StdBody::Deferred { .. })
+        ) {
+            return None;
+        }
         // Trait selections in this body see its signature's bounds.
         let facts = self.display_facts.context();
         let enclosing = facts.enter_selection_body(Some(declaration));
@@ -937,6 +943,13 @@ impl LowerCtx<'_> {
             else {
                 continue;
             };
+            if matches!(
+                self.defs.std_body(declaration),
+                Some(hew_types::def_table::StdBody::Deferred { .. })
+            ) {
+                skip_methods.insert(declaration);
+                continue;
+            }
             method_ids.push(declaration);
             let available = self
                 .imported_impl_body_facts

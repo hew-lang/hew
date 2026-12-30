@@ -476,6 +476,7 @@ fn resolve_candidate_at(
                     });
                     continue;
                 }
+                output.defs.require_checked_body(callee);
                 let body = hew_types::check::effects::EffectBody::Declaration(callee);
                 let returned = if matches!(candidate, CallableCandidate::CallWriteback(_)) {
                     output.callable_receiver_outputs.get(&body)
@@ -1796,6 +1797,9 @@ fn check_profile(
                         }
                     }
                 }
+            }
+            if let CallableNode::Declaration(id) | CallableNode::Generator(id) = &caller {
+                output.defs.require_checked_body(*id);
             }
             bind_type_context(output, &caller, &type_args, &mut caller_env);
             let substitutions: HashMap<_, _> = caller_env.types.iter().cloned().collect();

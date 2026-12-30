@@ -51,6 +51,9 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         default=Path(os.environ.get("HEW_BIN", REPO_ROOT / "target" / "debug" / "hew")),
     )
+    parser.add_argument(
+        "--xtask", type=Path, help="xtask binary for WASM and browser checks (defaults to beside hew)"
+    )
     parser.add_argument("--stdlib-dir", type=Path, default=DEFAULT_STDLIB)
     parser.add_argument("--module", action="append", default=[])
     parser.add_argument(
@@ -299,6 +302,18 @@ def main() -> int:
             verify_broken_stdlib_refuses_user_builds(hew_bin, stdlib_dir, all_modules)
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
+        return 1
+
+    xtask = args.xtask.resolve() if args.xtask else hew_bin.with_name("xtask" + hew_bin.suffix)
+    if not xtask.is_file():
+        print(f"error: xtask binary not found: {xtask}", file=sys.stderr)
+        return 1
+    targets = subprocess.run(
+        [xtask, "stdlib-targets", stdlib_dir, *(m.source for m in modules)],
+        cwd=REPO_ROOT,
+        check=False,
+    )
+    if targets.returncode:
         return 1
 
     workers = min(

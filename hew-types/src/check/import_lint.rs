@@ -9,7 +9,19 @@ use hew_parser::diagnostic::{Applicability, DiagnosticFix};
 
 impl Checker {
     pub(super) fn emit_unused_imports(&self, warnings: &mut Vec<TypeError>) {
+        // Absence of a use proves nothing in a file with deferred bodies.
+        // Its own std check visits every body and diagnoses unused imports.
+        let partial: std::collections::HashSet<_> = self
+            .defs
+            .std_bodies
+            .iter()
+            .filter(|(_, state)| matches!(state, crate::def_table::StdBody::Deferred { .. }))
+            .filter_map(|(id, _)| self.defs.module(*id))
+            .collect();
         for import in &self.reportable_imports {
+            if partial.contains(&import.site.file) {
+                continue;
+            }
             let module = import.source_module.as_deref();
             if import.span.is_empty() || self.is_canonical_prelude_manifest_import(module) {
                 continue;

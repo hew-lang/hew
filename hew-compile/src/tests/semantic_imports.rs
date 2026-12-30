@@ -10,6 +10,45 @@ use crate::{
 };
 
 #[test]
+fn bare_name_hints_follow_import_order_once_per_exporter() {
+    let dir = tempfile::tempdir().unwrap();
+    for file in ["right.hew", "left.hew"] {
+        write_source(
+            dir.path(),
+            file,
+            "pub type Mark { bits: i64; } pub fn encode() -> i64 { 0 } pub const WIDTH: i64 = 1;",
+        );
+    }
+    let input = write_source(
+        dir.path(),
+        "main.hew",
+        "import right; import left; import right as other;
+         fn main() { let x: Mark = encode(); println(WIDTH); }",
+    );
+    let failure = check_file(&input, &FrontendOptions::default()).unwrap_err();
+    let hints: Vec<_> = failure
+        .diagnostics
+        .iter()
+        .filter_map(|diagnostic| match &diagnostic.kind {
+            FrontendDiagnosticKind::Type(error) => Some(&error.suggestions),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    for name in ["Mark", "encode", "WIDTH"] {
+        let owners: Vec<_> = hints
+            .iter()
+            .filter_map(|hint| {
+                ["right", "left"]
+                    .into_iter()
+                    .find(|owner| hint.contains(&format!("`{owner}.{name}`")))
+            })
+            .collect();
+        assert_eq!(owners, ["right", "left"], "{name}: {hints:?}");
+    }
+}
+
+#[test]
 fn source_roots_keep_authored_exports_beside_file_imports() {
     let dir = tempfile::tempdir().expect("create source-root fixture");
     write_source(

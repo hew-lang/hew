@@ -1,0 +1,83 @@
+// A bounded actor holds opaque handles of every shape: a package's generic
+// opaque type over a scalar, a closure capturing a stream pair, and stream
+// pairs it makes and takes apart in its own handler. Each is foreign
+// bookkeeping, so the actor spawns and runs on a small budget.
+import std.stream;
+
+#[opaque]
+type Cell<T> {
+}
+
+#[resource]
+type Ring {
+    handle: Cell<i64>;
+}
+
+impl Ring {
+    fn push(self, value: i64) {
+        unsafe {
+            hew_deque_push_back_checked(self.handle, value)
+        };
+    }
+    fn pop(self) -> i64 {
+        unsafe {
+            hew_deque_pop_front(self.handle)
+        }
+    }
+    fn close(consume self) {
+        unsafe {
+            hew_deque_free(self.handle)
+        };
+        println("closed");
+    }
+}
+
+extern "C" {
+    fn hew_stream_channel(capacity: i64) -> stream.StreamPair;
+    fn hew_deque_new() -> Cell<i64>;
+    fn hew_deque_push_back_checked(ring: Cell<i64>, value: i64) -> i32;
+    fn hew_deque_pop_front(ring: Cell<i64>) -> i64;
+    fn hew_deque_free(consume ring: Cell<i64>);
+}
+
+fn probe(pair: stream.StreamPair) -> i64 {
+    1
+}
+
+#[max_heap(8192)]
+actor Holder {
+    let ring: Ring;
+    let check: fn[send]() -> i64;
+
+    receive fn run(rounds: i64) -> i64 {
+        var total = 0;
+        for round in 0..rounds {
+            let pair = unsafe {
+                hew_stream_channel(4)
+            };
+            let input = stream.pair_stream<bytes>(pair);
+            let output = stream.pair_sink<bytes>(pair);
+            pair.close();
+            input.close();
+            output.close();
+            ring.push(round);
+            total = total + ring.pop() + check();
+        }
+        total
+    }
+}
+
+fn main() {
+    let captured = unsafe {
+        hew_stream_channel(4)
+    };
+    let ring = Ring { handle: unsafe {
+        hew_deque_new()
+    } };
+    let holder = spawn Holder { ring: ring, check: move || {
+        probe(captured) + 2
+    } };
+    println(holder.run(1000).expect("run"));
+    stop(holder);
+    stopped(holder);
+}

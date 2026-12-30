@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -10,9 +10,7 @@ use tower_lsp_server::ls_types::{
 };
 
 use super::super::uri::FileUriExt;
-use super::super::{
-    build_server_capabilities, close_document_and_dependents, HewLanguageServer, OpenDocument,
-};
+use super::super::{build_server_capabilities, HewLanguageServer, OpenDocument};
 
 /// Roots keep the editor's spelling: every URI the server reports for a file
 /// found under a root is built from it. Containment and identity checks
@@ -233,7 +231,12 @@ pub(crate) async fn did_open(server: &HewLanguageServer, params: DidOpenTextDocu
     record_open_text(server, &document.uri, &document.text, document.version);
     let _analysis = server.analysis_jobs.lock().await;
     server.suspend_context_source(&document.uri);
-    server.reanalyze(&document.uri, &document.text, false);
+    let was_on_disk = document
+        .uri
+        .to_checked_file_path()
+        .and_then(|path| std::fs::read(path).ok())
+        .is_some_and(|content| content == document.text.as_bytes());
+    server.text_changed(&document.uri, was_on_disk);
 }
 
 pub(crate) async fn did_change(server: &HewLanguageServer, params: DidChangeTextDocumentParams) {
@@ -244,7 +247,7 @@ pub(crate) async fn did_change(server: &HewLanguageServer, params: DidChangeText
             existing.cost_report = None;
         }
         let _analysis = server.analysis_jobs.lock().await;
-        server.reanalyze(&document.uri, &change.text, false);
+        server.text_changed(&document.uri, false);
     }
 }
 
@@ -281,63 +284,48 @@ pub(crate) async fn did_close(server: &HewLanguageServer, params: DidCloseTextDo
         .workspace_index
         .close_document(&params.text_document.uri, &open_uris);
     let analysis = server.analysis_jobs.lock().await;
-    // Retain a monotonically increasing generation across close/reopen so a
-    // sleeping task from a previous open cannot match the reopened document.
-    if let Some(mut generation) = server.analysis_versions.get_mut(&params.text_document.uri) {
-        *generation += 1;
-        server
-            .pending_analysis
-            .send_if_modified(|pending| pending.remove(&params.text_document.uri));
+    let closed = &params.text_document.uri;
+    server.unschedule(closed);
+    if let Some(mut version) = server.analysis_versions.get_mut(closed) {
+        *version += 1;
     }
     if let Ok(mut reports) = server.diagnostic_reports.write() {
-        reports.remove(&params.text_document.uri);
+        reports.remove(closed);
     }
-    server.test_diagnostics.remove(&params.text_document.uri);
+    server.test_diagnostics.remove(closed);
+    let mut shown = HashSet::from([closed.clone()]);
+    if let Some((_, document)) = server.documents.remove(closed) {
+        shown.extend(document.diagnostics_by_uri.into_keys());
+    }
+    if let Some((generated, source)) = server.context_source(closed) {
+        // The generated text the editor's buffer stood in front of returns.
+        let document = super::super::analysis::analyze_document(
+            &generated,
+            &source,
+            &server.documents,
+            &server.extra_pkg_paths,
+        );
+        shown.extend(document.diagnostics_by_uri.keys().cloned());
+        server.documents.insert(generated, document);
+    }
+    // Readers of the closed document now read its file.
+    server.dependents_changed(closed, true);
     let published =
-        if let Some((generated, source)) = server.context_source(&params.text_document.uri) {
-            if generated != params.text_document.uri {
-                server.documents.remove(&params.text_document.uri);
-            }
-            let mut published = super::super::analysis::refresh_document_and_dependents(
-                &generated,
-                &source,
-                &server.documents,
-                &server.extra_pkg_paths,
-            );
-            if generated != params.text_document.uri {
-                published.push((params.text_document.uri.clone(), Vec::new()));
-            }
-            published
-        } else {
-            close_document_and_dependents(
-                &params.text_document.uri,
-                &server.documents,
-                &server.extra_pkg_paths,
-            )
-        };
-    let refresh_hints = server.supports_inlay_refresh()
-        && published
-            .iter()
-            .any(|(uri, _)| server.documents.contains_key(uri));
-    for (updated_uri, diagnostics) in
+        super::super::analysis::published_diagnostics(&server.documents, shown, &server.outdated());
+    for (uri, diagnostics) in
         super::super::with_test_diagnostics(published, &server.test_diagnostics)
     {
         server
             .client
-            .publish_diagnostics(updated_uri, diagnostics, None)
+            .publish_diagnostics(uri, diagnostics, None)
             .await;
     }
     drop(analysis);
-    tokio::join!(server.refresh_pull_diagnostics(), async {
-        if refresh_hints {
-            let _ = server.client.inlay_hint_refresh().await;
-        }
-    });
+    server.refresh_pull_diagnostics().await;
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
     use std::future::Future;
     use std::pin::pin;
     use std::task::{Context, Waker};

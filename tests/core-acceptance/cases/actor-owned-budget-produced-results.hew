@@ -1,0 +1,122 @@
+// A bounded actor charges every value a runtime producer hands it: string
+// metadata read in an interceptor, decoded and encoded documents, split parts,
+// and repeated text. A size that cannot fit traps the actor, never the process.
+
+import std.encoding.json;
+import std.encoding.cbor;
+import std.path;
+import std.string;
+
+extern "C" {
+    fn hew_string_replace(s: string, old: string, new: string) -> string;
+}
+
+const TENANT: MetaKey<string> = MetaKey.new();
+
+#[wire]
+type Bag {
+    name: string;
+    tags: Vec<string>;
+    named: HashMap<string, string>;
+}
+
+#[max_heap(65536)]
+actor Store {
+    var seen: string = "";
+
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        if let .Some(tenant) = call.meta(TENANT) {
+            if tenant == "blocked" {
+                return call.refuse("blocked");
+            }
+            seen = tenant;
+        }
+        call.proceed()
+    }
+
+    receive fn tenant() -> string {
+        seen
+    }
+
+    receive fn produce(text: string) -> string {
+        let parts = text.split(",");
+        let lines = "x\ny".lines();
+        let joined = path.join("a", parts[0]);
+        let loud = "a".repeat(3).pad_left(5, '.');
+        f"{parts.len()} {lines.len()} {joined} {loud}"
+    }
+
+    receive fn codec(text: string) -> string {
+        match json.decode<Bag>(text) {
+            .Ok(bag) => {
+                let document = json.encode(bag);
+                match cbor.decode<Bag>(cbor.encode(bag)) {
+                    .Ok(back) => f"{back.name} {back.tags.len()} {back.named.len()} {document.len()}",
+                    .Err(e) => e.fmt(),
+                }
+            }
+            .Err(e) => e.fmt(),
+        }
+    }
+
+    receive fn malformed(text: string) -> string {
+        match json.decode<Bag>(text) {
+            .Ok(_) => "decoded",
+            .Err(_) => "refused",
+        }
+    }
+
+    receive fn repeat(count: i64) -> i64 {
+        "ab".repeat(count).len()
+    }
+
+    receive fn pad(width: i64) -> i64 {
+        "x".pad_right(width, '-').len()
+    }
+
+    // The extern borrows `marked` and an owned temporary; a refused charge
+    // for its result releases all of them and `held`.
+    receive fn rewrite(width: i64) -> i64 {
+        let held = f"w{width}";
+        let marked = "a".repeat(200);
+        let wide = unsafe { hew_string_replace(marked, "a", "b".repeat(width)) };
+        wide.len() + held.len()
+    }
+}
+
+fn main() {
+    let store = spawn Store;
+    let tenant = with (TENANT: "orange") {
+        store.tenant().expect("tenant")
+    };
+    println(tenant);
+    match with (TENANT: "blocked") { store.tenant() } {
+        .Ok(_) => println("admitted"),
+        .Err(_) => println("blocked"),
+    }
+    println(store.produce("left,right").expect("produce"));
+    println(store.codec("{\"name\":\"n\",\"tags\":[\"a\",\"b\"],\"named\":{\"x\":\"y\"}}").expect("codec"));
+    println(store.malformed("{\"name\":3}").expect("malformed"));
+    println(store.repeat(4).expect("repeat fits"));
+    match store.repeat(4611686018427387904) {
+        .Err(.Trapped(_)) => println("repeat limit"),
+        _ => println("repeat admitted"),
+    }
+    stopped(store);
+
+    let padded = spawn Store;
+    match padded.pad(1 << 40) {
+        .Err(.Trapped(_)) => println("pad limit"),
+        _ => println("pad admitted"),
+    }
+    stopped(padded);
+    let fresh = spawn Store;
+    println(fresh.pad(4).expect("pad fits"));
+    println(fresh.rewrite(2).expect("rewrite fits"));
+    match fresh.rewrite(500) {
+        .Err(.Trapped(_)) => println("extern limit"),
+        _ => println("extern admitted"),
+    }
+    stopped(fresh);
+}

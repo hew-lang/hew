@@ -1,0 +1,15 @@
+[[case]]
+id = "actor-owned-budget-tls-reader"
+intent = "A 12 KiB bounded actor drains a 4 MiB TLS stream of full 16 KiB records one chunk at a time, and one that keeps every chunk traps alone while main goes on."
+source = "cases/actor-owned-budget-tls-reader.hew"
+fixtures = "fixtures/actor-owned-budget-tls-reader"
+suites = ["acceptance", "safety"]
+engines = ["threads"]
+timeout_seconds = 60
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "4194304\nhoarder trapped: HeapExceeded\nmain continues\n"
+exit = 1

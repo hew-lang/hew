@@ -469,6 +469,7 @@ fn lower_session_for_caller(
             DiagChannel::Internal,
         )
     })?;
+    let _phase = hew_types::timing::Phase::start("physical lowering");
     let plan = output.physical_plan();
     let scalars = hew_codegen_rs::physical::target_scalars_for_triple(triple).map_err(|error| {
         diagnostic::render_codegen_emit_error(&error, None);
@@ -606,9 +607,7 @@ fn finish_checked_program(
         Ok(checked) => checked,
         Err(failure) => return CheckOutcome::FrontendFailed(failure),
     };
-    let deep_started = std::time::Instant::now();
     let lowered = collect_check_deep_gates(input, session_target, &state, checks);
-    measure_compile_phase("semantic lowering", deep_started.elapsed());
     match lowered {
         Ok(semantics) => CheckOutcome::Passed {
             result,
@@ -1067,6 +1066,7 @@ fn link_native_objects_for_target_with_hew_lib(
     hew_lib: Option<&Path>,
     link: &crate::link::LinkOptions,
 ) -> Result<(), DiagChannel> {
+    let _phase = hew_types::timing::Phase::start("link");
     let bin_str = bin_path.to_str().ok_or_else(|| {
         failure::report_channel(&Failure::new(Kind::File, "output path is not valid UTF-8"))
     })?;
@@ -1165,15 +1165,13 @@ fn compile_build_binary_with_hew_lib(
     options: &compile::CompileOptions,
     hew_lib: Option<&Path>,
 ) -> Result<Vec<PathBuf>, DiagChannel> {
-    let wall_started = std::time::Instant::now();
+    let _total = hew_types::timing::Phase::start("total");
     let intermediates = intermediate_dir(output_path)?;
-    let lower_started = std::time::Instant::now();
     let (physical, inputs, sources) =
         lower_program_to_physical(input, target, options, &mut |_, _| ())?;
     if target.is_wasm() {
         refuse_native_for_wasm(&inputs)?;
     }
-    measure_compile_phase("physical lowering", lower_started.elapsed());
     let module_name = output_path
         .file_stem()
         .and_then(|name| name.to_str())
@@ -1199,7 +1197,6 @@ fn compile_build_binary_with_hew_lib(
     publish_llvm(&artefacts, output_path)?;
     if target.is_wasm() {
         link_wasm_module_for_target(&artefacts, output_path, target, options.link.runtime)?;
-        measure_compile_phase("total", wall_started.elapsed());
         return Ok(depfile::prerequisites(&inputs, &[]));
     }
     let objects = native_objects(&artefacts)?;
@@ -1213,17 +1210,7 @@ fn compile_build_binary_with_hew_lib(
         hew_lib,
         &options.link,
     )?;
-    measure_compile_phase("total", wall_started.elapsed());
     Ok(depfile::prerequisites(&inputs, &native.dependencies))
-}
-
-fn measure_compile_phase(phase: &str, elapsed: std::time::Duration) {
-    if std::env::var_os("HEW_MEASURE_TIMINGS").is_some() {
-        eprintln!(
-            "hew measure: {phase} {:.3} ms",
-            elapsed.as_secs_f64() * 1_000.0
-        );
-    }
 }
 
 /// A directory of its own beside `output` for the intermediate files of one
@@ -1580,6 +1567,12 @@ fn cmd_build_run(a: &args::BuildArgs) -> i32 {
             Kind::Usage,
             target.unsupported_native_link_error(),
         ));
+    }
+
+    if a.split_debug && !target.is_wasm() {
+        if let Err(error) = link::validate_split_debug(&target) {
+            return failure::report(&error);
+        }
     }
 
     let output_path = resolve_output(
@@ -2653,7 +2646,6 @@ fn check_source(
         }
     }
 
-    let frontend_started = std::time::Instant::now();
     let mut checked = hew_compile::check_file_with_state(&input, frontend_options);
     if a.fix {
         let (diagnostics, inputs) = match &checked {
@@ -2671,9 +2663,6 @@ fn check_source(
                 return (1, inputs.iter().map(|input| input.path.clone()).collect());
             }
         }
-    }
-    if checked.is_ok() {
-        measure_compile_phase("frontend", frontend_started.elapsed());
     }
     let repairable = if json || a.dry_run {
         0
@@ -2709,6 +2698,7 @@ fn check_source(
     });
     if repairable > 0 {
         let fixes = if repairable == 1 { "fix" } else { "fixes" };
+        let input = hew_pkg::cli::shell_word(&input);
         eprintln!("help: run `hew fix {input}` to apply {repairable} {fixes}");
     }
     if exit_code != 0 {
@@ -3448,7 +3438,14 @@ fn cmd_version(args: args::VersionArgs) {
 fn cmd_env(args: args::EnvArgs) {
     if args.link_args {
         match link::host_link_args() {
-            Ok(link_args) => println!("{}", link_args.join(" ")),
+            Ok(link_args) => println!(
+                "{}",
+                link_args
+                    .iter()
+                    .map(|arg| hew_pkg::cli::shell_word(arg))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
             Err(error) => {
                 eprintln!("hew: {error}");
                 std::process::exit(1);

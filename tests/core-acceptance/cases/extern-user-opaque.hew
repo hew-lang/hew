@@ -18,7 +18,7 @@ trait BagMethods {
 impl BagMethods for Bag {
     fn put(self, value: i64) {
         unsafe {
-            hew_deque_push_back(self.slot, value)
+            hew_deque_push_back_checked(self.slot, value)
         };
     }
     fn take(self) -> i64 {
@@ -78,7 +78,7 @@ fn main() -> i64 {
 
 extern "C" {
     fn hew_deque_new() -> Slot;
-    fn hew_deque_push_back(slot: Slot, value: i64);
+    fn hew_deque_push_back_checked(slot: Slot, value: i64) -> i32;
     fn hew_deque_pop_front(slot: Slot) -> i64;
     fn hew_deque_len(slot: Slot) -> i64;
     fn hew_deque_free(consume slot: Slot);

@@ -8,7 +8,8 @@ use tower_lsp_server::jsonrpc::{Error, Result};
 use tower_lsp_server::ls_types::{TextDocumentIdentifier, Uri};
 
 use super::analysis::{
-    analyze_document, analyze_document_with_batch, collect_published_diagnostics,
+    analyze_document, analyze_document_with_batch, editor_options, editor_sources,
+    published_diagnostics,
 };
 use super::uri::{source_file_key, FileUriExt};
 use super::HewLanguageServer;
@@ -128,40 +129,21 @@ impl HewLanguageServer {
         }
         // One immutable frontend snapshot includes every pending authored edit.
         // Never pair new source text with an older document's parsed facts.
-        let mut sources = hew_compile::SourceSet::new();
-        for entry in self.documents.iter() {
-            if let Some(path) = entry.key().to_checked_file_path() {
-                sources.insert(path.into_owned(), entry.source.clone());
-            }
-        }
-        for (uri, document) in &open {
-            if let Some(path) = uri.to_checked_file_path() {
-                sources.insert(path.into_owned(), document.source.clone());
-            }
-        }
-        let mut batch = hew_compile::SourceAnalysisBatch::new(hew_compile::FrontendOptions {
-            pkg_path: self.extra_pkg_paths.first().cloned(),
-            documents: sources,
-            check_recovered_parse: true,
-            ..hew_compile::FrontendOptions::default()
-        });
+        let mut batch = hew_compile::SourceAnalysisBatch::new(editor_options(
+            editor_sources(&self.documents, &open),
+            &self.extra_pkg_paths,
+        ));
         for (uri, document) in &open {
             *self.analysis_versions.entry(uri.clone()).or_insert(0) += 1;
-            let state = analyze_document_with_batch(
-                uri,
-                &document.source,
-                &self.documents,
-                &self.extra_pkg_paths,
-                Some(&mut batch),
-            );
+            let state =
+                analyze_document_with_batch(uri, &document.source, &self.documents, &mut batch);
             publish.extend(state.diagnostics_by_uri.keys().cloned());
             publish.insert(uri.clone());
             self.documents.insert(uri.clone(), state);
-            self.pending_analysis
-                .send_if_modified(|pending| pending.remove(uri));
+            self.unschedule(uri);
         }
         for (uri, diagnostics) in super::with_test_diagnostics(
-            collect_published_diagnostics(&self.documents, publish),
+            published_diagnostics(&self.documents, publish, &self.outdated()),
             &self.test_diagnostics,
         ) {
             self.client

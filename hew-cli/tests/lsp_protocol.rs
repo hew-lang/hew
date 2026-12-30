@@ -2960,8 +2960,9 @@ fn lsp_refreshes_importer_inlays_on_edit_close_and_watched_change() {
         );
     };
     session.open(&main, source, 1);
+    // The open buffer has the text `main` already read, so only the edit
+    // below changes its hints.
     session.open(&lib, library, 1);
-    acknowledge(&mut session);
     session.change_without_waiting(&lib, edited, 2);
     acknowledge(&mut session);
     send(
@@ -3020,4 +3021,46 @@ fn lsp_completes_import_paths_with_importable_modules() {
     assert!(!net.iter().any(|label| label == "fn"), "{net:?}");
     assert_eq!(offered(1), ["routes", "std", "store"]);
     assert_eq!(offered(2), Vec::<String>::new());
+}
+
+#[test]
+fn lsp_completion_follows_the_edited_record_receiver_and_match() {
+    let project = TestProject::new("typed-completion");
+    let source = "type Fee { tax: i64; due: i64; }\nenum Bill { Paid(i64); Pending; }\nfn amount(b: Bill) -> i64 {\n    let fee = Fee { tax: 1, due: 2 };\n    if fee.due == 0 { return 0; }\n    match b { .Paid(n) => n, .Pending => fee.tax, }\n}\n";
+    let main = project.write("main.hew", source);
+    let mut session = RenameSession::new(Some(&project), &[]);
+    session.open(&main, source, 1);
+    for (version, (original, replacement, prefix, expected)) in [
+        ("due: 2", "", "tax: 1,", vec!["due"]),
+        ("due == 0", "== 0", "if fee.", vec!["due", "tax"]),
+        ("Paid(n) => n", "", "match b { .", vec!["Paid", "Pending"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let draft = source.replace(original, replacement);
+        let offset = draft.find(prefix).unwrap() + prefix.len();
+        let before = &draft[..offset];
+        let uri = file_uri(&main);
+        session.buffers.insert(
+            uri.clone(),
+            (draft.clone(), i32::try_from(version).unwrap() + 2),
+        );
+        let diagnostics = session.change(&main);
+        assert!(!diagnostics["params"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        let response = session.request("textDocument/completion",json!({
+            "textDocument":{"uri":uri},
+            "position":{"line":before.matches('\n').count(),"character":before.rsplit('\n').next().unwrap().len()}
+        }));
+        let labels = response["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, expected, "{draft}");
+    }
 }

@@ -1,6 +1,7 @@
 //! Execute discovered test cases via the native compilation pipeline.
 
 use super::discovery::{TestCase, TestClock};
+use hew_pkg::cli::shell_word;
 use serde::{Deserialize, Serialize};
 #[cfg(target_os = "linux")]
 use std::collections::HashSet;
@@ -1056,7 +1057,7 @@ fn run_compiled_test(
                 };
                 let _ = write!(failure.message, "\nminimal counterexample: {values:?}\nproperty seed: {seed:#x}\nreproduce: hew test {}{} --engine {engine} --seed {seed:#x} --cases {} --schedule {} --schedules {} --step-budget {} --timeout {}ms{}",
                     if test.doc.is_some() { "--doc " } else { "" },
-                    super::test_selector(test), options.cases,
+                    shell_word(&super::test_selector(test)), options.cases,
                     options.schedules.schedule.as_str(), options.schedules.explore,
                     options.step_budget, options.timeout.as_millis(),
                     if options.include_ignored { " --include-ignored" } else { "" });
@@ -1226,7 +1227,7 @@ fn run_compiled_test_input(
                     message,
                     "\nschedule {}, seed {seed:#x}\nreproduce: hew test --doc {} --schedule {} --seed {seed:#x}",
                     schedule.as_str(),
-                    super::test_selector(test),
+                    shell_word(&super::test_selector(test)),
                     schedule.as_str(),
                 );
             } else {
@@ -1234,8 +1235,8 @@ fn run_compiled_test_input(
                     message,
                     "\nschedule {}, seed {seed:#x}\nreproduce: hew test {} --filter {} --schedule {} --seed {seed:#x}",
                     schedule.as_str(),
-                    test.file,
-                    test.name,
+                    shell_word(&test.file),
+                    shell_word(&test.name),
                     schedule.as_str(),
                 );
             }

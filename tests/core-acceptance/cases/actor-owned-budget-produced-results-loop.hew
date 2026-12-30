@@ -1,0 +1,64 @@
+// A bounded actor runs every kind of runtime producer thousands of times
+// against a budget a few kilobytes wide. Each result is charged once and
+// released once, so the live total stays flat: a missed release or a second
+// charge exhausts the budget within a few hundred rounds, and a second
+// release unbalances the account the leak check reads at exit.
+
+import std.encoding.json;
+import std.os;
+import std.path;
+import std.string;
+
+extern "C" {
+    fn hew_string_replace(s: string, old: string, new: string) -> string;
+}
+
+#[wire]
+type Pair {
+    name: string;
+    tags: Vec<string>;
+}
+
+#[max_heap(24576)]
+actor Churn {
+    receive fn run(first: i64, rounds: i64) -> i64 {
+        var n = 0;
+        for i in first..first + rounds {
+            n = n + f"a,{i}".split(",").len();
+            n = n + f"a\n{i}".lines().len();
+            n = n + f"{i}".repeat(3).len();
+            n = n + f"{i}".pad_left(6, '0').len();
+            n = n + unsafe { hew_string_replace(f"a{i}", "a", "bb") }.len();
+            n = n + path.join("a", f"b{i}").len();
+            // The case sets this variable; an engine without it counts the same.
+            n = n + match os.env("HEW_ACTOR_LEAK_CHECK") {
+                .Some(flag) => flag.len(),
+                .None => 1,
+            };
+            let text = json.encode(Pair { name: f"p{i}", tags: [f"t{i}"] });
+            n = n + match json.decode<Pair>(text) {
+                .Ok(pair) => pair.name.len() + pair.tags.len(),
+                .Err(_) => 0,
+            };
+            var table: HashMap<string, string> = HashMap.new();
+            table.insert(f"k{i}", f"v{i}");
+            table.insert("x", "y");
+            for (key, value) in table {
+                n = n + key.len() + value.len();
+            }
+            n = n + f"{table:?}".len();
+        }
+        n
+    }
+}
+
+fn main() {
+    let churn = spawn Churn;
+    var total = 0;
+    for batch in 0..4 {
+        total = total + churn.run(batch * 1000, 1000).expect("results fit the budget");
+    }
+    println(total);
+    stop(churn);
+    stopped(churn);
+}

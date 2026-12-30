@@ -34,8 +34,7 @@ fn test_string_get_some_and_oob_none() {
 #[test]
 fn test_string_get_negative_index_is_none() {
     let s = "hi";
-    // `hew_string_get` rejects a negative index outright and returns its
-    // `-1` absent sentinel, which codegen wraps as `None` rather than trapping.
+    // A negative index is absent; it does not trap.
     match s.get(0 - 1) {
         .Some(_) => assert(false),
         .None => assert(true),

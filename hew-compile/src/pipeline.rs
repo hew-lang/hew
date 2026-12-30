@@ -602,6 +602,26 @@ impl SourceAnalysisBatch {
         }
     }
 
+    /// Check other documents under the same configuration, keeping only the
+    /// dependencies already checked. A dependency is reused when its exact text
+    /// is resolved again.
+    #[must_use]
+    pub fn for_documents(&self, documents: crate::SourceSet) -> Self {
+        Self {
+            options: FrontendOptions {
+                documents,
+                ..self.options.clone()
+            },
+            dependencies: self.dependencies.fork(),
+        }
+    }
+
+    /// Keep the dependencies that `other`, a batch derived from this one,
+    /// checked.
+    pub fn retain_dependencies(&mut self, other: &Self) {
+        self.dependencies.retain(&other.dependencies);
+    }
+
     /// Check another overlay under the same configuration. Only immutable
     /// dependency seeds can match, after fresh resolution and source admission.
     /// Rename proofs always require the strict parser.
@@ -717,7 +737,10 @@ fn run_admitted_document_frontend(
     roots: RootSelection,
     cache: Option<&mut hew_types::check::DependencyAnalysisCache>,
 ) -> DocumentFrontendState {
-    if roots == RootSelection::Module {
+    // Discovery selects tests by span and ordinal in the expanded source
+    // file. A synthetic importing root would move those declarations out
+    // of the root for VM tests of a package's own library.
+    if roots == RootSelection::Module && options.test_entry_selections.is_empty() {
         if let Some(membership) = module_membership(Path::new(input), options)
             .filter(|m| m.checks_as_directory_module() || m.is_package_root_module())
         {
@@ -835,6 +858,7 @@ fn run_frontend_after_parse(
     if let Err(failure) = require_host_typecheck(options) {
         return state.stop(failure);
     }
+    let phase = hew_types::timing::Phase::start("imports");
     if let Err(failure) = resolve_imports_internal(
         &mut state.program,
         &project.source,
@@ -846,6 +870,7 @@ fn run_frontend_after_parse(
         return state.stop(failure);
     }
     crate::frontend_options::order_handlers(&mut state.program, &options.handler_order);
+    drop(phase);
 
     let (typecheck_result, type_diagnostics) = typecheck_program_with_dependency_cache(
         &state.program,
@@ -874,6 +899,7 @@ fn run_frontend_after_parse(
         .as_ref()
         .and_then(|result| result.tco.as_ref())
     {
+        let _phase = hew_types::timing::Phase::start("host admission");
         let refused =
             host_admission::check(&state.program, output, &project.source, input, options);
         if !refused.is_empty() {

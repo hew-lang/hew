@@ -1540,7 +1540,7 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
         // while shallow-template borrowers never acquire it.
         // SAFETY: child is quiescent and no longer referenced by its
         // supervisor slot.
-        unsafe { actor::hew_actor_free(child) };
+        let _ = unsafe { actor::hew_actor_free(child) };
     }
 
     // SAFETY: this dispatch keeps the supervisor live through its ruling.

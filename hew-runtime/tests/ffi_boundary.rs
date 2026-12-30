@@ -454,7 +454,7 @@ fn actor_spawn_and_free_no_scheduler() {
         // Mailbox should be allocated.
         assert!(!(*actor).mailbox.is_null());
 
-        hew_actor_free(actor);
+        assert_eq!(hew_actor_free(actor), 0);
     }
 }
 
@@ -466,7 +466,7 @@ fn actor_spawn_null_state() {
         let actor = hew_actor_spawn(ptr::null_mut(), 0, Some(test_dispatch));
         assert!(!actor.is_null());
         assert!((*actor).state.is_null());
-        hew_actor_free(actor);
+        assert_eq!(hew_actor_free(actor), 0);
     }
 }
 
@@ -525,7 +525,7 @@ fn actor_send_dispatches_via_scheduler() {
             "dispatch was never called"
         );
 
-        hew_actor_free(actor);
+        assert_eq!(hew_actor_free(actor), 0);
     }
 }
 
@@ -585,7 +585,7 @@ fn actor_send_multiple_messages() {
 
         assert_eq!(done, 10);
 
-        hew_actor_free(actor);
+        assert_eq!(hew_actor_free(actor), 0);
     }
 }
 
@@ -646,7 +646,7 @@ fn actor_dispatch_receives_correct_data() {
 
         assert_eq!(received, 12345);
 
-        hew_actor_free(actor);
+        assert_eq!(hew_actor_free(actor), 0);
     }
 }
 

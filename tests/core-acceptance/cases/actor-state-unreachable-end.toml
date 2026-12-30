@@ -15,14 +15,14 @@ eat 5
 close 5
 1
 11
+close 11
 eat 20
 close 20
 21
 eat 21
 close 21
 22
-end
 close 22
-close 11
+end
 """
 exit = 0

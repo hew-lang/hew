@@ -58,6 +58,8 @@ fn main() {
     println(a.held().expect("held"));
     println(a.choose(1).expect("choose"));
     println(a.held().expect("held"));
+    stop(a);
+    stopped(a);
     var r = Res { n: 20 };
     let lambda = actor move |k: i64| -> i64 {
         eat(r);
@@ -70,5 +72,7 @@ fn main() {
     };
     println(lambda(21).expect("lambda"));
     println(lambda(22).expect("lambda"));
+    stop(lambda);
+    stopped(lambda);
     println("end");
 }

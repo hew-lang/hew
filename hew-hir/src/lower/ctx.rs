@@ -43,6 +43,7 @@ impl<'checked> LowerCtx<'checked> {
                 .map(|normalized| normalized.source_origins.as_ref()),
             default_bindings: DefaultBindings::default(),
             ids,
+            pattern_scopes: crate::HirPatternScopes::default(),
             checked_sites: HashMap::new(),
             binding_scopes: Vec::new(),
             checked_scopes: Vec::new(),

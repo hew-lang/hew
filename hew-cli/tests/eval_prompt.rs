@@ -161,6 +161,9 @@ point
 let counter = spawn Counter
 counter
 |n: i64| n + 1
+fn two() -> i64 { 2 }
+two
+two()
 point.label
 let moved = point
 moved.x
@@ -170,8 +173,8 @@ point
     );
     assert_eq!(
         stdout,
-        "Point { x: 1, label: a }\n[2, 4, 6]\n(1, true)\n<Counter>\n<fn[clone, send](i64) -> i64>\na\n1\n\
-         Point { x: 1, label: a }\ntype Point\nactor Counter\nlet counter: Counter\n\
+        "Point { x: 1, label: a }\n[2, 4, 6]\n(1, true)\n<Counter>\n<fn[clone, send](i64) -> i64>\n<fn[clone, send]() -> i64>\n2\na\n1\n\
+         Point { x: 1, label: a }\ntype Point\nactor Counter\nfn two() -> i64\nlet counter: Counter\n\
          let moved: Point\nlet point: Point\n",
         "{stderr}"
     );

@@ -7780,6 +7780,7 @@ mod binding_table_tests {
 
     fn binding(name: &str, value: u32) -> Binding {
         Binding {
+            hir_id: None,
             id: BindingId(0),
             name: name.to_string(),
             span: 0..0,

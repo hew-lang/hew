@@ -56,6 +56,9 @@ What to check:
   because GCC's `cc` cannot take a target triple.
 - Use `hew check <file.hew>` first to separate frontend failures from
   link/toolchain failures.
+- For `E_FILE_ACCESS` on build output, give `-o` a filename in a writable
+  directory. Hew creates missing directories, but a file blocking part of
+  the path prevents it from doing so.
 - Hew forwards raw linker output. Fix missing libraries, bad `--link-lib`
   flags, or target mismatches before chasing compiler internals.
 
@@ -92,14 +95,28 @@ Run a program under the available native debugger:
 hew debug main.hew -- arg1 arg2
 ```
 
-To attach to a running process, use `hew debug attach PID`; your operating
-system's usual debugger-attach permissions apply.
+`hew debug` builds with debug information. To attach to a running program,
+use `hew debug attach PID`. Your operating system's usual permissions apply.
 
-The debugger stops at `hew_fault_raise` when a Hew failure is raised, before
-its stack unwinds. Use `hew build -g main.hew -o app` to keep an executable
-for a later session. `-g` turns optimization off, because optimized code can
-inline functions and remove local variables; add `--opt-level 2` to debug or
-profile the optimized program.
+If Hew reports **no debug information**, it still starts the debugger. You can
+inspect registers and disassemble instructions. When the executable or shared
+runtime still names `hew_fault_raise`, the debugger can also stop on a Hew
+failure before the stack unwinds. Hew skips that breakpoint if the symbol is
+missing.
+
+For source lines and local variables, stop the program and rebuild it from
+the source directory. For example, to rebuild `app` from `main.hew`, run
+
+```sh
+hew build -g main.hew -o app
+```
+
+Restart the rebuilt program and attach to its new PID. Keep any matching
+`.debug` file, macOS `.dSYM` bundle or Windows `.pdb` beside the executable.
+If macOS still refers to the original object files, keep them in place.
+
+`-g` turns optimization off because optimized code can inline functions and
+remove local variables. Add `--opt-level 2` to debug or profile optimized code.
 
 In CDB, one source line can map to several instructions. If a source-line
 breakpoint reports an ambiguous symbol, enable resolution for that debugger
@@ -347,9 +364,9 @@ What to check:
   errors so all modules appear in the output.
 - Parse **warnings** are also printed to stderr, but they do not block
   generation or force a non-zero exit on their own.
-- If no output is written and there are no parse errors, confirm that the input
-  path exists and contains `.hew` files. `hew doc` does not fall back to the
-  current directory — pass at least one file or directory explicitly.
+- With no input paths, `hew doc` looks for `hew.toml` in the current directory
+  and its parents. If you see `E_NO_MANIFEST`, pass a file or directory
+  explicitly, such as `hew doc .` to document the current tree.
 - To browse the stdlib, point `hew doc` at the shipped stdlib tree itself
   (`hew doc std/` from a repo checkout or install tree root).
 - `--site-config` is optional. If supplied, its TOML must use the documented

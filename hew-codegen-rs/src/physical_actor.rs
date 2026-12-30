@@ -214,7 +214,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .filter_map(|block| {
                 let index = u32::try_from(block.ops.len())
                     .expect("verified physical operation count fits a u32 index");
-                attribution.sites.get(&(block.id, index)).copied()
+                attribution
+                    .sites
+                    .get(&(block.id, index))
+                    .map(|site| site.offset)
             })
             .max()?;
         self.module

@@ -580,3 +580,87 @@ fn must_use_call_result_handled_is_silent() {
         "`let _ = …` must be accepted:\n{stderr}"
     );
 }
+
+#[test]
+fn selective_import_warnings_point_to_the_name_and_wait_for_success() {
+    let source = "import std.math.{pi, sqrt};\nfn main() { println(pi()); }";
+    let output = run_check(source, &[]);
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(":1:22: warning: unused import: `sqrt`"),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("unused import:").count(), 1, "{stderr}");
+    let broken = run_check(&format!("{source}\nfn broken() -> i64 {{ true }}"), &[]);
+    assert!(!broken.status.success());
+    assert!(!String::from_utf8_lossy(&broken.stderr).contains("unused import:"));
+}
+
+#[test]
+fn selective_import_fix_preserves_separators_comments_and_module_uses() {
+    let dir = tempdir();
+    let file = dir.path().join("main.hew");
+    for (before, after, call) in [
+        ("{sqrt, pi, e, sin}", "{pi}", "pi()"),
+        ("{ pi, sqrt as root, e, sin, }", "{ pi, sin, }", "sin(pi())"),
+        (
+            "{pi, sqrt as _, e as _kept, sin}",
+            "{pi, sqrt as _, e as _kept}",
+            "pi()",
+        ),
+        ("{self, pi, sqrt}", "{self, pi}", "math.sin(pi())"),
+        ("{pi, sqrt}", "", "math.pi()"),
+        (
+            "{\n    pi, // circle\n    sqrt,\n    sin,\n}",
+            "{\n    pi, // circle\n    sin,\n}",
+            "sin(pi())",
+        ),
+        (
+            "{pi, /* keep , } */ sqrt, sin}",
+            "{pi, /* keep , } */ sin}",
+            "sin(pi())",
+        ),
+    ] {
+        let source =
+            format!("import std.math.{before}; // note\nfn main() {{ println({call}); }}\n");
+        std::fs::write(&file, &source).unwrap();
+        let expected = if after.is_empty() {
+            source.replace(&format!(".{before}"), "")
+        } else {
+            source.replace(before, after)
+        };
+        for _ in 0..2 {
+            let fixed = Command::new(hew_binary())
+                .arg("fix")
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(
+                fixed.status.success(),
+                "{}",
+                String::from_utf8_lossy(&fixed.stderr)
+            );
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                expected,
+                "{source}"
+            );
+        }
+    }
+    std::fs::write(&file, "import std.math.{pi, sqrt};\nfn main() {}\n").unwrap();
+    let fixed = Command::new(hew_binary())
+        .arg("fix")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        fixed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fixed.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(file).unwrap().trim(),
+        "fn main() {}"
+    );
+}

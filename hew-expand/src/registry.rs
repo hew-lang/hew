@@ -17,7 +17,8 @@ struct Definition {
     source: PathBuf,
 }
 
-type ResolvedDefinition<'a> = (&'a Definition, Option<(PathBuf, Span)>);
+type ImportUse = (PathBuf, Span, hew_parser::ast::Symbol);
+type ResolvedDefinition<'a> = (&'a Definition, Option<ImportUse>);
 
 #[derive(Debug)]
 struct MacroImport {
@@ -239,10 +240,16 @@ impl Registry {
                 );
             }
         }
+        // Templates must resolve even if this compilation never invokes
+        // them. An imported macro can be used only by a public template.
+        let mut imports = Vec::new();
         for definition in self.definitions.values() {
             for rule in &definition.declaration.rules {
-                self.validate_macro_references(&rule.template, definition)?;
+                self.validate_macro_references(&rule.template, definition, &mut imports)?;
             }
+        }
+        for imported in imports {
+            self.record_import(imported);
         }
         Ok(())
     }
@@ -251,6 +258,7 @@ impl Registry {
         &self,
         tree: &hew_parser::macro_syntax::TokenTree,
         definition: &Definition,
+        imports: &mut Vec<ImportUse>,
     ) -> Result<(), (PathBuf, Span, String)> {
         use hew_parser::macro_syntax::{Delimiter, TokenTree};
         if let TokenTree::Group {
@@ -305,25 +313,10 @@ impl Registry {
                     path: hew_parser::ast::Path { segments },
                     input,
                 };
-                let (target, _) = self
-                    .definition(&call, &definition.source)
-                    .map_err(|error| {
-                        (
-                            definition.source.clone(),
-                            span.clone(),
-                            unknown_attribute_error(&error),
-                        )
-                    })?;
-                if definition.declaration.visibility == Visibility::Pub
-                    && target.declaration.visibility != Visibility::Pub
-                {
-                    return Err((
-                        definition.source.clone(),
-                        span.clone(),
-                        "E_MACRO_PRIVATE_REFERENCE: a public macro cannot invoke a private macro"
-                            .into(),
-                    ));
-                }
+                self.validate_template_call(&call, definition, imports, |error| {
+                    unknown_attribute_error(&error)
+                })
+                .map_err(|error| (definition.source.clone(), span.clone(), error))?;
             }
             return Ok(());
         }
@@ -334,19 +327,20 @@ impl Registry {
             } => children,
             TokenTree::Interpolated { expressions, .. } => {
                 for (_, children) in expressions {
-                    self.validate_macro_reference_tokens(children, definition)?;
+                    self.validate_macro_reference_tokens(children, definition, imports)?;
                 }
                 return Ok(());
             }
             TokenTree::Token { .. } => return Ok(()),
         };
-        self.validate_macro_reference_tokens(children, definition)
+        self.validate_macro_reference_tokens(children, definition, imports)
     }
 
     fn validate_macro_reference_tokens(
         &self,
         children: &[hew_parser::macro_syntax::TokenTree],
         definition: &Definition,
+        imports: &mut Vec<ImportUse>,
     ) -> Result<(), (PathBuf, Span, String)> {
         use crate::tokens::spelling;
         use hew_parser::macro_syntax::TokenTree;
@@ -395,16 +389,13 @@ impl Registry {
                                 path: hew_parser::ast::Path { segments: path },
                                 input: input.clone(),
                             };
-                            let (target, _) =
-                                self.definition(&call, &definition.source)
-                                    .map_err(|error| {
-                                        (definition.source.clone(), span.clone(), error)
-                                    })?;
-                            if definition.declaration.visibility == Visibility::Pub
-                                && target.declaration.visibility != Visibility::Pub
-                            {
-                                return Err((definition.source.clone(), span, "E_MACRO_PRIVATE_REFERENCE: a public macro cannot invoke a private macro".into()));
-                            }
+                            self.validate_template_call(
+                                &call,
+                                definition,
+                                imports,
+                                std::convert::identity,
+                            )
+                            .map_err(|error| (definition.source.clone(), span, error))?;
                         }
                         // Invocation input remains syntax data until a rule selects its fragment kinds.
                         index = cursor + 2;
@@ -412,10 +403,37 @@ impl Registry {
                     }
                 }
             }
-            self.validate_macro_references(&children[index], definition)?;
+            self.validate_macro_references(&children[index], definition, imports)?;
             index += 1;
         }
         Ok(())
+    }
+
+    fn validate_template_call(
+        &self,
+        call: &MacroCall,
+        definition: &Definition,
+        imports: &mut Vec<ImportUse>,
+        lookup_error: impl FnOnce(String) -> String,
+    ) -> Result<(), String> {
+        let (target, imported) = self
+            .definition(call, &definition.source)
+            .map_err(lookup_error)?;
+        if definition.declaration.visibility == Visibility::Pub
+            && target.declaration.visibility != Visibility::Pub
+        {
+            return Err(
+                "E_MACRO_PRIVATE_REFERENCE: a public macro cannot invoke a private macro".into(),
+            );
+        }
+        imports.extend(imported);
+        Ok(())
+    }
+
+    fn record_import(&mut self, imported: ImportUse) {
+        if !self.map.used_imports.contains(&imported) {
+            self.map.used_imports.push(imported);
+        }
     }
 
     fn definition(
@@ -481,7 +499,7 @@ impl Registry {
                 } else {
                     found = Some((
                         definition,
-                        Some((anchor.to_path_buf(), import.span.clone())),
+                        Some((anchor.to_path_buf(), import.span.clone(), first.name)),
                     ));
                 }
             }
@@ -673,9 +691,7 @@ impl Registry {
         )
         .map_err(|error| error.message)?;
         if let Some(imported) = imported {
-            if !self.map.used_imports.contains(&imported) {
-                self.map.used_imports.push(imported);
-            }
+            self.record_import(imported);
         }
         self.map
             .contexts

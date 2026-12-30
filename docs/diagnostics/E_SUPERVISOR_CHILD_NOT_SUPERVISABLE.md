@@ -3,7 +3,8 @@
 A supervisor child names a type that is neither an actor nor a supervisor.
 
 A `child` can name an actor or another supervisor. A `children` set can
-contain only actors.
+contain only actors. A service interface describes operations. Name the
+concrete actor that implements it when declaring a child.
 
 ## Example
 

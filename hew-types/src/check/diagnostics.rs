@@ -677,14 +677,27 @@ impl Checker {
                     if self.subst.resolve(&w.ty).contains_error() {
                         continue;
                     }
+                    let interpolation = self
+                        .diagnostic_sites
+                        .interpolations
+                        .remove(&(self.current_module.clone(), w.span.clone()));
+                    let (fixes, help) = interpolation.map_or_else(
+                        || {
+                            (
+                                binding_warning_fixes(&w),
+                                format!("prefix with underscore: `_{}`", w.name),
+                            )
+                        },
+                        |help| (Vec::new(), help),
+                    );
                     self.warnings.push(TypeError {
-                        fixes: binding_warning_fixes(&w),
+                        fixes,
                         severity: crate::error::Severity::Warning,
                         kind: TypeErrorKind::UnusedVariable,
                         span: w.span,
                         message: format!("unused variable `{}`", w.name),
                         notes: vec![],
-                        suggestions: vec![format!("prefix with underscore: `_{}`", w.name)],
+                        suggestions: vec![help],
                         source_module: self.current_module.clone(),
                     });
                 }

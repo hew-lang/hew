@@ -1054,12 +1054,14 @@ fn reject_invalid_on_down_shapes() {
     let messages: Vec<_> = output
         .errors
         .iter()
+        .filter(|error| error.kind == TypeErrorKind::HookSignature)
         .map(|error| error.message.as_str())
         .collect();
     assert!(
-        messages
+        output
+            .errors
             .iter()
-            .any(|message| message.contains("does not accept extra arguments")),
+            .any(|error| error.kind == TypeErrorKind::AttributeArgument),
         "extra hook arguments must be rejected: {:?}",
         output.errors
     );
@@ -1115,7 +1117,7 @@ fn reject_duplicate_on_down_hook() {
         output
             .errors
             .iter()
-            .any(|error| error.message.contains("more than one `#[on(down)]`")),
+            .any(|error| error.kind == TypeErrorKind::DuplicateHook),
         "duplicate DOWN hooks must be rejected: {:?}",
         output.errors
     );
@@ -1142,9 +1144,12 @@ fn main() {}
 ",
     );
     assert!(
-        output.errors.iter().any(|e| e.message.contains("must take")
-            && e.message.contains("no parameters")
-            && e.message.contains("on(stop)")),
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::HookSignature
+                && e.message.contains("no parameters")
+                && e.message.contains("on(stop)")),
         "hook with parameters should be rejected with a hook-specific \
          diagnostic: {:?}",
         output.errors
@@ -1177,7 +1182,7 @@ fn main() {}
         output
             .errors
             .iter()
-            .any(|e| e.message.contains("more than one `#[on(start)]`")),
+            .any(|e| e.kind == TypeErrorKind::DuplicateHook),
         "duplicate `#[on(start)]` should be rejected: {:?}",
         output.errors
     );
@@ -1205,7 +1210,8 @@ fn main() {}
         output
             .errors
             .iter()
-            .any(|e| e.message.contains("on(restart)")
+            .any(|e| e.kind == TypeErrorKind::AttributeArgument
+                && e.message.contains("on(restart)")
                 && e.message.contains("start")
                 && e.message.contains("stop")
                 && e.message.contains("crash")
@@ -1269,7 +1275,7 @@ fn main() {}
         .errors
         .iter()
         .find(|e| {
-            matches!(&e.kind, TypeErrorKind::InvalidOperation) && e.message.contains("on(upgrade)")
+            matches!(&e.kind, TypeErrorKind::AttributeArgument) && e.message.contains("on(upgrade)")
         })
         .expect("`#[on(upgrade)]` should be rejected as an unrecognized lifecycle hook");
     let attr_start = source
@@ -1307,8 +1313,10 @@ fn reject_on_crash_with_extra_args() {
         ",
     );
     assert!(
-        output.errors.iter().any(|e| e.message.contains("on(crash)")
-            && e.message.contains("does not accept extra arguments")),
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::AttributeArgument && e.message.contains("on(crash)")),
         "`#[on(crash, …)]` with extra args should be rejected: {:?}",
         output.errors
     );
@@ -1334,7 +1342,7 @@ fn reject_on_upgrade_with_extra_args() {
         output
             .errors
             .iter()
-            .any(|e| matches!(&e.kind, TypeErrorKind::InvalidOperation)
+            .any(|e| matches!(&e.kind, TypeErrorKind::AttributeArgument)
                 && e.message.contains("on(upgrade)")
                 && e.message.contains("not a recognized")),
         "`#[on(upgrade, …)]` should be rejected as an unrecognised hook kind: {:?}",
@@ -1569,7 +1577,7 @@ fn reject_on_exit_hook_wrong_param_type() {
     );
     assert!(
         output.errors.iter().any(|e| {
-            matches!(&e.kind, TypeErrorKind::InvalidOperation)
+            matches!(&e.kind, TypeErrorKind::HookSignature)
                 && e.message.contains("CrashNotification")
         }),
         "`#[on(link)]` with a non-CrashNotification param must reject: {:?}",
@@ -1593,7 +1601,7 @@ fn reject_on_exit_hook_nonunit_return() {
     );
     assert!(
         output.errors.iter().any(|e| {
-            matches!(&e.kind, TypeErrorKind::InvalidOperation)
+            matches!(&e.kind, TypeErrorKind::HookSignature)
                 && e.message.contains("must return `()`")
         }),
         "`#[on(link)]` with a non-unit return must reject: {:?}",
@@ -1651,8 +1659,11 @@ fn reject_on_crash_missing_param() {
         ",
     );
     assert!(
-        output.errors.iter().any(|e| e.message.contains("on(crash)")
-            && e.message.contains("exactly one parameter")),
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::HookSignature
+                && e.message.contains("exactly one parameter")),
         "`#[on(crash)]` with no params should be rejected: {:?}",
         output.errors
     );
@@ -1676,7 +1687,7 @@ fn reject_on_crash_wrong_param_type() {
         output
             .errors
             .iter()
-            .any(|e| e.message.contains("on(crash)")
+            .any(|e| e.kind == TypeErrorKind::HookSignature
                 && e.message.contains("must have type `CrashInfo`")),
         "`#[on(crash)]` with non-CrashInfo param should be rejected: {:?}",
         output.errors
@@ -1700,7 +1711,7 @@ fn reject_on_crash_missing_return_type() {
         output
             .errors
             .iter()
-            .any(|e| e.message.contains("on(crash)")
+            .any(|e| e.kind == TypeErrorKind::HookSignature
                 && e.message.contains("must declare a return type")),
         "`#[on(crash)]` without an explicit return type should be rejected: {:?}",
         output.errors
@@ -1725,7 +1736,7 @@ fn reject_on_crash_wrong_return_type() {
         output
             .errors
             .iter()
-            .any(|e| e.message.contains("on(crash)")
+            .any(|e| e.kind == TypeErrorKind::HookSignature
                 && e.message.contains("must return `CrashAction`")),
         "`#[on(crash)]` returning non-CrashAction should be rejected: {:?}",
         output.errors

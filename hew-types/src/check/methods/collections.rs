@@ -192,6 +192,7 @@ impl Checker {
             if resolved.has_inference_var() {
                 let mut unresolved_vars = HashSet::new();
                 collect_unresolved_inference_vars(&resolved, &mut unresolved_vars);
+                self.diagnostic_sites.vec_elements.extend(&unresolved_vars);
                 let mut unresolved_roots: Vec<u32> =
                     unresolved_vars.into_iter().map(|var| var.0).collect();
                 unresolved_roots.sort_unstable();

@@ -1,0 +1,36 @@
+fn probe(value: Result<i64, i64>) {
+    let outside: i64 = 99;
+    println(outside);
+    for index in 11..12 {
+        println(index);
+    }
+    println(outside);
+    if let .Ok(found) = value {
+        println(found);
+    } else {
+        println(outside);
+    }
+    println(outside);
+    match value {
+        .Ok(part) => {
+            println(part);
+        }
+        .Err(part) => println(part),
+    }
+    println(outside);
+    while let .Ok(item) = value {
+        println(item);
+        break;
+    }
+    println(outside);
+    let .Ok(kept) = value else {
+        println(outside);
+        return;
+    };
+    println(kept);
+}
+
+fn main() {
+    probe(.Ok(22));
+    probe(.Err(33));
+}

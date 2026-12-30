@@ -247,6 +247,8 @@ fn stripped_image_loads_its_split_debug_file() {
             ..FULL
         },
     );
+    let info = hew_symbolize::DebuggerInfo::inspect(&stripped).unwrap();
+    assert!(info.has_debug_info && info.has_fault_raise);
     let symbols = Symbolizer::open(&stripped).unwrap();
     assert_eq!(
         symbols.symbolize(&frame(LEVEL3 + 0x11, true)).unwrap(),
@@ -295,6 +297,8 @@ fn split_debug_file_from_another_build_is_refused() {
             ..FULL
         },
     );
+    let info = hew_symbolize::DebuggerInfo::inspect(&stripped).unwrap();
+    assert!(!info.has_debug_info && !info.has_fault_raise);
     let error = Symbolizer::open(stripped).unwrap_err();
     assert!(
         matches!(&error, Error::BuildIdMismatch { found: Some(found), .. } if found.as_bytes() == OTHER_BUILD),
@@ -429,4 +433,23 @@ fn executables_naming_each_other_do_not_loop() {
         .symbolize(&frame(LEVEL3 + 0x11, true))
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn debugger_distinguishes_dwarf_from_the_fault_symbol() {
+    let dir = tempfile::tempdir().unwrap();
+    for (dwarf, symbols) in [(false, false), (false, true), (true, false), (true, true)] {
+        let path = write(
+            dir.path(),
+            "app",
+            Image {
+                dwarf,
+                symbols,
+                ..FULL
+            },
+        );
+        let info = hew_symbolize::DebuggerInfo::inspect(&path).unwrap();
+        assert_eq!(info.has_debug_info, dwarf);
+        assert_eq!(info.has_fault_raise, symbols);
+    }
 }

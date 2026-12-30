@@ -41,6 +41,8 @@ pub struct SemDebugFacts {
     pub coverage_sites: BTreeMap<SiteId, hew_hir::HirSiteSource>,
     /// Lexical blocks in HIR scope order.
     pub scopes: Vec<SemDebugScope>,
+    /// The lexical block that declares each HIR local.
+    pub binding_scopes: BTreeMap<hew_hir::BindingId, u32>,
     /// Where each operation site begins.
     pub sites: BTreeMap<SiteId, SemSourceSite>,
     /// The file each item with a body was lowered from.
@@ -62,6 +64,7 @@ impl SemDebugFacts {
         let hew_hir::HirSourceFacts {
             sites: sources,
             scopes: extents,
+            binding_scopes,
             item_files,
             item_receivers,
             return_sites,
@@ -103,6 +106,10 @@ impl SemDebugFacts {
             })
             .collect();
         Self {
+            binding_scopes: binding_scopes
+                .into_iter()
+                .filter_map(|(id, scope)| Some((id, scope?.0)))
+                .collect(),
             coverage_sites,
             scopes,
             sites,
@@ -139,13 +146,25 @@ impl SemDebugFacts {
     /// The source point an operation's provenance names, when it has one.
     #[must_use]
     pub fn site(&self, provenance: &crate::Provenance) -> Option<SemSourceSite> {
+        self.attributed_site(provenance).map(|(_, site)| site)
+    }
+
+    /// Keep the scope paired with the same attributed site on a derived operation.
+    #[must_use]
+    pub fn scoped_site(
+        &self,
+        provenance: &crate::Provenance,
+    ) -> Option<(SemSourceSite, Option<u32>)> {
+        let (id, point) = self.attributed_site(provenance)?;
+        let scope = self.coverage_sites.get(&id).and_then(|source| source.scope);
+        Some((point, scope.map(|id| id.0)))
+    }
+
+    fn attributed_site(&self, provenance: &crate::Provenance) -> Option<(SiteId, SemSourceSite)> {
+        let lookup = |id: &SiteId| Some((*id, *self.sites.get(id)?));
         match provenance {
-            crate::Provenance::Site(site) | crate::Provenance::Pattern(site) => {
-                self.sites.get(site).copied()
-            }
-            crate::Provenance::Derived(sites) => {
-                sites.iter().find_map(|site| self.sites.get(site).copied())
-            }
+            crate::Provenance::Site(site) | crate::Provenance::Pattern(site) => lookup(site),
+            crate::Provenance::Derived(sites) => sites.iter().find_map(lookup),
             crate::Provenance::Synthesized => None,
         }
     }

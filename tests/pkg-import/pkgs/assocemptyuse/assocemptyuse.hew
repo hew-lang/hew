@@ -7,6 +7,10 @@
 
 import hew.assocempty.{Source};
 
+type Empty {}
+
+impl Source for Empty {}
+
 pub fn touch() -> i64 {
     0
 }

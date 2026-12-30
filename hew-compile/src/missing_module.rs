@@ -385,7 +385,7 @@ fn module_leaf(module: &ModulePath) -> &str {
     module.segments.last().map_or("", |leaf| leaf.as_str())
 }
 
-/// Every `std.…` module path below the roots. Runs only on a failed import, so
+/// Suggested `std.…` module paths below the roots. Runs only on a failed import, so
 /// it is not cached.
 fn std_modules(search_paths: &[PathBuf]) -> Vec<ModulePath> {
     let mut modules = Vec::new();
@@ -396,6 +396,7 @@ fn std_modules(search_paths: &[PathBuf]) -> Vec<ModulePath> {
             &mut modules,
         );
     }
+    modules.retain(|module| hew_types::module_registry::suggest_module_import(&module.dotted()));
     // Directory order differs between file systems.
     modules.sort();
     modules

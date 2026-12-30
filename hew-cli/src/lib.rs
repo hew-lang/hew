@@ -6,6 +6,8 @@
 //! hew debug file.hew [-- args...]  # Build a native program and launch a debugger
 //! hew check [file.hew|DIR]          # Type-check a package or explicit file
 //! hew build [file.hew|DIR]          # Build a package or explicit file
+//! hew clean [DIR]                   # Remove build outputs and caches
+//! hew doc [file.hew|DIR]...         # Document the package or the given paths
 //! hew check --watch [file|DIR]   # Re-check on every save
 //! hew fix [file.hew|DIR]           # Apply the machine-checked fixes
 //! hew eval                         # Interactive eval with the native compiler
@@ -32,6 +34,7 @@ mod args;
 mod clean;
 mod compile;
 mod cost;
+mod debugger;
 mod depfile;
 mod diagnostic;
 mod diagnostic_json;
@@ -876,8 +879,13 @@ fn link_program_native(
     debug: bool,
     opt_level: hew_codegen_rs::OptLevel,
 ) -> Result<native_link::NativeLink, DiagChannel> {
-    native_link::link(inputs, target, debug, opt_level)
-        .map_err(|error| failure::report_native(&error))
+    let result = native_link::link(inputs, target, debug, opt_level);
+    // Cargo may exit before the watcher polls. Unwind the build directories
+    // without reporting a link failure or starting another tool.
+    if process::build_interrupts_watched() && process::pending_build_interrupt().is_some() {
+        return Err(DiagChannel::User);
+    }
+    result.map_err(|error| failure::report_native(&error))
 }
 
 /// Refuse a wasm build of a program that compiles a `[native]` package.
@@ -1094,15 +1102,7 @@ fn link_wasm_module_for_target(
             )
         })?;
         if linked != output_path {
-            std::fs::rename(linked, output_path).map_err(|error| {
-                failure::report_channel(&Failure::new(
-                    Kind::File,
-                    format!(
-                        "cannot move the WASM module to {}: {error}",
-                        output_path.display()
-                    ),
-                ))
-            })?;
+            publish_artefact(linked, output_path)?;
         }
         return Ok(());
     }
@@ -1260,32 +1260,49 @@ impl Drop for Intermediates {
     }
 }
 
+fn output_error(output: &Path, reason: impl std::fmt::Display) -> DiagChannel {
+    failure::report_channel(
+        &Failure::new(
+            Kind::File,
+            format!("cannot write {}: {reason}", output.display()),
+        )
+        .file(output.display())
+        .help("use `-o` to name a file in a writable directory"),
+    )
+}
+
 pub(crate) fn intermediate_dir(output: &Path) -> Result<Intermediates, DiagChannel> {
+    // A linker may report only that it failed, or unlink a read-only file
+    // before writing. Diagnose these destinations while they are still intact.
+    if let Ok(meta) = output.metadata() {
+        if meta.is_dir() {
+            return Err(output_error(output, "the output path is a directory"));
+        }
+        if meta.is_file() && meta.permissions().readonly() {
+            return Err(output_error(output, "the file is read-only"));
+        }
+    }
     let parent = match output.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
-    };
-    let cannot = |action: &str, error: std::io::Error| {
-        failure::report_channel(&Failure::new(
-            Kind::File,
-            format!(
-                "cannot {action} a build directory in {}: {error}",
-                parent.display()
-            ),
-        ))
     };
     let created = parent
         .ancestors()
         .take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists())
         .map(Path::to_path_buf)
         .collect::<Vec<_>>();
-    std::fs::create_dir_all(parent).map_err(|error| cannot("prepare", error))?;
+    std::fs::create_dir_all(parent).map_err(|error| {
+        output_error(
+            output,
+            format_args!("cannot create directory {}: {error}", parent.display()),
+        )
+    })?;
     // A build inside a watched directory, as `hew run` makes, goes with it.
     let armed = (!process::build_interrupts_watched()).then(process::BuildInterrupts::arm);
     let dir = tempfile::Builder::new()
         .prefix(".hew-build-")
         .tempdir_in(parent)
-        .map_err(|error| cannot("create", error))?;
+        .map_err(|error| output_error(output, error))?;
     let interrupts = armed.map(|armed| armed.watch(dir.path()));
     Ok(Intermediates {
         dir: Some(dir),
@@ -1297,12 +1314,7 @@ pub(crate) fn intermediate_dir(output: &Path) -> Result<Intermediates, DiagChann
 /// Move an artefact the build was asked for from its intermediate directory
 /// to `destination`.
 pub(crate) fn publish_artefact(produced: &Path, destination: &Path) -> Result<(), DiagChannel> {
-    std::fs::rename(produced, destination).map_err(|error| {
-        failure::report_channel(&Failure::new(
-            Kind::File,
-            format!("cannot write {}: {error}", destination.display()),
-        ))
-    })
+    std::fs::rename(produced, destination).map_err(|error| output_error(destination, error))
 }
 
 /// Publish the `--emit-llvm` text beside `output`, named after it.
@@ -2781,9 +2793,12 @@ fn emit_check_reports(
 }
 
 fn cmd_debug_attach(pid: u32) {
-    let (debugger, debugger_args) = resolve_debugger_attach(pid).unwrap_or_else(|message| {
-        failure::exit(Kind::Toolchain, message);
-    });
+    let (debugger, debugger_args) =
+        debugger::Session::Attach(pid)
+            .resolve()
+            .unwrap_or_else(|message| {
+                failure::exit(Kind::Toolchain, message);
+            });
     eprintln!("Attaching {debugger} to process {pid}...");
     exit_after_debugger_run(&debugger, &debugger_args, None);
 }
@@ -2811,7 +2826,7 @@ fn cmd_debug(a: &args::DebugArgs) {
         process::exit_as_program(end);
     }
     let (debugger, debugger_args) =
-        match resolve_debugger_invocation(artifact.path(), &a.program_args) {
+        match debugger::Session::Launch(artifact.path(), &a.program_args).resolve() {
             Ok(invocation) => invocation,
             Err(message) => {
                 drop(artifact);
@@ -2905,114 +2920,6 @@ fn resolve_debug_target(requested: Option<&str>) -> target::ExecutionTarget {
     target
 }
 
-/// Arguments every gdb launch starts with. The program names Hew's gdb script
-/// too, and gdb would warn that it does not trust that copy, so the launcher
-/// loads the script itself.
-fn quiet_gdb_args() -> Vec<String> {
-    ["-q", "-iex", "set auto-load python-scripts off"]
-        .map(str::to_string)
-        .to_vec()
-}
-
-/// Quote one LLDB command argument, independently of the host shell.
-fn lldb_script_import(path: &str) -> String {
-    let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("command script import \"{escaped}\"")
-}
-
-fn resolve_debugger_invocation(
-    program_path: &Path,
-    program_args: &[String],
-) -> Result<(String, Vec<String>), String> {
-    let program = program_path.display().to_string();
-
-    #[cfg(windows)]
-    if std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|directory| directory.join("cdb.exe").is_file())
-    }) {
-        let mut cdb_args = vec!["-c".to_string(), "bu hew_fault_raise".to_string(), program];
-        cdb_args.extend(program_args.iter().cloned());
-        return Ok(("cdb.exe".to_string(), cdb_args));
-    }
-
-    if which_exists("gdb") {
-        let gdb_script = find_debug_script("hew-gdb.py");
-        let mut gdb_args = quiet_gdb_args();
-        if let Some(script) = &gdb_script {
-            gdb_args.push("-x".to_string());
-            gdb_args.push(script.clone());
-        }
-        // Stop at the common raise point before a failure unwinds, so the
-        // debugger can inspect the failing frame and its record.
-        gdb_args.extend(["-ex".to_string(), "break hew_fault_raise".to_string()]);
-        gdb_args.push("--args".to_string());
-        gdb_args.push(program);
-        gdb_args.extend(program_args.iter().cloned());
-        Ok(("gdb".to_string(), gdb_args))
-    } else if which_exists("lldb") {
-        let lldb_script = find_debug_script("hew_lldb.py");
-        let mut lldb_args = Vec::new();
-        if let Some(script) = &lldb_script {
-            lldb_args.push("-o".to_string());
-            lldb_args.push(lldb_script_import(script));
-        }
-        lldb_args.extend([
-            "-o".to_string(),
-            "breakpoint set --name hew_fault_raise".to_string(),
-        ]);
-        lldb_args.push("--".to_string());
-        lldb_args.push(program);
-        lldb_args.extend(program_args.iter().cloned());
-        Ok(("lldb".to_string(), lldb_args))
-    } else {
-        Err("no debugger found. Install gdb, lldb or cdb.".to_string())
-    }
-}
-
-fn resolve_debugger_attach(pid: u32) -> Result<(String, Vec<String>), String> {
-    #[cfg(windows)]
-    if std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|directory| directory.join("cdb.exe").is_file())
-    }) {
-        return Ok((
-            "cdb.exe".to_string(),
-            vec![
-                "-p".to_string(),
-                pid.to_string(),
-                "-c".to_string(),
-                "bu hew_fault_raise".to_string(),
-            ],
-        ));
-    }
-    if which_exists("gdb") {
-        let mut args = quiet_gdb_args();
-        if let Some(script) = find_debug_script("hew-gdb.py") {
-            args.extend(["-x".to_string(), script]);
-        }
-        args.extend([
-            "-ex".to_string(),
-            format!("attach {pid}"),
-            "-ex".to_string(),
-            "break hew_fault_raise".to_string(),
-        ]);
-        Ok(("gdb".to_string(), args))
-    } else if which_exists("lldb") {
-        let mut args = Vec::new();
-        if let Some(script) = find_debug_script("hew_lldb.py") {
-            args.extend(["-o".to_string(), lldb_script_import(&script)]);
-        }
-        args.extend([
-            "-o".to_string(),
-            format!("process attach --pid {pid}"),
-            "-o".to_string(),
-            "breakpoint set --name hew_fault_raise".to_string(),
-        ]);
-        Ok(("lldb".to_string(), args))
-    } else {
-        Err("no debugger found. Install gdb, lldb or cdb.".to_string())
-    }
-}
-
 fn exit_after_debugger_run(
     debugger: &str,
     debugger_args: &[String],
@@ -3087,11 +2994,7 @@ fn cmd_fmt(a: &args::FmtArgs) {
         return;
     }
 
-    let inputs = if a.files.is_empty() {
-        vec![enclosing_package_path()]
-    } else {
-        a.files.clone()
-    };
+    let inputs = paths_or_package(&a.files);
     let files = match format_input_files(&inputs) {
         Ok(files) => files,
         Err(error) => {
@@ -3257,14 +3160,17 @@ fn format_files_parallel(files: &[PathBuf]) -> Vec<FormatFileOutcome<'_>> {
         .collect()
 }
 
-/// The package around the current directory, relative to it where it can be, so
-/// messages name files the way the user would.
-fn enclosing_package_path() -> PathBuf {
+/// With no explicit paths, format or document the enclosing package. Keep
+/// paths relative at its root so messages name files the way the user would.
+fn paths_or_package(paths: &[PathBuf]) -> Vec<PathBuf> {
+    if !paths.is_empty() {
+        return paths.to_vec();
+    }
     let root = hew_pkg::cli::package_root_or_exit();
-    match std::env::current_dir() {
+    vec![match std::env::current_dir() {
         Ok(cwd) if cwd == root => PathBuf::from("."),
         _ => root,
-    }
+    }]
 }
 
 /// Expand explicit formatter inputs into a stable source list.

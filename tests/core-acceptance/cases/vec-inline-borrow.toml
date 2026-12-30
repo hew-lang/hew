@@ -1,0 +1,27 @@
+[[case]]
+id = "vec-inline-borrow"
+intent = "Inline borrowed Vec and array element reads preserve values across managed structs, strings, enums, tuples, shifted fronts, zero-size elements, authored Clone/resources, tight max_heap actors, and exact bounds faults."
+source = "cases/vec-inline-borrow.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """entries=alpha:2,beta:3
+item[0]=empty
+item[1]=label(maple)
+item[2]=bundle(cedar:3:7)
+pairs=north:2,south:3
+array=first:second:2
+shifted=keep-0:22,keep-1:33
+zst=2
+tracked=1:one
+tickets=30
+close 10
+close 20
+get_borrow=zero#1:none:none:one#2:none
+tight=300
+oob_hi=Fault:vector index 2 out of bounds for length 2
+oob_neg=Fault:vector index -1 out of bounds for length 2
+"""
+exit = 1

@@ -1,0 +1,176 @@
+// Borrowed element reads (`IndexBorrow` / `GetBorrow`) on managed Vec and
+// fixed-size array elements: strings, structs, tagged enums, tuples, shifted
+// fronts, zero-size structs, authored Clone/resources, bounds faults, and
+// #[max_heap] actors.
+
+type Entry {
+    name: string;
+    nums: Vec<i64>;
+}
+
+trait Named {
+    fn tag(self) -> string;
+}
+
+impl Named for Entry {
+    fn tag(self) -> string {
+        f"{self.name}#{self.nums.len()}"
+    }
+}
+
+enum Item {
+    Empty;
+    Label(string);
+    Bundle { title: string; counts: Vec<i64>; }
+}
+
+type Marker {
+}
+
+type Tracked {
+    id: i64;
+    label: string;
+}
+
+impl Clone for Tracked {
+    fn clone(self) -> Tracked {
+        println(f"clone {self.id}");
+        Tracked { id: self.id + 100, label: self.label }
+    }
+}
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+fn describe(item: Item) -> string {
+    match item {
+        .Empty => "empty",
+        .Label(s) => f"label({s})",
+        .Bundle { title, counts } => f"bundle({title}:{counts.len()}:{counts[0]})",
+    }
+}
+
+actor BoundsProbe {
+    receive fn read_oob(entries: Vec<Entry>, idx: i64) -> i64 {
+        entries[idx].name.len()
+    }
+}
+
+#[max_heap(512)]
+actor TightReader {
+    receive fn sum_names(entries: Vec<Entry>) -> i64 {
+        var total = 0;
+        for _ in 0..20 {
+            for i in 0..entries.len() {
+                total += i + entries[i].name.len() + entries[i].nums.len();
+            }
+        }
+        total
+    }
+}
+
+fn main() {
+    // Managed structs, strings, enums, tuples and fixed-size arrays.
+    let entries: Vec<Entry> = [
+        Entry { name: "alpha", nums: [10, 20] },
+        Entry { name: "beta", nums: [30, 40, 50] },
+    ];
+    println(f"entries={entries[0].name}:{entries[0].nums.len()},{entries[1].name}:{entries[1].nums.len()}");
+    let items: Vec<Item> = [
+        .Empty,
+        .Label("maple"),
+        .Bundle { title: "cedar", counts: [7, 8, 9] },
+    ];
+    for i in 0..items.len() {
+        println(f"item[{i}]={describe(items[i])}");
+    }
+    let pairs: Vec<(string, Vec<i64>)> = [("north", [1, 2]), ("south", [3, 4, 5])];
+    println(f"pairs={pairs[0].0}:{pairs[0].1.len()},{pairs[1].0}:{pairs[1].1.len()}");
+    let fixed: [Entry; 2] = [
+        Entry { name: "first", nums: [1] },
+        Entry { name: "second", nums: [2, 3] },
+    ];
+    println(f"array={fixed[0].name}:{fixed[1].name}:{fixed[1].nums.len()}");
+
+    // Shifted front after remove(0).
+    var shifted: Vec<Entry> = [
+        Entry { name: "drop-me", nums: [0] },
+        Entry { name: "keep-0", nums: [11, 22] },
+        Entry { name: "keep-1", nums: [33] },
+    ];
+    let _ = shifted.remove(0);
+    println(f"shifted={shifted[0].name}:{shifted[0].nums[1]},{shifted[1].name}:{shifted[1].nums[0]}");
+
+    // Zero-size element fallback.
+    let markers: Vec<Marker> = [Marker {}, Marker {}];
+    let _ = markers[0];
+    println(f"zst={markers.len()}");
+
+    // Authored Clone must not fire on read-in-place; #[resource] borrows on for.
+    let tracked: Vec<Tracked> = [Tracked { id: 1, label: "one" }];
+    println(f"tracked={tracked[0].id}:{tracked[0].label}");
+    {
+        let tickets: Vec<Ticket> = [Ticket { id: 10 }, Ticket { id: 20 }];
+        var sum = 0;
+        for t in tickets {
+            sum += t.id;
+        }
+        println(f"tickets={sum}");
+    };
+
+    // GetBorrow on Vec<dyn Named>: in-bounds, negative, past-end, and shifted.
+    var named: Vec<dyn Named> = [
+        Entry { name: "zero", nums: [0] },
+        Entry { name: "one", nums: [1, 2] },
+        Entry { name: "two", nums: [3, 4, 5] },
+    ];
+    let g0 = match named.get(0) {
+        .Some(n) => n.tag(),
+        .None => "none",
+    };
+    let gneg = match named.get(-1) {
+        .Some(n) => n.tag(),
+        .None => "none",
+    };
+    let ghi = match named.get(3) {
+        .Some(n) => n.tag(),
+        .None => "none",
+    };
+    let _ = named.remove(0);
+    let gs0 = match named.get(0) {
+        .Some(n) => n.tag(),
+        .None => "none",
+    };
+    let gs2 = match named.get(2) {
+        .Some(n) => n.tag(),
+        .None => "none",
+    };
+    println(f"get_borrow={g0}:{gneg}:{ghi}:{gs0}:{gs2}");
+
+    // Tight #[max_heap] actor reading borrowed elements repeatedly.
+    let reader = spawn TightReader;
+    let total = reader.sum_names(entries).expect("sum_names");
+    println(f"tight={total}");
+    stop(reader);
+    stopped(reader);
+
+    // Bounds faults on high and negative indexes.
+    let probe_hi = spawn BoundsProbe;
+    match probe_hi.read_oob(entries, 2) {
+        .Err(.Trapped(info)) => println(f"oob_hi={info.kind:?}:{info.message}"),
+        _ => panic("expected trap on high index"),
+    }
+    let probe_neg = spawn BoundsProbe;
+    match probe_neg.read_oob(entries, -1) {
+        .Err(.Trapped(info)) => println(f"oob_neg={info.kind:?}:{info.message}"),
+        _ => panic("expected trap on negative index"),
+    }
+}

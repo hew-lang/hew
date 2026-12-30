@@ -7,6 +7,6 @@ timeout_seconds = 20
 engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
-stdout = "served\n"
+stdout = "served\nmain ended at its second call\n"
 exit = 0
 reports = ""

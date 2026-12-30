@@ -8,6 +8,6 @@ engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]
-stdout = "call rejected: LocalShutdown\nmain done\n"
+stdout = "bumped 1\n"
 exit = 4
 reports = ""

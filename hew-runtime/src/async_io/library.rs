@@ -453,6 +453,9 @@ unsafe fn begin(
     if !operation.admit() {
         return (operation, None);
     }
+    if kind == OperationKind::Listener {
+        crate::program_end::note_main_takes_part();
+    }
     if kind == OperationKind::Listener && (listeners_closed() || refuses_new_work()) {
         operation.complete(Err(IoFailure::shutting_down("accept")));
         return (operation, None);

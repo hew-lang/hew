@@ -564,6 +564,8 @@ pub(crate) fn reset() {
     };
     SIGNAL_REQUESTED.store(false, Ordering::SeqCst);
     WAITED_FOR_SHUTDOWN.store(false, Ordering::SeqCst);
+    MAIN_TAKES_PART.store(false, Ordering::SeqCst);
+    REFUSAL_ENDED_MAIN.store(false, Ordering::SeqCst);
     observer::reset();
     if let Some(handle) = previous.deadline_timer {
         remove_deadline_timer(handle);
@@ -579,6 +581,68 @@ static WAITED_FOR_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn note_wait_for_shutdown() {
     WAITED_FOR_SHUTDOWN.store(true, Ordering::SeqCst);
+    note_main_takes_part();
+}
+
+/// `main` learns of a shutdown request by itself: it has waited for one or
+/// for a connection, subscribed to the termination signal, or made the
+/// request. Its new work then finishes like an accepted turn's. Any other
+/// `main` ends at the first new work that Close refuses.
+static MAIN_TAKES_PART: AtomicBool = AtomicBool::new(false);
+
+/// New work that Close refused cancelled `main`.
+static REFUSAL_ENDED_MAIN: AtomicBool = AtomicBool::new(false);
+
+/// Whether the running code belongs to `main`: its body, a task of it, or a
+/// generator either one drives.
+fn is_main_work() -> bool {
+    !crate::execution_context::current_work_is_accepted()
+        && crate::coro_root::current_work_is_process_roots()
+}
+
+/// The running code does what tells it of a shutdown request.
+pub(crate) fn note_main_takes_part() {
+    if !MAIN_TAKES_PART.load(Ordering::Relaxed) && is_main_work() {
+        MAIN_TAKES_PART.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Whether the running code is a `main` whose new work Close still admits,
+/// until a deadline cuts it.
+pub(crate) fn main_finishes_its_work() -> bool {
+    MAIN_TAKES_PART.load(Ordering::SeqCst) && is_main_work() && lock().stage == Stage::Running
+}
+
+/// Close refused new work of the running code. When that is a `main` the
+/// request has not reached, end `main` here as an expired scope ends, with no
+/// report: returns true, and the caller leaves its operation pending for the
+/// cancellation to withdraw.
+pub(crate) fn refusal_ends_main() -> bool {
+    if !is_main_work() {
+        return false;
+    }
+    {
+        let state = lock();
+        if state.admission == Admission::Open
+            || state.stage != Stage::Running
+            || !matches!(state.main, MainTask::Live(_))
+        {
+            return false;
+        }
+    }
+    REFUSAL_ENDED_MAIN.store(true, Ordering::SeqCst);
+    cancel_main();
+    true
+}
+
+/// Whether the running code is a `main` that a refusal ended and that has not
+/// yet unwound. A refused start of a process or a listener has no wait to
+/// withdraw, so `main` meets the refusal before its cancellation: unwrapping
+/// it is the end the request asked for, not a failure.
+pub(crate) fn main_unwraps_its_refusal() -> bool {
+    REFUSAL_ENDED_MAIN.load(Ordering::SeqCst)
+        && is_main_work()
+        && crate::turn_poll::cancellation_is_pending()
 }
 
 /// Whether a termination signal asked the program to stop and the program
@@ -837,6 +901,7 @@ pub extern "C" fn hew_shutdown_request(within_ns: i64, code: i64, has_code: bool
         crate::exit_status::record_requested_code(code);
     }
     let within = u64::try_from(within_ns).ok().map(Duration::from_nanos);
+    note_main_takes_part();
     request(Origin::Program, within);
 }
 

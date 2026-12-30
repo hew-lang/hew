@@ -21,6 +21,7 @@ type Waiting = Arc<Mutex<Option<HashMap<u64, mpsc::Sender<Reply>>>>>;
 struct Reply {
     id: u64,
     exit: Option<i32>,
+    #[cfg(unix)]
     signal: Option<i32>,
     timed_out: bool,
     stdout: String,

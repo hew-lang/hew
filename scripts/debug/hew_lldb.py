@@ -11,7 +11,6 @@ Or automatically via `hew debug <file.hew>`.
 
 import json
 import re
-import struct
 
 import lldb  # type: ignore[import-untyped]
 
@@ -529,7 +528,10 @@ def hew_actor_command(debugger, command, result, internal_dict):
     if error.Fail():
         result.SetError(f"cannot read the parked turn: {error}")
         return
-    parked = dict(zip(names, struct.unpack(f"<{words}Q", memory)[first:]))
+    saved = [
+        int.from_bytes(memory[at : at + 8], "little") for at in range(0, words * 8, 8)
+    ]
+    parked = dict(zip(names, saved[first:]))
     parked["sp"] = stack + words * 8
     newest = thread.GetFrameAtIndex(0)
     current = {name: newest.FindRegister(name).GetValueAsUnsigned() for name in parked}

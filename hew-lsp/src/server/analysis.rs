@@ -2728,7 +2728,7 @@ fn main() { println(push_while_walking() + replace_while_walking()); }
                 deep_local.as_str(),
                 "hew-sir",
                 // Lowering reports the declaration that builds the type.
-                Range::new(Position::new(0, 0), Position::new(4, 0)),
+                Range::new(Position::new(0, 0), Position::new(3, 1)),
             ),
         ];
 

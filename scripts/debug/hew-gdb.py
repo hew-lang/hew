@@ -11,7 +11,6 @@ Or automatically via `hew debug <file.hew>`.
 
 import json
 import re
-import struct
 
 import gdb  # type: ignore[import-untyped]
 import gdb.FrameDecorator  # type: ignore[import-untyped]
@@ -377,8 +376,10 @@ def parked_registers(stack):
             break
     else:
         raise gdb.GdbError(f"parked turns can't be read on {architecture}")
-    memory = gdb.selected_inferior().read_memory(stack, words * 8)
-    saved = struct.unpack(f"<{words}Q", bytes(memory))
+    memory = bytes(gdb.selected_inferior().read_memory(stack, words * 8))
+    saved = [
+        int.from_bytes(memory[at : at + 8], "little") for at in range(0, words * 8, 8)
+    ]
     registers = dict(zip(names, saved[first:]))
     registers[pointer] = stack + words * 8
     return registers

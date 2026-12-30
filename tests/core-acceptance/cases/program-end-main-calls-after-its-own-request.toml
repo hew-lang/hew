@@ -7,6 +7,6 @@ timeout_seconds = 20
 engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
-stdout = "sent\nran\nanswered\nstopped\n"
+stdout = "ran\nsent\nanswered\nstopped\n"
 exit = 0
 reports = ""

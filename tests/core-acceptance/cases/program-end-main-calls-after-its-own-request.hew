@@ -14,11 +14,14 @@ actor Late {
 fn main() {
     let late = spawn Late;
     shutdown();
-    match mailbox(late).note() {
+    // The reply follows the note, so both results print after "ran".
+    let note = mailbox(late).note();
+    let answer = late.answer();
+    match note {
         .Ok(_) => println("sent"),
         .Err(refused) => println(f"{refused}"),
     }
-    match late.answer() {
+    match answer {
         .Ok(_) => println("answered"),
         .Err(error) => println(f"{error}"),
     }

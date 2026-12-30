@@ -196,6 +196,10 @@ pub struct CompileArgs {
     /// into the `O0` and `O2` directories below the emit directory.
     #[arg(long = "opt-level", value_parser = ["0", "2"], value_delimiter = ',', default_value = "2", value_name = "LEVEL")]
     pub opt_level: Vec<String>,
+    /// How to link the Hew runtime, as for `hew build`: `static` (default)
+    /// or `dynamic`, which links many times faster.
+    #[arg(long, value_enum, default_value_t = crate::link::RuntimeLink::Static, value_name = "MODE")]
+    pub link: crate::link::RuntimeLink,
     /// Refuse a program that reaches host operations the deterministic driver
     /// cannot schedule, as `hew run --deterministic` does.
     #[arg(long)]
@@ -441,6 +445,7 @@ impl LinkArgs {
     pub fn options(&self) -> crate::link::LinkOptions {
         crate::link::LinkOptions {
             runtime: self.link,
+            temporary: false,
             rpath: (!self.rpath.is_empty()).then(|| self.rpath.clone()),
             relocatable: false,
         }

@@ -1,17 +1,13 @@
 //! Hover analysis: produce rich hover information for identifiers and expressions.
 
-use hew_parser::ast::{CallableParameter, Ident, ParameterOwnership};
-
-use hew_parser::ast::{
-    Block, ConditionItem, Expr, FnDecl, Item, Param, Pattern, RecordKind, Span, Stmt, TraitBound,
-    TraitItem, TypeBodyItem, TypeExpr,
-};
+use hew_parser::ast::{CallableParameter, Item, ParameterOwnership, Pattern, Span, Stmt};
 use hew_parser::ParseResult;
 use hew_types::check::scope::Resolution;
-use hew_types::check::{FnSig, SpanKey, TypeDef, TypeDefKind};
-use hew_types::method_resolution;
-use hew_types::{ResolvedTy, Ty, TypeCheckOutput, VariantDef};
+use hew_types::check::{FnSig, SpanKey};
+use hew_types::{ResolvedTy, Ty, TypeCheckOutput};
 
+use crate::ast_visit::{AstVisitor, VisitContext};
+use crate::describe::{code, signature_text, Viewed};
 use crate::{HoverResult, OffsetSpan};
 
 /// Compute hover information at the given byte offset.
@@ -25,9 +21,6 @@ pub fn hover(
     type_output: Option<&TypeCheckOutput>,
     offset: usize,
 ) -> Option<HoverResult> {
-    let word = crate::util::word_at_offset(source, offset);
-    let simple_word = crate::util::simple_word_at_offset(source, offset);
-
     let type_output = type_output?;
     if let Some((span, input)) = type_output.source_input_at(0, offset) {
         return Some(HoverResult {
@@ -39,133 +32,177 @@ pub fn hover(
         });
     }
 
-    if let Some((word, word_span)) = &simple_word {
-        if let Some(result) =
-            blocking_on_hover(source, parse_result, type_output, word, *word_span, offset)
-        {
-            return Some(result);
-        }
-        if let Some(result) = regex_object_hover(type_output, word, *word_span) {
-            return Some(result);
-        }
-
-        if let Some(result) =
-            hover_param_at_offset(parse_result, type_output, word, *word_span, offset)
-        {
-            return Some(result);
-        }
-
-        if let Some(result) =
-            hover_binding_at_offset(parse_result, type_output, word, *word_span, offset)
-        {
-            return Some(result);
-        }
-    }
-
-    if let Some(result) = hover_field_at_offset(source, parse_result, type_output, offset) {
-        return Some(result);
-    }
-
-    if let Some(result) = hover_callee(source, type_output, offset) {
-        return Some(result);
-    }
-
-    // Fall back to narrowest expression type that covers this offset.
-    let mut best: Option<(&SpanKey, &Ty)> = None;
-    for (span_key, ty) in &type_output.expr_types {
-        // The source passed to hover is the root editor buffer. An imported
-        // module may have the same offsets with an unrelated type.
-        if span_key.module_idx != 0 {
-            continue;
-        }
-        if span_key.start <= offset && offset <= span_key.end {
-            match best {
-                Some((prev, _)) if (span_key.end - span_key.start) < (prev.end - prev.start) => {
-                    best = Some((span_key, ty));
-                }
-                None => {
-                    best = Some((span_key, ty));
-                }
-                _ => {}
-            }
+    let word = crate::util::simple_word_at_offset(source, offset);
+    if let Some((word, span)) = &word {
+        let viewed = Viewed {
+            source,
+            parsed: parse_result,
+            output: type_output,
+        };
+        let named = blocking_on_hover(source, parse_result, type_output, word, *span, offset)
+            .or_else(|| regex_object_hover(type_output, word, *span))
+            .or_else(|| hover_machine_binding(parse_result, word, *span, offset))
+            .or_else(|| hover_actor_call(source, type_output, word, *span))
+            .or_else(|| {
+                let resolution = viewed.denoted(word, *span)?;
+                Some(HoverResult {
+                    contents: viewed.describe(word, *span, resolution)?,
+                    span: Some(*span),
+                })
+            })
+            .or_else(|| {
+                Some(HoverResult {
+                    contents: viewed.label(word, *span)?,
+                    span: Some(*span),
+                })
+            })
+            .or_else(|| hover_unresolved_binding(parse_result, type_output, word, *span))
+            .or_else(|| hover_unresolved_member(source, type_output, word, *span, offset));
+        if named.is_some() {
+            return named;
         }
     }
 
-    best.and_then(|(span_key, ty)| {
-        let snippet = source.get(span_key.start..span_key.end)?;
-        let value = render_checked_expr_hover(type_output, span_key, snippet, ty);
+    hover_expression(source, type_output, offset).or_else(|| {
+        let (word, span) = word?;
+        let sig = crate::identity::lexical_signature(type_output, None, &word, offset)?;
         Some(HoverResult {
-            contents: value,
-            span: Some(OffsetSpan {
-                start: span_key.start,
-                end: span_key.end,
-            }),
-        })
-    })
-    .or_else(|| {
-        word.as_ref().and_then(|word| {
-            // A declaration's own name shows what it declares.
-            let declared =
-                crate::identity::declaration_at(type_output, source, parse_result, offset)
-                    .and_then(|(_, resolution)| {
-                        crate::identity::declaration_signature(type_output, resolution)
-                    });
-            let sig = declared.or_else(|| {
-                let resolved = crate::identity::resolution_at(type_output, 0, offset)
-                    .map(|(_, resolution)| resolution);
-                crate::identity::lexical_signature(type_output, resolved, word, offset)
-            });
-            if let Some(sig) = sig {
-                let hover_text = format_fn_signature(word, sig);
-                return Some(HoverResult {
-                    contents: hover_text,
-                    span: None,
-                });
-            }
-
-            hover_named_type(type_output, word)
+            contents: signature_text(type_output, None, &word, sig, false),
+            span: Some(span),
         })
     })
 }
 
-/// The signature and documentation of the function or method whose name is
-/// under the cursor in a call.
-fn hover_callee(source: &str, output: &TypeCheckOutput, offset: usize) -> Option<HoverResult> {
-    let (word, span) = crate::util::simple_word_at_offset(source, offset)?;
-    let after_fn = source[..span.start].trim_end().ends_with("fn");
-    if after_fn || !source[span.end..].trim_start().starts_with('(') {
-        return None;
-    }
-    let resolved = crate::identity::resolution_at(output, 0, offset);
-    let declared = match resolved {
-        Some((_, resolution @ (Resolution::Def(id) | Resolution::Member(id)))) => {
-            crate::identity::declaration_signature(output, resolution)
-                .filter(|_| output.defs.name(id).as_str() == word)
+/// The narrowest expression at the cursor, with its type.
+fn hover_expression(source: &str, output: &TypeCheckOutput, offset: usize) -> Option<HoverResult> {
+    // The source passed to hover is the root editor buffer. An imported
+    // module may have the same offsets with an unrelated type.
+    let (key, ty) = output
+        .expr_types
+        .iter()
+        .filter(|(key, _)| key.module_idx == 0 && key.start <= offset && offset <= key.end)
+        .min_by_key(|(key, _)| (key.end - key.start, key.start))
+        // The error on the expression says more than a type nobody knows.
+        .filter(|(_, ty)| !matches!(ty, Ty::Error))?;
+    let snippet = source.get(key.start..key.end)?.trim_end();
+    let mut lines = snippet.lines();
+    let first = lines.next()?;
+    let shown = if lines.next().is_some() {
+        // Only the start of an expression over several lines stands for the
+        // whole of it: a type and its source on every line within say nothing
+        // about the word there.
+        if offset > key.start + first.len() {
+            return None;
         }
-        Some((found, _)) if found == span => return None,
-        _ => None,
-    };
-    let actor_call = crate::signature_help::actor_call_signature(output, |call| {
-        call.start <= span.start && span.end <= call.end
-    })
-    .filter(|(handler, _)| output.defs.name(*handler).as_str() == word);
-    let sig = match (actor_call, declared) {
-        (Some((_, sig)), _) => sig,
-        (None, Some(sig)) => sig.clone(),
-        (None, None) => match source[..span.start].strip_suffix('.') {
-            Some(receiver) => {
-                let ty = crate::method_lookup::find_receiver_type(output, receiver.len())?;
-                crate::method_lookup::collect_method_sigs_for_receiver(output, ty)
-                    .into_iter()
-                    .find_map(|(name, sig)| (name == word).then_some(sig))?
-            }
-            None => crate::identity::lexical_signature(output, None, &word, offset)?.clone(),
-        },
+        format!("{} …", first.trim_end_matches([' ', '{', '(', '[']))
+    } else {
+        first.to_string()
     };
     Some(HoverResult {
-        contents: format_fn_signature(&word, &sig),
+        contents: render_checked_expr_hover(output, key, &shown, ty),
+        span: Some(OffsetSpan {
+            start: key.start,
+            end: key.start + snippet.len(),
+        }),
+    })
+}
+
+/// A call to an actor, with the outcome the call yields rather than the type
+/// the handler returns.
+fn hover_actor_call(
+    source: &str,
+    output: &TypeCheckOutput,
+    word: &str,
+    span: OffsetSpan,
+) -> Option<HoverResult> {
+    if !source[span.end..].trim_start().starts_with('(') {
+        return None;
+    }
+    let (handler, sig) = crate::signature_help::actor_call_signature(output, |call| {
+        call.start <= span.start && span.end <= call.end
+    })?;
+    (output.defs.name(handler).as_str() == word).then(|| HoverResult {
+        contents: signature_text(output, None, word, &sig, false),
         span: Some(span),
     })
+}
+
+/// The `let` name at `span` with the type of its value. The checker sees a
+/// machine's rule bodies as copies, and publishes no names for the original.
+fn hover_unresolved_binding(
+    parsed: &ParseResult,
+    output: &TypeCheckOutput,
+    word: &str,
+    span: OffsetSpan,
+) -> Option<HoverResult> {
+    struct Binding<'a> {
+        span: OffsetSpan,
+        value: Option<&'a Span>,
+    }
+    impl<'a> AstVisitor<'a> for Binding<'a> {
+        fn visit_stmt(&mut self, stmt: &'a Stmt, _: &'a Span, _: VisitContext<'a>) {
+            if let Stmt::Let {
+                pattern: (Pattern::Identifier(_), name),
+                value: Some((_, value)),
+                ..
+            } = stmt
+            {
+                if name.start == self.span.start {
+                    self.value = Some(value);
+                }
+            }
+        }
+    }
+    let mut binding = Binding { span, value: None };
+    crate::ast_visit::walk_parse_result(None, parsed, &mut binding);
+    let ty = output
+        .expr_types
+        .get(&SpanKey::in_module(binding.value?, 0))
+        .filter(|ty| !matches!(ty, Ty::Error))?;
+    Some(HoverResult {
+        contents: code(&format!("{word}: {}", ty.user_facing())),
+        span: Some(span),
+    })
+}
+
+/// A member that the checker resolved to no declaration: a method of a library
+/// type, or a name in a statement that doesn't check.
+fn hover_unresolved_member(
+    source: &str,
+    output: &TypeCheckOutput,
+    word: &str,
+    span: OffsetSpan,
+    offset: usize,
+) -> Option<HoverResult> {
+    if source[..span.start].trim_end().ends_with("fn") {
+        return None;
+    }
+    let called = source[span.end..].trim_start().starts_with('(');
+    let shown = |contents| {
+        Some(HoverResult {
+            contents,
+            span: Some(span),
+        })
+    };
+    let receiver = crate::definition::find_field_receiver_end(source, span.start);
+    let Some(receiver) = receiver else {
+        let sig = called
+            .then(|| crate::identity::lexical_signature(output, None, word, offset))
+            .flatten()?;
+        return shown(signature_text(output, None, word, sig, false));
+    };
+    let ty = crate::method_lookup::find_receiver_type(output, receiver)?;
+    if called {
+        let sig = crate::method_lookup::collect_method_sigs_for_receiver(output, ty)
+            .into_iter()
+            .find_map(|(name, sig)| (name == word).then_some(sig))?;
+        return shown(signature_text(output, None, word, &sig, true));
+    }
+    let definition = output
+        .type_defs
+        .get(&ty.head()?.declaration(&output.defs)?)?;
+    let field = definition.fields.get(word)?;
+    shown(code(&format!("(field) {word}: {};", field.user_facing())))
 }
 
 /// Keep the declared C return type visible beside the Hew call outcome.
@@ -251,37 +288,6 @@ fn regex_object_hover(
         contents: format!("```hew\n{word}: {{ {fields} }}\n```"),
         span: Some(span),
     })
-}
-
-fn hover_named_type(type_output: &TypeCheckOutput, word: &str) -> Option<HoverResult> {
-    let head = type_output.visible_type_head(word)?;
-    method_resolution::lookup_type_def(&type_output.defs, &type_output.type_defs, head).map(
-        |mut type_def| {
-            let receiver = Ty::named_head(
-                head,
-                type_def
-                    .type_params
-                    .iter()
-                    .copied()
-                    .map(Ty::param)
-                    .collect(),
-            );
-            type_def
-                .methods
-                .extend(crate::method_lookup::collect_method_sigs_for_receiver(
-                    type_output,
-                    &receiver,
-                ));
-            HoverResult {
-                contents: render_type_def(
-                    &type_def,
-                    head.nominal()
-                        .is_some_and(|id| crate::is_service_interface(type_output, id)),
-                ),
-                span: None,
-            }
-        },
-    )
 }
 
 /// Render a type for hover, preferring the checker-boundary [`ResolvedTy`]
@@ -376,1268 +382,27 @@ fn fn_component_display(ty: &Ty) -> HoverTypeDisplay {
     hover_type_display(ty)
 }
 
-fn hover_param_at_offset(
-    parse_result: &ParseResult,
-    type_output: &TypeCheckOutput,
-    word: &str,
-    word_span: OffsetSpan,
-    offset: usize,
-) -> Option<HoverResult> {
-    for (item, _) in &parse_result.program.items {
-        if let Some(result) = hover_param_in_item(item, type_output, word, word_span, offset) {
-            return Some(result);
-        }
-    }
-    None
-}
-
-fn hover_binding_at_offset(
-    parse_result: &ParseResult,
-    type_output: &TypeCheckOutput,
-    word: &str,
-    word_span: OffsetSpan,
-    offset: usize,
-) -> Option<HoverResult> {
-    for (item, _) in &parse_result.program.items {
-        if let Some(result) = hover_binding_in_item(item, type_output, word, word_span, offset) {
-            return Some(result);
-        }
-    }
-    None
-}
-
-fn hover_field_at_offset(
-    source: &str,
-    parse_result: &ParseResult,
-    type_output: &TypeCheckOutput,
-    offset: usize,
-) -> Option<HoverResult> {
-    hover_field_declaration_at_offset(source, parse_result, type_output, offset)
-        .or_else(|| hover_field_access_at_offset(source, type_output, offset))
-}
-
-/// Locate a field declaration's identifier span (`name: Type`) while skipping
-/// line, doc, and nested block comments as well as attribute literals.
-///
-/// When `ty_span` has a valid start after `search_from`, the field identifier is
-/// the non-comment token immediately preceding the final `:` before `ty_span.start`.
-/// For synthetic ASTs without a type span, scans forward from `search_from` over
-/// non-comment tokens and prefers a match followed by `:`.
-fn find_field_name_span(
-    source: &str,
-    search_from: usize,
-    ty_span: &Span,
-    name: &str,
-) -> Option<OffsetSpan> {
-    if ty_span.start > search_from && ty_span.start <= source.len() {
-        if let Some(slice) = source.get(search_from..ty_span.start) {
-            let mut prev: Option<hew_lexer::Span> = None;
-            let mut last: Option<(hew_lexer::Token<'_>, hew_lexer::Span)> = None;
-            for (tok, tok_span) in hew_lexer::Lexer::new(slice) {
-                if matches!(
-                    tok,
-                    hew_lexer::Token::DocComment(_) | hew_lexer::Token::InnerDocComment(_)
-                ) {
-                    continue;
-                }
-                prev = last.map(|(_, span)| span);
-                last = Some((tok, tok_span));
-            }
-            if let (Some(name_span), Some((hew_lexer::Token::Colon, _))) = (prev, last) {
-                if slice.get(name_span.start..name_span.end) == Some(name) {
-                    return Some(OffsetSpan {
-                        start: search_from + name_span.start,
-                        end: search_from + name_span.end,
-                    });
-                }
-            }
-        }
-    }
-
-    let tail = source.get(search_from..)?;
-    let mut tokens = hew_lexer::Lexer::new(tail)
-        .filter(|(tok, _)| {
-            !matches!(
-                tok,
-                hew_lexer::Token::DocComment(_) | hew_lexer::Token::InnerDocComment(_)
-            )
-        })
-        .peekable();
-    let mut first_match = None;
-    while let Some((_, tok_span)) = tokens.next() {
-        if tail.get(tok_span.start..tok_span.end) == Some(name) {
-            let abs = OffsetSpan {
-                start: search_from + tok_span.start,
-                end: search_from + tok_span.end,
-            };
-            if matches!(tokens.peek(), Some((hew_lexer::Token::Colon, _))) {
-                return Some(abs);
-            }
-            first_match.get_or_insert(abs);
-        }
-    }
-    first_match
-}
-
-fn find_non_comment_token_span(source: &str, search_from: usize, name: &str) -> Option<OffsetSpan> {
-    let tail = source.get(search_from..)?;
-    for (tok, tok_span) in hew_lexer::Lexer::new(tail) {
-        if matches!(
-            tok,
-            hew_lexer::Token::DocComment(_) | hew_lexer::Token::InnerDocComment(_)
-        ) {
-            continue;
-        }
-        if tail.get(tok_span.start..tok_span.end) == Some(name) {
-            return Some(OffsetSpan {
-                start: search_from + tok_span.start,
-                end: search_from + tok_span.end,
-            });
-        }
-    }
-    None
-}
-
-fn hover_field_declaration_at_offset(
-    source: &str,
-    parse_result: &ParseResult,
-    type_output: &TypeCheckOutput,
-    offset: usize,
-) -> Option<HoverResult> {
-    for (item, item_span) in &parse_result.program.items {
-        if !span_contains_offset(item_span, offset) {
-            continue;
-        }
-        match item {
-            Item::TypeDecl(type_decl) => {
-                let mut search_from = item_span.start;
-                for body_item in &type_decl.body {
-                    match body_item {
-                        TypeBodyItem::Field { name, ty, .. } => {
-                            let span = find_field_name_span(
-                                source,
-                                search_from,
-                                &ty.1,
-                                name.name.as_str(),
-                            );
-                            if let Some(span) = span {
-                                if span.start <= offset && offset < span.end {
-                                    let ty_text = type_output
-                                        .resolved_annotation_types
-                                        .get(&SpanKey::in_module(&ty.1, 0))
-                                        .map_or_else(
-                                            || format_type_expr_hover(&ty.0),
-                                            |ty| ty.user_facing().to_string(),
-                                        );
-                                    return Some(field_hover_result(
-                                        name.name.as_str(),
-                                        &ty_text,
-                                        span,
-                                    ));
-                                }
-                                search_from = ty.1.end.max(span.end);
-                            } else {
-                                search_from = search_from.max(ty.1.end);
-                            }
-                        }
-                        TypeBodyItem::Variant(variant) => {
-                            if variant.span.end > search_from && variant.span.end <= source.len() {
-                                search_from = variant.span.end;
-                            } else if let Some(span) = find_non_comment_token_span(
-                                source,
-                                search_from,
-                                variant.name.name.as_str(),
-                            ) {
-                                search_from = span.end;
-                            }
-                        }
-                    }
-                }
-            }
-            Item::Record(record_decl) => {
-                // Tuple-form records have no named fields.
-                if let RecordKind::Named(fields) = &record_decl.kind {
-                    let mut search_from = item_span.start;
-                    for field in fields {
-                        let span = find_field_name_span(
-                            source,
-                            search_from,
-                            &field.ty.1,
-                            field.name.name.as_str(),
-                        );
-                        if let Some(span) = span {
-                            if span.start <= offset && offset < span.end {
-                                let ty_text = type_output
-                                    .resolved_annotation_types
-                                    .get(&SpanKey::in_module(&field.ty.1, 0))
-                                    .map_or_else(
-                                        || format_type_expr_hover(&field.ty.0),
-                                        |ty| ty.user_facing().to_string(),
-                                    );
-                                return Some(field_hover_result(
-                                    field.name.name.as_str(),
-                                    &ty_text,
-                                    span,
-                                ));
-                            }
-                            search_from = field.ty.1.end.max(span.end);
-                        } else {
-                            search_from = search_from.max(field.ty.1.end);
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn hover_field_access_at_offset(
-    source: &str,
-    type_output: &TypeCheckOutput,
-    offset: usize,
-) -> Option<HoverResult> {
-    let (field_name, field_span) = crate::util::simple_word_at_offset(source, offset)?;
-    if let Some((_, hew_types::check::scope::Resolution::Field(owner, index))) =
-        crate::identity::resolution_at(type_output, 0, offset)
-    {
-        let type_def = type_output.type_defs.get(&owner)?;
-        let declared_name = type_def.field_order.get(index as usize)?;
-        let field_ty = type_def.fields.get(declared_name)?;
-        return Some(field_hover_result(
-            declared_name,
-            &field_ty.user_facing().to_string(),
-            field_span,
-        ));
-    }
-    let receiver_end = crate::definition::find_field_receiver_end(source, field_span.start)?;
-    let receiver_ty = crate::method_lookup::find_receiver_type(type_output, receiver_end)?;
-    let declaration = receiver_ty.head()?.declaration(&type_output.defs)?;
-    let type_def = type_output.type_defs.get(&declaration)?;
-    let field_ty = type_def.fields.get(&field_name)?;
-    Some(field_hover_result(
-        &field_name,
-        &field_ty.user_facing().to_string(),
-        field_span,
-    ))
-}
-
-fn field_hover_result(name: &str, ty_text: &str, span: OffsetSpan) -> HoverResult {
-    HoverResult {
-        contents: format!("```hew\n(field) {name}: {ty_text};\n```"),
-        span: Some(span),
-    }
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "explicit item traversal keeps hover binding scope checks readable"
-)]
-fn hover_binding_in_item(
-    item: &Item,
-    type_output: &TypeCheckOutput,
-    word: &str,
-    word_span: OffsetSpan,
-    offset: usize,
-) -> Option<HoverResult> {
-    match item {
-        Item::Function(function) => {
-            hover_binding_in_block(&function.body, type_output, word, word_span, offset)
-        }
-        Item::Actor(actor) => {
-            if let Some(init) = &actor.init {
-                if let Some(result) =
-                    hover_binding_in_block(&init.body, type_output, word, word_span, offset)
-                {
-                    return Some(result);
-                }
-            }
-            for recv in &actor.receive_fns {
-                if let Some(result) =
-                    hover_binding_in_block(&recv.body, type_output, word, word_span, offset)
-                {
-                    return Some(result);
-                }
-            }
-            for method in &actor.methods {
-                if let Some(result) =
-                    hover_binding_in_block(&method.body, type_output, word, word_span, offset)
-                {
-                    return Some(result);
-                }
-            }
-            None
-        }
-        Item::Impl(impl_decl) => {
-            for method in &impl_decl.methods {
-                if let Some(result) =
-                    hover_binding_in_block(&method.body, type_output, word, word_span, offset)
-                {
-                    return Some(result);
-                }
-            }
-            None
-        }
-        Item::Trait(trait_decl) => {
-            for trait_item in &trait_decl.items {
-                if let TraitItem::Method(method) = trait_item {
-                    if let Some(body) = &method.body {
-                        if let Some(result) =
-                            hover_binding_in_block(body, type_output, word, word_span, offset)
-                        {
-                            return Some(result);
-                        }
-                    }
-                }
-            }
-            None
-        }
-        Item::Machine(machine) => {
-            for (_, hook) in machine.state_hooks() {
-                if let Some(result) =
-                    hover_binding_in_block(hook, type_output, word, word_span, offset)
-                {
-                    return Some(result);
-                }
-            }
-            for transition in machine.authored_transitions() {
-                // A braced transition body parses to `Expr::Block`, and
-                // `hover_binding_in_expr` expects an already-unwrapped trailing
-                // expression, so a block has to be walked as one — the same way
-                // the guard below is.
-                let body_hover = match &transition.body.0 {
-                    Expr::Block(block) => {
-                        hover_binding_in_block(block, type_output, word, word_span, offset)
-                    }
-                    body => hover_binding_in_expr(body, type_output, word, word_span, offset),
-                };
-                if let Some(result) = body_hover {
-                    return Some(result);
-                }
-                // Guard expressions may reference bound names.
-                if let Some((Expr::Block(block), _)) = &transition.guard {
-                    if let Some(result) =
-                        hover_binding_in_block(block, type_output, word, word_span, offset)
-                    {
-                        return Some(result);
-                    }
-                }
-            }
-            None
-        }
-        Item::Supervisor(_) => {
-            // Supervisors hold only declarative child specs; no executable
-            // bodies contain pattern bindings to hover.
-            None
-        }
-        _ => None,
-    }
-}
-
-fn hover_binding_in_block(
-    block: &Block,
-    type_output: &TypeCheckOutput,
-    word: &str,
-    word_span: OffsetSpan,
-    offset: usize,
-) -> Option<HoverResult> {
-    for (stmt, stmt_span) in &block.stmts {
-        if let Some(result) =
-            hover_binding_in_stmt(stmt, stmt_span, type_output, word, word_span, offset)
-        {
-            return Some(result);
-        }
-    }
-    // Also walk the trailing expression — an `if`/`match` in tail position is
-    // value-bearing and may contain pattern bindings (if let, match arms).
-    if let Some(trailing) = &block.trailing_expr {
-        if let Some(result) =
-            hover_binding_in_expr(&trailing.0, type_output, word, word_span, offset)
-        {
-            return Some(result);
-        }
-    }
-    None
-}
-
-/// Walk the tail-position expression forms that introduce pattern bindings:
-/// `Expr::If`, `Expr::IfLet` and `Expr::Match`. Other forms fall to the
-/// caller's expression-type fallback.
-fn hover_binding_in_expr(
-    expr: &Expr,
-    type_output: &TypeCheckOutput,
-    word: &str,
-    word_span: OffsetSpan,
-    offset: usize,
-) -> Option<HoverResult> {
-    match expr {
-        Expr::If {
-            then_block,
-            else_block,
-            ..
-        } => {
-            if let Expr::Block(block) = &then_block.0 {
-                if let Some(result) =
-                    hover_binding_in_block(block, type_output, word, word_span, offset)
-                {
-                    return Some(result);
-                }
-            }
-            if let Some(else_expr) = else_block {
-                match &else_expr.0 {
-                    Expr::Block(block) => {
-                        return hover_binding_in_block(block, type_output, word, word_span, offset);
-                    }
-                    nested_if @ Expr::If { .. } => {
-                        return hover_binding_in_expr(
-                            nested_if,
-                            type_output,
-                            word,
-                            word_span,
-                            offset,
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            None
-        }
-        Expr::IfLet {
-            conditions,
-            body,
-            else_body,
-        } => {
-            for item in conditions {
-                let ConditionItem::Let { pattern, expr } = item else {
-                    continue;
-                };
-                let Some(source_ty) = type_output.expr_types.get(&SpanKey::in_module(&expr.1, 0))
-                else {
-                    continue;
-                };
-                if let Some(result) = hover_pattern_binding(
-                    pattern,
-                    source_ty,
-                    type_output.types(),
-                    word,
-                    word_span,
-                    offset,
-                ) {
-                    return Some(result);
-                }
-            }
-            if let Some(result) = hover_binding_in_block(body, type_output, word, word_span, offset)
-            {
-                return Some(result);
-            }
-            else_body.as_ref().and_then(|else_expr| {
-                hover_binding_in_expr(&else_expr.0, type_output, word, word_span, offset)
-            })
-        }
-        Expr::Match { scrutinee, arms } => type_output
-            .expr_types
-            .get(&SpanKey::in_module(&scrutinee.1, 0))
-            .and_then(|scrutinee_ty| {
-                arms.iter().find_map(|arm| {
-                    hover_pattern_binding(
-                        &arm.pattern,
-                        scrutinee_ty,
-                        type_output.types(),
-                        word,
-                        word_span,
-                        offset,
-                    )
-                })
-            }),
-        _ => None,
-    }
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "explicit statement traversal keeps hover binding scope checks readable"
-)]
-fn hover_binding_in_stmt(
-    stmt: &Stmt,
-    stmt_span: &Span,
-    type_output: &TypeCheckOutput,
-    word: &str,
-    word_span: OffsetSpan,
-    offset: usize,
-) -> Option<HoverResult> {
-    match stmt {
-        Stmt::Let {
-            pattern, ty, value, ..
-        } => {
-            find_binding_name(pattern, word, offset)?;
-            let ty_text = if let Some((type_expr, _)) = ty {
-                format_type_expr_hover(type_expr)
-            } else {
-                let (_, value_span) = value.as_ref()?;
-                let span_key = SpanKey {
-                    start: value_span.start,
-                    end: value_span.end,
-                    module_idx: 0,
-                };
-                type_output
-                    .expr_types
-                    .get(&span_key)?
-                    .user_facing()
-                    .to_string()
-            };
-            Some(HoverResult {
-                contents: format!("```hew\n{word}: {ty_text}\n```"),
-                span: Some(word_span),
-            })
-        }
-        Stmt::Var {
-            name, ty, value, ..
-        } => {
-            if !is_var_name_span(
-                stmt_span,
-                word,
-                word_span,
-                offset,
-                name.name.as_str(),
-                ty.as_ref(),
-                value.as_ref(),
-            ) {
-                return None;
-            }
-            let ty_text = if let Some((type_expr, _)) = ty {
-                format_type_expr_hover(type_expr)
-            } else {
-                let (_, value_span) = value.as_ref()?;
-                let span_key = SpanKey {
-                    start: value_span.start,
-                    end: value_span.end,
-                    module_idx: 0,
-                };
-                type_output
-                    .expr_types
-                    .get(&span_key)?
-                    .user_facing()
-                    .to_string()
-            };
-            Some(HoverResult {
-                contents: format!("```hew\n{word}: {ty_text}\n```"),
-                span: Some(word_span),
-            })
-        }
-        Stmt::If {
-            then_block,
-            else_block,
-            ..
-        } => {
-            if let Some(result) =
-                hover_binding_in_block(then_block, type_output, word, word_span, offset)
-            {
-                return Some(result);
-            }
-            let Some(else_block) = else_block else {
-                return None;
-            };
-            if let Some(if_stmt) = &else_block.if_stmt {
-                if let Some(result) = hover_binding_in_stmt(
-                    &if_stmt.0,
-                    &if_stmt.1,
-                    type_output,
-                    word,
-                    word_span,
-                    offset,
-                ) {
-                    return Some(result);
-                }
-            }
-            else_block.block.as_ref().and_then(|block| {
-                hover_binding_in_block(block, type_output, word, word_span, offset)
-            })
-        }
-        Stmt::IfLet {
-            conditions,
-            body,
-            else_body,
-        } => {
-            for item in conditions {
-                let ConditionItem::Let { pattern, expr } = item else {
-                    continue;
-                };
-                let Some(source_ty) = type_output.expr_types.get(&SpanKey::in_module(&expr.1, 0))
-                else {
-                    continue;
-                };
-                if let Some(result) = hover_pattern_binding(
-                    pattern,
-                    source_ty,
-                    type_output.types(),
-                    word,
-                    word_span,
-                    offset,
-                ) {
-                    return Some(result);
-                }
-            }
-            if let Some(result) = hover_binding_in_block(body, type_output, word, word_span, offset)
-            {
-                return Some(result);
-            }
-            else_body.as_ref().and_then(|else_expr| {
-                hover_binding_in_expr(&else_expr.0, type_output, word, word_span, offset)
-            })
-        }
-        Stmt::For { pattern, body, .. } => {
-            if let Some(plan) = type_output
-                .for_loop_plans
-                .get(&SpanKey::in_module(stmt_span, 0))
-            {
-                if let Some(result) = hover_pattern_binding(
-                    pattern,
-                    &plan.item_type,
-                    type_output.types(),
-                    word,
-                    word_span,
-                    offset,
-                ) {
-                    return Some(result);
-                }
-            }
-            hover_binding_in_block(body, type_output, word, word_span, offset)
-        }
-        Stmt::Loop { body, .. } | Stmt::While { body, .. } => {
-            hover_binding_in_block(body, type_output, word, word_span, offset)
-        }
-        Stmt::WhileLet {
-            conditions, body, ..
-        } => {
-            for item in conditions {
-                let ConditionItem::Let { pattern, expr } = item else {
-                    continue;
-                };
-                let Some(source_ty) = type_output.expr_types.get(&SpanKey::in_module(&expr.1, 0))
-                else {
-                    continue;
-                };
-                if let Some(result) = hover_pattern_binding(
-                    pattern,
-                    source_ty,
-                    type_output.types(),
-                    word,
-                    word_span,
-                    offset,
-                ) {
-                    return Some(result);
-                }
-            }
-            hover_binding_in_block(body, type_output, word, word_span, offset)
-        }
-        Stmt::Match { scrutinee, arms } => type_output
-            .expr_types
-            .get(&SpanKey::in_module(&scrutinee.1, 0))
-            .and_then(|scrutinee_ty| {
-                arms.iter().find_map(|arm| {
-                    hover_pattern_binding(
-                        &arm.pattern,
-                        scrutinee_ty,
-                        type_output.types(),
-                        word,
-                        word_span,
-                        offset,
-                    )
-                })
-            }),
-        _ => None,
-    }
-}
-
-fn hover_pattern_binding(
-    pattern: &(Pattern, Span),
-    source_ty: &Ty,
-    types: hew_types::check::TypeDefView<'_>,
-    word: &str,
-    word_span: OffsetSpan,
-    offset: usize,
-) -> Option<HoverResult> {
-    let binding_ty = find_pattern_binding_type(pattern, source_ty, types, word, offset)?;
-    Some(HoverResult {
-        contents: format!("```hew\n{word}: {}\n```", binding_ty.user_facing()),
-        span: Some(word_span),
-    })
-}
-
-fn nominal_path_leaf(path: &hew_parser::ast::Path) -> Option<&str> {
-    path.segments.last().map(|(ident, _)| ident.name.as_str())
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "binding hover traverses every origin-preserving pattern payload shape"
-)]
-fn find_pattern_binding_type(
-    pattern: &(Pattern, Span),
-    source_ty: &Ty,
-    types: hew_types::check::TypeDefView<'_>,
-    word: &str,
-    offset: usize,
-) -> Option<Ty> {
-    if !span_contains_offset(&pattern.1, offset) {
-        return None;
-    }
-    match &pattern.0 {
-        Pattern::Identifier(name) => (name.name.as_str() == word).then(|| source_ty.clone()),
-        Pattern::NominalPath {
-            path: one_path,
-            payload: Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)),
-        } if one_path.segments.len() == 1 => {
-            let name = &one_path.to_string();
-            constructor_payload_tys(source_ty, name, types).and_then(|payload_tys| {
-                patterns
-                    .iter()
-                    .zip(payload_tys.iter())
-                    .find_map(|(pattern, payload_ty)| {
-                        find_pattern_binding_type(pattern, payload_ty, types, word, offset)
-                    })
-            })
-        }
-        Pattern::NominalPath {
-            path: one_path,
-            payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
-        } if one_path.segments.len() == 1 => fields.iter().find_map(|field| {
-            let name = &one_path.to_string();
-            let field_ty =
-                struct_pattern_field_ty(source_ty, name, field.name.name.as_str(), types)?;
-            field.pattern.as_ref().and_then(|pattern| {
-                find_pattern_binding_type(pattern, &field_ty, types, word, offset)
-            })
-        }),
-        Pattern::RecordShorthand { fields, .. } => fields.iter().find_map(|field| {
-            let type_name = source_ty.type_name()?;
-            let field_ty =
-                struct_pattern_field_ty(source_ty, type_name, field.name.name.as_str(), types)?;
-            field.pattern.as_ref().and_then(|pattern| {
-                find_pattern_binding_type(pattern, &field_ty, types, word, offset)
-            })
-        }),
-        Pattern::Tuple(patterns) => {
-            let Ty::Tuple(elem_tys) = source_ty else {
-                return None;
-            };
-            patterns
-                .iter()
-                .zip(elem_tys.iter())
-                .find_map(|(pattern, elem_ty)| {
-                    find_pattern_binding_type(pattern, elem_ty, types, word, offset)
-                })
-        }
-        Pattern::Or(alternatives) => alternatives.iter().find_map(|alternative| {
-            find_pattern_binding_type(alternative, source_ty, types, word, offset)
-        }),
-        Pattern::Regex {
-            captures, binding, ..
-        } => {
-            binding.as_ref()?;
-            // A group the expression can skip has an optional string result.
-            captures
-                .iter()
-                .find(|c| c.name.name.as_str() == word && span_contains_offset(&c.span, offset))
-                .map(|group| {
-                    if group.required {
-                        Ty::String
-                    } else {
-                        Ty::option(Ty::String)
-                    }
-                })
-        }
-        Pattern::NominalPath { path, payload } => match payload.as_ref() {
-            None => None,
-            Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)) => {
-                let name = nominal_path_leaf(path)?;
-                constructor_payload_tys(source_ty, name, types).and_then(|payload_tys| {
-                    patterns
-                        .iter()
-                        .zip(payload_tys.iter())
-                        .find_map(|(pattern, payload_ty)| {
-                            find_pattern_binding_type(pattern, payload_ty, types, word, offset)
-                        })
-                })
-            }
-            Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }) => {
-                let name = nominal_path_leaf(path)?;
-                fields.iter().find_map(|field| {
-                    let field_ty =
-                        struct_pattern_field_ty(source_ty, name, field.name.name.as_str(), types)?;
-                    field.pattern.as_ref().and_then(|pattern| {
-                        find_pattern_binding_type(pattern, &field_ty, types, word, offset)
-                    })
-                })
-            }
-        },
-        Pattern::ContextVariant(context) => match context.payload.as_ref() {
-            None => None,
-            Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)) => {
-                constructor_payload_tys(source_ty, context.name.name.as_str(), types).and_then(
-                    |payload_tys| {
-                        patterns
-                            .iter()
-                            .zip(payload_tys.iter())
-                            .find_map(|(pattern, payload_ty)| {
-                                find_pattern_binding_type(pattern, payload_ty, types, word, offset)
-                            })
-                    },
-                )
-            }
-            Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }) => {
-                fields.iter().find_map(|field| {
-                    let field_ty = struct_pattern_field_ty(
-                        source_ty,
-                        context.name.name.as_str(),
-                        field.name.name.as_str(),
-                        types,
-                    )?;
-                    field.pattern.as_ref().and_then(|pattern| {
-                        find_pattern_binding_type(pattern, &field_ty, types, word, offset)
-                    })
-                })
-            }
-        },
-        Pattern::Wildcard | Pattern::Literal(_) | Pattern::Range { .. } => None,
-    }
-}
-
-fn find_binding_name(pattern: &(Pattern, Span), word: &str, offset: usize) -> Option<()> {
-    if !span_contains_offset(&pattern.1, offset) {
-        return None;
-    }
-    match &pattern.0 {
-        Pattern::Identifier(name) => (name.name.as_str() == word).then_some(()),
-        Pattern::Tuple(patterns) => patterns
-            .iter()
-            .find_map(|pattern| find_binding_name(pattern, word, offset)),
-        Pattern::RecordShorthand { fields, .. } => fields.iter().find_map(|field| {
-            field
-                .pattern
-                .as_ref()
-                .and_then(|pattern| find_binding_name(pattern, word, offset))
-        }),
-        Pattern::Or(alternatives) => alternatives
-            .iter()
-            .find_map(|alternative| find_binding_name(alternative, word, offset)),
-        Pattern::Regex { binding, .. } => binding
-            .as_ref()
-            .filter(|(name, span)| name.name.as_str() == word && span_contains_offset(span, offset))
-            .map(|_| ()),
-        Pattern::NominalPath { payload, .. } => match payload.as_ref() {
-            None => None,
-            Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)) => patterns
-                .iter()
-                .find_map(|pattern| find_binding_name(pattern, word, offset)),
-            Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }) => {
-                fields.iter().find_map(|field| {
-                    field
-                        .pattern
-                        .as_ref()
-                        .and_then(|pattern| find_binding_name(pattern, word, offset))
-                })
-            }
-        },
-        Pattern::ContextVariant(context) => match context.payload.as_ref() {
-            None => None,
-            Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)) => patterns
-                .iter()
-                .find_map(|pattern| find_binding_name(pattern, word, offset)),
-            Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }) => {
-                fields.iter().find_map(|field| {
-                    field
-                        .pattern
-                        .as_ref()
-                        .and_then(|pattern| find_binding_name(pattern, word, offset))
-                })
-            }
-        },
-        Pattern::Wildcard | Pattern::Literal(_) | Pattern::Range { .. } => None,
-    }
-}
-
-fn constructor_payload_tys(
-    source_ty: &Ty,
-    pattern_name: &str,
-    types: hew_types::check::TypeDefView<'_>,
-) -> Option<Vec<Ty>> {
-    let Ty::Named { head, args, .. } = source_ty else {
-        return None;
-    };
-    let type_def = types.of(*head)?;
-    let short_name = pattern_name.rsplit("::").next().unwrap_or(pattern_name);
-    let VariantDef::Tuple(payload_tys) = type_def.variants.get(short_name)? else {
-        return None;
-    };
-    Some(apply_type_args(payload_tys, &type_def.type_params, args))
-}
-
-fn struct_pattern_field_ty(
-    source_ty: &Ty,
-    pattern_name: &str,
-    field_name: &str,
-    types: hew_types::check::TypeDefView<'_>,
-) -> Option<Ty> {
-    let Ty::Named { head, args, .. } = source_ty else {
-        return None;
-    };
-    let type_def = types.of(*head)?;
-    let short_name = pattern_name.rsplit("::").next().unwrap_or(pattern_name);
-    if let Some(VariantDef::Struct(fields)) = type_def.variants.get(short_name) {
-        let field_ty = fields
-            .iter()
-            .find_map(|(name, ty)| (name == field_name).then(|| ty.clone()))?;
-        return Some(apply_type_args_to_ty(
-            &field_ty,
-            &type_def.type_params,
-            args,
-        ));
-    }
-    let field_ty = type_def.fields.get(field_name)?;
-    Some(apply_type_args_to_ty(field_ty, &type_def.type_params, args))
-}
-
-fn apply_type_args(
-    payload_tys: &[Ty],
-    type_params: &[hew_types::ParamHead],
-    type_args: &[Ty],
-) -> Vec<Ty> {
-    payload_tys
-        .iter()
-        .map(|ty| apply_type_args_to_ty(ty, type_params, type_args))
-        .collect()
-}
-
-fn apply_type_args_to_ty(ty: &Ty, type_params: &[hew_types::ParamHead], type_args: &[Ty]) -> Ty {
-    type_params
-        .iter()
-        .zip(type_args.iter())
-        .fold(ty.clone(), |acc, (param, arg)| {
-            acc.substitute_type_param(*param, arg)
-        })
-}
-
-fn is_var_name_span(
-    stmt_span: &Span,
-    word: &str,
-    word_span: OffsetSpan,
-    offset: usize,
-    name: &str,
-    ty: Option<&(TypeExpr, Span)>,
-    value: Option<&(hew_parser::ast::Expr, Span)>,
-) -> bool {
-    if name != word || !span_contains_offset(stmt_span, offset) {
-        return false;
-    }
-    let name_boundary = ty
-        .as_ref()
-        .map(|(_, span)| span.start)
-        .or_else(|| value.as_ref().map(|(_, span)| span.start))
-        .unwrap_or(stmt_span.end);
-    word_span.start >= stmt_span.start && word_span.end <= name_boundary
-}
-
-fn format_type_expr_hover(type_expr: &TypeExpr) -> String {
-    match type_expr {
-        TypeExpr::QualifiedAssocPath(path) => path.render_with(format_type_expr_hover),
-        TypeExpr::Named {
-            path: named_path,
-            type_args,
-        } => {
-            let name = &named_path.to_string();
-            let base =
-                Ty::from_name(name).map_or_else(|| name.clone(), |ty| ty.user_facing().to_string());
-            if let Some(type_args) = type_args {
-                let args = type_args
-                    .iter()
-                    .map(|(arg, _)| format_type_expr_hover(arg))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("{base}<{args}>")
-            } else {
-                base
-            }
-        }
-        TypeExpr::Result { ok, err } => format!(
-            "Result<{}, {}>",
-            format_type_expr_hover(&ok.0),
-            format_type_expr_hover(&err.0)
-        ),
-        TypeExpr::Option(inner) => format!("Option<{}>", format_type_expr_hover(&inner.0)),
-        TypeExpr::Fallible { success, error } => format!(
-            "{} fails {}",
-            format_type_expr_hover(&success.0),
-            format_type_expr_hover(&error.0)
-        ),
-        TypeExpr::Tuple(elements) => format!(
-            "({})",
-            elements
-                .iter()
-                .map(|(element, _)| format_type_expr_hover(element))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        TypeExpr::Array { element, size } => {
-            format!("[{}; {size}]", format_type_expr_hover(&element.0))
-        }
-        TypeExpr::Slice(element) => format!("[{}]", format_type_expr_hover(&element.0)),
-        TypeExpr::Function {
-            params,
-            return_type,
-            capabilities,
-            type_params,
-        } => format!(
-            "fn{capabilities}{}({}) -> {}",
-            format_type_parameters_hover(type_params.as_deref().unwrap_or_default()),
-            params
-                .iter()
-                .map(|param| format!(
-                    "{}{}",
-                    parameter_prefix(param.ownership),
-                    format_type_expr_hover(&param.ty.0)
-                ))
-                .collect::<Vec<_>>()
-                .join(", "),
-            format_type_expr_hover(&return_type.0)
-        ),
-        TypeExpr::ActorFn {
-            params,
-            return_type,
-        } => format!(
-            "actor({}) -> {}",
-            params
-                .iter()
-                .map(|(param, _)| format_type_expr_hover(param))
-                .collect::<Vec<_>>()
-                .join(", "),
-            format_type_expr_hover(&return_type.0)
-        ),
-        TypeExpr::Pointer {
-            is_mutable,
-            pointee,
-        } => {
-            let mutability = if *is_mutable { "mut" } else { "const" };
-            format!("*{mutability} {}", format_type_expr_hover(&pointee.0))
-        }
-        TypeExpr::Borrow(inner) => format!("&{}", format_type_expr_hover(&inner.0)),
-        TypeExpr::TraitObject(bounds) => bounds
-            .iter()
-            .map(format_trait_bound_hover)
-            .collect::<Vec<_>>()
-            .join(" + "),
-        TypeExpr::Infer => "_".to_string(),
-    }
-}
-
-fn format_type_parameters_hover(parameters: &[hew_parser::ast::TypeParam]) -> String {
-    if parameters.is_empty() {
-        return String::new();
-    }
-    let parameters = parameters
-        .iter()
-        .map(|parameter| {
-            if parameter.bounds.is_empty() {
-                parameter.name.to_string()
-            } else {
-                format!(
-                    "{}: {}",
-                    parameter.name,
-                    parameter
-                        .bounds
-                        .iter()
-                        .map(format_trait_bound_hover)
-                        .collect::<Vec<_>>()
-                        .join(" + ")
-                )
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("<{parameters}>")
-}
-
-fn format_trait_bound_hover(bound: &TraitBound) -> String {
-    if let Some(type_args) = &bound.type_args {
-        format!(
-            "{}<{}>",
-            bound.path,
-            type_args
-                .iter()
-                .map(|(arg, _)| format_type_expr_hover(arg))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    } else {
-        bound.path.to_string()
-    }
-}
-
-fn hover_param_in_item(
-    item: &Item,
-    type_output: &TypeCheckOutput,
-    word: &str,
-    word_span: OffsetSpan,
-    offset: usize,
-) -> Option<HoverResult> {
-    let fn_sigs = type_output.sigs();
-    match item {
-        Item::Function(function) => hover_param_in_decl(
-            &function.fn_span,
-            &function.params,
-            type_output.visible_callable_signature(function.name.name.as_str()),
-            word,
-            word_span,
-            offset,
-        ),
-        Item::Actor(actor) => {
-            for recv in &actor.receive_fns {
-                let key = format!("{}::{}", actor.name, recv.name);
-                if let Some(result) = hover_param_in_decl(
-                    &recv.span,
-                    &recv.params,
-                    type_output.visible_callable_signature(&key),
-                    word,
-                    word_span,
-                    offset,
-                ) {
-                    return Some(result);
-                }
-            }
-            for method in &actor.methods {
-                let key = format!("{}::{}", actor.name, method.name);
-                if let Some(result) = hover_param_in_method(
-                    method,
-                    type_output.visible_callable_signature(&key),
-                    word,
-                    word_span,
-                    offset,
-                ) {
-                    return Some(result);
-                }
-            }
-            None
-        }
-        Item::Impl(impl_decl) => {
-            let root = type_output.defs.root_module();
-            for method in &impl_decl.methods {
-                let sig = type_output
-                    .defs
-                    .declarations()
-                    .find_map(|(occurrence, declaration)| {
-                        (occurrence.module() == root
-                            && occurrence.kind() == hew_types::DeclarationKind::ImplMethod
-                            && occurrence.span() == method.fn_span)
-                            .then_some(declaration)
-                    })
-                    .and_then(|declaration| fn_sigs.of(declaration));
-                if let Some(result) = hover_param_in_method(method, sig, word, word_span, offset) {
-                    return Some(result);
-                }
-            }
-            None
-        }
-        Item::Trait(trait_decl) => {
-            for trait_item in &trait_decl.items {
-                if let TraitItem::Method(method) = trait_item {
-                    let key = format!("{}::{}", trait_decl.name, method.name);
-                    if let Some(result) = hover_param_in_decl(
-                        &method.span,
-                        &method.params,
-                        type_output.visible_callable_signature(&key),
-                        word,
-                        word_span,
-                        offset,
-                    ) {
-                        return Some(result);
-                    }
-                }
-            }
-            None
-        }
-        Item::Machine(machine) => hover_machine_binding(machine, word, word_span, offset),
-        Item::Supervisor(_) => {
-            // Supervisors carry no callable bodies, so there is no Param list
-            // for hover_param_in_decl.
-            None
-        }
-        _ => None,
-    }
-}
-
-/// A machine body has no Param list, but it does bind `state` and `event`
-/// (HEW-SPEC-2026 §3.11.3). Report those with the types the rule refines them
-/// to.
+/// A machine body binds `state` and `event` (HEW-SPEC-2026 §3.11.3). Show them
+/// with the types the rule refines them to.
 fn hover_machine_binding(
-    machine: &hew_parser::ast::MachineDecl,
+    parsed: &ParseResult,
     word: &str,
-    word_span: OffsetSpan,
+    span: OffsetSpan,
     offset: usize,
 ) -> Option<HoverResult> {
-    let scope = crate::machine_scope::scope_at(machine, offset)?;
+    let scope = parsed
+        .program
+        .items
+        .iter()
+        .find_map(|(item, _)| match item {
+            Item::Machine(machine) => crate::machine_scope::scope_at(machine, offset),
+            _ => None,
+        })?;
     let binding = scope.bindings.iter().find(|binding| binding.name == word)?;
     Some(HoverResult {
-        contents: format!("```hew\n{word}: {}\n```", binding.ty),
-        span: Some(word_span),
+        contents: code(&format!("{word}: {}", binding.ty)),
+        span: Some(span),
     })
-}
-
-fn hover_param_in_method(
-    method: &FnDecl,
-    sig: Option<&FnSig>,
-    word: &str,
-    word_span: OffsetSpan,
-    offset: usize,
-) -> Option<HoverResult> {
-    hover_param_in_decl(
-        &method.fn_span,
-        &method.params,
-        sig,
-        word,
-        word_span,
-        offset,
-    )
-}
-
-fn hover_param_in_decl(
-    decl_span: &Span,
-    params: &[Param],
-    sig: Option<&FnSig>,
-    word: &str,
-    word_span: OffsetSpan,
-    offset: usize,
-) -> Option<HoverResult> {
-    if !span_contains_offset(decl_span, offset) {
-        return None;
-    }
-
-    let sig = sig?;
-    let param = params
-        .iter()
-        .find(|param| is_param_name_span(param, word, word_span))?;
-    let ty = sig
-        .param_names
-        .iter()
-        .zip(&sig.params)
-        .find_map(|(param_name, ty)| (param_name == param.name.name.as_str()).then_some(ty))?;
-
-    Some(HoverResult {
-        contents: format!("```hew\n{}\n```", format_named_parameter(word, ty)),
-        span: Some(word_span),
-    })
-}
-
-fn is_param_name_span(param: &Param, word: &str, word_span: OffsetSpan) -> bool {
-    if param.name != Ident::new(word) || word_span.end > param.ty.1.start {
-        return false;
-    }
-
-    param.ty.1.start > word_span.end && param.ty.1.start.saturating_sub(word_span.end) <= 4
-}
-
-fn span_contains_offset(span: &Span, offset: usize) -> bool {
-    span.is_empty() || (span.start <= offset && offset <= span.end)
 }
 
 /// Format a bare function signature line: `fn name(params)[-> ret]`.
@@ -1690,7 +455,7 @@ pub(crate) fn format_named_parameter(name: &str, param: &CallableParameter<Ty>) 
     )
 }
 
-fn format_fn_hover_params(sig: &FnSig) -> Vec<String> {
+pub(crate) fn format_fn_hover_params(sig: &FnSig) -> Vec<String> {
     sig.params
         .iter()
         .enumerate()
@@ -1699,93 +464,6 @@ fn format_fn_hover_params(sig: &FnSig) -> Vec<String> {
             _ => format!("{}{}", parameter_prefix(ty.ownership), ty.ty.user_facing()),
         })
         .collect()
-}
-
-/// Format a type definition for hover display.
-#[must_use]
-pub fn format_type_def_hover(type_def: &TypeDef) -> String {
-    render_type_def(type_def, false)
-}
-
-fn render_type_def(type_def: &TypeDef, is_interface: bool) -> String {
-    use std::fmt::Write;
-    let kind_str = match type_def.kind {
-        TypeDefKind::Struct => "type",
-        TypeDefKind::Enum => "enum",
-        TypeDefKind::Actor if is_interface => "interface",
-        TypeDefKind::Actor => "actor",
-        TypeDefKind::Supervisor => "supervisor",
-        TypeDefKind::Machine => "machine",
-        TypeDefKind::Record => "record",
-    };
-    let type_params = if type_def.type_params.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "<{}>",
-            type_def
-                .type_params
-                .iter()
-                .map(|parameter| parameter.spelling.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    };
-    let mut parts = format!("```hew\n{kind_str} {}{type_params}", type_def.name);
-    let has_body = !type_def.fields.is_empty()
-        || !type_def.variants.is_empty()
-        || !type_def.methods.is_empty();
-    if has_body {
-        parts.push_str(" {\n");
-        for (field_name, field_ty) in &type_def.fields {
-            if type_def.kind == TypeDefKind::Actor {
-                // TypeDef does not carry actor-field mutability. Keep the
-                // field visible without claiming `let` or `var` for it.
-                let _ = writeln!(
-                    parts,
-                    "    // state {field_name}: {}",
-                    field_ty.user_facing()
-                );
-            } else {
-                let _ = writeln!(parts, "    {field_name}: {};", field_ty.user_facing());
-            }
-        }
-        for (variant_name, payload) in &type_def.variants {
-            match payload {
-                VariantDef::Unit => {
-                    let _ = writeln!(parts, "    {variant_name};");
-                }
-                VariantDef::Tuple(types) => {
-                    let types: Vec<String> = types
-                        .iter()
-                        .map(|ty| ty.user_facing().to_string())
-                        .collect();
-                    let _ = writeln!(parts, "    {variant_name}({});", types.join(", "));
-                }
-                VariantDef::Struct(fields) => {
-                    let fields: Vec<String> = fields
-                        .iter()
-                        .map(|(n, t)| format!("{n}: {};", t.user_facing()))
-                        .collect();
-                    let _ = writeln!(parts, "    {variant_name} {{ {} }}", fields.join(" "));
-                }
-            }
-        }
-        for (method_name, sig) in &type_def.methods {
-            let _ = writeln!(
-                parts,
-                "    {}",
-                format_fn_signature_inline(method_name, sig)
-            );
-        }
-        parts.push('}');
-    }
-    parts.push_str("\n```");
-    if let Some(doc) = &type_def.doc_comment {
-        format!("{doc}\n\n---\n\n{parts}")
-    } else {
-        parts
-    }
 }
 
 #[cfg(test)]
@@ -1873,7 +551,7 @@ mod tests {
         assert!(output.errors.is_empty(), "{:?}", output.errors);
         for (call, signature, doc) in [
             ("twice(2)", "fn twice(n: i64) -> i64", "Double `n`."),
-            ("room())", "fn room() -> i64", "Room left."),
+            ("room())", "fn room(self) -> i64", "Room left."),
         ] {
             let start = source.find(call).unwrap();
             let result = hover(source, &parsed, Some(&output), start).expect("hover");
@@ -1954,75 +632,118 @@ mod tests {
         assert!(text.contains("```hew"));
     }
 
-    #[test]
-    fn format_type_def_struct() {
-        let mut fields = HashMap::new();
-        fields.insert("x".to_string(), Ty::F64);
-        fields.insert("y".to_string(), Ty::F64);
-        let td = TypeDef {
-            kind: TypeDefKind::Struct,
-            name: "Point".to_string(),
-            type_params: vec![],
-            bounds: hew_types::check::ParamBounds::default(),
-            fields,
-            field_order: vec![],
-            variants: HashMap::new(),
-            implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
-            doc_comment: None,
-            is_indirect: false,
-        };
-        let text = format_type_def_hover(&td);
-        assert!(text.contains("type Point"));
-        assert!(text.contains("f64"), "should contain field types");
+    /// The hover text for the `nth` place where `source` has `needle`.
+    fn text_at(source: &str, needle: &str, nth: usize) -> String {
+        let parsed = hew_parser::parse(source);
+        let output = type_check(&parsed);
+        let (offset, _) = source
+            .match_indices(needle)
+            .nth(nth)
+            .expect("the source has the needle");
+        hover(source, &parsed, Some(&output), offset).map_or_else(String::new, |found| {
+            found.contents.replace("```hew\n", "").replace("\n```", "")
+        })
     }
 
     #[test]
-    fn format_type_def_enum_with_variants() {
-        let mut variants = HashMap::new();
-        variants.insert("Red".to_string(), VariantDef::Unit);
-        variants.insert(
-            "Rgb".to_string(),
-            VariantDef::Tuple(vec![Ty::U8, Ty::U8, Ty::U8]),
-        );
-        let td = TypeDef {
-            kind: TypeDefKind::Enum,
-            name: "Colour".to_string(),
-            type_params: vec![],
-            bounds: hew_types::check::ParamBounds::default(),
-            fields: HashMap::new(),
-            field_order: vec![],
-            variants,
-            implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
-            doc_comment: None,
-            is_indirect: false,
-        };
-        let text = format_type_def_hover(&td);
-        assert!(text.contains("enum Colour"));
-        assert!(text.contains("Red"));
+    fn a_pattern_shows_what_each_name_denotes() {
+        let source = "enum Shape { Dot; Line(i64); Box { width: i64; height: i64; } }\n\
+            fn area(shape: Shape, limit: Result<i64, string>) -> i64 {\n\
+                let most = match limit {\n\
+                    .Ok(n) => n,\n\
+                    .Err(problem) => { println(problem); 0 }\n\
+                };\n\
+                match shape {\n\
+                    .Dot => most,\n\
+                    .Line(length) => length,\n\
+                    .Box { width, height: tall } => width * tall,\n\
+                }\n\
+            }\n\
+            fn main() { println(area(.Line(2), .Ok(3))); }\n";
+        for (needle, nth, expected) in [
+            ("Ok", 0, "Result.Ok(T)"),
+            ("Ok", 1, "Result.Ok(T)"),
+            ("Err", 0, "Result.Err(E)"),
+            ("problem", 0, "problem: string"),
+            ("Dot", 0, "Shape.Dot"),
+            ("Dot", 1, "Shape.Dot"),
+            ("Line", 1, "Shape.Line(i64)"),
+            ("Line", 2, "Shape.Line(i64)"),
+            ("length", 0, "length: i64"),
+            ("Box", 1, "Shape.Box { width: i64; height: i64; }"),
+            ("width", 1, "width: i64"),
+            ("tall", 0, "tall: i64"),
+            // The word itself starts the expression, and stands for it.
+            ("match shape", 0, "match shape \u{2026}: i64"),
+        ] {
+            assert_eq!(text_at(source, needle, nth), expected, "{needle} {nth}");
+        }
     }
 
     #[test]
-    fn format_type_def_with_type_params() {
-        let td = TypeDef {
-            kind: TypeDefKind::Struct,
-            name: "Pair".to_string(),
-            type_params: vec![
-                hew_types::ParamHead::for_test("A"),
-                hew_types::ParamHead::for_test("B"),
-            ],
-            bounds: hew_types::check::ParamBounds::default(),
-            fields: HashMap::new(),
-            field_order: vec![],
-            variants: HashMap::new(),
-            implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
-            doc_comment: None,
-            is_indirect: false,
-        };
-        let text = format_type_def_hover(&td);
-        assert!(text.contains("Pair<A, B>"));
+    fn a_declaration_reads_as_the_source_writes_it() {
+        let source = "/// Has a size.\n\
+            trait Sized { fn size(self) -> i64; fn grow(var self, by: i64) { let _ = by; } }\n\
+            type Jar<T: Ord> { zebra: i64; apple: T; middle: bool; }\n\
+            impl<T: Ord> Jar<T> {\n\
+                fn weigh(self) -> i64 { LIMIT }\n\
+                fn empty(consume self) -> T { self.apple }\n\
+            }\n\
+            /// The most a jar holds.\n\
+            const LIMIT: i64 = 10;\n\
+            enum Step { Zip; Alpha; Mid; }\n\
+            fn first<A: Ord + Display>(value: A) -> A { value }\n\
+            fn main() { println(first(LIMIT)); }\n";
+        for (needle, nth, expected) in [
+            (
+                "Sized",
+                0,
+                "trait Sized {\n    fn size(self) -> i64;\n    fn grow(var self, by: i64);\n}\n\n---\n\nHas a size.",
+            ),
+            (
+                "Jar",
+                0,
+                "type Jar<T: Ord> {\n    zebra: i64;\n    apple: T;\n    middle: bool;\n    fn empty(consume self) -> T\n    fn weigh(self) -> i64\n}",
+            ),
+            ("LIMIT", 1, "const LIMIT: i64\n\n---\n\nThe most a jar holds."),
+            ("LIMIT", 2, "const LIMIT: i64\n\n---\n\nThe most a jar holds."),
+            ("Step", 0, "enum Step {\n    Zip;\n    Alpha;\n    Mid;\n}"),
+            ("first", 0, "fn first<A: Ord + Display>(value: A) -> A"),
+            ("first", 1, "fn first<A: Ord + Display>(value: A) -> A"),
+            ("A: Ord", 0, "(type parameter) A: Ord + Display"),
+            ("Display", 0, "trait Display"),
+        ] {
+            let text = text_at(source, needle, nth);
+            assert!(text.starts_with(expected), "{needle} {nth}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_label_shows_the_field_or_parameter_it_names() {
+        let source = "enum Msg { Pair { left: i64; right: string; } Quit; }
+fn scale(count: i64, by: f64) -> f64 { by }
+fn main() {
+    let pair = Msg.Pair { left: (1), right: \"b\" };
+    match pair { .Pair { left, right: r } => println(f\"{left} {r}\"), .Quit => {} }
+    println(scale(by: 0.5, count: [1, 2].len()));
+}
+";
+        for (at, shown) in [
+            ("left: i64", "(field) left: i64"),
+            ("right: \"b\"", "(field) right: string"),
+            ("right: r", "(field) right: string"),
+            ("by: 0.5", "(parameter) by: f64"),
+            ("count: [", "(parameter) count: i64"),
+        ] {
+            assert_eq!(text_at(source, at, 0), shown, "{at}");
+        }
+    }
+
+    #[test]
+    fn a_name_without_a_known_type_shows_nothing() {
+        let source = "fn main() { let total = missing(2); println(total); }\n";
+        assert_eq!(text_at(source, "missing", 0), "");
+        assert_eq!(text_at(source, "total", 1), "");
     }
 
     #[test]
@@ -2170,7 +891,7 @@ trait Neat { /// Trait tidy.
         let result = hover(source, &pr, Some(&tc), offset).unwrap();
 
         assert!(result.contents.contains("fn add("));
-        assert!(result.span.is_none());
+        assert_eq!(result.span.map(|span| span.end - span.start), Some(3));
     }
 
     #[test]
@@ -3184,118 +1905,6 @@ trait Neat { /// Trait tidy.
                 end: label_field + "label".len(),
             })
         );
-    }
-
-    fn make_record_parse_result(source_len: usize, fields: Vec<(&str, &str, Span)>) -> ParseResult {
-        use hew_parser::ast::{Path, Program, RecordDecl, RecordField, Visibility};
-
-        let record_fields = fields
-            .into_iter()
-            .map(|(name, ty_name, ty_span)| RecordField {
-                name: Ident::new(name),
-                ty: (
-                    TypeExpr::Named {
-                        path: Path::single(Ident::new(ty_name), ty_span.clone()),
-                        type_args: None,
-                    },
-                    ty_span,
-                ),
-                doc_comment: None,
-                span: 0..0,
-            })
-            .collect();
-
-        ParseResult {
-            program: Program {
-                items: vec![(
-                    Item::Record(RecordDecl {
-                        visibility: Visibility::Private,
-                        name: Ident::new("Metric"),
-                        type_params: None,
-                        where_clause: None,
-                        kind: RecordKind::Named(record_fields),
-                        doc_comment: None,
-                        span: 0..source_len,
-                    }),
-                    0..source_len,
-                )],
-                module_doc: None,
-                module_graph: None,
-                expansions: hew_parser::macro_syntax::ExpansionMap::default(),
-            },
-            errors: vec![],
-            contextual_keyword_starts: vec![],
-            recovered_spans: vec![],
-        }
-    }
-
-    #[test]
-    fn hover_record_field_declaration_skips_preceding_comments() {
-        let source = concat!(
-            "record Metric {\n",
-            "    // count: sample count before declaration\n",
-            "    count: i64;\n",
-            "    /// /* nested /* label: tag */ */ label doc\n",
-            "    /* label: block comment */\n",
-            "    label: string;\n",
-            "}\n",
-        );
-        let count_ty_start = source.find("i64;").unwrap();
-        let label_ty_start = source.find("string;").unwrap();
-        let count_comment = source.find("count: sample").unwrap();
-        let count_decl = source.find("count: i64;").unwrap();
-        let label_comment = source.find("label: block").unwrap();
-        let label_decl = source.find("label: string;").unwrap();
-
-        let tc = TypeCheckOutput::default();
-        for (case, pr) in [
-            (
-                "with type spans",
-                make_record_parse_result(
-                    source.len(),
-                    vec![
-                        ("count", "i64", count_ty_start..count_ty_start + "i64".len()),
-                        (
-                            "label",
-                            "string",
-                            label_ty_start..label_ty_start + "string".len(),
-                        ),
-                    ],
-                ),
-            ),
-            (
-                "with synthetic spans",
-                make_record_parse_result(
-                    source.len(),
-                    vec![("count", "i64", 0..0), ("label", "string", 0..0)],
-                ),
-            ),
-        ] {
-            for (comment_offset, name) in [(count_comment, "count"), (label_comment, "label")] {
-                assert!(
-                    hover(source, &pr, Some(&tc), comment_offset).is_none(),
-                    "{case}: comment mentioning `{name}` must not hover as field"
-                );
-            }
-            for (decl_offset, name, ty_name) in [
-                (count_decl, "count", "i64"),
-                (label_decl, "label", "string"),
-            ] {
-                let result = hover(source, &pr, Some(&tc), decl_offset)
-                    .unwrap_or_else(|| panic!("{case}: hover on `{name}` must succeed"));
-                assert_eq!(
-                    result.contents,
-                    format!("```hew\n(field) {name}: {ty_name};\n```")
-                );
-                assert_eq!(
-                    result.span,
-                    Some(OffsetSpan {
-                        start: decl_offset,
-                        end: decl_offset + name.len(),
-                    })
-                );
-            }
-        }
     }
 
     #[test]

@@ -283,9 +283,11 @@ fn a_workspace_reports_its_members_as_one_at_a_time_would() {
     for command in [&["check"][..], &["build"], &["check", "--format=json"]] {
         let run = |directory: &Path, more: &[&str]| {
             let root = directory.canonicalize().unwrap();
+            // Clang names files without the prefix of Windows's long paths.
+            let root = root.to_str().unwrap().trim_start_matches(r"\\?\");
             let plain = |text: Vec<u8>| {
                 let text = String::from_utf8(text).unwrap();
-                text.replace(root.to_str().unwrap(), "ROOT")
+                text.replace(root, "ROOT")
             };
             let output = hew(directory).args(command).args(more).output().unwrap();
             (

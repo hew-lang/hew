@@ -8,6 +8,7 @@ use hew_parser::ast::{
 use hew_types::check::{FnSig, TypeDefKind};
 use hew_types::{method_resolution, TypeCheckOutput, VariantDef};
 
+use crate::expected::{expected_variants, expects_type, starts_a_value, variants_of};
 use crate::hover::format_fn_signature_inline;
 use crate::method_lookup::{
     collect_method_sigs_for_receiver, find_receiver, lookup_type_def_for_receiver,
@@ -23,7 +24,12 @@ pub fn complete(
     type_output: Option<&TypeCheckOutput>,
     offset: usize,
 ) -> Vec<CompletionItem> {
-    let offset = crate::util::clamp_char_boundary(source, offset);
+    // The editor filters by what is typed of the word, so the answer depends
+    // only on where the word starts.
+    let offset = word_start(source, crate::util::clamp_char_boundary(source, offset));
+    if !reads_code_at(source, offset) {
+        return Vec::new();
+    }
     if let Some(items) = try_dot_completions(source, parse_result, type_output, offset) {
         return items;
     }
@@ -47,24 +53,80 @@ pub fn complete(
         return items;
     }
 
-    let mut items: Vec<CompletionItem> = hew_lexer::current_keywords()
-        .map(|kw| CompletionItem {
-            label: kw.to_string(),
-            kind: CompletionKind::Keyword,
-            detail: None,
-            documentation: None,
-            insert_text: None,
-            insert_text_is_snippet: false,
-            sort_text: None,
+    if let Some(tc) = type_output.filter(|_| expects_type(source, offset)) {
+        return type_completions(tc, parse_result);
+    }
+
+    names_and_keywords(source, parse_result, type_output, offset, spawning)
+}
+
+/// Whether a word written at `offset` would be code, and not part of a comment
+/// or the text of a string. What a string without its closing quote holds
+/// counts as code: an interpolation may be being typed in it.
+fn reads_code_at(source: &str, offset: usize) -> bool {
+    let written = format!("{} x{}", &source[..offset], &source[offset..]);
+    hew_lexer::lex_with_interpolations(&written)
+        .iter()
+        .any(|(token, span)| {
+            span.start == offset + 1
+                || (matches!(token, hew_lexer::Token::Error(_))
+                    && (span.start..span.end).contains(&offset))
         })
-        .collect();
+}
 
-    items.extend(keyword_snippets());
+/// Where another import goes, and the text around it: after the last import, or
+/// above the first item, below the comment that heads the file.
+#[must_use]
+pub fn import_insertion(
+    source: &str,
+    parsed: &hew_parser::ParseResult,
+) -> (usize, &'static str, &'static str) {
+    let last_import = parsed
+        .program
+        .items
+        .iter()
+        .filter(|(item, _)| matches!(item, Item::Import(_)))
+        .map(|(_, span)| span.end)
+        .max();
+    if let Some(end) = last_import {
+        return (end, "\n", "");
+    }
+    let mut start = 0;
+    let mut heading = 0;
+    for line in source.split_inclusive('\n') {
+        start += line.len();
+        let text = line.trim();
+        if text.is_empty() || text.starts_with("//!") {
+            heading = start;
+        } else if !text.starts_with("//") || text.starts_with("///") {
+            break;
+        }
+    }
+    (heading, "", "\n\n")
+}
 
+/// Whether the word at `offset` can be the name of a module: it starts a type,
+/// an expression or a statement.
+#[must_use]
+pub fn can_name_a_module(source: &str, offset: usize) -> bool {
+    let start = word_start(source, crate::util::clamp_char_boundary(source, offset));
+    !source[..start].trim_end().ends_with('.')
+}
+
+/// Everything that can start an expression or a statement at `offset`.
+fn names_and_keywords(
+    source: &str,
+    parse_result: &hew_parser::ParseResult,
+    type_output: Option<&TypeCheckOutput>,
+    offset: usize,
+    spawning: bool,
+) -> Vec<CompletionItem> {
+    let mut items = Vec::new();
     if let Some(tc) = type_output {
         items.extend(crate::signature_help::named_argument_completions(
             source, tc, offset,
         ));
+        items.extend(imported_modules(tc));
     }
 
     add_source_items(&mut items, parse_result, spawning);
@@ -116,7 +178,31 @@ pub fn complete(
         }
     }
 
-    items.extend(collect_locals_at(parse_result, offset));
+    for item in &mut items {
+        // What the file or its imports name comes before the library, and
+        // arguments, which name their own order, before both.
+        if item.sort_text.is_none() {
+            let rank = if named_here(parse_result, &item.label) {
+                2
+            } else {
+                3
+            };
+            item.sort_text = Some(format!("{rank}_{}", item.label));
+        }
+    }
+    items.extend(
+        collect_locals_at(parse_result, offset)
+            .into_iter()
+            .map(|item| CompletionItem {
+                sort_text: Some(format!("1_{}", item.label)),
+                ..item
+            }),
+    );
+    items.extend(hew_lexer::current_keywords().map(|keyword| CompletionItem {
+        sort_text: Some(format!("4_{keyword}")),
+        ..plain_item(keyword.to_string(), CompletionKind::Keyword)
+    }));
+    items.extend(keyword_snippets());
 
     // Deduplicate by label, preferring items with detail and/or documentation
     // (richer completions). Sort so that items with detail come first so that
@@ -130,6 +216,102 @@ pub fn complete(
     let mut seen = HashSet::new();
     items.retain(|item| seen.insert(item.label.clone()));
 
+    items
+}
+
+/// Where the word that ends at `offset` starts.
+fn word_start(source: &str, offset: usize) -> usize {
+    trailing_identifier(&source[..offset])
+        // These are whole, and say what follows them.
+        .filter(|word| !matches!(*word, "is" | "spawn"))
+        .map_or(offset, |word| offset - word.len())
+}
+
+pub(crate) fn plain_item(label: String, kind: CompletionKind) -> CompletionItem {
+    CompletionItem {
+        label,
+        kind,
+        detail: None,
+        documentation: None,
+        insert_text: None,
+        insert_text_is_snippet: false,
+        sort_text: None,
+    }
+}
+
+/// Whether this file declares or imports `label`.
+fn named_here(parsed: &hew_parser::ParseResult, label: &str) -> bool {
+    let head = label.split('.').next().unwrap_or(label);
+    imports_name(parsed, head)
+        || parsed.program.items.iter().any(|(item, _)| {
+            !matches!(item, Item::Import(_))
+                && item_name_and_kind(item).is_some_and(|(name, _)| name == head)
+        })
+}
+
+/// Whether one of this file's imports binds `name`.
+#[must_use]
+pub fn imports_name(parsed: &hew_parser::ParseResult, name: &str) -> bool {
+    parsed.program.items.iter().any(|(item, _)| {
+        let Item::Import(import) = item else {
+            return false;
+        };
+        import
+            .module_binding()
+            .is_some_and(|binding| binding.name.as_str() == name)
+            || import.spec.as_ref().is_some_and(|spec| {
+                spec.items()
+                    .any(|item| item.alias.unwrap_or(item.name).name.as_str() == name)
+            })
+    })
+}
+
+/// The modules the file's imports name.
+fn imported_modules(tc: &TypeCheckOutput) -> Vec<CompletionItem> {
+    let scope = viewed_import_scope(tc);
+    let mut names: Vec<_> = tc
+        .module_import_bindings
+        .keys()
+        .filter(|(module, file, binding)| {
+            (module.as_deref(), *file) == scope && is_source_identifier(binding)
+        })
+        .map(|(_, _, binding)| binding.clone())
+        .collect();
+    names.sort();
+    names
+        .into_iter()
+        .map(|name| plain_item(name, CompletionKind::Module))
+        .collect()
+}
+
+/// What can start a type: the types in scope and the modules that hold more.
+fn type_completions(tc: &TypeCheckOutput, parsed: &hew_parser::ParseResult) -> Vec<CompletionItem> {
+    let mut items: Vec<_> = tc
+        .type_defs
+        .keys()
+        .filter(|id| visible_from_root(tc, id.declaration()))
+        .flat_map(|id| visible_type_labels(tc, tc.defs.path(id.declaration())))
+        .map(|label| plain_item(label, CompletionKind::Type))
+        .chain(imported_modules(tc))
+        .chain(
+            hew_types::ty::PRIMITIVE_ALIASES
+                .iter()
+                .map(|(name, _)| *name)
+                .filter(|name| is_source_identifier(name))
+                .chain(["Vec", "HashMap", "HashSet", "Option", "Result"])
+                .map(|name| plain_item(name.to_string(), CompletionKind::Type)),
+        )
+        .collect();
+    for item in &mut items {
+        let rank = if named_here(parsed, &item.label) {
+            1
+        } else {
+            2
+        };
+        item.sort_text = Some(format!("{rank}_{}", item.label));
+    }
+    items.sort_by(|a, b| a.sort_text.cmp(&b.sort_text));
+    items.dedup_by(|a, b| a.label == b.label);
     items
 }
 
@@ -357,7 +539,7 @@ fn match_arm_variants(
     let ty = tc
         .expr_types
         .get(&hew_types::check::SpanKey::in_module(span, 0))?;
-    enum_variants(&lookup_type_def_for_receiver(tc, ty)?)
+    variants_of(tc, ty)
 }
 
 /// If the cursor is right after a `.`, find the receiver type and offer its methods/fields.
@@ -376,9 +558,18 @@ fn try_dot_completions(
         return None;
     }
     let receiver_end = dot_pos - 1;
+    if source[..receiver_end].ends_with('.') {
+        // `0..end` is a range.
+        return None;
+    }
     let tc = type_output?;
-    if let Some(variants) = match_arm_variants(source, parse_result, tc, receiver_end) {
-        return Some(variants);
+    if starts_a_value(source, receiver_end) {
+        // Nothing else can follow this dot, even where no enum is known.
+        return Some(
+            match_arm_variants(source, parse_result, tc, receiver_end)
+                .or_else(|| expected_variants(source, parse_result, tc, receiver_end))
+                .unwrap_or_default(),
+        );
     }
     let receiver =
         find_receiver(tc, receiver_end).filter(|(_, ty)| !matches!(ty, hew_types::Ty::Error));
@@ -390,6 +581,15 @@ fn try_dot_completions(
             .or_else(|| type_member_completions(source, receiver_end, tc));
     };
 
+    Some(receiver_members(tc, receiver, receiver_ty))
+}
+
+/// The fields and methods of the value a dot follows.
+fn receiver_members(
+    tc: &TypeCheckOutput,
+    receiver: &hew_types::check::SpanKey,
+    receiver_ty: &hew_types::Ty,
+) -> Vec<CompletionItem> {
     let mut items = Vec::new();
     let recovery = hew_types::actor_delivery::recovery_methods(receiver_ty);
     let written = written_recovery_call(tc, receiver);
@@ -427,7 +627,7 @@ fn try_dot_completions(
     // Messages, requests and views are sealed: source reads none of their
     // fields. A SendFailure still exposes reason and message.
     if hew_types::actor_delivery::sealed_fields(receiver_ty).is_some() {
-        return Some(items);
+        return items;
     }
     if let Some(type_def) = lookup_type_def_for_receiver(tc, receiver_ty) {
         let nominal = receiver_ty
@@ -475,7 +675,7 @@ fn try_dot_completions(
     items.sort_by(|a, b| a.label.cmp(&b.label));
     let mut seen = HashSet::new();
     items.retain(|item| seen.insert(item.label.clone()));
-    Some(items)
+    items
 }
 
 /// Completions after `<module binding>.` — the members of the module that
@@ -675,7 +875,7 @@ fn type_member_completions(
 }
 
 /// Resolve a type head in the viewed file using the checker's lexical import bindings.
-fn type_head_at<'a>(
+pub(crate) fn type_head_at<'a>(
     source: &'a str,
     tc: &TypeCheckOutput,
 ) -> Option<(&'a str, Option<hew_types::NominalId>, bool)> {
@@ -732,7 +932,7 @@ fn is_source_identifier(name: &str) -> bool {
 }
 
 /// The identifier ending at the end of `text`, if any.
-fn trailing_identifier(text: &str) -> Option<&str> {
+pub(crate) fn trailing_identifier(text: &str) -> Option<&str> {
     let bytes = text.as_bytes();
     let end = bytes.len();
     let mut start = end;
@@ -747,12 +947,16 @@ fn trailing_identifier(text: &str) -> Option<&str> {
     (start < end).then(|| &text[start..end])
 }
 
-fn try_struct_init_completions(
+/// The record type whose literal `offset` is in, with the literal's `{`.
+pub(crate) fn record_literal(
     source: &str,
-    parsed: &hew_parser::ParseResult,
-    type_output: Option<&TypeCheckOutput>,
+    tc: &TypeCheckOutput,
     offset: usize,
-) -> Option<Vec<CompletionItem>> {
+) -> Option<(
+    usize,
+    hew_types::check::TypeDef,
+    Option<hew_types::NominalId>,
+)> {
     let bytes = source.as_bytes();
     let mut pos = offset;
     let mut brace_depth = 0_i32;
@@ -775,7 +979,6 @@ fn try_struct_init_completions(
         return None;
     }
 
-    let tc = type_output?;
     let checked = crate::identity::resolution_at(tc, 0, type_end.saturating_sub(1))
         .filter(|(span, _)| span.start >= type_end.saturating_sub(type_name.len()));
     let (type_def, nominal) = match checked {
@@ -791,9 +994,17 @@ fn try_struct_init_completions(
             )
         }
     };
-    if type_def.fields.is_empty() {
-        return None;
-    }
+    (!type_def.fields.is_empty()).then_some((brace_pos, type_def, nominal))
+}
+
+fn try_struct_init_completions(
+    source: &str,
+    parsed: &hew_parser::ParseResult,
+    type_output: Option<&TypeCheckOutput>,
+    offset: usize,
+) -> Option<Vec<CompletionItem>> {
+    let tc = type_output?;
+    let (brace_pos, type_def, nominal) = record_literal(source, tc, offset)?;
 
     // Use parsed labels, so nested literals, strings and comments cannot
     // supply a field of this record. Keep the label being edited available.
@@ -874,7 +1085,7 @@ fn try_enum_variant_completions(
     enum_variants(&type_def)
 }
 
-fn enum_variants(type_def: &hew_types::check::TypeDef) -> Option<Vec<CompletionItem>> {
+pub(crate) fn enum_variants(type_def: &hew_types::check::TypeDef) -> Option<Vec<CompletionItem>> {
     if type_def.kind != TypeDefKind::Enum {
         return None;
     }
@@ -1163,7 +1374,7 @@ fn collect_machine_locals(
     }
 }
 
-fn span_contains_offset(span: &Span, offset: usize) -> bool {
+pub(crate) fn span_contains_offset(span: &Span, offset: usize) -> bool {
     span.is_empty() || (span.start <= offset && offset <= span.end)
 }
 
@@ -1664,7 +1875,7 @@ pub fn keyword_snippets() -> Vec<CompletionItem> {
             documentation: None,
             insert_text: Some(snippet.to_string()),
             insert_text_is_snippet: true,
-            sort_text: Some(format!("0_{label}")),
+            sort_text: Some(format!("5_{label}")),
         })
         .collect()
 }
@@ -1692,6 +1903,34 @@ fn add_source_items(
     }
 }
 
+/// The names a file exports, for an import that selects some of them.
+#[must_use]
+pub fn public_items(parsed: &hew_parser::ParseResult) -> Vec<CompletionItem> {
+    parsed
+        .program
+        .items
+        .iter()
+        .filter(|(item, _)| match item {
+            Item::Function(item) => item.visibility.is_pub(),
+            Item::Actor(item) => item.visibility.is_pub(),
+            Item::Supervisor(item) => item.visibility.is_pub(),
+            Item::Trait(item) => item.visibility.is_pub(),
+            Item::Const(item) => item.visibility.is_pub(),
+            Item::TypeDecl(item) => item.visibility.is_pub(),
+            Item::TypeAlias(item) => item.visibility.is_pub(),
+            Item::Machine(item) => item.visibility.is_pub(),
+            Item::Record(item) => item.visibility.is_pub(),
+            Item::Macro(_)
+            | Item::MacroCall(_)
+            | Item::Import(_)
+            | Item::Impl(_)
+            | Item::ExternBlock(_) => false,
+        })
+        .filter_map(|(item, _)| item_name_and_kind(item))
+        .map(|(name, kind)| plain_item(name, kind))
+        .collect()
+}
+
 fn item_name_and_kind(item: &Item) -> Option<(String, CompletionKind)> {
     let info = crate::ast_visit::top_level_item_info(item)?;
     if matches!(item, Item::Actor(a) if a.is_interface) {
@@ -1713,6 +1952,26 @@ fn item_name_and_kind(item: &Item) -> Option<(String, CompletionKind)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_word_in_a_comment_or_a_string_is_not_code() {
+        for (marked, code) in [
+            ("fn main() { | }", true),
+            ("fn main() { spawn| }", true),
+            ("fn main() { let s = f\"a {|} b\"; }", true),
+            ("fn main() { let s = f\"a {x.|} b\"; }", true),
+            ("fn main() { let s = f\"a | {x} b\"; }", false),
+            ("fn main() { let s = f\"a {x.|\n}", true),
+            ("fn main() { let s = \"a | b\"; }", false),
+            ("fn main() { // a | b\n}", false),
+            ("/// a |\nfn main() {}", false),
+            ("fn main() { /* a | b */ }", false),
+        ] {
+            let offset = marked.find('|').unwrap();
+            let source = marked.replacen('|', "", 1);
+            assert_eq!(super::reads_code_at(&source, offset), code, "{marked}");
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -3012,5 +3271,89 @@ fn main() { /*cursor*/ }";
                 let _ = complete(source, &pr, Some(&tc), offset);
             }
         }
+    }
+
+    /// The labels offered at `|` in `source`, in the order an editor lists them.
+    fn offered(source: &str) -> Vec<String> {
+        let at = source.find('|').expect("the source has a cursor");
+        let text = source.replacen('|', "", 1);
+        let parsed = hew_parser::parse(&text);
+        let output =
+            hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]))
+                .check_program(&parsed.program);
+        let mut items = complete(&text, &parsed, Some(&output), at);
+        items.sort_by_key(|item| item.sort_text.clone().unwrap_or_else(|| item.label.clone()));
+        items.into_iter().map(|item| item.label).collect()
+    }
+
+    const PAINT: &str = "enum Shade { Dark; Light(i64); }
+type Wall { shade: Shade; width: i64; }
+fn paint(shade: Shade, coats: i64) {}
+";
+
+    #[test]
+    fn a_half_typed_member_gets_the_members_of_what_precedes_the_dot() {
+        let source = format!("{PAINT}fn show(wall: Wall) {{ let w = wall.wi|; }}");
+        assert_eq!(offered(&source), ["shade", "width"]);
+        let source = format!("{PAINT}fn show() {{ let s = Shade.Da|; }}");
+        assert_eq!(offered(&source), ["Dark", "Light"]);
+    }
+
+    #[test]
+    fn a_leading_dot_gets_the_variants_of_the_expected_enum() {
+        for body in [
+            "paint(.|)",
+            "paint(coats: 1, shade: .|)",
+            "let shade: Shade = .Li|;",
+            "let wall = Wall { shade: .|, width: 1 };",
+            "let same = wall.shade == .Da|;",
+            "return .|;",
+        ] {
+            let source = format!("{PAINT}fn show(wall: Wall) -> Shade {{ {body} }}");
+            assert_eq!(offered(&source), ["Dark", "Light"], "{body}");
+        }
+        let source = "fn find() -> Option<i64> { return .|; }";
+        assert_eq!(offered(source), ["None", "Some"]);
+        // No enum is expected, and nothing else can follow the dot.
+        assert_eq!(offered("fn main() { let x = .|; }"), [""; 0]);
+    }
+
+    #[test]
+    fn a_type_position_offers_types_alone() {
+        for source in [
+            "fn show(wall: |) {}",
+            "fn show<T>(count: i64, wall: Wa|) {}",
+            "fn show() -> | {}",
+            "type House { front: | }",
+            "fn show() { let wall: |; }",
+        ] {
+            let labels = offered(&format!("{PAINT}{source}"));
+            let named = labels
+                .iter()
+                .take(3)
+                .filter(|label| ["Shade", "Wall"].contains(&label.as_str()));
+            assert_eq!(named.count(), 2, "{source}: {labels:?}");
+            assert!(labels.iter().any(|label| label == "i64"), "{source}");
+            assert!(
+                !labels
+                    .iter()
+                    .any(|label| label == "paint" || label == "for"),
+                "{source}"
+            );
+        }
+        let value = offered(&format!("{PAINT}fn show() {{ paint(coats: |) }}"));
+        assert!(value.iter().any(|label| label == "paint"));
+    }
+
+    #[test]
+    fn names_nearest_the_cursor_come_first() {
+        let labels = offered(&format!("{PAINT}fn show(wall: Wall) {{ let tone = 1; | }}"));
+        assert_eq!(
+            labels[..6],
+            ["tone", "wall", "Shade", "Wall", "paint", "show"],
+            "{labels:?}"
+        );
+        let place = |label: &str| labels.iter().position(|found| found == label).unwrap();
+        assert!(place("show") < place("println") && place("println") < place("for"));
     }
 }

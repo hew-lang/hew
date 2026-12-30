@@ -469,6 +469,70 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
             })
     }
 
+    /// Report a variant written without the payload its declaration asks for,
+    /// or with one it does not have, and show the form to write.
+    pub(in crate::check) fn report_variant_form(
+        &mut self,
+        owner: &str,
+        name: &str,
+        variant: &VariantDef,
+        span: &Span,
+    ) {
+        let path = format!("{}.{name}", crate::error::source_path(owner));
+        let (form, help) = match variant {
+            VariantDef::Unit => (
+                "takes no arguments".to_owned(),
+                format!("write `{path}` on its own"),
+            ),
+            VariantDef::Tuple(types) => {
+                let shown = |ty: &Ty| format!("`{}`", ty.user_facing());
+                let help = if let [only] = types.as_slice() {
+                    let only = self.subst.resolve(only);
+                    // A type the program has not chosen yet says nothing.
+                    let unknown = matches!(
+                        only,
+                        Ty::Named {
+                            head: crate::TypeHead::Param(_),
+                            ..
+                        }
+                    ) || only.has_inference_var()
+                        || only.contains_error();
+                    if unknown {
+                        format!("write `{path}(value)`")
+                    } else {
+                        format!(
+                            "write `{path}(value)`, with a value of type {}",
+                            shown(&only)
+                        )
+                    }
+                } else {
+                    let values: Vec<_> = (1..=types.len()).map(|n| format!("value{n}")).collect();
+                    let types: Vec<_> = types.iter().map(shown).collect();
+                    format!(
+                        "write `{path}({})`, with values of types {}",
+                        values.join(", "),
+                        types.join(", ")
+                    )
+                };
+                let count = crate::error::count_of(types.len(), "argument");
+                (format!("requires {count} in parentheses"), help)
+            }
+            VariantDef::Struct(fields) => {
+                let fields: Vec<_> = fields.iter().map(|(f, _)| format!("{f}: ..")).collect();
+                (
+                    "requires named fields in braces".to_owned(),
+                    format!("write `{path} {{ {} }}`", fields.join(", ")),
+                )
+            }
+        };
+        self.report_error_with_suggestions(
+            TypeErrorKind::PathKindMismatch,
+            span,
+            format!("variant `{path}` {form}"),
+            vec![help],
+        );
+    }
+
     /// Look up an identifier as a unit enum variant or qualified variant name.
     #[allow(
         clippy::too_many_lines,
@@ -516,7 +580,7 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
                     });
                 if let Some((owner, td)) = owner.and_then(|id| Some((id, self.type_defs.get(&id)?)))
                 {
-                    if let Some(_variant) = td.variants.get(variant_name) {
+                    if let Some(variant) = td.variants.get(variant_name).cloned() {
                         if Self::variant_is_source_unit(
                             td,
                             name.rsplit("::").next().unwrap_or(name),
@@ -533,6 +597,9 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
                             // `Named { B, [?] }`.
                             let ty = self.instantiated_unit_variant_ty(owner, td);
                             found = Some(ty);
+                        } else {
+                            self.report_variant_form(type_prefix, variant_name, &variant, span);
+                            return Ty::Error;
                         }
                     }
                 }
@@ -619,6 +686,13 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
                 if self.report_private_file_import(ident, span, visibility::BareUse::Value) {
                     return Ty::Error;
                 }
+                let closed = self
+                    .effect_graph
+                    .current_body
+                    .clone()
+                    .and_then(|body| self.diagnostic_sites.closed_bindings.get(&(body, ident)))
+                    .filter(|definition| definition.end <= span.start)
+                    .cloned();
                 let local_names: Vec<&str> = self.env.all_names().map(Symbol::as_str).collect();
                 let similar = crate::error::find_similar(
                     name,
@@ -659,6 +733,13 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
                     if help.is_empty() { similar } else { Vec::new() },
                     help,
                 );
+                if let (Some(definition), Some(error)) = (closed, self.errors.last_mut()) {
+                    error.notes.push((
+                        definition,
+                        format!("this `{name}` belongs to a scope that has ended"),
+                        self.current_module.clone(),
+                    ));
+                }
             }
             Ty::Error
         }
@@ -797,6 +878,24 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
         let Ty::Named { head, .. } = self.subst.resolve(expected) else {
             return;
         };
+        // `Option` and `Result` belong to the compiler and declare no variants.
+        if let Some(builtin) = head.builtin().and_then(crate::BuiltinType::generic_enum) {
+            let index = builtin
+                .variants
+                .iter()
+                .position(|variant| variant.name == name.as_str());
+            if let (Some(index), Some(site)) = (index, self.scope_site()) {
+                self.scopes.record_resolution(
+                    site,
+                    span,
+                    super::super::scope::Resolution::Variant(
+                        head,
+                        u32::try_from(index).expect("builtin variant index fits u32"),
+                    ),
+                );
+            }
+            return;
+        }
         let Some(owner) = head.declaration(&self.defs) else {
             return;
         };

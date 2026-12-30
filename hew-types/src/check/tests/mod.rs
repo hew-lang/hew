@@ -31,6 +31,7 @@ mod constants;
 mod control_flow;
 mod encoding_values;
 mod entry_exit;
+mod everyday;
 mod exhaustiveness;
 mod extern_fn;
 mod genblocks;

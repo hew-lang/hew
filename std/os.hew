@@ -299,6 +299,9 @@ pub fn shutdown_signal() -> stream.Stream<()> {
 /// Wait until the program closes admission. Every observer wakes when a
 /// signal or `shutdown()` requests Close. Later calls return immediately. This call can be used in
 /// `select` and leaves the default signal handling active.
+///
+/// A stop does not end a `main` that has called it: `main` can still call its
+/// actors, for example to save, until it returns.
 pub fn wait_for_shutdown() {
     unsafe {
         hew_wait_for_shutdown()

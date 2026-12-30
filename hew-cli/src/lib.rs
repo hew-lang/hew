@@ -60,6 +60,7 @@ mod members;
 mod native_link;
 mod node;
 mod observe;
+mod owned_temp;
 mod package;
 mod platform;
 mod playground;
@@ -68,6 +69,7 @@ mod query;
 mod reload;
 mod router;
 mod run_temp;
+mod shared_std;
 mod side_module;
 #[cfg(unix)]
 mod signal;
@@ -329,7 +331,8 @@ fn lower_file_observed(
     DiagChannel,
 > {
     let input = input_path.display().to_string();
-    let fopts = compile::frontend_options(target, options);
+    let mut fopts = compile::frontend_options(target, options);
+    shared_std::reuse(&mut fopts);
     let state = hew_compile::run_file_frontend_to_typecheck(&input, &fopts).map_err(|failure| {
         observe(None, failure.inputs);
         let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
@@ -817,7 +820,10 @@ fn link_native_objects_with_hew_lib_and_extra(
         extra_libs,
         false,
         hew_lib,
-        &crate::link::LinkOptions::default(),
+        &crate::link::LinkOptions {
+            temporary: true,
+            ..Default::default()
+        },
     )
     .map_err(|e| failure::report_channel(&e))
 }
@@ -1725,7 +1731,10 @@ fn emit_and_link(
             false,
             &native.libraries(&[]),
             None,
-            &crate::link::LinkOptions::default(),
+            &link::LinkOptions {
+                runtime: a.link,
+                ..Default::default()
+            },
         )?;
         if a.format != args::OutputFormat::Json {
             hew_compile::outln!("native: {}", bin_path.display());
@@ -1733,7 +1742,7 @@ fn emit_and_link(
     }
     if artefacts.wasm_obj_path.is_some() {
         let module_path = target.executable_path(emit_dir, module_name);
-        link_wasm_module_for_target(&artefacts, &module_path, target, link::RuntimeLink::Static)?;
+        link_wasm_module_for_target(&artefacts, &module_path, target, a.link)?;
         if a.format != args::OutputFormat::Json {
             hew_compile::outln!("wasm:   {}", module_path.display());
         }
@@ -1759,6 +1768,13 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
             return failure::report(&Failure::new(Kind::Usage, error));
         }
     };
+    let link = link::LinkOptions {
+        runtime: a.link,
+        ..Default::default()
+    };
+    if let Err(error) = link::validate_link_options(&target, &link) {
+        return failure::report(&Failure::new(Kind::Usage, error));
+    }
     let options = a.to_compile_options();
     let (pipeline, inputs, sources) =
         match lower_file_to_physical_for_target(&a.input, &target, &options) {
@@ -2026,6 +2042,8 @@ fn compile_temp_artifact(
             failure::exit(Kind::Usage, e);
         }
     };
+    let mut options = options.clone();
+    options.link.temporary = true;
     match compile_build_binary(
         Path::new(input),
         artifact.path(),
@@ -2038,7 +2056,7 @@ fn compile_temp_artifact(
         }),
         false,
         extra_libs,
-        options,
+        &options,
     ) {
         Ok(prerequisites) => {
             artifact.prerequisites = prerequisites;
@@ -2533,7 +2551,8 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
             return 2;
         }
     };
-    let frontend_options = compile::frontend_options(&target, &options);
+    let mut frontend_options = compile::frontend_options(&target, &options);
+    shared_std::reuse(&mut frontend_options);
 
     let sources = match CheckSources::select(a, &resolved) {
         Ok(sources) => sources,
@@ -3504,7 +3523,7 @@ fn cmd_env(args: args::EnvArgs) {
                 "{}",
                 link_args
                     .iter()
-                    .map(|arg| hew_pkg::cli::shell_word(arg))
+                    .map(|arg| hew_pkg::cli::portable_shell_word(arg))
                     .collect::<Vec<_>>()
                     .join(" ")
             ),

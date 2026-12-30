@@ -107,7 +107,7 @@ pub fn document_highlights(
             .filter_map(|(module, span)| (module == 0).then_some(span)),
     );
     if let Some(target) = identity::declaration_target(output, resolution) {
-        if target.occurrence.module() == output.defs.root_module() {
+        if target.occurrence.module() == output.viewed_source() {
             if let Some(span) = identity::declaration_name_span(source, parsed, &target) {
                 spans.push(span);
             }

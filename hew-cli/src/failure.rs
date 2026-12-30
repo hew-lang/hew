@@ -39,6 +39,9 @@ pub(crate) fn exit_with(failure: &Failure) -> ! {
     if diagnostic_json::json_output_active() && !hew_compile::command::contained() {
         diagnostic_json::flush_json_diagnostics();
     }
+    if !hew_compile::command::contained() {
+        crate::owned_temp::remove_for_exit();
+    }
     hew_compile::command::exit(code)
 }
 

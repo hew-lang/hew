@@ -26,6 +26,77 @@ use crate::stdlib::{STD_NET_CONNECTION, STD_NET_LISTENER};
 use crate::BuiltinType;
 
 impl Checker {
+    /// Tie a failed lookup to this parameter's declaration. Never choose
+    /// between unrelated traits that happen to declare the same method.
+    pub(super) fn advise_method_bound(
+        &mut self,
+        ty: &Ty,
+        method: &str,
+        spellings: &[String],
+        help: &mut Vec<String>,
+    ) -> bool {
+        let Ty::Named {
+            head: crate::TypeHead::Param(parameter),
+            ..
+        } = ty
+        else {
+            return false;
+        };
+        let Some(file) = self.current_declaration_module() else {
+            return false;
+        };
+        let names = self
+            .scopes
+            .visible_names(file, |binding| matches!(binding, scope::Binding::Trait(_)));
+        let mut traits = Vec::new();
+        for name in names {
+            let Some(scope::Resolution::Def(id)) =
+                self.scopes.lookup_type_path(file, &[name.as_str()])
+            else {
+                continue;
+            };
+            let Some(info) = self.trait_info(id) else {
+                continue;
+            };
+            for item in &info.methods {
+                let declared = item.name.name.as_str();
+                if declared == method {
+                    traits.push(name);
+                } else if spellings.iter().any(|candidate| candidate == declared)
+                    && self
+                        .active_bounds_of(parameter.id)
+                        .iter()
+                        .any(|bound| bound.trait_id == id)
+                {
+                    help.push(format!("trait `{name}` declares `{declared}`"));
+                }
+            }
+        }
+        if traits.is_empty() {
+            return false;
+        }
+        let candidates = traits
+            .iter()
+            .map(|name| format!("`{}: {name}`", parameter.spelling))
+            .collect::<Vec<_>>()
+            .join(" or ");
+        let advice = format!("for `{method}`, consider the bound {candidates}");
+        if let Some((module, span)) = self.diagnostic_sites.unknown_bounds.get(&parameter.id) {
+            if let Some(error) = self.errors.iter_mut().find(|e| {
+                e.kind == TypeErrorKind::UndefinedType
+                    && e.source_module == *module
+                    && e.span == *span
+            }) {
+                if !error.suggestions.contains(&advice) {
+                    error.suggestions.push(advice);
+                }
+                return true;
+            }
+        }
+        help.push(advice);
+        false
+    }
+
     pub(in crate::check) fn lookup_named_method_sig(
         &mut self,
         head: crate::TypeHead,

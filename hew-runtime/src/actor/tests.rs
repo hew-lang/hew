@@ -8174,12 +8174,18 @@ fn held_pointer_send_keeps_a_crashing_supervised_child_until_its_wake() {
             Ok(FreeProgress::Finalizing),
             "the free must finish once the sender has returned"
         );
-        // The replacement fills the role the crashed child left.
+        // The replacement fills the role the crashed child left. It can be
+        // allocated where that child was, so only its id tells them apart.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            let now = crate::supervisor::hew_supervisor_child_get(sup, 0);
-            if !now.handle.is_null() && now.handle != child {
+            let now = crate::supervisor::hew_supervisor_child_get(sup, 0).handle;
+            if !now.is_null() && (*now).id != child_id {
                 break;
             }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the supervisor must replace the crashed child"
+            );
             std::thread::yield_now();
         }
         drop(free_hook);

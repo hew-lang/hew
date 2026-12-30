@@ -56,6 +56,15 @@ pub fn unimported_std_module(name: &str) -> Option<&'static str> {
         .map(|(_, path)| *path)
 }
 
+/// A declaration path as source writes it: dots between its parts, and no
+/// module for a name the prelude supplies.
+#[must_use]
+pub fn source_path(path: &str) -> String {
+    path.strip_prefix("std.builtins.")
+        .unwrap_or(path)
+        .replace("::", ".")
+}
+
 /// `n` followed by `noun`, pluralized in English: `1 argument`, `2 arguments`.
 #[must_use]
 pub fn count_of(n: usize, noun: &str) -> String {

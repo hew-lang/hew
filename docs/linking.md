@@ -163,6 +163,13 @@ rebuild dynamically linked programs after upgrading Hew. Removing a Hew
 installation removes its runtime, and the programs that load it stop
 starting; their statically linked builds are unaffected.
 
+### Temporary programs
+
+`hew run`, `hew test` and `hew eval` build a program, run it and delete it.
+They load the shared runtime beside the compiler, which saves copying it into
+each program. They link statically where there is no shared runtime, for `-g`
+builds, and for programs with native libraries.
+
 ### Native packages and C libraries
 
 Packages with `[native]` code link the same way in both modes. Their

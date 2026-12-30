@@ -429,6 +429,7 @@ unsafe extern "C" fn wait(state: *mut HewCoroState, frame: usize, returns_to: us
     } else {
         crate::turn_wait::mark_waiting(Some(Arc::clone(&signal)));
         wake_if_ended(&signal);
+        let _blocks = crate::program_end::MainBlocks::begin();
         if crate::driver::active() {
             drive_until(&signal);
         } else {

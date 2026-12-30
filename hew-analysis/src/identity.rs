@@ -370,30 +370,49 @@ pub fn parameter_name_span(
         })
 }
 
+/// Every parameter that the callables of this file declare.
+pub(crate) fn parameters(parsed: &ParseResult) -> Vec<&Param> {
+    fn methods(methods: &[FnDecl]) -> Vec<&Param> {
+        methods.iter().flat_map(|method| &method.params).collect()
+    }
+    parsed
+        .program
+        .items
+        .iter()
+        .flat_map(|(item, _)| match item {
+            Item::Function(decl) => decl.params.iter().collect(),
+            Item::ExternBlock(block) => block
+                .functions
+                .iter()
+                .flat_map(|decl| &decl.params)
+                .collect(),
+            Item::Impl(decl) => methods(&decl.methods),
+            Item::Actor(decl) => methods(&decl.methods)
+                .into_iter()
+                .chain(decl.receive_fns.iter().flat_map(|decl| &decl.params))
+                .chain(decl.init.iter().flat_map(|init| &init.params))
+                .collect(),
+            Item::Supervisor(decl) => decl.params.iter().collect(),
+            Item::Trait(decl) => decl
+                .items
+                .iter()
+                .filter_map(|part| match part {
+                    TraitItem::Method(method) => Some(&method.params),
+                    TraitItem::AssociatedType { .. } => None,
+                })
+                .flatten()
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
 /// Whether `span` is the name of a parameter that a call can label.
 #[must_use]
 pub fn is_callable_parameter(parsed: &ParseResult, span: OffsetSpan) -> bool {
-    let declares = |params: &[Param]| {
-        params
-            .iter()
-            .any(|param| param.name_span.start == span.start && param.name_span.end == span.end)
-    };
-    parsed.program.items.iter().any(|(item, _)| match item {
-        Item::Function(decl) => declares(&decl.params),
-        Item::ExternBlock(block) => block.functions.iter().any(|decl| declares(&decl.params)),
-        Item::Impl(decl) => decl.methods.iter().any(|method| declares(&method.params)),
-        Item::Actor(decl) => {
-            decl.methods.iter().any(|method| declares(&method.params))
-                || decl.receive_fns.iter().any(|decl| declares(&decl.params))
-                || decl.init.iter().any(|init| declares(&init.params))
-        }
-        Item::Supervisor(decl) => declares(&decl.params),
-        Item::Trait(decl) => decl
-            .items
-            .iter()
-            .any(|part| matches!(part, TraitItem::Method(method) if declares(&method.params))),
-        _ => false,
-    })
+    parameters(parsed)
+        .iter()
+        .any(|param| param.name_span.start == span.start && param.name_span.end == span.end)
 }
 
 /// Whether `span` names a parameter that constructs an actor or a supervisor.
@@ -470,7 +489,7 @@ pub fn field_declaration_at(
             let Some(target) = declaration_target(output, resolution) else {
                 continue;
             };
-            if target.source.is_some() && target.occurrence.module() != output.defs.root_module() {
+            if target.source.is_some() && target.occurrence.module() != output.viewed_source() {
                 continue;
             }
             let Some(span) = declaration_name_span(source, parsed, &target) else {
@@ -499,7 +518,7 @@ pub fn declaration_at(
     let named = |id: &DefId| output.defs.name(*id).as_str() == word;
     let declared = |id: DefId, resolution: Resolution| {
         let target = declaration_target(output, resolution)?;
-        if target.occurrence.module() != output.defs.root_module() {
+        if target.occurrence.module() != output.viewed_source() {
             return None;
         }
         let span = declaration_name_span(source, parsed, &target)?;
@@ -752,19 +771,9 @@ pub fn declaration_name_span(
     find_identifier(source, range, &target.name)
 }
 
+/// The first `name` token in `range`. Comments and strings hold no such token.
 fn find_identifier(source: &str, range: std::ops::Range<usize>, name: &str) -> Option<OffsetSpan> {
-    let text = source.get(range.clone())?;
-    for (offset, _) in text.match_indices(name) {
-        let start = range.start + offset;
-        let end = start + name.len();
-        let identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
-        if !source[..start].chars().next_back().is_some_and(identifier)
-            && !source[end..].chars().next().is_some_and(identifier)
-        {
-            return Some(OffsetSpan { start, end });
-        }
-    }
-    None
+    identifiers(source, range, name).next()
 }
 
 fn find_last_identifier(
@@ -772,13 +781,22 @@ fn find_last_identifier(
     range: std::ops::Range<usize>,
     name: &str,
 ) -> Option<OffsetSpan> {
-    let text = source.get(range.clone())?;
-    text.match_indices(name)
-        .filter_map(|(offset, _)| {
-            let start = range.start + offset;
-            find_identifier(source, start..start + name.len(), name)
+    identifiers(source, range, name).last()
+}
+
+fn identifiers<'a>(
+    source: &'a str,
+    range: std::ops::Range<usize>,
+    name: &'a str,
+) -> impl Iterator<Item = OffsetSpan> + 'a {
+    let start = range.start;
+    let text = source.get(range).unwrap_or_default();
+    hew_lexer::Lexer::new(text)
+        .filter(move |(_, span)| text.get(span.start..span.end) == Some(name))
+        .map(move |(_, span)| OffsetSpan {
+            start: start + span.start,
+            end: start + span.end,
         })
-        .last()
 }
 
 fn span_of(key: &SpanKey) -> OffsetSpan {

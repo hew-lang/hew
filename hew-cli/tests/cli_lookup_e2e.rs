@@ -206,6 +206,17 @@ pub fn double(n: i64) -> i64 { n * 2 }
 pub fn idle() -> i64 { 0 }
 ";
 
+#[test]
+fn references_to_a_trait_method_include_what_implements_it() {
+    let project = Project::new();
+    project.write("counter.hew", COUNTER);
+    let answer = project.json(&["query", "refs", &project.at("counter.hew", "show", 0)]);
+    // The third match is the start of `shown`.
+    let every = [0, 1, 3].map(|nth| project.at("counter.hew", "show", nth));
+    assert_eq!(places(&answer["references"]), every, "{answer}");
+    assert_eq!(answer["unresolved"], json!([]), "{answer}");
+}
+
 const COUNTER_USES: &str = "\
 import app.counter;
 

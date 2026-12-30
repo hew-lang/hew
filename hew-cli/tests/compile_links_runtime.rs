@@ -178,11 +178,15 @@ fn compile_native_link_produces_runnable_binary() {
             panic!("hew tool compile stdout did not contain a `native:` line:\n{stdout}")
         });
 
-    // Verify the binary exists and runs to completion. The arith fixture
-    // computes `3 + 4 = 7` and returns it as the exit code.
     assert!(
-        std::path::Path::new(binary_path).exists(),
-        "binary not found at {binary_path}"
+        !stdout.lines().any(|line| line.starts_with("wasm:")),
+        "{stdout}"
+    );
+    // The reported file must carry the host suffix, including .exe on Windows.
+    assert_eq!(
+        std::path::Path::new(binary_path).file_name(),
+        hew_testutil::compiled_binary_path(emit_dir.path(), "01-arith").file_name(),
+        "{stdout}"
     );
 
     let run_output = Command::new(binary_path)
@@ -197,35 +201,6 @@ fn compile_native_link_produces_runnable_binary() {
         "compiled binary exited with unexpected code; expected 7 (3+4)\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&run_output.stdout),
         String::from_utf8_lossy(&run_output.stderr),
-    );
-}
-
-/// The linked binary carries the host's executable extension.
-///
-/// `hew build` names its output through `TargetSpec::executable_suffix`;
-/// `hew tool compile` used the bare module stem, so on Windows it produced (and
-/// reported) an extensionless file that the shell does not treat as a program.
-#[test]
-fn compiled_binary_carries_the_host_executable_extension() {
-    require_codegen();
-    let (_emit_dir, binary_path) = compile_to_native("fn main() -> i64 { return 0; }\n");
-
-    let file_name = binary_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .expect("compiled binary has a file name");
-    assert_eq!(
-        file_name,
-        hew_testutil::compiled_binary_path(std::path::Path::new(""), "prog")
-            .file_name()
-            .and_then(|name| name.to_str())
-            .expect("expected binary path has a UTF-8 file name"),
-        "the compiled binary must be named like an executable on this host"
-    );
-    assert!(
-        binary_path.exists(),
-        "the reported native path must name the file that was written: {}",
-        binary_path.display()
     );
 }
 

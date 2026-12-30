@@ -153,8 +153,11 @@ fn trimmed_package_paths_are_stable_across_roots() {
             "fn main() { let value: i64 = true; println(value); }\n",
         );
     }
-    let archives = roots.each_ref().map(|root| trimmed_rust_archive(root));
-    assert!(archives[0] == archives[1], "native Rust archive bytes");
+    // Compare identical direct builds across roots. Cargo flag precedence and
+    // the staged package each need only one of those roots.
+    let first = trimmed_rust_archive(&roots[0], true);
+    let second = trimmed_rust_archive(&roots[1], false);
+    assert!(first == second, "native Rust archive bytes");
     for format in [&[][..], &["--format", "json"][..]] {
         let diagnostics: Vec<_> = roots
             .iter()
@@ -410,9 +413,9 @@ fn assert_remapped_debug_source(dir: &Path, roots: &[PathBuf; 2]) {
     );
 }
 
-/// Build the package's Rust crate directly and from staged source, checking
-/// that no archive names a local directory, and return the direct build's.
-fn trimmed_rust_archive(root: &Path) -> Vec<u8> {
+/// Check for local paths and return the direct build's archive. The first
+/// root also exercises the staged source and Cargo flag variants.
+fn trimmed_rust_archive(root: &Path, check_variants: bool) -> Vec<u8> {
     write(
         &root.join("hew.toml"),
         "[package]\nname = \"acme.paths\"\nversion = \"0.1.0\"\nedition = \"2026\"\ninclude = [\"hew.toml\", \"main.hew\", \"native/Cargo.toml\", \"native/Cargo.lock\", \"native/src/**\", \"native/.cargo/**\", \"native/dependency/**\"]\n[native]\ncrate = \"native\"\n",
@@ -502,43 +505,45 @@ fn trimmed_rust_archive(root: &Path) -> Vec<u8> {
         archive
     };
     let archive = assert_trimmed();
-    assert_ok(
-        &build(
-            &["pkg", "native", "build", "--output", "target/paths.tar.zst"],
-            &[],
-        ),
-        "build trimmed native archive from staged source",
-    );
-    assert_trimmed();
-
-    // Target flags suppress build flags, and each environment form overrides
-    // the lower-priority source. Dependencies enforce the same contract.
-    let config = root.join("native/.cargo/config.toml");
-    write(
-        &config,
-        "[build]\nrustc = \"missing-configured-rustc\"\nrustflags = [\"--cfg=hew_native_wrong_flags\"]\n[target.'cfg(all())']\nrustflags = [\"--cfg=hew_native_trim_flags\"]\n",
-    );
-    assert_ok(&build(&build_args, &[]), "preserve target cfg flags");
-    assert_trimmed();
-    write(
-        &config,
-        &format!(
-            "[target.{}]\nrustflags = [\"--cfg=hew_native_wrong_flags\"]\n",
-            identity.host
-        ),
-    );
-    for env in [
-        vec![("RUSTFLAGS", "--cfg=hew_native_trim_flags")],
-        vec![
-            ("RUSTFLAGS", "--cfg=hew_native_wrong_flags"),
-            (
-                "CARGO_ENCODED_RUSTFLAGS",
-                "--cfg\u{1f}hew_native_trim_flags",
+    if check_variants {
+        assert_ok(
+            &build(
+                &["pkg", "native", "build", "--output", "target/paths.tar.zst"],
+                &[],
             ),
-        ],
-    ] {
-        assert_ok(&build(&build_args, &env), "preserve environment flags");
+            "build trimmed native archive from staged source",
+        );
         assert_trimmed();
+
+        // Target flags suppress build flags, and each environment form overrides
+        // the lower-priority source. Dependencies enforce the same contract.
+        let config = root.join("native/.cargo/config.toml");
+        write(
+            &config,
+            "[build]\nrustc = \"missing-configured-rustc\"\nrustflags = [\"--cfg=hew_native_wrong_flags\"]\n[target.'cfg(all())']\nrustflags = [\"--cfg=hew_native_trim_flags\"]\n",
+        );
+        assert_ok(&build(&build_args, &[]), "preserve target cfg flags");
+        assert_trimmed();
+        write(
+            &config,
+            &format!(
+                "[target.{}]\nrustflags = [\"--cfg=hew_native_wrong_flags\"]\n",
+                identity.host
+            ),
+        );
+        for env in [
+            vec![("RUSTFLAGS", "--cfg=hew_native_trim_flags")],
+            vec![
+                ("RUSTFLAGS", "--cfg=hew_native_wrong_flags"),
+                (
+                    "CARGO_ENCODED_RUSTFLAGS",
+                    "--cfg\u{1f}hew_native_trim_flags",
+                ),
+            ],
+        ] {
+            assert_ok(&build(&build_args, &env), "preserve environment flags");
+            assert_trimmed();
+        }
     }
     // Drop this root's Cargo build directory before the second root runs so
     // two full Rust target trees never sit in TMPDIR at once.

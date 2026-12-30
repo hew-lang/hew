@@ -87,7 +87,7 @@ pub(super) fn emit(
             target_triple: Some(&triple),
             opt_level,
             emit_llvm,
-            address_sanitizer: crate::link::address_sanitizer_requested(),
+            sanitizer: crate::link::requested_sanitizer(),
             debug_source: None,
             link_freestanding_wasm: false,
             build_info: None,

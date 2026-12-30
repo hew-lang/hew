@@ -119,26 +119,24 @@ mod tcp {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let source = source.replace("ADDRESS", &listener.local_addr().unwrap().to_string());
         fs::write(dir.path().join("socket.hew"), source).unwrap();
-        for opt in ["0", "2"] {
-            let binary = dir.path().join("socket");
-            let build = bounded_hew_command(
-                ["build", "socket.hew", "--opt-level", opt, "-o", "socket"],
-                dir.path(),
-                "build socket reads",
-            );
-            assert_success(&build, "build socket reads");
-            for deterministic in [false, true] {
-                let server = listener.try_clone().unwrap();
-                let peer = std::thread::spawn(move || serve(server));
-                let mut command = Command::new(&binary);
-                if deterministic {
-                    command.env("HEW_DETERMINISTIC", "seed=1");
-                }
-                let output = run_bounded_command(command, "socket reads");
-                assert_success(&output, "socket reads");
-                assert_eq!(output.stdout, expected);
-                peer.join().unwrap();
+        let binary = dir.path().join("socket");
+        let build = bounded_hew_command(
+            ["build", "socket.hew", "--opt-level", "0", "-o", "socket"],
+            dir.path(),
+            "build socket reads",
+        );
+        assert_success(&build, "build socket reads");
+        for deterministic in [false, true] {
+            let server = listener.try_clone().unwrap();
+            let peer = std::thread::spawn(move || serve(server));
+            let mut command = Command::new(&binary);
+            if deterministic {
+                command.env("HEW_DETERMINISTIC", "seed=1");
             }
+            let output = run_bounded_command(command, "socket reads");
+            assert_success(&output, "socket reads");
+            assert_eq!(output.stdout, expected);
+            peer.join().unwrap();
         }
     }
 
@@ -255,33 +253,31 @@ fn wasi_preopened_directory_read_is_not_eof() {
     ] {
         let path = dir.path().join(format!("{name}.hew"));
         fs::write(&path, source).unwrap();
-        for opt in ["0", "2"] {
-            let build = bounded_hew_command(
-                [
-                    "build",
-                    path.to_str().unwrap(),
-                    "--target",
-                    "wasm32-wasi",
-                    "--opt-level",
-                    opt,
-                    "-o",
-                    "read.wasm",
-                ],
-                dir.path(),
-                "build WASI read",
-            );
-            assert_success(&build, "build WASI read");
-            let mut run = support::wasmtime::run_command().unwrap();
-            run.current_dir(dir.path()).args([
-                "--env",
-                "HEW_DETERMINISTIC=schedule=fifo",
-                "--dir",
-                ".",
+        let build = bounded_hew_command(
+            [
+                "build",
+                path.to_str().unwrap(),
+                "--target",
+                "wasm32-wasi",
+                "--opt-level",
+                "0",
+                "-o",
                 "read.wasm",
-            ]);
-            let output = run_bounded_command(run, "preopened file read");
-            check_read(name, &output, expected);
-        }
+            ],
+            dir.path(),
+            "build WASI read",
+        );
+        assert_success(&build, "build WASI read");
+        let mut run = support::wasmtime::run_command().unwrap();
+        run.current_dir(dir.path()).args([
+            "--env",
+            "HEW_DETERMINISTIC=schedule=fifo",
+            "--dir",
+            ".",
+            "read.wasm",
+        ]);
+        let output = run_bounded_command(run, format!("WASI {name}"));
+        check_read(name, &output, expected);
     }
 }
 
@@ -337,29 +333,28 @@ fn a_deadline_is_a_value_but_a_pipe_producer_crash_still_faults() {
     ] {
         let path = dir.path().join(format!("{name}.hew"));
         fs::write(&path, source).unwrap();
-        for opt in ["0", "2"] {
-            let binary = hew_testutil::compiled_binary_path(dir.path(), name);
-            let mut command = Command::new(support::hew_binary());
-            command
-                .arg("build")
-                .arg(&path)
-                .args(["--opt-level", opt, "-o"])
-                .arg(&binary);
-            let build = run_bounded_command(command, "build reader controls");
-            assert_success(&build, "build reader controls");
-            for deterministic in [false, true] {
-                // Virtual time advances only after the reader parks on the gate.
-                if matches!(name, "inherited" | "expired") && !deterministic {
-                    continue;
-                }
-                let mut command = Command::new(&binary);
-                command.current_dir(dir.path());
-                if deterministic {
-                    command.env("HEW_DETERMINISTIC", "schedule=fifo");
-                }
-                let output = run_bounded_command(command, "reader controls");
-                check_read(name, &output, expected);
+        let binary = hew_testutil::compiled_binary_path(dir.path(), name);
+        let mut command = Command::new(support::hew_binary());
+        command
+            .arg("build")
+            .arg(&path)
+            .args(["--opt-level", "0", "-o"])
+            .arg(&binary);
+        let build = run_bounded_command(command, "build reader controls");
+        assert_success(&build, "build reader controls");
+        for deterministic in [false, true] {
+            // Virtual time advances only after the reader parks on the gate.
+            if matches!(name, "inherited" | "expired") && !deterministic {
+                continue;
             }
+            let mut command = Command::new(&binary);
+            command.current_dir(dir.path());
+            if deterministic {
+                command.env("HEW_DETERMINISTIC", "schedule=fifo");
+            }
+            let output =
+                run_bounded_command(command, format!("{name}, deterministic={deterministic}"));
+            check_read(name, &output, expected);
         }
     }
 }

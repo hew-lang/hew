@@ -715,7 +715,7 @@ fn emit_module_with_triple(
         target_triple: Some(target_triple.unwrap_or(&pipeline.module().target.triple)),
         opt_level,
         emit_llvm,
-        address_sanitizer: link::address_sanitizer_requested(),
+        sanitizer: link::requested_sanitizer(),
         debug_source: if debug {
             source
                 .zip(display_source.as_deref())

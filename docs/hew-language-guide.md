@@ -7527,8 +7527,9 @@ runs again.
 
 Each recipient may hold 64 remote grants by default. Set
 `HEW_NODE_GRANT_LIMIT` before startup to change that limit (maximum 255 of
-256 slots). On `LookupError.AtCapacity`, release unneeded handles or retry
-when capacity becomes available. A recipient that shuts down frees its grants
+256 slots). A monitor or link keeps the grant of the handle it was made
+through, even after that handle is gone. On `LookupError.AtCapacity`, release
+unneeded handles, monitors and links, or retry when capacity becomes available. A recipient that shuts down frees its grants
 at once. One that crashes or loses its network frees them when the cluster
 forgets it, 30 seconds after declaring it dead by default; if it returns later,
 it must look its actors up again. Excluded callers receive only

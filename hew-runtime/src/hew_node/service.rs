@@ -7,7 +7,7 @@ use crate::envelope::{NodeSessionIdentity, ServiceOfferPayload};
 use crate::internal::types::AskError;
 use crate::lifetime::live_actors::{self, ActorIncarnation};
 use crate::lifetime::local_handles::{self, HewLocalPidId, PublicationAuthority};
-use crate::node_identity::{Location, Target};
+use crate::node_identity::{Location, NodeId, Target};
 use crate::util::MutexExt;
 use hew_codec::contract::{Comparison, Contract};
 use std::collections::{HashMap, VecDeque};
@@ -106,6 +106,24 @@ impl ExportRecord {
 
     fn awaiting_acknowledgement(&self) -> bool {
         self.session_scoped && !self.acknowledged
+    }
+
+    /// Whether the actor's own end closed the name this grant came from. The
+    /// grant then serves only to observe that end.
+    fn ended(&self) -> bool {
+        matches!(self.authority, ExportAuthority::Direct(_))
+            && self
+                .publication
+                .as_ref()
+                .is_some_and(PublicationAuthority::ended)
+    }
+
+    fn revoked_lookup(&self) -> bool {
+        self.lookup
+            && self
+                .publication
+                .as_ref()
+                .is_some_and(|publication| !publication.is_live())
     }
 }
 
@@ -530,14 +548,55 @@ impl ServiceState {
         self.imported.retain(|offer| kept(issuer_session(offer)));
     }
 
+    /// Free the lookup grants whose name was closed. An actor that ended
+    /// closed its names itself, and its grants stay until their recipients
+    /// return them: a peer that observes the actor may be out of reach and
+    /// learns the end when it registers again (HEW-DIST-SPEC §9.1).
     fn reclaim_revoked_lookups(&mut self) {
-        self.exports.retain(|_, record| {
-            !(record.lookup
-                && record
-                    .publication
-                    .as_ref()
-                    .is_some_and(|publication| !publication.is_live()))
-        });
+        self.exports
+            .retain(|_, record| !record.revoked_lookup() || record.ended());
+    }
+
+    fn full_for(&self, recipient: NodeId, limit: usize) -> bool {
+        self.exports
+            .values()
+            .filter(|record| record.offer.recipient.node_id == recipient)
+            .count()
+            >= limit
+    }
+
+    /// Drop the oldest grant that only observes an actor's end, of one
+    /// recipient or of any.
+    fn evict_ended(&mut self, recipient: Option<NodeId>) {
+        let oldest = self
+            .exports
+            .iter()
+            .filter(|(_, record)| {
+                record.lookup
+                    && record.ended()
+                    && recipient.is_none_or(|node| record.offer.recipient.node_id == node)
+            })
+            .map(|(&grant, _)| grant)
+            .min();
+        if let Some(grant) = oldest {
+            self.exports.remove(&grant);
+        }
+    }
+
+    /// Whether one more grant fits. A new grant is worth more than the end of
+    /// an actor the recipient may no longer observe, so one of those gives way.
+    fn make_room(&mut self, recipient: NodeId, limit: usize) -> bool {
+        self.reclaim_revoked_lookups();
+        if self.full_for(recipient, limit) {
+            self.evict_ended(Some(recipient));
+            if self.full_for(recipient, limit) {
+                return false;
+            }
+        }
+        if self.exports.len() >= SERVICE_EXPORT_LIMIT {
+            self.evict_ended(None);
+        }
+        self.exports.len() < SERVICE_EXPORT_LIMIT
     }
 
     fn allocate_lookup_grant_id(
@@ -950,19 +1009,11 @@ impl ServiceExports {
             }
             state.pending.remove(&key);
         }
-        state.reclaim_revoked_lookups();
-        if state.exports.len() >= SERVICE_EXPORT_LIMIT
-            || state
-                .exports
-                .values()
-                .filter(|record| record.offer.recipient.node_id == recipient.node_id)
-                .count()
-                >= self.recipient_limit
-        {
-            return Err(AskError::WorkerAtCapacity);
-        }
         if !authority.live() || publication.as_ref().is_some_and(|owner| !owner.is_live()) {
             return Err(AskError::StaleRef);
+        }
+        if !state.make_room(recipient.node_id, self.recipient_limit) {
+            return Err(AskError::WorkerAtCapacity);
         }
         let grant_id = if lookup {
             state.allocate_lookup_grant_id(recipient, location)
@@ -1005,8 +1056,8 @@ impl ServiceExports {
         Ok(offer)
     }
 
-    /// Reclaim lookup grants whose publication has already closed so their
-    /// slots return to the capacity budget immediately.
+    /// Reclaim lookup grants whose name was closed, so their slots return to
+    /// the capacity budget immediately.
     pub(super) fn reclaim_revoked_lookups(&self) {
         self.state.lock_or_recover().reclaim_revoked_lookups();
     }
@@ -1343,7 +1394,12 @@ impl ServiceExports {
         if !record.authority.observable() {
             return Err(AskError::StaleRef);
         }
-        record.claim(claim)
+        match (&record.authority, &record.publication) {
+            (ExportAuthority::Direct(_), Some(publication)) => {
+                publication.claim_end(claim).ok_or(AskError::StaleRef)
+            }
+            _ => record.claim(claim),
+        }
     }
 
     fn claim<R>(

@@ -2341,7 +2341,7 @@ impl TypeErrorKind {
             Self::UnusedVariable => "Declared binding is never read.",
             Self::UnusedMut => "Mutable `var` binding is never reassigned.",
             Self::StyleSuggestion => "Style warning suggesting a clearer idiomatic Hew construct.",
-            Self::UnusedImport => "Imported module or symbol is never referenced.",
+            Self::UnusedImport => "An imported module or an individual name in a selective import is unused.",
             Self::RedundantIs => "`is` check is statically known to be tautological.",
             Self::UnreachableCode => "Code following a diverging expression or statement is unreachable.",
             Self::Shadowing => "Binding shadows an existing binding in an enclosing scope.",

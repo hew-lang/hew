@@ -1,4 +1,4 @@
-import std.arena.{Arena, Key};
+import std.arena.{Arena};
 
 type Holder {
     items: Vec<string>;

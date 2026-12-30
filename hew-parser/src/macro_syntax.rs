@@ -404,7 +404,8 @@ impl MacroTemplate {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExpansionMap {
     pub templates: Vec<MacroTemplate>,
-    pub used_imports: Vec<(PathBuf, Span)>,
+    /// Import declaration and local binding selected before expansion strips macro names.
+    pub used_imports: Vec<(PathBuf, Span, crate::ast::Symbol)>,
     pub contexts: SyntaxContexts,
     pub expansions: Vec<Expansion>,
     pub sources: BTreeMap<PathBuf, String>,

@@ -1,14 +1,14 @@
-import m.{matching, mismatched};
+import m.{_matching, _mismatched};
 
-fn matching() -> i64 {
+fn _matching() -> i64 {
     1
 }
 
-fn mismatched() -> string {
+fn _mismatched() -> string {
     "local"
 }
 
 fn main() {
-    println(matching());
-    println(mismatched());
+    println(_matching());
+    println(_mismatched());
 }

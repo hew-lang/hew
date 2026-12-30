@@ -154,28 +154,13 @@ fn selective_machine_import_tracks_bare_state_references() {
         "pub machine Light { events { Flip; } state On; state Off; \
          on Flip: On => Off; on Flip: Off => On; }",
     );
-    for (body, expects_unused) in [
-        ("var s = Light.On; s = Light.Off; print(\"ok\");", false),
-        ("print(\"ok\");", true),
+    for (body, unused) in [
+        ("let _ = Light.On;", vec!["Off"]),
+        ("let _ = Light.Event.Flip;", vec!["Off"]),
+        ("println(1);", vec!["Light", "Off"]),
     ] {
-        let input = write_source(
-            dir.path(),
-            "main.hew",
-            &format!("import m.{{ Light }};\nfn main() {{ {body} }}\n"),
-        );
-        let state = run_file_frontend_to_typecheck(&input, &FrontendOptions::default())
-            .expect("machine import fixture must type-check");
-        let facts = state.typecheck_result.tco.as_ref().expect("type facts");
-        assert!(facts.errors.is_empty(), "{:#?}", facts.errors);
-        assert_eq!(
-            facts
-                .warnings
-                .iter()
-                .any(|warning| { warning.kind == hew_types::error::TypeErrorKind::UnusedImport }),
-            expects_unused,
-            "bare state references must credit only a used import: {:#?}",
-            facts.warnings
-        );
+        let source = format!("import m.{{Light, Off}};\nfn main() {{ {body} }}\n");
+        assert_eq!(unused_selections(dir.path(), &source), unused, "{source}");
     }
 }
 
@@ -1011,4 +996,113 @@ fn imported_string_length_uses_the_shared_semantic_contract() {
             .any(|block| matches!(block.terminator, hew_sir::SemTerminator::RtCall { .. })),
         "the imported body must use the verified runtime-call contract"
     );
+}
+
+fn unused_selections(dir: &Path, source: &str) -> Vec<String> {
+    let input = write_source(dir, "main.hew", source);
+    let state = run_file_frontend_to_typecheck(&input, &FrontendOptions::default()).unwrap();
+    let facts = state.typecheck_result.tco.as_ref().unwrap();
+    assert!(facts.errors.is_empty(), "{source}: {:#?}", facts.errors);
+    facts
+        .warnings
+        .iter()
+        .filter(|warning| warning.kind == hew_types::error::TypeErrorKind::UnusedImport)
+        .map(|warning| {
+            assert!(warning.source_module.is_none(), "{source}: {warning:?}");
+            source[warning.span.clone()].to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn selective_imports_credit_only_the_resolved_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    write_source(
+        dir.path(),
+        "model.hew",
+        r"
+        pub type Count { n: i64; }
+        pub fn make() -> Count { Count { n: 1 } }
+        pub fn idle() -> i64 { 7 }
+        pub trait Greet { fn hi(self) -> i64; fn greet(self) -> i64 { self.hi() } }
+        impl Greet for Count { fn hi(self) -> i64 { self.n } }
+        pub interface Reader { receive fn read() -> i64; }
+        pub enum Colour { Red; Blue; }
+        pub fn colour() -> Colour { Colour.Red }
+        pub macro answer { () => expr { 42 } }
+        pub macro layer {
+            #[($label:literal)] $f:fn => items {
+                $f.vis fn $f.name $f.generics ($f.params) $f.ret $f.where {
+                    println($label);
+                    $f.body
+                }
+            }
+        }
+    ",
+    );
+    for (selection, body) in [
+        ("Reader", "interface Both: Reader {} fn main() {}"),
+        ("make as build", "fn main() { let f = build; println(f().n); }"),
+        ("make, Greet as Hello", "fn main() { println(make().hi()); }"),
+        ("make, Greet", "fn main() { println(make().greet()); }"),
+        ("Count as C", "fn read(v: C) -> i64 { v.n } fn main() {}"),
+        ("Count", r#"extern "C" { fn inspect(v: Count) -> i64; } fn main() {}"#),
+        ("Greet", "fn read<T: Greet>(v: T) -> i64 { v.hi() } fn main() {}"),
+        ("Count", "trait Source { type Item; } type Word { n: i64; } impl Source for Word { type Item = Count; } fn main() {}"),
+        ("colour, Colour as C", "fn main() { match colour() { C.Red => println(1), C.Blue => println(2), } }"),
+        ("answer as result", "fn main() { println(result!()); }"),
+        ("answer", "pub macro again { () => expr { answer!() } } fn main() {}"),
+        ("layer", r#"#[layer("foo")] fn main() {}"#),
+        ("make", "macro value { () => expr { make().n } } fn main() { println(value!()); }"),
+        ("make", "#[test] fn check_it() { assert(make().n == 1); } fn main() {}"),
+    ] {
+        let source = format!("import model.{{{selection}, idle}};\n{body}\n");
+        assert_eq!(unused_selections(dir.path(), &source), ["idle"], "{source}");
+    }
+    let control =
+        "import model.{Reader, make as build, Greet, Count, colour, Colour, answer, layer, idle};
+                   fn main() { println(idle()); }";
+    assert_eq!(
+        unused_selections(dir.path(), control),
+        ["Reader", "build", "Greet", "Count", "colour", "Colour", "answer", "layer"]
+    );
+}
+
+#[test]
+fn implicit_operations_keep_the_module_that_supplies_the_impl() {
+    let dir = tempfile::tempdir().unwrap();
+    write_source(
+        dir.path(),
+        "model.hew",
+        "pub type Count { n: i64; } pub fn make() -> Count { Count { n: 1 } }
+         pub trait Twice { fn twice(self) -> i64 { 2 } }",
+    );
+    write_source(
+        dir.path(),
+        "ops.hew",
+        r#"
+        import model.{Count, Twice};
+        impl Twice for Count {}
+        impl Display for Count { fn fmt(self) -> string { "count" } }
+        impl Eq for Count { fn eq(self, other: Count) -> bool { self.n == other.n } }
+        impl Add for Count { fn add(self, other: Count) -> Count { Count { n: self.n + other.n } } }
+        impl Iterator for Count { type Item = i64; fn next(var self) -> Option<i64> { .None } }
+    "#,
+    );
+    for body in [
+        "println(make().twice());",
+        "println(make());",
+        "println((make() + make()).n);",
+        "for x in make() { println(x); }",
+        "println(make() == make());",
+        "println(make().n);",
+    ] {
+        let source = format!("import model.{{make}};\nimport ops;\nfn main() {{ {body} }}");
+        let warnings = unused_selections(dir.path(), &source);
+        if body == "println(make().n);" {
+            assert_eq!(warnings, ["import ops;"]);
+        } else {
+            assert!(warnings.is_empty(), "{source}: {warnings:?}");
+        }
+    }
 }

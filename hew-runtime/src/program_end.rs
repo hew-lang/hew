@@ -1057,6 +1057,11 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
     if let Some(replaced) = replaced {
         remove_deadline_timer(replaced);
     }
+    if origin == Origin::Signal {
+        // Before Close: that can end an actor `main` waits for, whose reply
+        // would let `main` run on.
+        signal_ends_main();
+    }
     if first {
         crate::platform::executor::publish_shutdown_phase(Phase::Requested);
         crate::platform::executor::close_admission_for_shutdown();
@@ -1067,11 +1072,8 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
         crate::lifetime::live_actors::wake_capacity_waits();
     }
     end_arrived();
-    if origin == Origin::Signal {
-        signal_ends_main();
-        if !announce_signal_stop() {
-            announce_if_the_stop_lingers();
-        }
+    if origin == Origin::Signal && !announce_signal_stop() {
+        announce_if_the_stop_lingers();
     }
     // A stall the Close leaves is decided after the announcement.
     if first {

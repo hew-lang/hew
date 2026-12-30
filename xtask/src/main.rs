@@ -13,6 +13,7 @@ mod lock_order;
 mod node_protocol;
 mod package_copy;
 mod ratchet;
+mod stdlib_targets;
 mod syntax_data;
 mod test_schedules;
 mod wasm_runtime_module;
@@ -54,6 +55,7 @@ fn main() {
 fn run() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     match args.first().map(String::as_str) {
+        Some("stdlib-targets") => stdlib_targets::check(&args[1..]),
         Some("sandbox-fixtures") => {
             let options = parse_options(&args)?;
             run_sandbox_fixtures(&options)
@@ -118,6 +120,7 @@ fn usage() -> String {
         "usage: cargo run -p xtask -- <command> [options]",
         "",
         "commands:",
+        "  stdlib-targets    check the supplied std sources for both WASM targets and the sandbox VM",
         "  sandbox-fixtures  update or validate sandbox bytecode fixtures",
         "  sandbox-bytecode  write or check derived instruction bindings",
         "  live-sources      generate ordinary Hew modules from the live WIT contracts",

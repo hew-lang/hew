@@ -194,6 +194,10 @@ pub struct CompileArgs {
     /// Optimization level: `2` (default) or `0`, which compiles fastest.
     #[arg(long = "opt-level", value_parser = ["0", "2"], default_value = "2", value_name = "LEVEL")]
     pub opt_level: String,
+    /// How to link the Hew runtime, as for `hew build`: `static` (default)
+    /// or `dynamic`, which links many times faster.
+    #[arg(long, value_enum, default_value_t = crate::link::RuntimeLink::Static, value_name = "MODE")]
+    pub link: crate::link::RuntimeLink,
     /// Refuse a program that reaches host operations the deterministic driver
     /// cannot schedule, as `hew run --deterministic` does.
     #[arg(long)]

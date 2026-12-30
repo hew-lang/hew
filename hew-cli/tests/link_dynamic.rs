@@ -118,6 +118,32 @@ fn dynamic_program_matches_its_static_twin() {
 }
 
 #[test]
+fn compile_tool_links_the_shared_runtime_on_request() {
+    require_codegen();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("prog.hew");
+    std::fs::write(&input, HELLO).expect("write source");
+    let built = Command::new(hew_binary())
+        .args(["tool", "compile", "--link=dynamic", "--emit-dir"])
+        .arg(dir.path())
+        .arg(&input)
+        .current_dir(repo_root())
+        .output()
+        .expect("invoke hew tool compile");
+    assert!(built.status.success(), "{}", describe_output(&built));
+    let program = dir.path().join("prog");
+    let name = runtime_name();
+    assert!(
+        std::fs::read(&program)
+            .expect("read binary")
+            .windows(name.len())
+            .any(|window| window == name.as_bytes()),
+        "the program must record {name}"
+    );
+    assert_eq!(run(&program).stdout, b"hello from hew\n");
+}
+
+#[test]
 fn dynamic_fault_report_matches_static_including_debug_backtrace() {
     require_codegen();
     let dir = tempfile::tempdir().expect("temp dir");

@@ -1703,6 +1703,13 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
             return failure::report(&Failure::new(Kind::Usage, error));
         }
     };
+    let link = link::LinkOptions {
+        runtime: a.link,
+        ..Default::default()
+    };
+    if let Err(error) = link::validate_link_options(&target, &link) {
+        return failure::report(&Failure::new(Kind::Usage, error));
+    }
     let options = a.to_compile_options();
     let (pipeline, inputs, sources) =
         match lower_file_to_physical_for_target(&a.input, &target, &options) {
@@ -1773,7 +1780,7 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
             false,
             &native.libraries(&[]),
             None,
-            &crate::link::LinkOptions::default(),
+            &link,
         ) {
             return channel.exit_code();
         }
@@ -1783,12 +1790,8 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
     }
     if artefacts.wasm_obj_path.is_some() {
         let module_path = target.executable_path(emit_dir, module_name);
-        if let Err(channel) = link_wasm_module_for_target(
-            &artefacts,
-            &module_path,
-            &target,
-            link::RuntimeLink::Static,
-        ) {
+        if let Err(channel) = link_wasm_module_for_target(&artefacts, &module_path, &target, a.link)
+        {
             return channel.exit_code();
         }
         if !json {

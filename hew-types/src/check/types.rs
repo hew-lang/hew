@@ -4437,6 +4437,7 @@ pub struct Checker {
     /// Names a selective import asked for that its module does not have,
     /// with the importing module.
     pub(super) refused_import_names: HashSet<(Option<String>, String)>,
+    pub(super) diagnostic_sites: super::advice::DiagnosticSites,
     /// The span of the `impl` target being resolved, with the `Trait for `
     /// before it.
     pub(super) impl_target: Option<(Span, String)>,
@@ -5382,6 +5383,7 @@ impl Checker {
             reported_actor_handle_type_spans: HashSet::new(),
             reported_unknown_dyn_traits: HashSet::new(),
             refused_import_names: HashSet::new(),
+            diagnostic_sites: super::advice::DiagnosticSites::default(),
             impl_target: None,
             undeclared_machine_names: HashSet::new(),
             current_return_type: None,

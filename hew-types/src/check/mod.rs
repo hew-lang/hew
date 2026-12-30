@@ -3372,6 +3372,7 @@ impl Checker {
             reported_actor_handle_type_spans: self.reported_actor_handle_type_spans.clone(),
             reported_unknown_dyn_traits: self.reported_unknown_dyn_traits.clone(),
             refused_import_names: self.refused_import_names.clone(),
+            diagnostic_sites: self.diagnostic_sites.clone(),
             impl_target: self.impl_target.clone(),
             undeclared_machine_names: self.undeclared_machine_names.clone(),
             current_return_type: self.current_return_type.clone(),

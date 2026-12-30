@@ -1,0 +1,3 @@
+fn answer() -> i64 { 42 }
+fn show(value: i64) { println(value); }
+fn main() { show(answer); }

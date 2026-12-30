@@ -64,14 +64,12 @@ pub fn is_substrate_attribute(name: &str) -> bool {
     SUBSTRATE_ATTRIBUTES.contains(&name)
 }
 
-/// Returns the positions `name` is legal in, or `None` if `name` is not a
-/// recognized attribute at all.
-fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
+// Keep spelling suggestions and placement checks on the same list.
+const ATTRIBUTES: &[(&[&str], &[AttrPosition])] = {
     use AttrPosition::{
         ActorDecl, ActorMemberFn, ActorReceiveFn, EnumDecl, ExternFn, Field, FreeFn, ImplMethod,
         InterfaceDecl, MachineDecl, SupervisorMemberFn, TraitDecl, TraitMethod, TypeDecl,
     };
-
     // `#[lang_item]` can appear on every declaration shape tracked by
     // `hew-types::stdlib_authority::AuthorityDeclarationKind` (all of which
     // retain `lang_item` or `attributes` on the AST node). Narrower substrate
@@ -88,53 +86,116 @@ fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
         ExternFn,
     ];
 
-    Some(match name {
-        "open" => &[EnumDecl],
-        "repr" | "resource" | "linear" | "opaque" | "json" | "yaml" => &[TypeDecl, EnumDecl],
-        "wire" => &[
-            TypeDecl,
-            EnumDecl,
-            MachineDecl,
-            Field,
-            ActorReceiveFn,
-            InterfaceDecl,
-        ],
-        // `#[ignore]`/`#[should_panic]`/`#[serial]`/`#[real_time]` sit at
-        // `FreeFn` like `#[test]` and `#[export]`; the co-occurrence half of
-        // their `#[test]`-only rule is enforced by
-        // `Parser::validate_attributes_for`, not by this table.
-        "test" | "bench" | "export" | "ignore" | "should_panic" | "real_time" | "timeout" => {
-            &[FreeFn]
-        }
-        // On a test fn `#[serial]` runs it alone; on a type or field it sets
-        // text keys (`case`, `key`, `skip`).
-        "serial" => &[FreeFn, TypeDecl, EnumDecl, Field],
-        // Lifecycle hooks sit on actor member functions; `#[on(abandon)]`
-        // names a `#[linear]` type's abandonment action on an impl method.
-        // The checker matches the hook kind to the position.
-        "on" => &[ActorMemberFn, ImplMethod],
-        "intercept" => &[ActorMemberFn, SupervisorMemberFn],
-        "every" => &[ActorReceiveFn],
-        "max_heap" | "background" => &[ActorDecl],
-        "nowait" => &[
-            FreeFn,
-            ImplMethod,
-            ActorMemberFn,
-            ActorReceiveFn,
-            SupervisorMemberFn,
-        ],
-        "confined" => &[FreeFn, ActorDecl],
-        "extern_symbol" => &[ImplMethod, ExternFn],
-        "offload" | "blocking_on" => &[ExternFn],
-        // Substrate attributes (see `SUBSTRATE_ATTRIBUTES`): legal only inside
-        // `std/`; non-`std/` uses are rejected with `E_UNKNOWN_ATTRIBUTE` by
-        // the type checker.
-        "lang_item" => LANG_ITEM_POSITIONS,
-        "intrinsic" | "io_timeout" => &[FreeFn, ImplMethod],
-        "runtime_capability" => &[ExternFn, FreeFn, ImplMethod, TraitMethod],
-        "runtime" => &[ImplMethod],
-        _ => return None,
-    })
+    &[
+        (&["open"], &[EnumDecl]),
+        (
+            &["repr", "resource", "linear", "opaque", "json", "yaml"],
+            &[TypeDecl, EnumDecl],
+        ),
+        (
+            &["wire"],
+            &[
+                TypeDecl,
+                EnumDecl,
+                MachineDecl,
+                Field,
+                ActorReceiveFn,
+                InterfaceDecl,
+            ],
+        ),
+        (
+            &[
+                "test",
+                "bench",
+                "export",
+                "ignore",
+                "should_panic",
+                "real_time",
+                "timeout",
+            ],
+            &[FreeFn],
+        ),
+        (&["serial"], &[FreeFn, TypeDecl, EnumDecl, Field]),
+        (&["on"], &[ActorMemberFn, ImplMethod]),
+        (&["intercept"], &[ActorMemberFn, SupervisorMemberFn]),
+        (&["every"], &[ActorReceiveFn]),
+        (&["max_heap", "background"], &[ActorDecl]),
+        (
+            &["nowait"],
+            &[
+                FreeFn,
+                ImplMethod,
+                ActorMemberFn,
+                ActorReceiveFn,
+                SupervisorMemberFn,
+            ],
+        ),
+        (&["confined"], &[FreeFn, ActorDecl]),
+        (&["extern_symbol"], &[ImplMethod, ExternFn]),
+        (&["offload", "blocking_on"], &[ExternFn]),
+        (&["lang_item"], LANG_ITEM_POSITIONS),
+        (&["intrinsic", "io_timeout"], &[FreeFn, ImplMethod]),
+        (
+            &["runtime_capability"],
+            &[ExternFn, FreeFn, ImplMethod, TraitMethod],
+        ),
+        (&["runtime"], &[ImplMethod]),
+    ]
+};
+
+fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
+    ATTRIBUTES
+        .iter()
+        .find_map(|(names, positions)| names.contains(&name).then_some(*positions))
+}
+
+fn requires_test(name: &str, position: AttrPosition) -> bool {
+    position == AttrPosition::FreeFn
+        && matches!(
+            name,
+            "ignore" | "should_panic" | "real_time" | "timeout" | "serial"
+        )
+}
+
+fn position_help(name: &str) -> String {
+    let positions = legal_positions(name).unwrap_or_default();
+    let places: Vec<_> = positions
+        .iter()
+        .map(|position| match position {
+            AttrPosition::TypeDecl => "a type",
+            AttrPosition::EnumDecl => "an enum",
+            AttrPosition::Field => "a field",
+            AttrPosition::FreeFn if requires_test(name, *position) => {
+                "a free function marked `#[test]` or `#[bench]`"
+            }
+            AttrPosition::FreeFn => "a free function",
+            AttrPosition::TraitDecl => "a trait",
+            AttrPosition::TraitMethod => "a trait method",
+            AttrPosition::ActorDecl => "an actor",
+            AttrPosition::InterfaceDecl => "an interface",
+            AttrPosition::MachineDecl => "a machine",
+            AttrPosition::ActorMemberFn => "an actor method",
+            AttrPosition::SupervisorMemberFn => "a supervisor method",
+            AttrPosition::ActorReceiveFn => "an actor `receive fn`",
+            AttrPosition::ImplMethod if name == "on" => {
+                "a linear type's `impl` method for `on(abandon)`"
+            }
+            AttrPosition::ImplMethod => "an `impl` method",
+            AttrPosition::ExternFn => "an `extern` function",
+            AttrPosition::Unsupported => unreachable!(),
+        })
+        .collect();
+    let places = match places.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+        None => unreachable!(),
+    };
+    let scope = if is_substrate_attribute(name) {
+        " in the standard library"
+    } else {
+        ""
+    };
+    format!("`#[{name}]` is allowed on {places}{scope}")
 }
 
 #[must_use]
@@ -221,7 +282,7 @@ impl Parser<'_> {
                             .borrow()
                             .resolve_attribute(call, &self.macro_source);
                         if let Err(message) = resolved {
-                            self.error_at(message, attr.span.clone());
+                            self.attribute_expansion_error(attr, message);
                             continue;
                         }
                     }
@@ -244,15 +305,7 @@ impl Parser<'_> {
                 );
             }
             let in_table = legal_positions(&attr.name).is_some_and(|p| p.contains(&position));
-            // `#[ignore]`, `#[should_panic]`, `#[serial]` and `#[real_time]` sit
-            // at `FreeFn` like `#[test]` itself, but §12.6 only legalizes them
-            // on a function that also carries `#[test]` — a misspelled
-            // `#[test]` must not leave them silently accepted either.
-            let requires_test = matches!(
-                attr.name.as_str(),
-                "ignore" | "should_panic" | "real_time" | "timeout"
-            ) || (attr.name == "serial" && position == AttrPosition::FreeFn);
-            let legal = in_table && (!requires_test || has_test);
+            let legal = in_table && (!requires_test(&attr.name, position) || has_test);
             if legal && attr.name == "wire" {
                 self.validate_wire_arguments(attr, position);
             }
@@ -311,14 +364,44 @@ impl Parser<'_> {
     }
 
     fn reject_attribute_position(&mut self, attr: &Attribute) {
-        let message = if attr.name == "blocking_on" {
-            "`#[blocking_on]` requires an extern C function [E_BLOCKING_ON_SIGNATURE]".to_string()
+        if attr.name == "blocking_on" {
+            self.error_at(
+                "`#[blocking_on]` requires an extern C function [E_BLOCKING_ON_SIGNATURE]"
+                    .to_string(),
+                attr.span.clone(),
+            );
         } else {
-            format!(
-                "unrecognized attribute `#[{}]` in this position [E_UNKNOWN_ATTRIBUTE]",
-                attr.name
-            )
-        };
+            self.error_at_with_hint(
+                format!(
+                    "attribute `#[{}]` is not allowed here [E_UNKNOWN_ATTRIBUTE]",
+                    attr.name
+                ),
+                attr.span.clone(),
+                position_help(&attr.name),
+            );
+        }
+    }
+
+    // Only suggest built-ins once macro lookup has failed.
+    pub(super) fn attribute_expansion_error(&mut self, attr: &Attribute, message: String) {
+        if message.starts_with("E_UNKNOWN_ATTRIBUTE:") {
+            let candidates = ATTRIBUTES
+                .iter()
+                .flat_map(|(names, _)| names.iter().copied())
+                .filter(|name| !is_substrate_attribute(name));
+            let similar = crate::diagnostic::find_similar(&attr.name, candidates);
+            let hint = if similar.is_empty() {
+                "use a built-in attribute or an attribute macro in scope".to_string()
+            } else {
+                similar
+                    .iter()
+                    .map(|name| position_help(name))
+                    .collect::<Vec<_>>()
+                    .join(". ")
+            };
+            self.error_at_with_hint(message, attr.span.clone(), hint);
+            return;
+        }
         self.error_at(message, attr.span.clone());
     }
 }

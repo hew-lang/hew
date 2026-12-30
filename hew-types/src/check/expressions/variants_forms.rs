@@ -324,6 +324,9 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
             return;
         }
         let resolved = self.subst.resolve(ty).materialize_literal_defaults();
+        if self.report_uncalled_function(TypeErrorKind::BoundsNotSatisfied, span, &resolved, None) {
+            return;
+        }
         let display_trait = self.lang_items.get(crate::LANG_ITEM_DISPLAY).map_or_else(
             || "Display".to_string(),
             |binding| binding.trait_name.clone(),

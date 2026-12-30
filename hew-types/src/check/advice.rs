@@ -1,15 +1,26 @@
 //! Help for programs that name something Hew spells another way: the method
 //! or function another language has, and how to print a value without `Display`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use hew_parser::ast::{Ident, Span};
+use hew_parser::ast::{CallArg, Expr, Ident, Literal, Span};
 
 use super::scope::Binding;
 use super::types::TraitRef;
 use super::Checker;
 use crate::error::{find_similar, TypeErrorKind};
+use crate::ty::TypeVar;
 use crate::Ty;
+
+type Site = (Option<String>, Span);
+
+/// Relationships that a line number or span overlap cannot establish.
+#[derive(Clone, Debug, Default)]
+pub(super) struct DiagnosticSites {
+    pub(super) vec_elements: HashSet<TypeVar>,
+    pub(super) binding_holes: HashMap<Site, HashSet<TypeVar>>,
+    pub(super) interpolations: HashMap<Site, String>,
+}
 
 /// How Hew does what `method` does on a receiver of type `receiver`, where
 /// that is more than another method name.
@@ -148,6 +159,19 @@ impl Checker {
                 error.notes.clone(),
             ))
         });
+        let sites = &self.diagnostic_sites;
+        // A binding may have other holes. The element diagnostic covers
+        // the binding only when it accounts for every unresolved variable.
+        let covered = |error: &crate::error::TypeError| {
+            sites
+                .binding_holes
+                .get(&(error.source_module.clone(), error.span.clone()))
+                .is_some_and(|holes| holes.is_subset(&sites.vec_elements))
+        };
+        self.errors
+            .retain(|error| error.kind != TypeErrorKind::InferenceFailed || !covered(error));
+        self.warnings
+            .retain(|warning| warning.kind != TypeErrorKind::UnusedVariable || !covered(warning));
         // A refused machine leaves the program's machines without states or
         // events to name.
         let undeclared = &self.undeclared_machine_names;
@@ -179,18 +203,25 @@ impl Checker {
                             .starts_with(&format!("type `{name}` is not in scope")))
             })
         });
-        // Closing a resource twice is also a use of the moved value.
-        let closed_twice: Vec<_> = self
-            .errors
-            .iter()
-            .filter(|error| error.kind == TypeErrorKind::UseAfterConsume)
-            .map(|error| (error.source_module.clone(), error.span.clone()))
-            .collect();
+        // Only the same expression can repeat the primary error. A second
+        // close also reads a moved value. A misplaced yield used as a value
+        // also supplies unit where another type was expected.
+        let sites_of = |kind| -> HashSet<_> {
+            self.errors
+                .iter()
+                .filter(|error| error.kind == kind)
+                .map(|error| (error.source_module.clone(), error.span.clone()))
+                .collect()
+        };
+        let closed_twice = sites_of(TypeErrorKind::UseAfterConsume);
+        let invalid_yields = sites_of(TypeErrorKind::YieldOutsideGenerator);
         self.errors.retain(|error| {
-            error.kind != TypeErrorKind::UseAfterMove
-                || !closed_twice
-                    .iter()
-                    .any(|(module, span)| *module == error.source_module && *span == error.span)
+            let primary = match &error.kind {
+                TypeErrorKind::UseAfterMove => &closed_twice,
+                TypeErrorKind::Mismatch { actual, .. } if actual == "()" => &invalid_yields,
+                _ => return true,
+            };
+            !primary.contains(&(error.source_module.clone(), error.span.clone()))
         });
         // Code that failed to check may hold the assignment `var` is for, and
         // a name that is not found may be the import's use.
@@ -231,6 +262,164 @@ impl Checker {
             // An unbound variable accepts any type.
             let _ = crate::unify::bind(&mut self.subst, var, &Ty::Error);
         }
+    }
+
+    fn written(&self, span: &Span) -> Option<&str> {
+        self.lint_sources
+            .source_for(self.current_diagnostic_source_module().as_deref())?
+            .get(span.clone())
+    }
+
+    /// A plain string is legal, even with braces. Only offer interpolation
+    /// if the exact binding visible here later earns an unused warning.
+    pub(super) fn advise_print(
+        &mut self,
+        name: &str,
+        args: &[CallArg],
+        span: &Span,
+        errors_before: usize,
+    ) {
+        let Some((text, bindings)) = self.print_interpolation(args) else {
+            return;
+        };
+        let help = format!("Hew interpolates values in f-strings, as in `{name}(f\"{text}\")`");
+        if args.len() == 1 {
+            for definition in bindings {
+                self.diagnostic_sites
+                    .interpolations
+                    .insert((self.current_module.clone(), definition), help.clone());
+            }
+        } else if let Some([error]) = self.errors.get_mut(errors_before..) {
+            // A refused argument can still have a printable result type.
+            if error.kind == TypeErrorKind::ArityMismatch && error.span == *span {
+                error.suggestions.push(help);
+            }
+        }
+    }
+
+    /// Validate the entire string before offering help for any one binding.
+    /// A call with extra arguments must have one empty slot per argument.
+    /// Otherwise every slot must name a readable binding in this scope.
+    fn print_interpolation(&mut self, args: &[CallArg]) -> Option<(String, HashSet<Span>)> {
+        let (CallArg::Positional((Expr::Literal(Literal::String(_)), literal)), extra) =
+            args.split_first()?
+        else {
+            return None;
+        };
+        let mut rest = self
+            .written(literal)?
+            .strip_prefix('"')?
+            .strip_suffix('"')?;
+        if !rest.contains('{') || rest.contains(['\n', '\r']) {
+            return None;
+        }
+        let mut text = String::with_capacity(rest.len());
+        let mut bindings = HashSet::new();
+        let mut types = Vec::new();
+        let mut values = extra.iter();
+        while let Some((before, tail)) = rest.split_once('{') {
+            if before.contains('}') || before.ends_with('\\') || before.ends_with("\\u") {
+                return None;
+            }
+            let (slot, after) = tail.split_once('}')?;
+            let value = if extra.is_empty() && simple_name(slot) {
+                let binding = self.env.lookup_ref(Ident::new(slot))?;
+                if binding.is_moved
+                    || !binding.moved_places.is_empty()
+                    || binding.init_state != crate::env::InitState::Assigned
+                {
+                    return None;
+                }
+                bindings.extend(binding.def_span.clone());
+                types.push(binding.ty.clone());
+                slot
+            } else if slot.is_empty() {
+                let CallArg::Positional(arg) = values.next()? else {
+                    return None;
+                };
+                let value = self.written(&arg.1)?;
+                if value.contains(['{', '}', '\n', '\r', '\\', '"', ':']) || value.contains("//") {
+                    return None;
+                }
+                types.push(self.callee_value_type(arg)?);
+                value
+            } else {
+                return None;
+            };
+            text.push_str(before);
+            text.push('{');
+            text.push_str(value);
+            text.push('}');
+            rest = after;
+        }
+        if rest.contains('}') || values.next().is_some() {
+            return None;
+        }
+        text.push_str(rest);
+        for ty in types {
+            self.display_impl_type(&ty)?;
+        }
+        Some((text, bindings))
+    }
+
+    /// A bound can concern a part of the argument, such as the element
+    /// of a vector. Only a callable argument can be called at this site.
+    pub(super) fn report_uncalled_display_argument(&mut self, span: &Span, ty: &Ty) -> bool {
+        ty.callable_signature().is_some()
+            && self
+                .expr_types
+                .get(&super::SpanKey::in_module(span, self.current_module_idx))
+                .is_some_and(|arg| self.subst.resolve(arg).callable_signature().is_some())
+            && self.report_uncalled_function(TypeErrorKind::BoundsNotSatisfied, span, ty, None)
+    }
+
+    /// A function is a value in its own right. Only propose a call when
+    /// the result fits the destination and the call needs no arguments.
+    pub(super) fn report_uncalled_function(
+        &mut self,
+        kind: TypeErrorKind,
+        span: &Span,
+        actual: &Ty,
+        expected: Option<&Ty>,
+    ) -> bool {
+        let Some((_, params, result)) = actual.callable_signature() else {
+            return false;
+        };
+        let result = self.subst.resolve(result).materialize_literal_defaults();
+        let fits = if let Some(expected) = expected {
+            if expected.callable_signature().is_some()
+                || result != expected.materialize_literal_defaults()
+            {
+                return false;
+            }
+            true
+        } else {
+            self.display_impl_type(&result).is_some()
+        };
+        let name = self.written(span).filter(|s| s.split('.').all(simple_name));
+        let subject = name.map_or_else(|| "this value".to_string(), |s| format!("`{s}`"));
+        let help = if !fits {
+            "call the function to get its result, then convert the result to text".to_string()
+        } else if !params.is_empty() {
+            format!(
+                "call it with {} to get its result",
+                crate::error::count_of(params.len(), "argument")
+            )
+        } else if let Some(name) = name.filter(|_| !matches!(actual, Ty::GenericCallable { .. })) {
+            format!("call it with `{name}()` to get its result")
+        } else {
+            "call the function to get its result".to_string()
+        };
+        self.report_error_with_suggestions(
+            kind,
+            span,
+            format!(
+                "{subject} is a function that returns `{}`",
+                result.user_facing()
+            ),
+            vec![help],
+        );
+        true
     }
 
     /// How to print a value of `ty`, which has no `Display`.
@@ -507,6 +696,11 @@ impl Checker {
         let listed: Vec<String> = variants.iter().map(|name| format!("`.{name}`")).collect();
         vec![format!("`{}` has {}", ty.user_facing(), listed.join(", "))]
     }
+}
+
+fn simple_name(name: &str) -> bool {
+    name.starts_with(|c: char| c == '_' || c.is_alphabetic())
+        && name.chars().all(|c| c == '_' || c.is_alphanumeric())
 }
 
 /// The type, state and event names of every machine in `program`.

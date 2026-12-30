@@ -1618,6 +1618,10 @@ impl Checker {
                     return None;
                 }
 
+                self.diagnostic_sites.binding_holes.insert(
+                    (site.source_module.clone(), site.span.clone()),
+                    unresolved_site_vars,
+                );
                 let mut err = TypeError::inference_failed(site.span.clone(), &site.context);
                 err.source_module = site.source_module;
                 Some(err)

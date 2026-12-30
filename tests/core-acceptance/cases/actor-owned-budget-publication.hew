@@ -1,0 +1,45 @@
+// A bounded actor holds a publication lease and publishes more workers from
+// its own handlers. A lease keeps an actor reference and node bookkeeping,
+// not values of the actor type, so the actor spawns on a small budget and the
+// leases it keeps are its own business.
+
+import std.os;
+
+actor Worker {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+#[max_heap(8192)]
+actor Registry {
+    let first: Publication<Worker>;
+    var more: Vec<Publication<Worker>>;
+
+    receive fn publish(count: i64) -> i64 {
+        var reached = 0;
+        for index in 0..count {
+            let worker = spawn Worker;
+            more.push(Node.publish(f"worker-{index}", worker, visibility: .Cluster).expect("publish"));
+            let found: Result<Worker, LookupError> = Node.lookup<Worker>(f"worker-{index}");
+            reached = reached + found.expect("lookup").ping().expect("ping");
+        }
+        reached
+    }
+}
+
+fn main() {
+    let key = f"{os.temp_dir()}/hew-bounded-publication-{os.pid()}.key";
+    Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: key, cluster: "", seeds: Vec.new() }).expect("start node");
+    let worker = spawn Worker;
+    let first = Node.publish("first", worker, visibility: .Cluster).expect("publish first");
+    let registry = spawn Registry { first: first, more: Vec.new() };
+    println(registry.publish(20).expect("publish"));
+    let found: Result<Worker, LookupError> = Node.lookup<Worker>("first");
+    println(found.expect("first").ping().expect("ping"));
+    stop(registry);
+    stopped(registry);
+    let gone: Result<Worker, LookupError> = Node.lookup<Worker>("worker-0");
+    println(gone.is_err());
+    Node.shutdown();
+}

@@ -679,7 +679,7 @@ jobs:
           PLAN: ${{ needs.plan.result }}/true
           TOOLING: ${{ needs.tooling.result }}/true
           SUITES: ${{ needs.compiled-hew-shards.result }}/${{ needs.plan.outputs.suites }}
-          NEXTEST: ${{ needs.nextest.result }}/${{ needs.plan.outputs.nextest != '' }}
+          NEXTEST: ${{ needs.nextest.result }}/${{ needs.plan.outputs.nextest != '' && needs.nextest-build.outputs.shards != '[]' }}
           COMPILED_HEW: ${{ needs.compiled-hew-linux.result }}/${{ needs.plan.outputs.compiler }}
           ACCEPTANCE: ${{ needs.acceptance.result }}/${{ needs.plan.outputs.acceptance }}
           DOC_EXAMPLES: ${{ needs.doc-examples.result }}/${{ needs.plan.outputs.docs }}
@@ -883,7 +883,7 @@ jobs:
   nextest:
     name: Workspace nextest (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [plan, compiled-hew-linux, nextest-build]
-    if: ${{ needs.plan.outputs.nextest != '' }}
+    if: ${{ needs.plan.outputs.nextest != '' && needs.nextest-build.outputs.shards != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:

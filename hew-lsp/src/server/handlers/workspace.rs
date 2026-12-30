@@ -90,14 +90,12 @@ pub(crate) async fn execute_command(
                 .await;
             if output.status.success() {
                 let _analysis = server.analysis_jobs.lock().await;
-                let documents = server
+                let documents: Vec<_> = server
                     .documents
                     .iter()
-                    .map(|document| (document.key().clone(), document.source.clone()))
-                    .collect::<Vec<_>>();
-                for (uri, source) in documents {
-                    server.reanalyze(&uri, &source, true);
-                }
+                    .map(|document| document.key().clone())
+                    .collect();
+                server.schedule_checks(documents, super::super::Cause::Dependency);
             }
             Ok(Some(
                 serde_json::json!({ "success": output.status.success() }),

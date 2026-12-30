@@ -60,9 +60,9 @@ pub struct FailureFrame {
     pub pc: usize,
     /// Hew function containing `pc`, NUL-terminated; null for runtime frames.
     pub hew_fn: *const c_char,
-    /// Source file of `pc`, NUL-terminated; null if unknown.
+    /// Source file of the function declaration, NUL-terminated or null.
     pub file: *const c_char,
-    /// One-based line of `pc`, zero if unknown.
+    /// One-based declaration line, zero if unknown.
     pub line: u32,
     /// Consecutive frames at this `pc` the entry stands for: deep recursion
     /// collapses into one entry. Zero in an unused slot.
@@ -558,7 +558,7 @@ impl Cursor<'_> {
 /// ```text
 /// hew: failure: DivideByZero (202) at app.hew:10:15
 /// hew:   in actor Fragile#1 handler Fragile.bad (thread hew-worker-1)
-/// hew:   at Fragile.bad (app.hew:10)
+/// hew:   at Fragile.bad (declared at app.hew:10)
 /// hew:   ... 6 runtime frames
 /// hew:   build 7f3a... hew 0.10.0
 /// ```
@@ -690,13 +690,17 @@ pub fn format_with(
                 out.hex(frame.pc as u64);
             }
             if !frame.file.is_null() {
-                out.bytes(b" (");
+                out.bytes(b" (declared at ");
                 out.cstr(frame.file);
                 if frame.line != 0 {
                     out.bytes(b":");
                     out.decimal(u64::from(frame.line));
                 }
                 out.bytes(b")");
+            }
+            if named && backtrace >= Backtrace::Full {
+                out.bytes(b" ");
+                out.hex(frame.pc as u64);
             }
             out.bytes(b"\n");
             if frame.repeat > 1 {
@@ -730,6 +734,10 @@ pub fn format_with(
         }
         out.bytes(b" hew ");
         out.cstr(record.build.hew_version);
+        if backtrace >= Backtrace::Full {
+            out.bytes(b" base ");
+            out.hex(record.build.image_base as u64);
+        }
         out.bytes(b"\n");
     }
     out.len
@@ -1348,7 +1356,7 @@ mod tests {
                  hew:   in actor Fragile#1 handler Fragile.bad (thread hew-worker-1)\n\
                  hew:   supervised as App/fragile\n\
                  hew:   ... 1 runtime frame\n\
-                 hew:   at Fragile.bad (app.hew:10)\n\
+                 hew:   at Fragile.bad (declared at app.hew:10)\n\
                  hew:   build 7f3a010203040506... hew {}\n",
                 env!("CARGO_PKG_VERSION")
             )

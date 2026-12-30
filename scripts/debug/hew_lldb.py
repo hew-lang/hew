@@ -183,18 +183,17 @@ def hew_actors_command(debugger, command, result, _internal_dict):
     )
 
 
-def hew_break_receive_command(debugger, command, result, _internal_dict):
+def hew_break_receive_command(debugger, command, result, internal_dict):
     """Set a breakpoint on a Hew receive handler.
 
     Usage: hew-break-receive <actor_name> [method_name]
-
-    Sets a breakpoint on the generated dispatch function for the given
-    actor and receive method. The function name follows the pattern:
-    <actor_name>_dispatch or <actor_name>_receive_<method_name>.
     """
     args = command.strip().split()
-    if len(args) < 1:
+    if len(args) not in (1, 2):
         result.AppendMessage("Usage: hew-break-receive <actor_name> [method_name]")
+        return
+    if len(args) == 2:
+        hew_break_command(debugger, ".".join(args), result, internal_dict)
         return
 
     target = debugger.GetSelectedTarget()
@@ -203,69 +202,21 @@ def hew_break_receive_command(debugger, command, result, _internal_dict):
         return
 
     actor = args[0]
-    if len(args) >= 2:
-        method = args[1]
-        patterns = [
-            f"{actor}_receive_{method}",
-            f"{actor}_{method}",
-            f"{actor}_dispatch",
-        ]
+    bp = target.BreakpointCreateByName(f"{actor}_dispatch")
+    if bp.GetNumLocations():
+        result.AppendMessage(f"Breakpoint set on {actor}_dispatch")
     else:
-        patterns = [f"{actor}_dispatch"]
-
-    for pattern in patterns:
-        bp = target.BreakpointCreateByName(pattern)
-        if bp.GetNumLocations() > 0:
-            result.AppendMessage(f"Breakpoint set on {pattern}")
-            return
-        else:
-            # Remove the empty breakpoint
-            target.BreakpointDelete(bp.GetID())
-
-    result.AppendMessage(f"Could not find dispatch function for actor '{actor}'.")
-    result.AppendMessage("Try: (lldb) image lookup -r -n .*dispatch.*")
-
-
-def _dotted_name_pattern(type_name: str, method_name: str) -> str:
-    """Return the POSIX ERE regex that matches the Hew mangled symbol for
-    TypeName.method.
-
-    Hew mangles impl methods as ``_HM<len><module>T<len><Type>F<len><method>``.
-    Embedding the *exact* byte lengths for both type and method prevents
-    prefix false-positives: ``T4Pair`` will never match ``T8PairList``, and
-    ``F3sum`` will never match ``F7summary``.
-
-    The regex is anchored at ``$`` so no suffix can sneak in after the
-    method segment.  LLDB passes this to LLVM's POSIX ERE engine, which
-    does not support ``\\d``; we use literal digits instead.
-    """
-    import re as _re
-
-    t_len = len(type_name)
-    m_len = len(method_name)
-    # re.escape covers POSIX ERE specials for the name fragments; for plain
-    # identifiers it is a no-op, but guards against dots or underscores in
-    # type/method names that could otherwise widen the match.
-    return f"T{t_len}{_re.escape(type_name)}F{m_len}{_re.escape(method_name)}$"
+        target.BreakpointDelete(bp.GetID())
+        result.AppendMessage(
+            f"No named dispatch function for '{actor}'. "
+            f"Try hew-break-receive {actor} <method_name>."
+        )
 
 
 def hew_break_command(debugger, command, result, _internal_dict):
-    """Set a breakpoint on a Hew function or method by Hew-source name.
+    """Set a breakpoint by the Hew source name recorded in debug information.
 
-    Usage:
-        hew-break <name>               # plain function: same as breakpoint set -n name
-        hew-break <TypeName>.<method>  # impl method: resolved via mangled-symbol regex
-
-    Plain names like ``add`` and ``main`` are passed directly to
-    BreakpointCreateByName, which matches DWARF DW_AT_name entries.
-
-    Dotted names like ``Pair.sum`` cannot be matched by plain -n because
-    LLDB has no Hew demangler.  The Hew mangler encodes them as:
-        _HM<len><module>T<len><TypeName>F<len><method>
-    so ``hew-break Pair.sum`` uses a regex breakpoint via
-    ``_dotted_name_pattern`` with exact length prefixes, which prevents
-    types whose names merely contain the requested name (e.g. PairList)
-    from being matched.
+    Usage: hew-break <name>  |  hew-break <TypeName>.<method>
     """
     name = command.strip()
     if not name:
@@ -279,12 +230,9 @@ def hew_break_command(debugger, command, result, _internal_dict):
         result.AppendMessage("No target selected.")
         return
 
-    if "." in name:
-        parts = name.split(".", 1)
-        pattern = _dotted_name_pattern(parts[0], parts[1])
-        bp = target.BreakpointCreateByRegex(pattern)
-    else:
-        bp = target.BreakpointCreateByName(name)
+    # A dotted DWARF name identifies an imported function, method or
+    # closure directly. Keep common names like "accept" out of system libraries.
+    bp = target.BreakpointCreateByName(name, target.GetExecutable().GetFilename())
 
     n_locs = bp.GetNumLocations()
     if n_locs > 0:

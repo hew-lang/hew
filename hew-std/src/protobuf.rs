@@ -10,7 +10,29 @@
 use hew_cabi::cabi::malloc_bytes;
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 
-pub use hew_codec::protobuf::Message as HewProtoMsg;
+use hew_codec::protobuf::Message;
+
+/// A message handle: its fields and the heap-budget charge for them.
+#[derive(Debug, Default)]
+pub struct HewProtoMsg {
+    message: Message,
+    /// The fields' size, charged to the actor that last grew them.
+    charge: hew_runtime::owned_value_budget::ForeignCharge,
+}
+
+impl HewProtoMsg {
+    /// Charge the message's size with `value` set, then set it. A refusal
+    /// leaves the message unchanged.
+    fn set_checked(&mut self, field_number: u32, value: ProtoValue) -> i32 {
+        let bytes = self.message.retained_bytes_with(field_number, &value);
+        let identity = core::ptr::from_ref(self) as usize;
+        if self.charge.resize(identity, bytes).is_err() {
+            return hew_cabi::managed::HEAP_EXCEEDED;
+        }
+        self.message.set_field(field_number, value);
+        0
+    }
+}
 use hew_codec::protobuf::Value as ProtoValue;
 
 // ---------------------------------------------------------------------------
@@ -25,22 +47,26 @@ pub extern "C" fn hew_proto_msg_new() -> *mut HewProtoMsg {
 
 /// Set a varint field (int32/int64/uint32/uint64/bool/enum).
 ///
+/// Every setter charges the message's new size to the running actor's
+/// budget first and returns `HEAP_EXCEEDED`, leaving the message
+/// unchanged, when the actor cannot hold it.
+///
 /// # Safety
 ///
 /// `msg` must be a valid pointer returned by [`hew_proto_msg_new`] or
 /// [`hew_proto_msg_decode`].
 #[no_mangle]
-pub unsafe extern "C" fn hew_proto_msg_set_varint(
+pub unsafe extern "C" fn hew_proto_msg_set_varint_checked(
     msg: *mut HewProtoMsg,
     field_number: u32,
     value: u64,
-) {
+) -> i32 {
     if msg.is_null() {
-        return;
+        return 0;
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
     let m = unsafe { &mut *msg };
-    m.set_field(field_number, ProtoValue::Varint(value));
+    m.set_checked(field_number, ProtoValue::Varint(value))
 }
 
 /// Set a fixed64 field (fixed64/sfixed64/double).
@@ -53,13 +79,13 @@ pub unsafe extern "C" fn hew_proto_msg_set_fixed64(
     msg: *mut HewProtoMsg,
     field_number: u32,
     value: u64,
-) {
+) -> i32 {
     if msg.is_null() {
-        return;
+        return 0;
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
     let m = unsafe { &mut *msg };
-    m.set_field(field_number, ProtoValue::Fixed64(value));
+    m.set_checked(field_number, ProtoValue::Fixed64(value))
 }
 
 /// Set a fixed32 field (fixed32/sfixed32/float).
@@ -72,13 +98,13 @@ pub unsafe extern "C" fn hew_proto_msg_set_fixed32(
     msg: *mut HewProtoMsg,
     field_number: u32,
     value: u32,
-) {
+) -> i32 {
     if msg.is_null() {
-        return;
+        return 0;
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
     let m = unsafe { &mut *msg };
-    m.set_field(field_number, ProtoValue::Fixed32(value));
+    m.set_checked(field_number, ProtoValue::Fixed32(value))
 }
 
 /// Set a length-delimited field (bytes/string/nested message).
@@ -93,9 +119,9 @@ pub unsafe extern "C" fn hew_proto_msg_set_bytes(
     field_number: u32,
     data: *const u8,
     len: usize,
-) {
+) -> i32 {
     if msg.is_null() {
-        return;
+        return 0;
     }
     let bytes = if data.is_null() || len == 0 {
         Vec::new()
@@ -105,7 +131,7 @@ pub unsafe extern "C" fn hew_proto_msg_set_bytes(
     };
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
     let m = unsafe { &mut *msg };
-    m.set_field(field_number, ProtoValue::Bytes(bytes));
+    m.set_checked(field_number, ProtoValue::Bytes(bytes))
 }
 
 /// Set a string field (convenience wrapper around [`hew_proto_msg_set_bytes`]).
@@ -116,19 +142,19 @@ pub unsafe extern "C" fn hew_proto_msg_set_bytes(
 /// [`hew_proto_msg_decode`]. `s` must be null (canonical empty) or a live
 /// managed string handle.
 #[no_mangle]
-pub unsafe extern "C" fn hew_proto_msg_set_string(
+pub unsafe extern "C" fn hew_proto_msg_set_string_checked(
     msg: *mut HewProtoMsg,
     field_number: u32,
     s: *const HewString,
-) {
+) -> i32 {
     if msg.is_null() {
-        return;
+        return 0;
     }
     // SAFETY: s is null (canonical empty) or a live managed string handle.
     let bytes = unsafe { string_as_str(s) }.as_bytes().to_vec();
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
     let m = unsafe { &mut *msg };
-    m.set_field(field_number, ProtoValue::Bytes(bytes));
+    m.set_checked(field_number, ProtoValue::Bytes(bytes))
 }
 
 /// Encode the message to protobuf wire format.
@@ -149,7 +175,7 @@ pub unsafe extern "C" fn hew_proto_msg_encode(
         return std::ptr::null_mut();
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
-    let m = unsafe { &*msg };
+    let m = unsafe { &(*msg).message };
     let encoded = m.encode();
     let len = encoded.len();
     let ptr = malloc_bytes(&encoded);
@@ -175,8 +201,11 @@ pub unsafe extern "C" fn hew_proto_msg_decode(data: *const u8, len: usize) -> *m
     }
     // SAFETY: data is valid for len bytes per caller contract.
     let slice = unsafe { std::slice::from_raw_parts(data, len) };
-    match HewProtoMsg::decode(slice) {
-        Ok(msg) => Box::into_raw(Box::new(msg)),
+    match Message::decode(slice) {
+        Ok(message) => Box::into_raw(Box::new(HewProtoMsg {
+            message,
+            ..HewProtoMsg::default()
+        })),
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -197,7 +226,7 @@ pub unsafe extern "C" fn hew_proto_msg_get_varint(
         return default;
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
-    let m = unsafe { &*msg };
+    let m = unsafe { &(*msg).message };
     m.varint(field_number, default)
 }
 
@@ -217,7 +246,7 @@ pub unsafe extern "C" fn hew_proto_msg_get_fixed64(
         return default;
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
-    let m = unsafe { &*msg };
+    let m = unsafe { &(*msg).message };
     match m.field(field_number) {
         Some(ProtoValue::Fixed64(v)) => *v,
         _ => default,
@@ -240,7 +269,7 @@ pub unsafe extern "C" fn hew_proto_msg_get_fixed32(
         return default;
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
-    let m = unsafe { &*msg };
+    let m = unsafe { &(*msg).message };
     match m.field(field_number) {
         Some(ProtoValue::Fixed32(v)) => *v,
         _ => default,
@@ -264,7 +293,7 @@ pub unsafe extern "C" fn hew_proto_msg_get_bytes(
         return std::ptr::null();
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
-    let m = unsafe { &*msg };
+    let m = unsafe { &(*msg).message };
     if let Some(ProtoValue::Bytes(b)) = m.field(field_number) {
         // SAFETY: out_len is a valid pointer per caller contract.
         unsafe { *out_len = b.len() };
@@ -293,7 +322,7 @@ pub unsafe extern "C" fn hew_proto_msg_get_string(
         return std::ptr::null_mut();
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
-    let m = unsafe { &*msg };
+    let m = unsafe { &(*msg).message };
     m.string(field_number)
         .map_or(std::ptr::null_mut(), string_from_str)
 }
@@ -313,7 +342,7 @@ pub unsafe extern "C" fn hew_proto_msg_has_field(
         return 0;
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
-    let m = unsafe { &*msg };
+    let m = unsafe { &(*msg).message };
     i32::from(m.field(field_number).is_some())
 }
 
@@ -330,7 +359,8 @@ pub unsafe extern "C" fn hew_proto_msg_free(msg: *mut HewProtoMsg) {
         return;
     }
     // SAFETY: msg was allocated with Box::into_raw and has not been freed.
-    drop(unsafe { Box::from_raw(msg) });
+    let mut message = unsafe { Box::from_raw(msg) };
+    message.charge.release(msg as usize);
 }
 
 #[cfg(test)]
@@ -351,7 +381,7 @@ mod tests {
     }
 
     fn assert_decode_error(data: &[u8], expected: &DecodeError, expected_message: &str) {
-        let error = HewProtoMsg::decode(data).expect_err("decode should fail");
+        let error = Message::decode(data).expect_err("decode should fail");
         assert_eq!(&error, expected);
         assert_eq!(error.to_string(), expected_message);
     }
@@ -363,12 +393,12 @@ mod tests {
         // SAFETY: msg is a valid HewProtoMsg from hew_proto_msg_new.
         unsafe {
             let name = ManagedString::new("Hew language");
-            hew_proto_msg_set_string(msg, 1, name.as_ptr());
+            hew_proto_msg_set_string_checked(msg, 1, name.as_ptr());
 
             // A field explicitly set to the empty string round-trips through
             // the wire format, but reads back through the canonical-empty
             // (null) representation — indistinguishable from an unset field.
-            hew_proto_msg_set_string(msg, 2, std::ptr::null());
+            hew_proto_msg_set_string_checked(msg, 2, std::ptr::null());
 
             let mut out_len: usize = 0;
             let encoded = hew_proto_msg_encode(msg, &raw mut out_len);
@@ -397,9 +427,9 @@ mod tests {
 
         // SAFETY: inner and outer are valid HewProtoMsg pointers.
         unsafe {
-            hew_proto_msg_set_varint(inner, 1, 100);
+            hew_proto_msg_set_varint_checked(inner, 1, 100);
             let tag = ManagedString::new("nested");
-            hew_proto_msg_set_string(inner, 2, tag.as_ptr());
+            hew_proto_msg_set_string_checked(inner, 2, tag.as_ptr());
 
             // Encode inner.
             let mut inner_len: usize = 0;
@@ -408,7 +438,7 @@ mod tests {
 
             // Embed inner as bytes field in outer.
             let outer = hew_proto_msg_new();
-            hew_proto_msg_set_varint(outer, 1, 999);
+            hew_proto_msg_set_varint_checked(outer, 1, 999);
             hew_proto_msg_set_bytes(outer, 2, inner_buf, inner_len);
 
             // Encode outer.
@@ -448,7 +478,7 @@ mod tests {
         // SAFETY: msg is a valid HewProtoMsg from hew_proto_msg_new.
         unsafe {
             assert_eq!(hew_proto_msg_has_field(msg, 1), 0);
-            hew_proto_msg_set_varint(msg, 1, 42);
+            hew_proto_msg_set_varint_checked(msg, 1, 42);
             assert_eq!(hew_proto_msg_has_field(msg, 1), 1);
             assert_eq!(hew_proto_msg_has_field(msg, 2), 0);
 
@@ -480,7 +510,7 @@ mod tests {
     #[test]
     fn set_varint_null_msg_is_noop() {
         // SAFETY: testing null-safety — no valid pointer needed.
-        unsafe { hew_proto_msg_set_varint(std::ptr::null_mut(), 1, 42) };
+        unsafe { hew_proto_msg_set_varint_checked(std::ptr::null_mut(), 1, 42) };
     }
 
     #[test]
@@ -506,7 +536,7 @@ mod tests {
     fn set_string_null_msg_is_noop() {
         let s = ManagedString::new("test");
         // SAFETY: testing null-safety.
-        unsafe { hew_proto_msg_set_string(std::ptr::null_mut(), 1, s.as_ptr()) };
+        unsafe { hew_proto_msg_set_string_checked(std::ptr::null_mut(), 1, s.as_ptr()) };
     }
 
     #[test]
@@ -516,7 +546,7 @@ mod tests {
         let msg = hew_proto_msg_new();
         // SAFETY: msg is valid; null is the canonical empty string.
         unsafe {
-            hew_proto_msg_set_string(msg, 1, std::ptr::null());
+            hew_proto_msg_set_string_checked(msg, 1, std::ptr::null());
             assert_eq!(hew_proto_msg_has_field(msg, 1), 1);
             assert!(hew_proto_msg_get_string(msg, 1).is_null());
             hew_proto_msg_free(msg);
@@ -618,7 +648,7 @@ mod tests {
         let msg = hew_proto_msg_new();
         // SAFETY: msg is valid.
         unsafe {
-            hew_proto_msg_set_varint(msg, 1, 42);
+            hew_proto_msg_set_varint_checked(msg, 1, 42);
             assert_eq!(hew_proto_msg_get_fixed64(msg, 1, 88), 88);
             hew_proto_msg_free(msg);
         }
@@ -640,7 +670,7 @@ mod tests {
         let msg = hew_proto_msg_new();
         // SAFETY: msg is valid.
         unsafe {
-            hew_proto_msg_set_varint(msg, 1, 42);
+            hew_proto_msg_set_varint_checked(msg, 1, 42);
             assert!(hew_proto_msg_get_string(msg, 1).is_null());
             hew_proto_msg_free(msg);
         }
@@ -652,7 +682,7 @@ mod tests {
         let mut len: usize = 99;
         // SAFETY: msg is valid.
         unsafe {
-            hew_proto_msg_set_varint(msg, 1, 42);
+            hew_proto_msg_set_varint_checked(msg, 1, 42);
             assert!(hew_proto_msg_get_bytes(msg, 1, &raw mut len).is_null());
             assert_eq!(len, 0);
             hew_proto_msg_free(msg);
@@ -892,7 +922,7 @@ mod tests {
         unsafe {
             // Protobuf allows field numbers up to 2^29 - 1.
             let big_field: u32 = (1 << 29) - 1;
-            hew_proto_msg_set_varint(msg, big_field, 12345);
+            hew_proto_msg_set_varint_checked(msg, big_field, 12345);
 
             let mut out_len: usize = 0;
             let encoded = hew_proto_msg_encode(msg, &raw mut out_len);
@@ -974,23 +1004,22 @@ mod tests {
 
         fn set(msg: &mut HewProtoMsg, number: u32, value: &Value) {
             // SAFETY: msg, borrowed bytes and managed text live throughout each call.
-            unsafe {
+            let status = unsafe {
                 match value {
-                    Value::Varint(v) => hew_proto_msg_set_varint(msg, number, *v),
+                    Value::Varint(v) => hew_proto_msg_set_varint_checked(msg, number, *v),
                     Value::Fixed64(v) => hew_proto_msg_set_fixed64(msg, number, *v),
                     Value::Fixed32(v) => hew_proto_msg_set_fixed32(msg, number, *v),
                     Value::Bytes(v) => match std::str::from_utf8(v) {
-                        Ok(text) => {
-                            hew_proto_msg_set_string(
-                                msg,
-                                number,
-                                ManagedString::new(text).as_ptr(),
-                            );
-                        }
+                        Ok(text) => hew_proto_msg_set_string_checked(
+                            msg,
+                            number,
+                            ManagedString::new(text).as_ptr(),
+                        ),
                         Err(_) => hew_proto_msg_set_bytes(msg, number, v.as_ptr(), v.len()),
                     },
                 }
-            }
+            };
+            assert_eq!(status, 0, "an unbounded message accepts every field");
         }
 
         fn check_field(msg: &HewProtoMsg, number: u32, value: &Value) {
@@ -1072,10 +1101,11 @@ mod tests {
                 let mut data: Vec<_> = prefix.into_iter().flat_map(|(n, v)| [n << 3, v]).collect();
                 data.extend(tail);
                 let expected = wire_fields(&data);
-                let decoded = HewProtoMsg::decode(&data);
+                let decoded = Message::decode(&data);
                 prop_assert_eq!(decoded.is_ok(), expected.is_some());
-                if let (Ok(msg), Some(fields)) = (decoded, expected) {
-                    prop_assert_eq!(wire_fields(&msg.encode()), Some(fields.clone()));
+                if let (Ok(message), Some(fields)) = (decoded, expected) {
+                    prop_assert_eq!(wire_fields(&message.encode()), Some(fields.clone()));
+                    let msg = HewProtoMsg { message, ..HewProtoMsg::default() };
                     for (number, value) in fields.into_iter().collect::<BTreeMap<_, _>>() {
                         check_field(&msg, number, &value);
                     }

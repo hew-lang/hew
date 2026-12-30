@@ -1065,6 +1065,13 @@ class ExecutorV1 {
         this.actors.live,
       ),
       inActorTurn: () => this.current.context.actor !== null,
+      actorBudget: () => this.current.context.actor?.budget,
+      actorHeadroom: () => {
+        const budget = this.current.context.actor?.budget;
+        if (budget === undefined) return undefined;
+        const room = budget.cap - budget.liveBytes;
+        return room > 0n ? room : 0n;
+      },
       arenaInstanceId: () =>
         this.arenaIdentity === 0x7fffffffffffffffn ? 0n : ++this.arenaIdentity,
       unixTimeMillis: () =>
@@ -1837,11 +1844,11 @@ class ExecutorV1 {
       },
       (value, type) => {
         const row = this.managed.row(type);
-        // Encoding trees and opaque host providers cannot contain receiving
-        // stream handles. This traversal changes queue ownership only;
-        // their payload accounting keeps its separate canonical visitor.
+        // Encoding trees cannot contain receiving stream handles. This
+        // traversal changes queue ownership only; their payload accounting
+        // keeps its separate canonical visitor.
         return row.kind === "provider" &&
-          ["json", "yaml", "toml", "opaque"].includes(row.provider)
+          ["json", "yaml", "toml"].includes(row.provider)
           ? { identity: value, bytes: 0n, children: [] }
           : this.managedRetained(value, type);
       },
@@ -7878,6 +7885,25 @@ class ExecutorV1 {
           );
           return;
         }
+        // A pending message counts against its actor's budget from the arm,
+        // as a pending send does, until it is cancelled or delivered.
+        let armedLease: ManagedLease | undefined;
+        try {
+          if (actor.budget)
+            armedLease = this.acquireActorMessage(
+              actor,
+              handler,
+              payload.fields,
+            );
+        } catch (error) {
+          if (!(error instanceof HeapExceeded)) throw error;
+          this.raiseFault(
+            act,
+            { kind: "trap", trap: "heap_exceeded" },
+            term.unwind,
+          );
+          return;
+        }
         const delivery = this.captureDelivery(act.context, args[5]!);
         let phase: "scheduled" | "fired" | "started" | "cancelled" | "overdue" =
           "scheduled";
@@ -7919,6 +7945,8 @@ class ExecutorV1 {
             if (phase !== "overdue") phase = "cancelled";
             forget();
             if (pending) {
+              if (armedLease) actor.disposalLeases.push(armedLease);
+              armedLease = undefined;
               actor.disposals.push(pending);
               pending = null;
               this.dispatchActor(actor);
@@ -7949,6 +7977,8 @@ class ExecutorV1 {
               this.trace.virtualTimeMs + Number(overdue.value) / 1_000_000;
             disarm = this.scheduler.after(overdue.value, () => miss(false));
           }
+          const managedLease = armedLease;
+          armedLease = undefined;
           this.submitTimer(
             actor,
             timer,
@@ -7956,6 +7986,7 @@ class ExecutorV1 {
             payload.fields,
             operation.policy,
             delivery,
+            managedLease,
           );
         });
         // A request cancels everything future-dated, including what an
@@ -9111,6 +9142,8 @@ class ExecutorV1 {
     const full = this.mailboxFull(actor);
     let declared = full ? actor.layout.overflow : null;
     const acquire = () => {
+      // A timer's message was charged when it was armed.
+      if (message.managedLease) return true;
       try {
         message.managedLease = this.acquireActorMessage(
           actor,
@@ -9219,9 +9252,11 @@ class ExecutorV1 {
     payload: VmValue[],
     policy: SendPolicy,
     delivery: DeliveryContext = { trace: this.nextRoot() },
+    managedLease?: ManagedLease,
   ): void {
     const message: ActorMessage = {
       delivery,
+      managedLease,
       timer,
       caller: { kind: "Timer" },
       handler,

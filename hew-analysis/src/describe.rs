@@ -511,14 +511,7 @@ fn signature_line(
         );
     let mut parameters = format_fn_hover_params(sig);
     if method && !sig.associated {
-        let receiver = if sig.consumes_receiver {
-            "consume self"
-        } else if sig.requires_mutable_receiver {
-            "var self"
-        } else {
-            "self"
-        };
-        parameters.insert(0, receiver.to_string());
+        parameters.insert(0, receiver_text(sig).to_string());
     }
     let line = format_fn_sig_line(&format!("{name}{generics}"), &parameters, sig);
     if kind == Some(DeclarationKind::ActorReceive) {
@@ -526,6 +519,28 @@ fn signature_line(
     } else {
         line
     }
+}
+
+/// The receiver as a method's declaration writes it.
+fn receiver_text(sig: &FnSig) -> &'static str {
+    if sig.consumes_receiver {
+        "consume self"
+    } else if sig.requires_mutable_receiver {
+        "var self"
+    } else {
+        "self"
+    }
+}
+
+/// The signature of a method that the compiler provides, as hover, `hew doc`
+/// and `hew explain` show it.
+#[must_use]
+pub fn provided_method_signature(name: &str, sig: &FnSig) -> String {
+    let mut parameters = format_fn_hover_params(sig);
+    if !sig.associated {
+        parameters.insert(0, receiver_text(sig).to_string());
+    }
+    format_fn_sig_line(name, &parameters, sig)
 }
 
 fn parameters_text(defs: &DefTable, parameters: &[ParamHead], bounds: &ParamBounds) -> String {

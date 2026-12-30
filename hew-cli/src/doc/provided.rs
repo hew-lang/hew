@@ -42,7 +42,7 @@ pub(crate) fn file_docs(
                     return None;
                 }
                 Some(DocMethod {
-                    signature: hew_analysis::hover::format_fn_signature_inline(&name, &sig),
+                    signature: hew_analysis::provided_method_signature(&name, &sig),
                     name,
                     doc: sig.doc_comment,
                 })

@@ -28,6 +28,8 @@ pub mod symbols;
 pub mod test_discovery;
 pub mod util;
 
+pub use describe::provided_method_signature;
+
 use serde::{Deserialize, Serialize};
 
 // ── Span ─────────────────────────────────────────────────────────────

@@ -12,3 +12,5 @@
 - Semantic colouring in editors tells modules, fields, enum variants, methods,
   parameters and type parameters apart from variables, functions and types, and
   colours the code inside an f-string.
+- `hew doc` and `hew explain` show the `self` receiver of the methods the
+  compiler provides, as they do for every other method.

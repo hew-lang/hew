@@ -81,7 +81,7 @@ fn two_node_remote_ask_reply_records_remote_attribution() {
 
     // SAFETY: actor and nodes were allocated by this test and remain valid.
     unsafe {
-        let _ = crate::actor::hew_actor_free(echo_actor);
+        assert_eq!(crate::actor::hew_actor_free(echo_actor), 0);
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
@@ -256,7 +256,7 @@ fn two_node_remote_void_ask_returns_sentinel() {
 
     // SAFETY: the actor and nodes were allocated in this test and are still valid here.
     unsafe {
-        let _ = crate::actor::hew_actor_free(void_actor);
+        assert_eq!(crate::actor::hew_actor_free(void_actor), 0);
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
@@ -344,7 +344,7 @@ fn remote_ask_reply_from_an_actor_on_route(spawn_route: u16) {
 
     // SAFETY: actor and nodes were allocated in this test and are valid.
     unsafe {
-        let _ = crate::actor::hew_actor_free(echo_actor);
+        assert_eq!(crate::actor::hew_actor_free(echo_actor), 0);
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
@@ -418,7 +418,7 @@ fn two_node_remote_call_wakes_on_wire_reply() {
 
     // SAFETY: actors and nodes were allocated in this test and are valid.
     unsafe {
-        let _ = crate::actor::hew_actor_free(echo_actor);
+        assert_eq!(crate::actor::hew_actor_free(echo_actor), 0);
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
@@ -481,7 +481,7 @@ fn two_node_inbound_orphaned_ask_reports_orphaned() {
 
     // SAFETY: actor and nodes were allocated in this test and remain valid here.
     unsafe {
-        let _ = crate::actor::hew_actor_free(actor);
+        assert_eq!(crate::actor::hew_actor_free(actor), 0);
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
@@ -548,7 +548,7 @@ fn two_node_inbound_actor_stopped_reports_actor_stopped() {
 
     // SAFETY: actor and nodes were allocated in this test and remain valid here.
     unsafe {
-        let _ = crate::actor::hew_actor_free(actor);
+        assert_eq!(crate::actor::hew_actor_free(actor), 0);
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
@@ -753,7 +753,7 @@ fn two_node_inbound_dead_actor_ask_reports_dead_not_decode_failure() {
     // SAFETY: actor was spawned above and remains valid until freed here.
     unsafe {
         crate::actor::hew_actor_stop(actor);
-        let _ = crate::actor::hew_actor_free(actor);
+        assert_eq!(crate::actor::hew_actor_free(actor), 0);
     }
 
     // SAFETY: this is a remote void ask; null payload/size are valid.
@@ -900,7 +900,7 @@ fn two_node_inbound_mailbox_full_reports_mailbox_full() {
     // SAFETY: actor and nodes were allocated in this test and remain valid here.
     unsafe {
         crate::actor::hew_actor_stop(actor);
-        let _ = crate::actor::hew_actor_free(actor);
+        assert_eq!(crate::actor::hew_actor_free(actor), 0);
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
@@ -961,7 +961,7 @@ fn two_node_remote_nonvoid_empty_reply_returns_null() {
 
     // SAFETY: the actor and nodes were allocated in this test and are still valid here.
     unsafe {
-        let _ = crate::actor::hew_actor_free(empty_reply_actor);
+        assert_eq!(crate::actor::hew_actor_free(empty_reply_actor), 0);
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
@@ -1016,7 +1016,7 @@ fn two_node_remote_ask_timeout_reports_timeout() {
     // SAFETY: the actor and nodes were allocated in this test and remain valid here.
     unsafe {
         crate::actor::hew_actor_stop(silent_actor);
-        let _ = crate::actor::hew_actor_free(silent_actor);
+        assert_eq!(crate::actor::hew_actor_free(silent_actor), 0);
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
@@ -1243,7 +1243,7 @@ fn node_stop_wins_over_a_peer_answer_to_a_pending_ask() {
 
     // SAFETY: the actor and node2 were allocated in this test and remain valid here.
     unsafe {
-        let _ = crate::actor::hew_actor_free(occupied_actor);
+        assert_eq!(crate::actor::hew_actor_free(occupied_actor), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
     crate::registry::hew_registry_clear();
@@ -1329,7 +1329,7 @@ fn node_stop_drain_delivers_a_pending_ask_answer() {
 
     // SAFETY: the actor and node2 were allocated in this test and remain valid here.
     unsafe {
-        let _ = crate::actor::hew_actor_free(held_actor);
+        assert_eq!(crate::actor::hew_actor_free(held_actor), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
     crate::registry::hew_registry_clear();
@@ -1408,7 +1408,7 @@ fn connection_drop_wakes_pending_remote_ask() {
     );
     // SAFETY: the actor and nodes were allocated in this test and remain valid here.
     unsafe {
-        let _ = crate::actor::hew_actor_free(blocked_actor);
+        assert_eq!(crate::actor::hew_actor_free(blocked_actor), 0);
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
@@ -1596,7 +1596,7 @@ fn swim_dead_wakes_pending_remote_ask_with_partition() {
 
     // SAFETY: the actor and nodes were allocated in this test and remain valid here.
     unsafe {
-        let _ = crate::actor::hew_actor_free(blocked_actor);
+        assert_eq!(crate::actor::hew_actor_free(blocked_actor), 0);
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }

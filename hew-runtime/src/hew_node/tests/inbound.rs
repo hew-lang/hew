@@ -583,7 +583,7 @@ fn node_stop_waits_to_free_connmgr_until_inbound_ask_error_worker_drains() {
 
     // SAFETY: actor and node1 remain valid until teardown here.
     unsafe {
-        let _ = crate::actor::hew_actor_free(actor);
+        assert_eq!(crate::actor::hew_actor_free(actor), 0);
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
     }
     crate::registry::hew_registry_clear();
@@ -1756,8 +1756,8 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
         hew_actor_handle_release(token);
         hew_actor_handle_release(same);
         hew_actor_handle_release(other);
-        crate::actor::hew_actor_free(watcher);
-        crate::actor::hew_actor_free(target);
+        assert_eq!(crate::actor::hew_actor_free(watcher), 0);
+        assert_eq!(crate::actor::hew_actor_free(target), 0);
         assert_eq!(hew_node_stop(server.as_ptr()), 0);
         assert_eq!(hew_node_stop(client.as_ptr()), 0);
     }
@@ -1872,8 +1872,8 @@ fn close_overtakes_repeated_setup(link: bool) {
 
         drop(export);
         hew_actor_handle_release(token);
-        crate::actor::hew_actor_free(watcher);
-        crate::actor::hew_actor_free(target);
+        assert_eq!(crate::actor::hew_actor_free(watcher), 0);
+        assert_eq!(crate::actor::hew_actor_free(target), 0);
         assert_eq!(hew_node_stop(server.as_ptr()), 0);
         assert_eq!(hew_node_stop(client.as_ptr()), 0);
     }
@@ -1956,7 +1956,7 @@ fn linking_to_an_unreachable_peer_crashes_the_linker_unless_it_unlinks() {
             Ordering::Release,
         );
         hew_actor_handle_release(token);
-        crate::actor::hew_actor_free(linker);
+        assert_eq!(crate::actor::hew_actor_free(linker), 0);
         assert_eq!(hew_node_stop(server.as_ptr()), 0);
         assert_eq!(hew_node_stop(client.as_ptr()), 0);
     }
@@ -2028,7 +2028,7 @@ fn a_link_setup_that_ends_while_its_node_stops_leaves_the_actor_alone() {
                 );
             }
         }
-        crate::actor::hew_actor_free(actor);
+        free_manually_serviced_actor(actor);
         assert_eq!(hew_node_stop(peer.as_ptr()), 0);
         assert_eq!(hew_node_stop(node.as_ptr()), 0);
     }

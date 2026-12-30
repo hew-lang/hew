@@ -589,8 +589,14 @@ interface RoleState {
   latest: VmValue | null;
   /// A role request waiting for the incarnation that returns.
   held: "stop" | "terminate" | null;
+  /// Requests for roles below this nested one that wait for the supervisor
+  /// that returns to it, by the slots that lead there.
+  passed: Map<string, "stop" | "terminate">;
   /// The cause of the requested end of the occupant; its ruling follows it.
   requested: EndCause | null;
+  /// When it began to fail, which is when its restart counts, until that
+  /// restart is charged.
+  failedAt: bigint | null;
   /// The occupant's own fault, once ruled.
   fault: number | null;
   /// Faults that may take the role until each settles: its own and those of
@@ -649,6 +655,16 @@ function onlyDelaysBelow(state: RoleState): boolean {
 function passesDown(state: RoleState): Ruling | null {
   if (state.ruling !== "Live") return state.ruling;
   return state.pending.some((mark) => mark.taken) ? "Restarting" : null;
+}
+
+/// Hold `cause` for the role `path` leads to; a terminate outranks a stop.
+function holdRequest(
+  passed: RoleState["passed"],
+  path: Array<number | string>,
+  cause: "stop" | "terminate",
+): void {
+  const key = path.join();
+  if (passed.get(key) !== "terminate") passed.set(key, cause);
 }
 
 /// Whether the occupant's requested end is one its restart kind does not
@@ -8523,6 +8539,7 @@ class ExecutorV1 {
           const argument = nested.made;
           nested.made = owner;
           if (argument) this.resumeConstruction(argument);
+          this.takePassedRequests(nested.owner.book[nested.child], owner);
         }
         this.trace.allocateId("supervisor", owner.id, act.context.id);
         this.trace.snapshot("supervisor.spawn", { supervisor_id: owner.id });
@@ -9473,8 +9490,9 @@ class ExecutorV1 {
     const role = this.roles.get(asked.id);
     let target: VmValue = asked;
     if (role) {
-      const state = this.roleOwner(role)?.book[role.child];
-      if (state?.held) return "held";
+      const path = this.roleSlots(role);
+      if (path && this.holdsRequest(path.root, path.slots)) return "held";
+      const state = path && this.heldState(path.root, path.slots);
       const current = state?.latest ?? state?.occupant;
       if (!current) return null;
       target = current;
@@ -9590,19 +9608,123 @@ class ExecutorV1 {
   /// returns, one waiting out a restart delay settles it at once (QL2), and
   /// a gone one, or one a supervisor above overrides, takes nothing.
   private roleRequest(role: RoleSlot, cause: "stop" | "terminate"): void {
-    const owner = this.roleOwner(role);
-    if (!owner) return;
-    const { ruling, own } = this.effectiveRuling(owner, role.child);
-    if (ruling !== own) return;
-    const nested =
-      owner.book[role.child] &&
-      "supervisor" in owner.book[role.child]!.declaration.spec.role;
-    this.rule(owner, role.child, {
-      kind: "requested",
-      cause,
-      budget: nested || this.budgetAllows(owner, role.child),
-    });
+    const path = this.roleSlots(role);
+    if (path) this.requestAlong(path.root, path.slots, cause);
     this.refuseStarts();
+  }
+
+  /// Hand a request to the role `slots` lead to from `owner`. One below a
+  /// supervisor that is being replaced waits for the one that returns.
+  private requestAlong(
+    owner: SupervisorInstance,
+    [child, ...below]: number[],
+    cause: "stop" | "terminate",
+  ): void {
+    const state = child === undefined ? undefined : owner.book[child];
+    if (child === undefined || !state) return;
+    if (below.length === 0) {
+      const { ruling, own } = this.effectiveRuling(owner, child);
+      if (ruling !== own) return;
+      const nested = "supervisor" in state.declaration.spec.role;
+      this.rule(owner, child, {
+        kind: "requested",
+        cause,
+        budget: nested || this.budgetAllows(owner, child),
+      });
+      return;
+    }
+    if (owner.ending) return;
+    const next = this.nextHolder(owner, child);
+    if (next) this.requestAlong(next, below, cause);
+    else if (returning(ownRuling(state)))
+      holdRequest(state.passed, below, cause);
+  }
+
+  /// The supervisor in role `child`, or under construction for it, unless it
+  /// is being replaced or ends.
+  private nextHolder(
+    owner: SupervisorInstance,
+    child: number,
+  ): SupervisorInstance | null {
+    const state = owner.book[child]!;
+    if (state.occupant?.kind === "supervisor") {
+      const held = this.supervisorFor(state.occupant);
+      return held.ending || passesDown(state) ? null : held;
+    }
+    const coming = this.comingSupervisor(owner, child);
+    return coming?.ending ? null : coming;
+  }
+
+  /// The supervisor under construction for role `child`.
+  private comingSupervisor(
+    owner: SupervisorInstance,
+    child: number,
+  ): SupervisorInstance | null {
+    const nested = owner.constructor?.nestedRole;
+    return (nested?.child === child && nested.made) || null;
+  }
+
+  /// A role token's place: the supervisor its path starts from, and the slots
+  /// from there.
+  private roleSlots(
+    role: RoleSlot,
+  ): { root: SupervisorInstance; slots: number[] } | null {
+    const above = this.roles.get(role.ownerId);
+    if (!above) {
+      const root = this.supervisors.get(role.ownerId);
+      return root ? { root, slots: [role.child] } : null;
+    }
+    const path = this.roleSlots(above);
+    return path && { root: path.root, slots: [...path.slots, role.child] };
+  }
+
+  /// Whether a request for the role `slots` lead to waits for an incarnation
+  /// that returns.
+  private holdsRequest(
+    owner: SupervisorInstance,
+    [child, ...below]: number[],
+  ): boolean {
+    const state = child === undefined ? undefined : owner.book[child];
+    if (child === undefined || !state) return false;
+    if (below.length === 0) return state.held !== null;
+    if (state.passed.has(below.join())) return true;
+    const next = this.nextHolder(owner, child);
+    return !!next && this.holdsRequest(next, below);
+  }
+
+  /// The state of the role `slots` lead to. At an empty slot that is the one
+  /// under the supervisor being built for it, once it has held an incarnation
+  /// there, else the one under the supervisor that was there last.
+  private heldState(
+    owner: SupervisorInstance,
+    [child, ...below]: number[],
+  ): RoleState | null {
+    const state = child === undefined ? undefined : owner.book[child];
+    if (child === undefined || !state) return null;
+    if (below.length === 0) return state;
+    const coming = state.occupant ? null : this.comingSupervisor(owner, child);
+    const found = coming && this.heldState(coming, below);
+    if (found?.last) return found;
+    const value = state.occupant ?? state.last;
+    return value?.kind === "supervisor"
+      ? this.heldState(this.supervisorFor(value), below)
+      : null;
+  }
+
+  /// Give the roles of `made`, built for the role `above`, the requests that
+  /// waited for it.
+  private takePassedRequests(
+    above: RoleState | undefined,
+    made: SupervisorInstance,
+  ): void {
+    for (const [path, cause] of above?.passed ?? []) {
+      const [child, ...below] = path.split(",").map(Number);
+      const state = made.book[child!];
+      if (!state) continue;
+      above!.passed.delete(path);
+      if (below.length === 0) state.held = cause;
+      else holdRequest(state.passed, below, cause);
+    }
   }
 
   /// `context` does what tells it of a shutdown request.
@@ -10324,7 +10446,9 @@ class ExecutorV1 {
       const pending = this.awaitsAdoption(owner)
         ? undefined
         : owner.pendingRestarts.shift();
-      if (pending) this.restartChild(owner, pending.child, pending.debts);
+      // It has waited out its delay already, if it had one.
+      if (pending)
+        this.restartChild(owner, pending.child, pending.debts, false);
       else {
         const next = owner.pendingStarts.values().next();
         if (next.done) break;
@@ -10727,7 +10851,7 @@ class ExecutorV1 {
     if (this.awaitsAdoption(owner)) return true;
     // A crash of a role a group restart has taken joins it uncharged.
     if (owner.joinRestart && owner.groupRoles?.has(child)) return true;
-    return this.recentRestarts(owner).length < owner.maxRestarts;
+    return this.spentRestarts(owner, child) < owner.maxRestarts;
   }
 
   /// The role `owner` fills in its parent, also while the parent still builds
@@ -10795,6 +10919,7 @@ class ExecutorV1 {
         state.occupant = event.occupant;
         state.last = event.occupant;
         state.requested = null;
+        state.failedAt = null;
         state.fault = null;
         if (gone) {
           // Nothing brings a gone role back: an incarnation installed over
@@ -10813,6 +10938,7 @@ class ExecutorV1 {
         if (state.requested || state.fault !== null || state.ruling !== "Live")
           break;
         state.requested = event.cause;
+        state.failedAt = this.host.monotonicTimeNanos();
         state.ruling = event.budget
           ? requestRuling(state, event.cause)
           : "Gone";
@@ -10822,6 +10948,7 @@ class ExecutorV1 {
           break;
         state.fault = event.debt;
         if (state.requested) break;
+        state.failedAt ??= this.host.monotonicTimeNanos();
         // A requested end keeps its ruling; otherwise the role
         // returns once its fault settles, after every role its strategy
         // takes is back.
@@ -10888,6 +11015,7 @@ class ExecutorV1 {
           state.held = null;
           state.latest = state.occupant;
           state.requested = event.cause;
+          state.failedAt = this.host.monotonicTimeNanos();
           state.ruling = event.budget
             ? requestRuling(state, event.cause)
             : "Gone";
@@ -10908,6 +11036,16 @@ class ExecutorV1 {
         state.stop?.();
         state.stop = null;
         state.latest = event.target;
+        if (event.target.kind === "supervisor") {
+          // What its roles still held waits for its replacement.
+          const { book } = this.supervisorFor(event.target);
+          for (const [slot, below] of Object.entries(book)) {
+            const at = Number(slot);
+            if (below.held) holdRequest(state.passed, [at], below.held);
+            for (const [path, cause] of below.passed)
+              holdRequest(state.passed, [at, path], cause);
+          }
+        }
         break;
       case "bounded":
         if (!state.stop && sameValue(state.occupant, event.target))
@@ -10926,6 +11064,7 @@ class ExecutorV1 {
           applyHeld();
         break;
     }
+    if (state.ruling === "Gone") state.passed.clear();
     if (cancelRestart) this.cancelArmedRestart(owner, child);
     if (event.kind === "ruled" || event.kind === "requested")
       this.leaveMember(owner, child, state);
@@ -11674,7 +11813,7 @@ class ExecutorV1 {
     owner: SupervisorInstance,
     child: number,
     debts: number[],
-    delayElapsed = false,
+    delays = debts.length > 0,
     charged = false,
     unstarted: number[] = [],
   ): void {
@@ -11699,8 +11838,7 @@ class ExecutorV1 {
       return;
     }
     const backoff = owner.book[child]!.declaration.backoff;
-    const delayed =
-      !!backoff && backoff.initial > 0n && debts.length > 0 && !delayElapsed;
+    const delayed = delays && !!backoff && backoff.initial > 0n;
     if (owner.joinRestart && owner.groupRoles?.has(child)) {
       // A role the group has taken, still stopping its roles, comes back
       // with the group: its crash joins the group, so no delay restarts it
@@ -11715,7 +11853,7 @@ class ExecutorV1 {
       if (owner.joinRestart) {
         // A crash the group's budget cannot take gives up: the supervisor's
         // stop takes over the sibling stop under way.
-        if (charged || this.chargeRestart(owner))
+        if (charged || this.chargeRestart(owner, child))
           owner.joinRestart(child, debts);
         else {
           this.reportGiveup(owner, child);
@@ -11747,15 +11885,16 @@ class ExecutorV1 {
       owner.recovering.add(child);
       const cancel = this.scheduler.after(delay, () => {
         owner.restartTimers.delete(child);
+        state.failedAt = null;
         this.markDelayed(debts, false);
-        this.restartChild(owner, child, debts, true);
+        this.restartChild(owner, child, debts, false);
       });
       owner.restartTimers.set(child, { cancel, debts });
       this.rule(owner, child, { kind: "ruled", outcome: "BackoffDelay" });
       this.markDelayed(debts, true);
       return;
     }
-    if (!charged && !this.chargeRestart(owner)) {
+    if (!charged && !this.chargeRestart(owner, child)) {
       this.reportGiveup(owner, child);
       this.escalateSupervisor(owner, debts);
       return;
@@ -11942,10 +12081,14 @@ class ExecutorV1 {
           }
           owner.restarting = null;
           const debts = failures.flatMap((failure) => failure.debts);
+          // An `init` that faults is a crash of its role (spec 5.5).
+          if (owner.alive && !(fault.kind === "panic" && fault.cancelled))
+            debts.push(this.openFaultDebt({ owner, child: index }, fault));
+          owner.book[index]!.failedAt = null;
           const alone = this.restartGroup(owner, index).length === 1;
           const backoff = owner.book[index]!.declaration.backoff;
           if (!alone || !backoff || backoff.initial === 0n) {
-            this.restartChild(owner, index, debts, false, false, starting);
+            this.restartChild(owner, index, debts, true, false, starting);
             return;
           }
           // It waits out its own delay, and the roles that do not depend on
@@ -11963,17 +12106,37 @@ class ExecutorV1 {
   }
 
   /// Charge one restart to the supervisor's budget, unless it is spent.
-  private chargeRestart(owner: SupervisorInstance): boolean {
-    owner.restartTimes = this.recentRestarts(owner);
-    if (owner.restartTimes.length >= owner.maxRestarts) return false;
-    owner.restartTimes.push(this.host.monotonicTimeNanos());
-    return true;
+  private chargeRestart(owner: SupervisorInstance, child: number): boolean {
+    const room = this.spentRestarts(owner, child) < owner.maxRestarts;
+    // A failure not yet charged still counts from when it happened.
+    const now = this.host.monotonicTimeNanos();
+    const oldest = Object.values(owner.book).reduce(
+      (at, { failedAt }) =>
+        failedAt !== null && failedAt < at ? failedAt : at,
+      now,
+    );
+    owner.restartTimes = owner.restartTimes.filter(
+      (at) => oldest - at <= owner.windowNs,
+    );
+    if (room) owner.restartTimes.push(owner.book[child]!.failedAt ?? now);
+    return room;
   }
 
-  private recentRestarts(owner: SupervisorInstance): bigint[] {
-    const now = this.host.monotonicTimeNanos();
-    // Native retains a restart that occurred exactly one window ago.
-    return owner.restartTimes.filter((at) => now - at <= owner.windowNs);
+  /// The most restarts that one window with the failure of `child` in it
+  /// already holds. A crash hook can answer after a later crash was restarted,
+  /// so the window can reach past the failure (matching native).
+  private spentRestarts(owner: SupervisorInstance, child: number): number {
+    const at = owner.book[child]!.failedAt ?? this.host.monotonicTimeNanos();
+    let most = 0;
+    for (const from of [...owner.restartTimes, at]) {
+      const until = from + owner.windowNs;
+      if (from > at || at > until) continue;
+      const held = owner.restartTimes.filter(
+        (then) => from <= then && then <= until,
+      ).length;
+      most = Math.max(most, held);
+    }
+    return most;
   }
 
   /// Report that `owner` exhausted its restart intensity on `child`, in the
@@ -11985,7 +12148,7 @@ class ExecutorV1 {
         ? `${owner.windowNs / 1_000_000_000n}s`
         : `${owner.windowNs}ns`;
     this.trace.writeStderr(
-      `hew: supervisor ${this.supervisorLabel(owner)} [${owner.layout.strategy}] giving up on child ${this.roleName(owner, child)}: restart intensity ${owner.restartTimes.length} in ${window} exceeded; ${outcome}\n`,
+      `hew: supervisor ${this.supervisorLabel(owner)} [${owner.layout.strategy}] giving up on child ${this.roleName(owner, child)}: restart intensity ${this.spentRestarts(owner, child)} in ${window} exceeded; ${outcome}\n`,
       null,
     );
   }
@@ -12027,7 +12190,7 @@ class ExecutorV1 {
         !this.ended &&
         !declinedByRequest(state)
       ) {
-        charged = this.chargeRestart(parent.owner);
+        charged = this.chargeRestart(parent.owner, parent.child);
         gaveUp = !charged;
       }
       const returns =
@@ -12046,7 +12209,7 @@ class ExecutorV1 {
     owner.closed.push(() => {
       if (!parent) for (const debt of debts) this.settleFault(debt);
       else if (!gaveUp)
-        this.restartChild(parent.owner, parent.child, debts, false, charged);
+        this.restartChild(parent.owner, parent.child, debts, !charged, charged);
     });
     // A tree whose owner already asked it to stop failed its recovery because
     // of that stop, so it does not fail the program.
@@ -12503,7 +12666,12 @@ class ExecutorV1 {
     if (declined) {
       owner.spent.add(child);
       this.rule(owner, child, { kind: "ruled", outcome: "declined" });
-    } else this.restartChild(owner, child, debts);
+      return;
+    }
+    // The delay is for failures, and for the end that a `transient` role
+    // returns from but a stop would not bring it back from (spec 5.4).
+    const delays = state.requested ? !state.returnsAfter[0] : debts.length > 0;
+    this.restartChild(owner, child, debts, delays);
   }
 
   // ── program end ──────────────────────────────────────────────────────────
@@ -13122,7 +13290,9 @@ function newRoleState(declaration: ChildDeclaration): RoleState {
     last: null,
     latest: null,
     held: null,
+    passed: new Map(),
     requested: null,
+    failedAt: null,
     fault: null,
     pending: [],
     stop: null,

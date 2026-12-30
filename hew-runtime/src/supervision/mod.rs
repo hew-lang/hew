@@ -1,0 +1,951 @@
+//! What supervision decides: which supervisor answers a crash, what a restart
+//! takes and in what order, when a stop waits, and how each crash settles
+//! (spec 5.2 to 5.5, 5.8 and 5.10).
+//!
+//! [`Forest`] holds every fact behind those answers for one runtime, and
+//! [`Forest::apply`] is the only function that changes them. It returns
+//! [`Command`]s: what the runtime then does outside the lock, and reports back
+//! as further events. A report that no longer matches the state it was
+//! requested in changes nothing.
+//!
+//! Three facts are worked out when asked and never stored, because each spans
+//! several supervisors: whether a crash below a supervisor still waits for a
+//! restart, how a role reads to an observer, and who answers a late crash.
+
+mod recovery;
+mod view;
+
+#[cfg(test)]
+mod explore;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
+
+pub(crate) use recovery::{Phase, Recovery, RecoveryId};
+pub(crate) use view::Ruling;
+
+/// One supervisor incarnation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct NodeId(pub(crate) u64);
+
+/// A role's position in its supervisor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct RoleIx(pub(crate) u32);
+
+/// One armed delay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct ArmingId(pub(crate) u64);
+
+/// The record of one supervised crash. A crash whose record could not be
+/// reserved has none, and the process already counts it as unrecovered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct FaultId(pub(crate) NonZeroU64);
+
+/// What holds a role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Occupant {
+    Actor(u64),
+    Supervisor(NodeId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Request {
+    Stop,
+    Terminate,
+}
+
+/// What an `#[on(crash)]` hook answered; a child without one answers
+/// `Restart`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Answer {
+    Restart,
+    GiveUp,
+    Escalate,
+}
+
+/// How a crash settles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Outcome {
+    Recovered,
+    /// The program declared that the child stays down.
+    Accepted,
+    Unrecovered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Strategy {
+    OneForOne,
+    OneForAll,
+    RestForOne,
+}
+
+/// The ends a role comes back from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Returns {
+    pub(crate) stopped: bool,
+    pub(crate) terminated: bool,
+    pub(crate) crashed: bool,
+}
+
+impl Returns {
+    fn after(self, request: Request) -> bool {
+        match request {
+            Request::Stop => self.stopped,
+            Request::Terminate => self.terminated,
+        }
+    }
+}
+
+/// A role as its supervisor declares it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Declared {
+    pub(crate) returns: Returns,
+    /// The declaration the role belongs to; every member of a set shares one.
+    pub(crate) declaration: u32,
+    pub(crate) set: bool,
+    /// The role's place in start order.
+    pub(crate) start: u32,
+    pub(crate) backoff: Option<Backoff>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Backoff {
+    pub(crate) initial: u64,
+    pub(crate) maximum: u64,
+    delay: u64,
+    installed: Option<u64>,
+}
+
+impl Backoff {
+    pub(crate) fn new(initial: u64, maximum: u64) -> Self {
+        Self {
+            initial,
+            maximum,
+            delay: 0,
+            installed: None,
+        }
+    }
+
+    /// The delay before the next restart: it doubles until a replacement has
+    /// run without failure for the restart window.
+    fn next(&mut self, now: u64, window: u64) -> u64 {
+        let healthy = self
+            .installed
+            .take()
+            .is_some_and(|since| now.saturating_sub(since) > window);
+        self.delay = if self.delay == 0 || healthy {
+            self.initial.min(self.maximum)
+        } else {
+            self.delay.saturating_mul(2).min(self.maximum)
+        };
+        self.delay
+    }
+}
+
+/// How the occupant of a role stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum State {
+    Up,
+    /// Its crash is known; its end has yet to be reported.
+    Crashing,
+    /// Asked to end by a request to the role.
+    Requested(Request),
+    /// Stopped by a restart that takes the role.
+    Taken,
+    /// A supervisor that gave up; its parent has already ruled on it.
+    GaveUp,
+    /// No occupant, and none declined.
+    Vacant,
+    /// Down for good.
+    Gone,
+}
+
+/// A request a role holds for the incarnation that returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Held {
+    /// What decides whether the role returns: a stop, once one was asked for.
+    rules: Request,
+    /// How the incarnation ends: a terminate escalates a stop.
+    ends: Request,
+}
+
+impl Held {
+    fn new(request: Request) -> Self {
+        Self {
+            rules: request,
+            ends: request,
+        }
+    }
+
+    fn with(self, earlier: Option<Self>) -> Self {
+        earlier.map_or(self, |earlier| Self {
+            rules: self.rules.min(earlier.rules),
+            ends: self.ends.max(earlier.ends),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Role {
+    declared: Declared,
+    occupant: Option<Occupant>,
+    state: State,
+    /// A request waiting for the incarnation that returns.
+    held: Option<Held>,
+    /// When it began to fail, which is when its restart counts.
+    failed_at: Option<u64>,
+}
+
+/// Why a supervisor ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum End {
+    Asked(Request),
+    GaveUp,
+}
+
+/// Who answers for the crashes below a supervisor that can no longer rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Heir {
+    Recovery(RecoveryId),
+    Settled(Outcome),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Node {
+    /// The role this supervisor was made for. Known before its construction
+    /// starts and never changed; a supervisor without one is a root.
+    parent: Option<(NodeId, RoleIx)>,
+    strategy: Strategy,
+    intensity: u64,
+    window: u64,
+    restarts: Vec<u64>,
+    /// Its children are still being started for the first time.
+    starting: bool,
+    end: Option<End>,
+    heir: Option<Heir>,
+    /// A stop waiting for the crashes below to be answered.
+    held: bool,
+    roles: BTreeMap<RoleIx, Role>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Fault {
+    node: NodeId,
+    role: RoleIx,
+    occupant: Occupant,
+    /// Raised by a stop hook: it counts on its own (spec 5.10.3 rule 4).
+    in_stop_hook: bool,
+    /// The restart answering it; none until its supervisor rules.
+    owner: Option<RecoveryId>,
+}
+
+pub(crate) enum Event {
+    /// A supervisor exists and is about to start its children.
+    Created {
+        node: NodeId,
+        parent: Option<(NodeId, RoleIx)>,
+        strategy: Strategy,
+        intensity: u64,
+        window: u64,
+    },
+    Declared {
+        node: NodeId,
+        role: RoleIx,
+        declared: Declared,
+    },
+    /// A child's first incarnation, outside any restart.
+    Installed {
+        node: NodeId,
+        role: RoleIx,
+        occupant: Occupant,
+    },
+    /// Every child of `node` started once.
+    Started {
+        node: NodeId,
+    },
+    /// A supervised actor crashed. Published before its caller is answered.
+    Crashed {
+        node: NodeId,
+        role: RoleIx,
+        occupant: Occupant,
+        fault: Option<FaultId>,
+        in_stop_hook: bool,
+    },
+    /// An occupant has ended and released everything it held. Reported after
+    /// the occupant itself was, also when it ended first.
+    Ended {
+        node: NodeId,
+        role: RoleIx,
+        occupant: Occupant,
+        fault: Option<FaultId>,
+        answer: Answer,
+    },
+    /// The construction asked for by [`Command::Build`] finished. `None`: the
+    /// replacement faulted in its `init`.
+    Built {
+        recovery: RecoveryId,
+        role: RoleIx,
+        occupant: Option<Occupant>,
+    },
+    DelayElapsed {
+        node: NodeId,
+        arming: ArmingId,
+    },
+    RequestRole {
+        node: NodeId,
+        role: RoleIx,
+        request: Request,
+    },
+    RequestNode {
+        node: NodeId,
+        request: Request,
+    },
+    /// A shutdown request or a termination signal arrived.
+    ProgramEnd,
+    /// No restart may run from here on.
+    Cut,
+    /// A supervisor that holds no role has ended with everything below it.
+    Released {
+        node: NodeId,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Command {
+    /// End an actor. A later command for the same actor raises the request.
+    EndActor {
+        node: NodeId,
+        role: RoleIx,
+        actor: u64,
+        request: Request,
+    },
+    /// End a supervisor and its children. A later one raises the request.
+    EndNode {
+        node: NodeId,
+        request: Request,
+    },
+    Build {
+        recovery: RecoveryId,
+        node: NodeId,
+        role: RoleIx,
+    },
+    CancelBuild {
+        recovery: RecoveryId,
+        role: RoleIx,
+    },
+    /// End a replacement nothing waits for any more.
+    DiscardActor {
+        actor: u64,
+    },
+    Arm {
+        node: NodeId,
+        arming: ArmingId,
+        delay: u64,
+    },
+    Disarm {
+        arming: ArmingId,
+    },
+    Settle {
+        fault: FaultId,
+        outcome: Outcome,
+    },
+    /// A top-level supervisor failed, which fails the program (spec 5.9.2).
+    FailProgram,
+}
+
+/// Every local supervisor of one runtime.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Forest {
+    nodes: BTreeMap<NodeId, Node>,
+    faults: BTreeMap<FaultId, Fault>,
+    recoveries: BTreeMap<RecoveryId, Recovery>,
+    next: u64,
+    cut: bool,
+    commands: Vec<Command>,
+}
+
+impl Forest {
+    /// Apply one event at time `now`, and return what it leaves to do.
+    #[must_use]
+    pub(crate) fn apply(&mut self, event: Event, now: u64) -> Vec<Command> {
+        match event {
+            Event::Created {
+                node,
+                parent,
+                strategy,
+                intensity,
+                window,
+            } => {
+                self.nodes.insert(
+                    node,
+                    Node {
+                        parent,
+                        strategy,
+                        intensity,
+                        window,
+                        restarts: Vec::new(),
+                        starting: true,
+                        end: None,
+                        heir: None,
+                        held: false,
+                        roles: BTreeMap::new(),
+                    },
+                );
+            }
+            Event::Declared {
+                node,
+                role,
+                declared,
+            } => {
+                if let Some(node) = self.nodes.get_mut(&node) {
+                    node.roles.insert(
+                        role,
+                        Role {
+                            declared,
+                            occupant: None,
+                            state: State::Vacant,
+                            held: None,
+                            failed_at: None,
+                        },
+                    );
+                }
+            }
+            Event::Installed {
+                node,
+                role,
+                occupant,
+            } => self.install(node, role, occupant, now),
+            Event::Started { node } => {
+                if let Some(state) = self.nodes.get_mut(&node) {
+                    state.starting = false;
+                    self.resume_waiting(node, now);
+                }
+            }
+            Event::Crashed {
+                node,
+                role,
+                occupant,
+                fault,
+                in_stop_hook,
+            } => self.crashed(node, role, occupant, fault, in_stop_hook, now),
+            Event::Ended {
+                node,
+                role,
+                occupant,
+                fault,
+                answer,
+            } => self.ended(node, role, occupant, fault, answer, now),
+            Event::Built {
+                recovery,
+                role,
+                occupant,
+            } => self.built(recovery, role, occupant, now),
+            Event::DelayElapsed { node, arming } => self.delay_elapsed(node, arming, now),
+            Event::RequestRole {
+                node,
+                role,
+                request,
+            } => self.request_role(node, role, Held::new(request), now),
+            Event::RequestNode { node, request } => self.request_node(node, request, now),
+            Event::ProgramEnd => self.program_end(now),
+            Event::Cut => {
+                self.cut = true;
+                let all: Vec<_> = self.recoveries.keys().copied().collect();
+                for recovery in all {
+                    self.abandon(recovery);
+                }
+            }
+            Event::Released { node } => self.forget(node),
+        }
+        self.apply_held(now);
+        std::mem::take(&mut self.commands)
+    }
+
+    fn role(&self, node: NodeId, role: RoleIx) -> Option<&Role> {
+        self.nodes.get(&node)?.roles.get(&role)
+    }
+
+    fn role_mut(&mut self, node: NodeId, role: RoleIx) -> Option<&mut Role> {
+        self.nodes.get_mut(&node)?.roles.get_mut(&role)
+    }
+
+    /// `node` and each supervisor above it.
+    fn upward(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(Some(node), |at| Some(self.nodes.get(at)?.parent?.0))
+    }
+
+    fn is_below(&self, node: NodeId, above: NodeId) -> bool {
+        self.upward(node).any(|at| at == above)
+    }
+
+    /// Whether `node` or a supervisor above it has begun to end.
+    fn is_ending(&self, node: NodeId) -> bool {
+        self.upward(node)
+            .any(|at| self.nodes.get(&at).is_none_or(|node| node.end.is_some()))
+    }
+
+    fn fresh(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    fn install(&mut self, node: NodeId, role: RoleIx, occupant: Occupant, now: u64) {
+        let ending = self.is_ending(node);
+        // A child runs before its supervisor hears of it, so it can have
+        // crashed already.
+        let crashed = self
+            .faults
+            .values()
+            .any(|fault| fault.occupant == occupant && !fault.in_stop_hook);
+        let Some(state) = self.role_mut(node, role) else {
+            self.discard(occupant);
+            return;
+        };
+        if ending || state.state != State::Vacant || state.occupant.is_some() {
+            self.discard(occupant);
+            return;
+        }
+        state.occupant = Some(occupant);
+        state.state = if crashed { State::Crashing } else { State::Up };
+        state.failed_at = crashed.then_some(now);
+        if let Some(backoff) = &mut state.declared.backoff {
+            backoff.installed = Some(now);
+        }
+        // A supervisor can give up before its role holds it. Its parent ruled
+        // on it then, and the role now shows it leaving.
+        if let Occupant::Supervisor(child) = occupant {
+            if self.nodes.get(&child).is_some_and(|c| c.end.is_some()) {
+                self.show_given_up(node, role);
+            }
+        }
+    }
+
+    /// Mark the supervisor in `role` as having given up. A `temporary` role is
+    /// down for good from there.
+    fn show_given_up(&mut self, node: NodeId, role: RoleIx) {
+        if let Some(slot) = self.role_mut(node, role) {
+            slot.state = if slot.declared.returns == Returns::NEVER {
+                State::Requested(Request::Stop)
+            } else {
+                State::GaveUp
+            };
+        }
+    }
+
+    /// End a replacement no role waits for.
+    fn discard(&mut self, occupant: Occupant) {
+        match occupant {
+            Occupant::Actor(actor) => self.commands.push(Command::DiscardActor { actor }),
+            Occupant::Supervisor(node) => self.begin_end(node, End::Asked(Request::Terminate)),
+        }
+    }
+
+    fn crashed(
+        &mut self,
+        node: NodeId,
+        role: RoleIx,
+        occupant: Occupant,
+        fault: Option<FaultId>,
+        in_stop_hook: bool,
+        now: u64,
+    ) {
+        if let Some(fault) = fault {
+            self.faults.insert(
+                fault,
+                Fault {
+                    node,
+                    role,
+                    occupant,
+                    in_stop_hook,
+                    owner: None,
+                },
+            );
+        }
+        if let Some(role) = self.role_mut(node, role) {
+            if role.occupant == Some(occupant) && role.state == State::Up {
+                role.state = State::Crashing;
+                role.failed_at = Some(now);
+            }
+        }
+    }
+
+    fn ended(
+        &mut self,
+        node: NodeId,
+        role: RoleIx,
+        occupant: Occupant,
+        fault: Option<FaultId>,
+        answer: Answer,
+        now: u64,
+    ) {
+        // Everything below a supervisor ends before it does.
+        if let Occupant::Supervisor(child) = occupant {
+            self.forget(child);
+        }
+        let fault = fault.filter(|fault| self.faults.contains_key(fault));
+        let ending = self.is_ending(node);
+        let Some(state) = self.role_mut(node, role) else {
+            if let Some(fault) = fault {
+                self.settle(fault, Outcome::Unrecovered);
+            }
+            return;
+        };
+        if state.occupant != Some(occupant) {
+            if let Some(fault) = fault {
+                self.dispose(fault, answer);
+            }
+            return;
+        }
+        let was = state.state;
+        let returns = state.declared.returns;
+        state.occupant = None;
+        state.state = State::Vacant;
+        // A fault in the stop hook leaves the end what the stop made it.
+        let fault = fault.filter(|&fault| {
+            let hook = self.faults[&fault].in_stop_hook;
+            if hook {
+                self.settle(fault, Outcome::Unrecovered);
+            }
+            !hook
+        });
+        if ending {
+            self.spend(node, role);
+            if let Some(fault) = fault {
+                self.dispose(fault, answer);
+            }
+            return;
+        }
+        match was {
+            // Its restart was cut while it still ended.
+            State::GaveUp | State::Taken if fault.is_none() && !self.is_awaited(node, role) => {
+                self.spend(node, role);
+            }
+            // A restart does not start it again.
+            State::Taken if fault.is_none() && !returns.crashed => {
+                self.spend(node, role);
+                self.advance(node, now);
+            }
+            State::GaveUp => self.advance(node, now),
+            State::Requested(request) if !returns.after(request) => {
+                self.spend(node, role);
+                if let Some(fault) = fault {
+                    self.dispose(fault, answer);
+                }
+                self.advance(node, now);
+            }
+            State::Requested(_) => self.fail(node, role, fault, false, now),
+            State::Up if !returns.stopped => {
+                self.spend(node, role);
+                self.advance(node, now);
+            }
+            State::Up => self.fail(node, role, None, false, now),
+            State::Taken if fault.is_none() => self.advance(node, now),
+            State::Taken | State::Crashing => match answer {
+                Answer::Escalate => self.give_up(node, fault, now),
+                _ if answer != Answer::Restart || !returns.crashed => {
+                    self.spend(node, role);
+                    if let Some(fault) = fault {
+                        self.dispose(fault, answer);
+                    }
+                    self.advance(node, now);
+                }
+                _ => self.fail(node, role, fault, true, now),
+            },
+            State::Vacant | State::Gone => self.spend(node, role),
+        }
+    }
+
+    /// Settle a crash its own supervisor will not restart.
+    fn dispose(&mut self, fault: FaultId, answer: Answer) {
+        let Fault { node, role, .. } = self.faults[&fault];
+        let declared = answer == Answer::GiveUp
+            || self
+                .role(node, role)
+                .is_some_and(|role| role.declared.returns == Returns::NEVER);
+        if declared {
+            self.settle(fault, Outcome::Accepted);
+            return;
+        }
+        if !self.is_ending(node) {
+            self.settle(fault, Outcome::Unrecovered);
+            return;
+        }
+        match self.heir(node) {
+            Some(Heir::Recovery(recovery)) => self.assign(fault, recovery),
+            Some(Heir::Settled(outcome)) => self.settle(fault, outcome),
+            None => {
+                let outcome = if answer == Answer::Escalate && self.stays_down(node) {
+                    Outcome::Accepted
+                } else {
+                    Outcome::Unrecovered
+                };
+                self.settle(fault, outcome);
+            }
+        }
+    }
+
+    /// Whether `node` was made for a role that never returns.
+    fn stays_down(&self, node: NodeId) -> bool {
+        self.nodes
+            .get(&node)
+            .and_then(|node| node.parent)
+            .and_then(|(parent, role)| self.role(parent, role))
+            .is_some_and(|role| role.declared.returns == Returns::NEVER)
+    }
+
+    /// Who answers for `node`: the nearest supervisor at or above it whose
+    /// place a restart took.
+    fn heir(&self, node: NodeId) -> Option<Heir> {
+        self.upward(node)
+            .find_map(|at| self.nodes.get(&at).and_then(|node| node.heir))
+    }
+
+    fn settle(&mut self, fault: FaultId, outcome: Outcome) {
+        if self.faults.remove(&fault).is_some() {
+            self.commands.push(Command::Settle { fault, outcome });
+        }
+    }
+
+    fn spend(&mut self, node: NodeId, role: RoleIx) {
+        if let Some(role) = self.role_mut(node, role) {
+            role.state = State::Gone;
+            role.held = None;
+        }
+    }
+
+    /// Ask the occupant of `role` to end for `request`.
+    fn end_occupant(&mut self, node: NodeId, role: RoleIx, state: State, request: Request) {
+        let Some(slot) = self.role_mut(node, role) else {
+            return;
+        };
+        let Some(occupant) = slot.occupant else {
+            return;
+        };
+        slot.state = state;
+        match occupant {
+            Occupant::Actor(actor) => self.commands.push(Command::EndActor {
+                node,
+                role,
+                actor,
+                request,
+            }),
+            Occupant::Supervisor(child) => self.begin_end(child, End::Asked(request)),
+        }
+    }
+
+    /// Begin the end of `node`, or raise a stop already under way.
+    fn begin_end(&mut self, node: NodeId, end: End) {
+        let request = match end {
+            End::Asked(request) => request,
+            End::GaveUp => Request::Stop,
+        };
+        // A restart that is still constructing this supervisor answers what
+        // crashed below it.
+        let builder = self.builder(node).map(Heir::Recovery);
+        let Some(state) = self.nodes.get_mut(&node) else {
+            return;
+        };
+        state.heir = state.heir.or(builder);
+        match state.end {
+            None => state.end = Some(end),
+            Some(End::Asked(Request::Stop)) if request == Request::Terminate => {
+                state.end = Some(end);
+            }
+            // One that gave up stays so, and a terminate still cuts its stop.
+            Some(End::GaveUp) if request == Request::Terminate => {}
+            Some(_) => return,
+        }
+        state.held = false;
+        self.commands.push(Command::EndNode { node, request });
+        let below: Vec<_> = self
+            .recoveries
+            .iter()
+            .filter(|(_, recovery)| self.is_below(recovery.node, node))
+            .map(|(id, _)| *id)
+            .collect();
+        for recovery in below {
+            self.abandon(recovery);
+        }
+    }
+
+    fn request_role(&mut self, node: NodeId, role: RoleIx, request: Held, now: u64) {
+        if self.is_ending(node) {
+            // Every role under a supervisor that ends is gone.
+            return;
+        }
+        let Some(slot) = self.role(node, role) else {
+            return;
+        };
+        let (state, returns) = (slot.state, slot.declared.returns);
+        if let Some(recovery) = self.delay_of(node, role) {
+            if slot.occupant.is_none() || state == State::GaveUp {
+                if !returns.stopped {
+                    self.decline_delayed(recovery, role, now);
+                }
+                return;
+            }
+        }
+        match state {
+            State::Gone => {}
+            State::Requested(earlier) if !returns.after(earlier) => {}
+            State::Up if !self.is_returning(node, role) => {
+                let mut request = request;
+                if let Some(Occupant::Supervisor(child)) =
+                    self.role(node, role).and_then(|slot| slot.occupant)
+                {
+                    let waits = self.waits_for_crash(child);
+                    if let Some(child) = self.nodes.get_mut(&child) {
+                        if request.ends == Request::Stop && waits {
+                            child.held = true;
+                            return;
+                        }
+                        if child.held {
+                            request.rules = Request::Stop;
+                        }
+                    }
+                }
+                if let Some(slot) = self.role_mut(node, role) {
+                    slot.failed_at = Some(now);
+                }
+                self.end_occupant(node, role, State::Requested(request.rules), request.ends);
+            }
+            // The role returns, and what returns takes the request.
+            State::Up
+            | State::Requested(_)
+            | State::Crashing
+            | State::Taken
+            | State::GaveUp
+            | State::Vacant => {
+                if let Some(slot) = self.role_mut(node, role) {
+                    slot.held = Some(request.with(slot.held));
+                }
+            }
+        }
+    }
+
+    fn request_node(&mut self, node: NodeId, request: Request, now: u64) {
+        let Some(state) = self.nodes.get(&node) else {
+            return;
+        };
+        if let Some((parent, role)) = state.parent {
+            let holds = self
+                .role(parent, role)
+                .is_some_and(|slot| slot.occupant == Some(Occupant::Supervisor(node)));
+            if holds && state.end.is_none() && !self.is_ending(parent) {
+                self.request_role(parent, role, Held::new(request), now);
+                return;
+            }
+        }
+        if state.end.is_none() && request == Request::Stop && self.waits_for_crash(node) {
+            if let Some(state) = self.nodes.get_mut(&node) {
+                state.held = true;
+            }
+            return;
+        }
+        self.begin_end(node, End::Asked(request));
+    }
+
+    /// Whether a stop of `node` waits: a crash below it is still being ruled
+    /// on or restarted. One waiting out a delay does not hold a stop.
+    fn waits_for_crash(&self, node: NodeId) -> bool {
+        self.faults.values().any(|fault| {
+            !fault.in_stop_hook
+                && match fault.owner {
+                    None => self.is_below(fault.node, node),
+                    Some(owner) => self.recoveries.get(&owner).is_some_and(|recovery| {
+                        self.is_below(recovery.node, node)
+                            && !matches!(recovery.phase, Phase::Delayed { .. })
+                    }),
+                }
+        })
+    }
+
+    /// Apply each request whose wait is over.
+    fn apply_held(&mut self, now: u64) {
+        loop {
+            let ready = self
+                .nodes
+                .iter()
+                .find(|(id, node)| node.held && !self.waits_for_crash(**id))
+                .map(|(id, _)| *id);
+            if let Some(node) = ready {
+                self.release_stop(node);
+                continue;
+            }
+            let ready = self.nodes.iter().find_map(|(id, node)| {
+                node.roles
+                    .iter()
+                    .find(|(role, slot)| {
+                        slot.held.is_some()
+                            && (self.delay_of(*id, **role).is_some()
+                                || (slot.state == State::Up && !self.is_returning(*id, **role)))
+                    })
+                    .map(|(role, _)| (*id, *role))
+            });
+            let Some((node, role)) = ready else {
+                return;
+            };
+            let held = self.role_mut(node, role).and_then(|slot| slot.held.take());
+            if let Some(request) = held {
+                self.request_role(node, role, request, now);
+            }
+        }
+    }
+
+    /// Carry out the stop `node` holds.
+    fn release_stop(&mut self, node: NodeId) {
+        let Some(state) = self.nodes.get_mut(&node) else {
+            return;
+        };
+        state.held = false;
+        match state.parent {
+            Some((parent, role)) => {
+                self.end_occupant(parent, role, State::Requested(Request::Stop), Request::Stop);
+            }
+            None => self.begin_end(node, End::Asked(Request::Stop)),
+        }
+    }
+
+    fn program_end(&mut self, now: u64) {
+        let building: Vec<_> = self
+            .recoveries
+            .iter()
+            .filter(|(_, recovery)| matches!(recovery.phase, Phase::Building { .. }))
+            .map(|(id, _)| *id)
+            .collect();
+        for recovery in building {
+            let node = self.recoveries[&recovery].node;
+            self.abandon(recovery);
+            self.resume_waiting(node, now);
+        }
+        let held: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.held)
+            .map(|(id, _)| *id)
+            .collect();
+        for node in held {
+            self.release_stop(node);
+        }
+    }
+
+    /// Drop `node` and everything below it.
+    fn forget(&mut self, node: NodeId) {
+        let below: BTreeSet<_> = self
+            .nodes
+            .keys()
+            .copied()
+            .filter(|at| self.is_below(*at, node))
+            .collect();
+        self.nodes.retain(|at, _| !below.contains(at));
+    }
+}
+
+impl Returns {
+    /// A `temporary` role.
+    pub(crate) const NEVER: Self = Self {
+        stopped: false,
+        terminated: false,
+        crashed: false,
+    };
+}

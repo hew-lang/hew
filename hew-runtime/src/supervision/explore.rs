@@ -1,0 +1,1259 @@
+//! Every ordering of small supervision trees, driven through the real
+//! [`Forest::apply`].
+//!
+//! [`World`] stands in for the runtime: actors that run, crash and end,
+//! constructions that finish or fail, and timers. From each state it takes
+//! every step that could come next. A command takes effect at once, but
+//! nothing it asks for is prompt: an actor told to end may crash first, a
+//! cancelled construction may complete, and a disarmed timer may fire, which
+//! are the outcomes a late command leads to.
+//!
+//! The expectations come from the specification, not from the state machine:
+//! what a restart may do is checked on each step, and what must have happened
+//! is checked wherever only the outside world could move next.
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Permanent,
+    Transient,
+    Temporary,
+}
+use Kind::{Permanent, Temporary, Transient};
+
+#[derive(Clone, Debug)]
+struct Child {
+    kind: Kind,
+    delayed: bool,
+    set: bool,
+    nested: Option<Shape>,
+}
+
+#[derive(Clone, Debug)]
+struct Shape {
+    strategy: Strategy,
+    intensity: u64,
+    children: Vec<Child>,
+}
+
+fn actor(kind: Kind) -> Child {
+    Child {
+        kind,
+        delayed: false,
+        set: false,
+        nested: None,
+    }
+}
+
+fn nested(kind: Kind, shape: Shape) -> Child {
+    Child {
+        nested: Some(shape),
+        ..actor(kind)
+    }
+}
+
+fn delayed(child: Child) -> Child {
+    Child {
+        delayed: true,
+        ..child
+    }
+}
+
+fn member(child: Child) -> Child {
+    Child { set: true, ..child }
+}
+
+fn tree(strategy: Strategy, intensity: u64, children: Vec<Child>) -> Shape {
+    Shape {
+        strategy,
+        intensity,
+        children,
+    }
+}
+
+fn has_delay(shape: &Shape) -> bool {
+    shape
+        .children
+        .iter()
+        .any(|child| child.delayed || child.nested.as_ref().is_some_and(has_delay))
+}
+
+/// What the outside world may still do in one exploration.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+struct Budget {
+    crashes: u32,
+    /// Replacements that fault in `init`.
+    failures: u32,
+    hook_faults: u32,
+    role_requests: Vec<Request>,
+    node_requests: Vec<Request>,
+    program_end: bool,
+    cut: bool,
+    /// Times the clock may pass the restart window.
+    windows: u32,
+}
+
+struct Case {
+    name: String,
+    shape: Shape,
+    budget: Budget,
+    answers: Vec<Answer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Actor {
+    node: NodeId,
+    role: RoleIx,
+    asked: Option<Request>,
+    /// It crashed and its end is not yet reported.
+    crashed: Option<FaultId>,
+    reported: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Sup {
+    path: Vec<usize>,
+    parent: Option<(NodeId, RoleIx)>,
+    /// The next child its construction starts; none once that is over.
+    building: Option<usize>,
+    failed: bool,
+    asked: Option<Request>,
+    reported: bool,
+}
+
+/// One construction a restart asked for.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Build {
+    recovery: RecoveryId,
+    node: NodeId,
+    role: RoleIx,
+    /// The supervisor under construction, for a nested role.
+    child: Option<NodeId>,
+}
+
+/// What the run has seen, for the checks.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Raised {
+    path: Vec<(NodeId, RoleIx)>,
+    in_hook: bool,
+    answer: Option<Answer>,
+    /// Nothing had asked anything to end when it was raised.
+    undisturbed: bool,
+    outcome: Option<Outcome>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct World {
+    forest: Forest,
+    actors: BTreeMap<u64, Actor>,
+    sups: BTreeMap<NodeId, Sup>,
+    builds: Vec<Build>,
+    timers: BTreeSet<(NodeId, ArmingId)>,
+    next: u64,
+    left: Budget,
+    raised: BTreeMap<FaultId, Raised>,
+    /// Roles that read as gone, and how many supervisors above were ending.
+    /// That is final, except that the end of a supervisor whose own role
+    /// returns brings all of its roles back.
+    gone: BTreeSet<(NodeId, RoleIx, usize)>,
+    built: BTreeMap<(NodeId, RoleIx), u64>,
+    asked_roles: BTreeSet<(NodeId, RoleIx, Request)>,
+    asked_nodes: BTreeSet<(NodeId, Request)>,
+    disturbed: bool,
+    failed_program: bool,
+    disarmed: BTreeSet<ArmingId>,
+    now: u64,
+}
+
+const ROOT: NodeId = NodeId(0);
+
+type Step = (String, bool, World);
+
+/// Takes one step from a state: whether the program takes it by itself, its
+/// name and what it does.
+type Take<'a> = dyn FnMut(bool, String, &dyn Fn(&mut World)) + 'a;
+
+fn ix(role: usize) -> RoleIx {
+    RoleIx(u32::try_from(role).unwrap())
+}
+
+impl Case {
+    fn shape_at(&self, path: &[usize]) -> &Shape {
+        path.iter().fold(&self.shape, |shape, at| {
+            shape.children[*at].nested.as_ref().unwrap()
+        })
+    }
+
+    fn child(&self, world: &World, node: NodeId, role: RoleIx) -> &Child {
+        &self.shape_at(&world.sups[&node].path).children[role.0 as usize]
+    }
+}
+
+impl World {
+    fn new(case: &Case) -> Self {
+        let mut world = Self {
+            forest: Forest::default(),
+            actors: BTreeMap::new(),
+            sups: BTreeMap::new(),
+            builds: Vec::new(),
+            timers: BTreeSet::new(),
+            next: 0,
+            left: case.budget.clone(),
+            raised: BTreeMap::new(),
+            gone: BTreeSet::new(),
+            built: BTreeMap::new(),
+            asked_roles: BTreeSet::new(),
+            asked_nodes: BTreeSet::new(),
+            disturbed: false,
+            failed_program: false,
+            disarmed: BTreeSet::new(),
+            now: 0,
+        };
+        world.create(case, ROOT, None, Vec::new());
+        world
+    }
+
+    fn id(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    fn create(
+        &mut self,
+        case: &Case,
+        node: NodeId,
+        parent: Option<(NodeId, RoleIx)>,
+        path: Vec<usize>,
+    ) {
+        let shape = case.shape_at(&path).clone();
+        self.sups.insert(
+            node,
+            Sup {
+                path,
+                parent,
+                building: Some(0),
+                failed: false,
+                asked: None,
+                reported: parent.is_none(),
+            },
+        );
+        self.event(
+            case,
+            Event::Created {
+                node,
+                parent,
+                strategy: shape.strategy,
+                intensity: shape.intensity,
+                window: 60,
+            },
+        );
+        for (role, child) in shape.children.iter().enumerate() {
+            let returns = Returns {
+                stopped: child.kind == Permanent,
+                terminated: child.kind == Permanent || (child.kind == Transient && !child.set),
+                crashed: child.kind != Temporary,
+            };
+            let place = ix(role).0;
+            self.event(
+                case,
+                Event::Declared {
+                    node,
+                    role: ix(role),
+                    declared: Declared {
+                        returns,
+                        declaration: place,
+                        set: child.set,
+                        start: place,
+                        backoff: child.delayed.then(|| Backoff::new(1, 1)),
+                    },
+                },
+            );
+        }
+    }
+
+    fn path_of(&self, node: NodeId, role: RoleIx) -> Vec<(NodeId, RoleIx)> {
+        std::iter::successors(Some((node, role)), |(node, _)| self.sups.get(node)?.parent).collect()
+    }
+
+    fn event(&mut self, case: &Case, event: Event) {
+        let commands = self.forest.apply(event, self.now);
+        for command in commands {
+            self.command(case, &command);
+        }
+        self.check_step();
+    }
+
+    fn command(&mut self, case: &Case, command: &Command) {
+        match *command {
+            Command::EndActor {
+                node,
+                role,
+                actor,
+                request,
+            } => {
+                self.check_stop_order(node, role);
+                if let Some(actor) = self.actors.get_mut(&actor) {
+                    actor.asked = actor.asked.max(Some(request));
+                }
+            }
+            Command::DiscardActor { actor } => {
+                if let Some(actor) = self.actors.get_mut(&actor) {
+                    actor.asked = Some(Request::Terminate);
+                }
+            }
+            Command::EndNode { node, request } => {
+                if let Some(sup) = self.sups.get_mut(&node) {
+                    sup.asked = sup.asked.max(Some(request));
+                }
+            }
+            Command::Build {
+                recovery,
+                node,
+                role,
+            } => {
+                assert!(
+                    !self.occupied(node, role),
+                    "a replacement starts while the last incarnation still ends"
+                );
+                let built = self.built.entry((node, role)).or_default();
+                *built += 1;
+                assert!(
+                    self.now > 0 || *built <= case.shape_at(&self.sups[&node].path).intensity,
+                    "more restarts than the intensity allows"
+                );
+                self.builds.push(Build {
+                    recovery,
+                    node,
+                    role,
+                    child: None,
+                });
+            }
+            Command::CancelBuild { .. } => {}
+            Command::Arm { node, arming, .. } => {
+                self.timers.insert((node, arming));
+            }
+            Command::Disarm { arming } => {
+                let known = self.timers.iter().any(|(_, at)| *at == arming);
+                assert!(known, "disarms a delay that is not armed");
+                self.disarmed.insert(arming);
+            }
+            Command::Settle { fault, outcome } => self.settled(case, fault, outcome),
+            Command::FailProgram => self.failed_program = true,
+        }
+    }
+
+    /// A restart stops the roles it takes last started first, one at a time.
+    fn check_stop_order(&self, node: NodeId, role: RoleIx) {
+        let Some(active) = self.forest.active(node) else {
+            return;
+        };
+        let taken = &self.forest.recoveries[&active].taken;
+        let by_restart = self
+            .forest
+            .role(node, role)
+            .is_some_and(|slot| slot.state == State::Taken);
+        if by_restart && !self.is_ending(node) {
+            for later in taken.iter().filter(|later| **later > role) {
+                assert!(
+                    !self.occupied(node, *later),
+                    "stops {role:?} before {later:?}"
+                );
+            }
+        }
+    }
+
+    fn occupied(&self, node: NodeId, role: RoleIx) -> bool {
+        self.actors
+            .values()
+            .any(|actor| (actor.node, actor.role) == (node, role) && actor.reported)
+            || self
+                .sups
+                .values()
+                .any(|sup| sup.parent == Some((node, role)) && sup.reported)
+    }
+
+    fn settled(&mut self, case: &Case, fault: FaultId, outcome: Outcome) {
+        let raised = self.raised[&fault].clone();
+        assert_eq!(raised.outcome, None, "one crash settled twice");
+        let declared = raised.answer == Some(Answer::GiveUp)
+            || raised.path.iter().any(|(node, role)| {
+                self.sups.contains_key(node) && case.child(self, *node, *role).kind == Temporary
+            });
+        let (node, role) = raised.path[0];
+        let stays_down = raised.answer == Some(Answer::GiveUp)
+            || (raised.answer.is_some()
+                && self.sups.contains_key(&node)
+                && case.child(self, node, role).kind == Temporary);
+        if stays_down && !raised.in_hook && raised.answer != Some(Answer::Escalate) {
+            assert_eq!(outcome, Outcome::Accepted, "a declared crash is accepted");
+        }
+        match outcome {
+            Outcome::Recovered => {
+                assert!(!raised.in_hook, "a stop hook's fault settled as recovered");
+                // A crash below a `temporary` supervisor that a group restart
+                // stops settles with that restart (spec 5.5).
+                assert!(
+                    declared
+                        || raised.path.iter().any(|(node, role)| {
+                            self.built.contains_key(&(*node, *role))
+                                && self.forest.role(*node, *role).is_some_and(|slot| {
+                                    slot.occupant.is_some()
+                                        || matches!(slot.state, State::Vacant | State::Gone)
+                                })
+                        }),
+                    "recovered without a replacement"
+                );
+            }
+            Outcome::Accepted => assert!(declared, "accepted, but no policy declared it"),
+            Outcome::Unrecovered => {}
+        }
+        let disturbed = self.disturbed;
+        // A stop ends a restart that waits out a delay.
+        let cut_short =
+            has_delay(&case.shape) && !(self.asked_nodes.is_empty() && self.asked_roles.is_empty());
+        let raised = self.raised.get_mut(&fault).unwrap();
+        raised.undisturbed &= !disturbed && !cut_short;
+        raised.outcome = Some(outcome);
+    }
+
+    /// Whether `node` was asked to end, itself or with a supervisor above it.
+    fn is_ending(&self, node: NodeId) -> bool {
+        std::iter::successors(Some(node), |at| Some(self.sups.get(at)?.parent?.0))
+            .any(|at| self.sups.get(&at).is_none_or(|sup| sup.asked.is_some()))
+    }
+
+    fn check_step(&mut self) {
+        let forest = &self.forest;
+        for (node, state) in &forest.nodes {
+            let ending = forest
+                .upward(*node)
+                .filter(|at| forest.nodes[at].end.is_some())
+                .count();
+            for role in state.roles.keys() {
+                let ruling = forest.ruling(*node, *role);
+                if ruling == Ruling::Gone {
+                    self.gone.insert((*node, *role, ending));
+                } else {
+                    assert!(
+                        !self.gone.contains(&(*node, *role, ending)),
+                        "a role that was gone reads {ruling:?}"
+                    );
+                }
+            }
+        }
+        for fault in forest.faults.values() {
+            assert!(
+                fault
+                    .owner
+                    .is_none_or(|owner| forest.recoveries.contains_key(&owner)),
+                "a crash waits for a restart that is over"
+            );
+        }
+    }
+
+    /// What must hold when nothing inside the program is left to happen.
+    fn check_rest(&self, case: &Case) {
+        let forest = &self.forest;
+        for recovery in forest.recoveries.values() {
+            assert!(
+                matches!(recovery.phase, Phase::Delayed { .. }),
+                "a restart never finishes: {recovery:?}"
+            );
+        }
+        for (id, fault) in &forest.faults {
+            assert!(fault.owner.is_some(), "crash {id:?} is never settled");
+        }
+        for (node, state) in &forest.nodes {
+            assert!(state.end.is_none(), "{node:?} never finishes ending");
+            assert!(!state.held, "a stop of {node:?} waits for ever");
+            for (role, slot) in &state.roles {
+                assert!(slot.held.is_none(), "a request waits for ever");
+                match forest.ruling(*node, *role) {
+                    Ruling::Returning { delayed } => {
+                        assert!(delayed, "{node:?} {role:?} returns for ever");
+                    }
+                    Ruling::Live => assert!(self.occupied(*node, *role), "nothing holds a role"),
+                    Ruling::Gone => {
+                        assert!(
+                            !self.occupied(*node, *role),
+                            "a role that is gone still runs"
+                        );
+                    }
+                }
+            }
+        }
+        for (node, request) in &self.asked_nodes {
+            let Some(sup) = self.sups.get(node) else {
+                continue;
+            };
+            panic!("{node:?} {sup:?} outlives {request:?}");
+        }
+        for (node, role, request) in &self.asked_roles {
+            if !self.sups.contains_key(node) {
+                continue;
+            }
+            let child = case.child(self, *node, *role);
+            let returns = child.kind == Permanent
+                || (child.kind == Transient && !child.set && *request == Request::Terminate);
+            let ruling = forest.ruling(*node, *role);
+            if !returns {
+                assert_eq!(ruling, Ruling::Gone, "{request:?} did not end the role");
+            }
+        }
+        let alone = self.raised.is_empty()
+            && self.asked_nodes.is_empty()
+            && self.asked_roles.len() == 1
+            && self.left.failures == case.budget.failures
+            && self.left.program_end == case.budget.program_end
+            && self.left.cut == case.budget.cut;
+        for (node, role, request) in self.asked_roles.iter().filter(|_| alone) {
+            if *request == Request::Terminate && self.sups.contains_key(node) {
+                let child = case.child(self, *node, *role);
+                if child.kind != Temporary && !child.set {
+                    let ruling = forest.ruling(*node, *role);
+                    assert_ne!(ruling, Ruling::Gone, "a terminated child did not return");
+                }
+            }
+        }
+        for raised in self.raised.values() {
+            if raised.in_hook && raised.outcome.is_some() {
+                assert_eq!(raised.outcome, Some(Outcome::Unrecovered));
+            }
+            // Only a top-level supervisor that gives up leaves a crash
+            // unanswered when nothing else interfered.
+            if raised.undisturbed && raised.outcome == Some(Outcome::Unrecovered) {
+                assert!(self.failed_program, "a crash was lost: {raised:?}");
+            }
+        }
+    }
+
+    /// The supervisor or restart that `node`'s finished construction reports
+    /// to, and what it reports.
+    fn finish_child(
+        &mut self,
+        case: &Case,
+        node: NodeId,
+        role: RoleIx,
+        occupant: Option<Occupant>,
+    ) {
+        // The construction this child belongs to.
+        let build = self
+            .builds
+            .iter()
+            .position(|build| (build.node, build.role) == (node, role));
+        if let Some(at) = build {
+            let build = self.builds.remove(at);
+            self.event(
+                case,
+                Event::Built {
+                    recovery: build.recovery,
+                    role,
+                    occupant,
+                },
+            );
+            return;
+        }
+        let Some(occupant) = occupant else {
+            // A first construction fails as a whole.
+            self.fail_construction(case, node);
+            return;
+        };
+        self.event(
+            case,
+            Event::Installed {
+                node,
+                role,
+                occupant,
+            },
+        );
+        let next = self.sups[&node].building.map(|at| at + 1);
+        self.sups.get_mut(&node).unwrap().building = next;
+    }
+
+    fn fail_construction(&mut self, case: &Case, node: NodeId) {
+        let sup = self.sups.get_mut(&node).unwrap();
+        sup.building = None;
+        sup.failed = true;
+        self.disturbed |= sup.parent.is_none();
+        self.event(
+            case,
+            Event::RequestNode {
+                node,
+                request: Request::Terminate,
+            },
+        );
+    }
+
+    fn report(&mut self, actor: Option<u64>, node: Option<NodeId>) {
+        if let Some(actor) = actor.and_then(|actor| self.actors.get_mut(&actor)) {
+            actor.reported = true;
+        }
+        if let Some(sup) = node.and_then(|node| self.sups.get_mut(&node)) {
+            sup.reported = true;
+        }
+    }
+
+    fn steps(&self, case: &Case) -> Vec<Step> {
+        let mut steps = Vec::new();
+        let mut step = |inside: bool, name: String, change: &dyn Fn(&mut Self)| {
+            LAST.with_borrow_mut(|last| last.clone_from(&name));
+            let mut next = self.clone();
+            change(&mut next);
+            steps.push((name, inside, next));
+        };
+        self.actor_steps(case, &mut step);
+        self.supervisor_steps(case, &mut step);
+        for build in &self.builds {
+            if build
+                .child
+                .is_some_and(|child| self.sups.contains_key(&child))
+            {
+                continue;
+            }
+            self.start_child(
+                case,
+                &mut step,
+                build.node,
+                build.role,
+                Some(build.recovery),
+            );
+        }
+        for (node, arming) in &self.timers {
+            step(false, format!("{arming:?} elapses"), &|w| {
+                w.timers.remove(&(*node, *arming));
+                let before = w.disarmed.contains(arming).then(|| w.forest.clone());
+                w.event(
+                    case,
+                    Event::DelayElapsed {
+                        node: *node,
+                        arming: *arming,
+                    },
+                );
+                assert!(
+                    before.is_none_or(|before| before == w.forest),
+                    "a disarmed delay still acts"
+                );
+            });
+        }
+        self.requests(case, &mut step);
+        steps
+    }
+
+    fn actor_steps(&self, case: &Case, step: &mut Take<'_>) {
+        for (id, state) in &self.actors {
+            let (id, node, role) = (*id, state.node, state.role);
+            let occupant = Occupant::Actor(id);
+            if let Some(fault) = state.crashed {
+                if !state.reported {
+                    continue;
+                }
+                let in_hook = self.raised[&fault].in_hook;
+                for answer in &case.answers {
+                    if in_hook && *answer != Answer::Restart {
+                        continue;
+                    }
+                    step(true, format!("actor {id} ends, {answer:?}"), &|w| {
+                        w.actors.remove(&id);
+                        w.raised.get_mut(&fault).unwrap().answer = Some(*answer);
+                        w.event(
+                            case,
+                            Event::Ended {
+                                node,
+                                role,
+                                occupant,
+                                fault: Some(fault),
+                                answer: *answer,
+                            },
+                        );
+                    });
+                }
+                continue;
+            }
+            let ending = state.asked.is_some() || self.is_ending(node);
+            if ending && state.reported {
+                step(true, format!("actor {id} ends"), &|w| {
+                    w.actors.remove(&id);
+                    w.event(
+                        case,
+                        Event::Ended {
+                            node,
+                            role,
+                            occupant,
+                            fault: None,
+                            answer: Answer::Restart,
+                        },
+                    );
+                });
+            }
+            for in_hook in [false, true] {
+                let allowed = if in_hook {
+                    ending && self.left.hook_faults > 0
+                } else {
+                    self.left.crashes > 0
+                };
+                if !allowed {
+                    continue;
+                }
+                step(false, format!("actor {id} crashes, hook {in_hook}"), &|w| {
+                    if in_hook {
+                        w.left.hook_faults -= 1;
+                    } else {
+                        w.left.crashes -= 1;
+                    }
+                    let fault = FaultId(NonZeroU64::new(w.id()).unwrap());
+                    let raised = Raised {
+                        path: w.path_of(node, role),
+                        in_hook,
+                        answer: None,
+                        undisturbed: !w.disturbed
+                            && !in_hook
+                            && w.asked_nodes.is_empty()
+                            && w.asked_roles.is_empty(),
+                        outcome: None,
+                    };
+                    w.raised.insert(fault, raised);
+                    w.actors.get_mut(&id).unwrap().crashed = Some(fault);
+                    w.event(
+                        case,
+                        Event::Crashed {
+                            node,
+                            role,
+                            occupant,
+                            fault: Some(fault),
+                            in_stop_hook: in_hook,
+                        },
+                    );
+                });
+            }
+        }
+    }
+
+    fn supervisor_steps(&self, case: &Case, step: &mut Take<'_>) {
+        for (node, sup) in &self.sups {
+            let node = *node;
+            let below = self
+                .sups
+                .values()
+                .any(|s| s.parent.is_some_and(|p| p.0 == node));
+            let busy = below
+                || self.actors.values().any(|actor| actor.node == node)
+                || self.builds.iter().any(|build| build.node == node);
+            if let Some(at) = sup.building {
+                if below && self.sups.values().any(|s| s.parent == Some((node, ix(at)))) {
+                    continue;
+                }
+                let unreported = self
+                    .actors
+                    .values()
+                    .any(|actor| actor.node == node && !actor.reported);
+                if self.is_ending(node) && !unreported {
+                    step(true, format!("{node:?} abandons its construction"), &|w| {
+                        w.fail_construction(case, node);
+                    });
+                    continue;
+                }
+                let shape = case.shape_at(&sup.path);
+                if at < shape.children.len() {
+                    self.start_child(case, step, node, ix(at), None);
+                } else {
+                    step(true, format!("{node:?} is constructed"), &|w| {
+                        w.sups.get_mut(&node).unwrap().building = None;
+                        w.event(case, Event::Started { node });
+                        if let Some((parent, role)) = w.sups[&node].parent {
+                            w.report(None, Some(node));
+                            w.finish_child(case, parent, role, Some(Occupant::Supervisor(node)));
+                        }
+                    });
+                }
+            } else if self.is_ending(node) && !busy {
+                step(true, format!("{node:?} ends"), &|w| {
+                    let sup = w.sups.remove(&node).unwrap();
+                    let Some((parent, role)) = sup.parent else {
+                        w.event(case, Event::Released { node });
+                        return;
+                    };
+                    w.event(
+                        case,
+                        Event::Ended {
+                            node: parent,
+                            role,
+                            occupant: Occupant::Supervisor(node),
+                            fault: None,
+                            answer: Answer::Restart,
+                        },
+                    );
+                    if !sup.reported {
+                        w.finish_child(case, parent, role, None);
+                    }
+                });
+            }
+        }
+    }
+
+    /// Start the child in `role`, for a first construction or a restart.
+    fn start_child(
+        &self,
+        case: &Case,
+        step: &mut Take<'_>,
+        node: NodeId,
+        role: RoleIx,
+        restart: Option<RecoveryId>,
+    ) {
+        if case.child(self, node, role).nested.is_some() {
+            step(
+                true,
+                format!("{node:?} {role:?} starts a supervisor"),
+                &|w| {
+                    let child = NodeId(w.id());
+                    let mut path = w.sups[&node].path.clone();
+                    path.push(role.0 as usize);
+                    if let Some(build) = w
+                        .builds
+                        .iter_mut()
+                        .find(|build| (build.node, build.role) == (node, role))
+                    {
+                        build.child = Some(child);
+                    }
+                    w.create(case, child, Some((node, role)), path);
+                },
+            );
+            return;
+        }
+        // Actors that run before their supervisor hears of them.
+        let early = self
+            .actors
+            .iter()
+            .find(|(_, a)| (a.node, a.role) == (node, role) && !a.reported)
+            .map(|(id, _)| *id);
+        if let Some(id) = early {
+            step(true, format!("actor {id} is reported"), &|w| {
+                w.report(Some(id), None);
+                w.finish_child(case, node, role, Some(Occupant::Actor(id)));
+            });
+            return;
+        }
+        step(true, format!("{node:?} {role:?} starts an actor"), &|w| {
+            let id = w.id();
+            w.actors.insert(
+                id,
+                Actor {
+                    node,
+                    role,
+                    asked: None,
+                    crashed: None,
+                    reported: false,
+                },
+            );
+        });
+        let rebuild = restart.is_some()
+            || self
+                .path_of(node, role)
+                .iter()
+                .any(|at| self.builds.iter().any(|b| (b.node, b.role) == *at));
+        if rebuild && self.left.failures > 0 {
+            step(false, format!("{node:?} {role:?} fails in init"), &|w| {
+                w.left.failures -= 1;
+                w.finish_child(case, node, role, None);
+            });
+        }
+    }
+
+    fn requests(&self, case: &Case, step: &mut Take<'_>) {
+        // A program can name a supervisor once its construction returned.
+        let started = |node: NodeId| {
+            std::iter::successors(Some(node), |at| Some(self.sups.get(at)?.parent?.0)).all(|at| {
+                self.sups
+                    .get(&at)
+                    .is_some_and(|s| s.building.is_none() && !s.failed)
+            })
+        };
+        for (at, request) in self.left.role_requests.iter().enumerate() {
+            for (node, sup) in self.sups.iter().filter(|(node, _)| started(**node)) {
+                for role in 0..case.shape_at(&sup.path).children.len() {
+                    let (node, role, request) = (*node, ix(role), *request);
+                    step(false, format!("{request:?} {node:?} {role:?}"), &|w| {
+                        w.left.role_requests.remove(at);
+                        w.disturbed |= request == Request::Terminate;
+                        w.asked_roles.insert((node, role, request));
+                        let cut = request == Request::Terminate
+                            && !w.is_ending(node)
+                            && w.forest.ruling(node, role) == Ruling::Live;
+                        w.event(
+                            case,
+                            Event::RequestRole {
+                                node,
+                                role,
+                                request,
+                            },
+                        );
+                        let asked = w
+                            .actors
+                            .values()
+                            .filter(|a| (a.node, a.role) == (node, role) && a.crashed.is_none())
+                            .map(|a| a.asked)
+                            .chain(
+                                w.sups
+                                    .values()
+                                    .filter(|s| s.parent == Some((node, role)))
+                                    .map(|s| s.asked),
+                            )
+                            .next();
+                        assert!(
+                            !cut || asked.is_none_or(|asked| asked == Some(request)),
+                            "a terminate did not reach the role"
+                        );
+                    });
+                }
+            }
+        }
+        for (at, request) in self.left.node_requests.iter().enumerate() {
+            for node in self.sups.keys().filter(|node| started(**node)) {
+                let (node, request) = (*node, *request);
+                step(false, format!("{request:?} {node:?}"), &|w| {
+                    w.left.node_requests.remove(at);
+                    w.disturbed |= request == Request::Terminate;
+                    w.asked_nodes.insert((node, request));
+                    // One a restart is about to replace passes the request on.
+                    let cut = request == Request::Terminate
+                        && (w.is_ending(node)
+                            || w.sups[&node].parent.is_none_or(|(at, role)| {
+                                w.forest.ruling(at, role) == Ruling::Live
+                            }));
+                    w.event(case, Event::RequestNode { node, request });
+                    if cut {
+                        assert_eq!(
+                            w.sups.get(&node).map(|sup| sup.asked),
+                            Some(Some(Request::Terminate)),
+                            "a terminate did not reach the supervisor"
+                        );
+                    }
+                });
+            }
+        }
+        if self.left.program_end {
+            step(false, "the program's end arrives".into(), &|w| {
+                w.left.program_end = false;
+                w.disturbed = true;
+                w.event(case, Event::ProgramEnd);
+                assert!(
+                    w.forest.nodes.values().all(|node| !node.held),
+                    "a stop waits on after the program's end"
+                );
+            });
+        }
+        if self.left.windows > 0 {
+            step(false, "the restart window passes".into(), &|w| {
+                w.left.windows -= 1;
+                w.now += 100;
+            });
+        }
+        if self.left.cut {
+            step(false, "the program is cut".into(), &|w| {
+                w.left.cut = false;
+                w.disturbed = true;
+                w.event(case, Event::Cut);
+                assert!(w.forest.recoveries.is_empty(), "a restart outlives the cut");
+            });
+        }
+    }
+}
+
+thread_local! {
+    /// The step being taken, for the report of one that fails a check.
+    static LAST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+struct Trace {
+    step: String,
+    before: Option<Rc<Trace>>,
+}
+
+fn key(world: &World) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    world.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Visit every state the case can reach. A failed check reports the shortest
+/// ordering that leads to it.
+fn explore(case: &Case) -> usize {
+    let mut seen = HashSet::new();
+    let mut frontier = vec![(World::new(case), None::<Rc<Trace>>)];
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        for (world, trace) in frontier {
+            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let steps = world.steps(case);
+                if !steps.iter().any(|(_, inside, _)| *inside) {
+                    world.check_rest(case);
+                }
+                steps
+            }));
+            let Ok(steps) = checked else {
+                let mut names = vec![LAST.with_borrow(Clone::clone)];
+                let mut at = trace;
+                while let Some(trace) = at {
+                    names.push(trace.step.clone());
+                    at = trace.before.clone();
+                }
+                names.reverse();
+                panic!(
+                    "{}, after:\n  {}\n{:#?}",
+                    case.name,
+                    names.join("\n  "),
+                    world.forest
+                );
+            };
+            for (step, _, state) in steps {
+                if seen.insert(key(&state)) {
+                    let before = trace.clone();
+                    next.push((state, Some(Rc::new(Trace { step, before }))));
+                }
+            }
+        }
+        frontier = next;
+    }
+    seen.len()
+}
+
+const STRATEGIES: [Strategy; 3] = [
+    Strategy::OneForOne,
+    Strategy::OneForAll,
+    Strategy::RestForOne,
+];
+const KINDS: [Kind; 3] = [Permanent, Transient, Temporary];
+
+fn run(shapes: Vec<(String, Shape)>, budgets: &[Budget], answers: &[Answer]) {
+    let mut states = 0;
+    for (name, shape) in shapes {
+        for budget in budgets {
+            let case = Case {
+                name: format!("{name} with {budget:?}"),
+                shape: shape.clone(),
+                budget: budget.clone(),
+                answers: answers.to_vec(),
+            };
+            states += explore(&case);
+        }
+    }
+    println!("{states} states");
+}
+
+fn flat_trees() -> Vec<(String, Shape)> {
+    let mut shapes = Vec::new();
+    for strategy in STRATEGIES {
+        for a in KINDS {
+            for b in KINDS {
+                for how in ["plain", "delayed", "member"] {
+                    let first = match how {
+                        "plain" => actor(a),
+                        "delayed" => delayed(actor(a)),
+                        _ => member(actor(a)),
+                    };
+                    shapes.push((
+                        format!("{strategy:?} [{a:?} {how}, {b:?}]"),
+                        tree(strategy, 1, vec![first, actor(b)]),
+                    ));
+                }
+            }
+        }
+    }
+    shapes
+}
+
+fn nested_trees() -> Vec<(String, Shape)> {
+    let mut shapes = Vec::new();
+    for outer in STRATEGIES {
+        for kind in KINDS {
+            for (how, leaf) in [
+                ("plain", actor(Permanent)),
+                ("delayed", delayed(actor(Permanent))),
+                ("member", member(actor(Transient))),
+            ] {
+                for inner in 0..2 {
+                    shapes.push((
+                        format!("{outer:?} [{kind:?} nested({inner}) [{how}], permanent]"),
+                        tree(
+                            outer,
+                            1,
+                            vec![
+                                nested(kind, tree(Strategy::OneForOne, inner, vec![leaf.clone()])),
+                                actor(Permanent),
+                            ],
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    shapes
+}
+
+/// Three levels, with the crash at the bottom.
+fn deep_trees() -> Vec<(String, Shape)> {
+    let mut shapes = Vec::new();
+    for top in KINDS {
+        for middle in KINDS {
+            for (how, leaf) in [
+                ("plain", actor(Permanent)),
+                ("delayed", delayed(actor(Permanent))),
+            ] {
+                for intensity in 0..2 {
+                    let bottom = tree(Strategy::OneForOne, intensity, vec![leaf.clone()]);
+                    let inner = tree(Strategy::OneForOne, 1, vec![nested(middle, bottom)]);
+                    shapes.push((
+                        format!("[{top:?} [{middle:?} ({intensity}) [{how}]]]"),
+                        tree(Strategy::OneForOne, 1, vec![nested(top, inner)]),
+                    ));
+                }
+            }
+        }
+    }
+    shapes
+}
+
+/// Groups of three, and a group below a group.
+fn group_trees() -> Vec<(String, Shape)> {
+    let mut shapes = Vec::new();
+    for strategy in [Strategy::OneForAll, Strategy::RestForOne] {
+        for kind in KINDS {
+            for how in ["plain", "delayed", "member"] {
+                let middle = match how {
+                    "plain" => actor(kind),
+                    "delayed" => delayed(actor(kind)),
+                    _ => member(actor(kind)),
+                };
+                shapes.push((
+                    format!("{strategy:?} [permanent, {kind:?} {how}, permanent]"),
+                    tree(
+                        strategy,
+                        2,
+                        vec![actor(Permanent), middle, actor(Permanent)],
+                    ),
+                ));
+            }
+            let pair = tree(strategy, 1, vec![actor(Permanent), actor(Transient)]);
+            shapes.push((
+                format!("{strategy:?} [{kind:?} group, permanent]"),
+                tree(strategy, 1, vec![nested(kind, pair)]),
+            ));
+        }
+    }
+    shapes
+}
+
+fn budgets() -> Vec<Budget> {
+    let crash = Budget {
+        crashes: 1,
+        ..Budget::default()
+    };
+    let mut all = vec![
+        Budget {
+            crashes: 2,
+            windows: 1,
+            ..Budget::default()
+        },
+        Budget {
+            failures: 1,
+            ..crash.clone()
+        },
+        Budget {
+            program_end: true,
+            node_requests: vec![Request::Stop],
+            ..crash.clone()
+        },
+        Budget {
+            cut: true,
+            ..crash.clone()
+        },
+        Budget {
+            node_requests: vec![Request::Stop, Request::Terminate],
+            ..crash.clone()
+        },
+        Budget {
+            hook_faults: 1,
+            node_requests: vec![Request::Stop],
+            ..crash.clone()
+        },
+    ];
+    all.push(Budget {
+        role_requests: vec![Request::Stop, Request::Terminate],
+        ..crash.clone()
+    });
+    for request in [Request::Stop, Request::Terminate] {
+        all.push(Budget {
+            role_requests: vec![request],
+            node_requests: vec![Request::Stop],
+            ..crash.clone()
+        });
+        all.push(Budget {
+            role_requests: vec![request],
+            ..crash.clone()
+        });
+    }
+    all
+}
+
+#[test]
+fn every_ordering_of_one_supervisor() {
+    run(flat_trees(), &budgets(), &[Answer::Restart]);
+}
+
+/// Two delays at once, one of which a stop or a group restart ends early.
+#[test]
+fn every_ordering_of_two_delays() {
+    let pairs = STRATEGIES.into_iter().flat_map(|strategy| {
+        [Permanent, Transient].map(|kind| {
+            (
+                format!("{strategy:?} [{kind:?} delayed, permanent delayed]"),
+                tree(
+                    strategy,
+                    1,
+                    vec![delayed(actor(kind)), delayed(actor(Permanent))],
+                ),
+            )
+        })
+    });
+    let budget = Budget {
+        crashes: 2,
+        role_requests: vec![Request::Stop],
+        ..Budget::default()
+    };
+    run(pairs.collect(), &[budget], &[Answer::Restart]);
+}
+
+#[test]
+fn every_ordering_of_a_nested_supervisor() {
+    run(nested_trees(), &budgets(), &[Answer::Restart]);
+}
+
+#[test]
+fn every_ordering_of_three_levels() {
+    run(deep_trees(), &budgets(), &[Answer::Restart]);
+}
+
+#[test]
+fn every_ordering_of_a_group() {
+    run(group_trees(), &budgets(), &[Answer::Restart]);
+}
+
+#[test]
+fn every_ordering_of_a_hook_that_gives_up_or_escalates() {
+    let crash = Budget {
+        crashes: 1,
+        ..Budget::default()
+    };
+    let stop = Budget {
+        node_requests: vec![Request::Stop],
+        ..crash.clone()
+    };
+    let answers = [Answer::GiveUp, Answer::Escalate];
+    run(flat_trees(), &[crash.clone(), stop.clone()], &answers);
+    run(nested_trees(), &[crash, stop], &answers);
+}

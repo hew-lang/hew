@@ -1690,13 +1690,15 @@ fn hew_debug_attaches_and_stops_at_a_failure() {
     std::fs::write(
         &source,
         r#"
+#include <errno.h>
 #include <sched.h>
 #include <stdio.h>
 #include <sys/prctl.h>
 volatile int proceed = 0;
 __attribute__((noinline)) void hew_fault_raise(void) { __asm__ volatile(""); }
 int main(void) {
-    if (prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) != 0) return 2;
+    /* EINVAL: a kernel without Yama, which lets a user trace its own process. */
+    if (prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) != 0 && errno != EINVAL) return 2;
     puts("ready"); fflush(stdout);
     while (!proceed) sched_yield();
     hew_fault_raise();

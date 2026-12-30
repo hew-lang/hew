@@ -400,6 +400,70 @@ fn an_interrupted_build_leaves_no_intermediate_directory() {
     assert!(!out.join("large").exists());
 }
 
+#[test]
+fn build_output_errors_name_the_file_the_cause_and_a_remedy() {
+    let directory = support::tempdir();
+    let dir = directory.path();
+    write_one_and_two(dir);
+    std::fs::write(dir.join("blocked"), "keep").unwrap();
+    std::fs::create_dir(dir.join("folder")).unwrap();
+    let file = dir.join("existing");
+    std::fs::write(&file, "keep").unwrap();
+    let writable = file.metadata().unwrap().permissions();
+    let mut readonly = writable.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&file, readonly).unwrap();
+    let blocked = std::fs::create_dir_all(dir.join("blocked"))
+        .unwrap_err()
+        .to_string();
+    for (destination, cause) in [
+        ("blocked/app", blocked.as_str()),
+        ("folder", "directory"),
+        ("existing", "read-only"),
+    ] {
+        let output = support::bounded_hew_command(
+            ["build", "one.hew", "-o", destination],
+            dir,
+            "invalid output path",
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(5),
+            "{}",
+            describe_output(&output)
+        );
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("E_FILE_ACCESS") && error.contains(destination),
+            "{error}"
+        );
+        assert!(
+            error.lines().next().unwrap().contains(cause)
+                && error.contains("help:")
+                && error.contains("-o"),
+            "{error}"
+        );
+    }
+    std::fs::set_permissions(&file, writable).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+    assert_eq!(std::fs::read(dir.join("blocked")).unwrap(), b"keep");
+    assert!(dir.join("folder").is_dir());
+    assert_no_build_directory_left(dir);
+}
+
+#[test]
+fn build_creates_missing_output_directories() {
+    let directory = support::tempdir();
+    let dir = directory.path();
+    write_one_and_two(dir);
+    build_in(
+        dir,
+        &["build", "one.hew", "--emit-obj", "-o", "out/nested/app.o"],
+    );
+    assert!(dir.join("out/nested/app.o").is_file());
+    assert_no_build_directory_left(&dir.join("out/nested"));
+}
+
 /// A build that fails leaves no output directory that it made itself.
 #[test]
 fn a_failed_build_leaves_no_output_directory_behind() {

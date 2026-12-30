@@ -197,8 +197,8 @@ file such as `main.hew`. The compiler follows its imports and directory-form
 modules. In a package, `hew check` also checks the modules that nothing
 imports yet.
 
-`hew doc` is different: it accepts either one `.hew` file or a directory tree
-of `.hew` files to document.
+`hew doc` documents every `.hew` file in the enclosing package tree. You can
+also name files or directories to document, even outside a package.
 
 - `import foo;` resolves to `foo.hew` beside the importer or, inside a package
   (a directory with `hew.toml`, made by `hew init`), to the directory-form

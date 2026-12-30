@@ -8,6 +8,9 @@
   type that a map or set has as its key, or a function either of them calls.
   Before, it applied the edit, and maps the program already had could miss the
   keys they held.
+- An actor with a heap limit no longer crashes with `HeapExceeded` far below
+  that limit when a value from another actor arrives at an address the actor
+  has just freed, as while it grows a vector.
 - A crash asked for from another thread, such as a call refused by the
   receiver's `#[max_heap]`, is no longer lost when the actor is just becoming
   idle. It was recorded as a clean stop: nothing reported it, and a program

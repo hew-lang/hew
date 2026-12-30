@@ -466,6 +466,9 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
     // SAFETY: every generated child has completed and been destroyed.
     unsafe { crate::coro_state::hew_coro_state_free(work.state) };
     let terminal = cleanup.terminal.swap(0, Ordering::AcqRel);
+    if let Some(owner) = cleanup.value_owner.as_ref().filter(|_| terminal != 0) {
+        owner.settle();
+    }
     if !work.fault.is_null() {
         // SAFETY: every child finished using this uniquely owned diagnostic.
         let fault = unsafe { Box::from_raw(work.fault) };

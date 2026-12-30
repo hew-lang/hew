@@ -117,7 +117,9 @@ impl<'a> Walk<'a> {
                 }
             } else {
                 if !self.over_limit
-                    && bytes
+                    && self
+                        .ledger
+                        .charge_of(identity, bytes)
                         .checked_add(self.fresh)
                         .is_none_or(|charge| self.owner.check(self.ledger, charge).is_err())
                 {

@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::ffi::c_int;
 use std::io;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::{AcceptedConnection, HewAsyncIo, IoFailure, IoValue};
@@ -21,7 +21,11 @@ use crate::wake::HewWaker;
 pub(super) struct NetOp {
     pub(super) slot: Arc<Slot>,
     direction: Direction,
+    /// Held only to advance the operation, and then taken before its state.
     action: Mutex<Action>,
+    /// Bytes of a write's item that reached the OS so far, kept outside the
+    /// action so that a reader of the result needs no other lock.
+    written: AtomicUsize,
     pub(super) ready: AtomicBool,
     /// Started by the process root, not by an actor or task.
     pub(super) started_by_root: bool,
@@ -50,7 +54,6 @@ enum Action {
     ),
     Write {
         data: WriteData,
-        written: usize,
         finish: Option<hew_cabi::sink::PendingFinish>,
     },
 }
@@ -165,10 +168,11 @@ fn attempt_read(slot: &Slot, limit: usize) -> Attempt {
 
 fn attempt(
     operation: &HewAsyncIo,
-    slot: &Slot,
-    action: &mut Action,
+    net: &NetOp,
+    action: &Action,
     has_inactivity_timeout: bool,
 ) -> Attempt {
+    let slot = &*net.slot;
     if slot.is_closed() {
         return Attempt::Done(Err(crate::reactor::cancelled_failure(
             "I/O handle closed while waiting",
@@ -206,18 +210,19 @@ fn attempt(
         Action::StdinLine => unreachable!("standard input advances under its buffer lock"),
         #[cfg(unix)]
         Action::StreamRead(_, _) => unreachable!("the pool reads a watched file stream"),
-        Action::Write { data, written, .. } => {
+        Action::Write { data, .. } => {
             let Some(channel) = slot.bytes() else {
                 return closed(&format!("write {}", slot.describe()));
             };
             let bytes = data.bytes();
             let mut progressed = false;
-            while *written < bytes.len() {
+            let mut written = net.written();
+            while written < bytes.len() {
                 if operation.is_settled() || operation.cap.expired() {
                     return Attempt::Done(Err(io_timed_out()));
                 }
-                let end = bytes.len().min(*written + WRITE_CHUNK);
-                match channel.write(&bytes[*written..end]) {
+                let end = bytes.len().min(written + WRITE_CHUNK);
+                match channel.write(&bytes[written..end]) {
                     Ok(0) => {
                         return Attempt::Done(Err(IoFailure::from_io(
                             &format!("write {}", slot.describe()),
@@ -228,9 +233,10 @@ fn attempt(
                         if channel.is_tcp() {
                             crate::transport::count_written(count);
                         }
-                        *written += count;
+                        written += count;
+                        net.written.store(written, Ordering::Release);
                         progressed = true;
-                        if has_inactivity_timeout && *written < bytes.len() {
+                        if has_inactivity_timeout && written < bytes.len() {
                             return Attempt::Progressed;
                         }
                     }
@@ -245,7 +251,7 @@ fn attempt(
                 }
             }
             Attempt::Done(Ok(IoValue::Count(
-                i64::try_from(*written).expect("native write count fits i64"),
+                i64::try_from(written).expect("native write count fits i64"),
             )))
         }
     }
@@ -316,12 +322,9 @@ impl NetOp {
         pending.finish();
         IoFailure::take_recorded()
     }
-    /// Bytes of a write's item that reached the OS so far.
-    pub(super) fn written(&self) -> Option<usize> {
-        match &*self.action.lock_or_recover() {
-            Action::Write { written, .. } => Some(*written),
-            _ => None,
-        }
+
+    pub(super) fn written(&self) -> usize {
+        self.written.load(Ordering::Acquire)
     }
 }
 
@@ -374,11 +377,11 @@ pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
     }
     loop {
         let timeout = net.slot.timeout(net.direction);
-        let mut action = net.action.lock_or_recover();
+        let action = net.action.lock_or_recover();
         if !operation.is_pending() {
             return;
         }
-        match attempt(operation, &net.slot, &mut action, timeout.is_some()) {
+        match attempt(operation, net, &action, timeout.is_some()) {
             Attempt::Done(result) => {
                 operation.complete_with_guard(result, Some(action));
                 return;
@@ -548,6 +551,7 @@ unsafe fn start_on(
         ready: AtomicBool::new(false),
         started_by_root: crate::coro_root::current_context_is_process_root(),
         action: Mutex::new(action),
+        written: AtomicUsize::new(0),
     };
     // SAFETY: the caller borrows a valid descriptor through this call.
     let operation = unsafe { HewAsyncIo::with_net(waker, Some(net), stream_owner) };
@@ -692,11 +696,7 @@ pub unsafe extern "C" fn hew_async_tcp_write(
             unsafe {
                 start(
                     connection,
-                    Action::Write {
-                        data,
-                        written: 0,
-                        finish: None,
-                    },
+                    Action::Write { data, finish: None },
                     waker,
                     None,
                 )
@@ -738,7 +738,6 @@ pub(crate) unsafe fn start_tcp_stream_write(
     } else {
         let action = Action::Write {
             data: WriteData::Owned(bytes),
-            written: 0,
             finish: None,
         };
         // SAFETY: the caller supplies the borrowed readiness descriptor.
@@ -754,7 +753,6 @@ pub(super) unsafe fn start_tcp_sink_finish(
 ) -> *const HewAsyncIo {
     let action = Action::Write {
         data: WriteData::Pending(bytes),
-        written: 0,
         finish: Some(pending),
     };
     // SAFETY: the pending backing retains the source loan and the caller lends a live waker.

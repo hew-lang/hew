@@ -1,4 +1,4 @@
-//! LLVM AddressSanitizer instrumentation for generated native modules.
+//! LLVM sanitizer instrumentation for generated native modules.
 
 use inkwell::{
     attributes::{Attribute, AttributeLoc},
@@ -7,17 +7,60 @@ use inkwell::{
     targets::TargetMachine,
 };
 
-/// Mark each generated function for AddressSanitizer and run LLVM's ASan module
-/// pass. The caller invokes this after its normal optimization pipeline, then
-/// verifies the resulting module before emission.
+/// A sanitizer that generated code can be built for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sanitizer {
+    Address,
+    Thread,
+}
+
+impl Sanitizer {
+    /// The name LLVM and its tools use in messages.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Address => "AddressSanitizer",
+            Self::Thread => "ThreadSanitizer",
+        }
+    }
+
+    /// The driver flag that links the sanitizer's runtime.
+    #[must_use]
+    pub fn driver_flag(self) -> &'static str {
+        match self {
+            Self::Address => "-fsanitize=address",
+            Self::Thread => "-fsanitize=thread",
+        }
+    }
+
+    fn attribute(self) -> &'static str {
+        match self {
+            Self::Address => "sanitize_address",
+            Self::Thread => "sanitize_thread",
+        }
+    }
+
+    fn passes(self) -> &'static str {
+        match self {
+            Self::Address => "asan",
+            Self::Thread => "tsan-module,function(tsan)",
+        }
+    }
+}
+
+/// Mark each generated function for the sanitizer and run its LLVM passes. The
+/// caller invokes this after its normal optimization pipeline, then verifies
+/// the resulting module before emission.
 ///
 /// Runtime declarations deliberately remain unmarked: the generated module
-/// owns only its defined bodies, while the linked ASan runtime provides the
+/// owns only its defined bodies, while the linked sanitizer runtime provides the
 /// reporting hooks the pass introduces.
-pub(crate) fn instrument_address_sanitizer(
+pub(crate) fn instrument(
     module: &Module<'_>,
     machine: &TargetMachine,
+    sanitizer: Sanitizer,
 ) -> Result<(), String> {
+    let name = sanitizer.name();
     let module_target = module.get_triple();
     let module_triple = module_target
         .as_str()
@@ -29,18 +72,21 @@ pub(crate) fn instrument_address_sanitizer(
         .to_str()
         .map_err(|error| format!("target machine triple is not UTF-8: {error}"))?;
     if module_triple.is_empty() {
-        return Err(
-            "AddressSanitizer requires a target triple on the generated module".to_string(),
-        );
+        return Err(format!(
+            "{name} requires a target triple on the generated module"
+        ));
     }
     if module_triple != machine_triple {
         return Err(format!(
-            "AddressSanitizer module target `{module_triple}` does not match target machine `{machine_triple}`"
+            "{name} module target `{module_triple}` does not match target machine `{machine_triple}`"
         ));
     }
-    let attribute_kind = Attribute::get_named_enum_kind_id("sanitize_address");
+    let attribute_name = sanitizer.attribute();
+    let attribute_kind = Attribute::get_named_enum_kind_id(attribute_name);
     if attribute_kind == 0 {
-        return Err("LLVM does not expose the `sanitize_address` function attribute".to_string());
+        return Err(format!(
+            "LLVM does not expose the `{attribute_name}` function attribute"
+        ));
     }
     let attribute = module
         .get_context()
@@ -55,16 +101,16 @@ pub(crate) fn instrument_address_sanitizer(
     }
 
     module
-        .run_passes("asan", machine, PassBuilderOptions::create())
-        .map_err(|error| format!("LLVM AddressSanitizer pass failed: {error}"))?;
+        .run_passes(sanitizer.passes(), machine, PassBuilderOptions::create())
+        .map_err(|error| format!("LLVM {name} pass failed: {error}"))?;
     module
         .verify()
-        .map_err(|error| format!("LLVM rejected the AddressSanitizer-instrumented module: {error}"))
+        .map_err(|error| format!("LLVM rejected the module instrumented for {name}: {error}"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::instrument_address_sanitizer;
+    use super::{instrument, Sanitizer};
     use inkwell::{
         attributes::{Attribute, AttributeLoc},
         context::Context,
@@ -167,7 +213,7 @@ mod tests {
         let ctx = Context::create();
         let (module, machine) = allocation_access_module(&ctx, true);
 
-        instrument_address_sanitizer(&module, &machine).expect("ASan instrumentation");
+        instrument(&module, &machine, Sanitizer::Address).expect("ASan instrumentation");
         module.verify().expect("instrumented module verifies");
         let ir = module.print_to_string().to_string();
 
@@ -223,7 +269,7 @@ mod tests {
         builder.build_return(None).expect("return");
 
         let machine = host_machine();
-        let error = instrument_address_sanitizer(&module, &machine)
+        let error = instrument(&module, &machine, Sanitizer::Address)
             .expect_err("ASan must not guess a target for an unconfigured module");
         assert!(
             error.contains("target triple"),
@@ -254,7 +300,7 @@ mod tests {
         builder.position_at_end(block);
         builder.build_return(None).expect("return");
 
-        let error = instrument_address_sanitizer(&module, &host_machine())
+        let error = instrument(&module, &host_machine(), Sanitizer::Address)
             .expect_err("ASan must not pair a module with a different target machine");
         assert!(
             error.contains("does not match"),
@@ -291,7 +337,7 @@ mod tests {
                     )
                     .unwrap_or_else(|err| panic!("{name} optimization pipeline failed: {err}"));
             }
-            instrument_address_sanitizer(&module, &machine)
+            instrument(&module, &machine, Sanitizer::Address)
                 .unwrap_or_else(|err| panic!("{name} ASan instrumentation failed: {err}"));
             module
                 .verify()

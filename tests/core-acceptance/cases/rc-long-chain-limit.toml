@@ -3,6 +3,7 @@ id = "rc-long-chain-limit"
 intent = "Charging a chain of Rc cells to an actor's heap limit takes no stack for each cell, and releasing the chain gives all of it back."
 source = "cases/rc-long-chain-limit.hew"
 suites = ["acceptance", "safety"]
+not_races = "Tens of thousands of links built and released on one actor at a time: nothing to race, and minutes under ThreadSanitizer."
 timeout_seconds = 120
 engines = ["threads"]
 

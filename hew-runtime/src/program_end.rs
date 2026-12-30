@@ -220,6 +220,7 @@ static PROGRAM: ProgramEnd = ProgramEnd {
     watched: Mutex::new(Watched::new()),
 };
 
+#[cfg_attr(feature = "std-locks", track_caller)]
 fn lock() -> MutexGuard<'static, State> {
     PROGRAM.state.lock_or_recover()
 }

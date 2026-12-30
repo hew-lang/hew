@@ -5,7 +5,8 @@ trait declares.
 
 Each method must take the same parameters, with the same types and receiver,
 and return the same type as the trait's declaration, with `Self` replaced by
-the implementing type. The message says what differs.
+the implementing type. An implementation inherits default arguments from
+the trait. Write each default only on the trait declaration.
 
 ## Example
 

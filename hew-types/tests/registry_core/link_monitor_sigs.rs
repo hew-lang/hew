@@ -129,7 +129,7 @@ fn monitor_result_not_assignable_to_int() {
 // ── non-actor rejection ───────────────────────────────────────────────────────
 
 #[test]
-fn link_non_actor_produces_mismatch() {
+fn link_requires_an_actor() {
     // `link` requires an actor handle; passing a plain `i64` must be rejected.
     let src = r"
 fn exercise() {
@@ -139,19 +139,16 @@ fn exercise() {
 ";
     let out = typecheck(src);
     assert!(
-        out.errors.iter().any(|e| {
-            matches!(
-                &e.kind,
-                TypeErrorKind::Mismatch { .. } | TypeErrorKind::InvalidOperation
-            )
-        }),
+        out.errors
+            .iter()
+            .any(|e| { matches!(&e.kind, TypeErrorKind::ActorRequired) }),
         "link(non_actor) should produce a type error; got: {:?}",
         out.errors
     );
 }
 
 #[test]
-fn monitor_non_actor_produces_mismatch() {
+fn monitor_requires_an_actor() {
     // `monitor` requires an actor handle; passing a `string` must be rejected.
     let src = r#"
 fn exercise() {
@@ -161,12 +158,9 @@ fn exercise() {
 "#;
     let out = typecheck(src);
     assert!(
-        out.errors.iter().any(|e| {
-            matches!(
-                &e.kind,
-                TypeErrorKind::Mismatch { .. } | TypeErrorKind::InvalidOperation
-            )
-        }),
+        out.errors
+            .iter()
+            .any(|e| { matches!(&e.kind, TypeErrorKind::ActorRequired) }),
         "monitor(non_actor) should produce a type error; got: {:?}",
         out.errors
     );

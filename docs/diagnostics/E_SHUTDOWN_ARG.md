@@ -4,7 +4,7 @@
 
 `shutdown` ends the program. It takes only the labelled arguments `within:`, a
 duration to wait for actors to stop, and `code:`, the exit code, each at most
-once.
+once. Remove any type arguments from the call.
 
 ## Example
 

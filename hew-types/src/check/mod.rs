@@ -1597,7 +1597,7 @@ impl Checker {
                 Ok(declaration) => minted.push(declaration),
                 Err(error) => {
                     self.errors.push(TypeError::new(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::CheckerInvariant,
                         span.clone(),
                         format!(
                             "lambda actor identity conflicts with an existing declaration: {error}"
@@ -3048,9 +3048,9 @@ impl Checker {
             };
             if previous.contains(&inputs) {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::InferenceFailed,
                     &(0..0),
-                    "cannot resolve the inputs of these mutually dependent actor callbacks".into(),
+                    "cannot resolve the inputs of these mutually dependent actor callbacks. Annotate the callback parameters".into(),
                 );
                 return self.finish_program(program, normalized);
             }
@@ -4235,7 +4235,7 @@ impl Checker {
             .map(|error| (error.source_module.clone(), error.span.clone()))
             .collect();
         self.errors.retain(|error| {
-            !error.message.starts_with("E_DYN_SLOT_SUSPENDS")
+            error.kind != TypeErrorKind::DynSlotSuspends
                 || !unmet.contains(&(error.source_module.clone(), error.span.clone()))
         });
         // Different calls can instantiate the same invalid payload. Report

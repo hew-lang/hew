@@ -1650,41 +1650,15 @@ fn ask_shaped_actor_return_mismatch_rejected() {
     );
 }
 
-/// `E_LAMBDA_SELF_ESCAPE`: an actor lambda body that returns a Duplex handle is rejected.
-/// A Duplex (lambda-actor handle) escaping via the body's return value violates the
-/// handle's lifetime bound to the let-binding site.
 #[test]
 fn actor_lambda_self_escape_rejected() {
-    // The inner actor is returned by the outer actor's body, leaking its handle.
-    // The outer actor's body return type would be Duplex<...>, triggering E_LAMBDA_SELF_ESCAPE.
-    let output = typecheck_inline(
-        r"
-        fn helper() {
-            let inner = actor |x: i64| {
-                println(x);
-            };
-            // This outer actor's body returns a Duplex handle — the self-escape pattern.
-            let _outer = actor |_n: i64| -> Duplex<i64, ()> {
-                inner
-            };
-        }
-        ",
-    );
-    // The outer actor's body synthesizes to Duplex<i64, ()> because `inner` is a
-    // Duplex. That triggers E_LAMBDA_SELF_ESCAPE (InvalidOperation) before any
-    // return-type-annotation check fires, so the fixture reliably exercises the path.
-    let self_escape_errors: Vec<_> = output
-        .errors
-        .iter()
-        .filter(|e| {
-            e.kind == TypeErrorKind::InvalidOperation && e.message.contains("E_LAMBDA_SELF_ESCAPE")
-        })
-        .collect();
-    assert!(
-        !self_escape_errors.is_empty(),
-        "expected E_LAMBDA_SELF_ESCAPE diagnostic (InvalidOperation), got: {:?}",
-        output.errors
-    );
+    let output = typecheck_inline(include_str!(
+        "../../tests/vertical-slice/reject/lambda_self_escape.hew"
+    ));
+    let [error] = output.errors.as_slice() else {
+        panic!("{:?}", output.errors)
+    };
+    assert_eq!(error.kind, TypeErrorKind::LambdaSelfEscape);
 }
 
 /// Lambda actor recursive self-call via let-binding name typechecks clean.

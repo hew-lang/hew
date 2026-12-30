@@ -806,11 +806,11 @@ impl Checker {
                 continue;
             }
             let message = match boundary {
-                Boundary::Actor(_) => "a scoped task handle cannot escape to an actor, including through a captured callable or aggregate",
-                Boundary::Return(_) => "a task handle cannot outlive its scope, including through a returned callable or aggregate",
+                Boundary::Actor(_) => "a scoped task handle cannot escape to an actor, including through a captured callable or aggregate. Await the task in its scope and send the result",
+                Boundary::Return(_) => "a task handle cannot outlive its scope, including through a returned callable or aggregate. Await the task before leaving its scope and return the result",
             };
             let mut error = crate::error::TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::TaskEscape,
                 site.start..site.end,
                 message,
             );

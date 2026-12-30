@@ -1904,7 +1904,7 @@ fn compile_time_inputs_native_and_vm() {
         escaped
             .diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.message.contains("E_INCLUDE_OUTSIDE_PACKAGE")),
+            .any(|diagnostic| diagnostic.kind == "E_INCLUDE_OUTSIDE_PACKAGE"),
         "{:?}",
         escaped.diagnostics
     );
@@ -1950,7 +1950,7 @@ fn typed_embedding_native_and_vm() {
     .expect("frontend diagnostic output");
     assert!(
         invalid_data.diagnostics.iter().any(|diagnostic| {
-            diagnostic.message.contains("E_EMBED_DECODE")
+            diagnostic.kind == "E_EMBED_DECODE"
                 && diagnostic
                     .source_module
                     .as_deref()

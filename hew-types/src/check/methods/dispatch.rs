@@ -81,8 +81,12 @@ impl Checker {
             root = &object.0;
         }
         if matches!(root, Expr::ChainValue) {
-            self.report_error(TypeErrorKind::InvalidOperation, span,
-                "E_OPTIONAL_CHAIN_MUTATES: `?.` cannot mutate its payload; match on the Option and mutate the bound value".to_string());
+            self.report_error(
+                TypeErrorKind::OptionalChainMutates,
+                span,
+                "`?.` cannot mutate its payload. Match on the Option and mutate the bound value"
+                    .to_string(),
+            );
             return;
         }
         self.reject_invalid_writable_projection(receiver);
@@ -2165,8 +2169,7 @@ impl Checker {
                                     TypeErrorKind::InvalidStdlibArgument,
                                     span,
                                     format!(
-                                        "`step_by` requires a positive step; `{value}` is not \
-                                         allowed (use `.rev()` for descending iteration)"
+                                        "`step_by` requires a positive step, found `{value}`. Use a positive step and add `.rev()` for descending iteration"
                                     ),
                                 );
                             }
@@ -2478,7 +2481,6 @@ impl Checker {
                                     *receiver_name,
                                     &[],
                                     &receiver.1,
-                                    TypeErrorKind::OwnMutateBorrowed,
                                 ) && self.tracks_place_transfer(*receiver_name, &[])
                                 {
                                     self.env.note_use(
@@ -2712,9 +2714,9 @@ impl Checker {
                 if let Some(ret_ty) = self.try_record_fn_field_call(&resolved, method, args, span) {
                     if explicit_type_args.is_some() {
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::CallableTypeArguments,
                             span,
-                            "explicit type arguments require a function declaration, not a value field".to_owned(),
+                            "remove the type arguments from this value field. Only a function declaration accepts them".to_owned(),
                         );
                         return Ty::Error;
                     }

@@ -6,7 +6,8 @@ Certain standard-library operations enforce domain bounds by panicking rather
 than returning a `Result` — for example, Protocol Buffers field numbers in
 `std.encoding.protobuf.Message` must lie in `1..=536870911`. When a constant
 argument violates such a precondition, the compiler refuses the call at compile
-time.
+time. A range's `step_by` also needs a positive step. Use `rev` to
+iterate in descending order.
 
 ## Example
 

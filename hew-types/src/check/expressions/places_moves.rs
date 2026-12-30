@@ -205,7 +205,7 @@ impl Checker {
         let Some((root, path)) = self.expr_place(expr) else {
             return;
         };
-        if self.reject_prepared_input_change(root, &path, span, TypeErrorKind::OwnMutateBorrowed)
+        if self.reject_prepared_input_change(root, &path, span)
             || !self.tracks_place_transfer(root, &path)
             || !self.tracks_partial_transfer(root, &path)
         {
@@ -619,13 +619,7 @@ impl Checker {
         span: &Span,
     ) {
         if self.place_base_depth == 0 {
-            self.reject_prepared_input_access(
-                root,
-                path,
-                span,
-                TypeErrorKind::InvalidOperation,
-                true,
-            );
+            self.reject_prepared_input_access(root, path, span, true);
         }
         self.env
             .note_place_use(root, path, span, self.place_base_depth > 0);

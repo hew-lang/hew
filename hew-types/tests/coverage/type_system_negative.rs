@@ -1786,7 +1786,7 @@ fn main() {}
     );
 }
 
-// ── 22. InvalidOperation — `?` in non-Option/Result function ────────
+// ── 22. OptionPropagation — `?` in non-Option/Result function ────────
 
 #[test]
 fn postfix_try_in_non_option_result_function() {
@@ -1807,9 +1807,9 @@ fn postfix_try_in_non_option_result_function() {
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::InvalidOperation
+            .any(|e| e.kind == TypeErrorKind::OptionPropagation
                 && source.get(e.span.clone()) == Some("maybe(x)?")),
-        "Expected InvalidOperation for `?` in non-Option/Result function, got errors: {:?}",
+        "Expected OptionPropagation for `?` in non-Option/Result function, got errors: {:?}",
         output.errors
     );
 }
@@ -1884,9 +1884,9 @@ fn postfix_try_in_plain_lambda_inside_option_fn_is_invalid() {
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::InvalidOperation
+            .any(|e| e.kind == TypeErrorKind::OptionPropagation
                 && source.get(e.span.clone()) == Some("maybe(v)?")),
-        "Expected InvalidOperation for `?` in i32-returning lambda, got: {:?}",
+        "Expected OptionPropagation for `?` in i32-returning lambda, got: {:?}",
         output.errors
     );
 }

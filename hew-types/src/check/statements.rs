@@ -2134,9 +2134,8 @@ impl Checker {
                                 .env
                                 .lookup_ref(*name)
                                 .is_some_and(crate::env::Binding::deferred_init);
-                            self.report_error(if actor_field { TypeErrorKind::InvalidOperation } else { TypeErrorKind::LocalConditionalInit }, span,
-                                format!("{}: `{name}` cannot receive its first value inside a loop or deferred body; initialize it before entering the body",
-                                    if actor_field { "E_ACTOR_FIELD_CONDITIONAL_INIT" } else { "E_LOCAL_CONDITIONAL_INIT" }));
+                            self.report_error(if actor_field { TypeErrorKind::ActorFieldConditionalInit } else { TypeErrorKind::LocalConditionalInit }, span,
+                                format!("`{name}` cannot receive its first value inside a loop or deferred body. Initialize it before entering the body"));
                         }
                     }
                 }
@@ -2295,12 +2294,7 @@ impl Checker {
                 };
                 if let Some((root, path)) = self.expr_place(&target.0) {
                     if path.is_empty() {
-                        self.reject_prepared_input_change(
-                            root,
-                            &path,
-                            span,
-                            TypeErrorKind::OwnMutateBorrowed,
-                        );
+                        self.reject_prepared_input_change(root, &path, span);
                     }
                 }
                 if let Some(name) = root_binding_name {

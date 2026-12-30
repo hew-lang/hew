@@ -189,7 +189,7 @@ fn local_handler_question_mark_uses_the_enclosing_return_type() {
         checked
             .errors
             .iter()
-            .any(|error| matches!(error.kind, TypeErrorKind::InvalidOperation)),
+            .any(|error| matches!(error.kind, TypeErrorKind::OptionPropagation)),
         "{:?}",
         checked.errors
     );
@@ -205,7 +205,7 @@ fn propagation_rejects_absence_error_conflation() {
         assert!(
             checked.errors.iter().any(|error| matches!(
                 error.kind,
-                TypeErrorKind::InvalidOperation | TypeErrorKind::NoFailureEdge
+                TypeErrorKind::OptionPropagation | TypeErrorKind::NoFailureEdge
             )),
             "{source}: {:?}",
             checked.errors
@@ -308,21 +308,21 @@ fn an_inferred_closure_opens_its_edge_only_at_a_result_exit() {
 
 #[test]
 fn a_failing_closure_refuses_absence_and_a_nested_result_tail() {
-    for (source, message) in [
+    for (source, kind) in [
         (
             "fn parse(t: string) -> i64 fails string { 1 } \
              fn f() { let g = |t: string, o: Option<i64>| { let n = parse(t)?; n + o? }; let _ = g(\"a\", .None); }",
-            "`?` cannot propagate absence here",
+            TypeErrorKind::OptionPropagation,
         ),
         (
             "fn parse(t: string) -> i64 fails string { 1 } \
              fn f() { let g = |o: Option<i64>, t: string| { let x = o?; x + parse(t)? }; let _ = g(.None, \"a\"); }",
-            "`?` cannot propagate absence here",
+            TypeErrorKind::OptionPropagation,
         ),
         (
             "fn a(t: string) -> Result<i64, string> { .Ok(1) } \
              fn f() { let g = |t: string| { let _ = a(t)?; a(t) }; let _ = g(\"a\"); }",
-            "would be returned as data inside another `Result`",
+            TypeErrorKind::NestedResult,
         ),
     ] {
         let checked = check_source(source);
@@ -330,7 +330,7 @@ fn a_failing_closure_refuses_absence_and_a_nested_result_tail() {
             checked
                 .errors
                 .iter()
-                .any(|error| error.message.contains(message)),
+                .any(|error| error.kind == kind),
             "{source}: {:?}",
             checked.errors
         );

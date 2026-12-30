@@ -82,3 +82,30 @@ fn consuming_select_still_moves_an_affine_trait_object() {
         output.errors
     );
 }
+
+#[test]
+fn conflicting_select_sources_report_one_borrow_with_its_origin() {
+    for second in [
+        "m from job.work() => m",
+        "after { println(job.text); 1ms } => 0",
+    ] {
+        let source = format!(
+            r#"
+            type Job {{ text: string; }}
+            impl Job {{ fn work(var self) -> i64 {{ self.text = "done"; 1 }} }}
+            fn main() {{
+                var job = Job {{ text: "ready" }};
+                let answer = select {{ n from job.work() => n, {second} }};
+                println(answer);
+            }}
+        "#
+        );
+        let output = check_source(&source);
+        let [error] = output.errors.as_slice() else {
+            panic!("{second}: {:?}", output.errors)
+        };
+        assert_eq!(error.kind, TypeErrorKind::SelectBorrow);
+        assert_eq!(error.span.start, source.rfind("job").unwrap());
+        assert_eq!(error.notes[0].0.start, source.find("job.work()").unwrap());
+    }
+}

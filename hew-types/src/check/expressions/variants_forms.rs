@@ -829,9 +829,9 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
             && declaration.is_some_and(|declaration| self.extern_table.requires_unsafe(declaration))
         {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::UnsafeOperationRequiresBlock { operation: "extern fn call".to_string() },
                 span,
-                format!("calling extern function `{name}` requires `unsafe {{ ... }}`"),
+                format!("using extern function `{name}` requires an `unsafe` block. Check its safety requirements and wrap the use in `unsafe`"),
             );
         }
     }

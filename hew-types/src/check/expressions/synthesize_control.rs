@@ -185,7 +185,7 @@ impl Checker {
             }
             if ty.as_local_actor_ref().is_some() {
                 suggestions
-                    .push("`closed(actor)` waits for an actor to finish terminating".to_string());
+                    .push("`stopped(actor)` waits for an actor to finish terminating".to_string());
             }
             self.report_error_with_suggestions(
                 TypeErrorKind::InvalidAwait,
@@ -211,9 +211,9 @@ impl Checker {
                 for branch in &children {
                     if !matches!(branch.0, Expr::Call { .. } | Expr::MethodCall { .. }) {
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::ForkOperand,
                             &branch.1,
-                            "fork expects a call or a batch of calls; use fork { ... } for a body"
+                            "fork expects a call or a batch of calls. Put the expression in a block after `fork`"
                                 .to_string(),
                         );
                     }
@@ -367,10 +367,9 @@ impl Checker {
                 // that alias a capture from the enclosing let-binding.
                 if body_ret.as_actor_fn().is_some() {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::LambdaSelfEscape,
                         span,
-                        "E_LAMBDA_SELF_ESCAPE: a lambda actor cannot return an actor handle; \
-                         declare the lambda actor with no reply type"
+                        "a lambda actor cannot return an actor handle. Remove the reply type and keep the handle inside the actor"
                             .to_string(),
                     );
                 }

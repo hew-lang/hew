@@ -1198,7 +1198,7 @@ pub enum TypeErrorKind {
     TimestampFields,
     /// An attribute has invalid arguments or conflicts with another attribute.
     AttributeArgument,
-    /// A delivery view or peer service requires an actor handle or interface.
+    /// This operation requires an actor handle or a supported actor view or interface.
     ActorRequired,
     /// A delivery view needs a positional target and named options.
     DeliveryArguments,
@@ -1240,6 +1240,62 @@ pub enum TypeErrorKind {
     SerialSkip,
     /// Two fields or variants share a serialization key.
     SerialKeyCollision,
+    /// This operation must be called directly or through a closure.
+    DirectCallRequired,
+    /// Explicit type arguments must select a function declaration.
+    CallableTypeArguments,
+    /// Propagating absence requires an Option return type.
+    OptionPropagation,
+    /// An inferred failing closure would wrap its result in another Result with the same error.
+    NestedResult,
+    /// A method or generator can wait where a dynamic trait method cannot.
+    DynSlotSuspends,
+    /// An optional chain calls a method that mutates its receiver.
+    OptionalChainMutates,
+    /// An optional chain starts with a Result.
+    OptionalChainResult,
+    /// An optional chain needs an Option receiver.
+    OptionalChainNotOption,
+    /// A built-in macro has the wrong arguments.
+    MacroArguments,
+    /// A macro name does not resolve to a declaration.
+    UnknownMacro,
+    /// The compiler cannot locate a macro invocation in its source file.
+    SourceLocation,
+    /// A compile-time input could not be read.
+    IncludeNotFound,
+    /// A compile-time input path leaves the package.
+    IncludeOutsidePackage,
+    /// An included text file contains invalid UTF-8.
+    IncludeNotUtf8,
+    /// An embedded value needs a concrete type.
+    EmbedNeedsType,
+    /// The requested type cannot be decoded as data at compile time.
+    EmbedType,
+    /// An embedded key needs an equality operation unavailable at compile time.
+    EmbedKey,
+    /// An embedded file has an unsupported extension.
+    EmbedFormat,
+    /// An embedded file cannot be decoded as the requested type.
+    EmbedDecode,
+    /// An obsolete actor operation has a replacement.
+    RetiredActorBuiltin,
+    /// A link's partition policy must be a labelled `LinkPartition` variant.
+    LinkPartition,
+    /// A spawn expression must name an actor, supervisor or declared set of children.
+    SpawnTarget,
+    /// A spawn argument sets a field initialized by the actor.
+    ActorFieldDeferred,
+    /// A lambda actor cannot return an actor handle.
+    LambdaSelfEscape,
+    /// A fork needs a call, a batch of calls or a block.
+    ForkOperand,
+    /// A task handle would leave its scope.
+    TaskEscape,
+    /// A select needs a source or timer arm and waits for its sources itself.
+    SelectArm,
+    /// A select source conflicts with a borrow held by another source.
+    SelectBorrow,
     /// A mailbox declaration has a bound outside its allowed range.
     MailboxBound,
     /// This operation requires an actor context.
@@ -1991,6 +2047,34 @@ impl TypeErrorKind {
             Self::WireVariantTag => "E_WIRE_VARIANT_TAG",
             Self::SerialSkip => "E_SERIAL_SKIP",
             Self::SerialKeyCollision => "E_SERIAL_KEY_COLLISION",
+            Self::DirectCallRequired => "E_DIRECT_CALL_REQUIRED",
+            Self::CallableTypeArguments => "E_CALLABLE_TYPE_ARGUMENTS",
+            Self::OptionPropagation => "E_OPTION_PROPAGATION",
+            Self::NestedResult => "E_NESTED_RESULT",
+            Self::DynSlotSuspends => "E_DYN_SLOT_SUSPENDS",
+            Self::OptionalChainMutates => "E_OPTIONAL_CHAIN_MUTATES",
+            Self::OptionalChainResult => "E_OPTIONAL_CHAIN_RESULT",
+            Self::OptionalChainNotOption => "E_OPTIONAL_CHAIN_NOT_OPTION",
+            Self::MacroArguments => "E_MACRO_ARGUMENTS",
+            Self::UnknownMacro => "E_UNKNOWN_MACRO",
+            Self::SourceLocation => "E_SOURCE_LOCATION",
+            Self::IncludeNotFound => "E_INCLUDE_NOT_FOUND",
+            Self::IncludeOutsidePackage => "E_INCLUDE_OUTSIDE_PACKAGE",
+            Self::IncludeNotUtf8 => "E_INCLUDE_NOT_UTF8",
+            Self::EmbedNeedsType => "E_EMBED_NEEDS_TYPE",
+            Self::EmbedType => "E_EMBED_TYPE",
+            Self::EmbedKey => "E_EMBED_KEY",
+            Self::EmbedFormat => "E_EMBED_FORMAT",
+            Self::EmbedDecode => "E_EMBED_DECODE",
+            Self::RetiredActorBuiltin => "E_RETIRED_ACTOR_BUILTIN",
+            Self::LinkPartition => "E_LINK_PARTITION",
+            Self::SpawnTarget => "E_SPAWN_TARGET",
+            Self::ActorFieldDeferred => "E_ACTOR_FIELD_DEFERRED",
+            Self::LambdaSelfEscape => "E_LAMBDA_SELF_ESCAPE",
+            Self::ForkOperand => "E_FORK_OPERAND",
+            Self::TaskEscape => "E_TASK_ESCAPE",
+            Self::SelectArm => "E_SELECT_ARM",
+            Self::SelectBorrow => "E_SELECT_BORROW",
             Self::TimerTarget => "E_TIMER_TARGET",
             Self::MailboxBound => "E_MAILBOX_BOUND",
             Self::ActorContextRequired => "E_ACTOR_CONTEXT_REQUIRED",
@@ -2229,7 +2313,7 @@ impl TypeErrorKind {
             Self::DestructurePattern => "A match uses a nested destructure or record shorthand.",
             Self::TimestampFields => "Code tried to read or construct the private fields of a timestamp.",
             Self::AttributeArgument => "An attribute has invalid arguments or conflicts with another attribute.",
-            Self::ActorRequired => "A delivery view or peer service requires an actor handle or interface.",
+            Self::ActorRequired => "This operation requires an actor handle or a supported actor view or interface.",
             Self::DeliveryArguments => "A delivery view needs a positional target and named options.",
             Self::DeliveryFields => "Actor messages and delivery views hide their fields.",
             Self::MessageRecovery => "A returned message or request supports only retry and redirection.",
@@ -2250,6 +2334,34 @@ impl TypeErrorKind {
             Self::WireVariantTag => "An enum variant has a numeric tag outside a wire schema.",
             Self::SerialSkip => "A skipped field must have an optional type.",
             Self::SerialKeyCollision => "Two fields or variants share a serialization key.",
+            Self::DirectCallRequired => "This operation must be called directly or through a closure.",
+            Self::CallableTypeArguments => "Explicit type arguments must select a function declaration.",
+            Self::OptionPropagation => "Propagating absence requires an Option return type.",
+            Self::NestedResult => "An inferred failing closure would wrap its result in another Result with the same error.",
+            Self::DynSlotSuspends => "A method or generator can wait where a dynamic trait method cannot.",
+            Self::OptionalChainMutates => "An optional chain calls a method that mutates its receiver.",
+            Self::OptionalChainResult => "An optional chain starts with a Result.",
+            Self::OptionalChainNotOption => "An optional chain needs an Option receiver.",
+            Self::MacroArguments => "A built-in macro has the wrong arguments.",
+            Self::UnknownMacro => "A macro name does not resolve to a declaration.",
+            Self::SourceLocation => "The compiler cannot locate a macro invocation in its source file.",
+            Self::IncludeNotFound => "A compile-time input could not be read.",
+            Self::IncludeOutsidePackage => "A compile-time input path leaves the package.",
+            Self::IncludeNotUtf8 => "An included text file contains invalid UTF-8.",
+            Self::EmbedNeedsType => "An embedded value needs a concrete type.",
+            Self::EmbedType => "The requested type cannot be decoded as data at compile time.",
+            Self::EmbedKey => "An embedded key needs an equality operation unavailable at compile time.",
+            Self::EmbedFormat => "An embedded file has an unsupported extension.",
+            Self::EmbedDecode => "An embedded file cannot be decoded as the requested type.",
+            Self::RetiredActorBuiltin => "An obsolete actor operation has a replacement.",
+            Self::LinkPartition => "A link's partition policy must be a labelled `LinkPartition` variant.",
+            Self::SpawnTarget => "A spawn expression must name an actor, supervisor or declared set of children.",
+            Self::ActorFieldDeferred => "A spawn argument sets a field initialized by the actor.",
+            Self::LambdaSelfEscape => "A lambda actor cannot return an actor handle.",
+            Self::ForkOperand => "A fork needs a call, a batch of calls or a block.",
+            Self::TaskEscape => "A task handle would leave its scope.",
+            Self::SelectArm => "A select needs a source or timer arm and waits for its sources itself.",
+            Self::SelectBorrow => "A select source conflicts with a borrow held by another source.",
             Self::TimerTarget => "One-shot timer can target only the current actor.",
             Self::MailboxBound => "A mailbox declaration has a bound outside its allowed range.",
             Self::ActorContextRequired => "This operation requires an actor context.",
@@ -2616,6 +2728,34 @@ impl TypeErrorKind {
             Self::WireVariantTag,
             Self::SerialSkip,
             Self::SerialKeyCollision,
+            Self::DirectCallRequired,
+            Self::CallableTypeArguments,
+            Self::OptionPropagation,
+            Self::NestedResult,
+            Self::DynSlotSuspends,
+            Self::OptionalChainMutates,
+            Self::OptionalChainResult,
+            Self::OptionalChainNotOption,
+            Self::MacroArguments,
+            Self::UnknownMacro,
+            Self::SourceLocation,
+            Self::IncludeNotFound,
+            Self::IncludeOutsidePackage,
+            Self::IncludeNotUtf8,
+            Self::EmbedNeedsType,
+            Self::EmbedType,
+            Self::EmbedKey,
+            Self::EmbedFormat,
+            Self::EmbedDecode,
+            Self::RetiredActorBuiltin,
+            Self::LinkPartition,
+            Self::SpawnTarget,
+            Self::ActorFieldDeferred,
+            Self::LambdaSelfEscape,
+            Self::ForkOperand,
+            Self::TaskEscape,
+            Self::SelectArm,
+            Self::SelectBorrow,
             Self::TimerTarget,
             Self::MailboxBound,
             Self::ActorContextRequired,

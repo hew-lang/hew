@@ -3061,8 +3061,10 @@ fn registry_imported_extern_call_requires_unsafe() {
     let gated = check("import ext.pkg;\nfn main() {\n    let v = pkg_raw(1);\n}\n");
     assert!(
         gated.errors.iter().any(|error| {
-            error.kind == TypeErrorKind::InvalidOperation
-                && error.message.contains("pkg_raw")
+            matches!(
+                error.kind,
+                TypeErrorKind::UnsafeOperationRequiresBlock { .. }
+            ) && error.message.contains("pkg_raw")
                 && error.message.contains("unsafe")
         }),
         "a bare registry extern call must demand `unsafe`; got: {:?}",

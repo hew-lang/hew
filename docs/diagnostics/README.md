@@ -22,7 +22,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_ACTOR_HANDLE_TYPE`](E_ACTOR_HANDLE_TYPE.md)                                     | A retired actor handle wrapper such as `Pid<Worker>` was used as a type.                                                  |
 | [`E_ACTOR_METHOD_OUTSIDE`](E_ACTOR_METHOD_OUTSIDE.md)                               | An actor's private method was called from outside the actor, or from code that cannot see its state.                      |
 | [`E_ACTOR_REF_CYCLE`](E_ACTOR_REF_CYCLE.md)                                         | Actors hold handles to each other in a cycle, so none of them can stop on its own.                                        |
-| [`E_ACTOR_REQUIRED`](E_ACTOR_REQUIRED.md)                                           | A delivery view or peer service needs an actor.                                                                           |
+| [`E_ACTOR_REQUIRED`](E_ACTOR_REQUIRED.md)                                           | This operation needs an actor.                                                                                            |
 | [`E_ACTOR_WAITS_ON_SELF`](E_ACTOR_WAITS_ON_SELF.md)                                 | An actor tried to wait for itself to stop.                                                                                |
 | [`E_AMBIGUOUS_METHOD`](E_AMBIGUOUS_METHOD.md)                                       | A method call matches methods of the same name from more than one trait.                                                  |
 | [`E_AMBIGUOUS_NAME`](E_AMBIGUOUS_NAME.md)                                           | A bare name refers to declarations from more than one imported module.                                                    |
@@ -44,6 +44,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_BOUNDARY_RESOURCE_MUST_CONSUME`](E_BOUNDARY_RESOURCE_MUST_CONSUME.md)           | A resource is passed to an `extern` function or bodyless trait method that does not say whether it takes ownership.       |
 | [`E_BREAK_OUTSIDE_LOOP`](E_BREAK_OUTSIDE_LOOP.md)                                   | `break` or `continue` is used where there is no enclosing loop.                                                           |
 | [`E_BREAK_VALUE`](E_BREAK_VALUE.md)                                                 | `break` was given a value.                                                                                                |
+| [`E_CALLABLE_TYPE_ARGUMENTS`](E_CALLABLE_TYPE_ARGUMENTS.md)                         | Explicit type arguments do not select a function declaration.                                                             |
 | [`E_CAPTURE_INFERRED`](E_CAPTURE_INFERRED.md)                                       | A closure spelled out how it captures a variable with the retired `capture(var ...)` prefix.                              |
 | [`E_CHILD_PAREN_ARGS`](E_CHILD_PAREN_ARGS.md)                                       | A supervisor `child` passed its arguments in parentheses.                                                                 |
 | [`E_CLOSURE_CAPTURES_LAMBDA_HANDLE`](E_CLOSURE_CAPTURES_LAMBDA_HANDLE.md)           | A closure tried to capture a lambda actor handle.                                                                         |
@@ -82,6 +83,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_DETERMINISTIC_HOST_OPERATION`](E_DETERMINISTIC_HOST_OPERATION.md)               | A program run with `--deterministic` uses an operation that cannot be replayed.                                           |
 | [`E_DETERMINISTIC_INDIRECT_CALL`](E_DETERMINISTIC_INDIRECT_CALL.md)                 | A program run with `--deterministic` calls a function value whose target the compiler cannot see.                         |
 | [`E_DETERMINISTIC_TYPECHECK_REQUIRED`](E_DETERMINISTIC_TYPECHECK_REQUIRED.md)       | A deterministic run needs a fully type-checked program.                                                                   |
+| [`E_DIRECT_CALL_REQUIRED`](E_DIRECT_CALL_REQUIRED.md)                               | An operation that requires a direct call was used as a function value.                                                    |
 | [`E_DIVISION_BY_ZERO`](E_DIVISION_BY_ZERO.md)                                       | An integer or duration division or remainder uses a compile-time zero divisor.                                            |
 | [`E_DUPLEX_NON_SEND`](E_DUPLEX_NON_SEND.md)                                         | An actor message, reply, stream item or capture lacks a `Send` guarantee.                                                 |
 | [`E_DUPLICATE_DEFINITION`](E_DUPLICATE_DEFINITION.md)                               | The same name is declared twice where only one declaration is allowed.                                                    |
@@ -114,6 +116,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_FMT_FIDELITY`](E_FMT_FIDELITY.md)                                               | The formatter refused to rewrite a file.                                                                                  |
 | [`E_FORBIDDEN_SHADOWING`](E_FORBIDDEN_SHADOWING.md)                                 | A local binding reuses the name of an actor field or a module constant.                                                   |
 | [`E_FORK_BORROW_CAPTURE`](E_FORK_BORROW_CAPTURE.md)                                 | A `fork` body uses a borrowed view that belongs to the function that started it.                                          |
+| [`E_FORK_OPERAND`](E_FORK_OPERAND.md)                                               | A `fork` operand must be a call, a batch of calls or a block.                                                             |
 | [`E_FORMAT_CANNOT_REPRESENT`](E_FORMAT_CANNOT_REPRESENT.md)                         | A value cannot be written in the chosen data format.                                                                      |
 | [`E_FOR_AWAIT`](E_FOR_AWAIT.md)                                                     | A loop was written `for await`.                                                                                           |
 | [`E_FROM_INVALID`](E_FROM_INVALID.md)                                               | An `impl From<T> for T` converts a type into itself.                                                                      |
@@ -170,6 +173,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_LINEAR_MISSING_ABANDON`](E_LINEAR_MISSING_ABANDON.md)                           | A `#[linear]` type does not mark its abandonment action.                                                                  |
 | [`E_LINEAR_NOT_RECORD`](E_LINEAR_NOT_RECORD.md)                                     | `#[linear]` is applied to something other than a record type.                                                             |
 | [`E_LINK`](E_LINK.md)                                                               | The linker could not produce the program.                                                                                 |
+| [`E_LINK_PARTITION`](E_LINK_PARTITION.md)                                           | A link needs a labelled partition policy written as a variant.                                                            |
 | [`E_LIST_SEPARATOR`](E_LIST_SEPARATOR.md)                                           | Items of a list are not separated by commas.                                                                              |
 | [`E_LITERAL_OUT_OF_RANGE`](E_LITERAL_OUT_OF_RANGE.md)                               | A numeric literal or constant does not fit the required type.                                                             |
 | [`E_LITERAL_SPREAD`](E_LITERAL_SPREAD.md)                                           | A spread appears in a byte buffer or fixed-size array literal.                                                            |
@@ -213,6 +217,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_NATIVE_COMPILE`](E_NATIVE_COMPILE.md)                                           | A C source file listed in `[native]` failed to compile or does not exist.                                                 |
 | [`E_NATIVE_PKG_CONFIG`](E_NATIVE_PKG_CONFIG.md)                                     | A native library could not be found with `pkg-config`.                                                                    |
 | [`E_NATIVE_TOOLCHAIN`](E_NATIVE_TOOLCHAIN.md)                                       | A package's native Rust crate needs a different Rust toolchain.                                                           |
+| [`E_NESTED_RESULT`](E_NESTED_RESULT.md)                                             | A failing closure would wrap its result in another `Result` with the same error.                                          |
 | [`E_NON_EXHAUSTIVE_MATCH`](E_NON_EXHAUSTIVE_MATCH.md)                               | A `match` does not cover every value its scrutinee can have.                                                              |
 | [`E_NOT_CLONEABLE`](E_NOT_CLONEABLE.md)                                             | `.clone()` was called on a type that has no clone operation.                                                              |
 | [`E_NOT_COMPARABLE`](E_NOT_COMPARABLE.md)                                           | Two values are compared with `==`, `!=`, `<` or similar, but their type has no equality or ordering.                      |
@@ -236,6 +241,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_OPTIONAL_CHAIN_MUTATES`](E_OPTIONAL_CHAIN_MUTATES.md)                           | A method that changes its receiver was called through `?.`.                                                               |
 | [`E_OPTIONAL_CHAIN_NOT_OPTION`](E_OPTIONAL_CHAIN_NOT_OPTION.md)                     | `?.` was used on a value that is not an `Option`.                                                                         |
 | [`E_OPTIONAL_CHAIN_RESULT`](E_OPTIONAL_CHAIN_RESULT.md)                             | `?.` was used on a `Result`.                                                                                              |
+| [`E_OPTION_PROPAGATION`](E_OPTION_PROPAGATION.md)                                   | An `Option` has no way to propagate absence from this body.                                                               |
 | [`E_ORPHAN_IMPL`](E_ORPHAN_IMPL.md)                                                 | A trait was implemented for a type when neither the trait nor the type belongs to this package.                           |
 | [`E_OR_JOINED_LET_CONDITION`](E_OR_JOINED_LET_CONDITION.md)                         | A `let` pattern in a condition was joined with `\|\|`.                                                                    |
 | [`E_OR_PATTERN_BINDINGS`](E_OR_PATTERN_BINDINGS.md)                                 | The alternatives of an or-pattern bind different names.                                                                   |
@@ -294,8 +300,11 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_RESOURCE_MISSING_CLOSE`](E_RESOURCE_MISSING_CLOSE.md)                           | A resource type has no `close` method.                                                                                    |
 | [`E_RESOURCE_TRAIT_CLOSE`](E_RESOURCE_TRAIT_CLOSE.md)                               | A trait impl supplies a reserved `close` method.                                                                          |
 | [`E_RESULT_DROPPED`](E_RESULT_DROPPED.md)                                           | A `Result` was ignored, so its error would be lost.                                                                       |
+| [`E_RETIRED_ACTOR_BUILTIN`](E_RETIRED_ACTOR_BUILTIN.md)                             | An actor operation was called by its former name.                                                                         |
 | [`E_RETURN_TYPE_MISMATCH`](E_RETURN_TYPE_MISMATCH.md)                               | A bare `return` leaves a function that must produce a value.                                                              |
 | [`E_RUNTIME_HOOK_SUSPENDS`](E_RUNTIME_HOOK_SUSPENDS.md)                             | A method called by the runtime may suspend.                                                                               |
+| [`E_SELECT_ARM`](E_SELECT_ARM.md)                                                   | A `select` needs at least one source or timer arm and waits for its sources itself.                                       |
+| [`E_SELECT_BORROW`](E_SELECT_BORROW.md)                                             | A `select` source uses a value already borrowed by another source.                                                        |
 | [`E_SENDER_ADMISSION`](E_SENDER_ADMISSION.md)                                       | A sender can only choose `on_full: .Reject`.                                                                              |
 | [`E_SEPARATOR_AFTER_BODY`](E_SEPARATOR_AFTER_BODY.md)                               | A `,` or `;` follows a block that already ends its member or arm.                                                         |
 | [`E_SERIAL_KEY_COLLISION`](E_SERIAL_KEY_COLLISION.md)                               | Two fields or variants of a type encode to the same key.                                                                  |
@@ -316,6 +325,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_SPAWN_BASE`](E_SPAWN_BASE.md)                                                   | `spawn` was given a `..base` spread.                                                                                      |
 | [`E_SPAWN_LAMBDA_SYNTAX_REMOVED`](E_SPAWN_LAMBDA_SYNTAX_REMOVED.md)                 | A lambda actor used the removed `spawn (...) => ...` form.                                                                |
 | [`E_SPAWN_PAREN_ARGS`](E_SPAWN_PAREN_ARGS.md)                                       | `spawn` passed an actor's state in parentheses.                                                                           |
+| [`E_SPAWN_TARGET`](E_SPAWN_TARGET.md)                                               | A spawn expression does not name a startable actor, supervisor or child.                                                  |
 | [`E_STRING_INDEX_ASSIGN`](E_STRING_INDEX_ASSIGN.md)                                 | A string was changed by assigning to an index or range.                                                                   |
 | [`E_SUPERTRAIT_CYCLE`](E_SUPERTRAIT_CYCLE.md)                                       | A trait is, directly or through others, its own supertrait.                                                               |
 | [`E_SUPERVISOR_BACKOFF_TYPE`](E_SUPERVISOR_BACKOFF_TYPE.md)                         | A supervisor's `backoff:` clause is not a restart backoff policy.                                                         |
@@ -341,6 +351,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_TARGET`](E_TARGET.md)                                                           | The `--target` value is not a supported target.                                                                           |
 | [`E_TARGET_POINTER_WIDTH_MISMATCH`](E_TARGET_POINTER_WIDTH_MISMATCH.md)             | The code generator and the compiler disagree about the target's pointer size.                                             |
 | [`E_TARGET_UNSUPPORTED`](E_TARGET_UNSUPPORTED.md)                                   | The program uses a feature that the selected target does not provide.                                                     |
+| [`E_TASK_ESCAPE`](E_TASK_ESCAPE.md)                                                 | A task handle would leave the scope that started it.                                                                      |
 | [`E_TASK_TYPE`](E_TASK_TYPE.md)                                                     | `Task<T>` was written as a type.                                                                                          |
 | [`E_TEST_SIGNATURE`](E_TEST_SIGNATURE.md)                                           | A `#[test]` function has a shape the test runner cannot call.                                                             |
 | [`E_TIMER_TARGET`](E_TIMER_TARGET.md)                                               | A timer was set on another actor.                                                                                         |

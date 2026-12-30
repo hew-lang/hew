@@ -190,11 +190,9 @@ impl Checker {
         item: &str,
     ) {
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::CheckerInvariant,
             span,
-            format!(
-                "internal compiler error: builtin {builtin}.{method} is missing {item} metadata"
-            ),
+            format!("builtin {builtin}.{method} is missing {item} metadata"),
         );
     }
 

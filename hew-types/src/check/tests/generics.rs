@@ -1149,9 +1149,9 @@ fn typecheck_stopped_actor_handle_waits_for_termination() {
 }
 
 /// `await` joins a task; an actor handle is not one, and the diagnostic names
-/// `closed(actor)` as the wait that replaces the old `await actor` spelling.
+/// `stopped(actor)` as the wait that replaces the old `await actor` spelling.
 #[test]
-fn await_on_an_actor_handle_names_closed() {
+fn await_on_an_actor_handle_names_stopped() {
     let output = check_source(
         r"
         actor Greeter {
@@ -1173,7 +1173,7 @@ fn await_on_an_actor_handle_names_closed() {
                 && error
                     .suggestions
                     .iter()
-                    .any(|hint| hint.contains("closed(actor)"))),
+                    .any(|hint| hint.contains("stopped(actor)"))),
         "expected the actor-handle await diagnostic, got: {:?}",
         output.errors
     );

@@ -5,7 +5,8 @@ use hew_parser::ParseError;
 #[cfg(test)]
 use hew_parser::Severity;
 use hew_types::{DeclarationKind, DeclarationOccurrence};
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 /// A discovered test case.
 #[derive(Debug, Clone)]
@@ -14,6 +15,8 @@ pub struct TestCase {
     pub name: String,
     /// Source file path.
     pub file: String,
+    /// Entry shared by tests compiled in one directory module.
+    pub module_entry: Option<PathBuf>,
     /// Exact source declaration selected for process entry.
     pub occurrence: DeclarationOccurrence,
     /// Whether the test has `#[ignore]`.
@@ -35,12 +38,13 @@ pub struct TestCase {
     pub doc: Option<DocTest>,
 }
 
-/// Metadata retained while a doc fence runs from a generated source file.
+/// The authored document and execution contract of one documentation fence.
 #[derive(Debug, Clone)]
 pub struct DocTest {
     pub identity: String,
     pub selector: String,
     pub origin: String,
+    pub documents: hew_compile::SourceSet,
     pub project_dir: std::path::PathBuf,
     pub expected_stdout: Option<String>,
     pub no_run: bool,
@@ -80,7 +84,16 @@ impl DiscoveredTestFile {
     }
 }
 
-fn discover_entries(program: &Program, file: &str, benchmark: bool) -> Vec<TestCase> {
+pub(super) fn discover_entries(program: &Program, file: &str, benchmark: bool) -> Vec<TestCase> {
+    discover_module_entries(program, file, benchmark, None)
+}
+
+fn discover_module_entries(
+    program: &Program,
+    file: &str,
+    benchmark: bool,
+    owner: Option<&hew_parser::module::Module>,
+) -> Vec<TestCase> {
     let mut tests = Vec::new();
     let declarations = if benchmark {
         hew_analysis::test_discovery::discover_benchmarks(program)
@@ -88,16 +101,31 @@ fn discover_entries(program: &Program, file: &str, benchmark: bool) -> Vec<TestC
         hew_analysis::test_discovery::discover_tests(program)
     };
     for declaration in declarations {
+        let source = owner.and_then(|module| {
+            program
+                .module_graph
+                .as_ref()?
+                .item_source(&module.id, declaration.item_ordinal)
+        });
+        let module_entry = owner
+            .filter(|module| module.source_paths.len() > 1)
+            .and_then(|module| module.source_paths.first())
+            .cloned();
         tests.push(TestCase {
             name: declaration.name,
-            file: file.to_string(),
-            occurrence: DeclarationOccurrence::new_with_synthetic_ordinal(
-                None,
-                &declaration.span,
-                declaration.item_ordinal,
-                DeclarationKind::Function,
-                0,
-            ),
+            file: source.map_or_else(|| file.to_string(), |path| path.display().to_string()),
+            occurrence: if module_entry.is_some() {
+                DeclarationOccurrence::test_item(&declaration.span, declaration.item_ordinal)
+            } else {
+                DeclarationOccurrence::new_with_synthetic_ordinal(
+                    None,
+                    &declaration.span,
+                    declaration.item_ordinal,
+                    DeclarationKind::Function,
+                    0,
+                )
+            },
+            module_entry,
             ignored: declaration.ignored,
             ignore_reason: declaration.ignore_reason,
             should_panic: declaration.should_panic,
@@ -139,24 +167,51 @@ impl From<String> for DiscoveryError {
 /// Returns an error if the file cannot be read or its imports fail.
 #[cfg(test)]
 pub fn discover_tests_in_file(path: &str) -> Result<DiscoveredTestFile, DiscoveryError> {
-    discover_entries_in_file(path, false, None)
+    Discovery::default().file(path, false)
 }
 
-pub(super) fn discover_entries_in_file(
-    path: &str,
-    benchmark: bool,
-    project_dir: Option<&std::path::Path>,
-) -> Result<DiscoveredTestFile, DiscoveryError> {
-    let source = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    let mut options = hew_compile::FrontendOptions {
-        project_dir: project_dir.map(std::path::Path::to_path_buf),
-        ..hew_compile::FrontendOptions::default()
-    };
-    options.documents.insert(path, source.clone());
-    let (mut program, parse_errors) =
-        match hew_compile::run_file_frontend_to_expansion(path, &options) {
-            Ok(state) => (state.program, Vec::new()),
-            Err(failure) => {
+/// A module is expanded once even when the request names all its peers.
+#[derive(Default)]
+pub(super) struct Discovery {
+    peers: HashMap<PathBuf, Vec<TestCase>>,
+}
+
+impl Discovery {
+    pub(super) fn file(
+        &mut self,
+        path: &str,
+        benchmark: bool,
+    ) -> Result<DiscoveredTestFile, DiscoveryError> {
+        let source =
+            std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let mut options = hew_compile::FrontendOptions::default();
+        options.documents.insert(path, source.clone());
+        self.source(path, source, benchmark, options)
+    }
+
+    pub(super) fn source(
+        &mut self,
+        path: &str,
+        source: String,
+        benchmark: bool,
+        mut options: hew_compile::FrontendOptions,
+    ) -> Result<DiscoveredTestFile, DiscoveryError> {
+        let file = Path::new(path)
+            .canonicalize()
+            .map_err(|err| err.to_string())?;
+        if let Some(tests) = self.peers.remove(&file) {
+            return Ok(DiscoveredTestFile {
+                path: path.to_string(),
+                tests,
+                source,
+                parse_errors: Vec::new(),
+            });
+        }
+        options.no_typecheck = true;
+        let state = hew_compile::run_document_frontend(path, &options);
+        let (mut program, parse_errors) = match state.stopped {
+            None => (state.program, Vec::new()),
+            Some(failure) => {
                 let parsed = hew_parser::parse(&source);
                 if parsed.errors.is_empty() {
                     crate::compile::render_frontend_diagnostics(&failure.diagnostics);
@@ -168,35 +223,66 @@ pub(super) fn discover_entries_in_file(
                 (parsed.program, parsed.errors)
             }
         };
-    // A direct standard library input has a synthetic root. Select the
-    // expanded declarations of its actual owner, keeping module ordinals
-    // intact even when a directory module spans several source files.
-    let file = std::path::Path::new(path);
-    let owner =
-        hew_types::module_registry::canonical_stdlib_module_for_source(file, &options.std_roots());
-    let tests = if let (Some(mut graph), Some(owner)) = (program.module_graph.take(), owner) {
-        let module = graph
-            .modules
-            .remove(&owner)
-            .ok_or_else(|| format!("missing module {owner} for {path}"))?;
-        program.items = std::sync::Arc::unwrap_or_clone(module.items);
-        let source_file = file.canonicalize().map_err(|err| err.to_string())?;
-        let mut entries = discover_entries(&program, path, benchmark);
-        entries.retain(|entry| {
-            graph
-                .item_source(&owner, entry.occurrence.ordinal() as usize)
-                .is_none_or(|source| source == &source_file)
-        });
-        entries
-    } else {
-        discover_entries(&program, path, benchmark)
-    };
-    Ok(DiscoveredTestFile {
-        path: path.to_string(),
-        tests,
-        source,
-        parse_errors,
-    })
+        let tests = self.entries(&mut program, path, &file, benchmark, &options);
+        Ok(DiscoveredTestFile {
+            path: path.to_string(),
+            tests,
+            source,
+            parse_errors,
+        })
+    }
+
+    /// The entry of a documentation example. An example that stops before
+    /// its declarations are known has none. Running it reports the error.
+    pub(super) fn example(
+        &mut self,
+        path: &str,
+        mut options: hew_compile::FrontendOptions,
+    ) -> Vec<TestCase> {
+        let Ok(file) = Path::new(path).canonicalize() else {
+            return Vec::new();
+        };
+        options.no_typecheck = true;
+        let mut state = hew_compile::run_document_frontend(path, &options);
+        if state.stopped.is_some() {
+            return Vec::new();
+        }
+        self.entries(&mut state.program, path, &file, false, &options)
+    }
+
+    fn entries(
+        &mut self,
+        program: &mut Program,
+        path: &str,
+        file: &Path,
+        benchmark: bool,
+        options: &hew_compile::FrontendOptions,
+    ) -> Vec<TestCase> {
+        let owner =
+            hew_compile::test_module(program, file, options).map(|module| module.id.clone());
+        if let Some(owner) = owner {
+            let mut module = program
+                .module_graph
+                .as_mut()
+                .expect("resolved module graph")
+                .modules
+                .remove(&owner)
+                .expect("resolved test module");
+            program.items = std::sync::Arc::unwrap_or_clone(std::mem::take(&mut module.items));
+            for path in &module.source_paths {
+                self.peers.entry(path.clone()).or_default();
+            }
+            for test in discover_module_entries(program, path, benchmark, Some(&module)) {
+                self.peers
+                    .entry(PathBuf::from(&test.file))
+                    .or_default()
+                    .push(test);
+            }
+            self.peers.remove(file).unwrap_or_default()
+        } else {
+            discover_entries(program, path, benchmark)
+        }
+    }
 }
 
 /// Recursively discover Hew sources so inline tests are never missed. A

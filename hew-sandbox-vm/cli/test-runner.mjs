@@ -37,8 +37,12 @@ try {
     wasmBridges = bridgesFromWasmModule(await loadNodeWasm(location));
   }
   const propertyPath = reportPath ? path.join(path.dirname(reportPath), "property.cbor") : null;
+  let site = null;
   const trace = await runBytecode(packageValue, {
     ...wasmBridges,
+    onFaultSite(point) {
+      site = { file: point.file, line: point.line, col: point.column };
+    },
     propertyInput: propertyPath && fs.existsSync(propertyPath) ? [...fs.readFileSync(propertyPath)] : [],
     fixtureId: "hew-test",
     traceId: "trace:hew-test",
@@ -67,7 +71,7 @@ try {
     fault_kind: faultKind,
     fault_code: hewFault?.code ?? null,
     message,
-    site_offset: null,
+    site,
     assertion: fault?.assertion ?? null,
     schedule: args.schedule,
     seed: args.seed.toString(),

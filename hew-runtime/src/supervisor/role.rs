@@ -480,6 +480,7 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
     match view.ruling {
         // The crash's report wakes this wait.
         Ruling::Live if occupant_is_crashing(&view) => return 0,
+        Ruling::Live if waits_for_group(&view) => return 0,
         Ruling::Returning(_) => {}
         Ruling::Live | Ruling::Gone(_) => return 1,
     }
@@ -488,6 +489,14 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
         unsafe { actor::begin_end(owner.as_ptr(), crate::actor_native::EndCause::OwnStop) };
     }
     0
+}
+
+/// Whether a sibling's restart delay ends with a group restart that takes the
+/// role `view` shows, which runs until then.
+fn waits_for_group(view: &RoleView) -> bool {
+    view.book
+        .tree
+        .read(|forest| forest.waits_for_group((view.book.node, view.role)))
 }
 
 /// The actor owning the running work, when a group restart stopping it takes

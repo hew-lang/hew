@@ -178,7 +178,7 @@ pub(super) fn end_node(token: HewLocalPidId, request: Request, failed: bool) {
     }
     drop(pin);
     drop(control);
-    let _ = stop_local_supervisor(token);
+    stop_local_supervisor(token);
 }
 
 /// Publish the claimed supervisor's teardown and return: it runs as
@@ -305,14 +305,6 @@ pub unsafe extern "C" fn hew_supervisor_direct_id(
     unsafe { (*sup).local_pid_id }
 }
 
-/// Stop a supervisor through its stable local identity.
-#[must_use]
-pub extern "C" fn hew_local_pid_supervisor_stop(
-    token: crate::lifetime::local_handles::HewLocalPidId,
-) -> c_int {
-    stop_local_supervisor(token)
-}
-
 /// Request a graceful supervisor stop without waiting for whole-tree release.
 #[no_mangle]
 pub extern "C" fn hew_supervisor_stop_native(token: HewLocalPidId) {
@@ -326,12 +318,12 @@ pub extern "C" fn hew_supervisor_terminate_native(token: HewLocalPidId) {
 }
 
 /// Tear down the supervisor `token`, whose end has been decided.
-pub(crate) fn stop_local_supervisor(token: HewLocalPidId) -> c_int {
+pub(crate) fn stop_local_supervisor(token: HewLocalPidId) {
     let Some(pin) = local_handles::pin_current_supervisor(token) else {
-        return 1;
+        return;
     };
     let Some(teardown) = local_handles::begin_current_supervisor_teardown() else {
-        return 1;
+        return;
     };
     let sup = pin.supervisor();
     let control = pin.control();
@@ -341,7 +333,7 @@ pub(crate) fn stop_local_supervisor(token: HewLocalPidId) -> c_int {
         run_supervisor_close_hook_for_test();
     }
     if claim_supervisor_teardown(sup) != local_handles::TeardownClaim::Won {
-        return 1;
+        return;
     }
     // SAFETY: the pin keeps the allocation live.
     let top_level = unsafe { (*sup).place() }.is_none();
@@ -358,7 +350,6 @@ pub(crate) fn stop_local_supervisor(token: HewLocalPidId) -> c_int {
     // SAFETY: this claimed the teardown while pinned and took the supervisor
     // out of the cleanup roots.
     unsafe { finish_claimed_supervisor(sup, true, teardown) };
-    0
 }
 
 // ── Failure reporting ───────────────────────────────────────────────────

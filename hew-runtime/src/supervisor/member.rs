@@ -304,7 +304,9 @@ impl HewMemberStart {
         sup.book.tree.register(waker);
         let mut roster = sup.roster.lock_or_recover();
         let role = RoleIx(roster.last_identity + 1);
-        let declared = roster.declarations[self.declaration].spec.declared();
+        let declared = roster.declarations[self.declaration]
+            .spec
+            .declared(self.declaration);
         let (admission, joined) = sup.book.tree.join(
             sup.book.node,
             role,

@@ -16,9 +16,17 @@ use crate::lifetime::live_actors::{pin_actor, ActorPin};
 use crate::lifetime::local_handles::{pin_current_supervisor, SupervisorPin};
 use crate::supervision::{Command, NodeId, Outcome, Request};
 
+enum Step {
+    Command(Command),
+    /// Everything an event led to is under way, so whatever waits for the
+    /// tree can look again: a start in a cancelled construction then finds
+    /// the cancellation, not what the event left it to join.
+    Changed,
+}
+
 #[derive(Default)]
 struct Queue {
-    commands: VecDeque<(Arc<Tree>, Command)>,
+    steps: VecDeque<(Arc<Tree>, Step)>,
     running: bool,
 }
 
@@ -37,14 +45,13 @@ impl Drop for Running {
 
 /// Carry out `commands`, after whatever this thread is already carrying out.
 pub(super) fn carry_out(tree: &Arc<Tree>, commands: Vec<Command>) {
-    if commands.is_empty() {
-        return;
-    }
     let running = QUEUE.with_borrow_mut(|queue| {
-        queue.commands.extend(
+        queue.steps.extend(
             commands
                 .into_iter()
-                .map(|command| (Arc::clone(tree), command)),
+                .map(Step::Command)
+                .chain([Step::Changed])
+                .map(|step| (Arc::clone(tree), step)),
         );
         std::mem::replace(&mut queue.running, true)
     });
@@ -59,8 +66,11 @@ pub(super) fn carry_out(tree: &Arc<Tree>, commands: Vec<Command>) {
 /// Returns whether there was anything to do.
 pub(super) fn drain() -> bool {
     let mut any = false;
-    while let Some((tree, command)) = QUEUE.with_borrow_mut(|queue| queue.commands.pop_front()) {
-        execute(&tree, command);
+    while let Some((tree, step)) = QUEUE.with_borrow_mut(|queue| queue.steps.pop_front()) {
+        match step {
+            Step::Command(command) => execute(&tree, command),
+            Step::Changed => tree.changed(),
+        }
         any = true;
     }
     any
@@ -164,7 +174,6 @@ fn execute(tree: &Arc<Tree>, command: Command) {
         }
         Command::Restarting { node, .. } => {
             if let Some(pin) = pin(node) {
-                crate::tracing::ensure_supervisor_trace_root();
                 trace(
                     pin.supervisor(),
                     crate::tracing::SPAN_SUPERVISOR_RESTART,

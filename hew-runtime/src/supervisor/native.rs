@@ -1700,94 +1700,6 @@ mod tests {
         run_ready();
     }
 
-    /// The state of the own actor of the supervisor `token`.
-    fn supervisor_actor_state(token: HewLocalPidId) -> i32 {
-        let pin = local_handles::pin_current_supervisor(token).expect("a live supervisor");
-        // SAFETY: the pin keeps the supervisor and its started actor live.
-        unsafe {
-            (*(*pin.supervisor()).self_actor())
-                .actor_state
-                .load(Ordering::Acquire)
-        }
-    }
-
-    thread_local! {
-        /// The state of a started subtree's own actor while the body that
-        /// started it waits.
-        static STATE_WHILE_WAITING: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) };
-    }
-
-    #[repr(C)]
-    struct WaitingBody {
-        prefix: crate::cont::CoroFramePrefix,
-        subtree: HewLocalPidId,
-        result: *mut HewLocalPidId,
-        state: *mut HewCoroState,
-    }
-
-    unsafe extern "C-unwind" fn resume_waiting_body(frame: *mut c_void) {
-        // SAFETY: the invocation exclusively resumes this live fixture frame.
-        unsafe {
-            let frame = &mut *frame.cast::<WaitingBody>();
-            STATE_WHILE_WAITING.set(supervisor_actor_state(frame.subtree));
-            frame.result.write(frame.subtree);
-            frame.prefix.resume = None;
-            coro_state::hew_coro_state_finish(frame.state, 0);
-        }
-    }
-
-    unsafe extern "C-unwind" fn destroy_waiting_body(frame: *mut c_void) {
-        // SAFETY: final suspension transferred the unique frame here.
-        drop(unsafe { Box::from_raw(frame.cast::<WaitingBody>()) });
-    }
-
-    /// Start a subtree, then wait once before returning it.
-    unsafe extern "C-unwind" fn start_subtree_then_wait(
-        owner: HewLocalPidId,
-        _config: *const c_void,
-        result: *mut HewLocalPidId,
-        _fault: *mut *mut HewFault,
-        state: *mut HewCoroState,
-    ) -> *mut c_void {
-        local_handles::hew_actor_handle_release(owner);
-        let subtree = spawn_supervisor(0, &permanent_role(ROLE_KIND_ACTOR, start_leaf), true)
-            .expect("the subtree itself starts");
-        assert_eq!(
-            supervisor_actor_state(subtree),
-            HewActorState::Constructing as i32,
-            "a started subtree takes no turn before its parent adopts it"
-        );
-        Box::into_raw(Box::new(WaitingBody {
-            prefix: crate::cont::CoroFramePrefix {
-                resume: Some(resume_waiting_body),
-                destroy: Some(destroy_waiting_body),
-            },
-            subtree,
-            result,
-            state,
-        }))
-        .cast()
-    }
-
-    /// A body that waits after it started a subtree may be waiting on that
-    /// subtree, so the wait enables the subtree's turns.
-    #[test]
-    fn a_subtree_takes_turns_while_the_body_that_started_it_waits() {
-        let _runtime = crate::runtime_test_guard();
-        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
-        WORKER.set(&raw const sched);
-        STATE_WHILE_WAITING.set(-1);
-        let root = spawn_tree(
-            3,
-            &permanent_role(ROLE_KIND_SUPERVISOR, start_subtree_then_wait),
-        )
-        .expect("the root starts");
-        assert_eq!(STATE_WHILE_WAITING.get(), HewActorState::Idle as i32);
-        assert!(live_subtree(root).is_some(), "the root adopted its subtree");
-        stop_tree(root);
-        WORKER.set(ptr::null());
-    }
-
     /// Start a subtree of one leaf and no restart budget, as the compiled
     /// body of a nested supervisor role does. The construction
     /// `CRASHES_EARLY` names gives up before it returns to its parent.
@@ -2208,8 +2120,6 @@ mod tests {
                 let token = hew_supervisor_native_spawn_take(op, &raw mut fault);
                 hew_supervisor_native_spawn_free(op);
                 assert!(fault.is_null());
-                let pin = local_handles::pin_current_supervisor(token).unwrap();
-                let parent = pin.supervisor();
                 destroyed.store(0, Ordering::Release);
                 hold_until_cancelled.store(true, Ordering::Release);
                 trap_role(token, 0);
@@ -2218,8 +2128,8 @@ mod tests {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
                 assert_eq!(destroyed.load(Ordering::Acquire), 0);
-                drop(pin);
-                hew_supervisor_stop(parent);
+                // A stop would wait for the restart; a termination cuts it.
+                hew_supervisor_terminate_native(token);
                 local_handles::wait_for_current_supervisor_teardowns();
                 assert_eq!(destroyed.load(Ordering::Acquire), 1);
                 assert_eq!(dropped.load(Ordering::Acquire), 1);

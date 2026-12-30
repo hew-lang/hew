@@ -934,7 +934,7 @@ fn a_stop_waiting_on_a_held_reservation_is_not_progress() {
     let held = tree.start(spawn_gated);
     assert!(!held.poll(), "the gated init waits");
 
-    let _ = crate::supervisor::lifecycle::hew_local_pid_supervisor_stop(tree.owner);
+    crate::supervisor::hew_supervisor_stop_native(tree.owner);
     // Only the start's poller releases its reservation, so once the stop has
     // come to wait for it nothing can move.
     spin_until("a stop stuck on the reservation", || {

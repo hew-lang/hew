@@ -1393,7 +1393,7 @@ mod tests {
     )]
     fn parent_closed_waits_for_a_concurrent_nested_cleanup_owner() {
         use crate::supervisor::{
-            hew_local_pid_supervisor_stop, native_spawn_for_test, HewNativeChildSpec,
+            hew_supervisor_stop_native, native_spawn_for_test, HewNativeChildSpec,
         };
         use std::ffi::c_void;
 
@@ -1544,8 +1544,8 @@ mod tests {
         assert!(local_handles::pin_current_supervisor(child).is_some());
         let (finished, completion) = std::sync::mpsc::channel();
         let parent_close = std::thread::spawn(move || {
-            let result = hew_local_pid_supervisor_stop(parent);
-            finished.send(result).expect("parent completion receiver");
+            hew_supervisor_stop_native(parent);
+            finished.send(()).expect("parent completion receiver");
         });
         // The stop request starts child cleanup; the hook holds it here until
         // both the early and late observers have checked their selected child.
@@ -1582,7 +1582,7 @@ mod tests {
         assert_eq!(early_drops, 0);
         assert_eq!(early_ready, 0);
         assert_eq!(early_child_ready, (0, 0));
-        assert_eq!(completion.recv().expect("parent result"), 0);
+        completion.recv().expect("parent result");
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         // SAFETY: the observer has one owner and the cleanup threads have finished.
         unsafe {

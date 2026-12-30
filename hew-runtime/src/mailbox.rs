@@ -706,8 +706,7 @@ unsafe fn msg_node_alloc(
 /// from `hew_actor_trap`, which runs in signal-handler-adjacent context where
 /// minting a root is forbidden. So this path captures only an already-installed
 /// context (via `tracing::system_context`) and otherwise carries zero/absent
-/// context, deferring the crash-recovery mint to
-/// `tracing::ensure_supervisor_trace_root` on the supervisor-dispatch side.
+/// context.
 ///
 /// # Safety
 ///
@@ -3831,10 +3830,8 @@ pub(crate) unsafe fn mailbox_send_sys_checked(
     let mb = unsafe { &*mb };
 
     // SAFETY: `data` validity guaranteed by caller.
-    // System sends use the NON-minting node allocator: the crash-recovery trace
-    // root must be minted only on the supervisor-dispatch side (via
-    // `ensure_supervisor_trace_root`), never in or under the `hew_actor_trap`
-    // signal-handler context that originates child-crash notifications.
+    // System sends use the NON-minting node allocator: a trace root must never
+    // be minted in or under the `hew_actor_trap` signal-handler context.
     let node = unsafe { msg_node_alloc_sys(sys_msg.as_i32(), data, size, ptr::null_mut()) };
     if node.is_null() {
         set_last_error(format!(

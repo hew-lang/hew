@@ -166,6 +166,12 @@ impl Tree {
         self.ending.load(Ordering::SeqCst) && self.read(|forest| forest.is_ending(node))
     }
 
+    /// Wake whatever waits for a change in the tree.
+    pub(super) fn changed(&self) {
+        self.wakers.notify();
+        crate::program_end::idle_edge();
+    }
+
     pub(crate) fn register<T: crate::wake::WakeTarget + 'static>(&self, waker: &Arc<T>) {
         self.wakers.register(waker);
     }
@@ -275,9 +281,7 @@ impl Orders {
     }
 
     pub(crate) fn carry_out(self) {
-        self.tree.wakers.notify();
         super::executor::carry_out(&self.tree, self.commands);
-        crate::program_end::idle_edge();
     }
 }
 

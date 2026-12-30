@@ -52,7 +52,7 @@ pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
     {
         control.cancel_construction(crate::fault::HEW_FAULT_CANCELLED);
     }
-    sup.book.tree.wakers.notify();
+    sup.book.tree.changed();
 }
 
 /// Whether a supervisor's own actor runs no turn and will run none: the turn

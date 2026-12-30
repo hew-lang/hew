@@ -80,9 +80,10 @@ impl HewNativeChildSpec {
             || (self.backoff_initial_ns > 0 && self.backoff_maximum_ns >= self.backoff_initial_ns)
     }
 
-    /// The role as its supervisor's tree knows it. Every member of a set
-    /// shares its place in start order.
-    pub(super) fn declared(&self) -> crate::supervision::Declared {
+    /// The role as its supervisor's tree knows it, `declaration` being its
+    /// place among the declarations. Every member of a set shares that and its
+    /// place in start order.
+    pub(super) fn declared(&self, declaration: usize) -> crate::supervision::Declared {
         let backoff = (self.backoff_initial_ns > 0).then(|| {
             crate::supervision::Backoff::new(
                 self.backoff_initial_ns.cast_unsigned(),
@@ -92,7 +93,7 @@ impl HewNativeChildSpec {
         let set = self.role_kind == ROLE_KIND_SET;
         crate::supervision::Declared {
             returns: returns(self.restart_policy, set),
-            declaration: self.startup_rank,
+            declaration: u32::try_from(declaration).expect("a declaration index fits"),
             set,
             start: self.startup_rank,
             backoff,
@@ -374,7 +375,8 @@ pub(super) fn declare_roles(sup: &HewSupervisor) {
         roster
             .declarations
             .iter()
-            .flat_map(|entry| {
+            .enumerate()
+            .flat_map(|(declaration, entry)| {
                 let nested = entry.spec.role_kind == ROLE_KIND_SUPERVISOR;
                 let roster = &roster;
                 entry.slots.iter().map(move |&slot| {
@@ -383,7 +385,7 @@ pub(super) fn declare_roles(sup: &HewSupervisor) {
                     } else {
                         roster.child_specs[slot].identity
                     };
-                    (RoleIx(identity), entry.spec.declared())
+                    (RoleIx(identity), entry.spec.declared(declaration))
                 })
             })
             .collect()

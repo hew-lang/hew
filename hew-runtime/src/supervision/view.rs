@@ -137,6 +137,21 @@ impl Forest {
         })
     }
 
+    /// Whether a restart that waits out a delay will take `role`, or a role
+    /// above it.
+    pub(crate) fn waits_for_group(&self, role: (NodeId, RoleIx)) -> bool {
+        self.path(role).any(|(node, role)| {
+            self.recoveries
+                .values()
+                .any(|recovery| match recovery.phase {
+                    Phase::Delayed { role: failed, .. } => {
+                        recovery.node == node && self.selected(node, failed).contains(&role)
+                    }
+                    _ => false,
+                })
+        })
+    }
+
     /// `role`, and the role of each supervisor above it.
     fn path(&self, role: (NodeId, RoleIx)) -> impl Iterator<Item = (NodeId, RoleIx)> + '_ {
         std::iter::successors(Some(role), |at| self.nodes.get(&at.0)?.parent)

@@ -747,8 +747,6 @@ pub(crate) struct LocalHandles {
     supervisor_teardown_gate: SupervisorTeardownGate,
     #[cfg(test)]
     admission_hook: Mutex<AdmissionHook>,
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    supervisor_teardown_drain_hook: Mutex<AdmissionHook>,
 }
 
 /// Admits publications until shutdown closes it. Every spawn passes through,
@@ -857,8 +855,6 @@ impl LocalHandles {
             },
             #[cfg(test)]
             admission_hook: Mutex::new(None),
-            #[cfg(all(test, not(target_arch = "wasm32")))]
-            supervisor_teardown_drain_hook: Mutex::new(None),
         }
     }
 
@@ -936,19 +932,6 @@ impl LocalHandles {
         }
     }
 
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    fn run_supervisor_teardown_drain_hook(&self) {
-        let hook = self
-            .supervisor_teardown_drain_hook
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some((entered, release)) = hook {
-            entered.wait();
-            release.wait();
-        }
-    }
-
     #[cfg(test)]
     fn install_admission_hook(
         &self,
@@ -957,18 +940,6 @@ impl LocalHandles {
     ) {
         *self
             .admission_hook
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some((entered, release));
-    }
-
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    fn install_supervisor_teardown_drain_hook(
-        &self,
-        entered: std::sync::Arc<std::sync::Barrier>,
-        release: std::sync::Arc<std::sync::Barrier>,
-    ) {
-        *self
-            .supervisor_teardown_drain_hook
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some((entered, release));
     }
@@ -1434,16 +1405,6 @@ pub(crate) fn wait_for_current_supervisor_teardowns() {
         .state
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    if state.in_flight != 0 {
-        drop(state);
-        handles.run_supervisor_teardown_drain_hook();
-        state = handles
-            .supervisor_teardown_gate
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-    }
     while state.in_flight != 0 {
         if crate::driver::active() {
             drop(state);
@@ -1493,16 +1454,6 @@ pub(crate) fn current_supervisor_teardown_state_for_test() -> (bool, usize) {
             .unwrap_or_else(PoisonError::into_inner);
         (state.accepting, state.in_flight)
     })
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-pub(crate) fn install_current_supervisor_teardown_drain_hook_for_test(
-    entered: std::sync::Arc<std::sync::Barrier>,
-    release: std::sync::Arc<std::sync::Barrier>,
-) {
-    current_handles()
-        .expect("runtime authority for supervisor teardown drain hook")
-        .install_supervisor_teardown_drain_hook(entered, release);
 }
 
 /// Every supervisor incarnation whose route is still open on the current

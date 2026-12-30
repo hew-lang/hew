@@ -1,0 +1,194 @@
+//! Carries out what a supervisor tree decided (`supervision`).
+//!
+//! Commands run on the thread whose event led to them, once it holds no
+//! supervision lock. One can lead to another event, whose commands join the
+//! end of the same queue: the stack never grows with the size of a tree.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use super::tree::{token_of, Tree};
+use super::{lifecycle, HewSupervisor};
+use crate::actor_native::EndCause;
+use crate::exit_status::{FaultRecord, FaultRuling};
+use crate::lifetime::live_actors::{pin_actor, ActorPin};
+use crate::lifetime::local_handles::{pin_current_supervisor, SupervisorPin};
+use crate::supervision::{Command, NodeId, Outcome, Request};
+
+#[derive(Default)]
+struct Queue {
+    commands: VecDeque<(Arc<Tree>, Command)>,
+    running: bool,
+}
+
+thread_local! {
+    static QUEUE: RefCell<Queue> = RefCell::default();
+}
+
+/// Marks this thread's queue as being emptied, also through an unwind.
+struct Running;
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        QUEUE.with_borrow_mut(|queue| queue.running = false);
+    }
+}
+
+/// Carry out `commands`, after whatever this thread is already carrying out.
+pub(super) fn carry_out(tree: &Arc<Tree>, commands: Vec<Command>) {
+    if commands.is_empty() {
+        return;
+    }
+    let running = QUEUE.with_borrow_mut(|queue| {
+        queue
+            .commands
+            .extend(commands.into_iter().map(|command| (Arc::clone(tree), command)));
+        std::mem::replace(&mut queue.running, true)
+    });
+    if !running {
+        let _running = Running;
+        drain();
+    }
+}
+
+/// Empty this thread's queue. A teardown that finishes a tree on its own
+/// thread waits for what these commands do, so it empties the queue itself.
+pub(super) fn drain() {
+    while let Some((tree, command)) = QUEUE.with_borrow_mut(|queue| queue.commands.pop_front()) {
+        execute(&tree, command);
+    }
+}
+
+/// The cause a request ends `actor` with: a stop whose bound is zero cuts it
+/// at once (spec 5.10.2).
+pub(super) fn end_cause(actor: &ActorPin, request: Request) -> EndCause {
+    let cut = actor
+        .actor()
+        .native_completion()
+        .and_then(|completion| completion.seat.get())
+        .is_some_and(|seat| seat.stop_ns == 0);
+    match request {
+        Request::Terminate => EndCause::Terminate,
+        Request::Stop if cut => EndCause::Bound,
+        Request::Stop => EndCause::Stop,
+    }
+}
+
+fn end_actor(actor: u64, request: Request) {
+    if let Some(pin) = pin_actor(token_of(actor)) {
+        // SAFETY: the pin keeps the incarnation live.
+        unsafe { crate::actor::begin_end(pin.as_ptr(), end_cause(&pin, request)) };
+    }
+}
+
+/// The supervisor `node`, unless its teardown has closed it.
+fn pin(node: NodeId) -> Option<SupervisorPin> {
+    pin_current_supervisor(token_of(node.0))
+}
+
+fn trace(supervisor: *mut HewSupervisor, span: i32, value: i32) {
+    crate::tracing::record_supervisor_event(super::supervisor_actor_id(supervisor), span, value);
+}
+
+fn execute(tree: &Arc<Tree>, command: Command) {
+    match command {
+        Command::EndActor { actor, request, .. } => end_actor(actor, request),
+        Command::DiscardActor { actor } => end_actor(actor, Request::Stop),
+        Command::EndNode {
+            node,
+            request,
+            failed,
+        } => lifecycle::end_node(token_of(node.0), request, failed),
+        Command::Build {
+            recovery,
+            node,
+            role,
+        } => {
+            if let Some(pin) = pin(node) {
+                // SAFETY: the pin keeps the supervisor live.
+                unsafe { &(*pin.supervisor()).builder }.push(recovery, role);
+                super::builder::signal(token_of(node.0));
+            }
+        }
+        Command::CancelBuild {
+            recovery,
+            node,
+            role,
+        } => {
+            // A closed supervisor's teardown cancels what it constructs.
+            if let Some(pin) = pin(node) {
+                // SAFETY: as above.
+                unsafe { &(*pin.supervisor()).builder }.cancel(recovery, role);
+            }
+        }
+        Command::Arm {
+            node,
+            arming,
+            delay,
+        } => {
+            if let Some(pin) = pin(node) {
+                trace(
+                    pin.supervisor(),
+                    crate::tracing::SPAN_SUPERVISOR_BACKOFF,
+                    i32::try_from(delay.div_ceil(1_000_000)).unwrap_or(i32::MAX),
+                );
+            }
+            tree.arm(node, arming, delay);
+        }
+        Command::Disarm { arming } => tree.disarm(arming),
+        Command::Settle { fault, outcome } => crate::exit_status::settle_supervised_fault(
+            FaultRecord::from_raw(fault.0.get()),
+            match outcome {
+                Outcome::Recovered => FaultRuling::Handled,
+                Outcome::Accepted => FaultRuling::Accepted,
+                Outcome::Unrecovered => FaultRuling::Unrecovered,
+            },
+        ),
+        Command::Spent { node, role } => {
+            if let Some(pin) = pin(node) {
+                // SAFETY: as above.
+                super::declaration::spend(unsafe { &*pin.supervisor() }, role);
+            }
+        }
+        Command::Restarting { node, .. } => {
+            if let Some(pin) = pin(node) {
+                crate::tracing::ensure_supervisor_trace_root();
+                trace(
+                    pin.supervisor(),
+                    crate::tracing::SPAN_SUPERVISOR_RESTART,
+                    // SAFETY: as above.
+                    unsafe { (*pin.supervisor()).strategy },
+                );
+                crate::observe::record_actor_restart();
+            }
+        }
+        Command::Exhausted {
+            node,
+            role,
+            restarts,
+        } => {
+            if let Some(pin) = pin(node) {
+                trace(
+                    pin.supervisor(),
+                    crate::tracing::SPAN_SUPERVISOR_MAX_RESTARTS,
+                    i32::try_from(restarts).unwrap_or(i32::MAX),
+                );
+                // SAFETY: as above.
+                lifecycle::report_giveup(unsafe { &*pin.supervisor() }, role, restarts);
+            }
+        }
+        Command::Escalated { node } => {
+            if let Some(pin) = pin(node) {
+                // SAFETY: as above.
+                let place = unsafe { &*pin.supervisor() }.place();
+                trace(
+                    pin.supervisor(),
+                    crate::tracing::SPAN_SUPERVISOR_ESCALATE,
+                    place.map_or(0, |seat| i32::try_from(seat.slot.index).unwrap_or(i32::MAX)),
+                );
+            }
+        }
+        Command::FailProgram => crate::program_end::request_for_failed_tree(),
+    }
+}

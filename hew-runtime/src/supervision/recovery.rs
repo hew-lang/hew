@@ -139,9 +139,11 @@ impl Forest {
         };
         match recovery.phase {
             Phase::Delayed { arming, .. } => self.commands.push(Command::Disarm { arming }),
-            Phase::Building { role } => self
-                .commands
-                .push(Command::CancelBuild { recovery: id, role }),
+            Phase::Building { role } => self.commands.push(Command::CancelBuild {
+                recovery: id,
+                node: recovery.node,
+                role,
+            }),
             Phase::Waiting { .. } | Phase::Stopping => {}
         }
     }

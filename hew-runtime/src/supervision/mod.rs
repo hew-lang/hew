@@ -41,6 +41,13 @@ pub(crate) struct ArmingId(pub(crate) u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct FaultId(pub(crate) NonZeroU64);
 
+impl FaultId {
+    /// The record numbered `raw`, or `None` for a crash that has none.
+    pub(crate) fn new(raw: u64) -> Option<Self> {
+        NonZeroU64::new(raw).map(Self)
+    }
+}
+
 /// What holds a role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Occupant {
@@ -353,6 +360,7 @@ pub(crate) enum Command {
     },
     CancelBuild {
         recovery: RecoveryId,
+        node: NodeId,
         role: RoleIx,
     },
     /// End a replacement nothing waits for any more.

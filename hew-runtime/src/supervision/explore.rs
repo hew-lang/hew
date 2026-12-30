@@ -340,7 +340,7 @@ impl World {
                     actor.asked = Some(Request::Terminate);
                 }
             }
-            Command::EndNode { node, request } => {
+            Command::EndNode { node, request, .. } => {
                 if let Some(sup) = self.sups.get_mut(&node) {
                     sup.asked = sup.asked.max(Some(request));
                 }
@@ -368,7 +368,7 @@ impl World {
                     cancelled: false,
                 });
             }
-            Command::CancelBuild { recovery, role } => {
+            Command::CancelBuild { recovery, role, .. } => {
                 for build in &mut self.builds {
                     build.cancelled |= (build.recovery, build.role) == (recovery, role);
                 }

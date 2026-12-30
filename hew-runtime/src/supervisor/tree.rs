@@ -10,14 +10,17 @@
 //! registry. A reader that joins a role's stored facts with its ruling holds
 //! the book across both, as does a writer that changes both.
 
+use std::collections::HashMap;
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::lifetime::live_actors::ActorPin;
 use crate::lifetime::local_handles::HewLocalPidId;
 use crate::supervision::{
-    Admission, Command, Declared, Event, Forest, NodeId, RoleIx, Ruling,
+    Admission, ArmingId, Command, Declared, Event, Forest, NodeId, RoleIx, Ruling,
 };
+use crate::timer_wheel::HewTimerHandle;
 use crate::util::MutexExt as _;
 
 /// The supervisor incarnation `token` names, as its tree knows it.
@@ -45,6 +48,8 @@ pub(crate) struct Tree {
     /// ask who is leaving. Never cleared: an ended subtree can be replaced,
     /// and senders then ask the state.
     ending: AtomicBool,
+    /// The restart delays on the process wheel. Taken before the state.
+    delays: Mutex<HashMap<ArmingId, HewTimerHandle>>,
 }
 
 /// Every tree that still has a supervisor, and whether restarts are over.
@@ -156,9 +161,91 @@ impl Tree {
         self.wakers.register(waker);
     }
 
+    /// Put a restart delay on the process wheel, unless it was disarmed
+    /// before this ran. A wheel that cannot hold it lets it pass at once.
+    pub(super) fn arm(self: &Arc<Self>, node: NodeId, arming: ArmingId, delay_ns: u64) {
+        let mut delays = self.delays.lock_or_recover();
+        if !self.read(|forest| forest.awaits(node, arming)) {
+            return;
+        }
+        let wheel = crate::timer_periodic::global_wheel();
+        let armed = if wheel.is_null() {
+            None
+        } else {
+            let delay = Box::into_raw(Box::new(Delay {
+                tree: Arc::downgrade(self),
+                node,
+                arming,
+            }));
+            let at_ns = crate::clock::runtime_now_ns().saturating_add(delay_ns);
+            // SAFETY: the process wheel lives for the process; the callback or
+            // `disarm` takes the box back.
+            let handle = unsafe {
+                crate::timer_wheel::timer_wheel_schedule_precise_handle(
+                    wheel,
+                    crate::timer_deadline::Deadline::from_nanos(at_ns),
+                    delay_elapsed,
+                    delay.cast(),
+                )
+            };
+            if handle.entry.is_null() {
+                // SAFETY: the wheel refused the box, so it is still ours.
+                drop(unsafe { Box::from_raw(delay) });
+                None
+            } else {
+                Some(handle)
+            }
+        };
+        if let Some(handle) = armed {
+            delays.insert(arming, handle);
+            return;
+        }
+        drop(delays);
+        self.report(Event::DelayElapsed { node, arming });
+    }
+
+    /// Take a restart delay off the wheel. One that has fired, or was never
+    /// put on it, needs nothing.
+    pub(super) fn disarm(&self, arming: ArmingId) {
+        let Some(handle) = self.delays.lock_or_recover().remove(&arming) else {
+            return;
+        };
+        // SAFETY: the generation check makes a fired entry a miss, and a hit
+        // hands the box back.
+        unsafe {
+            let delay = crate::timer_wheel::hew_timer_wheel_remove(
+                crate::timer_periodic::global_wheel(),
+                handle.entry,
+                handle.generation,
+            );
+            if !delay.is_null() {
+                drop(Box::from_raw(delay.cast::<Delay>()));
+            }
+        }
+    }
+
     /// Forget a set member's role, whose slot another member uses next.
     pub(super) fn retire(&self, node: NodeId, role: RoleIx) {
         self.forest.lock_or_recover().retire(node, role);
+    }
+}
+
+/// A restart delay on the process wheel.
+struct Delay {
+    tree: Weak<Tree>,
+    node: NodeId,
+    arming: ArmingId,
+}
+
+unsafe extern "C" fn delay_elapsed(data: *mut c_void) {
+    // SAFETY: the wheel hands back the box `arm` gave it, once.
+    let delay = unsafe { Box::from_raw(data.cast::<Delay>()) };
+    if let Some(tree) = delay.tree.upgrade() {
+        tree.delays.lock_or_recover().remove(&delay.arming);
+        tree.report(Event::DelayElapsed {
+            node: delay.node,
+            arming: delay.arming,
+        });
     }
 }
 
@@ -174,9 +261,7 @@ pub(super) struct Orders {
 impl Orders {
     pub(super) fn carry_out(self) {
         self.tree.wakers.notify();
-        for command in self.commands {
-            super::executor::carry_out(&self.tree, command);
-        }
+        super::executor::carry_out(&self.tree, self.commands);
         crate::program_end::idle_edge();
     }
 }
@@ -225,16 +310,4 @@ pub(crate) fn delayed_roles() -> Vec<(Arc<Tree>, NodeId, RoleIx)> {
         );
     }
     found
-}
-
-/// The role an actor holds from the moment its supervisor takes it in.
-#[derive(Clone, Debug)]
-pub(crate) struct Seat {
-    pub(crate) tree: Arc<Tree>,
-    pub(crate) node: NodeId,
-    pub(crate) role: RoleIx,
-    /// The role's place in its supervisor's roster.
-    pub(crate) index: u32,
-    /// The role's declared `stop:` bound in nanoseconds; negative for none.
-    pub(crate) stop_ns: i64,
 }

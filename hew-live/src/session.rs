@@ -5,10 +5,11 @@ use std::ptr;
 
 use hew_cabi::host_error::HewError;
 use hew_cabi::live::{
-    HewLiveSession, HostErrorReleaseFn, LiveEntryFn, LiveSlotInitializedFn, LiveSlotLeafCountFn,
-    LiveSlotLeafFn, LiveSlotReleaseFn, LiveSlotRevisionFn, RuntimeNewFn, RuntimeReleaseFn,
-    SYMBOL_HOST_ERROR_RELEASE, SYMBOL_RUNTIME_NEW, SYMBOL_RUNTIME_RELEASE, SYMBOL_SLOT_INITIALIZED,
-    SYMBOL_SLOT_LEAF, SYMBOL_SLOT_LEAF_COUNT, SYMBOL_SLOT_RELEASE, SYMBOL_SLOT_REVISION,
+    HewLiveSession, HostErrorReleaseFn, LiveEntryFn, LiveOutputFlushFn, LiveSlotInitializedFn,
+    LiveSlotLeafCountFn, LiveSlotLeafFn, LiveSlotReleaseFn, LiveSlotRevisionFn, RuntimeNewFn,
+    RuntimeReleaseFn, SYMBOL_HOST_ERROR_RELEASE, SYMBOL_OUTPUT_FLUSH, SYMBOL_RUNTIME_NEW,
+    SYMBOL_RUNTIME_RELEASE, SYMBOL_SLOT_INITIALIZED, SYMBOL_SLOT_LEAF, SYMBOL_SLOT_LEAF_COUNT,
+    SYMBOL_SLOT_RELEASE, SYMBOL_SLOT_REVISION,
 };
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +49,7 @@ struct RuntimeApi {
     leaf: LiveSlotLeafFn,
     release_slot: LiveSlotReleaseFn,
     release_error: HostErrorReleaseFn,
+    flush_output: LiveOutputFlushFn,
 }
 
 /// Persistent places in a process that imports one shared Hew runtime.
@@ -82,6 +84,7 @@ impl NativeSession {
                     leaf: *host.runtime_symbol(SYMBOL_SLOT_LEAF.as_bytes())?,
                     release_slot: *host.runtime_symbol(SYMBOL_SLOT_RELEASE.as_bytes())?,
                     release_error: *host.runtime_symbol(SYMBOL_HOST_ERROR_RELEASE.as_bytes())?,
+                    flush_output: *host.runtime_symbol(SYMBOL_OUTPUT_FLUSH.as_bytes())?,
                 },
             )
         };
@@ -104,6 +107,7 @@ impl NativeSession {
     /// Existing places are never renumbered or shrunk by a submission. After a
     /// logical fault the returned occupancy describes the actual partial work;
     /// the frontend must use it rather than roll back or replay initializers.
+    /// What the submission printed has been written when this returns.
     ///
     /// # Safety
     /// The entry must be a compiler-generated live submission with exactly the
@@ -136,6 +140,7 @@ impl NativeSession {
         // SAFETY: the context is exclusively borrowed and the generation stays
         // rooted until this invocation and its error handling complete.
         let status = unsafe { entry(&raw mut context, &raw mut error) };
+        self.flush_output();
         let fault = self.take_fault(status, error)?;
         Ok(Execution {
             fault,
@@ -230,7 +235,14 @@ impl NativeSession {
                 }),
             }
         }
+        self.flush_output();
         faults
+    }
+
+    fn flush_output(&self) {
+        // SAFETY: the symbol belongs to the admitted runtime, which self.host
+        // retains.
+        unsafe { (self.api.flush_output)() }
     }
 
     fn context(&mut self) -> HewLiveSession {

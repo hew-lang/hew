@@ -3307,6 +3307,10 @@ fn paint(shade: Shade, coats: i64) {}
             "let shade: Shade = .Li|;",
             "let wall = Wall { shade: .|, width: 1 };",
             "let same = wall.shade == .Da|;",
+            "let same = wall.shade == .|;",
+            "let same = wall.shade != .|\n let next = 1;",
+            "if wall.shade == .| { }",
+            "if wall.width == 1 && wall.shade == .| { }",
             "return .|;",
         ] {
             let source = format!("{PAINT}fn show(wall: Wall) -> Shade {{ {body} }}");

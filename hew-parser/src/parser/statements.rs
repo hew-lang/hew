@@ -211,6 +211,10 @@ impl Parser<'_> {
             self.invalid_fragment_position(&fragment, "a block");
             return None;
         }
+        // `if order.` is reported once; its body is not typed yet either.
+        if self.after_unfinished_expr() && self.peek() != Some(&Token::LeftBrace) {
+            return Some(Block::default());
+        }
         self.expect(&Token::LeftBrace)?;
         self.plain_doc_comments_in_block();
 

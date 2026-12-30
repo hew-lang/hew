@@ -64,7 +64,7 @@ fn main() {
     assert(r1.len() == 32);
     assert(r2.len() == 32);
     assert(r1 != r2);
-    assert(hash.random_bytes(0).expect("0 random bytes").len() == 0);
+    assert(hash.random_bytes(0).expect("0 random bytes").is_empty());
     match hash.random_bytes(-1) {
         .Ok(_) => panic("negative length unexpectedly succeeded"),
         .Err(RandomError.NegativeLength(n)) => assert(n == -1),

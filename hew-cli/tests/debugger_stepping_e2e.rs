@@ -182,18 +182,24 @@ fn a_closure_shows_what_it_captured() {
 }
 
 /// An optimized program inlines a handler into the code that starts its turn.
+/// The lldb in Xcode 16 doesn't find an inlined function by name, and lldb
+/// has no values for an inlined handler's parameters on macOS.
 #[test]
-fn an_optimized_handler_breaks_by_name_with_its_line() {
-    let stop = if DEBUGGER == "gdb" {
-        "break Ledger.record"
+fn an_optimized_handler_keeps_its_name_and_lines() {
+    let first = line_of("let before = total;");
+    let (stop, shown) = if DEBUGGER == "gdb" {
+        ("break Ledger.record".to_owned(), "amount=3")
     } else {
-        "breakpoint set --name Ledger.record"
+        (
+            format!("breakpoint set --file ledger.hew --line {first}"),
+            "Ledger.record",
+        )
     };
-    let transcript = session_with(&["-g", "--opt-level", "2"], stop, &["WHERE"]);
+    let transcript = session_with(&["-g", "--opt-level", "2"], &stop, &["WHERE"]);
     let lines = lines_reported(&transcript);
     let handler = line_of("receive fn record")..=line_of("settled + before") + 1;
     assert!(
-        lines.len() == 1 && handler.contains(&lines[0]) && transcript.contains("amount=3"),
+        lines.len() == 1 && handler.contains(&lines[0]) && transcript.contains(shown),
         "{transcript}"
     );
 }

@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_COALESCE_KEY"
 line = 3
 column = 1

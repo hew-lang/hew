@@ -116,13 +116,16 @@ impl Checker {
     }
 
     fn report_substrate_attribute_outside_std(&mut self, name: &str, span: Span) {
-        self.errors.push(TypeError::new(
-            TypeErrorKind::UnknownAttribute {
-                name: name.to_string(),
-            },
-            span,
-            format!("unrecognized attribute `#[{name}]` in this position [E_UNKNOWN_ATTRIBUTE]"),
-        ));
+        self.errors.push(
+            TypeError::new(
+                TypeErrorKind::UnknownAttribute {
+                    name: name.to_string(),
+                },
+                span,
+                format!("attribute `#[{name}]` is not allowed here [E_UNKNOWN_ATTRIBUTE]"),
+            )
+            .with_suggestion("this attribute is reserved for the standard library"),
+        );
     }
 
     fn reject_substrate_attributes_in_list(

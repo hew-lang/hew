@@ -649,6 +649,7 @@ struct LowerCtx<'checked> {
     metadata_snapshot: Option<BindingId>,
     metadata_keys: &'checked HashMap<hew_types::DefId, hew_types::actor_delivery::MetaKey>,
     ids: IdGen,
+    pattern_scopes: crate::HirPatternScopes,
     checked_sites: HashMap<SiteId, SpanKey>,
     /// Binding metadata for capture analysis; keyed by the HIR binding id.
     binding_scopes: Vec<HashMap<BindingId, OuterClosureBinding>>,

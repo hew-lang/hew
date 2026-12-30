@@ -2189,6 +2189,7 @@ impl Builder<'_, '_> {
                 .insert(binding.id, BindingTarget::Place(place));
             let declaration = self.source_bindings.len();
             self.source_bindings.push(Binding {
+                hir_id: None,
                 id: crate::BindingId(
                     u32::try_from(declaration)
                         .map_err(|_| SirLoweringError::from("binding count exceeds u32"))?,

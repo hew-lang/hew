@@ -1,0 +1,4 @@
+#[test]
+type Point { x: i64; }
+
+fn main() {}

@@ -744,6 +744,25 @@ pub(crate) fn build_interrupts_watched() -> bool {
     WATCHED_BUILDS.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
+/// Leave the request visible until the build directory has been removed.
+/// Either the watcher or the compiling thread may notice it first.
+pub(crate) fn pending_build_interrupt() -> Option<ProgramEnd> {
+    #[cfg(unix)]
+    {
+        crate::signal::pending().map(ProgramEnd::Signalled)
+    }
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::Ordering;
+        (CONSOLE_INTERRUPTS.load(Ordering::SeqCst) > 0 || CONSOLE_BREAKS.load(Ordering::SeqCst) > 0)
+            .then_some(ProgramEnd::Exited(STATUS_CONTROL_C_EXIT.cast_signed()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+}
+
 /// Armed signal/console handlers for a temporary build whose directory has not
 /// been created yet.
 ///
@@ -778,8 +797,12 @@ impl ArmedBuildInterrupts {
             std::thread::Builder::new()
                 .name("hew-build-interrupts".into())
                 .spawn(move || {
+                    #[cfg(all(test, unix))]
+                    if tests::interrupt_before_first_poll() {
+                        return;
+                    }
                     while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                        if let Some(end) = take_pending_interrupt() {
+                        if let Some(end) = pending_build_interrupt() {
                             let _ = std::fs::remove_dir_all(&directory);
                             end_immediately(end);
                         }
@@ -846,7 +869,16 @@ impl BuildInterrupts {
 
 impl Drop for BuildInterrupts {
     fn drop(&mut self) {
+        // An explicit finish hands pending requests to the program's runner.
+        // Otherwise the owner has just removed the build directory. Check
+        // once more after joining, before the handlers go away.
+        if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         self.finish();
+        if let Some(end) = take_pending_interrupt() {
+            end_immediately(end);
+        }
     }
 }
 
@@ -2426,6 +2458,110 @@ mod tests {
             // What was written before the pipe was abandoned is kept.
             assert_eq!(stdout, "started\n");
             assert!(started.elapsed() < Duration::from_secs(2));
+        }
+    }
+
+    const CARGO_FIXTURE: &str = "HEW_CARGO_INTERRUPT_FIXTURE";
+
+    // Opening the FIFO waits for Cargo to start reading. Deliver SIGINT
+    // synchronously, then let Cargo exit without a single watcher poll.
+    pub(super) fn interrupt_before_first_poll() -> bool {
+        use std::io::Write as _;
+        if std::env::var_os(CARGO_FIXTURE).is_none() {
+            return false;
+        }
+        let mut ack = std::fs::OpenOptions::new().write(true).open("ack").unwrap();
+        // SAFETY: this is the fixture process with the build handlers armed.
+        assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+        writeln!(ack, "delivered").unwrap();
+        true
+    }
+
+    #[test]
+    fn cargo_exits_before_the_build_handles_ctrl_c() {
+        use clap::Parser as _;
+        if let Ok(command) = std::env::var(CARGO_FIXTURE) {
+            let cli = crate::args::Cli::parse_from(["hew", &command]);
+            crate::router::dispatch_command(
+                cli.command.as_ref(),
+                &mut crate::router::MainCommandDispatcher,
+            );
+            panic!("the interrupted build returned");
+        }
+
+        let fixture = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let root = fixture.path();
+        std::fs::write(
+            root.join("hew.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\
+             [native]\ncrate = \"native\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("main.hew"), "fn main() {}\n").unwrap();
+        std::fs::create_dir(root.join("native")).unwrap();
+        std::fs::write(
+            root.join("native/Cargo.toml"),
+            "[package]\nname = \"app_native\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [lib]\ncrate-type = [\"staticlib\"]\n",
+        )
+        .unwrap();
+        assert!(Command::new("mkfifo")
+            .arg(root.join("ack"))
+            .status()
+            .unwrap()
+            .success());
+        let cargo = root.join("cargo");
+        std::fs::write(
+            &cargo,
+            r#"#!/bin/sh
+set -e
+test "$1" = rustc
+read -r reply < ../ack
+echo "$reply" >&2
+exit 1
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var_os("PATH").unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(root.to_path_buf()).chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
+        for command in ["build", "run"] {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "process::tests::cargo_exits_before_the_build_handles_ctrl_c",
+                    "--nocapture",
+                ])
+                .current_dir(root)
+                .env("PATH", &path)
+                .env("TMPDIR", root)
+                .env(CARGO_FIXTURE, command);
+            let output = hew_testutil::run_command_bounded(
+                &mut child,
+                command,
+                hew_testutil::DEFAULT_COMPILE_TIMEOUT,
+            )
+            .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                terminating_signal(output.status),
+                Some(libc::SIGINT),
+                "{command}: {stderr}"
+            );
+            assert!(
+                stderr.contains("delivered") && !stderr.contains("cargo build failed"),
+                "{command}: {stderr}"
+            );
+            assert!(!root.join("target").exists());
+            assert!(!std::fs::read_dir(root).unwrap().any(|entry| entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("hew-run-")));
         }
     }
 

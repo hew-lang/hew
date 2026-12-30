@@ -91,6 +91,7 @@ fn layouts(align: usize, managed: bool) -> (HewMapKeyLayout, HewValueLayout) {
         size: 0,
         align: 1,
         ownership_kind: HewTypeOwnershipKind::Plain,
+        release_flags: 0,
         clone_fn: None,
         drop_fn: None,
     };
@@ -103,6 +104,7 @@ fn layouts(align: usize, managed: bool) -> (HewMapKeyLayout, HewValueLayout) {
             } else {
                 HewTypeOwnershipKind::Plain
             },
+            release_flags: 0,
             clone_fn: managed.then_some(clone_unit),
             drop_fn: managed.then_some(drop_unit),
             ..unit

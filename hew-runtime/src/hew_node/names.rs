@@ -522,6 +522,7 @@ mod tests {
                 size: 0,
                 align: 1,
                 ownership_kind: HewTypeOwnershipKind::Plain,
+                release_flags: 0,
                 clone_fn: None,
                 drop_fn: None,
                 release_start: None,

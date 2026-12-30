@@ -102,6 +102,7 @@ fn elem_layout_point() -> HewMapKeyLayout {
             size: 16,
             align: 8,
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -258,6 +259,7 @@ fn layout_hashset_managed_elem_without_drop_aborts() {
             size: 16,
             align: 8,
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -273,6 +275,7 @@ fn layout_hashset_managed_elem_without_drop_aborts() {
         size: 0,
         align: 1,
         ownership_kind: HewTypeOwnershipKind::Plain,
+        release_flags: 0,
         drop_fn: None,
         clone_fn: None,
     };

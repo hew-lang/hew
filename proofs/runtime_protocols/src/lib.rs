@@ -263,6 +263,9 @@ pub fn verify_concurrent_compositions(selection: Option<&str>) {
 }
 
 #[cfg(feature = "vector")]
+#[path = "../../../hew-runtime/src/direct_drop.rs"]
+pub(crate) mod direct_drop;
+#[cfg(feature = "vector")]
 pub mod vector_host;
 #[cfg(feature = "vector")]
 use vector_host::{

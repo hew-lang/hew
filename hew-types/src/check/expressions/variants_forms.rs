@@ -324,6 +324,9 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
             return;
         }
         let resolved = self.subst.resolve(ty).materialize_literal_defaults();
+        if self.report_uncalled_function(TypeErrorKind::BoundsNotSatisfied, span, &resolved, None) {
+            return;
+        }
         let display_trait = self.lang_items.get(crate::LANG_ITEM_DISPLAY).map_or_else(
             || "Display".to_string(),
             |binding| binding.trait_name.clone(),
@@ -471,7 +474,8 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
         clippy::too_many_lines,
         reason = "multi-branch variant resolution: unqualified, qualified-in-type_defs, and qualified-in-fn_sigs each need distinct handling"
     )]
-    pub(in crate::check) fn resolve_identifier_variant(&mut self, name: &str, span: &Span) -> Ty {
+    pub(in crate::check) fn resolve_identifier_variant(&mut self, ident: Ident, span: &Span) -> Ty {
+        let name = ident.name.as_str();
         // `Machine::State` / `Enum::Variant` is a value expression, so it
         // bypasses the ordinary TypeExpr resolver. Apply the same published
         // bare-type ambiguity gate before a last-writer `type_defs` entry can
@@ -612,6 +616,9 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
                         .to_string(),
                 );
             } else {
+                if self.report_private_file_import(ident, span, visibility::BareUse::Value) {
+                    return Ty::Error;
+                }
                 let local_names: Vec<&str> = self.env.all_names().map(Symbol::as_str).collect();
                 let similar = crate::error::find_similar(
                     name,

@@ -666,6 +666,8 @@ pub use hew_hir::BindingOrigin;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Binding {
+    /// Original declaration shared by all SSA versions of a source local.
+    pub hir_id: Option<hew_hir::BindingId>,
     pub id: BindingId,
     pub name: String,
     pub span: Span,

@@ -99,6 +99,19 @@ fn test_builtin_registration() {
 }
 
 #[test]
+fn misplaced_yield_keeps_only_independent_type_errors() {
+    for body in [
+        "yield if true { 1 } else { 2 };",
+        "let _n: i64 = yield 1;",
+        "yield 1;",
+    ] {
+        let output = check_source(&format!("fn main() {{ {body} }}"));
+        assert_eq!(output.errors.len(), 1, "{body}: {:?}", output.errors);
+        assert_eq!(output.errors[0].kind, TypeErrorKind::YieldOutsideGenerator);
+    }
+}
+
+#[test]
 fn test_yield_outside_generator() {
     use hew_parser::ast::{Block, Expr, FnDecl, Item, Program, Stmt};
 

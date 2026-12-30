@@ -231,6 +231,18 @@ fn compiler_stdlib_root_impl(
         .and_then(|root| root.canonicalize().ok())
 }
 
+/// Whether to suggest a dotted path in import completion and spelling hints.
+/// The published reference excludes compiler internals and fixtures through
+/// `docs/docs-site.toml`. Suggestions also omit `std.builtins` because its
+/// declarations are already in scope. Explicit imports still resolve as usual.
+#[must_use]
+pub fn suggest_module_import(path: &str) -> bool {
+    !matches!(
+        path,
+        "std.builtins" | "std.mem" | "std.prelude" | "std.machines.toggle"
+    )
+}
+
 /// The standard-library root every `std.*` module resolves from: the parent
 /// of `HEW_STD` when it names an existing directory, and otherwise the
 /// toolchain's own shipped std ([`compiler_stdlib_root`]).

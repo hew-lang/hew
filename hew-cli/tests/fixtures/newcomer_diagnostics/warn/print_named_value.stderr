@@ -1,0 +1,5 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/warn/print_named_value.hew:2:9: warning: unused variable `x`
+ 2 |     let x = 42;
+   |         ^
+  = help: Hew interpolates values in f-strings, as in `println(f"x = {x}")`
+hew-cli/tests/fixtures/newcomer_diagnostics/warn/print_named_value.hew: OK

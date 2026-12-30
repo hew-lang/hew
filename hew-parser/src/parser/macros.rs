@@ -408,7 +408,7 @@ impl Parser<'_> {
         ) {
             Ok(generated) => generated,
             Err(message) => {
-                self.error_at(message, attr.span);
+                self.attribute_expansion_error(&attr, message);
                 return Vec::new();
             }
         };

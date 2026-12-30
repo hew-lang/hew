@@ -1,5 +1,51 @@
 use super::*;
 
+#[tokio::test]
+async fn import_hints_skip_internal_modules_but_explicit_imports_resolve() {
+    use tower_lsp_server::ls_types::DocumentDiagnosticReport;
+
+    let dir = TestDir::new("import-hints");
+    let file = dir.path().join("main.hew");
+    let (service, _socket) = tower_lsp_server::LspService::new(HewLanguageServer::new);
+    let params = DocumentDiagnosticParams {
+        text_document: TextDocumentIdentifier {
+            uri: Url::from_checked_file_path(&file).unwrap(),
+        },
+        identifier: None,
+        previous_result_id: None,
+        work_done_progress_params: WorkDoneProgressParams::default(),
+        partial_result_params: PartialResultParams::default(),
+    };
+    let errors = async |source: &str| {
+        std::fs::write(&file, source).unwrap();
+        let DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(report)) =
+            handlers::editor::diagnostic(service.inner(), &params)
+                .await
+                .unwrap()
+        else {
+            panic!("expected full diagnostics")
+        };
+        report
+            .full_document_diagnostic_report
+            .items
+            .into_iter()
+            .filter(|diag| diag.severity == Some(DiagnosticSeverity::ERROR))
+            .map(|diag| diag.message)
+            .collect::<Vec<_>>()
+    };
+    let typo = errors("import std.builtin; fn main() {}").await;
+    assert_eq!(typo.len(), 1);
+    assert!(!typo[0].contains("std.builtins"), "{typo:?}");
+    let public = errors("import std.benc; fn main() {}").await;
+    assert!(
+        public.iter().any(|message| message.contains("std.bench")),
+        "{public:?}"
+    );
+    let explicit =
+        errors("import std.builtins; import std.prelude; import std.bench; fn main() {}").await;
+    assert!(explicit.is_empty(), "{explicit:?}");
+}
+
 #[test]
 fn diagnostics_from_parse_error() {
     let source = "fn {";

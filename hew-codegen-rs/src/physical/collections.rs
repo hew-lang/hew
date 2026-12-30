@@ -62,11 +62,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let effects = &self.module.releases;
         self.frame.as_ref().filter(|_| {
             recipes.iter().any(|recipe| {
-                recipe.destroy.is_some_and(|action| {
-                    effects.suspends(action)
-                        || effects.raises_fault(action)
-                        || effects.runs_user_code(action)
-                })
+                recipe
+                    .destroy
+                    .is_some_and(|action| !effects.completes_in_place(action))
             })
         })
     }

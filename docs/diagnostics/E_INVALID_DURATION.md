@@ -2,7 +2,7 @@
 
 A constant `duration` operand is invalid for a scope deadline, select timeout or actor timer.
 
-`scope within d` requires a positive duration (`d > 0ns`). `select { after d => ... }`
+`scope within d` and `#[every(d)]` require a positive duration (`d > 0ns`). `select { after d => ... }`
 and `mailbox(self, after: d, overdue: o)` require non-negative durations
 (`>= 0ns`). When the operand evaluates to an invalid constant duration, the
 compiler refuses it rather than silently clamping or immediately expiring at
@@ -22,7 +22,7 @@ fn main() {
 
 ## How to fix
 
-Supply a positive duration for `scope within`, and a non-negative duration for
+Supply a positive duration for `scope within` and `#[every]`, and a non-negative duration for
 `select { after }` and `mailbox(self, after:, overdue:)`.
 
 ```hew

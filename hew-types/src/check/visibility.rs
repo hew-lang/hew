@@ -1,26 +1,93 @@
-use hew_parser::ast::{Span, Visibility};
+use hew_parser::ast::{Ident, Span, Visibility};
 
 use super::dispatch::CallTarget;
+use super::scope::Binding;
 use super::types::SpanKey;
 use super::Checker;
 use crate::def_table::DeclarationOccurrence;
 use crate::{DefId, TypeError};
 
+#[derive(Clone, Copy)]
+pub(super) enum BareUse {
+    Call,
+    Value,
+}
+
 impl Checker {
-    pub(super) fn visibility_access_allowed(
-        &self,
-        declaration: Option<&str>,
-        accessor: Option<&str>,
-        visibility: Visibility,
+    /// A file import (including a test's implicit companion) publishes bare
+    /// names. On a miss, suggest adding `pub` only when it would expose one
+    /// unambiguous declaration from this package.
+    pub(super) fn report_private_file_import(
+        &mut self,
+        name: Ident,
+        span: &Span,
+        usage: BareUse,
     ) -> bool {
+        let (Some(file), Some(root)) = (self.current_declaration_module(), self.defs.root_module())
+        else {
+            return false;
+        };
+        if self
+            .refused_import_names
+            .contains(&(self.current_module.clone(), name.to_string()))
+        {
+            return false;
+        }
+        let mut candidates = self.scopes.file_imports(file).iter().filter_map(|&module| {
+            let id = match self.scopes.item(module, name)? {
+                Binding::Fn(id) => id,
+                Binding::Const(id) if matches!(usage, BareUse::Value) => id,
+                _ => return None,
+            };
+            (self.defs.same_package(root, module)
+                && self.defs.visibility(id) == Visibility::Private
+                && !self.declaration_is_visible_from(id, file))
+            .then_some(id)
+        });
+        let (Some(declaration), None) = (candidates.next(), candidates.next()) else {
+            return false;
+        };
+        self.report_not_visible(declaration, span, self.current_module.clone().as_deref());
+        true
+    }
+
+    /// Apply the same visibility gate and declaration note to both forms of
+    /// qualified call and to a bare name resolved to a module function.
+    pub(super) fn function_visibility_error(
+        &self,
+        key: &str,
+        visibility: Visibility,
+        declaration: Option<DefId>,
+        span: &Span,
+    ) -> Option<TypeError> {
+        let definition = self.fn_def_spans.get(key);
+        let owner = definition.and_then(|(_, module)| module.as_deref());
+        let accessor = self.current_module.as_deref();
         let module = |path: Option<&str>| {
             path.map_or_else(
                 || self.defs.root_module(),
                 |path| self.defs.module_for_path(path),
             )
         };
-        self.defs
-            .visibility_access_allowed(module(declaration), module(accessor), visibility)
+        if self
+            .defs
+            .visibility_access_allowed(module(owner), module(accessor), visibility)
+        {
+            return None;
+        }
+        let mut error = TypeError::visibility_violation(
+            visibility,
+            span.clone(),
+            crate::short_name(key),
+            owner.unwrap_or("(root)"),
+            accessor.unwrap_or("(root)"),
+            definition.map_or_else(|| span.clone(), |(decl_span, _)| decl_span.clone()),
+            self.current_module.clone(),
+        );
+        if let Some(id) = declaration.or_else(|| self.lookup_declaration(key)) {
+            self.complete_visibility_error(&mut error, id);
+        }
+        Some(error)
     }
 
     /// A trait method is as visible as its trait, whatever type it is called

@@ -6,8 +6,7 @@ use tower_lsp_server::ls_types::{
 };
 
 use super::super::uri::FileUriExt;
-use super::super::workspace::build_code_lenses_with_seeds;
-use super::super::workspace::normalize_workspace_path;
+use super::super::workspace::{build_code_lenses, normalize_workspace_path};
 use super::super::{
     collect_project_workspace_symbols, non_empty, HewLanguageServer, GENERATE_COMMAND,
     RUN_TEST_COMMAND,
@@ -39,15 +38,7 @@ pub(crate) fn code_lens(
 
     let path = uri.to_checked_file_path()?;
     let file = normalize_workspace_path(&path).display().to_string();
-    let lenses = build_code_lenses_with_seeds(
-        &doc.source,
-        &doc.line_offsets,
-        &doc.parse_result,
-        doc.expanded_program.as_deref(),
-        &file,
-        Some(&server.test_seeds),
-    );
-    non_empty(lenses)
+    non_empty(build_code_lenses(&doc, &file, &server.test_seeds))
 }
 
 pub(crate) fn symbol(

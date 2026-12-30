@@ -79,6 +79,7 @@ fn hashmap_of_vec_drops_every_nested_element_exactly_once() {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -92,6 +93,7 @@ fn hashmap_of_vec_drops_every_nested_element_exactly_once() {
         size: size_of::<*mut HewVec>(),
         align: align_of::<*mut HewVec>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         drop_fn: Some(drop_vec_value),
         clone_fn: None,
     };
@@ -102,6 +104,7 @@ fn hashmap_of_vec_drops_every_nested_element_exactly_once() {
         size: size_of::<i64>(),
         align: align_of::<i64>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         clone_fn: Some(clone_i64),
         drop_fn: Some(drop_i64),
     };

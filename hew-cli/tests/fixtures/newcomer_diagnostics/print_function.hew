@@ -1,0 +1,5 @@
+import std.math;
+
+fn main() {
+    println(math.pi);
+}

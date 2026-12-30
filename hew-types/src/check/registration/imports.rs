@@ -69,16 +69,26 @@ impl Checker {
     /// A method can be the only use of its module when a builtin such as
     /// `Node.peer` supplies the receiver without a written type.
     pub(in crate::check) fn note_impl_import_use(&mut self, declaration: crate::DefId) {
-        if self
+        let Some(origin) = self
             .fn_sigs
             .get(&declaration)
-            .is_none_or(|sig| sig.impl_method.is_none())
-        {
+            .and_then(|sig| sig.impl_method.as_ref())
+        else {
             return;
-        }
-        if let (Some(site), Some(provider)) = (self.scope_site(), self.defs.module(declaration)) {
-            self.scopes
-                .mark_import_provider_used(site.file, provider, &self.defs);
+        };
+        self.note_trait_import_use(
+            origin.trait_method.map(|(owner, _)| owner),
+            self.defs.impl_provider(declaration),
+        );
+    }
+
+    pub(in crate::check) fn note_trait_import_use(
+        &mut self,
+        owner: Option<crate::DefId>,
+        provider: Option<crate::ModuleId>,
+    ) {
+        if let Some(site) = self.scope_site() {
+            self.scopes.record_impl_use(site.file, owner, provider);
         }
     }
 
@@ -108,7 +118,7 @@ impl Checker {
                 {
                     return None;
                 }
-                let provider = self.defs.module(*declaration)?;
+                let provider = self.defs.impl_provider(*declaration)?;
                 let receiver_module = self.defs.module(receiver)?;
                 (self.scopes.namespace_of(provider) != self.scopes.namespace_of(receiver_module))
                     .then_some(provider)

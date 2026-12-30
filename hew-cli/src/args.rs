@@ -69,7 +69,7 @@ pub enum Command {
     Build(BuildArgs),
     /// Run declared source generators, or check their committed output.
     Generate(GenerateArgs),
-    /// Generate documentation.
+    /// Generate documentation for the enclosing package or the given paths.
     Doc(DocArgs),
     /// Ask what a name is, where it is declared and who uses it.
     Query(crate::query::QueryArgs),
@@ -810,8 +810,9 @@ pub struct BuildArgs {
     /// Build again whenever a Hew source under the input changes.
     #[arg(long)]
     pub watch: bool,
-    /// Output path, for the linked binary or (with `--emit-obj`) the object
-    /// file. Default: `<package-root>/target/<debug|release>/<package-name>`
+    /// Output file for the linked binary or (with `--emit-obj`) the object.
+    /// Hew creates missing parent directories. The default is
+    /// `<package-root>/target/<debug|release>/<package-name>`
     /// for a package, `./<stem>` for an explicit file (no extension on Unix
     /// targets, `.exe` on Windows targets; `.o`/`.obj` with `--emit-obj`).
     #[arg(long, short = 'o', value_name = "PATH")]
@@ -1012,7 +1013,7 @@ pub struct ExplainArgs {
 
 #[derive(Debug, Args)]
 pub struct DocArgs {
-    /// Input files or directories.
+    /// Files or directory trees. Omit to document the enclosing package.
     pub input: Vec<PathBuf>,
     /// Output directory.
     #[arg(long, short = 'o', default_value = "./doc", value_name = "DIR")]

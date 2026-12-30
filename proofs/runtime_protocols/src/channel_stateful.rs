@@ -92,7 +92,7 @@ proptest! {
     fn generated_channel_failures_conserve_every_message(capacity in 0usize..5, operations in prop::collection::vec(0u8..10,1..64)){
         let ledger=Ledger::new();
         let core=ChannelCore::new(capacity);
-        core.stamp_elem_layout(&HewValueLayout{size:size_of::<Message>(),align:align_of::<Message>(),ownership_kind:HewTypeOwnershipKind::LayoutManaged,clone_fn:None,drop_fn:Some(discard),release_start:None,code_owner:std::ptr::null(),managed:std::ptr::null()});
+        core.stamp_elem_layout(&HewValueLayout{size:size_of::<Message>(),align:align_of::<Message>(),ownership_kind:HewTypeOwnershipKind::LayoutManaged,release_flags:0,clone_fn:None,drop_fn:Some(discard),release_start:None,code_owner:std::ptr::null(),managed:std::ptr::null()});
         let mut queue=VecDeque::new();let mut sinks=1usize;let mut reader_closed=false;let mut faulted=false;let mut created=0;
         let mut delivered=Vec::new();
         for operation in operations {
@@ -161,7 +161,7 @@ proptest! {
         let actor=crate::test_actor::TrackedTestActor::install_parked();
         let ledger=Ledger::new();
         let core=ChannelCore::new(1);
-        core.stamp_elem_layout(&HewValueLayout{size:size_of::<Message>(),align:align_of::<Message>(),ownership_kind:HewTypeOwnershipKind::LayoutManaged,clone_fn:None,drop_fn:Some(discard),release_start:None,code_owner:std::ptr::null(),managed:std::ptr::null()});
+        core.stamp_elem_layout(&HewValueLayout{size:size_of::<Message>(),align:align_of::<Message>(),ownership_kind:HewTypeOwnershipKind::LayoutManaged,release_flags:0,clone_fn:None,drop_fn:Some(discard),release_start:None,code_owner:std::ptr::null(),managed:std::ptr::null()});
         prop_assert_eq!(core.try_send(message(&ledger,0)),TrySendResult::Accepted);
         let mut slots=Vec::new();let mut waiting=VecDeque::new();let mut queued=Some(0);
         for id in 1..=producers {

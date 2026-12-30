@@ -83,6 +83,7 @@ const CAPTURE: HewValueLayout = HewValueLayout {
     size: size_of::<*const Counts>(),
     align: align_of::<*const Counts>(),
     ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+    release_flags: 0,
     clone_fn: None,
     drop_fn: Some(drop_capture),
 };
@@ -369,6 +370,7 @@ fn generator_execution_keeps_retained_account_after_aborted_or_committed_transfe
     let environment = HewValueLayout {
         managed: &raw const environment_metadata,
         ownership_kind: HewTypeOwnershipKind::Plain,
+        release_flags: 0,
         drop_fn: None,
         ..CAPTURE
     };

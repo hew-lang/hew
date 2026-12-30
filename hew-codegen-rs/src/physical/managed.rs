@@ -124,6 +124,10 @@ pub(super) fn operation_layout<'ctx>(
                         .into(),
                 ),
                 (
+                    runtime_abi::value_layout::RELEASE_FLAGS,
+                    ctx.i8_type().const_zero().into(),
+                ),
+                (
                     runtime_abi::value_layout::CLONE_FN,
                     pointer.const_null().into(),
                 ),
@@ -619,6 +623,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                             .i8_type()
                             .const_int(HewTypeOwnershipKind::Plain as u64, false)
                             .into(),
+                    ),
+                    (
+                        runtime_abi::value_layout::RELEASE_FLAGS,
+                        self.ctx.i8_type().const_zero().into(),
                     ),
                     (
                         runtime_abi::value_layout::CLONE_FN,

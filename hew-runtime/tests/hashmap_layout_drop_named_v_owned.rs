@@ -107,6 +107,7 @@ fn make_descriptors() -> (HewMapKeyLayout, HewValueLayout) {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -120,6 +121,7 @@ fn make_descriptors() -> (HewMapKeyLayout, HewValueLayout) {
         size: size_of::<NamedV>(),
         align: align_of::<NamedV>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         drop_fn: Some(named_v_drop as HewValueDropThunk),
         clone_fn: None,
     };

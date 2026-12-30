@@ -129,6 +129,7 @@ pub(crate) static ENVELOPE_LAYOUT: hew_cabi::value::HewValueLayout =
         size: size_of::<HewMsgEnvelope>(),
         align: align_of::<HewMsgEnvelope>(),
         ownership_kind: hew_cabi::value::HewTypeOwnershipKind::Plain,
+        release_flags: 0,
         clone_fn: None,
         drop_fn: None,
         release_start: None,

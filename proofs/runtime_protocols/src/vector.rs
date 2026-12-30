@@ -63,6 +63,7 @@ const fn const_header() -> HewVec {
             size: 0,
             align: 1,
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -107,6 +108,7 @@ unsafe fn fill(header: *mut HewVec, word: usize, extent: usize, string: bool) {
             size: word,
             align: word,
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -349,6 +351,7 @@ fn plain_layout() -> HewValueLayout {
         size: 4,
         align: 4,
         ownership_kind: HewTypeOwnershipKind::Plain,
+        release_flags: 0,
         clone_fn: None,
         drop_fn: None,
     }
@@ -919,7 +922,7 @@ pub(crate) unsafe extern "C-unwind" fn drop_element(slot: *mut c_void) {
         (*counts).freed += 1;
     }
 }
-fn element_layout() -> HewValueLayout {
+fn element_layout_with_flags(direct_drop: bool) -> HewValueLayout {
     HewValueLayout {
         code_owner: ptr::null(),
         managed: ptr::null(),
@@ -927,9 +930,18 @@ fn element_layout() -> HewValueLayout {
         size: size_of::<Element>(),
         align: align_of::<Element>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: if direct_drop {
+            HewValueLayout::DIRECT_DROP
+        } else {
+            0
+        },
         clone_fn: Some(clone_element),
         drop_fn: Some(drop_element),
     }
+}
+
+fn element_layout() -> HewValueLayout {
+    element_layout_with_flags(false)
 }
 
 // Together the next two harnesses take every signed 64-bit length: for a
@@ -1180,6 +1192,7 @@ fn vector_owned_self_overwrite_then_clear_releases_once() {
     let scalar: u64 = kani::any();
     let replacement_scalar: u64 = kani::any();
     let moved: bool = kani::any();
+    let direct_drop: bool = kani::any();
     let mut counts = Counts::default();
     unsafe {
         let input = Element {
@@ -1189,11 +1202,22 @@ fn vector_owned_self_overwrite_then_clear_releases_once() {
             })),
             scalar,
         };
-        let mut vector = header(element_layout());
+        let mut vector = header(element_layout_with_flags(direct_drop));
         vector.layout = ptr::addr_of!(vector.layout_storage);
         hew_vec_push_owned_move(&mut &raw mut vector, (&raw const input).cast());
         let borrowed = hew_vec_get_owned(&vector, 0);
-        hew_vec_set_owned(&mut &raw mut vector, 0, borrowed);
+        let self_cursor = hew_vec_set_owned_release(&mut &raw mut vector, 0, borrowed);
+        assert_eq!(
+            self_cursor.is_null(),
+            direct_drop,
+            "vector: set release path disagreed with DIRECT_DROP flag"
+        );
+        assert_eq!(
+            counts.drops,
+            usize::from(direct_drop),
+            "vector: direct drop timing disagreed on self overwrite"
+        );
+        release_walker::hew_release_sync(self_cursor);
         assert_eq!(
             (*input.resource).refs,
             1,
@@ -1216,11 +1240,22 @@ fn vector_owned_self_overwrite_then_clear_releases_once() {
             })),
             scalar: replacement_scalar,
         };
-        if moved {
-            hew_vec_set_owned_move(&mut &raw mut vector, 0, (&raw const replacement).cast());
+        let replace_cursor = if moved {
+            hew_vec_set_owned_move_release(&mut &raw mut vector, 0, (&raw const replacement).cast())
         } else {
-            hew_vec_set_owned(&mut &raw mut vector, 0, (&raw const replacement).cast());
-        }
+            hew_vec_set_owned_release(&mut &raw mut vector, 0, (&raw const replacement).cast())
+        };
+        assert_eq!(
+            replace_cursor.is_null(),
+            direct_drop,
+            "vector: replacement release path disagreed with DIRECT_DROP flag"
+        );
+        assert_eq!(
+            counts.drops,
+            1 + usize::from(direct_drop),
+            "vector: direct drop timing disagreed on replacement"
+        );
+        release_walker::hew_release_sync(replace_cursor);
         assert_eq!(
             counts.freed, 1,
             "vector: displaced resource was not finalized"
@@ -1263,7 +1298,21 @@ fn vector_owned_self_overwrite_then_clear_releases_once() {
             "vector: replacement ownership imbalance"
         );
         release_buffer(&vector);
-        kani::cover!(moved, "vector cover: moved replacement");
-        kani::cover!(!moved, "vector cover: copied replacement");
+        kani::cover!(
+            direct_drop && moved,
+            "vector cover: direct drop moved replacement"
+        );
+        kani::cover!(
+            direct_drop && !moved,
+            "vector cover: direct drop copied replacement"
+        );
+        kani::cover!(
+            !direct_drop && moved,
+            "vector cover: cursor moved replacement"
+        );
+        kani::cover!(
+            !direct_drop && !moved,
+            "vector cover: cursor copied replacement"
+        );
     }
 }

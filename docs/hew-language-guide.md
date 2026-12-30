@@ -32,10 +32,11 @@ cd myproject
 hew run
 hew test
 
-# Check without building, format every source, build the executable
+# Check, format, build and document the package
 hew check
 hew fmt
 hew build
+hew doc
 
 # Pass arguments to your program (the -- separator is required)
 hew run -- Alice 42
@@ -53,7 +54,8 @@ as in `hew build .` or `hew build path/to/package`. The optional
 defaults to `main.hew`. `hew check` also checks the modules that the entry
 does not import. A build writes the binary into `target/debug/`, or
 `target/release/` with `--release`, named after the last dotted component of
-the package name; `-o PATH` overrides it.
+the package name. Use `-o PATH` to choose a file. Hew creates missing parent
+directories.
 If the package declares `[native]` code (a Rust crate, C or C++ sources, or
 system libraries), Hew builds it and links it into every program that compiles
 the package; see the [package manifest reference](package-manifest.md).
@@ -72,9 +74,13 @@ network. In a workspace, `-p NAME` selects one member and `--workspace` all of
 them. At its root, `hew build` and `hew check` cover every member, and `hew run`
 starts the only program. See
 [Local packages](package-manifest.md#local-packages) to build two packages
-together. Also, `hew -C DIR <command>` runs as if started in `DIR`. `hew clean`
-removes what builds wrote, and `hew doctor` checks that the machine has what
-building and debugging need.
+together. Also, `hew -C DIR <command>` runs as if started in `DIR`.
+
+`hew doc` documents the enclosing package and writes the pages to `./doc`.
+`hew clean` removes build outputs and caches for the enclosing package or,
+at a workspace root, for all members. Use `hew clean path/to/package --dry-run`
+to preview which files Hew would remove. `hew doctor` checks
+that the machine has what building and debugging need.
 
 `hew` exits with 0 on success, 1 when the program, its tests or its package are
 at fault, 2 when the command line is, 3 for something the compiler does not
@@ -5844,6 +5850,13 @@ A selective import such as `import src.a.b.{Thing, other_fn};` makes
 other public items. Writing `import src.a.b.{self, Thing, other_fn};`
 makes that qualifier explicit. Each `self` refers to its own module.
 Both forms resolve only `pub` items.
+
+Hew warns about each unused name in a selection. For example, if you write
+`import std.math.{pi, sqrt};` and call only `pi()`, the warning points to
+`sqrt`. Running `hew fix` removes the unused names. If none remain, it
+removes the import or keeps a plain module import when the program still
+needs the qualifier or an implementation. An alias beginning with `_`
+marks a binding you intend to keep.
 
 **Reserved-word module path segments.** A dotted path segment may be a
 keyword: `import src.workflow.machine.{Thing};`. Bare and selective imports

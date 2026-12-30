@@ -4,7 +4,9 @@ A type was used where a trait it does not implement is required.
 
 Generic parameters with bounds (`T: Display`), f-string interpolation,
 hashing, comparison and similar operations need the type to implement a
-particular trait. The message names the type and the missing trait.
+particular trait. If you pass a function where you meant its result, call
+it first. For example, with `import std.math;`, `println(math.pi())` prints
+the number returned by `math.pi`.
 
 A type that declares every method of a trait, with the same receivers and
 signatures, satisfies it without an `impl`. A trait's default methods are

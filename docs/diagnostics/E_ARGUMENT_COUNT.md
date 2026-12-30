@@ -24,6 +24,10 @@ fn main() {
 
 Supply exactly the arguments the declaration takes.
 
+`println` takes one value. To put a value into text, write
+`println(f"x = {x}")`. The `f` makes this an interpolated string.
+Without it, `println("x = {x}")` prints the braces and the letter `x`.
+
 ```hew
 fn area(width: i64, height: i64) -> i64 {
     width * height

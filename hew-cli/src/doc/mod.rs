@@ -188,8 +188,7 @@ fn report_file(message: String) {
     reason = "CLI entry point with straightforward sequential logic"
 )]
 pub fn cmd_doc(args: &crate::args::DocArgs) {
-    let input_paths: Vec<String> = args.input.iter().map(|p| p.display().to_string()).collect();
-    let output_dir = args.output_dir.display().to_string();
+    let out = &args.output_dir;
     let open_after = args.open;
     let use_markdown = matches!(args.format, crate::args::DocFormat::Markdown);
     let mut site_config = match args.site_config.as_deref() {
@@ -209,21 +208,16 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
         site_config.display_version = version.to_string();
     }
 
-    if input_paths.is_empty() {
-        crate::failure::exit(crate::failure::Kind::Usage, "Usage: hew doc <file_or_dir> [--output-dir <dir>] [--format html|markdown] [--site-config <file>] [--site-version <version>] [--open]");
-    }
-
     let mut entries: Vec<(std::path::PathBuf, String)> = Vec::new();
-    for path_str in &input_paths {
-        let path = std::path::Path::new(path_str);
+    for path in crate::paths_or_package(&args.input) {
         if path.is_dir() {
-            let root_name = resolve_root_name(path).unwrap_or_else(|error| {
+            let root_name = resolve_root_name(&path).unwrap_or_else(|error| {
                 crate::failure::exit(crate::failure::Kind::Usage, error);
             });
             let mut files = Vec::new();
-            collect_hew_files(path, &mut files);
+            collect_hew_files(&path, &mut files);
             for file in files {
-                let name = derive_module_name_with_root(&file, path, &root_name);
+                let name = derive_module_name_with_root(&file, &path, &root_name);
                 if site_config.includes(&name) {
                     entries.push((file, name));
                 }
@@ -235,12 +229,12 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
                 .unwrap_or("unknown")
                 .to_string();
             if site_config.includes(&name) {
-                entries.push((path.to_path_buf(), name));
+                entries.push((path, name));
             }
         } else {
             crate::failure::exit(
                 crate::failure::Kind::Usage,
-                format!("{path_str} does not exist"),
+                format!("{} does not exist", path.display()),
             );
         }
     }
@@ -295,7 +289,6 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
     // Validate every generated output filename before creating or writing to
     // the output directory so a malicious module or package name cannot escape
     // `out`.
-    let out = std::path::Path::new(&output_dir);
     let output_ext = if use_markdown { "md" } else { "html" };
     let mut module_outputs = Vec::with_capacity(modules.len());
     for module in &modules {
@@ -386,8 +379,9 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
     let fmt_label = if use_markdown { "Markdown" } else { "HTML" };
     let count = modules.len();
     eprintln!(
-        "Generated {fmt_label} documentation for {count} module{} in {output_dir}/",
-        if count == 1 { "" } else { "s" }
+        "Generated {fmt_label} documentation for {count} module{} in {}/",
+        if count == 1 { "" } else { "s" },
+        out.display()
     );
 
     if had_errors {

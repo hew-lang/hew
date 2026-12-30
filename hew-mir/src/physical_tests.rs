@@ -481,7 +481,7 @@ fn main() {{
             *module.debug.functions[&function.callable]
                 .locals
                 .iter()
-                .find(|(_, local)| local.name == name)
+                .find(|(_, locals)| locals.iter().any(|local| local.name == name))
                 .unwrap()
                 .0
         };
@@ -538,7 +538,7 @@ fn main() {
     let (&held, _) = debug
         .locals
         .iter()
-        .find(|(_, local)| local.name == "held")
+        .find(|(_, locals)| locals.iter().any(|local| local.name == "held"))
         .unwrap();
     let sleep = function
         .blocks

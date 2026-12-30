@@ -976,7 +976,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let index = u32::try_from(block.ops.len())
             .expect("verified physical operation count fits a u32 index");
         let attribution = self.module.debug.functions.get(&self.function.callable)?;
-        let offset = *attribution.sites.get(&(block.id, index))?;
+        let offset = attribution.sites.get(&(block.id, index))?.offset;
         self.module
             .debug
             .fault_site_id(hew_mir::physical::SemSourceSite {

@@ -2742,6 +2742,7 @@ mod tests {
             size: size_of::<*mut crate::vec::HewVec>(),
             align: align_of::<*mut crate::vec::HewVec>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
             release_start: None,

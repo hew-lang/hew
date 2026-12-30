@@ -14,6 +14,9 @@ hew check file.hew                # Parse + typecheck only
 hew check --watch file.hew        # Re-check on every save
 hew run --watch file.hew          # Rebuild and restart on every save
 hew fix file.hew                  # Apply the machine-checked fixes
+hew clean                         # Remove build outputs and caches
+hew clean myapp --dry-run         # List what cleaning myapp would remove
+hew doc                           # Document the enclosing package
 hew doc file.hew                  # Generate documentation
 hew eval "expr"                   # Evaluate an expression
 hew eval -f file.hew              # Evaluate a file in REPL context
@@ -42,6 +45,20 @@ hew version                       # Print version info
 
 `hew file.hew` is shorthand for `hew tool compile file.hew`. It writes compiler artefacts under
 `.tmp/compile-out/` by default. Use `hew build -o app file.hew` to choose the executable path.
+Hew creates missing parent directories. If it cannot write the output, it
+names the path and explains why. Ctrl-C interrupts the build even while
+Cargo is compiling a package's native Rust crate.
+
+### Cleaning a package
+
+`hew clean [DIR]` removes build outputs in `target/` and caches in `.hew/`.
+It finds the package enclosing `DIR` or the current directory. A workspace
+root selects all its members. To select members of the current workspace
+with `-p NAME` or `--workspace`, omit `DIR`.
+
+Use `--dry-run` to preview the files. Installed dependencies stay unless
+you pass `--deps`. Hew leaves manually installed packages, Cargo artefacts
+and benchmark baselines in place.
 
 ### WASI runner prototype
 
@@ -199,9 +216,12 @@ hew test --watch                  # Rerun the tests on every save
 ## Documentation
 
 `hew doc` extracts doc comments from `.hew` source files and renders them as
-static HTML pages or Markdown files.
+static HTML pages or Markdown files. With no paths, it starts at the nearest
+`hew.toml` in the current directory or its parents. Outside a package, name
+one or more files or directories.
 
 ```sh
+hew doc                                     # document the enclosing package
 hew doc mylib.hew                           # document a single file → doc/
 hew doc src/                                # document all .hew files under src/
 hew doc src/ --output-dir site/docs         # custom output directory

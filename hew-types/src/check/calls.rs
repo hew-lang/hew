@@ -1799,40 +1799,13 @@ impl Checker {
         // boundary, mirroring the dot-form path. A `package fn` accessible
         // within the same package falls through to the success branch.
         if !self.module_fn_exports.contains(&key) {
-            if let Some(&vis) = self.fn_visibility.get(&key) {
-                let decl_module_owned = self.fn_def_spans.get(&key).and_then(|(_, m)| m.clone());
-                let decl_span_owned = self
-                    .fn_def_spans
-                    .get(&key)
-                    .map_or_else(|| span.clone(), |(s, _)| s.clone());
-                let acc_module_owned = self.current_module.clone();
-                if !self.visibility_access_allowed(
-                    decl_module_owned.as_deref(),
-                    acc_module_owned.as_deref(),
-                    vis,
-                ) {
-                    for arg in args {
-                        let (expr, sp) = arg.expr();
-                        self.synthesize(expr, sp);
-                    }
-                    let acc_module_str =
-                        acc_module_owned.as_deref().unwrap_or("(root)").to_string();
-                    let mut err = TypeError::visibility_violation(
-                        vis,
-                        span.clone(),
-                        method,
-                        decl_module_owned.as_deref().unwrap_or("(root)"),
-                        &acc_module_str,
-                        decl_span_owned,
-                        acc_module_owned,
-                    );
-                    self.note_declaring_file(&mut err, declaration);
-                    self.errors.push(err);
-                    return Some(Ty::Error);
-                }
-                // access_allowed: `package fn` reachable from this package.
-            } else {
-                return None;
+            let visibility = *self.fn_visibility.get(&key)?;
+            if let Some(error) =
+                self.function_visibility_error(&key, visibility, Some(declaration), span)
+            {
+                self.synthesize_call_arguments(args);
+                self.errors.push(error);
+                return Some(Ty::Error);
             }
         }
         self.require_unsafe(Some(declaration), &key, span);
@@ -3026,39 +2999,12 @@ impl Checker {
         if let Some((declaration, sig)) =
             declaration.and_then(|id| Some((id, self.fn_sigs.get(&id)?.clone())))
         {
-            // Visibility enforcement: check that the caller's module is allowed
-            // to reference this function.  We only check when the resolved key
-            // is module-qualified (contains '.') because bare calls have no
-            // cross-module boundary.  Root programs (current_module == None)
-            // are subject to the same check: a root caller referencing
-            // `module.private_fn()` is a cross-module access and must be
-            // rejected.  access_allowed handles the None caller correctly.
             if resolved_fn_name.contains('.') && !resolved_fn_name.contains("::") {
-                if let Some(&vis) = self.fn_visibility.get(&resolved_fn_name) {
-                    let decl_module = self
-                        .fn_def_spans
-                        .get(&resolved_fn_name)
-                        .and_then(|(_, m)| m.as_deref());
-                    let acc_module = self.current_module.as_deref();
-                    if !self.visibility_access_allowed(decl_module, acc_module, vis) {
-                        // Extract just the function name (last segment after '.').
-                        let symbol = crate::short_name(&resolved_fn_name);
-                        let decl_span = self
-                            .fn_def_spans
-                            .get(&resolved_fn_name)
-                            .map_or_else(|| span.clone(), |(s, _)| s.clone());
-                        let err = TypeError::visibility_violation(
-                            vis,
-                            span.clone(),
-                            symbol,
-                            decl_module.unwrap_or("(root)"),
-                            acc_module.unwrap_or("(root)"),
-                            decl_span,
-                            self.current_module.clone(),
-                        );
-                        self.errors.push(err);
-                        return Ty::Error;
-                    }
+                if let Some(error) = self.fn_visibility.get(&resolved_fn_name).and_then(|&vis| {
+                    self.function_visibility_error(&resolved_fn_name, vis, Some(declaration), span)
+                }) {
+                    self.errors.push(error);
+                    return Ty::Error;
                 }
             }
 
@@ -3100,6 +3046,7 @@ impl Checker {
             } else {
                 sig
             };
+            let errors_before = self.errors.len();
             let applied_sig = self.apply_instantiated_call_signature_with_assoc(
                 &sig,
                 type_args,
@@ -3121,6 +3068,17 @@ impl Checker {
                 true,
                 Some(GenericCallee::Function { declaration }),
             );
+            if let CallTarget::Builtin { endpoint } = &target {
+                use crate::stdlib_authority::OverloadGroup;
+                if type_args.is_none()
+                    && matches!(
+                        OverloadGroup::from_key(endpoint),
+                        Some(OverloadGroup::Print | OverloadGroup::Println)
+                    )
+                {
+                    self.advise_print(endpoint, args, span, errors_before);
+                }
+            }
             // The method reads its inputs after its arguments are evaluated.
             // A consuming argument can itself have moved a state field out.
             if let Some((method, _)) = actor_method {
@@ -3362,6 +3320,11 @@ impl Checker {
                      that is not available in this version; use a named function instead"
                 ),
             );
+            return Ty::Error;
+        }
+        if callee_ident.is_some_and(|name| {
+            self.report_private_file_import(name, span, visibility::BareUse::Call)
+        }) {
             return Ty::Error;
         }
         // An import binding published into ANOTHER file's namespace is a key

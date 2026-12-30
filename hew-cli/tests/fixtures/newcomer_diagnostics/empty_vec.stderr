@@ -1,0 +1,3 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/empty_vec.hew:2:19: error[E_TYPE_ANNOTATION_NEEDED]: cannot infer Vec element type (Vec<_>); add an explicit type annotation
+ 2 |     let numbers = [];
+   |                   ^^

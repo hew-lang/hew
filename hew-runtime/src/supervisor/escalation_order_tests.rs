@@ -11,6 +11,11 @@
 //! escalation that finds `after`'s restart still stopping `last` joins it;
 //! one that comes after that restart has built its replacements starts its
 //! own, and `after` and `last` are replaced twice.
+//!
+//! The last tests have a pin on `Branch` held across the teardown that the
+//! escalation's restart begins: for one call, as the stall check holds one
+//! while it reads the supervisors of an armed restart, and past the call, as
+//! a set member's start holds its reservation.
 
 use std::sync::atomic::AtomicUsize;
 
@@ -507,4 +512,148 @@ rows! {
     escalation_before_the_flush_nested_stop_ends_in_its_turn: Built, InItsTurn;
     escalation_before_the_flush_nested_stop_ends_while_the_group_waits: Built, WhileGroupWaits;
     escalation_before_the_flush_nested_stop_ends_during_a_later_look: Built, DuringALaterLook;
+}
+
+/// Wait until `condition` holds, failing the test after 20 s.
+fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !condition() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no {what} within 20 s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// How the pin on `Branch` is held across its teardown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PinHold {
+    /// For one runtime call, as the stall check holds it.
+    Call,
+    /// Past the call that took it, as a set member's start holds its
+    /// reservation while `init` runs.
+    PastTheCall,
+}
+
+#[test]
+fn a_pin_held_for_a_call_across_the_nested_teardown_leaves_the_program_moving() {
+    assert!(
+        pin_held_across_the_nested_teardown(PinHold::Call).while_held,
+        "a teardown waiting for a pin its call releases is not a stall"
+    );
+}
+
+#[test]
+fn a_pin_held_past_its_call_across_the_nested_teardown_can_stall_the_program() {
+    assert!(
+        !pin_held_across_the_nested_teardown(PinHold::PastTheCall).while_held,
+        "only program work releases a pin held past its call"
+    );
+}
+
+#[test]
+fn a_teardown_whose_pin_for_a_call_drained_moves_before_the_edge_is_raised() {
+    assert!(
+        pin_held_across_the_nested_teardown(PinHold::Call).drained,
+        "the drained pins' edge is still to come"
+    );
+}
+
+#[test]
+fn a_teardown_whose_pin_held_past_its_call_drained_moves_before_the_edge_is_raised() {
+    assert!(
+        pin_held_across_the_nested_teardown(PinHold::PastTheCall).drained,
+        "the drained pins' edge is still to come"
+    );
+}
+
+/// Whether the program could progress with every worker asleep on
+/// `Branch`'s teardown.
+struct Moving {
+    /// While the pin is held.
+    while_held: bool,
+    /// Once its release drained `Branch`'s pins, before it raised the edge.
+    drained: bool,
+}
+
+/// Run the escalation with a pin on `Branch` held across the teardown that
+/// the escalation's restart begins, and report whether the program can still
+/// progress once every worker sleeps on that teardown: while the pin is held,
+/// and once its release has drained `Branch`'s pins and not yet raised the
+/// edge that says so.
+fn pin_held_across_the_nested_teardown(hold: PinHold) -> Moving {
+    let _rt = crate::runtime_test_guard();
+    let _hooks = order::Reset::install();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    crate::exit_status::reset_process_exit_status();
+    *BUILT.lock_or_recover() = [const { Vec::new() }; 5];
+    RELEASED.store(0, Ordering::Release);
+    let (_ready, waker) = crate::wake::blocking::Readiness::new();
+    let roles = [
+        role_of(ROLE_KIND_ACTOR, 0, spawn_counter::<BEFORE>),
+        role_of(ROLE_KIND_SUPERVISOR, 1, spawn_branch),
+        role_of(ROLE_KIND_ACTOR, 2, spawn_counter::<AFTER>),
+        role_of(ROLE_KIND_ACTOR, 3, spawn_counter::<LAST>),
+    ];
+    // SAFETY: this test owns the tree until it stops it.
+    let moving = unsafe {
+        let rest_token = spawn_supervisor(STRATEGY_REST_FOR_ONE, 5, &roles, waker.descriptor());
+        let rest = local_handles::pin_current_supervisor(rest_token)
+            .expect("the root is live")
+            .supervisor();
+        // The stall check pins each supervisor on an armed restart's chain to
+        // read its group restart. This pin on `Branch` stays held while the
+        // teardown below closes `Branch`'s handles.
+        let pin = local_handles::pin_current_supervisor(latest(BRANCH)).expect("Branch is live");
+        let branch =
+            local_handles::current_supervisor_control_for_raw(latest(BRANCH), pin.supervisor())
+                .expect("Branch has a control");
+        let branch_sup = pin.supervisor() as usize;
+        let (call, past_the_call) = match hold {
+            PinHold::Call => (Some(pin), None),
+            PinHold::PastTheCall => (None, Some(pin.hold())),
+        };
+
+        // `leaf` crashes twice: `Branch` gives up and escalates, and the
+        // restart `Rest` begins stops `last` and `after`, then `Branch`,
+        // whose teardown closes its handles and waits for the pin.
+        fail(latest(LEAF));
+        wait_for("restart of leaf", || built(LEAF) == 2);
+        fail(latest(LEAF));
+        wait_for("idle program with Branch closing", || {
+            branch.is_closing()
+                && !crate::scheduler::worker_awake()
+                && !crate::scheduler::has_runnable_work()
+                && !crate::program_end::waking_parked()
+        });
+
+        // Every worker sleeps and the restart waits on `Branch`'s teardown,
+        // which waits on the pin. Dropping it is what moves the program next.
+        let while_held = crate::shutdown::can_progress();
+        order::hold(Point::PinsDrained, branch_sup);
+        let release = std::thread::spawn(move || drop((call, past_the_call)));
+        order::wait_held(Point::PinsDrained);
+        let drained = crate::shutdown::can_progress();
+        order::release(Point::PinsDrained);
+        release.join().expect("the release raises its edge");
+
+        wait_for("rebuilt tree", || {
+            built(BRANCH) == 2 && built(LEAF) == 3 && is_idle(rest) && group_stops(rest).is_none()
+        });
+        assert_eq!(built(BEFORE), 1, "rest_for_one keeps the earlier sibling");
+        assert_eq!((built(AFTER), built(LAST)), (2, 2));
+        hew_supervisor_stop(rest);
+        Moving {
+            while_held,
+            drained,
+        }
+    };
+    crate::supervisor::lifecycle::tests::wait_for_published_stops();
+    let all_built = built(BEFORE) + built(LEAF) + built(AFTER) + built(LAST);
+    wait_for("released counters", || {
+        RELEASED.load(Ordering::Acquire) == all_built
+    });
+    crate::exit_status::reset_process_exit_status();
+    moving
 }

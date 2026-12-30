@@ -2110,41 +2110,6 @@ struct VariantBranch {
     owned_live: BTreeMap<ValueId, ResolvedTy>,
 }
 
-/// Lower a unit expression transferred by an explicit `return`.
-///
-/// This is intentionally narrower than [`Builder::lower_discarded_expr`]. A
-/// standalone discarded expression is an ordinary effect position and stays
-/// read-only in the initial slice. A unit expression in `return` instead
-/// transfers control to the caller; HIR marks that transfer `Consume`, which
-/// is harmless for `Unit` but must not be rechecked as an ordinary operand use.
-fn lower_initial_unit_return(
-    builder: &mut Builder<'_, '_>,
-    expr: &HirExpr,
-) -> Result<(), SirLoweringError> {
-    let ty = builder.ty(&expr.ty);
-    if !matches!(expr.intent, IntentKind::Read | IntentKind::Consume) || ty != ResolvedTy::Unit {
-        return Err(format!(
-            "unit return value: HIR {:?} intent for `{}`; initial SIR admits only a read or a Unit transfer return",
-            expr.intent,
-            ty.user_facing()
-        ).into());
-    }
-    if matches!(expr.kind, HirExprKind::VarSelfMethodCall { .. }) {
-        return builder.lower_var_self_call(expr).map(|_| ());
-    }
-    if !matches!(
-        expr.kind,
-        HirExprKind::Call { .. } | HirExprKind::CallTraitMethodStatic { .. }
-    ) {
-        return Err(
-            "unit return values are initially supported only for a resolved direct call"
-                .to_string()
-                .into(),
-        );
-    }
-    builder.lower_call(expr, false).map(|_| ())
-}
-
 /// Builder-only block state.
 ///
 /// `None` means lowering has not filled the block yet. It is deliberately

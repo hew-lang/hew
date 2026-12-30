@@ -179,7 +179,7 @@ pub(super) fn discover_entries_in_file(
             .modules
             .remove(&owner)
             .ok_or_else(|| format!("missing module {owner} for {path}"))?;
-        program.items = module.items;
+        program.items = std::sync::Arc::unwrap_or_clone(module.items);
         let source_file = file.canonicalize().map_err(|err| err.to_string())?;
         let mut entries = discover_entries(&program, path, benchmark);
         entries.retain(|entry| {

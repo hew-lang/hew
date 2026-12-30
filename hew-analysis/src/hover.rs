@@ -3083,7 +3083,7 @@ trait Neat { /// Trait tidy.
         graph
             .add_module(hew_parser::module::Module {
                 id: imported_id.clone(),
-                items: imported_items,
+                items: imported_items.into(),
                 imports: Vec::new(),
                 source_paths: Vec::new(),
                 doc: None,
@@ -3092,7 +3092,7 @@ trait Neat { /// Trait tidy.
         graph
             .add_module(hew_parser::module::Module {
                 id: root_id.clone(),
-                items: root.program.items.clone(),
+                items: root.program.items.clone().into(),
                 imports: Vec::new(),
                 source_paths: Vec::new(),
                 doc: None,

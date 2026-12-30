@@ -41,7 +41,7 @@ fn lower_encoding(format: &str, body: &str) -> hew_sir::SemModule {
     graph
         .add_module(Module {
             id: encoding.clone(),
-            items: parsed.program.items,
+            items: parsed.program.items.into(),
             imports: vec![],
             source_paths,
             doc: None,
@@ -50,7 +50,7 @@ fn lower_encoding(format: &str, body: &str) -> hew_sir::SemModule {
     graph
         .add_module(Module {
             id: root.clone(),
-            items: imported.program.items.clone(),
+            items: imported.program.items.clone().into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,

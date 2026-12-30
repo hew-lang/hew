@@ -36,7 +36,7 @@ fn build_program_with_floor_module(module_path: &[&str], floor_src: &str) -> Pro
 
     let floor_module = Module {
         id: floor_id.clone(),
-        items: floor_items,
+        items: floor_items.into(),
         imports: Vec::new(),
         source_paths: vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -51,7 +51,7 @@ fn build_program_with_floor_module(module_path: &[&str], floor_src: &str) -> Pro
     };
     let root_module = Module {
         id: root_id.clone(),
-        items: root.program.items.clone(),
+        items: root.program.items.clone().into(),
         imports: Vec::new(),
         source_paths: Vec::new(),
         doc: None,

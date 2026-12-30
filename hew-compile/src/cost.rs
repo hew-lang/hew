@@ -169,7 +169,11 @@ fn resolve_source(
         }
         if let Some(path) = file_span_indices.file_path(file_index) {
             if let Some(text) = snapshot.documents.admitted_diagnostic_text(path) {
-                let line_starts = line_map_from_source(&text);
+                let lines = || line_map_from_source(&text);
+                let line_starts = snapshot
+                    .documents
+                    .std_file(path)
+                    .map_or_else(lines, |file| file.line_starts.get_or_init(lines).clone());
                 return Some(ResolvedSource {
                     filename: display_path(path),
                     text,

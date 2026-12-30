@@ -273,7 +273,7 @@ fn lower_program_to_semantics(
     );
     session.checks = checks;
     session
-        .lower_program(program, tco)
+        .lower_program_with_sources(program, tco, Some(sources))
         .map_err(|error| render_session_error(error, sources))
 }
 
@@ -586,7 +586,7 @@ fn collect_check_deep_gates(
         hew_compile::Session::new(session_target, hew_compile::DiagnosticPolicy::default());
     session.checks = checks;
     session
-        .lower_program(&state.program, tco)
+        .lower_program_with_sources(&state.program, tco, Some(&state.typecheck_result.sources))
         .map(|output| {
             Some(output.with_sources(std::sync::Arc::clone(&state.typecheck_result.sources)))
         })
@@ -2922,13 +2922,40 @@ fn print_debug_config(
         serde_json::json!({"name": "Debug Hew", "type": "cppvsdbg", "request": "launch",
             "program": program, "args": args.program_args, "cwd": cwd})
     } else if cfg!(target_os = "macos") {
+        let helper = find_debug_script("hew_lldb.py").map(|script| {
+            format!(
+                "command script import {}",
+                debugger::quoted_argument(&script)
+            )
+        });
         serde_json::json!({"name": "Debug Hew", "type": "lldb", "request": "launch",
             "program": program, "args": args.program_args, "cwd": cwd,
+            "initCommands": Vec::from_iter(helper),
             "preRunCommands": ["breakpoint set --name hew_fault_raise"]})
     } else {
+        // These run before the adapter names the program, so the breakpoint
+        // has to wait for its symbols (`-f`).
+        let mut setup = vec!["-gdb-set auto-load python-scripts off".to_owned()];
+        if let Some(script) = find_debug_script("hew-gdb.py") {
+            setup.push(format!(
+                "-interpreter-exec console {}",
+                debugger::quoted_argument(&format!("source {script}"))
+            ));
+        }
+        setup.extend(
+            [
+                "-enable-pretty-printing",
+                "-break-insert -f hew_fault_raise",
+            ]
+            .map(str::to_owned),
+        );
+        let setup: Vec<_> = setup
+            .into_iter()
+            .map(|text| serde_json::json!({ "text": text }))
+            .collect();
         serde_json::json!({"name": "Debug Hew", "type": "cppdbg", "request": "launch",
             "program": program, "args": args.program_args, "cwd": cwd, "MIMode": "gdb",
-            "setupCommands": [{"text": "-break-insert hew_fault_raise"}]})
+            "setupCommands": setup})
     };
     println!("{config}");
 }

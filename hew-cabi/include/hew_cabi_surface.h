@@ -2234,6 +2234,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1406] = {
      "FailureRecord\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_debug_parked_stack",
+     "{\"native\": \"fn hew_debug_parked_stack( u64) -> *const u8\", "
+     "\"wasm32-wasip1\": \"fn hew_debug_parked_stack( u64) -> *const u8\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_deflate_compress_hew",
      "{\"native\": \"fn hew_deflate_compress_hew( *const BytesTriple) -> "
      "BytesTriple\", \"wasm32-wasip1\": \"fn hew_deflate_compress_hew( *const "

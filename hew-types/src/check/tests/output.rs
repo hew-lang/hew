@@ -85,7 +85,7 @@ fn imported_function_value_keeps_its_declaration_at_indirect_call() {
         graph
             .add_module(Module {
                 id,
-                items,
+                items: items.into(),
                 imports: Vec::new(),
                 source_paths: Vec::new(),
                 doc: None,
@@ -238,7 +238,7 @@ fn imported_method_callback_flows_to_its_exact_formal() {
         graph
             .add_module(Module {
                 id,
-                items,
+                items: items.into(),
                 imports: Vec::new(),
                 source_paths: Vec::new(),
                 doc: None,
@@ -325,7 +325,7 @@ fn imported_generic_aggregate_publishes_selected_callback_field() {
         graph
             .add_module(Module {
                 id,
-                items,
+                items: items.into(),
                 imports: Vec::new(),
                 source_paths: Vec::new(),
                 doc: None,
@@ -382,7 +382,7 @@ fn imported_generic_trait_call_publishes_receiver_actual_for_concrete_impl() {
         graph
             .add_module(Module {
                 id,
-                items,
+                items: items.into(),
                 imports: Vec::new(),
                 source_paths: Vec::new(),
                 doc: None,
@@ -705,7 +705,7 @@ fn imported_generic_function_value_publishes_module_and_member_segments() {
             graph
                 .add_module(Module {
                     id,
-                    items,
+                    items: items.into(),
                     imports: Vec::new(),
                     source_paths: Vec::new(),
                     doc: None,
@@ -757,7 +757,7 @@ fn root_extern_function_shadows_an_imported_function() {
         graph
             .add_module(Module {
                 id,
-                items,
+                items: items.into(),
                 imports: Vec::new(),
                 source_paths: Vec::new(),
                 doc: None,
@@ -838,7 +838,7 @@ fn source_resolutions_publish_imported_const_declarations() {
         graph
             .add_module(Module {
                 id,
-                items,
+                items: items.into(),
                 imports: Vec::new(),
                 source_paths: vec![std::path::PathBuf::from(path)],
                 doc: None,
@@ -1133,7 +1133,7 @@ fn source_resolutions_publish_qualified_record_constructor_segments() {
     graph
         .add_module(Module {
             id: root.clone(),
-            items: Vec::new(),
+            items: Vec::new().into(),
             imports: Vec::new(),
             source_paths: vec![std::path::PathBuf::from("main.hew")],
             doc: None,
@@ -1142,7 +1142,13 @@ fn source_resolutions_publish_qualified_record_constructor_segments() {
     graph
         .add_module(Module {
             id: ma.clone(),
-            items: import.resolved_items.as_ref().unwrap().as_ref().clone(),
+            items: import
+                .resolved_items
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .clone()
+                .into(),
             imports: Vec::new(),
             source_paths: import.resolved_source_paths.clone(),
             doc: None,

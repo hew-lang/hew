@@ -28,7 +28,8 @@ fn resource_module(module_name: &str, source: &str, caller: &str) -> hew_sir::Se
     let Item::Import(import) = &mut imported.program.items[0].0 else {
         panic!("resource import fixture")
     };
-    import.resolved_items = Some(parsed.program.items.clone().into());
+    let items = std::sync::Arc::new(parsed.program.items);
+    import.resolved_items = Some(items.clone());
     let source_path = match module_name {
         "bindings" => "bindings.hew",
         "std.net" => "std/net/net.hew",
@@ -44,7 +45,7 @@ fn resource_module(module_name: &str, source: &str, caller: &str) -> hew_sir::Se
     graph
         .add_module(SourceModule {
             id: resource.clone(),
-            items: parsed.program.items,
+            items,
             imports: vec![],
             source_paths: import.resolved_source_paths.clone(),
             doc: None,
@@ -53,7 +54,7 @@ fn resource_module(module_name: &str, source: &str, caller: &str) -> hew_sir::Se
     graph
         .add_module(SourceModule {
             id: root.clone(),
-            items: imported.program.items.clone(),
+            items: imported.program.items.clone().into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,

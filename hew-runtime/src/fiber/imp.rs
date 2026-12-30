@@ -653,6 +653,25 @@ pub(crate) fn can_park() -> bool {
     !CURRENT.with(std::cell::Cell::get).is_null()
 }
 
+/// The innermost run on this thread, for [`parked_stack`], or null.
+pub(crate) fn current_run() -> *mut () {
+    CURRENT.with(std::cell::Cell::get).cast()
+}
+
+/// Where a parked run's saved registers lie, or null while it runs.
+///
+/// # Safety
+/// `run` came from [`current_run`] and has not finished.
+pub(crate) unsafe fn parked_stack(run: *mut ()) -> *const u8 {
+    let header = run.cast::<Header>();
+    // SAFETY: the caller's run is live, and so is the header on its stack.
+    match unsafe { (&raw const (*header).phase).read_volatile() } {
+        // SAFETY: as above.
+        Phase::Parked => unsafe { (&raw const (*header).sp).read_volatile() },
+        _ => ptr::null(),
+    }
+}
+
 /// Whether the innermost run on this thread may park to let other work run.
 pub(crate) fn can_yield() -> bool {
     let header = CURRENT.with(std::cell::Cell::get);

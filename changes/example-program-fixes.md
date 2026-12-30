@@ -8,6 +8,11 @@
 - A range becomes an iterator with `into_iter()`, so `(0..n).into_iter()` can be
   passed to `work.map` or the `std.iter` functions.
 
+### Changed (breaking)
+
+- The C function `hew_process_start_with_options` takes one more argument, which
+  starts the child in its own process group.
+
 ### Fixed
 
 - An assignment written as a `match` or `select` arm, such as `.None => x += 1`,

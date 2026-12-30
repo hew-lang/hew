@@ -256,6 +256,10 @@ pub(super) struct EditorCheck {
 }
 
 impl EditorCheck {
+    fn standard_library(&self, key: &hew_compile::StdKey) -> Arc<hew_compile::CheckedStd> {
+        self.batch.standard_library(key)
+    }
+
     fn capture(
         state: &hew_compile::DocumentFrontendState,
         batch: hew_compile::SourceAnalysisBatch,
@@ -344,7 +348,10 @@ fn check(
     pkg_paths: &[PathBuf],
     editor: Option<&EditorCheck>,
 ) -> Checked {
-    let options = frontend_options(overlay, pkg_paths);
+    let mut options = frontend_options(overlay, pkg_paths);
+    if let Some(editor) = editor {
+        options.use_std(|key| editor.standard_library(key));
+    }
     let label = source.path.display().to_string();
     if let Some(checked) = editor.and_then(|cached| cached.reuse(source, &options, &label)) {
         return checked;

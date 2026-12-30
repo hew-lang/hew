@@ -86,7 +86,7 @@ fn selected_import(names: &[&str]) -> ImportSpec {
 fn module_node(id: &str, deps: &[&str]) -> Module {
     Module {
         id: ModulePath::new([id.to_string()]),
-        items: vec![],
+        items: vec![].into(),
         imports: deps
             .iter()
             .map(|d| ModuleImport {
@@ -798,9 +798,9 @@ fn same_bare_name_member_field_binds_to_own_module_identity() {
 
         let mut graph = ModuleGraph::new(root_id.clone());
         let mut alpha_mod = module_node("alpha", &[]);
-        alpha_mod.items.clone_from(&alpha_items);
+        alpha_mod.items = alpha_items.clone().into();
         let mut beta_mod = module_node("beta", &[]);
-        beta_mod.items.clone_from(&beta_items);
+        beta_mod.items = beta_items.clone().into();
         graph.add_module(module_node("myapp", &[])).unwrap();
         graph.add_module(alpha_mod).unwrap();
         graph.add_module(beta_mod).unwrap();
@@ -1475,9 +1475,9 @@ fn test_module_graph_same_fn_different_modules_no_collision() {
 
     let mut graph = ModuleGraph::new(alpha_id.clone());
     let mut alpha_mod = module_node("alpha", &[]);
-    alpha_mod.items = vec![(Item::Function(fn_foo_a), 0..10)];
+    alpha_mod.items = vec![(Item::Function(fn_foo_a), 0..10)].into();
     let mut beta_mod = module_node("beta", &[]);
-    beta_mod.items = vec![(Item::Function(fn_foo_b), 10..20)];
+    beta_mod.items = vec![(Item::Function(fn_foo_b), 10..20)].into();
 
     graph.add_module(alpha_mod).unwrap();
     graph.add_module(beta_mod).unwrap();

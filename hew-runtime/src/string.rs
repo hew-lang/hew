@@ -248,6 +248,15 @@ pub unsafe extern "C" fn hew_string_concat(
     result
 }
 
+/// Where `needle` first occurs in `haystack`. `memchr` reads many bytes at a
+/// time where `str::find` steps through them.
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    match needle {
+        [byte] => memchr::memchr(*byte, haystack),
+        _ => memchr::memmem::find(haystack, needle),
+    }
+}
+
 /// Find the first occurrence of `substr` in `s`. Returns its codepoint offset or -1.
 ///
 /// # Safety
@@ -256,8 +265,8 @@ pub unsafe extern "C" fn hew_string_concat(
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_find(s: *const HewString, substr: *const HewString) -> i64 {
     // SAFETY: both arguments are live managed string handles; null is empty.
-    let (text, needle) = unsafe { (string_as_str(s), string_as_str(substr)) };
-    let Some(byte_offset) = text.find(needle) else {
+    let (bytes, needle) = unsafe { (string_as_bytes(s), string_as_bytes(substr)) };
+    let Some(byte_offset) = find_bytes(bytes, needle) else {
         return -1;
     };
     // SAFETY: a UTF-8 substring search returns a scalar boundary in `s`.
@@ -685,6 +694,14 @@ pub unsafe extern "C" fn hew_string_split(
             let mut bytes = [0_u8; 4];
             push(ch.encode_utf8(&mut bytes));
         }
+    } else if let [byte] = separator.as_bytes() {
+        let bytes = text.as_bytes();
+        let mut start = 0;
+        for pos in memchr::memchr_iter(*byte, bytes) {
+            push(&text[start..pos]);
+            start = pos + 1;
+        }
+        push(&text[start..]);
     } else {
         for part in text.split(separator) {
             push(part);
@@ -1082,7 +1099,8 @@ pub unsafe extern "C" fn hew_string_find_from(
         let Some(byte_start) = string_scalar_byte_offset(s, start) else {
             return -1;
         };
-        let Some(found) = string_as_str(s)[byte_start..].find(string_as_str(needle)) else {
+        let text = &string_as_bytes(s)[byte_start..];
+        let Some(found) = find_bytes(text, string_as_bytes(needle)) else {
             return -1;
         };
         string_byte_scalar_offset(s, byte_start + found)
@@ -3001,6 +3019,128 @@ mod tests {
                     assert_eq!(owner.live_bytes(), 0);
                 });
             }
+        }
+    }
+
+    #[test]
+    fn find_matches_str_find_across_needle_lengths_and_utf8() {
+        let int = |count: usize| i64::try_from(count).expect("short text");
+        let haystacks = [
+            "",
+            "a",
+            "ab",
+            "POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 64\r\n\r\nbody",
+            "aa\ra\r\r\na\r\n\r\r\n\r\nend",
+            "héllo 🌍: world\r\nnext\r\n\r\nfin",
+            "Host: one\r\nHost: two",
+            "αβγδεζηθικλμνξοπρστυφχψω",
+        ];
+        let needles = [
+            "",
+            ":",
+            " ",
+            "\r",
+            "\n",
+            "z",
+            "\r\n",
+            "ab",
+            "end",
+            "1.1",
+            "\r\n\r\n",
+            "Host:",
+            "Content-Length",
+            "🌍",
+            "🌍: ",
+            "δ",
+            "οπρσ",
+            "missing",
+        ];
+        for hay in haystacks {
+            let hs = string_from_str(hay);
+            let char_len = hay.chars().count();
+            for needle in needles {
+                let ns = string_from_str(needle);
+                // SAFETY: `hs` and `ns` are live managed handles (or null for empty).
+                unsafe {
+                    let expected_find = hay
+                        .find(needle)
+                        .map_or(-1, |byte_pos| int(hay[..byte_pos].chars().count()));
+                    assert_eq!(hew_string_find(hs, ns), expected_find);
+
+                    assert_eq!(hew_string_find_from(hs, ns, -1), -1);
+                    assert_eq!(hew_string_find_from(hs, ns, int(char_len + 1)), -1);
+
+                    for start in 0..=char_len {
+                        let byte_start =
+                            hay.char_indices().nth(start).map_or(hay.len(), |(b, _)| b);
+                        let expected = hay[byte_start..]
+                            .find(needle)
+                            .map_or(-1, |rel| int(hay[..byte_start + rel].chars().count()));
+                        assert_eq!(
+                            hew_string_find_from(hs, ns, int(start)),
+                            expected,
+                            "hay={hay:?} needle={needle:?} start={start}"
+                        );
+                    }
+                    hew_string_drop(ns);
+                }
+            }
+            // SAFETY: `hs` is a live managed handle (or null for empty).
+            unsafe { hew_string_drop(hs) };
+        }
+    }
+
+    #[test]
+    fn split_matches_str_split_for_single_byte_and_multibyte_delimiters() {
+        let long_csv = format!(
+            "{},{},héllo 🌍,{}",
+            "a".repeat(96),
+            "b".repeat(70),
+            "c".repeat(128)
+        );
+        let haystacks = [
+            "",
+            ",",
+            ",,",
+            "a",
+            ",a",
+            "a,",
+            ",a,,b,",
+            "2026-01-01T00:00:00Z,api-1,GET,/items/42,200,1234,ok",
+            "héllo,🌍,,αβγ,fin",
+            "a::b:::c::",
+            long_csv.as_str(),
+        ];
+        let delims = [",", ":", "a", "z", "::", "🌍", ""];
+        for hay in haystacks {
+            let hs = string_from_str(hay);
+            for delim in delims {
+                let ds = string_from_str(delim);
+                // SAFETY: `hs` and `ds` are live managed handles (or null for empty).
+                let v = unsafe { hew_string_split(hs, ds) };
+                // SAFETY: `v` is a freshly allocated string `HewVec`.
+                let len = unsafe { crate::vec::hew_vec_len(v) };
+                let mut actual = Vec::with_capacity(usize::try_from(len).expect("non-negative"));
+                for i in 0..len {
+                    // SAFETY: `0 <= i < len` and elements are managed string handles.
+                    let elem = unsafe { crate::vec::hew_vec_get_str(v, i) };
+                    // SAFETY: `elem` is a live managed string handle (or null for empty).
+                    actual.push(unsafe { string_as_str(elem) }.to_owned());
+                }
+                let expected: Vec<String> = if delim.is_empty() {
+                    hay.chars().map(|c| c.to_string()).collect()
+                } else {
+                    hay.split(delim).map(str::to_owned).collect()
+                };
+                assert_eq!(actual, expected, "hay={hay:?} delim={delim:?}");
+                // SAFETY: `v` and `ds` are owned by this test.
+                unsafe {
+                    crate::vec::hew_vec_free(v);
+                    hew_string_drop(ds);
+                }
+            }
+            // SAFETY: `hs` is owned by this test.
+            unsafe { hew_string_drop(hs) };
         }
     }
 }

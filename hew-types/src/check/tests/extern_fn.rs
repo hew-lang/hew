@@ -235,7 +235,7 @@ fn duplicate_extern_symbol_accepts_cross_module_alias_qualified_contracts() {
     graph
         .add_module(Module {
             id: stream_id.clone(),
-            items: stream.program.items,
+            items: stream.program.items.into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -244,7 +244,7 @@ fn duplicate_extern_symbol_accepts_cross_module_alias_qualified_contracts() {
     graph
         .add_module(Module {
             id: net_id.clone(),
-            items: net.program.items,
+            items: net.program.items.into(),
             imports: vec![hew_parser::module::ModuleImport {
                 target: stream_id.clone(),
                 spec: None,
@@ -257,7 +257,7 @@ fn duplicate_extern_symbol_accepts_cross_module_alias_qualified_contracts() {
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -710,7 +710,7 @@ fn check_peer_assembled_extern(divergent: bool) -> TypeCheckOutput {
     mg.item_sources.insert("pkg".to_string(), pkg_item_sources);
     mg.add_module(Module {
         id: pkg_id.clone(),
-        items: pkg_module_items,
+        items: pkg_module_items.into(),
         imports: vec![],
         source_paths: vec![pkg_file.clone(), aaa_file.clone()],
         doc: None,
@@ -724,7 +724,7 @@ fn check_peer_assembled_extern(divergent: bool) -> TypeCheckOutput {
     );
     mg.add_module(Module {
         id: aaa_id.clone(),
-        items: aaa_items.program.items,
+        items: aaa_items.program.items.into(),
         imports: vec![],
         source_paths: vec![aaa_file],
         doc: None,
@@ -733,7 +733,7 @@ fn check_peer_assembled_extern(divergent: bool) -> TypeCheckOutput {
 
     mg.add_module(Module {
         id: root_id.clone(),
-        items: vec![],
+        items: vec![].into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -832,7 +832,7 @@ fn divergent_same_named_peer_nominals_are_refused_as_a_redefinition() {
     mg.item_sources.insert("pkg".to_string(), item_sources);
     mg.add_module(Module {
         id: pkg_id.clone(),
-        items,
+        items: items.into(),
         imports: vec![],
         source_paths: vec![primary_file, inert_file, two_field_file, three_field_file],
         doc: None,
@@ -840,7 +840,7 @@ fn divergent_same_named_peer_nominals_are_refused_as_a_redefinition() {
     .unwrap();
     mg.add_module(Module {
         id: root_id.clone(),
-        items: vec![],
+        items: vec![].into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -895,7 +895,7 @@ fn distinctly_named_peer_declarations_assemble_without_a_redefinition() {
     mg.item_sources.insert("pkg".to_string(), item_sources);
     mg.add_module(Module {
         id: pkg_id.clone(),
-        items,
+        items: items.into(),
         imports: vec![],
         source_paths: vec![primary_file, peer_file],
         doc: None,
@@ -903,7 +903,7 @@ fn distinctly_named_peer_declarations_assemble_without_a_redefinition() {
     .unwrap();
     mg.add_module(Module {
         id: root_id.clone(),
-        items: vec![],
+        items: vec![].into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -1007,7 +1007,7 @@ fn check_import_lexical_extern(shape: &ImportLexicalShape) -> TypeCheckOutput {
             .insert(id.dotted(), vec![file.clone(); items.len()]);
         mg.add_module(Module {
             id: id.clone(),
-            items: items.clone(),
+            items: items.clone().into(),
             imports: imports
                 .into_iter()
                 .map(|(target, spec)| hew_parser::module::ModuleImport {
@@ -1050,7 +1050,7 @@ fn check_import_lexical_extern(shape: &ImportLexicalShape) -> TypeCheckOutput {
 
     mg.add_module(Module {
         id: root_id.clone(),
-        items: vec![],
+        items: vec![].into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,

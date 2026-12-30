@@ -1515,7 +1515,6 @@ fn compute() {
 }
 
 fn main() {
-    // Without an actor the platform ends the program, with no cleanup.
     let idle = spawn Idle;
     idle.ping().expect("ping");
     defer {
@@ -1549,6 +1548,79 @@ fn main() {
         let ended: Vec<_> = stdout.iter().filter(|line| *line != "1").collect();
         assert_eq!(ended, ["READY", "CLEANUP"], "O{opt_level} {work}: {stderr}");
     }
+}
+
+/// A program without actors has no runtime to stop, and its `main` still ends
+/// with its cleanup. SIGINT then ends the process, as it does with actors.
+#[test]
+fn a_signal_runs_the_cleanup_of_a_program_without_actors() {
+    require_codegen();
+    let deferred = "defer { println(\"CLEANUP\"); }";
+    let resource = "let _guard = Guard { name: \"CLEANUP\" };";
+    let spin = "var x = 1; for i in 0..1000000000000 { x = (x * 31 + i) % 1000003; } println(x);";
+    for (cleanup, work) in [
+        (deferred, "sleep(1h);"),
+        (deferred, spin),
+        (resource, "sleep(1h);"),
+    ] {
+        let source = format!(
+            r#"
+#[resource]
+type Guard {{
+    name: string;
+}}
+
+impl Guard {{
+    fn close(consume self) {{
+        println(self.name);
+    }}
+}}
+
+fn main() {{
+    {cleanup}
+    println("READY");
+    {work}
+    println("UNREACHABLE");
+}}
+"#
+        );
+        let dir = support::tempdir();
+        let binary = compile_fixture(&source, dir.path(), 0);
+        for request in [libc::SIGTERM, libc::SIGINT] {
+            let fixture = spawn_fixture(&binary);
+            wait_for_line(&fixture.lines, "READY");
+            signal(&fixture, request);
+            let (status, stdout, stderr) = finish_fixture(fixture);
+            assert_eq!(stdout, ["READY", "CLEANUP"], "{work}: {status} {stderr}");
+            assert_eq!(stderr, "", "{work}");
+            if request == libc::SIGINT {
+                assert_eq!(status.signal(), Some(libc::SIGINT), "{work}: {status}");
+            } else {
+                assert!(status.success(), "{work}: {status}");
+            }
+        }
+    }
+}
+
+/// A shell starts a background job with SIGINT ignored, and it stays ignored.
+#[test]
+fn a_program_without_actors_keeps_an_ignored_interrupt() {
+    require_codegen();
+    let dir = support::tempdir();
+    let source = "fn main() { defer { println(\"CLEANUP\"); } println(\"READY\"); sleep(1h); }";
+    let binary = compile_fixture(source, dir.path(), 0);
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "trap '' INT; exec \"$0\""])
+        .arg(&binary);
+    let fixture = spawn_command(command);
+    wait_for_line(&fixture.lines, "READY");
+    signal(&fixture, libc::SIGINT);
+    signal(&fixture, libc::SIGTERM);
+    let (status, stdout, stderr) = finish_fixture(fixture);
+    // SIGINT would have ended it by that signal.
+    assert!(status.success(), "{status}: {stderr}");
+    assert_eq!(stdout, ["READY", "CLEANUP"]);
 }
 
 /// The signal ends `main`, and not what it asked for: the turn it waits on

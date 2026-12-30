@@ -1324,6 +1324,7 @@ non-declarable = [
   "hew_native_actor_observe_poll",
   "hew_native_actor_observe_take",
   "hew_native_actor_unlink",
+  "hew_main_signals_start",
   "hew_native_runtime_finish",
   "hew_node_api_connect_string",
   "hew_node_api_id",

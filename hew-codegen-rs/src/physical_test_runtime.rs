@@ -387,6 +387,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         vec::hew_vec_try_new_with_elem_layout_capacity,
         fault::hew_fault_trap,
         exit_status::hew_process_exit_byte,
+        shutdown_signal::hew_main_signals_start,
         actor_native::hew_actor_dispatch_set_fault,
         actor_native::hew_actor_coro_state_new,
         actor_native::hew_actor_coro_finish,

@@ -7,9 +7,9 @@
 //! work remains, the request says so and what holds the program. While a
 //! program holds an `os.shutdown_signal()` stream, a signal instead delivers
 //! one `()` to every subscriber and the program decides when to stop. Its own
-//! shutdown request ends every such stream. A program that never started the
-//! actor runtime and holds no subscription keeps the platform default and
-//! ends.
+//! shutdown request ends every such stream. A program without the actor runtime
+//! reacts the same way when its `main` has cleanup to run, and otherwise keeps
+//! the platform default and ends.
 //!
 //! On Unix the handler only writes one byte to a self-pipe; a dispatcher thread
 //! reads it and feeds the subscribers' queues. Windows runs console control
@@ -93,6 +93,30 @@ pub fn install_runtime_handlers() -> Result<(), String> {
     unix::ensure_dispatcher()?;
     RUNTIME_HANDLES.store(true, Ordering::Release);
     Ok(())
+}
+
+/// Give a program that never starts the actor runtime the same reaction, when
+/// its `main` has cleanup to run: the signal ends `main`, whose deferred
+/// actions and closes run. A signal the program was started with ignored, as a
+/// shell starts a background job, stays ignored. Without a dispatcher the
+/// signal keeps the platform default.
+#[no_mangle]
+pub extern "C" fn hew_main_signals_start() {
+    #[cfg(unix)]
+    {
+        if unix::ensure_dispatcher().is_err() {
+            return;
+        }
+        INSTALL.call_once(|| {
+            let heard: Vec<c_int> = [libc::SIGTERM, libc::SIGINT]
+                .into_iter()
+                .filter(|&signal| !unix::is_ignored(signal))
+                .collect();
+            // SAFETY: the handler performs only async-signal-safe operations.
+            unsafe { unix::install_handlers(&heard) };
+        });
+    }
+    RUNTIME_HANDLES.store(true, Ordering::Release);
 }
 
 /// Parse a duration spelled as a Hew literal: digits and one of `ns`, `us`,
@@ -369,6 +393,16 @@ mod unix {
             for &signal in signals {
                 libc::sigaction(signal, &raw const action, std::ptr::null_mut());
             }
+        }
+    }
+
+    /// Whether this process ignores `signal`.
+    pub(super) fn is_ignored(signal: c_int) -> bool {
+        // SAFETY: a null action only reads the current one into a live local.
+        unsafe {
+            let mut current: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(signal, std::ptr::null(), &raw mut current) == 0
+                && current.sa_sigaction == libc::SIG_IGN
         }
     }
 

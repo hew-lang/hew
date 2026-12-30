@@ -755,6 +755,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_log_get_level", Some(Abi::Scalar("i", "")), Some(Abi::Scalar("i", ""))),
     ("hew_log_set_format", Some(Abi::Scalar("iv", "")), Some(Abi::Scalar("iv", ""))),
     ("hew_log_set_level", Some(Abi::Scalar("iv", "")), Some(Abi::Scalar("iv", ""))),
+    ("hew_main_signals_start", Some(Abi::Scalar("v", "")), None),
     ("hew_managed_visit_actor_call", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
     ("hew_managed_visit_backing", Some(Abi::Scalar("pplCi", "")), Some(Abi::Scalar("pplCi", ""))),
     ("hew_managed_visit_bytes", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),

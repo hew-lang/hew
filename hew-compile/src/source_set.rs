@@ -53,6 +53,16 @@ pub(crate) enum SourceContent {
     Prepared {
         source: Arc<str>,
         program: Arc<Program>,
+        kind: PreparedKind,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum PreparedKind {
+    Session,
+    Example {
+        syntax: Arc<hew_parser::Example>,
+        standalone: Option<PathBuf>,
     },
 }
 
@@ -361,6 +371,52 @@ impl SourceSet {
         }
     }
 
+    /// Retain a documentation example whose spans already index the authored
+    /// text. Store only the example, so every fence can share one source file.
+    pub fn insert_example(
+        &mut self,
+        path: &Path,
+        origin: &Path,
+        source: Arc<str>,
+        program: Program,
+        example: hew_parser::Example,
+    ) {
+        let kind = PreparedKind::Example {
+            syntax: Arc::new(example),
+            standalone: (path != origin).then(|| origin.to_path_buf()),
+        };
+        self.insert_syntax(path.to_path_buf(), source, program, kind);
+    }
+
+    pub(crate) fn example(&self, path: &Path) -> Option<&hew_parser::Example> {
+        // Graph paths are already resolved. Avoid probing disk for each item.
+        match self.sources.get(path)? {
+            SourceContent::Prepared {
+                kind: PreparedKind::Example { syntax, .. },
+                ..
+            } => Some(syntax),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn diagnostic_path<'a>(&'a self, path: &'a Path) -> &'a Path {
+        self.standalone_origin(path).unwrap_or(path)
+    }
+
+    pub(crate) fn standalone_origin(&self, path: &Path) -> Option<&Path> {
+        match self.content(path)? {
+            SourceContent::Prepared {
+                kind:
+                    PreparedKind::Example {
+                        standalone: Some(origin),
+                        ..
+                    },
+                ..
+            } => Some(origin),
+            _ => None,
+        }
+    }
+
     /// Retain compiler-prepared syntax with its original diagnostic source.
     /// Session declaration snapshots keep expansion hygiene and source spans;
     /// rendering and reparsing their text would discard those identities.
@@ -368,9 +424,20 @@ impl SourceSet {
         if !program.expansions.templates.is_empty() || !program.expansions.expansions.is_empty() {
             self.prepared_expansions = Arc::new(std::mem::take(&mut program.expansions));
         }
-        self.insert(path.clone(), source.clone());
+        self.insert_syntax(path, source.into(), program, PreparedKind::Session);
+    }
+
+    fn insert_syntax(
+        &mut self,
+        path: PathBuf,
+        source: Arc<str>,
+        program: Program,
+        kind: PreparedKind,
+    ) {
+        self.leave_admission();
         let content = SourceContent::Prepared {
-            source: source.into(),
+            source,
+            kind,
             program: program.into(),
         };
         if let Some(canonical) = self.filesystem.then(|| buffer_identity(&path)).flatten() {
@@ -397,9 +464,21 @@ impl SourceSet {
         if let Some(SourceContent::Prepared {
             source: retained,
             program,
+            kind,
         }) = self.content(path)
         {
             if retained.as_ref() == source {
+                if matches!(
+                    kind,
+                    PreparedKind::Example {
+                        standalone: None,
+                        ..
+                    }
+                ) {
+                    let mut parsed = hew_parser::parse(source);
+                    parsed.program.items.extend(program.items.iter().cloned());
+                    return parsed;
+                }
                 return hew_parser::ParseResult {
                     program: (**program).clone(),
                     errors: Vec::new(),

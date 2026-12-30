@@ -349,7 +349,13 @@ fn render_junit(summary: &TestSummary, invocation_root: &std::path::Path) -> Str
     let mut suites: BTreeMap<&str, Vec<&super::runner::TestResult>> = BTreeMap::new();
     for result in &summary.results {
         suites
-            .entry(result.test.file.as_str())
+            .entry(
+                result
+                    .test
+                    .doc
+                    .as_ref()
+                    .map_or(result.test.file.as_str(), |doc| doc.origin.as_str()),
+            )
             .or_default()
             .push(result);
     }
@@ -423,7 +429,13 @@ fn render_junit(summary: &TestSummary, invocation_root: &std::path::Path) -> Str
             writeln!(
                 out,
                 r#"    <testcase name="{}" classname="{}" time="{time:.3}">"#,
-                xml_escape(&result.test.name),
+                xml_escape(
+                    result
+                        .test
+                        .doc
+                        .as_ref()
+                        .map_or(&result.test.name, |doc| &doc.identity)
+                ),
                 xml_escape(&classname),
             )
             .unwrap();
@@ -573,6 +585,7 @@ mod tests {
                 test: TestCase {
                     name: "test_ok".into(),
                     file: "f.hew".into(),
+                    module_entry: None,
                     occurrence: hew_types::DeclarationOccurrence::new(
                         None,
                         &(0..0),
@@ -628,6 +641,7 @@ mod tests {
                 test: TestCase {
                     name: "test_bad".into(),
                     file: "f.hew".into(),
+                    module_entry: None,
                     occurrence: hew_types::DeclarationOccurrence::new(
                         None,
                         &(0..0),
@@ -669,6 +683,7 @@ mod tests {
                     test: TestCase {
                         name: "test_pass".into(),
                         file: "math_test.hew".into(),
+                        module_entry: None,
                         occurrence: hew_types::DeclarationOccurrence::new(
                             None,
                             &(0..0),
@@ -693,6 +708,7 @@ mod tests {
                     test: TestCase {
                         name: "test_fail".into(),
                         file: "math_test.hew".into(),
+                        module_entry: None,
                         occurrence: hew_types::DeclarationOccurrence::new(
                             None,
                             &(0..0),
@@ -717,6 +733,7 @@ mod tests {
                     test: TestCase {
                         name: "test_skip".into(),
                         file: "other_test.hew".into(),
+                        module_entry: None,
                         occurrence: hew_types::DeclarationOccurrence::new(
                             None,
                             &(0..0),

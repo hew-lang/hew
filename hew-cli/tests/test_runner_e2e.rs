@@ -119,6 +119,117 @@ fn macro_inspection_reports_imported_rule_and_expanded_syntax() {
     assert!(String::from_utf8_lossy(&absent.stderr).contains("no macro expansion"));
 }
 
+const TWICE: &str = "macro twice { ($x:expr) => expr { $x + $x } }";
+const LOGGED: &str = "macro logged {
+    #[($label:literal)] $f:fn => items {
+        $f.vis fn $f.name $f.generics ($f.params) $f.ret $f.where {
+            println($label);
+            $f.body
+        }
+    }
+}";
+
+fn macro_examples(file: &str, examples: &[String]) -> String {
+    let mut fences = String::new();
+    for code in examples {
+        writeln!(fences, "```hew\n{code}\n```").unwrap();
+    }
+    if Path::new(file).extension().is_some_and(|ext| ext == "hew") {
+        let mut doc = String::new();
+        for line in fences.lines() {
+            writeln!(doc, "/// {line}").unwrap();
+        }
+        doc.push_str("pub fn example() {}\n");
+        doc
+    } else {
+        fences
+    }
+}
+
+#[test]
+fn doc_macros_expand_in_the_selected_entry_and_its_declarations() {
+    require_codegen();
+    let examples = [
+        format!("{TWICE}\nprintln(twice!(4));\n// Output:\n// 8"),
+        format!("{TWICE}\nfn answer() -> i64 {{\n    twice!(21)\n}}\nassert(answer() == 42);"),
+        format!("{TWICE}\n#[test] fn other() {{ assert(false); }}\nfn main() {{ println(twice!(3)); }}\n// Output:\n// 6"),
+        format!("{LOGGED}\n#[logged(\"answer\")]\nfn answer() -> i64 {{ return 42; }}"),
+        format!("{LOGGED}\n#[logged(\"entered\")]\nfn main() {{\n    println(42);\n}}\n// Output:\n// entered\n// 42"),
+    ];
+    let dir = support::tempdir();
+    for file in ["guide.md", "sample.hew"] {
+        write_file(dir.path(), file, &macro_examples(file, &examples));
+    }
+    let output = run_hew_in(
+        dir.path(),
+        &["test", "--doc", ".", "--format", "json", "-j", "2"],
+    );
+    let report = support::describe_output(&output);
+    assert!(output.status.success(), "{report}");
+    assert!(report.contains("\"passed\":10"), "{report}");
+}
+
+#[test]
+fn doc_macro_errors_name_the_authored_line() {
+    require_codegen();
+    let examples = [
+        format!("{TWICE}\nprintln(twice!());"),
+        format!("{TWICE}\nfn answer() -> i64 {{\n    twice!()\n}}"),
+        format!("{TWICE}\nfn main() {{\n    println(twice!());\n}}"),
+        format!("{LOGGED}\n#[logged()]\nfn answer() {{}}"),
+        format!("{LOGGED}\n#[logged()]\nfn main() {{}}"),
+    ];
+    let dir = support::tempdir();
+    for file in ["guide.md", "sample.hew"] {
+        let source = macro_examples(file, &examples);
+        write_file(dir.path(), file, &source);
+        let output = run_hew_in(
+            dir.path(),
+            &["test", "--doc", file, "--format", "json", "-j", "2"],
+        );
+        let report = support::describe_output(&output);
+        assert!(!output.status.success(), "{report}");
+        assert!(report.contains("\"failed\":5"), "{report}");
+        for (index, line) in source.lines().enumerate() {
+            if line.contains("twice!()") || line.contains("#[logged()]") {
+                assert!(
+                    report.contains(&format!("{file}:{}:", index + 1)),
+                    "{report}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn doc_macro_compile_fail_keeps_its_entry_until_expansion_reports_the_error() {
+    require_codegen();
+    // Exercise the diagnostic page's compile_fail program as a runnable
+    // example so the runner has to discover it and report its failure.
+    let page = include_str!("../../docs/diagnostics/E_MACRO_BAD_PROJECTION.md");
+    let (_, example) = page.split_once("```hew,compile_fail\n").unwrap();
+    let (code, _) = example.split_once("```").unwrap();
+    let dir = support::tempdir();
+    write_file(
+        dir.path(),
+        "guide.md",
+        &format!("More text\n\n```hew\n{code}```\n"),
+    );
+    let output = run_hew_in(
+        dir.path(),
+        &["test", "--doc", "guide.md", "--format", "json"],
+    );
+    let report = support::describe_output(&output);
+    assert!(!output.status.success(), "{report}");
+    for detail in [
+        "guide.md::doc(module)#1",
+        "E_MACRO_BAD_PROJECTION",
+        "guide.md:7:",
+    ] {
+        assert!(report.contains(detail), "{report}");
+    }
+}
+
 #[test]
 fn doc_output_mismatch_names_the_fence() {
     require_codegen();
@@ -1526,5 +1637,206 @@ fn empty_rerun_emits_one_json_summary() {
                 "event": "run_finished", "passed": 0, "failed": 0, "ignored": 0
             })
         );
+    }
+}
+
+#[test]
+fn module_tests_share_private_items_and_keep_their_files() {
+    require_codegen();
+    let directory = support::tempdir();
+    let root = directory.path().join("sample workspace");
+    write_file(
+        &root,
+        "hew.toml",
+        "[workspace]\nmembers = [\"app\", \"util\"]\n",
+    );
+    for name in ["app", "util"] {
+        write_file(
+            &root,
+            &format!("{name}/hew.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+        );
+    }
+    write_file(
+        &root,
+        "util/util.hew",
+        "#[test] fn independent() { assert(true); }\n",
+    );
+    write_file(
+        &root,
+        "app/app.hew",
+        "import app.parts.depot;\n#[test] fn library() { assert(depot.total(2) == 7); }\n",
+    );
+    write_file(&root, "app/parts/depot/depot.hew",
+        "/// ```hew\n/// assert(base(3) == 9);\n/// ```\npub fn total(n: i64) -> i64 { base(n) + 1 }\n#[test] fn direct() { assert(base(2) == 6); }\n");
+    write_file(&root, "app/parts/depot/rates.hew",
+        "type Rate { n: i64; }\nactor Scale { receive fn triple(n: i64) -> i64 { base(n) } }\nfn base(n: i64) -> i64 { n * 3 }\n");
+    write_file(&root, "app/parts/depot/order.hew",
+        "#[test] fn order() {\n    let rate = Rate { n: 4 };\n    let scale = spawn Scale;\n    assert(scale.triple(rate.n).expect(\"reply\") == 12);\n}\n");
+    write_file(
+        &root,
+        "app/parts/depot/public_test.hew",
+        "#[test] fn companion() { assert(total(1) == 4); }\n",
+    );
+    let run = |args: &[&str]| {
+        let output = run_hew_in(&root, args);
+        support::assert_success(&output, "module tests");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let report = run(&[
+        "test",
+        "--workspace",
+        "--coverage",
+        "--doc",
+        "--format",
+        "junit",
+    ]);
+    for (file, name) in [
+        ("app/app.hew", "library"),
+        ("app/parts/depot/depot.hew", "direct"),
+        ("app/parts/depot/order.hew", "order"),
+        ("app/parts/depot/public_test.hew", "companion"),
+        ("util/util.hew", "independent"),
+    ] {
+        assert!(
+            report.contains(&format!(r#"name="{name}" classname="{file}""#)),
+            "{report}"
+        );
+    }
+    assert!(
+        report.contains("app/parts/depot/depot.hew::doc(total)#1"),
+        "{report}"
+    );
+    let lcov = std::fs::read_to_string(root.join(".hew/coverage/lcov.info"))
+        .unwrap()
+        .replace('\\', "/");
+    for (file, line) in [("rates.hew", 3), ("order.hew", 4), ("depot.hew", 2)] {
+        let record = lcov
+            .split("end_of_record")
+            .find(|r| r.contains(&format!("/depot/{file}\n")))
+            .expect("coverage for the declaring file");
+        assert!(
+            record.lines().any(|row| row
+                .strip_prefix(&format!("DA:{line},"))
+                .is_some_and(|hits| hits.parse::<u64>().unwrap() > 0)),
+            "{lcov}"
+        );
+    }
+    let selected = run(&["test", "app/parts/depot/order.hew", "--jobs", "1"]);
+    assert!(has_test_line(&selected, "order", "ok"), "{selected}");
+    assert!(!selected.contains("::direct"), "{selected}");
+}
+
+#[test]
+fn module_tests_at_equal_spans_dispatch_and_rerun_by_file() {
+    require_codegen();
+    let dir = support::tempdir();
+    let root = dir.path();
+    write_file(
+        root,
+        "hew.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    );
+    write_file(
+        root,
+        "pair/pair.hew",
+        "#[test] fn left() { assert(1 == 1); }\n",
+    );
+    write_file(
+        root,
+        "pair/other.hew",
+        "#[test] fn peer() { assert(1 == 2); }\n",
+    );
+    let list = |args: &[&str]| {
+        let output = run_hew_in(root, args);
+        support::assert_success(&output, "list tests");
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let tests = list(&["test", "--list"]);
+    assert_eq!(tests, ["pair/other.hew::peer", "pair/pair.hew::left"]);
+    let mut shards = Vec::new();
+    for shard in ["hash:1/2", "hash:2/2"] {
+        shards.extend(list(&[
+            "test",
+            "--list",
+            "--partition",
+            shard,
+            "--allow-empty",
+        ]));
+    }
+    shards.sort();
+    assert_eq!(shards, tests);
+    let filtered = run_hew_in(root, &["test", "pair", "--filter", "left"]);
+    support::assert_success(&filtered, "select the passing peer");
+    let both = run_hew_in(root, &["test", "pair"]);
+    let report = support::describe_output(&both);
+    assert!(
+        !both.status.success() && has_test_line(&report, "left", "ok"),
+        "{report}"
+    );
+    assert!(
+        has_test_line(&report, "peer", "FAIL") && report.contains("other.hew:1:"),
+        "{report}"
+    );
+    let rerun = run_hew_in(root, &["test", "--rerun-failed"]);
+    let report = support::describe_output(&rerun);
+    assert!(
+        !rerun.status.success() && has_test_line(&report, "peer", "FAIL"),
+        "{report}"
+    );
+    assert!(!report.contains("::left"), "{report}");
+}
+
+#[test]
+fn module_test_name_collisions_report_both_declarations() {
+    require_codegen();
+    let output = run_suite(
+        &[
+            (
+                "hew.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+            ),
+            ("pair/pair.hew", "#[test] fn same() {}\n"),
+            ("pair/peer.hew", "\n\n#[test] fn same() {}\n"),
+        ],
+        &[],
+    );
+    let report = support::describe_output(&output);
+    assert!(!output.status.success(), "{report}");
+    for detail in ["E_DUPLICATE_DEFINITION", "pair.hew:1:", "peer.hew:3:"] {
+        assert!(report.contains(detail), "{report}");
+    }
+    assert!(!report.contains("E_TEST_SIGNATURE"), "{report}");
+}
+
+#[test]
+fn module_doc_failure_reruns_at_the_authored_line() {
+    require_codegen();
+    let dir = support::tempdir();
+    let root = dir.path();
+    write_file(
+        root,
+        "hew.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    );
+    write_file(root, "pair/pair.hew", "fn hidden() -> i64 { 2 }\n");
+    write_file(
+        root,
+        "pair/example.hew",
+        "/// Example\n/// ```hew\n/// assert(hidden() == 1);\n/// ```\npub fn sample() {}\n",
+    );
+    for flag in ["--doc", "--rerun-failed"] {
+        let output = run_hew_in(root, &["test", flag, "--format", "junit"]);
+        let report = support::describe_output(&output);
+        assert!(!output.status.success(), "{report}");
+        assert!(
+            report.contains("pair/example.hew::doc(sample)#1"),
+            "{report}"
+        );
+        assert!(report.contains("example.hew:3:"), "{report}");
     }
 }

@@ -52,7 +52,7 @@ pub use module_loader::{
 pub use pipeline::{
     check_file, check_file_with_state, check_program, parse_source, run_document_frontend,
     run_file_frontend_to_expansion, run_file_frontend_to_typecheck, run_program_frontend,
-    run_program_frontend_to_typecheck, run_source_frontend, typecheck_program,
+    run_program_frontend_to_typecheck, run_source_frontend, test_module, typecheck_program,
     DocumentFrontendState, FileFrontendState, ProgramFrontendState, SourceAnalysisBatch,
     TypeCheckResult,
 };

@@ -915,52 +915,18 @@ impl Checker {
         span: &Span,
     ) {
         if let Some(field) = self.crash_hook_consumed_fields.get(&binding).cloned() {
-            self.report_crash_hook_read(&field, None, span);
+            self.report_crash_hook_read(&field, span);
         }
     }
 
-    /// A method the hook calls works on every field it names, so the same
-    /// rule covers those.
-    pub(in crate::check) fn reject_crash_hook_method_reads(
-        &mut self,
-        method: crate::DefId,
-        span: &Span,
-    ) {
-        let Some(named) = self.actor_method_named_fields(method) else {
-            return;
-        };
-        let mut read: Vec<_> = self
-            .crash_hook_consumed_fields
-            .iter()
-            .filter_map(|(binding, name)| {
-                let (_, index) = self.actor_field_binding_ids.get(binding)?;
-                named.contains(index).then(|| (*index, name.clone()))
-            })
-            .collect();
-        read.sort_unstable();
-        let method = self.defs.name(method).to_string();
-        for (_, field) in read {
-            self.report_crash_hook_read(&field, Some(&method), span);
-        }
-    }
-
-    fn report_crash_hook_read(&mut self, field: &str, method: Option<&str>, span: &Span) {
+    fn report_crash_hook_read(&mut self, field: &str, span: &Span) {
         let (consumer, consumed_at) = self.actor_consumed_state[field].clone();
-        let read = method.map_or_else(
-            || format!("reads actor state `{field}`, which `{consumer}` consumes"),
-            |method| {
-                format!(
-                    "calls `{method}`, which uses actor state `{field}`; \
-                     `{consumer}` consumes `{field}`"
-                )
-            },
-        );
         let mut error = TypeError::new(
             TypeErrorKind::UseAfterConsume,
             span.clone(),
             format!(
-                "`#[on(crash)]` hook {read}, and a crash before `{consumer}` stores its \
-                 replacement leaves `{field}` empty"
+                "`#[on(crash)]` hook reads actor state `{field}`, which `{consumer}` consumes, \
+                 and a crash before `{consumer}` stores its replacement leaves `{field}` empty"
             ),
         )
         .with_note(consumed_at, format!("`{consumer}` consumes `{field}` here"))

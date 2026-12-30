@@ -377,12 +377,12 @@ impl Builder<'_, '_> {
         self.drain_exit_at(0, &preserved, return_site)?;
         // A seat the body owes back cannot be returned unsettled; a local's
         // storage has ended.
-        if let Some(&seat) = self
-            .seats
-            .unsettled
-            .keys()
-            .find(|&&place| self.is_seat(place))
-        {
+        if let Some(&seat) = self.seats.unsettled.keys().find(|&&place| {
+            self.is_seat(place)
+                && !self
+                    .state_field(place)
+                    .is_some_and(|field| self.crashed_without(field))
+        }) {
             return Err(self.unsettled_error(seat, UnsettledUse::Return));
         }
         if let Some(seat) = self.seats.maybe_empty.iter().copied().find(|&place| {
@@ -556,6 +556,18 @@ impl Builder<'_, '_> {
                     refill_hint(name.as_deref())
                 ),
                 self.failing_step.clone(),
+            )
+        } else if self
+            .state_field(place)
+            .is_some_and(|field| self.crashed_without(field))
+        {
+            (
+                format!(
+                    "{spelled} may be empty in this `#[on(crash)]` hook: a turn can fail after it \
+                     moves {spelled} out. Assign it first, or hold it as an `Option` and move it \
+                     out with `take()`"
+                ),
+                None,
             )
         } else if let Some(shared) = ty.shared_object_alternative() {
             (

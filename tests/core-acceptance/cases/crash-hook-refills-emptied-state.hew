@@ -62,12 +62,71 @@ actor Quiet {
     }
 }
 
+// Only the hook calls `swap`, so the field is full when the hook starts.
+actor Swapper {
+    var seat: Seat = Seat { number: 20 };
+
+    fn swap() {
+        let next = Seat { number: 21 };
+        let old = seat;
+        seat = next;
+        take(old);
+    }
+
+    receive fn run() {
+        panic("full");
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        swap();
+        CrashAction.GiveUp
+    }
+}
+
+// The hook assigns the field before it calls a method that reads it, and a
+// deferred action assigns it inside a scope whose failure is handled.
+actor Careful {
+    var seat: Seat = Seat { number: 30 };
+
+    fn number() -> i64 {
+        seat.number
+    }
+
+    receive fn run() {
+        take(seat);
+        panic("empty");
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        scope {
+            defer {
+                seat = Seat { number: 31 };
+            }
+        } handle e {
+            println("not reached");
+        };
+        seat = Seat { number: 32 };
+        println(f"number {number()}");
+        CrashAction.GiveUp
+    }
+}
+
 supervisor Desk {
     child booth: Booth;
 }
 
 supervisor Corner {
     child quiet: Quiet;
+}
+
+supervisor Hall {
+    child swapper: Swapper;
+}
+
+supervisor Porch {
+    child careful: Careful;
 }
 
 fn main() {
@@ -83,4 +142,14 @@ fn main() {
     stop(corner);
     stopped(corner);
     println(f"ran {ran}");
+    let hall = spawn Hall;
+    let swapped = hall.swapper.run().is_ok();
+    stop(hall);
+    stopped(hall);
+    println(f"ran {swapped}");
+    let porch = spawn Porch;
+    let refilled = porch.careful.run().is_ok();
+    stop(porch);
+    stopped(porch);
+    println(f"ran {refilled}");
 }

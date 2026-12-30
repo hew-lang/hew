@@ -25,5 +25,15 @@ close 10
 note leaving
 quiet
 ran false
+take 20
+close 20
+close 21
+ran false
+take 30
+close 30
+close 31
+number 32
+close 32
+ran false
 """
 exit = 0

@@ -631,6 +631,14 @@ impl Checker {
     fn mismatch_help(&self, expected: &Ty, actual: &Ty) -> Option<String> {
         let expected = self.subst.resolve(expected);
         let actual = self.subst.resolve(actual);
+        if let Ty::Task(result) = &actual {
+            if **result == expected {
+                return Some(format!(
+                    "use `await` on the task to get its `{}` result",
+                    result.user_facing()
+                ));
+            }
+        }
         if let Some((ok, error)) = actual.as_result() {
             let missing_request = matches!(
                 expected.as_result(),

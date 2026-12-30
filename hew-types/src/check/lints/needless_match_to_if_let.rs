@@ -39,13 +39,14 @@ pub(super) fn check(ctx: &LintCtx, levels: &LintLevels, body: &Block, out: &mut 
         hits: Vec::new(),
     };
     super::walk_body(body, &mut visitor);
-    for (span, binding) in visitor.hits {
-        ctx.warn(
+    for (span, binding, fix) in visitor.hits {
+        ctx.emit(
             levels,
             LintId::NeedlessMatchToIfLet,
             &span,
             "this two-arm `match` on `Option` is an `if let`".to_string(),
             format!("rewrite as `if let .Some({binding}) = … {{ … }}`"),
+            fix,
             out,
         );
     }
@@ -53,13 +54,33 @@ pub(super) fn check(ctx: &LintCtx, levels: &LintLevels, body: &Block, out: &mut 
 
 struct NeedlessMatch<'a> {
     ctx: &'a LintCtx<'a>,
-    hits: Vec<(Span, String)>,
+    hits: Vec<(Span, String, Option<hew_parser::diagnostic::DiagnosticFix>)>,
 }
 
 impl NeedlessMatch<'_> {
     fn consider(&mut self, scrutinee_span: &Span, arms: &[MatchArm], report_span: &Span) {
         if let Some(binding) = needless_binding(self.ctx, scrutinee_span, arms) {
-            self.hits.push((report_span.clone(), binding));
+            let fix = self.ctx.source.and_then(|source| {
+                let arm = arms
+                    .iter()
+                    .find(|arm| some_payload(&arm.pattern.0).is_some())?;
+                let body = source.get(arm.body.1.clone())?;
+                let suffix = if matches!(arm.body.0, Expr::Block(_)) {
+                    format!(") {body}")
+                } else {
+                    format!(") {{ {body} }}")
+                };
+                super::edits::around(
+                    source,
+                    report_span,
+                    scrutinee_span,
+                    "match",
+                    &format!("if let .Some({binding}) = ("),
+                    &suffix,
+                    "Use if let",
+                )
+            });
+            self.hits.push((report_span.clone(), binding, fix));
         }
     }
 }

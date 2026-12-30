@@ -37,6 +37,7 @@ use hew_parser::ast::{
 use crate::builtin_type::BuiltinType;
 use crate::error::TypeError;
 use crate::ty::Ty;
+use hew_parser::diagnostic::{Applicability, DiagnosticFix, TextEdit};
 
 use super::{LintCtx, LintId, LintLevels};
 
@@ -317,6 +318,7 @@ fn try_flag(
         coll: coll.name.as_str(),
         ok: true,
         accesses: 0,
+        indexed: Vec::new(),
     };
     scan.block(body);
     if !scan.ok || scan.accesses == 0 {
@@ -324,12 +326,22 @@ fn try_flag(
     }
 
     let elem = suggested_elem_name(coll.name.as_str());
-    ctx.warn(
+    let fix = ctx.source.and_then(|source| {
+        let ty = vec_element_type(&coll_ty)?;
+        // Iterating a scalar cannot change its ownership. A get() call
+        // yields an Option and must never be replaced with a bare element.
+        if !(ty.is_numeric() || matches!(ty, Ty::Bool | Ty::Char)) {
+            return None;
+        }
+        scan.fix(source, &iterable.1)
+    });
+    ctx.emit(
         levels,
         LintId::NeedlessRangeLoop,
         &(pattern.1.start..iterable.1.end),
         format!("the loop variable `{idx}` is only used to index `{coll}`"),
         format!("iterate the collection directly: `for {elem} in {coll} {{ … }}`"),
+        fix,
         out,
     );
 }
@@ -385,9 +397,42 @@ struct BodyScan<'a> {
     coll: &'a str,
     ok: bool,
     accesses: usize,
+    indexed: Vec<hew_parser::ast::Span>,
 }
 
 impl BodyScan<'_> {
+    /// Reuse the existing binder so no new name can capture a body reference.
+    fn fix(&self, source: &str, iterable: &hew_parser::ast::Span) -> Option<DiagnosticFix> {
+        let range = source.get(iterable.clone())?;
+        if self.indexed.len() != self.accesses || range.contains("//") || range.contains("/*") {
+            return None;
+        }
+        let mut fix = DiagnosticFix::replace(
+            "Iterate over the values",
+            iterable.clone(),
+            self.coll,
+            Applicability::MachineApplicable,
+        );
+        for span in &self.indexed {
+            let access = source.get(span.clone())?;
+            let inside = access
+                .strip_prefix(self.coll)?
+                .trim_start()
+                .strip_prefix('[')?
+                .trim();
+            if inside != self.idx || span.start < iterable.end {
+                return None;
+            }
+            let tail = source.get(span.end..)?;
+            let rest = tail.trim_start().strip_prefix(']')?;
+            fix.edits.push(TextEdit {
+                span: (span.start..source.len() - rest.len()).into(),
+                new_text: self.idx.to_owned(),
+            });
+        }
+        Some(fix)
+    }
+
     fn block(&mut self, block: &Block) {
         for (stmt, _) in &block.stmts {
             self.stmt(stmt);
@@ -560,6 +605,9 @@ impl BodyScan<'_> {
         // The two permitted shapes consume both `coll` and `i`; count the
         // access and stop descending so the inner identifiers are not flagged.
         if self.is_allowed_access(expr) {
+            if let Expr::Index { object, index } = expr {
+                self.indexed.push(object.1.start..index.1.end);
+            }
             self.accesses += 1;
             return;
         }

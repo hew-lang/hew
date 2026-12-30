@@ -1,0 +1,24 @@
+[[case]]
+id = "loop-captured-vec"
+intent = "A closure looping over an unwritten captured vector lends each element in place without retaining element fields, while preserving visible Clone, Rc counts, snapshots on mutation, and kept copies."
+source = "cases/loop-captured-vec.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.env]
+HEW_OBSERVE = "hot"
+
+[case.expected]
+stdout = """direct=186 1 0
+field=51 1 0
+param=186 1 0
+scaled=300 1 0
+drain=part 0;part 1;part 2;1:new
+kept=102:2
+clone 1
+clone 2
+tracked=203
+shared=2
+"""
+exit = 0

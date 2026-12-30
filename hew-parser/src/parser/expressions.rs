@@ -752,6 +752,9 @@ impl Parser<'_> {
                 );
                 continue;
             }
+            if self.recover_missing_operand() {
+                break;
+            }
             let rhs = self.parse_expr_bp(rbp)?;
             let end = self.last_token_end;
             let step = BinaryStep {
@@ -795,7 +798,7 @@ impl Parser<'_> {
         let start = token_span.start;
 
         let Some(token) = self.peek() else {
-            self.error_unexpected_eof("expression");
+            self.error_expected_expression();
             return None;
         };
         let expr = match token {
@@ -828,6 +831,21 @@ impl Parser<'_> {
                 );
                 self.advance();
                 return self.parse_primary();
+            }
+            // The variant's name is still being typed. An empty one stands for
+            // it, so the types around it are checked.
+            Token::Dot if self.dot_awaits_variant() => {
+                self.advance();
+                self.error_at(
+                    "expected a variant name after `.`".to_string(),
+                    token_span.clone(),
+                );
+                self.unfinished_expr = Some(self.pos);
+                Expr::ContextVariant(ContextVariantExpr {
+                    name: Ident::new(""),
+                    name_span: token_span.end..token_span.end,
+                    record: None,
+                })
             }
             Token::Dot if self.peek_at(self.pos + 1).is_some_and(Self::is_ident_token) => {
                 self.advance();
@@ -1777,11 +1795,7 @@ impl Parser<'_> {
                 Expr::Ident(ident)
             }
             _ => {
-                let found = match self.peek() {
-                    Some(tok) => format!("{tok}"),
-                    None => "end of file".to_string(),
-                };
-                self.error_missing_expression(found);
+                self.error_expected_expression();
                 return None;
             }
         };
@@ -2539,6 +2553,43 @@ impl Parser<'_> {
             self.unfinished_expr = Some(self.pos);
         }
         Some(args)
+    }
+
+    fn error_expected_expression(&mut self) {
+        match self.peek().map(|token| format!("{token}")) {
+            Some(found) => self.error_missing_expression(found),
+            None => self.error_unexpected_eof("expression"),
+        }
+    }
+
+    /// Whether the current `.` starts a variant that has no name yet.
+    fn dot_awaits_variant(&self) -> bool {
+        self.peek() == Some(&Token::Dot)
+            && match self.tokens.get(self.pos + 1) {
+                None
+                | Some((
+                    Token::Semicolon
+                    | Token::RightBrace
+                    | Token::RightParen
+                    | Token::RightBracket
+                    | Token::Comma,
+                    _,
+                )) => true,
+                Some((Token::LeftBrace, _)) if self.no_struct_literal() => true,
+                Some((_, next)) => self.on_a_later_line(self.peek_span().end, next.start),
+            }
+    }
+
+    /// After an operator, whether the statement ends before the right operand.
+    /// That is reported here and the left operand stands, so the statement
+    /// still declares what it names.
+    fn recover_missing_operand(&mut self) -> bool {
+        if self.peek_fragment().is_some() || !self.peek_ends_statement() {
+            return false;
+        }
+        self.error_expected_expression();
+        self.unfinished_expr = Some(self.pos);
+        true
     }
 
     /// Whether the current token ends the statement or block around an

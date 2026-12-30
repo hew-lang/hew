@@ -2320,13 +2320,12 @@ impl<'m> Walker<'m> {
                 }
             }
         };
-        // A refused reply is located at the value the handler returns, not at
-        // the closing brace where a debugger stops.
         let debug = &self.module.debug;
-        let returned = matches!(terminator, SemTerminator::Return { .. })
-            .then(|| debug.returned_site(provenance))
-            .flatten();
-        let site = returned.or_else(|| debug.site(provenance));
+        let site = match terminator {
+            // A refused reply is located at the value, not the closing brace.
+            SemTerminator::Return { .. } => debug.returned_site(provenance),
+            _ => debug.site(provenance),
+        };
         Ok(wire::TermV1 {
             source_site: site.and_then(|site| self.intern_site(site)),
             kind,

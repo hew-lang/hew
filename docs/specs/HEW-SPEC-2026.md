@@ -4147,6 +4147,8 @@ completed and empty on the path that failed, so a later action that uses it
 is refused, a read through one of the actor's own methods included. A
 `scope ... handle` that recovers a failure that struck while the value was
 moved out leaves it unsettled the same way for the code after the scope.
+A call to one of the actor's own methods counts as that failure when the
+method, or one it calls, can fail with the field moved out.
 Preparing the refill value before the move keeps each step between the move
 and the refill from failing. Assigning an unsettled value refills it on
 every path.
@@ -10296,8 +10298,11 @@ A handler that consumes a state field leaves that field empty until it stores
 a replacement, and a crash in between leaves it empty for the hook. An
 `#[on(crash)]` hook therefore may not read a state field that any handler,
 method or hook of the actor consumes; the compiler reports the read and names
-the consuming handler. A field the hook must inspect is held as an `Option`
-and moved out with `take()`, which leaves `None` in the field rather than
+the consuming handler. It also may not call a method that uses a field a
+failed turn can have left empty, unless it assigned that field first. The hook
+may assign such a field: the assignment releases the old value only where one
+is present. A field the hook must inspect is held as an `Option` and moved out
+with `take()`, which leaves `None` in the field rather than
 consuming it. The crashing incarnation's cleanup releases only the fields that
 are still initialized.
 

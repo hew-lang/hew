@@ -96,16 +96,14 @@ jobs:
   # Generated-code and runtime ownership cases share the instrumented build.
   # The explicit safety integrations below exercise the C and host-client edges.
   # ─────────────────────────────────────────────────────────────────────────
-  # On the hosted runners the slowest partition completes about 340 of its
-  # 570 O0/O2 executions in 70 minutes, after toolchain and compiler setup.
   core-safety:
-    name: Core safety (generated code and runtime, ${{ matrix.shard }}/6)
+    name: Core safety (generated code and runtime, ${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/llvm-version
@@ -138,7 +136,7 @@ jobs:
       - name: Run native ownership safety cases
         env:
           SANITIZER_RUST_TARGET: x86_64-unknown-linux-gnu
-        run: make core-safety CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/6"
+        run: make core-safety CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/3"
 
   runtime-stress:
     name: Runtime race stress (${{ matrix.shard }}/4)
@@ -177,15 +175,15 @@ jobs:
           key: core-safety-stress-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: core-safety-stress-${{ runner.os }}-
 
-      # Supervisor, actor, link and monitor cases, each run ten times with
+      # Supervisor, actor, link and monitor cases, each run 40 times with
       # twice as many jobs as cores: a restart or shutdown race that hangs
-      # one run in twenty shows up here before it shows up in a single pass.
+      # one run in fifty shows up here before it shows up in a single pass.
       # This runtime alone is built with the stall dump, so a run that stalls
       # shows what each supervisor held.
       - name: Repeat runtime cases under ASan/LSan
         env:
           SANITIZER_RUST_TARGET: x86_64-unknown-linux-gnu
-        run: make core-safety-stress STRESS_REPEAT=10 HOST_BUILD_ARGS="--features hew-runtime/stall-dump" CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/4"
+        run: make core-safety-stress STRESS_REPEAT=40 HOST_BUILD_ARGS="--features hew-runtime/stall-dump" CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/4"
 
       - name: Check the stall dump
         if: matrix.shard == 0

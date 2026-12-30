@@ -152,15 +152,18 @@ pub fn cmd_explain(args: &crate::args::ExplainArgs) {
     }
 }
 
+fn explicit_error_code(trimmed: &str) -> bool {
+    trimmed.contains('[')
+        || trimmed
+            .get(..2)
+            .is_some_and(|start| start.eq_ignore_ascii_case("e_"))
+}
+
 /// Everything that `query` names. An exact name beats the same name in another
 /// letter case, and a short library name can match several declarations.
 fn lookup(query: &str) -> Vec<Topic> {
     let trimmed = query.trim();
-    if trimmed.contains('[')
-        || trimmed
-            .get(..2)
-            .is_some_and(|start| start.eq_ignore_ascii_case("e_"))
-    {
+    if explicit_error_code(trimmed) {
         return error_pages::find(trimmed)
             .map(Topic::Error)
             .into_iter()
@@ -235,39 +238,62 @@ fn explain(query: &str, json: bool) {
     }
 }
 
-fn not_found(query: &str) -> ! {
-    let mut suggestions: Vec<String> = error_pages::similar(query)
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-    if !error_pages::normalize(query).eq_ignore_ascii_case(query.trim()) {
-        let wanted = query.trim().to_ascii_lowercase();
-        // Compare as many trailing segments as were written.
-        let segments = wanted.split('.').count();
-        let allowed = 1 + wanted.len() / 5;
-        let mut close: Vec<(usize, String)> = everything()
-            .into_iter()
-            .filter(|topic| !matches!(topic, Topic::Error(_)))
-            .map(|topic| {
-                let name = topic.name().to_string();
-                let parts: Vec<&str> = name.split('.').collect();
-                let tail = parts[parts.len().saturating_sub(segments)..].join(".");
-                let distance = error_pages::edit_distance(&wanted, &tail.to_ascii_lowercase());
-                (distance, name)
-            })
-            .filter(|(distance, _)| *distance <= allowed)
-            .collect();
-        close.sort();
-        if let Some(&(nearest, _)) = close.first() {
-            close.retain(|(distance, _)| *distance == nearest);
-        }
-        suggestions = close
-            .into_iter()
-            .map(|(_, name)| name)
-            .chain(suggestions)
-            .take(5)
-            .collect();
+fn suggestions(query: &str) -> Vec<String> {
+    let query = query.trim();
+    let codes = || error_pages::similar(query).into_iter().map(str::to_owned);
+    if explicit_error_code(query) {
+        return codes().collect();
     }
+
+    // A whole leading word of a lint name is stronger evidence than one
+    // word shared with an error. Accept the spellings lookup accepts.
+    let wanted = query
+        .replace("::", ".")
+        .replace('-', "_")
+        .to_ascii_lowercase();
+    let prefix = format!("{wanted}_");
+    let lints: Vec<_> = LintId::ALL
+        .iter()
+        .map(|lint| lint.as_str())
+        .filter(|name| name.starts_with(&prefix))
+        .take(5)
+        .map(str::to_owned)
+        .collect();
+    if !lints.is_empty() {
+        return lints;
+    }
+
+    // Compare as many trailing segments as were written.
+    let segments = wanted.split('.').count();
+    let allowed = 1 + wanted.len() / 5;
+    let mut close: Vec<(usize, String)> = everything()
+        .into_iter()
+        .filter(|topic| !matches!(topic, Topic::Error(_)))
+        .map(|topic| {
+            let name = topic.name().to_string();
+            let parts: Vec<&str> = name.split('.').collect();
+            let tail = parts[parts.len().saturating_sub(segments)..].join(".");
+            let distance = error_pages::edit_distance(&wanted, &tail.to_ascii_lowercase());
+            (distance, name)
+        })
+        .filter(|(distance, _)| *distance <= allowed)
+        .collect();
+    close.sort();
+    if let Some(&(nearest, _)) = close.first() {
+        close.retain(|(distance, _)| *distance == nearest);
+    }
+    // A qualified library name cannot be a bare error code.
+    let fallback = (!wanted.contains('.')).then(codes).into_iter().flatten();
+    close
+        .into_iter()
+        .map(|(_, name)| name)
+        .chain(fallback)
+        .take(5)
+        .collect()
+}
+
+fn not_found(query: &str) -> ! {
+    let suggestions = suggestions(query);
     let search = format!(
         "search every topic with `hew explain --search {}`",
         query.trim()
@@ -343,8 +369,22 @@ fn search(text: &str, json: bool) {
 fn rank(topic: &Topic, words: &[String]) -> Option<usize> {
     let name = topic.name().to_ascii_lowercase();
     let last = name.rsplit('.').next().unwrap_or(&name);
-    let holds = |text: &str| words.iter().all(|word| text.contains(word.as_str()));
-    if words.iter().any(|word| last == word) && holds(&name) {
+    // The alias applies to the name only. Keep hyphens in search terms
+    // such as "two-arm" that can occur in a lint's description.
+    let alias = matches!(topic, Topic::Lint(_)).then(|| name.replace('_', "-"));
+    let holds = |text: &str| {
+        words.iter().all(|word| {
+            text.contains(word.as_str())
+                || alias
+                    .as_ref()
+                    .is_some_and(|alt| alt.contains(word.as_str()))
+        })
+    };
+    if words
+        .iter()
+        .any(|word| last == word || alias.as_ref() == Some(word))
+        && holds(&name)
+    {
         return Some(0);
     }
     if holds(last) {
@@ -593,6 +633,33 @@ mod tests {
         );
         assert_eq!(names("own_use_after_move"), ["error E_OWN_USE_AFTER_MOVE"]);
         assert!(names("no_such_name_at_all").is_empty());
+    }
+
+    #[test]
+    fn partial_lint_names_suggest_the_matching_lints() {
+        for query in ["len_zero", "len-zero"] {
+            assert_eq!(suggestions(query), ["len_zero_comparison"]);
+        }
+        assert!(rank(
+            &Topic::Lint(LintId::LenZeroComparison),
+            &["len-zero".into()]
+        )
+        .is_some());
+        assert!(rank(
+            &Topic::Lint(LintId::NeedlessMatchToIfLet),
+            &["two-arm".into()]
+        )
+        .is_some());
+        assert!(suggestions("HashMap.is_empty")
+            .iter()
+            .all(|name| !name.starts_with("E_")));
+        let matches = suggestions("needless");
+        assert!(matches.iter().any(|name| name == "needless_bool"));
+        assert!(matches.iter().any(|name| name == "needless_range_loop"));
+        assert_eq!(
+            suggestions("error[E_DIVISION_BY_ZER]")[0],
+            "E_DIVISION_BY_ZERO"
+        );
     }
 
     #[test]

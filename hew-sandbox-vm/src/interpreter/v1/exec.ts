@@ -8258,7 +8258,7 @@ class ExecutorV1 {
           ]);
         // Admission borrows the sender's budget. Once admitted, a one-way
         // message has no request expiry and owns its fields until dispatch.
-        const deadline = this.requestDeadline(act);
+        const deadline = this.sendDeadline(act);
         let removeTimer: (() => void) | undefined;
         let wake: ((complete: () => void) => void) | null = null;
         let withdrawn = false;
@@ -8754,6 +8754,14 @@ class ExecutorV1 {
     return undefined;
   }
 
+  /// The deadline of a request `act` sends. A deferred region runs to its end
+  /// after its function's deadline, so what it sends has none.
+  private sendDeadline(act: Activation): number | undefined {
+    return this.pollsSuppressed(act.context)
+      ? undefined
+      : this.requestDeadline(act);
+  }
+
   private requestDeadline(act: Activation): number | undefined {
     let root = act;
     while (root.context.copiedFor) root = root.context.copiedFor;
@@ -8793,7 +8801,7 @@ class ExecutorV1 {
     const owner = this.current.context.actor;
     const sender = this.current;
     const rcOwner = this.current.rcOwner;
-    const deadline = this.requestDeadline(this.current);
+    const deadline = this.sendDeadline(this.current);
     let cancelTimer: (() => void) | undefined;
     let message: ActorMessage | undefined;
     let removeWait: (() => void) | undefined;

@@ -4122,7 +4122,9 @@ Deferred cleanup is block-scoped and LIFO, including each loop iteration. A
 deferred action cannot escape with `return` or `?` or suspend. It may inspect a
 fallible operation locally, but a result that must reach the caller belongs in
 an explicit completion operation before cleanup. A secondary cleanup fault
-must not replace the primary fault.
+must not replace the primary fault. A cancellation or an expired deadline of its
+function does not cut a deferred action short or refuse what it submits to an
+actor.
 
 A deferred action runs at every exit of its scope, a failure included. When
 a step that can fail runs while a value is moved out, after the move and

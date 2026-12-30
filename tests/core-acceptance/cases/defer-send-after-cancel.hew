@@ -1,0 +1,102 @@
+// A cancelled handler runs its deferred action to the end: what the action
+// sends arrives, an actor it starts runs, a generator it reads yields to its
+// end, and the steps after them run.
+import std.sort;
+
+actor Leases {
+    var released: Vec<i64> = Vec.new();
+
+    receive fn release(id: i64) {
+        released.push(id);
+    }
+
+    receive fn all() -> Vec<i64> {
+        released
+    }
+}
+
+actor Holder {
+    let leases: Leases;
+
+    receive fn hold(id: i64) {
+        defer {
+            let sent = mailbox(leases, on_full: .Reject).release(id).is_ok();
+            println(f"sent {id}: {sent}");
+        }
+        sleep(1h);
+    }
+
+    receive fn hold_briefly(id: i64) {
+        scope within 10ms {
+            hold_until_cancelled(leases, id);
+        } handle failure {
+            println(f"hold {id} expired");
+        };
+    }
+}
+
+actor Courier {
+    let leases: Leases;
+
+    receive fn release(id: i64) {
+        mailbox(leases, on_full: .Reject).release(id).expect("leases");
+    }
+}
+
+gen fn releases(leases: Leases, first: i64) -> bool {
+    defer {
+        println("generator closed");
+    }
+    for id in first .. first + 3 {
+        yield mailbox(leases, on_full: .Reject).release(id).is_ok();
+    }
+}
+
+actor Delegate {
+    let leases: Leases;
+
+    receive fn hold(id: i64) {
+        defer {
+            let courier = spawn Courier { leases: leases };
+            let sent = mailbox(courier, on_full: .Reject).release(id).is_ok();
+            println(f"delegated {id}: {sent}");
+            for sent in releases(leases, 4) {
+                println(f"yielded: {sent}");
+            }
+            for _ in releases(leases, 7) {
+                break;
+            }
+        }
+        sleep(1h);
+    }
+}
+
+// The deferred action of a function the handler calls.
+fn hold_until_cancelled(leases: Leases, id: i64) {
+    defer {
+        let sent = mailbox(leases, on_full: .Reject).release(id).is_ok();
+        println(f"sent {id}: {sent}");
+    }
+    sleep(1h);
+}
+
+fn main() {
+    let leases = spawn Leases;
+    let brief = spawn Holder { leases: leases };
+    brief.hold_briefly(1).expect("the deadline is handled");
+    let holder = spawn Holder { leases: leases };
+    let held = fork holder.hold(2);
+    sleep(10ms);
+    terminate(holder);
+    println(f"held: {(await held).is_ok()}");
+    let delegate = spawn Delegate { leases: leases };
+    let delegated = fork delegate.hold(3);
+    sleep(10ms);
+    terminate(delegate);
+    println(f"delegated: {(await delegated).is_ok()}");
+    while leases.all().expect("leases").len() < 7 {
+        sleep(1ms);
+    }
+    let released = sort.sort(leases.all().expect("leases"));
+    println(f"released: {released:?}");
+}

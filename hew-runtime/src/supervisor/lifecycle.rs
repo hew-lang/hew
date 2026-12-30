@@ -48,6 +48,9 @@ pub(super) fn new_supervisor(
     let completion = Arc::<crate::actor_native::NativeActorCompletion>::default();
     let parent = berth.as_ref().map(|berth| (berth.node(), berth.role));
     let ancestor = berth.as_ref().and_then(Berth::control);
+    if let (Some(berth), Some(ancestor)) = (&berth, &ancestor) {
+        ancestor.book().carry_on(berth.slot, &book);
+    }
     if let Some(berth) = berth {
         let _ = completion.seat.set(berth.seat(token));
     }
@@ -392,6 +395,24 @@ pub(super) fn role_label(sup: *mut HewSupervisor, slot: Slot) -> crate::exit_sta
         (role_path(sup, index), child_is_background(sup, slot.index))
     };
     crate::exit_status::RoleLabel { path, background }
+}
+
+/// How `role` of the live supervisor `sup` is named.
+pub(super) fn label_of(
+    sup: *mut HewSupervisor,
+    role: crate::supervision::RoleIx,
+) -> Option<crate::exit_status::RoleLabel> {
+    let slot = {
+        // SAFETY: the caller keeps the supervisor live.
+        let roster = unsafe { &(*sup).roster }.lock_or_recover();
+        let actor = roster.child_specs.iter().position(|c| c.identity == role.0);
+        let nested = || roster.nested.iter().position(|n| n.spec.identity == role.0);
+        match actor {
+            Some(index) => Slot::actor(u32::try_from(index).ok()?),
+            None => Slot::nested(u32::try_from(nested()?).ok()?),
+        }
+    };
+    Some(role_label(sup, slot))
 }
 
 /// A supervisor's identity, which no later supervisor takes, unlike its

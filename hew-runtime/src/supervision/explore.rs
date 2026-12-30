@@ -242,11 +242,11 @@ impl Case {
         })
     }
 
-    /// Every role a program can name at any time: a started member's only once
-    /// its start returned, so those are left to their own handles.
+    /// Every role a program can name at any time. A set's member has only its
+    /// own handle.
     fn paths(&self) -> Vec<Vec<usize>> {
         fn below(shape: &Shape, path: &[usize], all: &mut Vec<Vec<usize>>) {
-            for (at, child) in shape.children.iter().enumerate().filter(|c| !c.1.later) {
+            for (at, child) in shape.children.iter().enumerate().filter(|c| !c.1.set) {
                 let path = [path, &[at]].concat();
                 if let Some(nested) = &child.nested {
                     below(nested, &path, all);
@@ -353,7 +353,39 @@ impl World {
         for command in commands {
             self.command(case, &command);
         }
+        self.check_requests();
         self.check_step();
+    }
+
+    /// Every request still to be delivered shows as waiting, until its role is
+    /// down: gone, or waiting out a delay.
+    fn check_requests(&mut self) {
+        for path in std::mem::take(&mut self.owed) {
+            let roles: Vec<_> = path.iter().copied().map(ix).collect();
+            if self.forest.holds_request_for(ROOT, &roles) {
+                self.owed.insert(path);
+                continue;
+            }
+            let (role, above) = roles.split_last().expect("a role has a path");
+            let mut at = Some(ROOT);
+            let mut down = false;
+            for hop in above.iter().chain([role]) {
+                let Some(node) = at else { break };
+                down |= matches!(
+                    self.forest.ruling(node, *hop),
+                    Ruling::Gone | Ruling::Returning { delayed: true }
+                );
+                at = self.child_of(node, *hop);
+            }
+            assert!(down, "a request waits, but does not show: {path:?}");
+            let owner = above
+                .iter()
+                .try_fold(ROOT, |node, hop| self.child_of(node, *hop));
+            if let Some(node) = owner {
+                self.asked_roles.insert((node, *role, Request::Stop));
+                self.failing.insert((node, *role));
+            }
+        }
     }
 
     fn command(&mut self, case: &Case, command: &Command) {
@@ -1287,7 +1319,7 @@ impl World {
             // A member is named by the supervisor that started it.
             let members = self.forest.nodes.iter().flat_map(|(node, state)| {
                 let shape = case.shape_at(&self.sups[node].path);
-                let member = |role: &&RoleIx| shape.children[role_index(**role)].later;
+                let member = |role: &&RoleIx| shape.children[role_index(**role)].set;
                 state
                     .roles
                     .keys()
@@ -1810,7 +1842,11 @@ fn every_ordering_of_a_hook_that_gives_up_or_escalates() {
         node_requests: vec![Request::Stop],
         ..crash.clone()
     };
+    let child = Budget {
+        role_requests: vec![Request::Stop],
+        ..crash
+    };
     let answers = [Answer::GiveUp, Answer::Escalate];
-    run(flat_trees(), &[crash.clone(), stop.clone()], &answers);
-    run(nested_trees(), &[crash, stop], &answers);
+    run(flat_trees(), &[stop.clone(), child.clone()], &answers);
+    run(nested_trees(), &[stop, child], &answers);
 }

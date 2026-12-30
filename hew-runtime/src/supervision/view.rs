@@ -15,6 +15,12 @@ pub(crate) enum Ruling {
 impl Forest {
     pub(crate) fn ruling(&self, node: NodeId, role: RoleIx) -> Ruling {
         let own = self.own_ruling(node, role);
+        // A set's member belongs to the supervisor that started it, so it is
+        // gone with that one, though another takes its place.
+        let member = self.role(node, role).is_some_and(|slot| slot.declared.set);
+        if member && self.upward(node).any(|at| self.is_leaving_for_good(at)) {
+            return Ruling::Gone;
+        }
         // The outermost supervisor that is leaving decides for all below it.
         let mut over = None;
         for at in self.upward(node) {
@@ -50,6 +56,17 @@ impl Forest {
         }
     }
 
+    /// Whether the supervisor `node` ends or a restart is to replace it.
+    fn is_leaving_for_good(&self, node: NodeId) -> bool {
+        self.nodes.get(&node).is_none_or(|state| {
+            state.end.is_some()
+                || state.parent.is_some_and(|(parent, role)| {
+                    self.holds(parent, role, Occupant::Supervisor(node))
+                        && (self.is_leaving(parent, role) || self.is_taken(parent, role))
+                })
+        })
+    }
+
     /// The outermost supervisor at or above `node` that has begun to end.
     pub(crate) fn outermost_ending(&self, node: NodeId) -> Option<NodeId> {
         self.upward(node)
@@ -82,15 +99,26 @@ impl Forest {
     pub(crate) fn holds_request_for(&self, node: NodeId, path: &[RoleIx]) -> bool {
         match path {
             [] => false,
-            [role] => self.holds_request(node, *role),
+            [role] => self.holds_request(node, *role) && self.ruling(node, *role) != Ruling::Gone,
             [role, below @ ..] => {
                 self.role(node, *role)
                     .is_some_and(|slot| slot.passed.contains_key(below))
+                    && self.ruling(node, *role) != Ruling::Gone
+                    // One that ends passes on what its roles hold.
                     || self
-                        .next_holder(node, *role)
-                        .is_some_and(|child| self.holds_request_for(child, below))
+                        .below(node, *role)
+                        .any(|child| self.holds_request_for(child, below))
             }
         }
+    }
+
+    /// The supervisors of `role`: the one it holds, and one under construction
+    /// for it.
+    fn below(&self, node: NodeId, role: RoleIx) -> impl Iterator<Item = NodeId> + '_ {
+        self.nodes
+            .iter()
+            .filter(move |(_, child)| child.parent == Some((node, role)))
+            .map(|(child, _)| *child)
     }
 
     /// Whether `role` holds `occupant`.
@@ -123,6 +151,17 @@ impl Forest {
         })
     }
 
+    /// The roles that wait out a delay after an end that was no crash.
+    pub(crate) fn delayed_returns(&self) -> impl Iterator<Item = (NodeId, RoleIx)> + '_ {
+        self.recoveries.iter().filter_map(|(id, recovery)| {
+            let Phase::Delayed { role, .. } = recovery.phase else {
+                return None;
+            };
+            let answers = self.faults.values().any(|fault| fault.owner == Some(*id));
+            (!answers).then_some((recovery.node, role))
+        })
+    }
+
     /// Whether a restart is under way: any, or one that is not waiting out a
     /// delay.
     #[cfg(target_arch = "wasm32")]
@@ -138,8 +177,9 @@ impl Forest {
     pub(crate) fn waits_on_own_stop(
         &self,
         waiter: (NodeId, RoleIx),
-        target: (NodeId, RoleIx),
+        target: &(NodeId, Vec<RoleIx>),
     ) -> bool {
+        let target = self.way(target);
         self.recoveries.values().any(|recovery| {
             let taken = |role: &(NodeId, RoleIx)| {
                 role.0 == recovery.node && recovery.taken.contains(&role.1)
@@ -149,14 +189,14 @@ impl Forest {
                     && self
                         .role(at.0, at.1)
                         .is_some_and(|slot| slot.state == State::Taken)
-            }) && self.path(target).any(|at| taken(&at))
+            }) && target.iter().any(taken)
         })
     }
 
     /// Whether a restart that waits out a delay will take `role`, or a role
     /// above it.
-    pub(crate) fn waits_for_group(&self, role: (NodeId, RoleIx)) -> bool {
-        self.path(role).any(|(node, role)| {
+    pub(crate) fn waits_for_group(&self, role: &(NodeId, Vec<RoleIx>)) -> bool {
+        self.way(role).into_iter().any(|(node, role)| {
             self.recoveries
                 .values()
                 .any(|recovery| match recovery.phase {
@@ -166,6 +206,22 @@ impl Forest {
                     _ => false,
                 })
         })
+    }
+
+    /// The roles on the way to the one that `path` reaches from `node`, with
+    /// those above, as far down as a supervisor is there.
+    fn way(&self, (node, path): &(NodeId, Vec<RoleIx>)) -> Vec<(NodeId, RoleIx)> {
+        let mut way = Vec::new();
+        let mut at = Some(*node);
+        for role in path {
+            let Some(node) = at else { break };
+            way.push((node, *role));
+            at = self.below(node, *role).last();
+        }
+        if let Some(above) = self.nodes.get(node).and_then(|node| node.parent) {
+            way.extend(self.path(above));
+        }
+        way
     }
 
     /// `role`, and the role of each supervisor above it.

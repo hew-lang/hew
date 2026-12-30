@@ -71,7 +71,7 @@ impl Occupant {
 }
 
 /// One declared role.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct RoleState {
     /// The role in its tree.
     role: RoleIx,
@@ -83,6 +83,9 @@ pub(crate) struct RoleState {
     /// The incarnation that last held the slot, kept once it leaves so a role
     /// path through a vacancy still reaches it.
     last: Option<Occupant>,
+    /// The last supervisor made for a nested role, also one that is still
+    /// under construction.
+    below: Option<RoleOwner>,
     /// The end of the last incarnation that left.
     left: Option<NativeWaitTarget>,
     /// How that incarnation ended.
@@ -96,6 +99,7 @@ impl RoleState {
             member: None,
             occupant: None,
             last: None,
+            below: None,
             left: None,
             ended: None,
         }
@@ -165,6 +169,9 @@ pub(crate) struct Roles {
     /// admission, so a sibling can still observe membership during teardown.
     membership: Vec<Option<usize>>,
     nested: Vec<RoleState>,
+    /// The declared roles of the supervisor this one replaces, until its own
+    /// are declared.
+    replaced: Option<Box<Roles>>,
 }
 
 impl Roles {
@@ -176,6 +183,14 @@ impl Roles {
         }
     }
 
+    fn list_mut(&mut self, nested: bool) -> &mut Vec<RoleState> {
+        if nested {
+            &mut self.nested
+        } else {
+            &mut self.actors
+        }
+    }
+
     pub(crate) fn get(&self, slot: Slot) -> Option<&RoleState> {
         self.list(slot.nested)
             .get(slot.index as usize)
@@ -183,12 +198,7 @@ impl Roles {
     }
 
     pub(super) fn get_mut(&mut self, slot: Slot) -> Option<&mut RoleState> {
-        let roles = if slot.nested {
-            &mut self.nested
-        } else {
-            &mut self.actors
-        };
-        roles
+        self.list_mut(slot.nested)
             .get_mut(slot.index as usize)
             .filter(|state| slot.matches(state))
     }
@@ -270,16 +280,56 @@ impl RoleBook {
         })
     }
 
-    /// Declare one more role and return its index.
-    pub(crate) fn declare(&self, nested: bool, state: RoleState) -> u32 {
+    /// Declare one more role and return its index. A role of a supervisor that
+    /// replaces another carries on from the one it had there.
+    pub(crate) fn declare(&self, nested: bool, mut state: RoleState) -> u32 {
         let mut roles = self.lock();
-        let list = if nested {
-            &mut roles.nested
-        } else {
-            &mut roles.actors
-        };
+        let index = roles.list(nested).len();
+        if let Some(before) = roles
+            .replaced
+            .as_mut()
+            .filter(|_| state.member.is_none())
+            .and_then(|replaced| replaced.list_mut(nested).get_mut(index))
+        {
+            state.last = before.last.take();
+            state.below = before.below.take();
+            state.left = before.left.take();
+            state.ended = before.ended.take();
+        }
+        let list = roles.list_mut(nested);
         list.push(state);
         u32::try_from(list.len() - 1).unwrap_or(u32::MAX)
+    }
+
+    /// Let the roles of `made`, the supervisor made for the nested role `slot`,
+    /// carry on from those of the one made before it.
+    pub(super) fn carry_on(&self, slot: Slot, made: &RoleBook) {
+        let before = self.lock().get(slot).and_then(|state| state.below.clone());
+        let Some(before) = before else {
+            return;
+        };
+        let replaced = {
+            let roles = before.book.lock();
+            let declared = |list: &[RoleState]| {
+                let single = |state: &&RoleState| state.member.is_none();
+                list.iter().take_while(single).cloned().collect()
+            };
+            Roles {
+                actors: declared(&roles.actors),
+                nested: declared(&roles.nested),
+                ..Roles::default()
+            }
+        };
+        made.lock().replaced = Some(Box::new(replaced));
+    }
+
+    /// Reach the roles below the nested role `slot` through `made`, which has
+    /// declared them.
+    pub(super) fn link(&self, slot: Slot, made: RoleOwner) {
+        made.book.lock().replaced = None;
+        if let Some(state) = self.lock().get_mut(slot) {
+            state.below = Some(made);
+        }
     }
 
     /// Bind a stable handle to this member before returning it to the caller.
@@ -319,7 +369,6 @@ impl RoleBook {
 pub(crate) struct RoleView {
     /// The role's ruling, which a supervisor above it that ends decides.
     pub(crate) ruling: Ruling,
-    pub(crate) role: RoleIx,
     /// Where a request for the role goes: a supervisor and the roles to follow
     /// from it.
     pub(crate) address: (NodeId, Vec<RoleIx>),
@@ -335,10 +384,10 @@ pub(crate) struct RoleView {
 }
 
 /// The supervisor that `path`, the nested slots from `root` down, reaches. At
-/// an empty slot that is the one under construction for it, once `slot`, if
-/// given, has held an incarnation there, else the one that was there last. The ruling is
-/// that of the first empty slot on the way, which decides for everything below
-/// it.
+/// an empty slot that is the last one made for it, whose own roles carry on
+/// from those before; for the supervisor's own sake (`slot` is `None`) it is
+/// the last one that held the slot. The ruling is that of the first empty slot
+/// on the way, which decides for everything below it.
 ///
 /// The roles on the way are added to `roles_passed`.
 fn walk(
@@ -347,50 +396,23 @@ fn walk(
     slot: Option<Slot>,
     roles_passed: &mut Vec<RoleIx>,
 ) -> Option<(RoleOwner, Option<supervision::Ruling>)> {
-    let Some((&hop, below)) = path.split_first() else {
-        return Some((root.clone(), None));
-    };
-    let book = &root.book;
-    let (role, vacant, held) = {
+    let mut owner = root.clone();
+    let mut over = None;
+    for &hop in path {
+        let book = Arc::clone(&owner.book);
         let roles = book.lock();
         let state = roles.get(Slot::nested(hop))?;
-        let vacant = state
-            .occupant
-            .is_none()
-            .then(|| book.tree.ruling(book.node, state.role));
-        (state.role, vacant, state.occupant_or_last().cloned())
-    };
-    roles_passed.push(role);
-    let mark = roles_passed.len();
-    if let Some(target) = slot.filter(|_| vacant.is_some()) {
-        let coming = book
-            .tree
-            .read(|forest| forest.next_holder(book.node, role))
-            .and_then(|node| owner_of(super::tree::token_of(node.0)));
-        if let Some((owner, _)) = coming.and_then(|coming| walk(&coming, below, slot, roles_passed))
-        {
-            let reached = owner
-                .book
-                .lock()
-                .get(target)
-                .is_some_and(|state| state.last.is_some());
-            if reached {
-                return Some((owner, vacant));
-            }
+        roles_passed.push(state.role);
+        if state.occupant.is_none() && over.is_none() {
+            over = Some(book.tree.ruling(book.node, state.role));
         }
-        roles_passed.truncate(mark);
+        owner = if slot.is_some() {
+            state.below.clone()
+        } else {
+            state.occupant_or_last().and_then(Occupant::supervisor)
+        }?;
     }
-    let (owner, over) = walk(&held?.supervisor()?, below, slot, roles_passed)?;
-    Some((owner, vacant.or(over)))
-}
-
-/// The live supervisor `token` names, with its book.
-fn owner_of(token: HewLocalPidId) -> Option<RoleOwner> {
-    let control = crate::lifetime::local_handles::current_supervisor_control(token)?;
-    Some(RoleOwner {
-        token,
-        book: Arc::clone(control.book()),
-    })
+    Some((owner, over))
 }
 
 /// The supervisor `path` reaches from `root`, for its role `slot` if given.
@@ -449,7 +471,6 @@ pub(crate) fn view<T: crate::wake::WakeTarget + 'static>(
         };
         let view = RoleView {
             ruling,
-            role: state.role,
             address,
             occupant: state.occupant.clone(),
             last: state.last.clone(),

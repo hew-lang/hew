@@ -498,7 +498,7 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
 fn waits_for_group(view: &RoleView) -> bool {
     view.book
         .tree
-        .read(|forest| forest.waits_for_group((view.book.node, view.role)))
+        .read(|forest| forest.waits_for_group(&view.address))
 }
 
 /// The actor owning the running work, when a group restart stopping it takes
@@ -508,9 +508,10 @@ fn restart_wait_on_own_stop(view: &RoleView) -> Option<crate::lifetime::live_act
     let stopped = {
         let seat = owner.actor().native_completion()?.seat.get()?;
         Arc::ptr_eq(seat.tree(), &view.book.tree)
-            && view.book.tree.read(|forest| {
-                forest.waits_on_own_stop((seat.node(), seat.role), (view.book.node, view.role))
-            })
+            && view
+                .book
+                .tree
+                .read(|forest| forest.waits_on_own_stop((seat.node(), seat.role), &view.address))
     };
     stopped.then_some(owner)
 }

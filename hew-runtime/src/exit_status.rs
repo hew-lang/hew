@@ -100,10 +100,11 @@ fn restarting() -> Vec<(FaultRecord, bool)> {
         .collect()
 }
 
-/// Whether a crashed child's restart has yet to take effect.
+/// Whether a restart has yet to take effect. One that no crash caused counts
+/// while it waits out its delay; after that a turn builds it.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_armed_restarts() -> bool {
-    !restarting().is_empty()
+    !restarting().is_empty() || !crate::supervisor::delayed_returns().is_empty()
 }
 
 /// Whether a restart can wake the program by itself, as one that waits out its
@@ -114,6 +115,7 @@ pub(crate) fn has_armed_restarts() -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_waking_armed_restarts() -> bool {
     restarting().into_iter().any(|(_, delayed)| delayed)
+        || !crate::supervisor::delayed_returns().is_empty()
 }
 
 /// Each crash a restart under way answers.
@@ -137,6 +139,9 @@ pub(crate) fn has_foreground_armed_restarts() -> bool {
     restarting()
         .into_iter()
         .any(|(record, _)| !fault_label(record).is_some_and(|label| label.background))
+        || crate::supervisor::delayed_returns()
+            .iter()
+            .any(|label| !label.background)
 }
 
 /// The role path of each child whose restart holds the program, as its crash
@@ -145,6 +150,7 @@ pub(crate) fn armed_restart_roles() -> Vec<String> {
     let mut roles: Vec<String> = restarting()
         .into_iter()
         .filter_map(|(record, _)| fault_label(record))
+        .chain(crate::supervisor::delayed_returns())
         .filter(|label| !label.background)
         .map(|label| label.path)
         .collect();

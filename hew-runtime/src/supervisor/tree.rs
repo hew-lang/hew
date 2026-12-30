@@ -277,8 +277,10 @@ pub(crate) struct Orders {
 }
 
 impl Orders {
-    /// End the actor in `seat` as `request` asks, after everything else.
+    /// End the actor in `seat` as `request` asks, after everything else. Its
+    /// mailbox learns at once whether that cuts it, before it can run.
     pub(super) fn end_actor(&mut self, seat: &super::Seat, request: Request) {
+        self.closed.extend(shut(actor_id(seat.token), request));
         self.commands.push(Command::EndActor {
             node: seat.node(),
             role: seat.role,
@@ -376,6 +378,18 @@ pub(crate) fn restarting_faults() -> Vec<(FaultId, bool)> {
     trees()
         .iter()
         .flat_map(|tree| tree.read(|forest| forest.restarting_faults().collect::<Vec<_>>()))
+        .collect()
+}
+
+/// The roles that wait out a delay after an end that was no crash.
+pub(crate) fn delayed_returns() -> Vec<crate::exit_status::RoleLabel> {
+    trees()
+        .iter()
+        .flat_map(|tree| tree.read(|forest| forest.delayed_returns().collect::<Vec<_>>()))
+        .filter_map(|(node, role)| {
+            let pin = crate::lifetime::local_handles::pin_current_supervisor(token_of(node.0))?;
+            super::lifecycle::label_of(pin.supervisor(), role)
+        })
         .collect()
 }
 

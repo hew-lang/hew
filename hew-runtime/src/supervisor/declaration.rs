@@ -390,6 +390,18 @@ pub(super) fn declare_roles(sup: &HewSupervisor) {
             })
             .collect()
     };
+    if let Some((parent, seat)) = sup
+        .completion
+        .seat
+        .get()
+        .and_then(|seat| Some((seat.control()?, seat)))
+    {
+        let made = crate::lifetime::local_handles::RoleOwner {
+            token: sup.local_pid_id,
+            book: Arc::clone(&sup.book),
+        };
+        parent.book().link(seat.slot, made);
+    }
     for (role, declared) in roles {
         sup.book.tree.report(Event::Declared {
             node: sup.book.node,

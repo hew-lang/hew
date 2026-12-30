@@ -346,7 +346,7 @@ use super::pin_state::PinState;
 
 /// One supervisor incarnation on a role path: its direct token and its role
 /// book, which outlives its allocation.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct RoleOwner {
     pub(crate) token: HewLocalPidId,
     pub(crate) book: Arc<crate::supervisor::RoleBook>,
@@ -495,6 +495,10 @@ impl SupervisorControl {
             (hooks.retire_role)(self.direct_id);
         }
         stall_note!("supervisor {:?} finishes", self.direct_id);
+        if self.terminating() {
+            // Its own bound, or that of one above it, cut the stop.
+            self.completion.begin(crate::actor_native::EndCause::Bound);
+        }
         // The whole tree below has ended: this leaves the tree above, or ends
         // it, before anyone waiting for the end goes on. A nested supervisor
         // that its parent has yet to take in leaves as it is taken in.

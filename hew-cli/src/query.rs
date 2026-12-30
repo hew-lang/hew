@@ -92,6 +92,7 @@ pub fn cmd_query(args: &QueryArgs) {
                 watch: false,
                 input: args.input.clone(),
                 explain_cow: true,
+                no_typecheck: false,
                 show_costs: false,
                 target: None,
                 members: crate::members::MemberArgs::default(),

@@ -350,7 +350,7 @@ fn lower_file_observed(
         emit_semantic_error(
             "E_TYPECHECK_REQUIRED",
             "compilation requires a type-checked program",
-            DiagChannel::User,
+            DiagChannel::Internal,
         )
     })?;
     let mut output = lower_program_to_semantics(

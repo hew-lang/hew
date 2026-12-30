@@ -331,6 +331,15 @@ pub(crate) fn cut_restarts() {
     }
 }
 
+/// The deadline found nothing to cut, so the program still restarts what
+/// crashes.
+pub(crate) fn resume_restarts() {
+    TREES.lock_or_recover().cut = false;
+    for tree in trees() {
+        tree.report(Event::CutNothing);
+    }
+}
+
 /// A new runtime starts without the trees of the one before it.
 pub(crate) fn reset() {
     let mut trees = TREES.lock_or_recover();

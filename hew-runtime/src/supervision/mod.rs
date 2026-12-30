@@ -333,6 +333,8 @@ pub(crate) enum Event {
     ProgramEnd,
     /// No restart may run from here on.
     Cut,
+    /// The cut found nothing to end: the program runs on, and so do restarts.
+    CutNothing,
     /// A supervisor that holds no role has ended with everything below it.
     Released {
         node: NodeId,
@@ -522,6 +524,7 @@ impl Forest {
                     self.abandon(recovery);
                 }
             }
+            Event::CutNothing => self.cut = false,
             Event::Released { node } => self.forget(node),
         }
         self.apply_held(now);

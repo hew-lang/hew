@@ -1508,6 +1508,29 @@ fn a_restart_counts_until_its_window_has_passed() {
     }
 }
 
+/// A deadline that finds nothing to cut leaves the program running, and its
+/// supervisors with it.
+#[test]
+fn a_crash_after_a_cut_of_nothing_is_restarted() {
+    let case = Case {
+        name: "a cut of nothing".into(),
+        shape: tree(Strategy::OneForOne, 1, vec![actor(Permanent)]),
+        budget: Budget {
+            crashes: 1,
+            ..Budget::default()
+        },
+        answers: vec![Answer::Restart],
+    };
+    let mut world = settled(&case, World::new(&case));
+    world.event(&case, Event::Cut);
+    world.event(&case, Event::CutNothing);
+    let crash = |(_, _, next): &(_, _, World)| next.left.crashes == 0;
+    let crashed = world.steps(&case).into_iter().find(crash);
+    let world = settled(&case, crashed.expect("the child is up").2);
+    let outcomes: Vec<_> = world.raised.values().map(|raised| raised.outcome).collect();
+    assert_eq!(outcomes, [Some(Outcome::Recovered)]);
+}
+
 /// Take the steps the program takes by itself until none is left.
 fn settled(case: &Case, mut world: World) -> World {
     while let Some((_, _, next)) = world.steps(case).into_iter().find(|(_, own, _)| *own) {

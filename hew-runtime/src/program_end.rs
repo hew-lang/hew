@@ -1101,7 +1101,6 @@ fn claim_cut() -> bool {
 pub(crate) fn cut_if_due() -> bool {
     let claimed = claim_cut();
     if claimed {
-        crate::supervisor::cut_restarts();
         run_cut();
     }
     claimed
@@ -1643,6 +1642,9 @@ fn cut() -> bool {
     if main.is_none() && work.is_empty() {
         return false;
     }
+    // After the census, which names the restarts this gives up, and before
+    // anything ends: a role that ends now is not brought back.
+    crate::supervisor::cut_restarts();
     crate::profiler::record();
     // On the driver one thread runs every turn and `main`: a cut takes its
     // turn between them, so none is undecided.
@@ -1677,6 +1679,7 @@ fn cut() -> bool {
     }
     let main = main.filter(|_| main_unresponsive || !main_returned());
     if main.is_none() && work.is_empty() {
+        crate::supervisor::resume_restarts();
         return false;
     }
     write_report(

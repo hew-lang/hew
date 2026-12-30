@@ -1032,7 +1032,7 @@ pub(crate) use seat::{
 use tree::Orders;
 pub(crate) use tree::Tree;
 pub(crate) use tree::{
-    cut_restarts, program_end, reset as reset_trees, restarting_faults, Membership,
+    cut_restarts, program_end, reset as reset_trees, restarting_faults, resume_restarts, Membership,
 };
 
 pub use child::*;

@@ -256,7 +256,7 @@ pub(super) struct EditorCheck {
 }
 
 impl EditorCheck {
-    pub(super) fn capture(
+    fn capture(
         state: &hew_compile::DocumentFrontendState,
         batch: hew_compile::SourceAnalysisBatch,
         generation: u64,
@@ -285,6 +285,24 @@ impl EditorCheck {
             failure,
             batch,
         })
+    }
+
+    /// Keep the check of the newest text for the next rename.
+    pub(super) fn retain(
+        slot: &std::sync::Mutex<Option<Self>>,
+        state: &hew_compile::DocumentFrontendState,
+        batch: hew_compile::SourceAnalysisBatch,
+        generation: u64,
+    ) {
+        let checked = Self::capture(state, batch, generation);
+        if let Ok(mut kept) = slot.lock() {
+            if kept
+                .as_ref()
+                .is_none_or(|kept| kept.generation <= generation)
+            {
+                *kept = checked;
+            }
+        }
     }
 
     fn reuse(
@@ -980,7 +998,7 @@ pub(super) async fn rename(
     position: Position,
     new_name: &str,
 ) -> Result<Option<WorkspaceEdit>, RenameError> {
-    let analysis = server.analysis_jobs.lock().await;
+    let analysis = server.checked(uri, super::Need::Now).await;
     let (snapshot, generation) = {
         let open = server.open_documents.read().map_err(|_| {
             refused(

@@ -138,6 +138,32 @@ impl Outline {
         before != text || self.shape(before) != after.shape(text)
     }
 
+    /// What the function at `path` is written as, with the constants and types
+    /// it names. Modules that share a name are read together, and so is
+    /// everything called the same where no declaration has the name itself.
+    pub(super) fn code(&self, path: &str) -> Vec<(&str, String)> {
+        let spoken = spoken(path);
+        let mut code: Vec<&str> = self
+            .bodies()
+            .filter(|(name, _)| *name == spoken)
+            .map(|(_, body)| body)
+            .collect();
+        if code.is_empty() {
+            // A trait's default method is written in the trait.
+            let names = path.split(|letter: char| !letter.is_alphanumeric() && letter != '_');
+            code.extend(
+                names
+                    .filter_map(|name| self.types.get(name))
+                    .flatten()
+                    .map(|declaration| declaration.text.as_str()),
+            );
+            code.extend(self.bodies_of(spoken.rsplit('.').next().unwrap_or(&spoken)));
+        }
+        code.into_iter()
+            .map(|text| (text, self.shape(text)))
+            .collect()
+    }
+
     /// Whether the function or handler written as `text` may still be in a
     /// loop it entered before a change.
     pub(super) fn may_loop(text: &str) -> bool {
@@ -395,6 +421,16 @@ impl ActorOutline {
                 .map(|handler| (handler.name.name.as_str().to_owned(), written(handler)))
                 .collect(),
         }
+    }
+}
+
+/// The name people know the compiler's `path` under: `Key.hash` for
+/// `shop.Key::<impl Hash for Key>::hash`, and `total` for `shop.total`.
+pub(super) fn spoken(path: &str) -> String {
+    let last = |path: &str| path.rsplit('.').next().unwrap_or(path).to_owned();
+    match (path.split_once("::"), path.rsplit_once("::")) {
+        (Some((owner, _)), Some((_, name))) => format!("{}.{name}", last(owner)),
+        _ => last(path),
     }
 }
 

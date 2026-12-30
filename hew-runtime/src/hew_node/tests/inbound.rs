@@ -415,6 +415,7 @@ fn api_shutdown_sends_the_reply_of_a_request_that_finishes_while_it_drains() {
         PendingReplyKind::Ask(asked.publication_token),
     );
     drop(asked);
+    assert!(reply_table().begin_send(request));
     // SAFETY: the server's manager lives until the drain below completes.
     let (publication, active, closed) = unsafe {
         (
@@ -426,6 +427,8 @@ fn api_shutdown_sends_the_reply_of_a_request_that_finishes_while_it_drains() {
         )
     };
 
+    let _reset = super::lifecycle::HookReset(&[&REPLY_RECEIVED_HOOK]);
+    REPLY_RECEIVED_HOOK.arm(true);
     active.fetch_add(1, Ordering::SeqCst);
     // SAFETY: the API owns the current node installed above.
     let shutdown = thread::spawn(|| unsafe { hew_node_api_shutdown() });
@@ -443,7 +446,12 @@ fn api_shutdown_sends_the_reply_of_a_request_that_finishes_while_it_drains() {
     );
     active.fetch_sub(1, Ordering::SeqCst);
 
+    // The caller's node reads the reply only after the server is gone. Both
+    // nodes share this process's table of pending calls, and the stop must
+    // leave the caller's alone.
+    assert!(REPLY_RECEIVED_HOOK.wait_for_enter(Duration::from_secs(10)));
     assert_eq!(shutdown.join().unwrap(), 0);
+    REPLY_RECEIVED_HOOK.release();
     let outcome = reply
         .cond
         .wait_while(reply.outcome.lock().unwrap(), |outcome| outcome.is_none())

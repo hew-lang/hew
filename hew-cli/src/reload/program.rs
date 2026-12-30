@@ -8,7 +8,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use hew_cabi::reload::RELOAD_CONTROL_ENV;
-use hew_codegen_rs::physical::{metadata_schemas, reload_slots, ExecutableOptions, ReloadPlan};
+use hew_codegen_rs::physical::{
+    key_functions, metadata_schemas, reload_slots, ExecutableOptions, ReloadPlan,
+};
 use notify::event::ModifyKind;
 use notify::{EventKind, RecursiveMode, Watcher};
 
@@ -225,6 +227,8 @@ impl Compiler {
         let slots = reload_slots(&physical)
             .map_err(|error| failure::report_channel(&command_failure(error)))?;
         let metadata = metadata_schemas(&physical);
+        let keys = key_functions(&physical)
+            .map_err(|error| failure::report_channel(&command_failure(error)))?;
         Ok(Lowered {
             physical,
             inputs,
@@ -232,6 +236,7 @@ impl Compiler {
                 outline,
                 slots,
                 metadata,
+                keys,
             },
         })
     }

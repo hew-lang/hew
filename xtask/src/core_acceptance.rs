@@ -733,6 +733,7 @@ fn run_selected<'a>(
                 let Some(case) = selected.get(index) else {
                     return;
                 };
+                let _slot = hew_testutil::slots::acquire();
                 let mut log = String::new();
                 let start = std::time::Instant::now();
                 let passed = runner.run_case(case, &mut log);

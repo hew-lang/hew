@@ -29,6 +29,7 @@ const SESSION_BUDGET: Duration = Duration::from_secs(30);
 const BAD_SOURCE: &str = "fn main() -> i32 { undefined_var }\n";
 
 fn hew_binary() -> PathBuf {
+    hew_testutil::slots::hold_for_process();
     std::env::var_os("HEW_BIN")
         .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_hew")), PathBuf::from)
 }

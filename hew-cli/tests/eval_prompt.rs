@@ -3,12 +3,16 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+mod support;
+
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+use support::hew_binary;
 
 /// Type `input` at a prompt in `directory`; returns its output and errors.
 fn prompt(directory: &Path, args: &[&str], input: &str) -> (String, String) {
@@ -18,7 +22,7 @@ fn prompt(directory: &Path, args: &[&str], input: &str) -> (String, String) {
 
 /// As `prompt`, with the exit status, which is 1 when a line failed.
 fn prompt_status(directory: &Path, args: &[&str], input: &str) -> (i32, String, String) {
-    let mut process = Command::new(env!("CARGO_BIN_EXE_hew"))
+    let mut process = Command::new(hew_binary())
         .arg("eval")
         .args(args)
         .current_dir(directory)
@@ -361,7 +365,7 @@ fn native_code_runs_in_a_script_and_is_refused_at_the_prompt() {
         "extern \"C\" { fn tone_twice(n: i32) -> i32; }\n\
          pub fn twice(n: i32) -> i32 { unsafe { tone_twice(n) } }\n",
     );
-    let script = Command::new(env!("CARGO_BIN_EXE_hew"))
+    let script = Command::new(hew_binary())
         .args(["eval", "import tone; tone.twice(21)"])
         .current_dir(package.path())
         .output()
@@ -468,7 +472,7 @@ impl Terminal {
         };
         // SAFETY: marks an owned descriptor close-on-exec.
         unsafe { libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC) };
-        let mut command = Command::new(env!("CARGO_BIN_EXE_hew"));
+        let mut command = Command::new(hew_binary());
         command
             .arg("eval")
             .current_dir(directory)
@@ -567,7 +571,7 @@ fn an_unwritable_tmpdir_ends_the_prompt_with_an_error() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let run = |tmpdir: &Path| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_hew"))
+        let mut child = Command::new(hew_binary())
             .arg("eval")
             .env("TMPDIR", tmpdir)
             .stdin(Stdio::piped())

@@ -1126,6 +1126,8 @@ impl Checker {
             let Some(module) = module_graph.modules.get(mod_id) else {
                 continue;
             };
+            self.module_registry
+                .admit_module_sources(&module.source_paths);
             let canonical = self
                 .module_registry
                 .source_module_identity(mod_id, &module.source_paths);

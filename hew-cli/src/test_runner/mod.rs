@@ -93,15 +93,9 @@ fn parse_partition_argument(value: Option<&str>) -> Option<TestPartition> {
         })
 }
 
-fn output_test_list(
-    tests: &[discovery::TestCase],
-    filter: Option<&str>,
-    root: &Path,
-    format: output::OutputFormat,
-) {
+fn output_test_list(tests: &[discovery::TestCase], root: &Path, format: output::OutputFormat) {
     let mut identities: Vec<_> = tests
         .iter()
-        .filter(|test| filter.is_none_or(|pattern| test_identity(test, root).contains(pattern)))
         .map(|test| {
             (
                 test_identity(test, root),
@@ -177,7 +171,8 @@ fn requested_test_paths(
             let value = path.to_string_lossy();
             if let Some((file, name)) = value.rsplit_once("::") {
                 if (Path::new(file).extension().is_some_and(|ext| ext == "hew")
-                    || (args.doc && Path::new(file).extension().is_some_and(|ext| ext == "md")))
+                    || ((args.doc || args.rerun_failed)
+                        && Path::new(file).extension().is_some_and(|ext| ext == "md")))
                     && !name.is_empty()
                 {
                     return (PathBuf::from(file), Some(name.to_string()));
@@ -280,7 +275,12 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
 
     // Before the first temporary directory, so none outlives an interrupt.
     let interrupts = crate::process::BuildInterrupts::arm_for_tests().watch_owned();
-    let doc_sources = args.doc.then(|| {
+    let rerun_docs = args.rerun_failed
+        && selected_names
+            .iter()
+            .flatten()
+            .any(|name| name.starts_with("doc("));
+    let doc_sources = (args.doc || rerun_docs).then(|| {
         doc_examples::prepare(&paths).unwrap_or_else(|error| {
             crate::failure::exit(crate::failure::Kind::Command, error);
         })
@@ -290,16 +290,22 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
     let mut discovered_files = 0usize;
     let mut had_parse_errors = false;
     let mut seen_files = HashSet::new();
+    let mut discovery = discovery::Discovery::default();
     for path in &paths {
         if Path::new(path).extension().is_some_and(|ext| ext == "md") {
             continue;
         }
-        let p = Path::new(path);
-        if p.is_file() {
-            if !seen_files.insert(path.clone()) {
+        let files = if Path::new(path).is_file() {
+            vec![path.clone()]
+        } else {
+            discovery::discover_test_files(path)
+                .unwrap_or_else(|error| crate::failure::exit(crate::failure::Kind::Command, error))
+        };
+        for file in files {
+            if !seen_files.insert(file.clone()) {
                 continue;
             }
-            match discovery::discover_entries_in_file(path, benchmark.is_some(), None) {
+            match discovery.file(&file, benchmark.is_some()) {
                 Ok(discovered) => {
                     discovered_files += 1;
                     had_parse_errors |= handle_discovered_file(&discovered);
@@ -309,30 +315,6 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
                     had_parse_errors = true;
                     report_undiscovered(error);
                 }
-            }
-        } else {
-            match discovery::discover_test_files(path) {
-                Ok(files) => {
-                    for file in files {
-                        if !seen_files.insert(file.clone()) {
-                            continue;
-                        }
-                        match discovery::discover_entries_in_file(&file, benchmark.is_some(), None)
-                        {
-                            Ok(discovered) => {
-                                discovered_files += 1;
-                                had_parse_errors |= handle_discovered_file(&discovered);
-                                all_tests.extend(discovered.tests);
-                            }
-                            // Its tests never ran, so the run cannot pass.
-                            Err(error) => {
-                                had_parse_errors = true;
-                                report_undiscovered(error);
-                            }
-                        }
-                    }
-                }
-                Err(e) => crate::failure::exit(crate::failure::Kind::Command, e),
             }
         }
     }
@@ -408,7 +390,7 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
     }
 
     if args.list {
-        output_test_list(&all_tests, None, &root, format);
+        output_test_list(&all_tests, &root, format);
         return;
     }
 
@@ -440,7 +422,6 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
     let summary = runner::run_tests(
         &all_tests,
         runner::TestRunOptions {
-            filter: None,
             include_ignored,
             compile_paths: compile_paths.as_ref(),
             engine: args.engine,
@@ -671,6 +652,7 @@ mod partition_tests {
         let test = discovery::TestCase {
             name: "works".into(),
             file: "/repo/tests/hew/sample_test.hew".into(),
+            module_entry: None,
             occurrence: hew_types::DeclarationOccurrence::new(
                 None,
                 &(0..0),

@@ -308,6 +308,97 @@ fn a_windows_object_describes_fields_and_dispatch_in_known_records() {
     );
 }
 
+const WAITED: &str = "\
+actor Counter {
+    var total: i64 = 0;
+
+    receive fn add(amount: i64) -> i64 {
+        total = total + amount;
+        total
+    }
+}
+
+fn main() {
+    let first = spawn Counter;
+    let second = first.add(3).expect(\"add\");
+    let third = first.add(4).expect(\"add\");
+    println(second + third);
+}
+";
+
+/// `CodeView` can't mark the stores that place a local as belonging to no line,
+/// so a breakpoint on the next line must still come after them.
+#[test]
+fn a_windows_local_is_described_from_the_first_address_of_the_next_line() {
+    const RESUMED: &str = "__hew_main_body$resume.resume";
+
+    fn after<'a>(text: &'a str, mark: &str) -> &'a str {
+        text.split_once(mark)
+            .unwrap_or_else(|| panic!("no `{mark}` in:\n{text}"))
+            .1
+    }
+    fn hex(text: &str) -> u64 {
+        let digits = after(text, "0x");
+        let end = digits
+            .find(|c: char| !c.is_ascii_hexdigit())
+            .unwrap_or(digits.len());
+        u64::from_str_radix(&digits[..end], 16).expect("a hexadecimal number")
+    }
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let object = emit_for("x86_64-pc-windows-msvc", dir.path(), "waited", WAITED, true)
+        .native_obj_path
+        .expect("object");
+    let read = |section: &str| {
+        let output = Command::new(llvm_tool("llvm-readobj"))
+            .arg(section)
+            .arg(&object)
+            .output()
+            .expect("run llvm-readobj");
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let symbols = read("--symbols");
+    let start: u64 = after(after(&symbols, &format!("Name: {RESUMED}\n")), "Value: ")
+        .lines()
+        .next()
+        .and_then(|value| value.trim().parse().ok())
+        .expect("the function's address");
+
+    let records = read("--codeview");
+    let lines = after(
+        after(&records, "FunctionLineTable ["),
+        &format!("LinkageName: {RESUMED}\n"),
+    );
+    let lines = lines.split("LinkageName: ").next().expect("one function");
+    let first_address = |line: usize| {
+        lines
+            .split("+0x")
+            .filter(|row| row.contains(&format!("LineNumberStart: {line}\n")))
+            .map(|row| start + hex(&format!("0x{row}")))
+            .min()
+            .unwrap_or_else(|| panic!("no line {line} in:\n{lines}"))
+    };
+
+    let locals = after(&records, &format!("LinkageName: {RESUMED}\n"));
+    let locals = locals.split("ProcEnd").next().expect("one function");
+    for (local, next_line) in [("first", 12), ("second", 13), ("third", 14)] {
+        let address = first_address(next_line);
+        let described = after(locals, &format!("VarName: {local}\n"))
+            .split("VarName: ")
+            .next()
+            .expect("one local");
+        let covered = described.split("OffsetStart: ").skip(1).any(|range| {
+            let from = hex(range);
+            (from..from + hex(after(range, "Range: "))).contains(&address)
+        });
+        assert!(
+            covered,
+            "`{local}` has no value at {address:#x}, where line {next_line} starts:\n{described}"
+        );
+    }
+}
+
 /// The CodeView twins of the DIE assertions above.
 ///
 /// An MSVC-environment object carries `.debug$S` symbols and `.debug$T` types

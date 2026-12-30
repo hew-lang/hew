@@ -2320,12 +2320,14 @@ impl<'m> Walker<'m> {
                 }
             }
         };
+        let debug = &self.module.debug;
+        let site = match terminator {
+            // A refused reply is located at the value, not the closing brace.
+            SemTerminator::Return { .. } => debug.returned_site(provenance),
+            _ => debug.site(provenance),
+        };
         Ok(wire::TermV1 {
-            source_site: self
-                .module
-                .debug
-                .site(provenance)
-                .and_then(|site| self.intern_site(site)),
+            source_site: site.and_then(|site| self.intern_site(site)),
             kind,
             span: Some(span),
         })

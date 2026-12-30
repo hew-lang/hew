@@ -44,8 +44,16 @@ pub(super) fn compile_test(
         .first()
         .ok_or("VM test file has no selected entries")?;
     let source_path = Path::new(&test.file);
-    let source = std::fs::read_to_string(source_path)
-        .map_err(|error| format!("cannot read {}: {error}", source_path.display()))?;
+    let documents = test
+        .doc
+        .as_ref()
+        .map(|doc| doc.documents.clone())
+        .unwrap_or_default();
+    let source = match documents.get(source_path) {
+        Some(source) => source.to_owned(),
+        None => std::fs::read_to_string(source_path)
+            .map_err(|error| format!("cannot read {}: {error}", source_path.display()))?,
+    };
     let selections = tests.iter().map(|test| test.occurrence).collect::<Vec<_>>();
     // The test file's own package, wherever `hew test` was run from.
     let source_dir = source_path.parent().unwrap_or(Path::new("."));
@@ -58,19 +66,43 @@ pub(super) fn compile_test(
         },
         |doc| doc.project_dir.as_path(),
     );
-    let output = hew_wasm::sandbox::compile_tests_to_sandbox_bytecode(
+    let output = hew_wasm::sandbox::compile_tests_with_inputs(
         &source,
         source_path,
         &selections,
         project_dir,
         coverage_enabled,
+        documents,
     )
     .map_err(|error| error.to_string())?;
+    let location = |file: Option<&str>, offset: usize| {
+        let file = file?;
+        let other_source;
+        let contents = if Path::new(file) == source_path {
+            &source
+        } else {
+            other_source = std::fs::read_to_string(file).ok()?;
+            &other_source
+        };
+        let (line, col) = crate::diagnostic::offset_to_line_col(contents, offset);
+        Some(format!("{file}:{line}:{col}: "))
+    };
     let errors = output
         .diagnostics
         .iter()
         .filter(|diagnostic| diagnostic.severity == "error")
-        .map(|diagnostic| format!("{}: {}", diagnostic.phase, diagnostic.message))
+        .map(|diagnostic| {
+            use std::fmt::Write as _;
+            let prefix = location(diagnostic.source_module.as_deref(), diagnostic.start_offset)
+                .unwrap_or_default();
+            let mut message = format!("{prefix}{}: {}", diagnostic.phase, diagnostic.message);
+            for note in &diagnostic.notes {
+                let prefix =
+                    location(note.source_module.as_deref(), note.start_offset).unwrap_or_default();
+                let _ = write!(message, "\n{prefix}note: {}", note.message);
+            }
+            message
+        })
         .collect::<Vec<_>>();
     if !errors.is_empty() {
         return Err(errors.join("\n"));

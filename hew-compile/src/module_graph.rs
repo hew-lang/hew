@@ -91,21 +91,28 @@ pub(crate) fn resolve_imports_internal(
         if has_prepared_expansions {
             program.expansions = (*options.documents.prepared_expansions).clone();
         }
-        if let Err((path, error)) =
-            hew_expand::expand_program_with_shared_modules(program, sources, |path| {
+        if let Err((path, error)) = hew_expand::expand_program_with_shared_modules(
+            program,
+            sources,
+            |path| {
                 options
                     .documents
                     .std_file(path)
                     .is_some_and(|file| !file.needs_expansion())
-            })
-        {
+            },
+            |path| options.documents.example(path),
+        ) {
             let text = options
                 .documents
                 .admitted_text(&path)
                 .unwrap_or_else(|| Arc::from(source));
             return Err(FrontendFailure::new(
                 "macro expansion failed",
-                vec![FrontendDiagnostic::parse(text, &display_path(&path), error)],
+                vec![FrontendDiagnostic::parse(
+                    text,
+                    &display_path(options.documents.diagnostic_path(&path)),
+                    error,
+                )],
             ));
         }
     }

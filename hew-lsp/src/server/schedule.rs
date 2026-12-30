@@ -174,7 +174,6 @@ struct Worker {
     dependencies: Arc<Mutex<Option<SourceAnalysisBatch>>>,
     extra_pkg_paths: Vec<std::path::PathBuf>,
     refresh_hints: bool,
-    refresh_diagnostics: bool,
 }
 
 struct Checked {
@@ -382,23 +381,12 @@ impl Worker {
 
     /// An editor redraws the document it changed. Others need a request.
     fn refresh_views(&self, dependents_changed: bool) {
-        let client = self.client.clone();
-        let hints = self.refresh_hints && dependents_changed;
-        let diagnostics = self.refresh_diagnostics;
-        tokio::spawn(async move {
-            tokio::join!(
-                async {
-                    if diagnostics {
-                        let _ = client.workspace_diagnostic_refresh().await;
-                    }
-                },
-                async {
-                    if hints {
-                        let _ = client.inlay_hint_refresh().await;
-                    }
-                },
-            );
-        });
+        if self.refresh_hints && dependents_changed {
+            let client = self.client.clone();
+            tokio::spawn(async move {
+                let _ = client.inlay_hint_refresh().await;
+            });
+        }
     }
 }
 
@@ -532,10 +520,6 @@ impl HewLanguageServer {
             dependencies: Arc::clone(&self.dependencies),
             extra_pkg_paths: self.extra_pkg_paths.clone(),
             refresh_hints: self.supports_inlay_refresh(),
-            refresh_diagnostics: self
-                .diagnostic_refresh_supported
-                .read()
-                .is_ok_and(|supported| *supported),
         }
     }
 

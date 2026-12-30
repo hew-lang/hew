@@ -29,6 +29,7 @@ const SESSION_BUDGET: Duration = Duration::from_secs(30);
 const BAD_SOURCE: &str = "fn main() -> i32 { undefined_var }\n";
 
 fn hew_binary() -> PathBuf {
+    hew_testutil::slots::hold_for_process();
     std::env::var_os("HEW_BIN")
         .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_hew")), PathBuf::from)
 }
@@ -416,7 +417,7 @@ fn lsp_test_failure_diagnostic_and_seeded_rerun_roundtrip() {
     send(
         &mut stdin,
         &json!({"jsonrpc":"2.0","id":1,"method":"initialize",
-        "params":{"processId":null,"capabilities":{"workspace":{"diagnostics":{"refreshSupport":true}}},"rootUri":root_uri}}),
+        "params":{"processId":null,"capabilities":{},"rootUri":root_uri}}),
     );
     recv_until(&rx, deadline, |m| m.get("id") == Some(&json!(1)));
     send(
@@ -432,7 +433,6 @@ fn lsp_test_failure_diagnostic_and_seeded_rerun_roundtrip() {
         m["method"] == "textDocument/publishDiagnostics" && m["params"]["uri"] == uri
     });
 
-    assert_test_diagnostic_pull_before_refresh_ack(&mut stdin, &rx, deadline, &uri, 90, false);
     send(
         &mut stdin,
         &json!({"jsonrpc":"2.0","id":2,"method":"hew/tests",
@@ -447,7 +447,6 @@ fn lsp_test_failure_diagnostic_and_seeded_rerun_roundtrip() {
         &json!({"jsonrpc":"2.0","id":3,"method":"workspace/executeCommand",
         "params":{"command":"hew.runTest","arguments":[selector]}}),
     );
-    assert_test_diagnostic_pull_before_refresh_ack(&mut stdin, &rx, deadline, &uri, 91, false);
     let failed = recv_until(&rx, deadline, |m| {
         m["method"] == "textDocument/publishDiagnostics"
             && m["params"]["uri"] == uri
@@ -466,46 +465,8 @@ fn lsp_test_failure_diagnostic_and_seeded_rerun_roundtrip() {
     assert!(diagnostic["message"].as_str().unwrap().contains("left: 1"));
     assert!(diagnostic["message"].as_str().unwrap().contains("right: 2"));
 
-    assert_test_diagnostic_pull_before_refresh_ack(&mut stdin, &rx, deadline, &uri, 92, true);
     assert_seeded_rerun_and_edit_clear(&mut stdin, &rx, deadline, &uri);
-    assert_test_diagnostic_pull_before_refresh_ack(&mut stdin, &rx, deadline, &uri, 93, false);
     shutdown(&mut stdin);
-}
-
-/// Clients may pull before acknowledging refresh. This must work while test
-/// failures are cleared and published, as well as after source edits.
-fn assert_test_diagnostic_pull_before_refresh_ack(
-    stdin: &mut ChildStdin,
-    rx: &Receiver<Value>,
-    deadline: Instant,
-    uri: &str,
-    id: i64,
-    expect_failure: bool,
-) {
-    let refresh = recv_until(rx, deadline, |message| {
-        message["method"] == "workspace/diagnostic/refresh"
-    });
-    send(
-        stdin,
-        &json!({"jsonrpc":"2.0","id":id,"method":"textDocument/diagnostic",
-        "params":{"textDocument":{"uri":uri}}}),
-    );
-    let report = recv_until(rx, deadline, |message| {
-        message["id"] == id && message.get("method").is_none()
-    });
-    assert!(report["error"].is_null(), "{report}");
-    let items = report["result"]["items"].as_array().expect("full report");
-    assert_eq!(
-        items
-            .iter()
-            .any(|diagnostic| diagnostic["source"] == "hew test"),
-        expect_failure,
-        "{report}"
-    );
-    send(
-        stdin,
-        &json!({"jsonrpc":"2.0","id":refresh["id"],"result":null}),
-    );
 }
 
 fn assert_seeded_rerun_and_edit_clear(
@@ -2617,9 +2578,11 @@ fn lsp_editor_pull_diagnostics_wait_for_changes_and_dependency_refresh() {
     assert_eq!(missing["error"]["code"], -32602, "{missing}");
 }
 
+/// Neovim and Helix ask for errors when a server offers to answer, and show
+/// them beside the ones it publishes.
 #[test]
-fn lsp_editor_pull_client_receives_diagnostic_refresh_requests() {
-    let project = TestProject::new("editor-diagnostic-refresh");
+fn lsp_editor_is_told_of_each_error_once() {
+    let project = TestProject::new("editor-diagnostics-once");
     let file = project.write("main.hew", BAD_SOURCE);
     let uri = file_uri(&file);
     let mut server = ServerProcess {
@@ -2635,7 +2598,10 @@ fn lsp_editor_pull_client_receives_diagnostic_refresh_requests() {
     send(
         &mut stdin,
         &json!({"jsonrpc":"2.0","id":42,"method":"initialize","params":{
-            "processId":null,"capabilities":{"workspace":{"diagnostics":{"refreshSupport":true}}}
+            "processId":null,"capabilities":{
+                "textDocument":{"diagnostic":{"dynamicRegistration":true}},
+                "workspace":{"diagnostics":{"refreshSupport":true}}
+            }
         }}),
     );
     let initialized = recv_until(&rx, Instant::now() + SESSION_BUDGET, |m| m["id"] == 42);
@@ -2648,47 +2614,22 @@ fn lsp_editor_pull_client_receives_diagnostic_refresh_requests() {
     ] {
         assert_eq!(caps[provider], true, "{initialized}");
     }
-    assert_eq!(caps["diagnosticProvider"]["interFileDependencies"], true);
-    assert_eq!(caps["diagnosticProvider"]["workspaceDiagnostics"], false);
+    assert!(caps["diagnosticProvider"].is_null(), "{initialized}");
     send(
         &mut stdin,
         &json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
     );
-    for (version, source) in [(1, BAD_SOURCE), (2, "fn main() {}\n")] {
-        let notification = if version == 1 {
-            json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{
-                "uri":uri,"languageId":"hew","version":version,"text":source
-            }}})
-        } else {
-            json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{
-                "textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":source}]
-            }})
-        };
-        send(&mut stdin, &notification);
-        let refresh = recv_until(&rx, Instant::now() + SESSION_BUDGET, |m| {
-            m["method"] == "workspace/diagnostic/refresh"
-        });
-        send(
-            &mut stdin,
-            &json!({"jsonrpc":"2.0","id":refresh["id"],"result":null}),
-        );
-        send(
-            &mut stdin,
-            &json!({"jsonrpc":"2.0","id":43+version,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":uri}}}),
-        );
-        let report = recv_until(&rx, Instant::now() + SESSION_BUDGET, |m| {
-            m["id"] == 43 + version && m.get("method").is_none()
-        });
-        assert_eq!(report["result"]["kind"], "full", "{report}");
-        assert_eq!(
-            report["result"]["items"]
-                .as_array()
-                .expect("diagnostics")
-                .is_empty(),
-            version == 2,
-            "{report}"
-        );
-    }
+    send(
+        &mut stdin,
+        &json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":uri,"languageId":"hew","version":1,"text":BAD_SOURCE
+        }}}),
+    );
+    let published = recv_until(&rx, Instant::now() + SESSION_BUDGET, |m| {
+        m["method"] == "textDocument/publishDiagnostics" && m["params"]["uri"] == uri
+    });
+    let errors = published["params"]["diagnostics"].as_array().unwrap();
+    assert!(!errors.is_empty(), "{published}");
     shutdown(&mut stdin);
 }
 

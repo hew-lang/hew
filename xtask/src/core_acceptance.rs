@@ -419,9 +419,50 @@ struct Options {
     noise: Option<u64>,
     /// Optimization profiles each run case compiles at.
     profiles: Vec<Profile>,
+    /// How every program links the runtime, or none for [`RuntimeLink::of`].
+    link: Option<RuntimeLink>,
     /// Where the [`RACES`] suite leaves its recordings for `lock-order` to
     /// check with those of other shards, instead of checking them itself.
     lock_order: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuntimeLink {
+    Static,
+    Dynamic,
+}
+
+impl RuntimeLink {
+    fn parse(mode: &str) -> Result<Self> {
+        match mode {
+            "static" => Ok(Self::Static),
+            "dynamic" => Ok(Self::Dynamic),
+            _ => Err(format!("--link must be static or dynamic, got {mode:?}")),
+        }
+    }
+
+    /// Programs share the runtime, which links about twenty times faster than
+    /// copying it into each one. One case in eight still gets its own copy, as
+    /// a released program does; the safety and races suites link them all that
+    /// way. Windows has no shared runtime.
+    fn of(case: &Case) -> Self {
+        let own_copy = case.id.bytes().fold(0_u32, |hash, byte| {
+            hash.wrapping_mul(31).wrapping_add(byte.into())
+        }) % 8
+            == 0;
+        if own_copy || cfg!(windows) {
+            Self::Static
+        } else {
+            Self::Dynamic
+        }
+    }
+
+    const fn cli_mode(self) -> &'static str {
+        match self {
+            Self::Static => "static",
+            Self::Dynamic => "dynamic",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -692,6 +733,7 @@ fn run_selected<'a>(
                 let Some(case) = selected.get(index) else {
                     return;
                 };
+                let _slot = hew_testutil::slots::acquire();
                 let mut log = String::new();
                 let start = std::time::Instant::now();
                 let passed = runner.run_case(case, &mut log);
@@ -803,6 +845,7 @@ fn parse_options(args: &[String]) -> Result<Options> {
     let mut repeat = 1;
     let mut seed = None;
     let mut profiles = Vec::new();
+    let mut link = None;
     let mut lock_order = None;
     let mut index = 0;
 
@@ -833,6 +876,10 @@ fn parse_options(args: &[String]) -> Result<Options> {
                         kinds.push(kind);
                     }
                 }
+            }
+            "--link" => {
+                let mode = required_value(args, &mut index, "--link")?;
+                link = Some(RuntimeLink::parse(mode)?);
             }
             "--jobs" => jobs = Some(positive_value(args, &mut index, "--jobs")?),
             "--timeout-seconds" => {
@@ -906,6 +953,7 @@ fn parse_options(args: &[String]) -> Result<Options> {
         seed,
         noise,
         profiles: Profile::selected(&profiles),
+        link,
         lock_order,
     })
 }
@@ -1027,6 +1075,7 @@ fn usage() -> String {
         "  --repeat N                            run each case under N seeded schedules, compiling once; safety and races repeat their worker-thread rows",
         "  --seed S                              run each case under the schedule of seed S, or of N seeds from S with --repeat N; in the races suite, S picks the pauses",
         "  --opt-level 0|2                       compile run cases only at this level (repeatable; default: 0 and 2)",
+        "  --link static|dynamic                 link every program this way (default: dynamic, with a static one in eight)",
         "  --lock-order DIR                      races: leave each program's lock order in DIR for `xtask lock-order`",
     ]
     .join("\n")
@@ -1712,6 +1761,7 @@ impl Runner<'_> {
 
     fn compile_command(
         &self,
+        case: &Case,
         profile: Profile,
         source: &Path,
         emit_dir: &Path,
@@ -1734,6 +1784,9 @@ impl Runner<'_> {
             .env_remove("HEW_SANITIZE_THREAD");
         if let Some(variable) = self.instrumentation.compiler_variable() {
             command.arg("--emit-llvm").env(variable, "1");
+        } else {
+            let link = self.options.link.unwrap_or_else(|| RuntimeLink::of(case));
+            command.args(["--link", link.cli_mode()]);
         }
         self.instrumentation.configure(self.root, &mut command);
         command
@@ -1757,7 +1810,7 @@ impl Runner<'_> {
             );
             return Compiled::Failed;
         }
-        let mut command = self.compile_command(profile, source, emit_dir, deterministic);
+        let mut command = self.compile_command(case, profile, source, emit_dir, deterministic);
         // Compilation includes LLVM optimization and linking under concurrent
         // runner load; a fixture's execution deadline does not bound that work.
         let timeout = Duration::from_secs(self.options.compile_timeout_seconds);
@@ -2526,6 +2579,19 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
+    fn a_stable_eighth_of_the_cases_carries_its_own_runtime() {
+        let mut case = manifest().cases.remove(0);
+        let own_copies = (0..800)
+            .filter(|index| {
+                case.id = format!("case-{index}");
+                RuntimeLink::of(&case) == RuntimeLink::Static
+            })
+            .count();
+        assert!((50..=150).contains(&own_copies), "{own_copies} of 800");
+    }
+
+    #[test]
     fn profile_inputs_are_isolated_and_missing_inputs_fail() {
         let directory = tempfile::tempdir().unwrap();
         let fixture = directory.path().join("tests/core-acceptance/fixtures");
@@ -2546,6 +2612,7 @@ mod tests {
             seed: None,
             noise: None,
             profiles: Profile::ALL.to_vec(),
+            link: None,
             lock_order: None,
             hew_bin: directory.path().join("hew"),
             timeout_seconds: None,
@@ -2623,6 +2690,7 @@ mod tests {
             seed: None,
             noise: None,
             profiles: Profile::ALL.to_vec(),
+            link: None,
             lock_order: None,
             hew_bin: binary.clone(),
             timeout_seconds: None,
@@ -2850,6 +2918,7 @@ exit 1
             seed: None,
             noise: None,
             profiles: Profile::ALL.to_vec(),
+            link: None,
             lock_order: None,
             hew_bin: binary.clone(),
             timeout_seconds: None,
@@ -3510,6 +3579,7 @@ exit 1
             seed: None,
             noise: None,
             profiles: Profile::ALL.to_vec(),
+            link: None,
             lock_order: None,
             hew_bin: fake_hew,
             timeout_seconds: None,
@@ -3593,6 +3663,7 @@ exit 1
                 seed: None,
                 noise: None,
                 profiles: Profile::ALL.to_vec(),
+                link: None,
                 lock_order: None,
                 hew_bin: fake_hew,
                 timeout_seconds: None,
@@ -3663,6 +3734,7 @@ exit 1
             seed: None,
             noise: None,
             profiles: Profile::ALL.to_vec(),
+            link: None,
             lock_order: None,
             hew_bin: fake_hew,
             timeout_seconds: None,
@@ -3751,6 +3823,7 @@ exit 1
             seed: None,
             noise: None,
             profiles: Profile::ALL.to_vec(),
+            link: None,
             lock_order: None,
             hew_bin: hew_testutil::ensure_hew_bin_built().unwrap(),
             timeout_seconds: None,
@@ -3927,6 +4000,7 @@ exit 1
             seed: None,
             noise: None,
             profiles: Profile::ALL.to_vec(),
+            link: None,
             lock_order: None,
             hew_bin: directory.path().join("hew"),
             timeout_seconds: None,

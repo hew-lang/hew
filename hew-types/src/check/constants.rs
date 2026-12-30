@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 
 use hew_parser::ast::{ArrayElement, CallArg, ConstDecl, Expr, Ident, Span, Spanned};
@@ -9,6 +10,31 @@ use super::Checker;
 use crate::compile_time::{ConstantValue, TypedConstant};
 use crate::error::TypeErrorKind;
 use crate::{BuiltinType, DefId, ResolvedTy, SpanKey, Ty, TypeError};
+
+/// The fields and variants of declared types, for one constant evaluation.
+///
+/// They come from a snapshot of every declaration in the program. Most operands
+/// checked here aren't constant or name no declared type, so the snapshot is
+/// only taken when a record or variant asks for it.
+struct DeclaredTypes<'a> {
+    checker: &'a Checker,
+    service: OnceCell<crate::TypeFactService>,
+}
+
+impl<'a> DeclaredTypes<'a> {
+    fn new(checker: &'a Checker) -> Self {
+        Self {
+            checker,
+            service: OnceCell::new(),
+        }
+    }
+
+    fn get(&self) -> &crate::TypeFactService {
+        self.service.get_or_init(|| {
+            crate::TypeFactService::new(self.checker.type_fact_context(), BTreeMap::new())
+        })
+    }
+}
 
 impl Checker {
     pub(super) fn check_constant_eligibility(&mut self, expression: &Spanned<Expr>) {
@@ -590,8 +616,9 @@ impl Checker {
             return;
         };
 
-        let facts = crate::TypeFactService::new(self.type_fact_context(), BTreeMap::new());
-        match self.eval_checked_const_expr(&facts, initializer, &resolved) {
+        let evaluated =
+            self.eval_checked_const_expr(&DeclaredTypes::new(self), initializer, &resolved);
+        match evaluated {
             Ok(value) => {
                 if let Some(id) = def_id {
                     if has_errors {
@@ -660,8 +687,12 @@ impl Checker {
         expected: &ResolvedTy,
         module_idx: u32,
     ) -> Result<ConstantValue, ConstEvalError> {
-        let facts = crate::TypeFactService::new(self.type_fact_context(), BTreeMap::new());
-        self.eval_checked_const_expr_in_module(&facts, expr, expected, module_idx)
+        self.eval_checked_const_expr_in_module(
+            &DeclaredTypes::new(self),
+            expr,
+            expected,
+            module_idx,
+        )
     }
 
     pub(super) fn eval_const_int_in_module(
@@ -726,21 +757,16 @@ impl Checker {
 
     fn eval_checked_const_expr(
         &self,
-        facts_svc: &crate::TypeFactService,
+        facts: &DeclaredTypes<'_>,
         expr: &Spanned<Expr>,
         declared_ty: &ResolvedTy,
     ) -> Result<ConstantValue, ConstEvalError> {
-        self.eval_checked_const_expr_in_module(
-            facts_svc,
-            expr,
-            declared_ty,
-            self.current_module_idx,
-        )
+        self.eval_checked_const_expr_in_module(facts, expr, declared_ty, self.current_module_idx)
     }
 
     fn eval_checked_const_expr_in_module(
         &self,
-        facts_svc: &crate::TypeFactService,
+        facts: &DeclaredTypes<'_>,
         expr: &Spanned<Expr>,
         declared_ty: &ResolvedTy,
         module_idx: u32,
@@ -748,9 +774,7 @@ impl Checker {
         if let Some(value) = self.checked_const_at_in_module(&expr.1, Some(&expr.0), module_idx) {
             return Ok(value);
         }
-        if let Some(value) =
-            self.eval_aggregate_const_expr(facts_svc, &expr.0, declared_ty, &expr.1)?
-        {
+        if let Some(value) = self.eval_aggregate_const_expr(facts, &expr.0, declared_ty, &expr.1)? {
             return Ok(value);
         }
         let mut nested_error: Option<ConstEvalError> = None;
@@ -765,7 +789,7 @@ impl Checker {
                     .or_else(|| {
                         let expr_ref = sub_expr?;
                         let ty = ty.as_ref()?;
-                        match self.eval_aggregate_const_expr(facts_svc, expr_ref, ty, span) {
+                        match self.eval_aggregate_const_expr(facts, expr_ref, ty, span) {
                             Ok(val) => val,
                             Err(err) => {
                                 if nested_error.is_none() {
@@ -786,24 +810,24 @@ impl Checker {
 
     fn eval_typed_const_element(
         &self,
-        facts_svc: &crate::TypeFactService,
+        facts: &DeclaredTypes<'_>,
         expr: &Spanned<Expr>,
         ty: &ResolvedTy,
     ) -> Result<TypedConstant, ConstEvalError> {
         Ok(TypedConstant {
             ty: ty.clone(),
-            value: self.eval_checked_const_expr(facts_svc, expr, ty)?,
+            value: self.eval_checked_const_expr(facts, expr, ty)?,
         })
     }
 
     fn eval_aggregate_const_expr(
         &self,
-        facts_svc: &crate::TypeFactService,
+        facts: &DeclaredTypes<'_>,
         expr: &Expr,
         ty: &ResolvedTy,
         span: &Span,
     ) -> Result<Option<ConstantValue>, ConstEvalError> {
-        if let Some(value) = self.eval_variant_const(facts_svc, expr, ty, span)? {
+        if let Some(value) = self.eval_variant_const(facts, expr, ty, span)? {
             return Ok(Some(value));
         }
         match expr {
@@ -814,11 +838,11 @@ impl Checker {
                 };
                 let mut values = Vec::with_capacity(elements.len());
                 for (value, elem_ty) in elements.iter().zip(types) {
-                    values.push(self.eval_typed_const_element(facts_svc, value, elem_ty)?);
+                    values.push(self.eval_typed_const_element(facts, value, elem_ty)?);
                 }
                 Ok(Some(ConstantValue::Tuple(values)))
             }
-            Expr::Array(elements) => self.eval_const_array(facts_svc, elements, ty),
+            Expr::Array(elements) => self.eval_const_array(facts, elements, ty),
             Expr::ArrayRepeat { value, count } => {
                 let ResolvedTy::Array(element, length) = ty else {
                     return Ok(None);
@@ -827,14 +851,14 @@ impl Checker {
                     .checked_resolved_const_expr_ty(&count.1)
                     .unwrap_or(ResolvedTy::I64);
                 let ConstantValue::Integer(count_val) =
-                    self.eval_checked_const_expr(facts_svc, count, &count_ty)?
+                    self.eval_checked_const_expr(facts, count, &count_ty)?
                 else {
                     return Err(ConstEvalError::NotConstant);
                 };
                 if u64::try_from(count_val).ok() != Some(*length) {
                     return Err(ConstEvalError::OutOfRange);
                 }
-                let value = self.eval_typed_const_element(facts_svc, value, element)?;
+                let value = self.eval_typed_const_element(facts, value, element)?;
                 let length = usize::try_from(*length).map_err(|_| ConstEvalError::OutOfRange)?;
                 Ok(Some(ConstantValue::Array(vec![value; length])))
             }
@@ -848,28 +872,23 @@ impl Checker {
                 let mut evaluated = Vec::with_capacity(entries.len());
                 for (key, value) in entries {
                     evaluated.push((
-                        self.eval_typed_const_element(facts_svc, key, &key_ty)?,
-                        self.eval_typed_const_element(facts_svc, value, &value_ty)?,
+                        self.eval_typed_const_element(facts, key, &key_ty)?,
+                        self.eval_typed_const_element(facts, value, &value_ty)?,
                     ));
                 }
                 Ok(Some(ConstantValue::Map(evaluated)))
             }
             Expr::StructInit { fields, base, .. } | Expr::RecordInitSuffix { fields, base, .. } => {
-                let Ok((_, declared)) = facts_svc.record_fields(ty) else {
+                let Ok((_, declared)) = facts.get().record_fields(ty) else {
                     return Ok(None);
                 };
-                let fields = self.eval_named_const_fields(
-                    facts_svc,
-                    &declared,
-                    fields,
-                    base.as_deref(),
-                    ty,
-                )?;
+                let fields =
+                    self.eval_named_const_fields(facts, &declared, fields, base.as_deref(), ty)?;
                 Ok(fields.map(ConstantValue::Record))
             }
             Expr::Block(block) if block.stmts.is_empty() => {
                 if let Some(value) = &block.trailing_expr {
-                    Ok(Some(self.eval_checked_const_expr(facts_svc, value, ty)?))
+                    Ok(Some(self.eval_checked_const_expr(facts, value, ty)?))
                 } else if *ty == ResolvedTy::Unit {
                     Ok(Some(ConstantValue::Unit))
                 } else if matches!(
@@ -887,7 +906,7 @@ impl Checker {
 
     fn eval_const_array(
         &self,
-        facts_svc: &crate::TypeFactService,
+        facts: &DeclaredTypes<'_>,
         elements: &[ArrayElement],
         ty: &ResolvedTy,
     ) -> Result<Option<ConstantValue>, ConstEvalError> {
@@ -904,13 +923,13 @@ impl Checker {
         for element in elements {
             match element {
                 ArrayElement::Value(value) => {
-                    values.push(self.eval_typed_const_element(facts_svc, value, &element_ty)?);
+                    values.push(self.eval_typed_const_element(facts, value, &element_ty)?);
                 }
                 ArrayElement::Spread(value) => {
                     let Some(spread_ty) = self.checked_resolved_const_expr_ty(&value.1) else {
                         return Err(ConstEvalError::NotConstant);
                     };
-                    match self.eval_checked_const_expr(facts_svc, value, &spread_ty)? {
+                    match self.eval_checked_const_expr(facts, value, &spread_ty)? {
                         ConstantValue::Array(elements) | ConstantValue::Vector(elements) => {
                             values.extend(elements);
                         }
@@ -928,14 +947,14 @@ impl Checker {
 
     fn eval_named_const_fields(
         &self,
-        facts_svc: &crate::TypeFactService,
+        facts: &DeclaredTypes<'_>,
         declared: &[(String, ResolvedTy)],
         fields: &[(Ident, Spanned<Expr>)],
         base: Option<&Spanned<Expr>>,
         ty: &ResolvedTy,
     ) -> Result<Option<Vec<(String, TypedConstant)>>, ConstEvalError> {
         let inherited = match base {
-            Some(base) => match self.eval_checked_const_expr(facts_svc, base, ty)? {
+            Some(base) => match self.eval_checked_const_expr(facts, base, ty)? {
                 ConstantValue::Record(fields) | ConstantValue::Variant { fields, .. } => fields,
                 _ => return Ok(None),
             },
@@ -946,7 +965,7 @@ impl Checker {
             let value = if let Some((_, value)) =
                 fields.iter().find(|(field, _)| field.name.as_str() == name)
             {
-                self.eval_typed_const_element(facts_svc, value, field_ty)?
+                self.eval_typed_const_element(facts, value, field_ty)?
             } else {
                 let Some((_, inherited_val)) = inherited.iter().find(|(field, _)| field == name)
                 else {
@@ -961,7 +980,7 @@ impl Checker {
 
     fn eval_variant_const(
         &self,
-        facts_svc: &crate::TypeFactService,
+        facts: &DeclaredTypes<'_>,
         expr: &Expr,
         ty: &ResolvedTy,
         span: &Span,
@@ -1000,7 +1019,7 @@ impl Checker {
             }
             _ => return Ok(None),
         };
-        let Ok(variants) = facts_svc.data_variants(ty) else {
+        let Ok(variants) = facts.get().data_variants(ty) else {
             return Ok(None);
         };
         let Some(variant) = variants.get(index) else {
@@ -1025,14 +1044,14 @@ impl Checker {
                     };
                     evaluated.push((
                         name.clone(),
-                        self.eval_typed_const_element(facts_svc, arg.expr(), field_ty)?,
+                        self.eval_typed_const_element(facts, arg.expr(), field_ty)?,
                     ));
                 }
                 evaluated
             }
             Expr::StructInit { fields, base, .. } | Expr::RecordInitSuffix { fields, base, .. } => {
                 let Some(fields) = self.eval_named_const_fields(
-                    facts_svc,
+                    facts,
                     &variant.fields,
                     fields,
                     base.as_deref(),
@@ -1046,7 +1065,7 @@ impl Checker {
             Expr::ContextVariant(context) => match &context.record {
                 Some(record) => {
                     let Some(fields) = self.eval_named_const_fields(
-                        facts_svc,
+                        facts,
                         &variant.fields,
                         &record.fields,
                         record.base.as_deref(),

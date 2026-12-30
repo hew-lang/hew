@@ -21,14 +21,29 @@ use crate::{
 };
 
 /// Render one argument for a command the user can paste into a shell.
+///
+/// On Windows this leaves a plain path bare, as cmd and `PowerShell` read it.
 #[must_use]
 pub fn shell_word(word: &str) -> String {
-    // zsh expands a leading `=` to the path of a command.
+    shell_word_with(word, if cfg!(windows) { "\\~" } else { "" })
+}
+
+/// Render one argument for a command that a POSIX shell may also read on
+/// Windows, where it would drop the separators of a bare path.
+#[must_use]
+pub fn portable_shell_word(word: &str) -> String {
+    shell_word_with(word, "")
+}
+
+/// Quote `word` unless every character is plain or in `also_plain`.
+fn shell_word_with(word: &str, also_plain: &str) -> String {
+    // zsh expands a leading `=` to the path of a command, and `PowerShell` a
+    // leading `~` to the home directory.
     if !word.is_empty()
-        && !word.starts_with('=')
+        && !word.starts_with(['=', '~'])
         && word
             .chars()
-            .all(|c| c.is_alphanumeric() || "/._-:+,=@".contains(c))
+            .all(|c| c.is_alphanumeric() || "/._-:+,=@".contains(c) || also_plain.contains(c))
     {
         word.to_owned()
     } else if cfg!(windows) {
@@ -4665,6 +4680,24 @@ fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_suggested_command_quotes_only_what_a_shell_would_change() {
+        assert_eq!(super::shell_word("tests/app.hew"), "tests/app.hew");
+        let quote = if cfg!(windows) { '"' } else { '\'' };
+        for path in ["my app/main.hew", "~app.hew", "a&b.hew"] {
+            assert_eq!(super::shell_word(path), format!("{quote}{path}{quote}"));
+        }
+        let windows = r"C:\Users\RUNNER~1\app.hew";
+        let quoted = format!("{quote}{windows}{quote}");
+        assert_eq!(super::portable_shell_word(windows), quoted);
+        let expected = if cfg!(windows) {
+            windows
+        } else {
+            quoted.as_str()
+        };
+        assert_eq!(super::shell_word(windows), expected);
+    }
+
     #[test]
     fn a_dependency_path_is_rewritten_for_the_manifest() {
         for (below, path, expected) in [

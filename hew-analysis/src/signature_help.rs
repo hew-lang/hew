@@ -89,6 +89,17 @@ pub fn named_argument_completions(
         .collect()
 }
 
+/// The type of the parameter that the argument at `offset` fills.
+pub(crate) fn expected_argument(
+    source: &str,
+    tc: &TypeCheckOutput,
+    offset: usize,
+) -> Option<hew_types::Ty> {
+    let context = find_call_context(source, offset)?;
+    let sig = find_call_sig(&context, tc)?;
+    Some(sig.params.get(context.active_param(&sig))?.ty.clone())
+}
+
 /// Build signature help at the given byte offset within `source`.
 ///
 /// Returns a `SignatureHelpResult` with parameter label offsets, or `None` if the

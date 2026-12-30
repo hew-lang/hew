@@ -1100,9 +1100,34 @@ impl Checker {
         let Some(resolved) = self.resolved_value_type(ty) else {
             return false;
         };
-        crate::TypeFactService::new(self.type_fact_context_with_selection(), BTreeMap::new())
-            .capability_plan(&resolved, capability)
-            .is_ok_and(|selection| selection.is_some())
+        self.has_value_capability(&resolved, capability)
+    }
+
+    /// Whether values of a closed type compare or hash.
+    pub(super) fn has_value_capability(
+        &self,
+        ty: &ResolvedTy,
+        capability: crate::ValueCapability,
+    ) -> bool {
+        // An answer found inside a trait proof rests on that proof.
+        let settled = self.impls_registered && self.active_trait_proofs.is_empty();
+        let proven = || {
+            self.proven_capabilities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let query = (ty.clone(), capability);
+        if settled && proven().contains(&query) {
+            return true;
+        }
+        let available =
+            crate::TypeFactService::new(self.type_fact_context_with_selection(), BTreeMap::new())
+                .capability_plan(ty, capability)
+                .is_ok_and(|selection| selection.is_some());
+        if settled && available {
+            proven().insert(query);
+        }
+        available
     }
 
     pub(super) fn validate_collection_key_capabilities(

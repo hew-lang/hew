@@ -76,6 +76,7 @@ serde_json.workspace = true
 # Core dependencies — always linked (collections, print, string, etc.)
 hew-cabi = { path = "../hew-cabi" }
 libc.workspace = true
+memchr = "2"
 tracing.workspace = true
 # Most cancellation tokens have one subscriber; keep that registration inline.
 smallvec = "1.16.2"

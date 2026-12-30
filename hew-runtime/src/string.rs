@@ -248,6 +248,47 @@ pub unsafe extern "C" fn hew_string_concat(
     result
 }
 
+/// Byte-level substring search using `memchr` for 1–4 byte needles and
+/// `memchr::memmem::find` for longer needles, avoiding two-way searcher setup
+/// on the short delimiters (`:`, ` `, `\r\n`, `\r\n\r\n`) common in parsers.
+#[inline]
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    match needle {
+        [] => Some(0),
+        [b] => memchr::memchr(*b, haystack),
+        [b0, b1] => {
+            if haystack.len() < 2 {
+                return None;
+            }
+            let last = haystack.len() - 1;
+            let mut pos = 0;
+            while let Some(rel) = memchr::memchr(*b0, &haystack[pos..last]) {
+                let idx = pos + rel;
+                if haystack[idx + 1] == *b1 {
+                    return Some(idx);
+                }
+                pos = idx + 1;
+            }
+            None
+        }
+        [b0, rest @ ..] if needle.len() <= 4 => {
+            let Some(last) = haystack.len().checked_sub(needle.len()) else {
+                return None;
+            };
+            let mut pos = 0;
+            while let Some(rel) = memchr::memchr(*b0, &haystack[pos..=last]) {
+                let idx = pos + rel;
+                if haystack[idx + 1..].starts_with(rest) {
+                    return Some(idx);
+                }
+                pos = idx + 1;
+            }
+            None
+        }
+        _ => memchr::memmem::find(haystack, needle),
+    }
+}
+
 /// Find the first occurrence of `substr` in `s`. Returns its codepoint offset or -1.
 ///
 /// # Safety
@@ -256,13 +297,20 @@ pub unsafe extern "C" fn hew_string_concat(
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_find(s: *const HewString, substr: *const HewString) -> i64 {
     // SAFETY: both arguments are live managed string handles; null is empty.
-    let (text, needle) = unsafe { (string_as_str(s), string_as_str(substr)) };
-    let Some(byte_offset) = text.find(needle) else {
+    let (bytes, needle) = unsafe { (string_as_bytes(s), string_as_bytes(substr)) };
+    let Some(byte_offset) = find_bytes(bytes, needle) else {
         return -1;
     };
-    // SAFETY: a UTF-8 substring search returns a scalar boundary in `s`.
-    let scalar = unsafe { string_byte_scalar_offset(s, byte_offset) }
-        .unwrap_or_else(|| std::process::abort());
+    // SAFETY: the caller holds a live managed handle; ASCII strings have
+    // identical byte and scalar offsets.
+    let scalar_len = unsafe { string_scalar_len(s) };
+    let scalar = if scalar_len == bytes.len() {
+        byte_offset
+    } else {
+        // SAFETY: a UTF-8 substring search returns a scalar boundary in `s`.
+        unsafe { string_byte_scalar_offset(s, byte_offset) }
+            .unwrap_or_else(|| std::process::abort())
+    };
     i64::try_from(scalar).unwrap_or_else(|_| std::process::abort())
 }
 
@@ -305,7 +353,10 @@ pub unsafe extern "C" fn hew_string_contains(
     substr: *const HewString,
 ) -> bool {
     // SAFETY: both arguments are live managed handles.
-    unsafe { string_as_str(s) }.contains(unsafe { string_as_str(substr) })
+    find_bytes(unsafe { string_as_bytes(s) }, unsafe {
+        string_as_bytes(substr)
+    })
+    .is_some()
 }
 
 /// Check if a string is empty (zero length).
@@ -1079,10 +1130,22 @@ pub unsafe extern "C" fn hew_string_find_from(
     };
     // SAFETY: both handles are live borrowed strings; null is empty.
     unsafe {
+        let bytes = string_as_bytes(s);
+        let needle_bytes = string_as_bytes(needle);
+        let scalar_len = string_scalar_len(s);
+        if scalar_len == bytes.len() {
+            if start > bytes.len() {
+                return -1;
+            }
+            let Some(found) = find_bytes(&bytes[start..], needle_bytes) else {
+                return -1;
+            };
+            return i64::try_from(start + found).unwrap_or(-1);
+        }
         let Some(byte_start) = string_scalar_byte_offset(s, start) else {
             return -1;
         };
-        let Some(found) = string_as_str(s)[byte_start..].find(string_as_str(needle)) else {
+        let Some(found) = find_bytes(&bytes[byte_start..], needle_bytes) else {
             return -1;
         };
         string_byte_scalar_offset(s, byte_start + found)
@@ -2878,6 +2941,75 @@ mod tests {
                     assert_eq!(owner.live_bytes(), 0);
                 });
             }
+        }
+    }
+
+    #[test]
+    fn find_matches_str_find_across_needle_lengths_and_utf8() {
+        let haystacks = [
+            "",
+            "a",
+            "ab",
+            "POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 64\r\n\r\nbody",
+            "aa\ra\r\r\na\r\n\r\r\n\r\nend",
+            "héllo 🌍: world\r\nnext\r\n\r\nfin",
+            "αβγδεζηθικλμνξοπρστυφχψω",
+        ];
+        let needles = [
+            "",
+            ":",
+            " ",
+            "\r",
+            "\n",
+            "z",
+            "\r\n",
+            "ab",
+            "end",
+            "1.1",
+            "\r\n\r\n",
+            "Host:",
+            "Content-Length",
+            "🌍",
+            "🌍: ",
+            "δ",
+            "οπρσ",
+            "missing",
+        ];
+        for hay in haystacks {
+            let hs = string_from_str(hay);
+            let char_len = hay.chars().count();
+            for needle in needles {
+                let ns = string_from_str(needle);
+                // SAFETY: `hs` and `ns` are live managed handles (or null for empty).
+                unsafe {
+                    let expected_contains = hay.contains(needle);
+                    assert_eq!(hew_string_contains(hs, ns), expected_contains);
+
+                    let expected_find = hay
+                        .find(needle)
+                        .map_or(-1, |byte_pos| hay[..byte_pos].chars().count() as i64);
+                    assert_eq!(hew_string_find(hs, ns), expected_find);
+
+                    assert_eq!(hew_string_find_from(hs, ns, -1), -1);
+                    assert_eq!(hew_string_find_from(hs, ns, (char_len + 1) as i64), -1);
+
+                    for start in 0..=char_len {
+                        let byte_start =
+                            hay.char_indices().nth(start).map_or(hay.len(), |(b, _)| b);
+                        let expected = hay[byte_start..]
+                            .find(needle)
+                            .map_or(-1, |rel| hay[..byte_start + rel].chars().count() as i64);
+                        assert_eq!(
+                            hew_string_find_from(hs, ns, start as i64),
+                            expected,
+                            "hay={hay:?} needle={needle:?} start={start}"
+                        );
+                    }
+                    hew_string_drop(ns);
+                }
+            }
+            // SAFETY: `hs` is a live managed handle (or null for empty).
+            unsafe { hew_string_drop(hs) };
         }
     }
 }

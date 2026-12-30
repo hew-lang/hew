@@ -205,6 +205,8 @@ because a release needs a passing run on the exact commit it tags.
 Nightly workflows (sanitizers, coverage, FreeBSD, macOS and Windows tests
 and Clippy, formal verification) run on main only; `dev-image.yml` rebuilds
 the dev image when a pin changes.
+Each opens one issue when it fails on main, "<workflow> is failing on main", and
+closes it when it next passes.
 
 ## Releases
 

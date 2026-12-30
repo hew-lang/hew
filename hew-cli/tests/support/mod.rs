@@ -24,7 +24,10 @@ pub fn repo_root() -> &'static Path {
         .expect("hew-cli crate should live under the repo root")
 }
 
+/// The compiler under test. Whoever asks for it is about to run it, so the
+/// test waits here for its share of the machine.
 pub fn hew_binary() -> PathBuf {
+    hew_testutil::slots::hold_for_process();
     PathBuf::from(env!("CARGO_BIN_EXE_hew"))
 }
 

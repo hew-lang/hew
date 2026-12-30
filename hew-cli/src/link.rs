@@ -134,6 +134,11 @@ pub enum RuntimeLink {
 #[derive(Debug, Clone, Default)]
 pub struct LinkOptions {
     pub runtime: RuntimeLink,
+    /// The program runs here and is then deleted, so it loads the shared
+    /// runtime where it can, which links in a fraction of the time. It still
+    /// gets its own copy without a shared runtime beside the compiler, with
+    /// native libraries of its own, for a debugger, and when instrumented.
+    pub temporary: bool,
     /// Run-time search directories for the shared runtime, replacing the
     /// defaults. `None` keeps the defaults; only meaningful when `runtime` is
     /// [`RuntimeLink::Dynamic`].
@@ -244,7 +249,6 @@ pub(crate) fn link_executable_with_hew_lib(
     hew_lib: Option<&std::path::Path>,
     link: &LinkOptions,
 ) -> Result<(), Failure> {
-    let dynamic = link.runtime == RuntimeLink::Dynamic;
     validate_link_options(target, link).map_err(|error| Failure::new(Kind::Usage, error))?;
     if target.is_wasm() {
         return link_wasm(objects, output_path, target.normalized_triple());
@@ -285,7 +289,12 @@ pub(crate) fn link_executable_with_hew_lib(
 
     let sanitizer = requested_sanitizer();
     validate_sanitizer_linker(&compiler, sanitizer).map_err(missing_tool)?;
-    if dynamic && (sanitizer.is_some() || coverage_instrument) {
+    let instrumented = sanitizer.is_some() || coverage_instrument;
+    let shared_runtime = (link.temporary && extra_libs.is_empty() && !debug && !instrumented)
+        .then(|| find_shared_hew_lib(target).ok())
+        .flatten();
+    let dynamic = link.runtime == RuntimeLink::Dynamic || shared_runtime.is_some();
+    if dynamic && instrumented {
         return Err(Failure::new(
             Kind::Usage,
             format!(
@@ -303,16 +312,17 @@ pub(crate) fn link_executable_with_hew_lib(
     // A compiler running from a Cargo profile links the archive built in the
     // same profile family; picking an older release-lib sibling would
     // silently run stale runtime code.
-    let hew_lib = match hew_lib {
-        Some(path) if path.is_file() => path.display().to_string(),
-        Some(path) => {
+    let hew_lib = match (shared_runtime, hew_lib) {
+        (Some(shared), _) => shared,
+        (None, Some(path)) if path.is_file() => path.display().to_string(),
+        (None, Some(path)) => {
             return Err(missing_tool(format!(
                 "Hew runtime archive is missing at `{}`",
                 path.display()
             )));
         }
-        None if dynamic => find_shared_hew_lib(target).map_err(missing_tool)?,
-        None => find_hew_lib(
+        (None, None) if dynamic => find_shared_hew_lib(target).map_err(missing_tool)?,
+        (None, None) => find_hew_lib(
             target.hew_lib_name(),
             target.normalized_triple(),
             target.can_run_on_host(),

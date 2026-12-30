@@ -819,7 +819,10 @@ fn link_native_objects_with_hew_lib_and_extra(
         extra_libs,
         false,
         hew_lib,
-        &crate::link::LinkOptions::default(),
+        &crate::link::LinkOptions {
+            temporary: true,
+            ..Default::default()
+        },
     )
     .map_err(|e| failure::report_channel(&e))
 }
@@ -1727,7 +1730,10 @@ fn emit_and_link(
             false,
             &native.libraries(&[]),
             None,
-            &crate::link::LinkOptions::default(),
+            &link::LinkOptions {
+                runtime: a.link,
+                ..Default::default()
+            },
         )?;
         if a.format != args::OutputFormat::Json {
             hew_compile::outln!("native: {}", bin_path.display());
@@ -1735,7 +1741,7 @@ fn emit_and_link(
     }
     if artefacts.wasm_obj_path.is_some() {
         let module_path = target.executable_path(emit_dir, module_name);
-        link_wasm_module_for_target(&artefacts, &module_path, target, link::RuntimeLink::Static)?;
+        link_wasm_module_for_target(&artefacts, &module_path, target, a.link)?;
         if a.format != args::OutputFormat::Json {
             hew_compile::outln!("wasm:   {}", module_path.display());
         }
@@ -1761,6 +1767,13 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
             return failure::report(&Failure::new(Kind::Usage, error));
         }
     };
+    let link = link::LinkOptions {
+        runtime: a.link,
+        ..Default::default()
+    };
+    if let Err(error) = link::validate_link_options(&target, &link) {
+        return failure::report(&Failure::new(Kind::Usage, error));
+    }
     let options = a.to_compile_options();
     let (pipeline, inputs, sources) =
         match lower_file_to_physical_for_target(&a.input, &target, &options) {
@@ -2028,6 +2041,8 @@ fn compile_temp_artifact(
             failure::exit(Kind::Usage, e);
         }
     };
+    let mut options = options.clone();
+    options.link.temporary = true;
     match compile_build_binary(
         Path::new(input),
         artifact.path(),
@@ -2040,7 +2055,7 @@ fn compile_temp_artifact(
         }),
         false,
         extra_libs,
-        options,
+        &options,
     ) {
         Ok(prerequisites) => {
             artifact.prerequisites = prerequisites;

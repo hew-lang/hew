@@ -201,9 +201,9 @@ pub(super) fn verify(
         has_refill |= family.is_slot_refill();
         if *family == RuntimeCallFamily::Map(MapValueOp::TryOpenSlot) {
             if optional.is_some()
-                || !defs
+                || defs
                     .module_for_path("std.builtins")
-                    .is_some_and(|module| defs.module(function.declaration) == Some(module))
+                    .is_none_or(|module| defs.module(function.declaration) != Some(module))
             {
                 return Err("optional slot extraction requires the sealed map update body".into());
             }

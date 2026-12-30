@@ -122,7 +122,7 @@ pub fn print_json(entries: &BTreeSet<Entry>, path: &str, source: &str) {
             decision
         })
         .collect();
-    println!(
+    hew_compile::outln!(
         "{}",
         serde_json::json!({
             "schema": crate::query::QUERY_SCHEMA,
@@ -141,7 +141,7 @@ pub fn print(entries: BTreeSet<Entry>, path: &str, source: &str) {
             entries,
         })
         .expect("ownership presentation is serializable");
-        print!("{}", crate::diagnostic::render_ownership(&input));
+        hew_compile::out!("{}", crate::diagnostic::render_ownership(&input));
     }
 }
 

@@ -16,8 +16,7 @@ use super::{
     PhysicalTypeInventory, PhysicalVariantCase, PhysicalVariantDescriptor, PhysicalVariantGlue,
     PhysicalVariantId, PhysicalVectorDescriptor, PhysicalVectorGlue, PhysicalVectorId,
     PhysicalVtable, PhysicalVtableId, PhysicalVtableSlot, ReleaseEffects, ResolvedTy, SemFunction,
-    SemModule, SemTerminator, StorageId, StorageOrigin, TypeInstanceKey, ValueId,
-    VerifiedPhysicalModule,
+    SemModule, SemTerminator, StorageId, StorageOrigin, ValueId, VerifiedPhysicalModule,
 };
 
 /// An immutable semantic input and its exact demanded physical types.
@@ -774,12 +773,9 @@ pub(crate) fn build_glue(
                 _ => return None,
             };
             Some((|| {
-                let facts = module
-                    .type_facts
-                    .get(&TypeInstanceKey(ty.clone()))
-                    .ok_or_else(|| {
-                        PhysicalError::new("callable environment lacks concrete type facts")
-                    })?;
+                let facts = module.type_facts.get(ty).ok_or_else(|| {
+                    PhysicalError::new("callable environment lacks concrete type facts")
+                })?;
                 if !matches!(
                     facts.clone,
                     CloneKind::None | CloneKind::DeepCopy | CloneKind::FieldWise
@@ -960,47 +956,46 @@ pub fn encoding_format(ty: &ResolvedTy) -> Option<EncodingFormat> {
 /// the verified concrete SIR module.
 #[must_use]
 pub fn physical_type_inventory(module: &SemModule) -> PhysicalTypeInventory {
-    let mut types = BTreeSet::new();
+    let mut inventory = PhysicalTypeInventory::default();
+    let mut collect = |ty: &ResolvedTy| collect_inventory_type(module, &mut inventory, ty);
     for actor in &module.actors {
-        types.insert(actor.handle_ty.clone());
-        types.insert(actor.state_ty.clone());
+        collect(&actor.handle_ty);
+        collect(&actor.state_ty);
     }
     for callable in &module.callables {
-        types.extend(
-            callable
-                .signature
-                .params
-                .iter()
-                .map(|parameter| parameter.ty.clone()),
-        );
-        types.insert(callable.signature.return_ty.clone());
+        for param in &callable.signature.params {
+            collect(&param.ty);
+        }
+        collect(&callable.signature.return_ty);
     }
     for function in &module.functions {
-        types.insert(function.return_ty.clone());
-        types.extend(function.params.iter().map(|parameter| parameter.ty.clone()));
-        types.extend(function.places.iter().map(|place| place.ty.clone()));
+        collect(&function.return_ty);
+        for param in &function.params {
+            collect(&param.ty);
+        }
+        for place in &function.places {
+            collect(&place.ty);
+        }
         for block in &function.blocks {
-            types.extend(block.args.iter().map(|argument| argument.ty.clone()));
+            for arg in &block.args {
+                collect(&arg.ty);
+            }
             for operation in block.operations() {
-                types.extend(operation.results.iter().map(|result| result.ty.clone()));
+                for result in &operation.results {
+                    collect(&result.ty);
+                }
             }
             if let Some(result) = terminator_result(&block.terminator) {
-                types.insert(result.ty.clone());
+                collect(&result.ty);
             }
             if let SemTerminator::WireCodec { plan, .. } = &block.terminator {
-                plan.visit_types(&mut |ty| {
-                    types.insert(ty.clone());
-                });
+                plan.visit_types(&mut collect);
             }
         }
     }
     for vtable in &module.vtables {
-        types.insert(vtable.dyn_ty.clone());
-        types.insert(vtable.concrete_ty.clone());
-    }
-    let mut inventory = PhysicalTypeInventory::default();
-    for ty in types {
-        collect_inventory_type(module, &mut inventory, &ty);
+        collect(&vtable.dyn_ty);
+        collect(&vtable.concrete_ty);
     }
     inventory
 }
@@ -1034,9 +1029,10 @@ fn collect_inventory_type(
 ) {
     use hew_sir::ManagedStorageShape as Shape;
 
-    if !inventory.types.insert(ty.clone()) {
+    if inventory.types.contains(ty) {
         return;
     }
+    inventory.types.insert(ty.clone());
     if collect_resource_type(module, inventory, ty)
         && !matches!(
             module.resources.get(ty),

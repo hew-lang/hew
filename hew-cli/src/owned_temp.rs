@@ -17,6 +17,15 @@ pub(crate) fn in_use() -> bool {
     !owned().is_empty()
 }
 
+/// Whether `path`, which is canonical, lies in a directory this command owns.
+pub(crate) fn contains(path: &Path) -> bool {
+    owned().iter().any(|directory| {
+        directory
+            .canonicalize()
+            .is_ok_and(|directory| path.starts_with(directory))
+    })
+}
+
 /// A directory this command owns until it is dropped or kept.
 pub(crate) struct OwnedTempDir {
     /// Absent only once kept.

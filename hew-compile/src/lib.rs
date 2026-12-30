@@ -5,6 +5,7 @@ pub const VERSION: &str = env!("HEW_VERSION");
 
 pub use hew_sir::COMPILER_STACK_SIZE;
 
+pub mod command;
 mod compile_time;
 pub mod cost;
 mod coverage;

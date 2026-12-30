@@ -188,7 +188,18 @@ impl Current {
         unsafe {
             match self {
                 Self::Handler { actor, turn } => {
-                    turn.as_ref().handler.try_mark_pending(seq).then_some(actor)
+                    let handler = &turn.as_ref().handler;
+                    if !handler.try_mark_pending(seq) {
+                        return None;
+                    }
+                    // A crash requested since the wait was armed withdrew only
+                    // an earlier one; its request withdraws this one if it
+                    // comes later still.
+                    if crate::turn_wait::turn_actor().is_some_and(super::crash_ends_turn) {
+                        handler.disarm();
+                        return None;
+                    }
+                    Some(actor)
                 }
                 Self::Task(task) => task.as_ref().try_mark_pending(seq),
                 Self::Outside => None,

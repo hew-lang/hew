@@ -315,14 +315,9 @@ pub(crate) unsafe fn try_terminalize_idle_actor(
     mb: *mut HewMailbox,
     reclaim_queued: bool,
 ) -> bool {
-    match end_cleanly(&a.actor_state, &a.external_trap, HewActorState::Idle) {
-        CleanEnd::Stopped => {}
-        CleanEnd::CrashWaits => {
-            // SAFETY: the caller keeps the actor live.
-            unsafe { schedule_waiting_crash(actor) };
-            return false;
-        }
-        CleanEnd::Lost => return false,
+    // SAFETY: the caller keeps the actor live.
+    if unsafe { end_idle(actor) } != CleanEnd::Stopped {
+        return false;
     }
 
     if reclaim_queued {

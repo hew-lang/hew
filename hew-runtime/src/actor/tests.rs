@@ -2410,35 +2410,36 @@ fn crash_trap_retires_asks_queued_behind_inflight_ask() {
     }
 }
 
-/// A drain or free that finds an idle actor with a crash on its way must not
-/// retire it as a clean stop: its worker still has to publish the crash.
+/// Cleanup that finds an idle actor with a crash on its way, and no worker
+/// left to publish it, still counts the crash and answers its callers.
 #[test]
-fn an_idle_actor_with_a_waiting_crash_is_queued_not_finalized() {
+fn an_idle_actor_with_a_waiting_crash_ends_as_a_fault_without_workers() {
     let _guard = crate::runtime_test_guard();
     let _scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+    crate::exit_status::reset_process_exit_status();
     let (actor, mailbox) = make_stop_test_actor(HewActorState::Idle);
-    // SAFETY: the helper hands over sole ownership; nothing else can see it.
-    let a = unsafe { &*actor };
-    assert_eq!(a.external_trap.request(200), TrapRequest::Accepted);
-
-    assert!(matches!(
-        decide_finalize_by_latch(a),
-        FinalizeDecision::Skip
-    ));
-    assert_eq!(
-        a.actor_state.load(Ordering::Acquire),
-        HewActorState::Runnable as i32
-    );
-    assert_eq!(a.external_trap.code(), Some(200));
-
-    // SAFETY: the actor's one activation publishes the crash; then this test
-    // owns it alone again.
+    // SAFETY: the helper hands over sole ownership. The refused reply gets a
+    // sender reference of its own.
     unsafe {
-        crate::scheduler::activate_actor_for_test(actor);
-        assert_eq!(
-            a.actor_state.load(Ordering::Acquire),
-            HewActorState::Crashed as i32
-        );
+        (*actor).native = Some(crate::actor_native::NativeActor::default());
+        let a = &*actor;
+        let reply = crate::reply_channel::hew_reply_channel_new();
+        crate::reply_channel::hew_reply_channel_retain(reply);
+        assert_eq!(a.external_trap.request(200), TrapRequest::Accepted);
+        a.native.as_ref().unwrap().answer_refused(reply);
+        assert!(!crate::reply_channel::hew_reply_channel_is_ready_for_test(
+            reply
+        ));
+
+        assert!(matches!(
+            decide_finalize_by_latch(a),
+            FinalizeDecision::Finalize(_)
+        ));
+        assert!(crate::reply_channel::hew_reply_channel_is_ready_for_test(
+            reply
+        ));
+        assert_eq!(crate::exit_status::final_exit_code(0), 1);
+        crate::reply_channel::hew_reply_channel_free(reply);
         drop(Box::from_raw(actor));
         mailbox::hew_mailbox_free(mailbox);
     }

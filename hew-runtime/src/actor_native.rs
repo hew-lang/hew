@@ -374,6 +374,21 @@ pub(crate) unsafe fn bind_checked_invocation(
     CheckedInvocationBinding { actor, previous }
 }
 
+/// Whether a crash asked for by another thread is about to cancel the turn
+/// that this activation runs. Such a turn waits on nobody: a caller refused
+/// by its actor's budget waits for that crash, and is no part of a cycle.
+/// Cleanup of the cancelled turn waits like any other.
+pub(crate) fn crash_ends_turn(actor: &crate::actor::HewActor) -> bool {
+    if !actor.external_trap.is_crash() {
+        return false;
+    }
+    let turn = actor
+        .checked_invocation
+        .load(std::sync::atomic::Ordering::Acquire);
+    // SAFETY: the running activation keeps its invocation state live.
+    !turn.is_null() && unsafe { crate::coro_state::hew_coro_state_is_cancelled(turn.cast()) } == 0
+}
+
 /// Observe a latched terminal request while the current strict turn computes.
 /// Cleanup invocations keep their independent cancellation ancestry.
 pub(crate) fn poll_turn_stop() {

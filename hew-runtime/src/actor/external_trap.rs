@@ -69,7 +69,7 @@ impl ExternalTrap {
     /// Whether a requested crash ends the actor, published or not, or a crash
     /// of its own has ended it.
     pub(crate) fn is_crash(&self) -> bool {
-        !matches!(self.0.load(Ordering::Acquire), EMPTY | STOPPED)
+        !matches!(self.0.load(Ordering::SeqCst), EMPTY | STOPPED)
     }
 
     /// Close the slot of an actor that reached its terminal state.

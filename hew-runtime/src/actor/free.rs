@@ -383,14 +383,10 @@ pub(crate) fn decide_finalize_by_latch(a: &HewActor) -> FinalizeDecision {
     {
         return FinalizeDecision::Skip;
     }
-    match end_cleanly(&a.actor_state, &a.external_trap, HewActorState::Idle) {
+    // SAFETY: the caller keeps the actor live.
+    match unsafe { end_idle(std::ptr::from_ref(a).cast_mut()) } {
         CleanEnd::Stopped => FinalizeDecision::Finalize(HewActorState::Idle as i32),
-        CleanEnd::CrashWaits => {
-            // SAFETY: the caller keeps the actor live, and this latch left it
-            // `Stopping`.
-            unsafe { schedule_waiting_crash(std::ptr::from_ref(a).cast_mut()) };
-            FinalizeDecision::Skip
-        }
+        CleanEnd::CrashWaits => FinalizeDecision::Skip,
         CleanEnd::Lost => match a.actor_state.load(Ordering::Acquire) {
             s if s != HewActorState::Idle as i32 && actor_free_state_is_quiescent(s) => {
                 FinalizeDecision::Finalize(s)
@@ -951,12 +947,9 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
         let state = a.actor_state.load(Ordering::Acquire);
         if state == HewActorState::Idle as i32 {
             // No SPAN_STOP event: this is a free, not a user-visible stop.
-            match end_cleanly(&a.actor_state, &a.external_trap, HewActorState::Idle) {
-                CleanEnd::Stopped => break HewActorState::Stopped as i32,
-                // SAFETY: the actor is live until this free latches it.
-                CleanEnd::CrashWaits => unsafe { schedule_waiting_crash(actor) },
-                // Lost the latch to a concurrent wake.
-                CleanEnd::Lost => {}
+            // SAFETY: the actor is live until this free latches it.
+            if unsafe { end_idle(actor) } == CleanEnd::Stopped {
+                break HewActorState::Stopped as i32;
             }
             // Loop until the queued activation drains it back to Idle, or
             // publishes its crash.
@@ -2526,6 +2519,11 @@ unsafe fn defer_external_trap_until_checked_drain(
     // know of the crash yet.
     // SAFETY: the caller pins this actor and its mailbox.
     unsafe { mailbox::mailbox_request_stop(a.mailbox.cast()) };
+    // The turn's wait ends with this crash. See `crash_ends_turn`.
+    crate::actor_native::wait_graph::ready(live_actors::ActorIncarnation::from_parts(
+        a.id,
+        a.local_pid_id,
+    ));
     // A turn that waits in an ordinary function observes the latch itself.
     crate::turn_poll::wake_waiting_turn(a);
     if native.cancel_construction(error_code) {
@@ -2554,16 +2552,32 @@ unsafe fn defer_external_trap_until_checked_drain(
     Some(true)
 }
 
-/// Hand an actor that a clean end left `Stopping` over a waiting crash to a
-/// worker, whose activation publishes the crash.
+/// End an idle actor outside an activation. One that a crash waits for is
+/// handed to a worker, whose activation publishes the crash. Once no worker
+/// runs, nobody can: the crash counts as unrecovered and the actor ends here.
 ///
 /// # Safety
 ///
-/// `actor` is live, and [`end_cleanly`] just returned [`CleanEnd::CrashWaits`]
-/// to the caller.
-pub(crate) unsafe fn schedule_waiting_crash(actor: *mut HewActor) {
+/// `actor` is live.
+pub(crate) unsafe fn end_idle(actor: *mut HewActor) -> CleanEnd {
     // SAFETY: forwarded from this function's contract.
     let a = unsafe { &*actor };
+    let end = end_cleanly(&a.actor_state, &a.external_trap, HewActorState::Idle);
+    if end != CleanEnd::CrashWaits {
+        return end;
+    }
+    if !crate::driver::active()
+        && !crate::platform::executor::actor_progress_available()
+        && a.external_trap.take().is_some()
+    {
+        crate::exit_status::record_unrecovered_actor_fault();
+        if let Some(native) = &a.native {
+            native.tell_refused();
+        }
+        a.actor_state
+            .store(HewActorState::Stopped as i32, Ordering::Release);
+        return CleanEnd::Stopped;
+    }
     // A direct trap may have published the crash itself in between.
     if a.actor_state
         .compare_exchange(
@@ -2576,6 +2590,7 @@ pub(crate) unsafe fn schedule_waiting_crash(actor: *mut HewActor) {
     {
         crate::resume::sched_enqueue(actor);
     }
+    end
 }
 
 /// Consume a deferred external terminal request after its checked turn drains.

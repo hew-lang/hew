@@ -8,6 +8,7 @@ mod command;
 mod core_acceptance;
 mod diagnostic_codes;
 mod diagnostics_docs;
+mod lock_order;
 mod node_protocol;
 mod package_copy;
 mod ratchet;
@@ -64,6 +65,7 @@ fn run() -> Result<()> {
         }
         Some("ratchet") => ratchet::run(&args[1..]),
         Some("core-acceptance") => core_acceptance::run(&args[1..]),
+        Some("lock-order") => lock_order::run(&args[1..]),
         Some("test-schedules") => test_schedules::run(&args[1..]),
         Some("stage-packages") => package_copy::run(&workspace_root()?, &args[1..]),
         Some("sandbox-bytecode") => sandbox_bytecode(&args[1..]),
@@ -119,6 +121,7 @@ fn usage() -> String {
         "  live-sources      generate ordinary Hew modules from the live WIT contracts",
         "  ratchet           check|issues against the unified expected-failure ledger",
         "  core-acceptance   run audited native cases at O0 and O2",
+        "  lock-order        look for locks taken in both orders in a directory of recordings",
         "  test-schedules    repeat nextest tests under seeded schedules",
         "  stage-packages    copy the packages enclosing sources, so checking them leaves the tree alone",
         "  runtime-declarations  write or check declaration-owned FFI metadata",

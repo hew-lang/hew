@@ -1153,7 +1153,7 @@ mod abi_tests {
                 target_triple: Some(triple),
                 opt_level,
                 emit_llvm: true,
-                address_sanitizer: false,
+                sanitizer: None,
                 debug_source: None,
                 link_freestanding_wasm: false,
                 build_info: None,

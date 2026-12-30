@@ -3,6 +3,7 @@ id = "stack-overflow-supervised-restart"
 intent = "Stack exhaustion fails only the recursing actor with StackOverflow; cleanup runs, the crash hook sees the kind, the supervisor restarts it, and the depth floor holds in main, a handler and a task."
 source = "cases/stack-overflow-supervised-restart.hew"
 suites = ["acceptance", "safety"]
+not_races = "ThreadSanitizer records at most some hundred thousand nested calls and crashes before the program's own stack runs out."
 timeout_seconds = 60
 engines = ["threads", "wasi", "vm"]
 workers = [2]

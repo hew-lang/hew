@@ -1639,23 +1639,44 @@ core-safety: core-safety-build ## Test: run native ownership cases with generate
 	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" "$(CORE_SAFETY_XTASK)" core-acceptance --suite safety \
 		--hew-bin "$(CORE_SAFETY_HEW)" $(CORE_ACCEPTANCE_ARGS)
 
-# Race stress: run each matching case many times under ASan/LSan, with twice
-# as many jobs as cores so the runtime meets busy, varied schedules. It stays on
-# worker threads: no seed of the single-thread driver reaches a race inside one
-# turn. A row that fails on any run fails the case, and the report names the
-# failing runs and how many failed. STRESS_MATCH holds case-id substrings,
-# space-separated.
-STRESS_MATCH ?= supervisor actor link monitor
-STRESS_REPEAT ?= 50
-STRESS_JOBS ?= $(shell echo $$(( $$(nproc) * 2 )))
-.PHONY: core-safety-stress
-core-safety-stress: core-safety-build ## Test: repeat runtime cases under ASan/LSan to catch races
-	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" "$(CORE_SAFETY_XTASK)" core-acceptance --suite safety --kind run \
-		--hew-bin "$(CORE_SAFETY_HEW)" \
-		$(foreach part,$(STRESS_MATCH),--match $(part)) --repeat $(STRESS_REPEAT) \
-		--jobs $(STRESS_JOBS) $(CORE_ACCEPTANCE_ARGS)
+# Compiled programs under TSan, over a runtime and std instrumented with it,
+# where one access of a race can be generated code. That std pauses at random
+# before each lock and atomic write, as CORE_RACES_SEED picks, and records the
+# order of locks (tools/race-std/std.patch). The compiler is the ordinary
+# one, placed beside the archive so that it finds it.
+CORE_RACES_TARGET_DIR ?= $(CARGO_TARGET_ROOT)/core-races
+CORE_RACES_DIR = $(call _abspath,$(CORE_RACES_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug
+CORE_RACES_REPEAT ?= 1
+CORE_RACES_SEED ?= 1
+.PHONY: core-races core-races-build core-races-std
+# The copy is named for its toolchain and patch, so a change to either makes
+# another.
+CORE_RACES_STD = $(call _abspath,$(CORE_RACES_TARGET_DIR))/std-$(RUST_NIGHTLY)-$(firstword $(shell cksum tools/race-std/std.patch))
+core-races-std:
+	mkdir -p "$(CORE_RACES_TARGET_DIR)"
+	test -d "$(CORE_RACES_STD)" || { \
+	copy="$(CORE_RACES_STD).$$$$" && mkdir "$$copy" && \
+	cp -Rp "$$(rustc +$(RUST_NIGHTLY) --print sysroot)/lib/rustlib/src/rust/library" "$$copy/library" && \
+	patch --fuzz=0 -p1 -d "$$copy/library" < tools/race-std/std.patch && \
+	mv "$$copy" "$(CORE_RACES_STD)"; }
 
-# The stress run builds its runtime with the stall dump: a restart that never
+core-races-build: hew-native core-races-std
+	@test "$$(uname -s)" = Linux || { echo "core-races requires Linux" >&2; exit 1; }
+	__CARGO_TESTS_ONLY_SRC_ROOT="$(CORE_RACES_STD)/library" \
+	CARGO_TARGET_DIR="$(call _abspath,$(CORE_RACES_TARGET_DIR))" \
+	RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes" \
+	cargo +$(RUST_NIGHTLY) build --locked --target $(SANITIZER_RUST_TARGET) \
+		-Zbuild-std=std,panic_unwind -Zbuild-std-features=backtrace,panic-unwind \
+		-p hew-lib --features hew-runtime/std-locks,hew-runtime/stall-dump
+	install -m 755 "$(DEBUG_HEW)" "$(CORE_RACES_DIR)/hew"
+
+core-races: core-races-build $(XTASK_PREREQ) ## Test: compiled programs on worker threads under TSan, with random pauses
+	HEW_STD="$(CURDIR)/std" "$(XTASK)" core-acceptance --suite races --opt-level 0 \
+		--hew-bin "$(CORE_RACES_DIR)/hew" --repeat $(CORE_RACES_REPEAT) --seed $(CORE_RACES_SEED) \
+		--timeout-seconds 240 \
+		$(CORE_ACCEPTANCE_ARGS)
+
+# The race run builds its runtime with the stall dump: a restart that never
 # finishes then shows the supervisors' state after its report.
 .PHONY: test-stall-dump
 test-stall-dump: ## Test: a forced stall writes the stall dump after its report

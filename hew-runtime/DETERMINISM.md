@@ -78,8 +78,8 @@ the race is intermittent.
   the clock also runs up to 100 ms ahead of ready work at seeded points (`lag=`),
   as it does on a loaded host, so a bet that work starts within a short deadline
   fails and names the seed that replays it. No load is applied. A single thread
-  cannot interleave two workers inside one turn: `make core-safety-stress` repeats
-  on worker threads for those races.
+  cannot interleave two workers inside one turn: `make core-races` looks for those
+  races on worker threads, with seeded random pauses.
 - **Simulated clock** — `hew_simtime_enable` / `hew_simtime_advance_ms` /
   `hew_simtime_now_ms` (`hew-runtime/src/deterministic.rs`). `hew_now_ms()` /
   `hew_instant_now()` (`clock.rs`) dispatch through it, so the **timer-wheel,

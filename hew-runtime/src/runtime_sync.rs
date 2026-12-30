@@ -10,8 +10,88 @@ pub(crate) use std::sync::{Condvar, Mutex, MutexGuard};
 // and a std condvar does the same; these keep their state inline. The mutex
 // does not poison. The verification host supplies its own over the mutex it
 // instruments.
-#[cfg(not(hew_protocol_host))]
+#[cfg(all(not(hew_protocol_host), feature = "std-locks"))]
+pub(crate) use interpreted::{InlineCondvar, InlineMutex};
+#[cfg(not(any(hew_protocol_host, feature = "std-locks")))]
 pub(crate) use parking_lot::{Condvar as InlineCondvar, Mutex as InlineMutex};
+
+/// The inline locks over std's, for the race run: its std pauses before each
+/// lock and records their order.
+#[cfg(all(not(hew_protocol_host), feature = "std-locks"))]
+mod interpreted {
+    use std::ops::{Deref, DerefMut};
+    use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, WaitTimeoutResult};
+    use std::time::Duration;
+
+    #[derive(Debug, Default)]
+    pub(crate) struct InlineMutex<T>(Mutex<T>);
+
+    /// Empty only while a condvar wait holds the std guard.
+    pub(crate) struct InlineMutexGuard<'a, T>(Option<MutexGuard<'a, T>>);
+
+    impl<T> InlineMutex<T> {
+        pub(crate) const fn new(value: T) -> Self {
+            Self(Mutex::new(value))
+        }
+
+        #[cfg_attr(feature = "std-locks", track_caller)]
+        pub(crate) fn lock(&self) -> InlineMutexGuard<'_, T> {
+            InlineMutexGuard(Some(self.0.lock().unwrap_or_else(PoisonError::into_inner)))
+        }
+    }
+
+    impl<T> Deref for InlineMutexGuard<'_, T> {
+        type Target = T;
+
+        fn deref(&self) -> &T {
+            self.0.as_ref().expect("a held lock")
+        }
+    }
+
+    impl<T> DerefMut for InlineMutexGuard<'_, T> {
+        fn deref_mut(&mut self) -> &mut T {
+            self.0.as_mut().expect("a held lock")
+        }
+    }
+
+    #[derive(Debug, Default)]
+    pub(crate) struct InlineCondvar(Condvar);
+
+    impl InlineCondvar {
+        pub(crate) const fn new() -> Self {
+            Self(Condvar::new())
+        }
+
+        pub(crate) fn notify_one(&self) {
+            self.0.notify_one();
+        }
+
+        pub(crate) fn notify_all(&self) {
+            self.0.notify_all();
+        }
+
+        #[cfg_attr(feature = "std-locks", track_caller)]
+        pub(crate) fn wait<T>(&self, guard: &mut InlineMutexGuard<'_, T>) {
+            let held = guard.0.take().expect("a held lock");
+            guard.0 = Some(self.0.wait(held).unwrap_or_else(PoisonError::into_inner));
+        }
+
+        #[cfg_attr(feature = "std-locks", track_caller)]
+        pub(crate) fn wait_for<T>(
+            &self,
+            guard: &mut InlineMutexGuard<'_, T>,
+            timeout: Duration,
+        ) -> WaitTimeoutResult {
+            let held = guard.0.take().expect("a held lock");
+            let (held, result) = self
+                .0
+                .wait_timeout(held, timeout)
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.0 = Some(held);
+            result
+        }
+    }
+}
 
 // Periodic cancellation relies on a total order across its two flags.
 pub(crate) use std::sync::atomic::AtomicBool as SeqCstFlag;

@@ -317,7 +317,7 @@ impl Persistent {
                 target_triple: Some(&self.installation.target),
                 opt_level: hew_codegen_rs::OptLevel::O0,
                 emit_llvm: false,
-                address_sanitizer: false,
+                sanitizer: None,
                 debug_source: None,
                 link_freestanding_wasm: false,
                 build_info: None,

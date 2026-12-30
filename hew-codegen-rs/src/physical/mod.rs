@@ -160,6 +160,8 @@ use crate::llvm::{
     EmitArtefacts, LlvmResultExt, OptLevel,
 };
 
+use crate::sanitizer::Sanitizer;
+
 /// Native object emission options for the physical pipeline.
 #[derive(Debug, Clone)]
 pub struct PhysicalEmitOptions<'a> {
@@ -168,7 +170,9 @@ pub struct PhysicalEmitOptions<'a> {
     pub target_triple: Option<&'a str>,
     pub opt_level: OptLevel,
     pub emit_llvm: bool,
-    pub address_sanitizer: bool,
+    /// Instrument the generated code. The runtime archive it links with must
+    /// be built for the same sanitizer.
+    pub sanitizer: Option<Sanitizer>,
     /// Admitted source text and its display path for native debug metadata.
     /// `None` emits no debug info.
     pub debug_source: Option<DebugSource<'a>>,
@@ -395,7 +399,7 @@ fn emit_physical_object_with_host(
         options.module_name,
         &triple,
         options.opt_level,
-        options.address_sanitizer,
+        options.sanitizer,
         ll_path.as_deref(),
         Some(&object_path),
         host,
@@ -447,7 +451,7 @@ pub fn validate_physical_codegen(
         module_name,
         triple,
         OptLevel::O0,
-        false,
+        None,
         None,
         None,
         None,
@@ -468,7 +472,7 @@ fn emit_physical_to_paths(
     module_name: &str,
     triple: &str,
     opt_level: OptLevel,
-    address_sanitizer: bool,
+    sanitizer: Option<Sanitizer>,
     ll_path: Option<&Path>,
     object_path: Option<&Path>,
     host: Option<&HostExport<'_>>,
@@ -523,7 +527,7 @@ fn emit_physical_to_paths(
             && executable.reload.is_none()
             && debug_source.is_none()
             && ll_path.is_none()
-            && !address_sanitizer
+            && sanitizer.is_none()
             && !triple.starts_with("wasm")
     }) {
         crate::llvm::drop_unreachable(&llvm_module, &machine)?;
@@ -556,8 +560,8 @@ fn emit_physical_to_paths(
     } else {
         Some(symtab::capture_layout(&llvm_module)?)
     };
-    if address_sanitizer {
-        crate::sanitizer::instrument_address_sanitizer(&llvm_module, &machine)
+    if let Some(sanitizer) = sanitizer {
+        crate::sanitizer::instrument(&llvm_module, &machine, sanitizer)
             .map_err(CodegenError::FailClosed)?;
     }
     if let Some(symbols) = symbols {

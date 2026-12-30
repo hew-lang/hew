@@ -255,6 +255,8 @@ const RULES: &[Rule] = &[
     rule("licenses/", &[], Tests::None),
     rule("installers/", &[], Tests::None),
     rule("tools/downstream/", &[], Tests::None),
+    // The nightly race run builds from these.
+    rule("tools/race-std/", &[], Tests::None),
     rule("scripts/tests/", &[], Tests::None),
     rule("scripts/miri-tests.sh", &[], Tests::None),
     rule("scripts/pre-commit-fmt.sh", &[], Tests::None),

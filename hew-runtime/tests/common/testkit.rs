@@ -42,15 +42,12 @@
 //!
 //! - [`TestActor`]: `hew_actor_free`. Free latches an idle actor terminal and
 //!   waits for a busy one to reach a terminal state (≤2s).
-//! - [`TestSupervisor`]: `hew_supervisor_stop` (idempotent; stops children).
-//!   The runtime owns the supervisor allocation after `stop`.
 //! - [`TestMailbox`]: `hew_mailbox_free`. Pending messages are drained inside
 //!   the runtime.
 //! - [`TestStream`]: `hew_stream_close` — the test pattern across the codebase.
 //!
 //! Wrappers expose [`leak`] / [`into_raw`] for tests that need to transfer
-//! ownership to the runtime explicitly (e.g. `hew_supervisor_add_child` takes
-//! over an actor pointer).
+//! ownership to the runtime explicitly.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 #![allow(
@@ -89,7 +86,6 @@ pub use hew_runtime::execution_context::HewExecutionContext;
 pub use hew_runtime::internal::types::{HewActorState, HewError};
 pub use hew_runtime::mailbox::{HewMailbox, HewMsgNode, OverflowPolicy};
 pub use hew_runtime::stream::HewStream;
-pub use hew_runtime::supervisor::HewSupervisor;
 
 /// `extern "C-unwind"` dispatch callback signature. Mirrors `HewDispatchFn`:
 /// returns the dispatch suspend outcome as a
@@ -616,85 +612,6 @@ impl Drop for MsgNode {
         // SAFETY: self.ptr is non-null and was returned by a mailbox try_recv
         // call; hew_msg_node_free is the canonical destructor.
         unsafe { hew_runtime::mailbox::hew_msg_node_free(self.ptr) }
-    }
-}
-
-// ── TestSupervisor ─────────────────────────────────────────────────────────
-
-/// Safe RAII wrapper around `*mut HewSupervisor`.
-///
-/// On drop, calls `hew_supervisor_stop`, which is idempotent and stops all
-/// child actors. The runtime owns the deallocation after stop.
-#[must_use]
-#[derive(Debug)]
-pub struct TestSupervisor {
-    ptr: *mut HewSupervisor,
-}
-
-// SAFETY: HewSupervisor is internally synchronized.
-unsafe impl Send for TestSupervisor {}
-// SAFETY: same.
-unsafe impl Sync for TestSupervisor {}
-
-impl TestSupervisor {
-    /// Construct a supervisor with the given strategy / restart budget.
-    ///
-    /// `strategy`: 0=OneForOne, 1=OneForAll, 2=RestForOne (consult runtime
-    /// docs for the canonical numbers).
-    pub fn new(strategy: i32, max_restarts: u32, window_secs: u32) -> Self {
-        // SAFETY: hew_supervisor_new is total over its arguments.
-        let ptr = unsafe {
-            hew_runtime::supervisor::hew_supervisor_new(strategy, max_restarts, window_secs)
-        };
-        assert!(!ptr.is_null(), "hew_supervisor_new returned null");
-        Self { ptr }
-    }
-
-    /// Raw pointer (valid while the wrapper is alive).
-    #[must_use]
-    pub fn as_ptr(&self) -> *mut HewSupervisor {
-        self.ptr
-    }
-
-    /// Consume the wrapper, returning the raw pointer; caller must arrange
-    /// for `hew_supervisor_stop` eventually.
-    #[must_use]
-    pub fn into_raw(self) -> *mut HewSupervisor {
-        let ptr = self.ptr;
-        std::mem::forget(self);
-        ptr
-    }
-
-    /// `true` if the supervisor is currently running (not yet stopped).
-    pub fn is_running(&self) -> bool {
-        // SAFETY: read-only accessor.
-        unsafe { hew_runtime::supervisor::hew_supervisor_is_running(self.ptr) != 0 }
-    }
-
-    /// Number of children currently registered.
-    pub fn child_count(&self) -> i32 {
-        // SAFETY: read-only accessor.
-        unsafe { hew_runtime::supervisor::hew_supervisor_child_count(self.ptr) }
-    }
-
-    /// Start the supervisor (enables auto-restart on registered children).
-    pub fn start(&self) -> i32 {
-        // SAFETY: idempotent start on a live supervisor.
-        unsafe { hew_runtime::supervisor::hew_supervisor_start(self.ptr) }
-    }
-
-    /// Stop the supervisor explicitly (idempotent with Drop).
-    pub fn stop(&self) {
-        // SAFETY: hew_supervisor_stop is idempotent.
-        unsafe { hew_runtime::supervisor::hew_supervisor_stop(self.ptr) }
-    }
-}
-
-impl Drop for TestSupervisor {
-    fn drop(&mut self) {
-        // SAFETY: self.ptr is non-null by invariant; hew_supervisor_stop is
-        // documented idempotent and drives all child cleanup.
-        unsafe { hew_runtime::supervisor::hew_supervisor_stop(self.ptr) }
     }
 }
 

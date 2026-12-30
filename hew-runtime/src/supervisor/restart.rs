@@ -336,22 +336,13 @@ unsafe fn stop_group_roles(
         roles.retain(|role| eligible.contains(role));
         // Every incarnation the group took has ended, so from here a crash
         // in a role is a replacement's: a new failure, charged.
-        let declared = {
-            // SAFETY: the caller keeps `sup` live; the guard ends with this block.
-            let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-            roster.taking = None;
-            !roster.declarations.is_empty()
-        };
+        // SAFETY: the caller keeps `sup` live.
+        unsafe { &(*sup).roster }.lock_or_recover().taking = None;
         #[cfg(test)]
         order_hooks::hit(order_hooks::Point::Rebuild, sup as usize);
-        if declared {
-            // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
-            group.construction = Some(unsafe { native::NativeReconstruction::new(sup, &roles) });
-            return GroupStep::Again(Box::new(group));
-        }
-        // SAFETY: the caller keeps `sup` live through the spawns.
-        let restarted = unsafe { restart_group(sup, &roles) };
-        return GroupStep::Done(Some((restarted, group.failures)));
+        // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
+        group.construction = Some(unsafe { native::NativeReconstruction::new(sup, &roles) });
+        return GroupStep::Again(Box::new(group));
     }
     // Each completion still stopping was registered before its stop, so its
     // finish signals this supervisor after the group is back in the roster.
@@ -830,30 +821,6 @@ fn stop_detached_nested_supervisor(
     order_hooks::hit(order_hooks::Point::NestedStopBegun, parent as usize);
 }
 
-/// Spawn every role of a group restart; whether all of them came back.
-///
-/// # Safety
-/// `sup` remains live throughout the spawns.
-unsafe fn restart_group(sup: *mut HewSupervisor, roles: &[RestartChildRole]) -> bool {
-    let mut complete = true;
-    for &role in roles {
-        if !crate::program_end::permits_restart() {
-            return false;
-        }
-        complete &= match role {
-            RestartChildRole::Actor(identity) => {
-                // SAFETY: the stable identity refuses any concurrent retirement.
-                !unsafe { restart_child_from_spec_expected(sup, 0, Some(identity)) }.is_null()
-            }
-            RestartChildRole::Supervisor { index, .. } => {
-                // SAFETY: the parent dispatch owns the nested roster throughout restart.
-                !unsafe { restart_child_supervisor_from_spec(sup, index) }.is_null()
-            }
-        };
-    }
-    complete
-}
-
 /// The ruling a group restart reaches once its spawns ran: a restart that left
 /// the failed role empty stops this supervisor and escalates.
 ///
@@ -874,16 +841,15 @@ pub(super) unsafe fn group_restart_ruling(
         }
         return stop_and_maybe_escalate(sup, record);
     }
-    notify_restart(sup);
+    wake_restart_waiters(sup);
     FaultRuling::Handled
 }
 
 /// Restart children after checking the supervisor restart budget, and report
 /// whether the failed child was actually recovered.
 ///
-/// `restart_child_from_spec_expected` is nullable: it refuses when the spec was
-/// retired, when the exact template generation it leased no longer publishes,
-/// or when the spawn itself fails. A null there means the crashed child is
+/// A rebuild can produce nothing, when a replacement is refused or its
+/// construction fails. That means the crashed child is
 /// gone and nothing replaced it — the recovery this supervisor attempted did
 /// not happen — so it takes the same `stop_and_maybe_escalate` route as the
 /// nested-supervisor path's null restart, and reports `Unrecovered`. Ignoring
@@ -974,8 +940,7 @@ pub(crate) unsafe fn restart_with_budget_and_strategy(
 }
 
 /// Restart an exhausted child supervisor subtree after checking the parent's
-/// restart budget. Child-supervisor recovery is only available when the child
-/// was registered with an init fn.
+/// restart budget.
 ///
 /// This is the PARENT'S RULING on a record its child escalated. A subtree this
 /// parent successfully restarts CLEARS that record: nested budget exhaustion
@@ -1063,7 +1028,7 @@ unsafe fn retire_temporary_subtree(sup: *mut HewSupervisor, failed_index: usize)
     if let Some((child, token, stop_ns)) = detached {
         retain_nested_completion(sup, token);
         stop_detached_nested_supervisor(sup, child, token, stop_ns);
-        notify_restart(sup);
+        wake_restart_waiters(sup);
     }
     true
 }
@@ -1198,7 +1163,6 @@ unsafe fn apply_restart(
     failed_identity: u64,
     end_reason: crate::internal::types::ActorEndReason,
     gone: bool,
-    crash_code: c_int,
     record: FaultRecord,
     native_action: Option<i32>,
 ) {
@@ -1209,7 +1173,6 @@ unsafe fn apply_restart(
             failed_identity,
             end_reason,
             gone,
-            crash_code,
             record,
             native_action,
         )
@@ -1336,8 +1299,7 @@ pub(super) fn taken_in(
 /// the outcome — it restarted the child, scheduled a restart, or escalated to a
 /// parent that now owns the decision. A policy the program declared, a
 /// `temporary` child or a hook answering `GiveUp`, is [`FaultRuling::Accepted`]:
-/// the child stays down as asked. A tripped circuit breaker is a recovery that
-/// failed and is `Unrecovered`. `Escalate` at a root with no parent fails the
+/// the child stays down as asked. `Escalate` at a root with no parent fails the
 /// whole tree: the root stops and requests the program's shutdown.
 ///
 /// A non-crash exit (a graceful stop) is not a fault at all; the caller does not
@@ -1351,7 +1313,6 @@ unsafe fn decide_child_failure(
     failed_identity: u64,
     end_reason: crate::internal::types::ActorEndReason,
     gone: bool,
-    crash_code: c_int,
     record: FaultRecord,
     native_action: Option<i32>,
 ) -> FaultRuling {
@@ -1367,13 +1328,11 @@ unsafe fn decide_child_failure(
             .iter_mut()
             .find(|candidate| candidate.identity == failed_identity)
         else {
-            // The spec was retired (dynamic removal) before this event was
-            // dispatched: no roster entry remains to restart, so nothing will
-            // recover the crash.
+            // No role to restart, so nothing will recover the crash.
             return FaultRuling::Unrecovered;
         };
         if crashed {
-            circuit_breaker_record_crash(spec, crash_code, sup_actor_id);
+            spec.crashes = spec.crashes.saturating_add(1);
         }
         (spec.identity, sup_actor_id)
     };
@@ -1426,14 +1385,13 @@ unsafe fn decide_child_failure(
             spec.backoff.advance(monotonic_time_ns(), window_ns);
         }
         let declared = !gone && !restart_policy_restarts(spec.restart_policy, end_reason);
-        if gone || declared || !circuit_breaker_should_restart(spec, sup_actor_id) {
+        if gone || declared {
             // Policy declines the restart: the role's book ruled it gone (a
             // requested end its restart kind does not bring back, or the
-            // owner's end), a `temporary` child, or a circuit breaker that has
-            // tripped. When the child STOPPED gracefully this is not a fault
-            // and the caller settles nothing. A `temporary` child's crash was
-            // ruled as the program declared; any other crash here is left
-            // unrecovered. Either way the slot never refills, so spend it once
+            // owner's end) or a `temporary` child. When the child STOPPED
+            // gracefully this is not a fault and the caller settles nothing. A
+            // `temporary` child's crash was ruled as the program declared; any
+            // other crash here is left unrecovered. Either way the slot never refills, so spend it once
             // the guard is released.
             drop(guard);
             mark_child_spec_spent(sup, spec_identity);
@@ -1465,7 +1423,7 @@ unsafe fn decide_child_failure(
         role_book::Event::Ruled(role_book::Outcome::Restart),
     );
     // SAFETY: budget/strategy resolves the stable identity under the roster
-    // lock and refuses if dynamic removal retired it.
+    // lock.
     unsafe { restart_with_budget_and_strategy(sup, spec_identity, record) }
 }
 
@@ -1519,7 +1477,7 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
     // sys-message that woke this dispatch may carry an all-zero trace
     // context. Establish a sampled root HERE — in normal
     // supervisor-dispatch context, never in the trap — so the restart /
-    // escalate / circuit spans emitted below (S2) parent under a real,
+    // escalate spans emitted below (S2) parent under a real,
     // sampled trace id instead of an unsampled zero-parent fallback.
     crate::tracing::ensure_supervisor_trace_root();
 
@@ -1592,7 +1550,6 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
             spec_identity,
             event.end_reason,
             gone,
-            event.crash_code,
             FaultRecord::from_raw(event.fault_record),
             native_action,
         );
@@ -1821,6 +1778,6 @@ pub(crate) unsafe fn dispatch_child_supervisor_stopped(
         // SAFETY: the notification named this parent's retained declaration.
         unsafe { restart_child_supervisor_with_budget(sup, index, FaultRecord::NONE) };
     } else {
-        notify_restart(sup);
+        wake_restart_waiters(sup);
     }
 }

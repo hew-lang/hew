@@ -383,10 +383,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
             work.state_started = true;
             work.releasing = Releasing::State;
             let start = cleanup.state_release.load(Ordering::Acquire);
-            if !actor.state_drop_consumed.swap(true, Ordering::AcqRel)
-                && !actor.state_drop_borrowed.load(Ordering::Acquire)
-                && !actor.state.is_null()
-            {
+            if !actor.state_drop_consumed.swap(true, Ordering::AcqRel) && !actor.state.is_null() {
                 if start.is_null() {
                     if let Some(drop) = actor.state_drop_fn {
                         // SAFETY: this cleanup owns the exact initialized state.

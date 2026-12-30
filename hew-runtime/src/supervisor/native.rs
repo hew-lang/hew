@@ -686,8 +686,6 @@ enum NativePublication {
     Actor {
         index: usize,
         identity: u64,
-        revision: u64,
-        template: Arc<ChildStateTemplate>,
         _replay: Option<Arc<member::MemberConfig>>,
     },
     Supervisor {
@@ -744,8 +742,6 @@ impl NativePublication {
                         Self::Actor {
                             index,
                             identity,
-                            revision: spec.revision,
-                            template: Arc::clone(&spec.state_template),
                             _replay: spec.replay.clone(),
                         },
                         spec.native_spawn?,
@@ -757,9 +753,6 @@ impl NativePublication {
                     if spec.identity != identity || spec.spent {
                         return None;
                     }
-                    let SupervisorChildSpawn::Native { spawn, config } = spec.spawn else {
-                        return None;
-                    };
                     Some((
                         Self::Supervisor {
                             index,
@@ -767,8 +760,8 @@ impl NativePublication {
                             previous: roster.child_supervisors[index],
                             previous_token: roster.child_supervisor_tokens[index],
                         },
-                        spawn,
-                        config,
+                        spec.spawn,
+                        spec.config,
                     ))
                 }
             }
@@ -780,21 +773,14 @@ impl NativePublication {
         unsafe {
             match self {
                 Self::Actor {
-                    index,
-                    identity,
-                    revision,
-                    template,
-                    ..
+                    index, identity, ..
                 } => {
                     let Some(pin) = crate::lifetime::live_actors::pin_actor(token) else {
                         return false;
                     };
-                    // The pin keeps the child live until the publication below
-                    // adopts it or refuses.
                     let child = pin.as_ptr();
                     // The fresh actor has no supervision edge until this invocation
-                    // transfers it; the generation-checked store is the publication.
-
+                    // transfers it.
                     (*child).supervisor = sup.cast();
                     #[expect(
                         clippy::cast_possible_truncation,
@@ -804,10 +790,28 @@ impl NativePublication {
                     {
                         (*child).supervisor_child_index = *index as i32;
                     }
-
-                    teardown::publish_restart_snapshot(
-                        sup, *index, *identity, *revision, template, child,
-                    )
+                    let mut roster = (*sup).roster.lock_or_recover();
+                    // A stop publishes its cancellation before it reads the roles.
+                    if (*sup).cancelled.load(Ordering::Acquire)
+                        || !roster
+                            .child_specs
+                            .get(*index)
+                            .is_some_and(|spec| spec.identity == *identity && !spec.spent)
+                        // Adoption is the commit point: the roster takes the
+                        // allocation from the runtime, which would otherwise
+                        // free it after its terminal cleanup. A child that
+                        // already ended or began retiring is not published.
+                        || !crate::lifetime::live_actors::adopt_supervised_child(&*child)
+                    {
+                        return false;
+                    }
+                    roster.child_specs[*index].backoff.published();
+                    roster.children[*index] = child;
+                    let slot = role_book::Slot::actor(u32::try_from(*index).unwrap_or(u32::MAX));
+                    let effects = publish_actor(&(*sup).book, slot, child);
+                    drop(roster);
+                    super::role::apply_effects(sup, slot, effects);
+                    true
                 }
                 Self::Supervisor {
                     index,
@@ -851,16 +855,26 @@ impl NativePublication {
         }
     }
 
+    /// The next attempt at an actor role that failed to build waits longer.
     fn failed(&self, sup: *mut HewSupervisor) {
-        if let Self::Actor {
-            index,
-            identity,
-            revision,
-            template,
-            ..
+        let Self::Actor {
+            index, identity, ..
         } = self
+        else {
+            return;
+        };
+        // SAFETY: the construction retains the supervisor.
+        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+        // SAFETY: as above; cancellation freezes the roles.
+        if unsafe { (*sup).cancelled.load(Ordering::Acquire) } {
+            return;
+        }
+        if let Some(spec) = roster
+            .child_specs
+            .get_mut(*index)
+            .filter(|spec| spec.identity == *identity && !spec.spent)
         {
-            teardown::fail_restart_snapshot(sup, *index, *identity, *revision, template);
+            apply_restart_backoff(spec);
         }
     }
 }
@@ -1414,10 +1428,9 @@ mod tests {
                 },
                 config: config.cast(),
                 owner,
-                wait: role::hew_supervisor_native_restart_wait_new(
+                wait: role::restart_wait(
                     owner,
-                    0,
-                    ROLE_KIND_ACTOR,
+                    role_book::Slot::actor(0),
                     coro_state::hew_coro_state_waker(state),
                 ),
                 result,
@@ -1554,7 +1567,7 @@ mod tests {
             child(ROLE_KIND_SET, 2),
         ];
         // SAFETY: this test owns the supervisor, which never starts a child.
-        let parent = unsafe { hew_supervisor_new(STRATEGY_ONE_FOR_ALL, 3, 5) };
+        let parent = lifecycle::new_supervisor(STRATEGY_ONE_FOR_ALL, 3, 5_000_000_000);
         // SAFETY: construction succeeded and nothing else frees the supervisor.
         let sup = unsafe { &*parent };
         let mut roster = sup.roster.lock_or_recover();
@@ -2609,12 +2622,7 @@ mod tests {
             }
             let ready = || crate::reply_channel::hew_reply_channel_is_ready_for_test(reply);
             let answered = ready();
-            let wait = hew_supervisor_native_restart_wait_new(
-                root,
-                0,
-                ROLE_KIND_ACTOR,
-                waker.descriptor(),
-            );
+            let wait = role::restart_wait(root, Slot::actor(0), waker.descriptor());
             let told = hew_supervisor_native_restart_wait_poll(wait);
             run_ready();
             let restarted = hew_supervisor_native_restart_wait_poll(wait);

@@ -564,9 +564,9 @@ interface RoleSlot {
 }
 
 /// How a role stands (spec 5.10.1): it holds a running incarnation, it is on
-/// its way back (restarting now, after a backoff delay or once its circuit
-/// closes), or it does not come back.
-type Ruling = "Live" | "Restarting" | "BackoffDelay" | "CircuitOpen" | "Gone";
+/// its way back (restarting now or after a backoff delay), or it does not
+/// come back.
+type Ruling = "Live" | "Restarting" | "BackoffDelay" | "Gone";
 
 /// Why an incarnation's end began: a graceful stop, or one of the cuts.
 type EndCause = "stop" | "terminate" | "bound" | "ownStop" | "stall";
@@ -609,7 +609,7 @@ type RoleEvent =
   | { kind: "settled"; debt: number }
   | {
       kind: "ruled";
-      outcome: "restart" | "BackoffDelay" | "CircuitOpen" | "declined";
+      outcome: "restart" | "BackoffDelay" | "declined";
     }
   | { kind: "requested"; cause: "stop" | "terminate"; budget: boolean }
   | { kind: "vacated"; target: VmValue }
@@ -10829,7 +10829,7 @@ class ExecutorV1 {
             ? requestRuling(state, event.cause)
             : "Gone";
           end = [state.occupant, this.endCause(owner, child, event.cause)];
-        } else if (own === "BackoffDelay" || own === "CircuitOpen") {
+        } else if (own === "BackoffDelay") {
           cancelRestart = settleAtDelay(event.cause);
         } else {
           state.held =
@@ -12062,7 +12062,7 @@ class ExecutorV1 {
 
   /// Whether a crash's restart is still settling for one of `owner`'s
   /// roles: a role holds a mark and returns now. One gone, or waiting out a
-  /// backoff delay or an open circuit, does not.
+  /// backoff delay, does not.
   private restartingRoles(owner: SupervisorInstance): boolean {
     return Object.values(owner.book).some(
       (state) =>

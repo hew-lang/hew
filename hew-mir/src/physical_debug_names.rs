@@ -48,21 +48,7 @@ pub struct DisplayName {
 /// The display name of every callable in `module`, by callable id.
 #[must_use]
 pub fn display_names(module: &SemModule) -> BTreeMap<CallableId, DisplayName> {
-    // Closure ordinals count each enclosing body's closures in literal order.
-    let mut closure_ordinals = BTreeMap::new();
-    let mut per_enclosing: BTreeMap<CallableId, Vec<_>> = BTreeMap::new();
-    for closure in &module.closures {
-        per_enclosing
-            .entry(closure.instance.enclosing)
-            .or_default()
-            .push((closure.instance.literal, closure.id));
-    }
-    for literals in per_enclosing.values_mut() {
-        literals.sort_unstable();
-        for (index, (_, closure)) in literals.iter().enumerate() {
-            closure_ordinals.insert(*closure, index + 1);
-        }
-    }
+    let closure_ordinals = module.closure_ordinals();
     let enclosing: BTreeMap<_, _> = module
         .closures
         .iter()
@@ -321,6 +307,73 @@ fn main() {
                 "missing {expected} in {names:?}"
             );
         }
+    }
+
+    #[test]
+    fn nested_closure_names_do_not_depend_on_other_functions() {
+        let symbols = |earlier: &str| {
+            let program = module(&format!(
+                "
+                fn before() -> i64 {{ {earlier} }}
+                fn outer() -> i64 {{
+                    let call = |x: i64| {{
+                        let nested = |y: i64| y + 1;
+                        nested(x)
+                    }};
+                    let twice = |z: i64| z * 2;
+                    twice(call(3))
+                }}
+                fn main() {{ println(before() + outer()); }}
+            "
+            ));
+            let names = display_names(&program);
+            program
+                .callables
+                .iter()
+                .filter_map(|callable| {
+                    let name = &names[&callable.id].text;
+                    name.starts_with("outer.closure")
+                        .then(|| (name.clone(), callable.symbol.clone()))
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        let original = symbols("0");
+        assert_eq!(original, symbols("let f = |v: i64| v + 1; f(0)"));
+        assert_eq!(original.len(), 3);
+        assert_eq!(
+            original["outer.closure#1.closure#1"],
+            format!("{}$closure$1", original["outer.closure#1"])
+        );
+        assert_ne!(original["outer.closure#1"], original["outer.closure#2"]);
+    }
+
+    #[test]
+    fn supervisor_start_adapters_are_local_to_the_caller() {
+        let symbols = |earlier: &str| {
+            let program = module(&format!(
+                "
+                actor Worker {{ receive fn read() -> i64 {{ 1 }} }}
+                supervisor Fleet {{ children workers: Worker; }}
+                fn before() -> i64 {{ {earlier} }}
+                fn main() {{
+                    println(before());
+                    let fleet = spawn Fleet;
+                    let _ = spawn fleet.workers {{}};
+                    let _ = spawn fleet.workers {{}};
+                }}
+            "
+            ));
+            program
+                .callables
+                .iter()
+                .filter(|c| matches!(c.instance, CallableInstance::SupervisorMember { .. }))
+                .map(|c| c.symbol.clone())
+                .collect::<Vec<_>>()
+        };
+        let original = symbols("1");
+        assert_eq!(original, symbols("let f = |v: i64| v + 1; f(1)"));
+        assert_eq!(original.len(), 2);
+        assert_ne!(original[0], original[1]);
     }
 
     /// Every non-artificial display name, one per callable, unsorted and

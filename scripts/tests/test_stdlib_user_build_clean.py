@@ -20,6 +20,12 @@ from pathlib import Path
 
 subcmd = sys.argv[1]
 target = Path(sys.argv[2])
+if subcmd == "stdlib-targets":
+    files = list(map(Path, sys.argv[3:]))
+    assert files == sorted(target.glob("*.hew"))
+    print(f"checked {len(files)} target sources")
+    sys.exit(int((target / "width-error").exists()))
+
 std_dir = Path(os.environ["HEW_STD"])
 
 if subcmd == "check" and target.is_file():
@@ -79,6 +85,9 @@ class StdlibUserBuildCleanTests(unittest.TestCase):
         stub = ws / "hew"
         stub.write_text(STUB_HEW, encoding="utf-8")
         stub.chmod(0o755)
+        xtask = ws / "xtask"
+        xtask.write_text(STUB_HEW, encoding="utf-8")
+        xtask.chmod(0o755)
         return ws, stdlib, stub
 
     def test_parallel_workers_preserve_sorted_order_and_isolated_packages(self) -> None:
@@ -107,6 +116,7 @@ class StdlibUserBuildCleanTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Modules: 4 (jobs: 2)", result.stdout)
+            self.assertEqual(result.stdout.count("checked 4 target sources"), 1)
             order = [
                 line.strip()
                 for line in result.stdout.splitlines()
@@ -144,6 +154,19 @@ class StdlibUserBuildCleanTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 1)
             self.assertIn("E_STDLIB_TEST", result.stderr)
+
+    def test_target_failure_refuses_an_otherwise_clean_library(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            _, stdlib, stub = self.make_workspace(raw)
+            (stdlib / "width-error").touch()
+            result = subprocess.run(
+                [sys.executable, SCRIPT, "--hew-bin", stub, "--stdlib-dir", stdlib],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("checked 4 target sources", result.stdout)
 
     def test_nonpositive_jobs_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

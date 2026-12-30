@@ -7,8 +7,3 @@
   others unharmed.
 - `hew tool compile --opt-level 0,2` checks a program once and writes both
   levels, into the `O0` and `O2` directories below `--emit-dir`.
-
-### Fixed
-
-- Modules that export an undefined name are always suggested in the same
-  order.

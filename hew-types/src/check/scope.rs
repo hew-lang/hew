@@ -524,29 +524,33 @@ impl Scopes {
             .map_or(&[], |scope| &scope.file_imports)
     }
 
-    /// The modules `file` imports whole that declare `name`, for the hint
-    /// on a bare reference the plain import does not publish.
+    /// The modules `file` imports whole that declare `name`, once each in
+    /// import order, for the hint on a bare reference.
     #[must_use]
     pub fn modules_exporting(&self, file: ModuleId, name: Symbol) -> Vec<ModuleId> {
         let Some(scope) = self.files.get(&file) else {
             return Vec::new();
         };
-        let mut modules: Vec<ModuleId> = scope
+        let mut modules: Vec<_> = scope
             .imports
-            .values()
-            .filter_map(|(binding, _)| match binding {
-                Binding::Module(module) => Some(*module),
+            .iter()
+            .filter_map(|(alias, (binding, site))| match binding {
+                Binding::Module(module) => Some((*site, *alias, *module)),
                 _ => None,
             })
-            .filter(|module| {
+            .filter(|(_, _, module)| {
                 self.items
                     .get(&self.namespace_of(*module))
-                    .is_some_and(|items| items.contains_key(&Ident::new(name.as_str())))
+                    .is_some_and(|items| items.contains_key(&Ident::from_symbol(name)))
             })
             .collect();
-        modules.sort_unstable();
-        modules.dedup();
+        modules.sort_unstable_by_key(|(site, alias, _)| (site.start, site.end, *alias));
+        let mut seen = HashSet::new();
         modules
+            .into_iter()
+            .map(|(_, _, module)| module)
+            .filter(|module| seen.insert(*module))
+            .collect()
     }
 
     /// The declarations two or more imports of `file` bind `name` to.

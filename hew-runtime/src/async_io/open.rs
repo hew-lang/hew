@@ -354,7 +354,7 @@ unsafe fn take<T>(
         return 0;
     };
     let result = {
-        let mut state = operation.state.lock_or_recover();
+        let mut state = operation.state.lock();
         match &*state {
             State::Ready(Ok(IoValue::OpenedFile(_)) | Err(_)) => {
                 std::mem::replace(&mut *state, State::Taken)

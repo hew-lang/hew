@@ -14,11 +14,11 @@
 //! retained heap targets and run only after the state lock is released.
 
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::bytes::BytesTriple;
 use crate::request_deadline::RequestDeadline;
-use crate::util::MutexExt;
+use crate::runtime_sync::InlineMutex;
 use crate::wake::{HewWaker, OwnedWaker};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -217,11 +217,11 @@ pub struct HewAsyncIo {
     /// Set once the operation leaves `Pending` (completed or cancelled), so
     /// write loops can check settlement without inverting locks with `state`.
     settled: std::sync::atomic::AtomicBool,
-    state: Mutex<State>,
-    stream_content: Option<Mutex<content::ReadOwnership>>,
+    state: InlineMutex<State>,
+    stream_content: Option<InlineMutex<content::ReadOwnership>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) native: native::NativeFields,
-    cleanup: Mutex<Cleanup>,
+    cleanup: InlineMutex<Cleanup>,
     #[cfg(windows)]
     file_cancel: file::FileCancellation,
 }
@@ -239,7 +239,7 @@ struct Cleanup {
 impl std::fmt::Debug for HewAsyncIo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HewAsyncIo")
-            .field("status", &self.state.lock_or_recover().status())
+            .field("status", &self.state.lock().status())
             .finish_non_exhaustive()
     }
 }
@@ -291,11 +291,11 @@ impl HewAsyncIo {
         Self {
             cap: RequestDeadline::io_cap(),
             settled: std::sync::atomic::AtomicBool::new(false),
-            state: Mutex::new(State::Pending(owned)),
-            stream_content: content.map(Mutex::new),
+            state: InlineMutex::new(State::Pending(owned)),
+            stream_content: content.map(InlineMutex::new),
             #[cfg(not(target_arch = "wasm32"))]
             native: native::NativeFields::default(),
-            cleanup: Mutex::new(Cleanup::default()),
+            cleanup: InlineMutex::new(Cleanup::default()),
             #[cfg(windows)]
             file_cancel: file::FileCancellation::default(),
         }
@@ -328,7 +328,7 @@ impl HewAsyncIo {
             return;
         };
         net.ready.store(true, Ordering::SeqCst);
-        let waker = match &*self.state.lock_or_recover() {
+        let waker = match &*self.state.lock() {
             State::Pending(waker) => waker.clone(),
             _ => None,
         };
@@ -362,7 +362,7 @@ impl HewAsyncIo {
 
     fn advance_finish(&self) -> bool {
         let (result, drained) = {
-            let mut finish = self.native.sink_finish.lock_or_recover();
+            let mut finish = self.native.sink_finish.lock();
             let result = finish.as_mut().and_then(sink::Finish::poll);
             if result.is_some() {
                 finish.take();
@@ -379,10 +379,10 @@ impl HewAsyncIo {
     /// gives up releases the job's thread from the pool's cap. Runs on the
     /// job's thread.
     pub(crate) fn produced_by(&self, detach: crate::blocking_pool::Detach) {
-        let state = self.state.lock_or_recover();
+        let state = self.state.lock();
         if matches!(*state, State::Pending(_)) {
             // Cancellation changes the state under this lock, then takes this.
-            *self.native.detach.lock_or_recover() = Some(detach);
+            *self.native.detach.lock() = Some(detach);
         } else {
             drop(state);
             detach.detach();
@@ -409,7 +409,7 @@ impl HewAsyncIo {
             .load(std::sync::atomic::Ordering::SeqCst)
         {
             if let Some(net) = &self.native.net {
-                let state = self.state.lock_or_recover();
+                let state = self.state.lock();
                 if matches!(
                     &*state,
                     State::Ready(Err(err))
@@ -422,12 +422,14 @@ impl HewAsyncIo {
     }
 
     pub(crate) fn is_pending(&self) -> bool {
-        matches!(*self.state.lock_or_recover(), State::Pending(_))
+        if self.is_settled() {
+            return false;
+        }
+        matches!(*self.state.lock(), State::Pending(_))
     }
 
     /// Lock-free check for whether the operation has already completed or been
     /// cancelled, safe to call while holding an inner action lock.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn is_settled(&self) -> bool {
         self.settled.load(std::sync::atomic::Ordering::Acquire)
     }
@@ -461,14 +463,14 @@ impl HewAsyncIo {
     fn cancel_native_hooks(&self, won: bool) {
         self.clear_deadline();
         if won {
-            if let Some(finish) = self.native.sink_finish.lock_or_recover().as_mut() {
+            if let Some(finish) = self.native.sink_finish.lock().as_mut() {
                 finish.cancel();
             }
             if let Some(cancel) = &self.native.socket_cancel {
                 cancel.cancel();
             }
         }
-        if let Some(detach) = self.native.detach.lock_or_recover().take() {
+        if let Some(detach) = self.native.detach.lock().take() {
             detach.detach();
         }
     }
@@ -476,7 +478,7 @@ impl HewAsyncIo {
     fn finish_sink_on_cleanup(&self, ready: i32) {
         if ready == 1 && !self.is_pending() {
             if let Some(failure) = self.native.net.as_ref().and_then(net::NetOp::finish_sink) {
-                let mut state = self.state.lock_or_recover();
+                let mut state = self.state.lock();
                 if matches!(*state, State::Ready(Ok(_))) {
                     *state = State::Ready(Err(failure));
                 }
@@ -527,7 +529,7 @@ impl HewAsyncIo {
 impl HewAsyncIo {
     fn release_producer(&self) {
         let waker = {
-            let mut cleanup = self.cleanup.lock_or_recover();
+            let mut cleanup = self.cleanup.lock();
             cleanup.producers -= 1;
             if cleanup.producers == 0 {
                 cleanup.waker.take()
@@ -563,7 +565,7 @@ impl HewAsyncIo {
         };
         let (result, managed_publication) = self.prepare_content_publication(result);
         let (waker, discarded, interrupt, returned) = {
-            let mut state = self.state.lock_or_recover();
+            let mut state = self.state.lock();
             match (matches!(*state, State::Pending(_)), result) {
                 (true, Some(result)) => {
                     let interrupt = matches!(&result, Err(error) if error.kind == crate::stream_error::IO_ERROR_KIND_TIMED_OUT);
@@ -610,7 +612,7 @@ impl HewAsyncIo {
 
     fn cancel_with_notification(&self, notify: bool) -> bool {
         let (won, waker, discarded) = {
-            let mut state = self.state.lock_or_recover();
+            let mut state = self.state.lock();
             match std::mem::replace(&mut *state, State::Cancelled) {
                 State::Pending(waker) => {
                     self.settled
@@ -631,7 +633,7 @@ impl HewAsyncIo {
         drop(discarded);
         if won {
             self.finish_loan(true);
-            self.cleanup.lock_or_recover().close_observer.take();
+            self.cleanup.lock().close_observer.take();
         }
         self.cancel_native_hooks(won);
         self.forget_net_slot();
@@ -654,7 +656,7 @@ impl HewAsyncIo {
 
     fn discard_result(&self) {
         let result = {
-            let mut state = self.state.lock_or_recover();
+            let mut state = self.state.lock();
             if matches!(*state, State::Ready(_)) {
                 Some(std::mem::replace(&mut *state, State::Taken))
             } else {
@@ -679,7 +681,7 @@ pub unsafe extern "C" fn hew_async_io_status(operation: *const HewAsyncIo) -> i3
     // SAFETY: validity is the caller's contract.
     unsafe {
         HewAsyncIo::advance_if_ready(operation);
-        (*operation).state.lock_or_recover().status() as i32
+        (*operation).state.lock().status() as i32
     }
 }
 
@@ -709,7 +711,7 @@ pub unsafe extern "C" fn hew_async_io_cleanup_status(
     // SAFETY: the descriptor is borrowed for this call or null.
     let retained = unsafe { waker.as_ref().map(|waker| OwnedWaker::retain(waker)) };
     let (ready, previous) = {
-        let mut cleanup = operation.cleanup.lock_or_recover();
+        let mut cleanup = operation.cleanup.lock();
         if cleanup.producers == 0 {
             (1, retained)
         } else if retained.is_some() {
@@ -723,7 +725,7 @@ pub unsafe extern "C" fn hew_async_io_cleanup_status(
     #[cfg(windows)]
     if ready == 0
         && matches!(
-            &*operation.state.lock_or_recover(),
+            &*operation.state.lock(),
             State::Cancelled
                 | State::Ready(Err(IoFailure {
                     kind: crate::stream_error::IO_ERROR_KIND_TIMED_OUT,
@@ -797,7 +799,7 @@ pub unsafe extern "C" fn hew_async_io_take_bytes(
     if out.is_null() {
         return AsyncIoStatus::Error as i32;
     }
-    let mut state = operation.state.lock_or_recover();
+    let mut state = operation.state.lock();
     let bytes = match &*state {
         State::Ready(Ok(IoValue::Bytes(bytes))) => bytes.as_slice(),
         State::Ready(Ok(IoValue::StdinLine(line))) => line.bytes(),
@@ -844,7 +846,7 @@ pub(crate) unsafe fn take_managed_stream_item(
     }
     // SAFETY: the caller retains this live operation through readiness inspection and result transfer.
     let operation = unsafe { &*operation };
-    let mut state = operation.state.lock_or_recover();
+    let mut state = operation.state.lock();
     match &mut *state {
         State::Pending(_) | State::Unpublished { .. } => (0, None),
         // A process exit watch carries no child output. Both an exit and
@@ -872,7 +874,7 @@ pub(crate) unsafe fn take_managed_stream_item(
 
 /// Move a terminal failure only when the consumer takes the winning item.
 pub(crate) fn take_read_failure(operation: &HewAsyncIo) -> Option<IoFailure> {
-    let mut state = operation.state.lock_or_recover();
+    let mut state = operation.state.lock();
     if !matches!(&*state, State::Ready(Err(error)) if error.trap.is_none()) {
         return None;
     }
@@ -886,7 +888,7 @@ pub(crate) fn take_read_failure(operation: &HewAsyncIo) -> Option<IoFailure> {
 pub(crate) unsafe fn failure_trap(operation: *const HewAsyncIo) -> Option<i32> {
     // SAFETY: the caller retains this live operation through readiness inspection and result transfer.
     let operation = unsafe { &*operation };
-    match &*operation.state.lock_or_recover() {
+    match &*operation.state.lock() {
         State::Ready(Err(failure)) => failure.trap,
         _ => None,
     }
@@ -899,7 +901,7 @@ pub(crate) unsafe fn failure_trap(operation: *const HewAsyncIo) -> Option<i32> {
 pub(crate) unsafe fn failure_message(operation: *const HewAsyncIo) -> Option<String> {
     // SAFETY: the caller lends a live operation reference, or null.
     let operation = unsafe { operation.as_ref() }?;
-    match &*operation.state.lock_or_recover() {
+    match &*operation.state.lock() {
         State::Ready(Err(failure)) => Some(failure.message.clone()),
         State::Cancelled => {
             #[cfg(not(target_arch = "wasm32"))]
@@ -917,21 +919,21 @@ pub(crate) unsafe fn failure_message(operation: *const HewAsyncIo) -> Option<Str
 /// Closing listener admission ends an incoming connection stream.
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use super::{deadline, library, net, sink, HewAsyncIo, IoValue, State};
-    use crate::util::MutexExt;
+    use crate::runtime_sync::InlineMutex;
 
     #[derive(Default)]
     pub(crate) struct NativeFields {
-        pub(crate) sink_finish: Mutex<Option<sink::Finish>>,
+        pub(crate) sink_finish: InlineMutex<Option<sink::Finish>>,
         /// The socket, action and readiness flag of a readiness operation.
         pub(super) net: Option<net::NetOp>,
         pub(super) socket_cancel: Option<Arc<library::SocketCancellation>>,
-        pub(super) deadline: Mutex<Option<deadline::Deadline>>,
+        pub(super) deadline: InlineMutex<Option<deadline::Deadline>>,
         /// Absolute socket-configured timeout deadline, preserved across reader
         /// deadline rebinding.
-        pub(super) socket_deadline_ns: Mutex<Option<u64>>,
+        pub(super) socket_deadline_ns: InlineMutex<Option<u64>>,
         /// Set when a socket-configured read timeout (not a reader request
         /// deadline) fired this operation's timer.
         pub(super) socket_timeout_fired: std::sync::atomic::AtomicBool,
@@ -942,7 +944,7 @@ mod native {
         /// replaced timer cannot expire after a newer inactivity deadline took over.
         pub(super) deadline_generation: std::sync::atomic::AtomicU64,
         /// The running pool job producing the result, told when its caller gives up.
-        pub(super) detach: Mutex<Option<crate::blocking_pool::Detach>>,
+        pub(super) detach: InlineMutex<Option<crate::blocking_pool::Detach>>,
     }
 
     /// An accepted socket remains owned by its operation until a successful take.
@@ -963,7 +965,7 @@ mod native {
 
     impl IoProducer {
         pub(crate) fn new(operation: Arc<HewAsyncIo>) -> Self {
-            operation.cleanup.lock_or_recover().producers += 1;
+            operation.cleanup.lock().producers += 1;
             Self(operation)
         }
     }
@@ -1003,7 +1005,7 @@ mod native {
         unsafe { HewAsyncIo::advance_if_ready(operation) };
         // SAFETY: as above.
         let operation = unsafe { &*operation };
-        let mut state = operation.state.lock_or_recover();
+        let mut state = operation.state.lock();
         match &*state {
             State::Pending(_) => return (0, None),
             State::Cancelled => return (2, None),
@@ -1082,7 +1084,7 @@ mod native {
         unsafe { HewAsyncIo::advance_if_ready(operation) };
         // SAFETY: as above.
         let operation = unsafe { &*operation };
-        let mut state = operation.state.lock_or_recover();
+        let mut state = operation.state.lock();
         if matches!(*state, State::Pending(_)) {
             return (0, None);
         }
@@ -1116,7 +1118,7 @@ mod native {
     pub(crate) unsafe fn write_failure(operation: *const HewAsyncIo) -> WriteFailure {
         // SAFETY: the caller lends a live operation reference.
         let operation = unsafe { &*operation };
-        let state = operation.state.lock_or_recover();
+        let state = operation.state.lock();
         let State::Ready(Err(failure)) = &*state else {
             return WriteFailure::Other;
         };
@@ -1165,7 +1167,7 @@ pub unsafe extern "C" fn hew_async_io_take_count(
     if out.is_null() {
         return AsyncIoStatus::Error as i32;
     }
-    let mut state = operation.state.lock_or_recover();
+    let mut state = operation.state.lock();
     let State::Ready(Ok(IoValue::Count(count))) = &*state else {
         return if state.status() == AsyncIoStatus::Success {
             AsyncIoStatus::Error as i32
@@ -1198,7 +1200,7 @@ pub unsafe extern "C" fn hew_async_io_take_handle(
     if out.is_null() {
         return AsyncIoStatus::Error as i32;
     }
-    let mut state = operation.state.lock_or_recover();
+    let mut state = operation.state.lock();
     if !matches!(
         &*state,
         State::Ready(Ok(IoValue::Connection(_) | IoValue::TcpConnection(_)))
@@ -1242,7 +1244,7 @@ pub unsafe extern "C" fn hew_async_io_take_offload(
         return AsyncIoStatus::Error as i32;
     };
     let taken = {
-        let mut state = operation.state.lock_or_recover();
+        let mut state = operation.state.lock();
         if !matches!(&*state, State::Ready(Ok(IoValue::Offload(_)))) {
             return if state.status() == AsyncIoStatus::Success {
                 AsyncIoStatus::Error as i32
@@ -1275,7 +1277,7 @@ pub unsafe extern "C" fn hew_async_io_restore_error(operation: *const HewAsyncIo
     let Some(operation) = (unsafe { operation.as_ref() }) else {
         return AsyncIoStatus::Error as i32;
     };
-    let state = operation.state.lock_or_recover();
+    let state = operation.state.lock();
     match &*state {
         State::Ready(Err(error)) => {
             operation.restore_write_committed(error);
@@ -1283,7 +1285,7 @@ pub unsafe extern "C" fn hew_async_io_restore_error(operation: *const HewAsyncIo
                 error.message.clone(),
                 error.errno,
                 error.kind,
-                operation.cleanup.lock_or_recover().offload_started,
+                operation.cleanup.lock().offload_started,
             );
         }
         State::Ready(Ok(IoValue::Offload(env))) => env.error.restore(),
@@ -1301,7 +1303,7 @@ pub unsafe extern "C" fn hew_async_io_restore_error(operation: *const HewAsyncIo
 /// `operation` is null or a live operation reference.
 pub unsafe extern "C" fn hew_async_io_error_kind(operation: *const HewAsyncIo) -> i32 {
     // SAFETY: the caller provides a live operation, or null.
-    unsafe { operation.as_ref() }.map_or(0, |operation| match &*operation.state.lock_or_recover() {
+    unsafe { operation.as_ref() }.map_or(0, |operation| match &*operation.state.lock() {
         State::Ready(Err(error)) => error.kind,
         _ => 0,
     })
@@ -1313,12 +1315,10 @@ pub unsafe extern "C" fn hew_async_io_error_kind(operation: *const HewAsyncIo) -
 /// `operation` is null or a live operation reference.
 pub unsafe extern "C" fn hew_async_io_errno(operation: *const HewAsyncIo) -> i32 {
     // SAFETY: the caller provides a live operation, or null.
-    unsafe { operation.as_ref() }.map_or(libc::EINVAL, |operation| {
-        match &*operation.state.lock_or_recover() {
-            State::Ready(Err(error)) => error.errno,
-            State::Cancelled => crate::stream_error::CANCELLED_ERRNO,
-            _ => 0,
-        }
+    unsafe { operation.as_ref() }.map_or(libc::EINVAL, |operation| match &*operation.state.lock() {
+        State::Ready(Err(error)) => error.errno,
+        State::Cancelled => crate::stream_error::CANCELLED_ERRNO,
+        _ => 0,
     })
 }
 
@@ -1340,6 +1340,6 @@ pub unsafe extern "C" fn hew_async_wait_for_shutdown(waker: *const HewWaker) -> 
             operation.complete(Ok(IoValue::Count(0)));
         }
     });
-    operation.cleanup.lock_or_recover().close_observer = Some(observer);
+    operation.cleanup.lock().close_observer = Some(observer);
     Arc::into_raw(operation)
 }

@@ -1,9 +1,9 @@
 //! Immutable stream content retains its account until the final owner releases it.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::owned_value_budget::{ManagedStorage, ValueOwner};
-use crate::util::MutexExt;
+use crate::runtime_sync::InlineMutex;
 
 pub(super) struct ReadOwnership {
     owner: Option<ValueOwner>,
@@ -33,9 +33,9 @@ impl super::HewAsyncIo {
             let Some(ownership) = &self.stream_content else {
                 return (Some(result), false);
             };
-            let mut ownership = ownership.lock_or_recover();
+            let mut ownership = ownership.lock();
             if ownership.frozen != 0 {
-                let mut state = self.state.lock_or_recover();
+                let mut state = self.state.lock();
                 if matches!(*state, State::Pending(_)) {
                     let State::Pending(waker) = std::mem::replace(&mut *state, State::Taken) else {
                         unreachable!()
@@ -79,7 +79,7 @@ impl super::HewAsyncIo {
                 .stream_content
                 .as_ref()
                 .expect("managed publication")
-                .lock_or_recover();
+                .lock();
             ownership.publishing = false;
             ownership.waiter.take()
         };
@@ -114,7 +114,7 @@ impl super::HewAsyncIo {
             let Some(ownership) = &self.stream_content else {
                 return 0;
             };
-            let mut ownership = ownership.lock_or_recover();
+            let mut ownership = ownership.lock();
             if kind == HewManagedWalkKind::PrepareTransfer {
                 if ownership.publishing || (ownership.frozen != 0 && ownership.frozen != identity) {
                     ownership.waiter =
@@ -127,7 +127,7 @@ impl super::HewAsyncIo {
             if kind == HewManagedWalkKind::AbortTransfer && ownership.frozen != identity {
                 return 0;
             }
-            let mut state = self.state.lock_or_recover();
+            let mut state = self.state.lock();
             if let State::Ready(Ok(IoValue::ManagedStreamItem(Some(content)))) = &*state {
                 // SAFETY: the retained synchronous visitor and immutable content remain live throughout this ownership walk.
                 let status = unsafe { content.visit(visitor) };
@@ -170,7 +170,7 @@ impl super::HewAsyncIo {
 
 pub(crate) struct Content {
     bytes: Vec<u8>,
-    owner: Mutex<Option<ValueOwner>>,
+    owner: InlineMutex<Option<ValueOwner>>,
 }
 
 /// Observe producer-owned content without prolonging its ordinary lifetime.
@@ -216,7 +216,7 @@ impl ContentView {
 
 impl Content {
     pub(crate) fn owner(&self) -> Option<ValueOwner> {
-        self.owner.lock_or_recover().clone()
+        self.owner.lock().clone()
     }
     pub(crate) fn new(bytes: Vec<u8>, owner: Option<ValueOwner>) -> Result<Arc<Self>, i32> {
         let storage = ManagedStorage {
@@ -233,7 +233,7 @@ impl Content {
         }
         Ok(Arc::new(Self {
             bytes,
-            owner: Mutex::new(owner),
+            owner: InlineMutex::new(owner),
         }))
     }
 
@@ -264,7 +264,7 @@ impl Content {
         }
         // SAFETY: only a successfully acquired transfer changes the refund owner.
         if unsafe { (*visitor).kind } == HewManagedWalkKind::CommitTransfer {
-            *self.owner.lock_or_recover() =
+            *self.owner.lock() =
                 // SAFETY: the retained synchronous visitor and immutable content remain live throughout this ownership walk.
                 unsafe { crate::owned_value_budget::transfer::destination_owner(visitor) };
         }
@@ -292,7 +292,7 @@ impl Drop for Content {
         let capacity = self.bytes.capacity() as u64;
         drop(std::mem::take(&mut self.bytes));
         if capacity != 0 {
-            if let Some(owner) = self.owner.lock_or_recover().take() {
+            if let Some(owner) = self.owner.lock().take() {
                 owner.release_backing(identity.cast(), capacity);
             }
         }
@@ -355,18 +355,12 @@ mod tests {
                 )
                 .unwrap();
                 operation.complete(Ok(IoValue::StreamItem(Some(vec![7; 6]))));
-                assert_eq!(
-                    operation.state.lock_or_recover().status(),
-                    AsyncIoStatus::Pending
-                );
+                assert_eq!(operation.state.lock().status(), AsyncIoStatus::Pending);
                 assert_eq!(source.live_bytes(), 0);
                 assert_eq!(destination.live_bytes(), 0);
                 transfer.commit().unwrap();
                 if limit == 5 {
-                    assert_eq!(
-                        operation.state.lock_or_recover().status(),
-                        AsyncIoStatus::Error
-                    );
+                    assert_eq!(operation.state.lock().status(), AsyncIoStatus::Error);
                     assert_eq!(
                         super::super::failure_trap(Arc::as_ptr(&operation)),
                         Some(crate::internal::types::HEW_TRAP_HEAP_EXCEEDED)

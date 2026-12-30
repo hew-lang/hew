@@ -9,12 +9,12 @@ use std::cell::RefCell;
 use std::ffi::c_int;
 use std::io;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use super::{AcceptedConnection, HewAsyncIo, IoFailure, IoValue};
 use crate::program_end::observer::Owner;
 use crate::reactor::{Direction, Slot};
-use crate::util::MutexExt;
+use crate::runtime_sync::InlineMutex;
 use crate::wake::HewWaker;
 
 /// The readiness half of an operation: its slot, what it does when the
@@ -22,7 +22,7 @@ use crate::wake::HewWaker;
 pub(super) struct NetOp {
     pub(super) slot: Arc<Slot>,
     direction: Direction,
-    action: Mutex<Action>,
+    action: InlineMutex<Action>,
     pub(super) ready: AtomicBool,
     /// Started by the process root, not by an actor or task.
     pub(super) started_by_root: bool,
@@ -41,7 +41,7 @@ pub(crate) fn parked_stdin_task(operation: &HewAsyncIo) -> Option<Owner> {
 
 impl NetOp {
     pub(super) fn lock_action(&self) -> impl Drop + '_ {
-        self.action.lock_or_recover()
+        self.action.lock()
     }
 }
 
@@ -313,7 +313,7 @@ pub(crate) fn read_now(handle: i32) -> std::task::Poll<Result<Option<Vec<u8>>, I
 
 impl NetOp {
     pub(super) fn finish_sink(&self) -> Option<IoFailure> {
-        let pending = match &mut *self.action.lock_or_recover() {
+        let pending = match &mut *self.action.lock() {
             Action::Write { finish, .. } => finish.take(),
             _ => None,
         }?;
@@ -323,7 +323,7 @@ impl NetOp {
     }
     /// Bytes of a write's item that reached the OS so far.
     pub(super) fn written(&self) -> Option<usize> {
-        match &*self.action.lock_or_recover() {
+        match &*self.action.lock() {
             Action::Write { written, .. } => Some(*written),
             _ => None,
         }
@@ -355,7 +355,7 @@ pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
         .as_ref()
         .expect("advance runs only on readiness operations");
     let (reading, delegated) = {
-        let action = net.action.lock_or_recover();
+        let action = net.action.lock();
         let delegated = match *action {
             Action::StdinLine => Some(Delegated::Stdin),
             #[cfg(unix)]
@@ -379,7 +379,7 @@ pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
     }
     loop {
         let timeout = net.slot.timeout(net.direction);
-        let mut action = net.action.lock_or_recover();
+        let mut action = net.action.lock();
         if !operation.is_pending() {
             return;
         }
@@ -558,7 +558,7 @@ unsafe fn start_on(
         direction,
         ready: AtomicBool::new(false),
         started_by_root: crate::coro_root::current_context_is_process_root(),
-        action: Mutex::new(action),
+        action: InlineMutex::new(action),
     };
     // SAFETY: the caller borrows a valid descriptor through this call.
     let operation = unsafe { HewAsyncIo::with_net(waker, Some(net), stream_owner) };
@@ -577,7 +577,7 @@ unsafe fn start_on(
             return Arc::into_raw(operation);
         }
     }
-    let admitted = admit(&net.slot, &net.action.lock_or_recover(), direction);
+    let admitted = admit(&net.slot, &net.action.lock(), direction);
     match admitted {
         Ok(()) => advance(&operation),
         Err(error) => operation.complete(Err(error)),

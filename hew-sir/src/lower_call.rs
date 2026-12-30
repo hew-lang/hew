@@ -2702,6 +2702,10 @@ impl Builder<'_, '_> {
             PreparedCallee::Indirect { site, .. } => Some(*site),
         }
         .or(self.current_site);
+        let direct = match &callee {
+            PreparedCallee::Direct { target, .. } => Some(*target),
+            _ => None,
+        };
         self.set_terminator(
             callee.invoke(
                 id,
@@ -2737,6 +2741,9 @@ impl Builder<'_, '_> {
                 None if receiver.own == OwnKind::Owned => self.emit_destroy(receiver.value)?,
                 None => {}
             }
+        }
+        if let Some(callee) = direct {
+            self.note_state_emptied_by(callee);
         }
         self.finish_fault_exit()?;
         self.restore_control_state(&before_handback);

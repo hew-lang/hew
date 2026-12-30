@@ -143,6 +143,11 @@ impl Checker {
         }
     }
 
+    /// The state fields `method` names, itself or through methods it calls.
+    pub(super) fn actor_method_named_fields(&self, method: DefId) -> Option<&BTreeSet<u32>> {
+        Some(&self.actor_callbacks.methods.get(&method)?.fields)
+    }
+
     pub(super) fn check_direct_actor_state_inputs(&mut self, method: DefId, site: &Span) {
         // A deferred call reads the fields as the exit that runs it leaves them.
         let fields: Vec<_> = self

@@ -3087,6 +3087,7 @@ impl Checker {
             // The method reads its inputs after its arguments are evaluated.
             // A consuming argument can itself have moved a state field out.
             if let Some((method, _)) = actor_method {
+                self.reject_crash_hook_method_reads(method, span);
                 if self.lambda_capture_depth.is_some() {
                     self.check_callback_method_call(method, span);
                 } else {

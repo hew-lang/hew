@@ -1,0 +1,125 @@
+// A private method that fails after moving a state field out leaves the field
+// empty, so its caller may not carry on without refilling it, in whichever
+// way the caller survives or observes the failure.
+#[resource]
+type Seat {
+    number: i64;
+}
+
+impl Seat {
+    fn close(consume self) {
+        println(f"close {self.number}");
+    }
+}
+
+fn take(consume s: Seat) {
+    println(s.number);
+}
+
+actor Recovers {
+    var seat: Seat = Seat { number: 1 };
+
+    fn clear() {
+        take(seat);
+        panic("empty");
+    }
+
+    receive fn run() {
+        scope {
+            clear();
+        } handle e {
+            println("recovered");
+        }
+    }
+}
+
+actor Expires {
+    var seat: Seat = Seat { number: 1 };
+
+    fn replace(k: i64) {
+        take(seat);
+        sleep(1s);
+        seat = Seat { number: k };
+    }
+
+    fn outer(k: i64) {
+        replace(k);
+    }
+
+    receive fn run(k: i64) {
+        scope within 20ms {
+            outer(k);
+        } handle e {
+            println("expired");
+        }
+    }
+}
+
+actor Starts {
+    var seat: Seat = Seat { number: 1 };
+
+    init() {
+        scope {
+            clear();
+        } handle e {
+            println("recovered");
+        }
+    }
+
+    fn clear() {
+        take(seat);
+        panic("empty");
+    }
+}
+
+actor Defers {
+    var seat: Seat = Seat { number: 1 };
+
+    fn number() -> i64 {
+        seat.number
+    }
+
+    fn clear() {
+        take(seat);
+        panic("empty");
+    }
+
+    receive fn run() {
+        defer println(number());
+        clear();
+    }
+}
+
+actor Holds<T: Send> {
+    var value: T;
+
+    fn swap(k: i64, consume next: T) {
+        let old = value;
+        if k == 0 {
+            panic("empty");
+        }
+        value = next;
+    }
+
+    receive fn run(k: i64, next: T) {
+        scope {
+            swap(k, next);
+        } handle e {
+            println("recovered");
+        }
+    }
+}
+
+fn main() {
+    let recovers = spawn Recovers;
+    println(recovers.run().is_ok());
+    let expires = spawn Expires;
+    println(expires.run(2).is_ok());
+    let starts = spawn Starts;
+    let defers = spawn Defers;
+    println(defers.run().is_ok());
+    let numbers = spawn Holds { value: 1 };
+    println(numbers.run(0, 2).is_ok());
+    let seats = spawn Holds { value: Seat { number: 1 } };
+    println(seats.run(0, Seat { number: 2 }).is_ok());
+}

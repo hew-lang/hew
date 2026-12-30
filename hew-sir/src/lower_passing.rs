@@ -10,7 +10,7 @@ use super::{
 };
 use crate::last_uses::{LastUses, Owner};
 use crate::{BoundaryDecision, BoundaryOperand, InvocationCallee, SemFunction, ValueId};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 type Slot = (CallableId, usize);
 
@@ -23,6 +23,16 @@ pub(super) struct Plan {
     /// Parameter types whose copy runs an authored `Clone`, decided once
     /// after discovery so both lowerings agree.
     authored_copies: HashSet<ResolvedTy>,
+    /// State fields each actor body may leave empty when it fails.
+    emptied_state: HashMap<(DefId, Vec<ResolvedTy>), Vec<u32>>,
+}
+
+impl Plan {
+    pub(super) fn emptied_state(&self, body: DefId, args: &[ResolvedTy]) -> Option<&[u32]> {
+        self.emptied_state
+            .get(&(body, args.to_vec()))
+            .map(Vec::as_slice)
+    }
 }
 
 #[derive(Default)]
@@ -495,6 +505,58 @@ impl Uses {
     }
 }
 
+/// The state fields some path of `function` leaves empty where it fails.
+fn emptied_at_failure(
+    function: &SemFunction,
+    fields: &HashMap<crate::PlaceId, u32>,
+    callees: &HashMap<CallableId, BTreeSet<u32>>,
+) -> BTreeSet<u32> {
+    let blocks: HashMap<_, _> = function.blocks.iter().map(|b| (b.id, b)).collect();
+    let mut entries: HashMap<_, BTreeSet<u32>> = HashMap::new();
+    let mut pending = vec![(function.entry, BTreeSet::new())];
+    let mut at_failure = BTreeSet::new();
+    while let Some((id, incoming)) = pending.pop() {
+        let seen = entries.get(&id);
+        if seen.is_some_and(|seen| incoming.is_subset(seen)) {
+            continue;
+        }
+        let entry = entries.entry(id).or_default();
+        entry.extend(incoming);
+        let mut empty = entry.clone();
+        let block = blocks[&id];
+        for op in block.operations() {
+            match op.kind {
+                SemOpKind::LoadTake { place } => empty.extend(fields.get(&place)),
+                SemOpKind::StoreInit { place, .. } | SemOpKind::StoreAssign { place, .. } => {
+                    if let Some(field) = fields.get(&place) {
+                        empty.remove(field);
+                    }
+                }
+                _ => {}
+            }
+        }
+        match &block.terminator {
+            SemTerminator::ResumeUnwind { .. } => at_failure.extend(empty),
+            SemTerminator::Call {
+                callee,
+                normal,
+                unwind,
+                ..
+            } => {
+                pending.extend(normal.iter().map(|edge| (edge.target, empty.clone())));
+                if let crate::CallUnwind::Cleanup(edge) = unwind {
+                    empty.extend(callees.get(callee).into_iter().flatten());
+                    pending.push((edge.target, empty));
+                }
+            }
+            terminator => {
+                terminator.visit_successors(|edge| pending.push((edge.target, empty.clone())));
+            }
+        }
+    }
+    at_failure
+}
+
 impl<'a> InstanceService<'a> {
     pub(super) fn infer<E>(
         module: &'a HirModule,
@@ -508,7 +570,7 @@ impl<'a> InstanceService<'a> {
             return Ok(discovery);
         }
         let plan = discovery.passing_plan();
-        if plan.instances.is_empty() && !plan.has_private_slots {
+        if plan.instances.is_empty() && !plan.has_private_slots && plan.emptied_state.is_empty() {
             return Ok(discovery);
         }
         drop(discovery);
@@ -586,6 +648,7 @@ impl<'a> InstanceService<'a> {
         let mut plan = Plan {
             has_private_slots: graph.has_private_slots,
             authored_copies,
+            emptied_state: self.emptied_state(),
             ..Plan::default()
         };
         for (id, index) in graph.owned(&self.functions, &borrowed, &implicit) {
@@ -605,6 +668,62 @@ impl<'a> InstanceService<'a> {
             summary.adapter = boundaries.contains(&id) && !self.actor_sources.contains_key(&id);
         }
         plan
+    }
+
+    /// Follow each actor body's takes and stores of state fields to its failing
+    /// exits. A call that fails leaves empty what its callee did, so repeat
+    /// until no body learns another field; the sets only grow.
+    fn emptied_state(&self) -> HashMap<(DefId, Vec<ResolvedTy>), Vec<u32>> {
+        let bodies: Vec<_> = self
+            .functions
+            .iter()
+            .filter(|function| self.actor_sources.contains_key(&function.callable))
+            .map(|function| {
+                let fields: HashMap<_, _> = function
+                    .places
+                    .iter()
+                    .filter_map(|place| match place.origin {
+                        crate::PlaceOrigin::ActorState { field, .. } => Some((place.id, field)),
+                        _ => None,
+                    })
+                    .collect();
+                (function, fields)
+            })
+            .collect();
+        let takes_state = bodies.iter().any(|(function, fields)| {
+            function
+                .blocks
+                .iter()
+                .flat_map(crate::SemBlock::operations)
+                .any(|op| matches!(op.kind, SemOpKind::LoadTake { place } if fields.contains_key(&place)))
+        });
+        let mut emptied: HashMap<CallableId, BTreeSet<u32>> = HashMap::new();
+        let mut changed = takes_state;
+        while changed {
+            changed = false;
+            for (function, fields) in &bodies {
+                let exits = emptied_at_failure(function, fields, &emptied);
+                let known = emptied.entry(function.callable).or_default();
+                let before = known.len();
+                known.extend(exits);
+                changed |= known.len() != before;
+            }
+        }
+        let mut by_body: HashMap<_, BTreeSet<u32>> = HashMap::new();
+        for (callable, fields) in emptied {
+            if !fields.is_empty() {
+                let declaration = self.table.callables[callable.0 as usize].declaration;
+                let args = self.actor_sources[&callable].substitution.args.clone();
+                by_body
+                    .entry((declaration, args))
+                    .or_default()
+                    .extend(fields);
+            }
+        }
+        by_body
+            .into_iter()
+            .map(|(body, fields)| (body, fields.into_iter().collect()))
+            .collect()
     }
 
     /// A borrowed parameter whose owner the plan may move across the call.

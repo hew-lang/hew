@@ -320,6 +320,7 @@ impl InstanceService<'_> {
             down: None,
             methods: Vec::new(),
             method_fields: std::collections::BTreeMap::new(),
+            emptied_on_failure: std::collections::BTreeMap::new(),
             handlers: Vec::new(),
             service_contract: None,
             mailbox_dynamic: source.mailbox_bounds.is_some(),
@@ -843,6 +844,12 @@ impl InstanceService<'_> {
         self.states.push(CallableState::Unreached);
         self.statuses.push(None);
         self.apply_passing(id, &substitution.args);
+        if let Some(fields) = self.passing.emptied_state(declaration, &substitution.args) {
+            let fields = fields.to_vec();
+            self.actors[actor.0 as usize]
+                .emptied_on_failure
+                .insert(id, fields);
+        }
         self.request_body(id);
         Ok(id)
     }

@@ -199,6 +199,9 @@ pub struct SemActor {
     /// Fields borrowed by a direct private method, in declaration order.
     /// Protocol adapters without a source contract require complete state.
     pub method_fields: std::collections::BTreeMap<CallableId, Vec<u32>>,
+    /// Fields a body of this actor may leave empty when it fails, itself or
+    /// through a body it calls. Its caller finds them so on the failure edge.
+    pub emptied_on_failure: std::collections::BTreeMap<CallableId, Vec<u32>>,
     pub handlers: Vec<SemActorHandler>,
     /// Canonical graph shared by all acquisitions of this specialization.
     pub service_contract: Option<std::sync::Arc<[u8]>>,

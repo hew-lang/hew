@@ -1,0 +1,13 @@
+[[case]]
+id = "crash-hook-method-reads-emptied-state-refused"
+intent = "A crash hook may not call a method that uses a field another body consumes."
+source = "cases/crash-hook-method-reads-emptied-state-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_USE_AFTER_CONSUME"
+line = 46
+column = 17

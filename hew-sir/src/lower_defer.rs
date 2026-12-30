@@ -852,6 +852,27 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
+    /// Follow the failure of a call to `callee`, a body of this actor: each
+    /// state field it may have left empty may be empty on this path.
+    pub(super) fn note_state_emptied_by(&mut self, callee: crate::CallableId) {
+        let crate::SemCallableKind::HewActor(actor) = self.callable.kind else {
+            return;
+        };
+        let Some(fields) = self.service.actors[actor.0 as usize]
+            .emptied_on_failure
+            .get(&callee)
+        else {
+            return;
+        };
+        for place in &self.places {
+            if matches!(place.origin, PlaceOrigin::ActorState { field, .. }
+                if fields.binary_search(&field).is_ok())
+            {
+                self.seats.maybe_empty.insert(place.id);
+            }
+        }
+    }
+
     /// The actor state field `place` is, or lies beneath.
     pub(super) fn state_field(&self, mut place: PlaceId) -> Option<u32> {
         while let PlaceOrigin::Aggregate {

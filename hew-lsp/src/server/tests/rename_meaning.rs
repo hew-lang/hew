@@ -323,6 +323,35 @@ async fn a_file_that_depends_on_a_name_without_writing_it_refuses_the_rename() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn independent_importers_report_the_first_structural_conflict_in_path_order() {
+    let caller = "import app.source;\nimport app.item;\n\
+                  pub fn total() -> i64 { source.require(item.Item { v: 4 }) }\n";
+    let independent = "import app.item;\npub fn total() -> i64 { item.Item { v: 4 }.v }\n";
+    let workspace = Workspace::new(&[
+        (
+            "source.hew",
+            "pub trait Read { fn read(self) -> i64; }\n\
+             pub fn require<T: Read>(t: T) -> i64 { t.read() }\n",
+        ),
+        (
+            "item.hew",
+            "pub type Item { v: i64; }\n\
+             impl Item { pub fn read(self) -> i64 { self.v } }\n",
+        ),
+        ("alpha.hew", independent),
+        ("beta.hew", caller),
+        ("gamma.hew", caller),
+    ]);
+    let message = workspace.refusal("item.hew", "read(self)", "fetch").await;
+    assert!(message.contains("beta.hew"), "{message}");
+
+    // A fresh request after a refusal must see the remaining conflict.
+    std::fs::write(workspace.root.join("beta.hew"), independent).unwrap();
+    let message = workspace.refusal("item.hew", "read(self)", "fetch").await;
+    assert!(message.contains("gamma.hew"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_method_can_be_required_through_a_peer_or_transitive_import() {
     let files = [
         (

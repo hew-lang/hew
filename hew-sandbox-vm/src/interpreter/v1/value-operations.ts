@@ -561,7 +561,7 @@ export function* collectionOperation(
       if (at < 0 || at >= vectorLength(receiver))
         throw new ShimFault(
           "vector_bounds",
-          `vector index ${at} out of bounds for length ${vectorLength(receiver)}`,
+          `vector index ${index.value} out of bounds for length ${vectorLength(receiver)}`,
         );
       const { items, front = 0 } = writableVectorSlots(receiver);
       const old = items[front + at]!;

@@ -3,11 +3,11 @@
 use crate::SirLoweringError;
 
 use super::{
-    lower_initial_unit_return, lower_initial_value_transfer, require_initial_scalar_read, tasks,
-    AggregateSelection, BindingId, BindingLoans, BindingPlace, BindingTarget, Builder, CallTarget,
-    Edge, HirBlock, HirExpr, HirExprKind, HirStmtKind, IntentKind, Operand, OwnKind,
-    OwnedBindingUse, PlaceOrigin, Provenance, ResolvedRef, ResolvedTy, ScalarAggregateParent,
-    SemOpKind, SemTerminator, TypeInstanceKey, ValueId,
+    lower_initial_value_transfer, require_initial_scalar_read, tasks, AggregateSelection,
+    BindingId, BindingLoans, BindingPlace, BindingTarget, Builder, CallTarget, Edge, HirBlock,
+    HirExpr, HirExprKind, HirStmtKind, IntentKind, Operand, OwnKind, OwnedBindingUse, PlaceOrigin,
+    Provenance, ResolvedRef, ResolvedTy, ScalarAggregateParent, SemOpKind, SemTerminator,
+    TypeInstanceKey, ValueId,
 };
 
 impl Builder<'_, '_> {
@@ -871,7 +871,9 @@ impl Builder<'_, '_> {
             return Ok(());
         }
         // A field of a temporary leaves its owner, which is released here.
-        let value = if names_field {
+        let value = if names_field && self.ty(&expr.ty) == ResolvedTy::Unit {
+            self.lower_owned_transfer(expr, OwnedBindingUse::Copy)?
+        } else if names_field {
             lower_initial_value_transfer(self, expr, "discarded projection", OwnedBindingUse::Copy)?
         } else {
             self.lower_expr(expr)?
@@ -961,7 +963,7 @@ impl Builder<'_, '_> {
         }
         let mut value = match value {
             Some(expr) if self.ty(&expr.ty) == ResolvedTy::Unit => {
-                lower_initial_unit_return(self, expr)?;
+                self.lower_discarded_expr(expr)?;
                 None
             }
             Some(expr) => Some(crate::BoundaryOperand {

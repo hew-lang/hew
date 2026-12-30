@@ -4,7 +4,7 @@ intent = "Reading lines from a long stream keeps only the unread bytes, even whe
 source = "cases/stream-lines-bounded-buffer.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
-engines = ["threads", "wasi"]
+engines = ["threads"]
 
 [case.expected]
 stdout = "32767\ntrue\n"

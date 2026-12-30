@@ -649,21 +649,23 @@ static MAIN_BLOCKS: AtomicBool = AtomicBool::new(false);
 /// wait it is in, or at its next suspension or safepoint, as an expired scope
 /// ends, with no report. Accepted turns finish.
 fn signal_ends_main() {
-    let main = {
+    let waits = {
+        // `main` stays registered, with what its wait reads, under the lock.
         let state = lock();
-        match state.main {
+        let main = match state.main {
             MainTask::Live(main) if state.stage == Stage::Running => main,
             _ => return,
+        };
+        if MAIN_TAKES_PART.load(Ordering::SeqCst) {
+            return;
         }
+        STOP_ENDED_MAIN.store(true, Ordering::SeqCst);
+        // `main` announces a wait before it reads this, and this is written
+        // before the wait is read, so one of the two sees the other.
+        MAIN_ENDS_NEXT.store(true, Ordering::SeqCst);
+        main.is_waiting() || MAIN_BLOCKS.load(Ordering::SeqCst)
     };
-    if MAIN_TAKES_PART.load(Ordering::SeqCst) {
-        return;
-    }
-    STOP_ENDED_MAIN.store(true, Ordering::SeqCst);
-    // `main` announces a wait before it reads this, and this is written
-    // before the wait is read, so one of the two sees the other.
-    MAIN_ENDS_NEXT.store(true, Ordering::SeqCst);
-    if main.is_waiting() || MAIN_BLOCKS.load(Ordering::SeqCst) {
+    if waits {
         end_main_if_asked();
     }
 }
@@ -685,7 +687,7 @@ pub(crate) struct MainBlocks(bool);
 
 impl MainBlocks {
     pub(crate) fn begin() -> Self {
-        let main = crate::coro_root::current_context_is_process_root();
+        let main = crate::coro_root::runs_in_process_root_body();
         if main {
             MAIN_BLOCKS.store(true, Ordering::SeqCst);
             end_main_if_asked();
@@ -1746,8 +1748,7 @@ impl Watched {
 
 /// At a safepoint: a cut that watches the running turn cancels it here.
 pub(crate) fn reach_safepoint() {
-    if MAIN_ENDS_NEXT.load(Ordering::Relaxed) && crate::coro_root::current_context_is_process_root()
-    {
+    if MAIN_ENDS_NEXT.load(Ordering::Relaxed) && crate::coro_root::runs_in_process_root_body() {
         end_main_if_asked();
     }
     if !PROGRAM.watching.load(Ordering::Acquire) {

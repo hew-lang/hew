@@ -1480,6 +1480,40 @@ fn wait() {
     sleep(1h);
 }
 
+gen fn silent() -> i64 {
+    var x = 1;
+    for i in 0..1000000000000 {
+        x = (x * 31 + i) % 1000003;
+    }
+    yield x;
+}
+
+type Label {
+    text: string;
+}
+
+impl Clone for Label {
+    fn clone(self) -> Self {
+        Label { text: f"{self.text}!" }
+    }
+}
+
+fn copy_in_defer() {
+    let labels = [Label { text: "a" }];
+    defer {
+        let copies = labels.clone();
+        assert(copies.len() == 1);
+    }
+}
+
+fn compute() {
+    var x = 1;
+    for i in 0..1000000000000 {
+        x = (x * 31 + i) % 1000003;
+    }
+    println(f"{x}");
+}
+
 fn main() {
     // Without an actor the platform ends the program, with no cleanup.
     let idle = spawn Idle;
@@ -1503,6 +1537,8 @@ fn main() {
         (2, "sleep(1h);"),
         (0, spin),
         (2, spin),
+        (0, "for x in silent() { println(f\"{x}\"); }"),
+        (0, "copy_in_defer(); compute();"),
         (0, fork),
         (0, "loop { idle.ping().expect(\"ping\"); }"),
     ] {

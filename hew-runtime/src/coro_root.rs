@@ -29,6 +29,22 @@ pub(crate) fn current_context_is_process_root() -> bool {
     !context.is_null() && ROOT_CONTEXT.with(Cell::get) == context
 }
 
+/// Whether the running code is a process root's own body, or what that body
+/// drives on its thread in a context of its own, such as a generator.
+pub(crate) fn runs_in_process_root_body() -> bool {
+    let root = ROOT_CONTEXT.with(Cell::get);
+    let mut current = current_context();
+    while !root.is_null() && !current.is_null() {
+        if current == root {
+            return true;
+        }
+        // SAFETY: the installed context, and each one it replaced, is live
+        // until its matching restore.
+        current = unsafe { (*current).prev_context };
+    }
+    false
+}
+
 /// Whether the running code belongs to a process root and not to an actor's
 /// turn: the root's body, a task, or what either one drives in a context of
 /// its own, such as a generator. The caller has ruled out accepted work.
@@ -217,6 +233,9 @@ pub unsafe extern "C" fn hew_coro_run_hook(
         let mut frame = start(arguments, result_out, fault_out, state);
         loop {
             if let Some(status) = poll_root(&mut frame, state, true) {
+                if deferred {
+                    crate::coro_state::hew_coro_safepoint_restore(state);
+                }
                 return status;
             }
         }

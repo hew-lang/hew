@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use notify::{RecursiveMode, Watcher, WatcherKind};
 
@@ -337,11 +337,10 @@ pub fn rerun_on_change(roots: impl Fn() -> Vec<PathBuf>, runs_program: bool) {
         // Reap completed runs and release their markers even if the next
         // edit never arrives.
         child = child.and_then(still_running);
-        if let Some(running) = child.take() {
-            child = Some(relay_or_end(running));
-        } else if let Some(end) = crate::process::take_pending_interrupt() {
-            stop_child(child);
-            crate::process::exit_as_program(end);
+        if child.is_none() {
+            if let Some(end) = crate::process::take_pending_interrupt() {
+                crate::process::exit_as_program(end);
+            }
         }
         let changed = watcher.changes();
         if let Some(path) = changed.first() {
@@ -364,61 +363,38 @@ pub(crate) const RUN_MARKER: &str = "HEW_INTERNAL_WATCH_RUN";
 struct WatchedChild {
     runner: WatchedRunner,
     marker: Option<tempfile::TempPath>,
+    /// A request asked it to end.
+    asked_to_end: bool,
 }
 
-/// How long a second interrupt leaves a program to end itself, as a Hew
-/// program does, before the watch ends it.
-const FORCED_END: Duration = Duration::from_millis(500);
-
-/// `child`, unless it has ended. A runner that a request for a report ended
-/// was still compiling, and ends the watch the same way.
+/// `child`, unless it has ended. Pending requests are passed on to it. One
+/// that asks it to end also ends the watch, once the child has ended its own
+/// way; a program that carries on instead is still watched. A runner that a
+/// request for a report ended was still compiling, and ends the watch too.
 fn still_running(mut child: WatchedChild) -> Option<WatchedChild> {
+    match child.runner.relay_requests() {
+        Ok(asked) => child.asked_to_end |= asked,
+        Err(error) => {
+            stop_child(Some(child));
+            crate::failure::exit(crate::failure::Kind::Command, error);
+        }
+    }
     let Ok(Some(status)) = child.runner.try_wait() else {
         return Some(child);
     };
+    let ends_watch = child.asked_to_end || WatchedRunner::ended_by_report_request(status);
     drop(child);
-    if WatchedRunner::ended_by_report_request(status) {
+    if ends_watch {
         crate::process::exit_as_program(ProgramEnd::of(status));
     }
     None
 }
 
-/// Pass pending requests on to `child`. One that asks it to end also ends the
-/// watch, once the child has ended its own way.
-fn relay_or_end(mut child: WatchedChild) -> WatchedChild {
-    let mut asked = 0;
-    let mut forced = None;
-    loop {
-        match child.runner.relay_requests() {
-            Ok(Some((count, end))) => {
-                asked += count;
-                if asked > 1 && forced.is_none() {
-                    forced = Some((Instant::now() + FORCED_END, end));
-                }
-            }
-            Ok(None) if asked == 0 => return child,
-            Ok(None) => {}
-            Err(error) => {
-                stop_child(Some(child));
-                crate::failure::exit(crate::failure::Kind::Command, error);
-            }
-        }
-        if let Ok(Some(status)) = child.runner.try_wait() {
-            drop(child);
-            crate::process::exit_as_program(ProgramEnd::of(status));
-        }
-        if let Some((deadline, end)) = forced {
-            if Instant::now() >= deadline {
-                stop_child(Some(child));
-                crate::process::exit_as_program(end);
-            }
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 fn stop_child(child: Option<WatchedChild>) {
-    let Some(WatchedChild { mut runner, marker }) = child else {
+    let Some(WatchedChild {
+        mut runner, marker, ..
+    }) = child
+    else {
         return;
     };
     // Without a marker, dropping the runner ends its process tree.
@@ -452,6 +428,7 @@ fn spawn_child(arguments: &[OsString], runs_program: bool) -> Option<WatchedChil
         Ok(WatchedChild {
             runner: WatchedRunner::spawn(&mut command)?,
             marker,
+            asked_to_end: false,
         })
     };
     spawn()
@@ -575,7 +552,7 @@ pub fn cmd_test_watch(args: &crate::args::TestArgs) {
     });
     watcher.follow(&dependencies, true);
 
-    let _interrupts = crate::process::BuildInterrupts::arm();
+    let _interrupts = crate::process::BuildInterrupts::arm_for_tests();
     run_test_child(&original);
     emit_watch_ready(&watch_palette());
     loop {
@@ -636,7 +613,7 @@ pub fn cmd_test_watch(args: &crate::args::TestArgs) {
 fn run_test_child(args: &[OsString]) {
     let mut child = spawn_child(args, false);
     while let Some(running) = child.and_then(still_running) {
-        child = Some(relay_or_end(running));
+        child = Some(running);
         std::thread::sleep(Duration::from_millis(10));
     }
 }

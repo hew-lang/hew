@@ -279,7 +279,7 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
     }
 
     // Before the first temporary directory, so none outlives an interrupt.
-    let interrupts = crate::process::BuildInterrupts::arm().watch_owned();
+    let interrupts = crate::process::BuildInterrupts::arm_for_tests().watch_owned();
     let doc_sources = args.doc.then(|| {
         doc_examples::prepare(&paths).unwrap_or_else(|error| {
             crate::failure::exit(crate::failure::Kind::Command, error);

@@ -88,15 +88,21 @@ pub(crate) struct RunSignals {
 
 impl RunSignals {
     pub(crate) fn install() -> Result<Self, String> {
-        Self::install_for(&RUN_SIGNALS)
+        Self::install_for(&RUN_SIGNALS, false)
+    }
+
+    /// Leave alone the requests that this process was started to ignore, as
+    /// `nohup` starts one.
+    pub(crate) fn install_unless_ignored() -> Result<Self, String> {
+        Self::install_for(&RUN_SIGNALS, true)
     }
 
     /// Outlive Ctrl-C alone, which a prompt answers by dropping the line.
     pub(crate) fn install_interrupt() -> Result<Self, String> {
-        Self::install_for(&[libc::SIGINT])
+        Self::install_for(&[libc::SIGINT], false)
     }
 
-    fn install_for(signals: &[libc::c_int]) -> Result<Self, String> {
+    fn install_for(signals: &[libc::c_int], keep_ignored: bool) -> Result<Self, String> {
         if GUARDS.fetch_add(1, Ordering::SeqCst) == 0 {
             clear();
         }
@@ -109,6 +115,12 @@ impl RunSignals {
             unsafe {
                 let mut action: libc::sigaction = std::mem::zeroed();
                 let mut previous: libc::sigaction = std::mem::zeroed();
+                if keep_ignored
+                    && libc::sigaction(signal, std::ptr::null(), &raw mut previous) == 0
+                    && previous.sa_sigaction == libc::SIG_IGN
+                {
+                    continue;
+                }
                 action.sa_sigaction = request_termination as *const () as libc::sighandler_t;
                 libc::sigemptyset(&raw mut action.sa_mask);
                 action.sa_flags = libc::SA_RESTART;

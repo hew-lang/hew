@@ -454,6 +454,87 @@ fn an_interrupted_watch_lets_its_program_clean_up() {
     }
 }
 
+/// A program that takes the interrupt itself and carries on is still watched:
+/// a change restarts it.
+#[cfg(unix)]
+#[test]
+fn a_watched_program_that_handles_an_interrupt_still_reloads() {
+    require_codegen();
+    let fixture = Fixture::new();
+    let text = "import std.os;\n\nfn main() {\n    let stop = os.shutdown_signal();\n    \
+                println(os.pid());\n    let _ = stop.recv();\n    println(\"HANDLED\");\n    \
+                sleep(1h);\n}\n";
+    let source = fixture.source("report.hew", text);
+    let mut watcher = fixture
+        .hew_run(&source, &["--watch"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start watch");
+    let mut lines = BufReader::new(watcher.stdout.take().unwrap()).lines();
+    let mut next = || lines.next().unwrap().unwrap();
+    let first = next().parse::<i32>().unwrap();
+    // SAFETY: this test still owns the unreaped watcher.
+    let send = |signal| unsafe { libc::kill(watcher.id().cast_signed(), signal) };
+    assert_eq!(send(libc::SIGINT), 0);
+    assert_eq!(next(), "HANDLED");
+    fixture.source("report.hew", &format!("{text}// edit\n"));
+    let second = next().parse::<i32>().unwrap();
+    assert!(exited(first), "the first program outlived its replacement");
+    // A subscriber answers one; the closed program's end is the watch's.
+    assert_eq!(send(libc::SIGINT), 0);
+    assert_eq!(next(), "HANDLED");
+    // SAFETY: the program is the watcher's live child, which it still owns.
+    assert_eq!(unsafe { libc::kill(second, libc::SIGKILL) }, 0);
+    watcher.wait().unwrap();
+    assert!(fixture.leftovers().is_empty());
+}
+
+/// A run of tests started with an interrupt ignored, as `nohup` starts it
+/// with a hangup, is not ended by one.
+#[cfg(unix)]
+#[test]
+fn a_test_run_ignores_what_it_was_started_to_ignore() {
+    use std::os::unix::process::CommandExt;
+
+    require_codegen();
+    let fixture = Fixture::new();
+    let started = fixture.source_dir.path().join("started");
+    let release = fixture.source_dir.path().join("release");
+    let source = fixture.source(
+        "waiting_test.hew",
+        &format!(
+            "import std.fs;\n\n#[test]\n#[real_time]\nfn waits() {{\n    \
+             fs.write({:?}, \"\").expect(\"write\");\n    \
+             while !fs.exists({:?}) {{\n        sleep(10ms);\n    }}\n}}\n",
+            started.display().to_string(),
+            release.display().to_string()
+        ),
+    );
+    let mut command = Command::new(hew_binary());
+    command
+        .arg("test")
+        .arg(&source)
+        .current_dir(fixture.source_dir.path())
+        .env("TMPDIR", fixture.temp_root.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: `signal` is async-signal-safe and runs before exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let runner = command.spawn().expect("spawn hew test");
+    wait_until("the test runs", Duration::from_mins(1), || started.exists());
+    // SAFETY: the runner is an unreaped child of this test.
+    let sent = unsafe { libc::kill(runner.id().cast_signed(), libc::SIGHUP) };
+    assert_eq!(sent, 0);
+    std::fs::write(&release, "").unwrap();
+    let output = runner.wait_with_output().expect("wait for hew test");
+    assert!(output.status.success(), "{}", describe_output(&output));
+}
+
 /// An interrupted `hew test` ends the test it was running and removes every
 /// directory it built and ran tests in.
 #[cfg(unix)]

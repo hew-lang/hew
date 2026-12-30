@@ -613,10 +613,10 @@ impl WatchedRunner {
         self.child.child.wait()
     }
 
-    /// Pass on the requests that arrived since the last call. Returns how
-    /// many ask the watch to end, with how the latest ends a process. A
-    /// request for a report is the program's alone.
-    pub(crate) fn relay_requests(&self) -> Result<Option<(usize, ProgramEnd)>, String> {
+    /// Pass on the requests that arrived since the last call. Returns whether
+    /// one asks the program to end. A request for a report is the program's
+    /// alone.
+    pub(crate) fn relay_requests(&self) -> Result<bool, String> {
         #[cfg(unix)]
         {
             let requests = crate::signal::take_requests();
@@ -625,27 +625,18 @@ impl WatchedRunner {
                 self.child.child.id().cast_signed(),
                 self.child.isolated_group,
             )?;
-            Ok(requests.termination().map(|signal| {
-                (
-                    requests.terminations.iter().sum(),
-                    ProgramEnd::Signalled(signal),
-                )
-            }))
+            Ok(requests.termination().is_some())
         }
         #[cfg(windows)]
         {
             use std::sync::atomic::Ordering;
             // The console delivers each event to the runner as well.
             CONSOLE_BREAKS.store(0, Ordering::SeqCst);
-            let interrupts = CONSOLE_INTERRUPTS.swap(0, Ordering::SeqCst);
-            Ok((interrupts > 0).then_some((
-                interrupts,
-                ProgramEnd::Exited(STATUS_CONTROL_C_EXIT.cast_signed()),
-            )))
+            Ok(CONSOLE_INTERRUPTS.swap(0, Ordering::SeqCst) > 0)
         }
         #[cfg(not(any(unix, windows)))]
         {
-            Ok(None)
+            Ok(false)
         }
     }
 
@@ -981,6 +972,24 @@ impl BuildInterrupts {
     pub(crate) fn arm() -> ArmedBuildInterrupts {
         #[cfg(unix)]
         let signals = crate::signal::RunSignals::install().ok();
+        Self::arm_with(
+            #[cfg(unix)]
+            signals,
+        )
+    }
+
+    /// As [`Self::arm`], for a run of tests: one started with a request
+    /// ignored, as `nohup` starts it, goes on ignoring it.
+    pub(crate) fn arm_for_tests() -> ArmedBuildInterrupts {
+        #[cfg(unix)]
+        let signals = crate::signal::RunSignals::install_unless_ignored().ok();
+        Self::arm_with(
+            #[cfg(unix)]
+            signals,
+        )
+    }
+
+    fn arm_with(#[cfg(unix)] signals: Option<crate::signal::RunSignals>) -> ArmedBuildInterrupts {
         #[cfg(windows)]
         let console = ConsoleInterrupts::install();
         ArmedBuildInterrupts {

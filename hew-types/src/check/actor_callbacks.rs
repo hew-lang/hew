@@ -84,10 +84,11 @@ impl Checker {
             self.env.push_scope();
             self.bind_actor_fields(&actor.fields);
             let qualified = format!("{identity}::{}", method.name);
-            self.check_function_as(method, &qualified);
+            let body_ty = self.check_function_as(method, &qualified);
             self.reject_unplugged_actor_state_fields(
                 &actor.fields,
                 Some(method.name.name.as_str()),
+                &body_ty,
             );
             if let Some(declaration) = self.enclosing_actor_method(method.name) {
                 let owner = self

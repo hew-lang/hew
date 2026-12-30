@@ -1110,6 +1110,10 @@ struct Flow<'a> {
     state_places: BTreeMap<crate::PlaceId, u32>,
     actor: Option<&'a crate::SemActor>,
     actor_inputs: Option<&'a [u32]>,
+    /// This body, when other bodies of its actor call it.
+    private_body: Option<crate::CallableId>,
+    /// The actor, when this body is its crash hook.
+    crash_hook_of: Option<&'a crate::SemActor>,
     actor_receiver: Option<ValueId>,
     /// Captures of a body that borrows its environment. A mutation may take
     /// one and re-initializes it with `StoreInit`; the environment keeps the
@@ -1451,6 +1455,10 @@ impl<'a> Flow<'a> {
             actor_inputs: actor
                 .and_then(|actor| actor.method_fields.get(&function.callable))
                 .map(Vec::as_slice),
+            crash_hook_of: actor.filter(|actor| actor.crash == Some(function.callable)),
+            private_body: actor
+                .filter(|actor| actor.methods.contains(&function.callable))
+                .map(|_| function.callable),
             actor_receiver: actor
                 .and_then(|_| function.params.first())
                 .map(|param| param.value),
@@ -1468,9 +1476,21 @@ impl<'a> Flow<'a> {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Whether the crash hook `place` is read in may start with it empty.
+    fn emptied_before_crash(&self, place: crate::PlaceId) -> bool {
+        self.crash_hook_of.is_some_and(|actor| {
+            self.state_places
+                .get(&place)
+                .is_some_and(|field| actor.emptied_before_crash.contains(field))
+        })
+    }
+
     /// The caller keeps unrelated actor fields. Neither a read nor an initial
     /// store may assume their contents inside a private helper.
     fn actor_entry_state(&self, place: crate::PlaceId) -> u8 {
+        if self.emptied_before_crash(place) {
+            return LIVE | DEAD;
+        }
         if self.actor_inputs.is_some_and(|inputs| {
             self.state_places
                 .get(&place)
@@ -1480,6 +1500,14 @@ impl<'a> Flow<'a> {
         } else {
             LIVE
         }
+    }
+
+    /// Whether `body`, one of this actor's, may leave `field` empty when it
+    /// fails.
+    fn may_empty(&self, body: crate::CallableId, field: u32) -> bool {
+        self.actor
+            .and_then(|actor| actor.emptied_on_failure.get(&body))
+            .is_some_and(|fields| fields.binary_search(&field).is_ok())
     }
 
     fn access(
@@ -2063,6 +2091,14 @@ impl<'a> Flow<'a> {
                 if let CallUnwind::Cleanup(edge) = unwind {
                     state.fault = LIVE;
                     mark_trap(&mut state);
+                    if let SemTerminator::Call { callee, .. } = &block.terminator {
+                        for (place, field) in &self.state_places {
+                            if self.may_empty(*callee, *field) {
+                                let index = self.place_indices[place];
+                                state.places.set(index, state.places[index] | DEAD);
+                            }
+                        }
+                    }
                     if let Some(handback) = handback {
                         self.define(id, handback, &mut state, emit);
                     }
@@ -2241,6 +2277,51 @@ impl<'a> Flow<'a> {
         }
     }
 
+    /// A seat a body took is re-published before the body returns: the next
+    /// dispatch reads the field. An unwinding body may leave one empty, because
+    /// nothing but releases runs on a failure edge and a call that consumed the
+    /// receiver has nothing to hand back. The take leaves the carrier empty and
+    /// the actor's release reads it that way, so the field is still released
+    /// exactly once. A private body's caller may recover, so it must be told.
+    fn require_state_at_exit(
+        &self,
+        id: BlockId,
+        terminator: &SemTerminator,
+        state: &State,
+        emit: &mut impl FnMut(Violation),
+    ) {
+        let returns = matches!(terminator, SemTerminator::Return { .. });
+        for (place, field) in &self.state_places {
+            // No message follows a crash hook, so it need not refill a field.
+            if self.deferred_places.contains(place) || self.emptied_before_crash(*place) {
+                continue;
+            }
+            let required = self.actor_entry_state(*place);
+            if returns {
+                self.require_place_contents(
+                    id,
+                    *place,
+                    state,
+                    required,
+                    "actor state field is not re-published at this exit",
+                    emit,
+                );
+            } else if self
+                .private_body
+                .is_some_and(|body| required == LIVE && !self.may_empty(body, *field))
+            {
+                self.require_place_contents(
+                    id,
+                    *place,
+                    state,
+                    LIVE,
+                    "caller is not told this state field may be empty after a failure",
+                    emit,
+                );
+            }
+        }
+    }
+
     fn exit(
         &self,
         id: BlockId,
@@ -2310,28 +2391,7 @@ impl<'a> Flow<'a> {
             for place in &self.deferred_places {
                 self.require_place_contents(id, *place, state, required, reason, emit);
             }
-            // A seat a body took is re-published before the body returns: the
-            // next dispatch reads the field. An unwinding body may leave one
-            // empty, because nothing but releases runs on a failure edge and
-            // a call that consumed the receiver has nothing to hand back. The
-            // take leaves the carrier empty and the actor's release reads it
-            // that way, so the field is still released exactly once.
-            if matches!(terminator, SemTerminator::Return { .. }) {
-                for place in self
-                    .state_places
-                    .keys()
-                    .filter(|p| !self.deferred_places.contains(p))
-                {
-                    self.require_place_contents(
-                        id,
-                        *place,
-                        state,
-                        self.actor_entry_state(*place),
-                        "actor state field is not re-published at this exit",
-                        emit,
-                    );
-                }
-            }
+            self.require_state_at_exit(id, terminator, state, emit);
             for place in &self.borrowed_captures {
                 self.require_place_contents(
                     id,

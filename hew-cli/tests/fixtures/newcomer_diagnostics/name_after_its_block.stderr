@@ -1,0 +1,6 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/name_after_its_block.hew:5:13: error[E_UNDEFINED_VARIABLE]: undefined variable `item`
+ 5 |     println(item);
+   |             ^^^^
+hew-cli/tests/fixtures/newcomer_diagnostics/name_after_its_block.hew:2:9: note: this `item` belongs to a scope that has ended
+ 2 |     for item in 0..3 {
+   |         ^^^^

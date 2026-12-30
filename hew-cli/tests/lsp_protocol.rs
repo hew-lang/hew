@@ -1140,8 +1140,13 @@ fn lsp_exported_function_rename_refuses_incomplete_importers_and_capture_atomica
 
     let unresolved_source = "import util;\nfn broken() -> i32 { missing + util.greet() }\n";
     std::fs::write(&incomplete, unresolved_source).expect("repair parse error");
-    let unresolved = session.rename(&util, util_source, "greet", "salute");
-    assert_rename_refused(&unresolved);
+    // An error beside a use that the checker explains does not hide the use.
+    let beside = session.rename(&util, util_source, "greet", "salute");
+    assert_eq!(
+        beside["result"]["documentChanges"].as_array().map(Vec::len),
+        Some(3),
+        "{beside}"
+    );
     assert_eq!(session.source(&util), util_source);
     assert_eq!(session.source(&main), main_source);
     assert_eq!(session.source(&incomplete), unresolved_source);
@@ -1765,7 +1770,7 @@ fn lsp_shared_dependency_rename_rechecks_capture_errors_and_changed_consumers() 
     assert!(
         capture["error"]["message"]
             .as_str()
-            .is_some_and(|message| message.contains("capture")),
+            .is_some_and(|message| message.contains("would change what `greet` on line 2 means")),
         "same-typed binding capture must be diagnosed: {capture}"
     );
     assert_eq!(session.source(&util), saved_util);
@@ -1776,8 +1781,10 @@ fn lsp_shared_dependency_rename_rechecks_capture_errors_and_changed_consumers() 
     std::fs::write(&named, repaired_named).expect("repair same-typed capture");
     let broken_util = "// changed shared dependency\npub fn greet() -> i32 { missing }\n";
     session.change_without_waiting(&util, broken_util, 5);
+    // The error in its body leaves every use of the function explained.
     let broken = session.rename(&util, broken_util, "greet", "salute");
-    assert_rename_refused(&broken);
+    let edits = broken["result"]["documentChanges"].as_array();
+    assert_eq!(edits.map(Vec::len), Some(3), "{broken}");
     assert_eq!(session.source(&util), broken_util);
     assert_eq!(session.source(&named), repaired_named);
     assert_eq!(session.source(&alias), alias_source);
@@ -2055,7 +2062,7 @@ fn lsp_field_rename_writes_shorthand_label_out() {
         spans,
         vec![
             (0, 30, 34, "p2".to_string()),
-            (4, 29, 29, "p2: ".to_string()),
+            (4, 29, 33, "p2: port".to_string()),
             (5, 14, 18, "p2".to_string()),
         ]
     );

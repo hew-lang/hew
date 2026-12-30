@@ -7,7 +7,7 @@ use super::discovery::{self, DocTest, TestCase};
 
 pub struct PreparedDocTests {
     pub tests: Vec<TestCase>,
-    _generated: tempfile::TempDir,
+    _generated: crate::owned_temp::OwnedTempDir,
 }
 
 struct Fence {
@@ -19,9 +19,7 @@ struct Fence {
 }
 
 pub fn prepare(paths: &[String]) -> Result<PreparedDocTests, String> {
-    let generated = tempfile::Builder::new()
-        .prefix("hew_doc_tests_")
-        .tempdir()
+    let generated = crate::owned_temp::OwnedTempDir::create("hew_doc_tests_")
         .map_err(|error| format!("create doc test directory: {error}"))?;
     let root = std::env::current_dir()
         .and_then(|path| path.canonicalize())

@@ -548,3 +548,60 @@ pub fn ready(batch: Batch) -> bool { println("🍁"); 0 < batch.names.len() }"#;
     );
     assert!(analyzed_diagnostics(&uri, &updated).is_empty());
 }
+
+#[test]
+fn an_unknown_name_can_be_fixed_by_importing_its_module() {
+    let dir = TestDir::new("import-fix");
+    let file = dir.path().join("app.hew");
+    std::fs::write(
+        dir.path().join("orders.hew"),
+        "pub type Order { id: i64; }\n",
+    )
+    .unwrap();
+    let source = "import std.fs;\n\nfn id(order: orders.Order) -> i64 { order.id }\n\nfn main() {\n    let now = datetime.now();\n    let lost = nowhere.now();\n    let gone = fs.nothing;\n    println(id);\n}\n";
+    std::fs::write(&file, source).unwrap();
+    let uri = Url::from_checked_file_path(file).unwrap();
+    let diagnostics = analyzed_diagnostics(&uri, source);
+    let (service, _socket) = tower_lsp_server::LspService::new(HewLanguageServer::new);
+    let server = service.inner();
+    server.documents.insert(uri.clone(), make_doc(source));
+    server.open_documents.write().unwrap().insert(
+        uri.clone(),
+        OpenDocument {
+            source: source.into(),
+            version: 1,
+        },
+    );
+    let imports = |only: Option<Vec<CodeActionKind>>| {
+        let actions = handlers::language_features::code_action(
+            server,
+            &CodeActionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                range: Range::default(),
+                context: CodeActionContext {
+                    diagnostics: diagnostics.clone(),
+                    only,
+                    trigger_kind: None,
+                },
+                work_done_progress_params: WorkDoneProgressParams::default(),
+                partial_result_params: PartialResultParams::default(),
+            },
+        );
+        let mut titles: Vec<_> = actions
+            .iter()
+            .filter_map(|action| match action {
+                CodeActionOrCommand::CodeAction(action) => Some(action.title.clone()),
+                CodeActionOrCommand::Command(_) => None,
+            })
+            .filter(|title| title.starts_with("Import"))
+            .collect();
+        titles.sort();
+        titles
+    };
+    assert_eq!(
+        imports(None),
+        ["Import `orders`", "Import `std.time.datetime`"],
+        "{diagnostics:?}"
+    );
+    assert!(imports(Some(vec![CodeActionKind::SOURCE])).is_empty());
+}

@@ -1,6 +1,6 @@
 [[case]]
 id = "shutdown-signal-parked-waits"
-intent = "A default SIGTERM delivered while main waits for a child does not interrupt the wait; main then waits for the shutdown and can still call its actors."
+intent = "A default SIGTERM delivered while main waits for a child does not interrupt the wait of a main that takes part in the stop; main then waits for the shutdown and can still call its actors."
 source = "cases/shutdown-signal-parked-waits.hew"
 platforms = ["linux", "macos", "freebsd"]
 suites = ["acceptance", "safety"]

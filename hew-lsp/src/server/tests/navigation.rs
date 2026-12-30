@@ -987,8 +987,118 @@ fn references_include_qualified_calls_and_methods_from_other_files() {
     assert_eq!(sorted(references(&main_uri, 2, 61)), size);
 }
 
+/// Only shapes.hew is open: the answers in the other files come from disk.
 #[tokio::test(flavor = "multi_thread")]
-async fn rename_refuses_to_leave_uses_behind() {
+async fn references_reach_files_that_are_not_open() {
+    use tower_lsp_server::ls_types::TextDocumentItem;
+
+    let saved = "pub type Box { side: i64; }\n\
+                 pub trait Sized { fn size(self) -> i64; }\n\
+                 impl Sized for Box { fn size(self) -> i64 { self.side } }\n";
+    let main = "import app.shapes.{self, Sized};\n\
+                type Crate { size: i64; }\n\
+                fn main() { println(shapes.Box { side: 3 }.size()); }\n\
+                fn any<T: Sized>(it: T) -> i64 { it.size() + Crate { size: 1 }.size }\n";
+    let test = "#[test]\nfn sizes() { assert(Box { side: 2 }.size() == 2); }\n";
+    let root = make_temp_workspace_dir(&[
+        (
+            "hew.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+        ),
+        ("shapes.hew", saved),
+        ("main.hew", main),
+        ("shapes_test.hew", test),
+    ]);
+    let uri = Url::from_checked_file_path(root.join("shapes.hew")).unwrap();
+    let (service, _socket) = tower_lsp_server::LspService::new(|client| {
+        HewLanguageServer::new_with_options(client, Vec::new())
+    });
+    let server = service.inner();
+    *server.workspace_roots.write().unwrap() = vec![root];
+    // The unsaved line moves every declaration down by one.
+    let edited = format!("// Not saved yet.\n{saved}");
+    server
+        .did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri.clone(),
+                language_id: "hew".into(),
+                version: 1,
+                text: edited.clone(),
+            },
+        })
+        .await;
+    let references = async |at: &str, include_declaration: bool| {
+        let offset = edited.find(at).unwrap();
+        let mut found: Vec<_> = server
+            .references(ReferenceParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: offset_range_to_lsp(
+                        &edited,
+                        &compute_line_offsets(&edited),
+                        offset,
+                        offset,
+                    )
+                    .start,
+                },
+                work_done_progress_params: WorkDoneProgressParams::default(),
+                partial_result_params: PartialResultParams::default(),
+                context: ReferenceContext {
+                    include_declaration,
+                },
+            })
+            .await
+            .unwrap()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|found| {
+                let file = found.uri.to_checked_file_path().unwrap();
+                (
+                    file.file_stem().unwrap().to_str().unwrap().to_string(),
+                    found.range.start.line,
+                    found.range.start.character,
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let place = |file: &str, line, character| (file.to_string(), line, character);
+
+    let uses = [
+        place("main", 2, 43),
+        place("main", 3, 36),
+        place("shapes_test", 1, 36),
+    ];
+    // A trait's method comes with what implements it and with every call.
+    let mut slot = uses.to_vec();
+    slot.extend([place("shapes", 2, 21), place("shapes", 3, 24)]);
+    slot.sort();
+    assert_eq!(references("size(self) -> i64;", true).await, slot);
+    assert_eq!(references("size(self) -> i64;", false).await, uses);
+    // The implementation is one of the methods a generic call can reach.
+    assert_eq!(
+        references("size(self) -> i64 {", true).await,
+        [
+            place("main", 2, 43),
+            place("shapes", 3, 24),
+            place("shapes_test", 1, 36)
+        ]
+    );
+    assert_eq!(
+        references("Box", true).await,
+        [
+            place("main", 2, 27),
+            place("shapes", 1, 9),
+            place("shapes", 3, 15),
+            place("shapes_test", 1, 20)
+        ]
+    );
+    assert_eq!(server.documents.len(), 1, "closed files stay closed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_leaves_no_uses_behind() {
     check_rename_leaves_no_uses(|root| root).await;
 }
 
@@ -1066,14 +1176,16 @@ async fn check_rename_leaves_no_uses(
     };
 
     // main.hew is closed for the first requests.
-    for (at, left) in [
-        ("Box", "main.hew: line 2 also uses `Box`"),
-        ("side", "main.hew: line 2 also uses `side`"),
-        ("size", "main.hew: line 2 also uses `size`"),
-        ("show", "shapes.hew: line 4 also uses `show`"),
+    for (at, in_shapes, in_main) in [
+        ("Box", 3, 1),
+        ("side", 2, 1),
+        ("size", 1, 1),
+        ("show", 2, 0),
     ] {
-        let error = rename(&shapes_uri, shapes, at).await.unwrap_err();
-        assert!(error.message.contains(left), "{at}: {}", error.message);
+        let edit = rename(&shapes_uri, shapes, at).await.unwrap().unwrap();
+        let changes = edit.changes.unwrap();
+        assert_eq!(changes[&shapes_uri].len(), in_shapes, "{at}");
+        assert_eq!(changes.get(&main_uri).map_or(0, Vec::len), in_main, "{at}");
     }
     // The local `deep` in main.hew is another name.
     let edit = rename(&shapes_uri, shapes, "deep").await.unwrap().unwrap();
@@ -1081,13 +1193,7 @@ async fn check_rename_leaves_no_uses(
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[&shapes_uri].len(), 2);
 
-    // A use does not leave its declaration behind either.
-    let error = rename(&main_uri, main, "size").await.unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("shapes.hew: line 2 also uses `size`"),
-        "{}",
-        error.message
-    );
+    // A use takes its declaration along.
+    let edit = rename(&main_uri, main, "size").await.unwrap().unwrap();
+    assert_eq!(edit.changes.unwrap().len(), 2);
 }

@@ -184,8 +184,14 @@ impl Checker {
         }
     }
 
-    pub(super) fn pop_scope_with_cleanup(&mut self) {
+    /// Record what the innermost scope releases and declared, before it goes.
+    pub(super) fn prepare_scope_close(&mut self) {
         self.record_scope_cleanup_effects();
+        self.note_closed_bindings();
+    }
+
+    pub(super) fn pop_scope_with_cleanup(&mut self) {
+        self.prepare_scope_close();
         self.env.pop_scope();
         self.report_refused_lent_uses();
     }

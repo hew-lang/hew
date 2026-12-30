@@ -82,9 +82,7 @@ pub(super) fn compile_test(
             tests.len()
         ));
     }
-    let emit_dir = tempfile::Builder::new()
-        .prefix("hew_test_vm_")
-        .tempdir()
+    let emit_dir = crate::owned_temp::OwnedTempDir::create("hew_test_vm_")
         .map_err(|error| format!("cannot create VM test directory: {error}"))?;
     let mut packages = Vec::with_capacity(output.bytecodes.len());
     for (ordinal, bytecode) in output.bytecodes.iter().enumerate() {

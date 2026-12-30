@@ -423,6 +423,9 @@ const CLOSED_SEQ_MASK: u64 = !CLOSED_PENDING_BIT;
 struct DispatchShard {
     /// The actor being dispatched, or zero between turns.
     actor: AtomicU64,
+    /// The poll state of the shard's worker thread. It lives while the shard
+    /// dispatches an actor.
+    poll: std::sync::atomic::AtomicPtr<hew_cabi::HewPoll>,
     /// The dispatch function of that actor, the handler registry's key.
     dispatch: AtomicU64,
     /// The message type being dispatched, for failure records and the hang
@@ -449,6 +452,7 @@ impl DispatchShard {
     const fn new() -> Self {
         Self {
             actor: AtomicU64::new(0),
+            poll: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
             dispatch: AtomicU64::new(0),
             msg_type: std::sync::atomic::AtomicI32::new(0),
             begun: AtomicU64::new(0),
@@ -1631,6 +1635,10 @@ mod native {
         let shard = worker_id.saturating_add(1).min(SHARD_COUNT - 1);
         // AcqRel prevents subsequent counter writes on `shard` from hoisting
         // before the high-water mark update and pairs with `shards_in_use`'s Acquire load.
+        DISPATCH_SHARDS[shard].poll.store(
+            crate::turn_poll::ThreadPoll::current().into_raw(),
+            Ordering::Release,
+        );
         SHARDS_IN_USE.fetch_max(shard + 1, Ordering::AcqRel);
         WORKER_SHARD.with(|slot| slot.set(shard));
     }
@@ -1701,6 +1709,24 @@ mod native {
                     dispatch: usize::try_from(record.dispatch.load(Ordering::Relaxed)).unwrap_or(0),
                     msg_type: record.msg_type.load(Ordering::Relaxed),
                 })
+            })
+            .collect()
+    }
+
+    /// The actors whose turns run a deferred action on their worker now.
+    ///
+    /// # Safety
+    /// No worker thread ends during the call.
+    pub(crate) unsafe fn turns_in_deferred_actions() -> Vec<u64> {
+        DISPATCH_SHARDS[..shards_in_use()]
+            .iter()
+            .filter_map(|record| {
+                let actor = record.actor.load(Ordering::Acquire);
+                let poll =
+                    crate::turn_poll::ThreadPoll::from_raw(record.poll.load(Ordering::Acquire));
+                // SAFETY: a shard with an actor has its worker, which the
+                // caller keeps from ending.
+                (actor != 0 && unsafe { poll.runs_deferred_action() }).then_some(actor)
             })
             .collect()
     }
@@ -1841,7 +1867,7 @@ pub(crate) use native::{
     record_io_handle_closed, record_io_handle_opened, record_pool_saturation, record_pool_threads,
     record_reactor_ready_event, record_reactor_registration, record_reactor_unregistration,
     record_scheduler_park, record_scheduler_unpark, register_reset_hooks, reset_live_safe_counters,
-    set_current_worker_shard,
+    set_current_worker_shard, turns_in_deferred_actions,
 };
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use native::{cut_closed, dispatch_cut, reset_all};

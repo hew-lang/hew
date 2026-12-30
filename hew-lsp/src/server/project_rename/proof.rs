@@ -836,10 +836,11 @@ fn superseded(path: &Path) -> RenameError {
 /// Check independent roots concurrently, but consume their evidence in source
 /// order. Each worker owns its batch and can have just one result outstanding.
 /// Dropping the receivers on refusal releases every waiting worker.
-fn check_files(
+pub(super) fn check_files(
     sources: &[&Source],
     overlay: &hew_compile::SourceSet,
     pkg_paths: &[PathBuf],
+    checkpoint: Option<&hew_compile::SourceAnalysisBatch>,
     current: &(dyn Fn() -> bool + Sync),
     mut visit: impl FnMut(&Path, &Checked) -> Result<(), RenameError>,
 ) -> Result<(), RenameError> {
@@ -850,7 +851,7 @@ fn check_files(
         .min(MAX_WORKERS)
         .min(sources.len());
     if workers < 2 {
-        let mut checks = Checks::new(overlay, pkg_paths);
+        let mut checks = Checks::new(overlay, pkg_paths, checkpoint);
         for source in sources {
             if !current() {
                 return Err(superseded(&source.path));
@@ -859,6 +860,16 @@ fn check_files(
         }
         return Ok(());
     }
+
+    // Seal the first dependency closure once before the workers fork. In
+    // particular a hundred importers must not bootstrap it eight times.
+    let mut initial = Checks::new(overlay, pkg_paths, checkpoint);
+    let (first, sources) = sources.split_first().expect("multiple sources");
+    if !current() {
+        return Err(superseded(&first.path));
+    }
+    visit(&first.path, &initial.check(first))?;
+    let checkpoint = Some(&initial.batch);
 
     // Assign roots in turn, keeping adjacent directory peers together. This
     // only routes work. Checks still decides which results a peer may use.
@@ -892,7 +903,7 @@ fn check_files(
             std::thread::Builder::new()
                 .stack_size(hew_compile::COMPILER_STACK_SIZE)
                 .spawn_scoped(scope, move || {
-                    let mut checks = Checks::new(overlay, pkg_paths);
+                    let mut checks = Checks::new(overlay, pkg_paths, checkpoint);
                     for source in queue {
                         if !current() || send.send(Box::new(checks.check(source))).is_err() {
                             break;
@@ -977,7 +988,15 @@ impl Proof {
             }
             observe(path, &self.queried.1)?;
         }
-        check_files(&others, &self.overlay, pkg_paths, current, observe)?;
+        let checkpoint = self.queried.1.checkpoint.as_ref();
+        check_files(
+            &others,
+            &self.overlay,
+            pkg_paths,
+            checkpoint,
+            current,
+            observe,
+        )?;
         let mut overlay = self.overlay;
         let mut proposed = self.files;
         for (path, source) in &mut proposed {
@@ -988,9 +1007,14 @@ impl Proof {
             overlay.insert(path.clone(), source.text.clone());
         }
         let sources: Vec<_> = before.keys().map(|path| &proposed[path]).collect();
-        check_files(&sources, &overlay, pkg_paths, current, |path, checked| {
-            before[path].verify(path, checked, &overlay, &self.names, &self.edits)
-        })?;
+        check_files(
+            &sources,
+            &overlay,
+            pkg_paths,
+            checkpoint,
+            current,
+            |path, checked| before[path].verify(path, checked, &overlay, &self.names, &self.edits),
+        )?;
         let Some(project) = self.project else {
             return Ok(self.planned);
         };

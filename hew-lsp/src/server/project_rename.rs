@@ -42,22 +42,6 @@ fn physical_path(path: &Path) -> PathBuf {
     resolved_physical_path(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn function(output: &TypeCheckOutput, resolution: Resolution) -> Option<Function> {
-    let (Resolution::Def(id) | Resolution::Member(id)) = resolution else {
-        return None;
-    };
-    if output.defs.kind(id) != DeclarationKind::Function || !output.defs.visibility(id).is_pub() {
-        return None;
-    }
-    let target = hew_analysis::identity::declaration_target(output, resolution)?;
-    Some(Function {
-        source: physical_path(target.source.as_deref()?),
-        item: target.occurrence.span(),
-        ordinal: target.occurrence.ordinal(),
-        name: target.name,
-    })
-}
-
 /// Declaration tokens are not expressions and need not have a resolution.
 fn selected_function(uri: &Uri, checked: &Checked, offset: usize) -> Option<Function> {
     let doc = &checked.doc;
@@ -75,12 +59,12 @@ fn selected_function(uri: &Uri, checked: &Checked, offset: usize) -> Option<Func
             }
         }
     }
+    let query_path = resolved_physical_path(&uri.to_checked_file_path()?).ok()?;
     for (_, id) in output.defs.declarations() {
         let resolution = Resolution::Def(id);
         let Some(target) = checked.function(resolution) else {
             continue;
         };
-        let query_path = resolved_physical_path(&uri.to_checked_file_path()?).ok()?;
         if query_path != target.source {
             continue;
         }
@@ -147,6 +131,7 @@ fn refused(path: &Path, message: impl Into<String>) -> RenameError {
 }
 
 struct Checked {
+    checkpoint: Option<hew_compile::SourceAnalysisBatch>,
     doc: DocumentState,
     imports: Vec<(ImportDecl, hew_parser::ast::Span)>,
     imports_complete: bool,
@@ -166,11 +151,32 @@ impl Checked {
             let Some(output) = &self.doc.type_output else {
                 return HashMap::new();
             };
+            // All declarations from a single source share its physical
+            // identity. Resolve that path just once in this checked graph.
+            let mut paths = HashMap::new();
             output
                 .defs
                 .declarations()
                 .filter_map(|(_, id)| {
-                    function(output, Resolution::Def(id)).map(|function| (id, function))
+                    if output.defs.kind(id) != DeclarationKind::Function
+                        || !output.defs.visibility(id).is_pub()
+                    {
+                        return None;
+                    }
+                    let target =
+                        hew_analysis::identity::declaration_target(output, Resolution::Def(id))?;
+                    let path = paths
+                        .entry(target.source?)
+                        .or_insert_with_key(|path| physical_path(path));
+                    Some((
+                        id,
+                        Function {
+                            source: path.clone(),
+                            item: target.occurrence.span(),
+                            ordinal: target.occurrence.ordinal(),
+                            name: target.name,
+                        },
+                    ))
                 })
                 .collect()
         })
@@ -212,12 +218,11 @@ fn checked_imports(
                     graph.modules.iter().find_map(|(id, module)| {
                         module.items.iter().enumerate().find_map(
                             |(index, (item, resolved_span))| {
+                                let matched = matching(item, resolved_span)?;
                                 let item_source = graph
                                     .item_source(id, index)
                                     .or_else(|| module.source_paths.first())?;
-                                (physical_path(item_source) == source.path)
-                                    .then(|| matching(item, resolved_span))
-                                    .flatten()
+                                (physical_path(item_source) == source.path).then_some(matched)
                             },
                         )
                     })
@@ -234,14 +239,102 @@ fn checked_imports(
     (imports, imports_complete)
 }
 
-/// Stop at the shared frontend's checker, without HIR/SIR diagnostic lowering.
-fn check(source: &Source, overlay: &hew_compile::SourceSet, pkg_paths: &[PathBuf]) -> Checked {
-    let state = hew_compile::run_source_frontend(
-        &source.text,
-        &source.path.display().to_string(),
-        &frontend_options(overlay, pkg_paths),
-    );
-    checked_frontend(source, state)
+/// Keep one editor analysis, before file focusing and lowering. Never retain
+/// a second workspace of checked consumers. Changes to the authored buffers
+/// invalidate the generation even before their diagnostics arrive.
+#[derive(Debug)]
+pub(super) struct EditorCheck {
+    generation: u64,
+    label: String,
+    source: Arc<str>,
+    program: hew_parser::ast::Program,
+    inputs: Vec<hew_types::compile_time::CompilationInput>,
+    output: TypeCheckOutput,
+    errors: usize,
+    failure: Option<String>,
+    batch: hew_compile::SourceAnalysisBatch,
+}
+
+impl EditorCheck {
+    pub(super) fn capture(
+        state: &hew_compile::DocumentFrontendState,
+        batch: hew_compile::SourceAnalysisBatch,
+        generation: u64,
+    ) -> Option<Self> {
+        let result = state.typecheck_result.as_ref()?;
+        // A recovered parse supplies hover facts only. Rename uses strict
+        // parsing and retains its ordinary syntax-only recovery on failure.
+        if state
+            .parse_result
+            .as_ref()?
+            .errors
+            .iter()
+            .any(|e| e.severity == hew_parser::Severity::Error)
+        {
+            return None;
+        }
+        let (errors, failure) = findings(state);
+        Some(Self {
+            generation,
+            label: result.sources.root().1.to_owned(),
+            source: Arc::clone(&state.source),
+            program: state.program.clone(),
+            inputs: result.sources.inputs(),
+            output: result.tco.clone()?,
+            errors,
+            failure,
+            batch,
+        })
+    }
+
+    fn reuse(
+        &self,
+        source: &Source,
+        options: &hew_compile::FrontendOptions,
+        label: &str,
+    ) -> Option<Checked> {
+        if label != self.label || source.text != self.source.as_ref() {
+            return None;
+        }
+        // Resolve again, including directory membership, manifests, failed
+        // reads and shadowing by a newly created module. An extra checker
+        // input that admission cannot reproduce forces a full check.
+        let mut state = hew_compile::run_source_frontend(
+            &source.text,
+            label,
+            &hew_compile::FrontendOptions {
+                no_typecheck: true,
+                ..options.clone()
+            },
+        );
+        let inputs = state.typecheck_result.as_ref()?.sources.inputs();
+        if state.stopped.is_some() || inputs != self.inputs || state.program != self.program {
+            return None;
+        }
+        state.typecheck_result.as_mut()?.tco = Some(self.output.clone());
+        let mut checked = checked_frontend(source, state);
+        checked.errors = self.errors;
+        checked.failure.clone_from(&self.failure);
+        checked.checkpoint = Some(self.batch.for_edits(options.documents.clone()));
+        Some(checked)
+    }
+}
+
+fn check(
+    source: &Source,
+    overlay: &hew_compile::SourceSet,
+    pkg_paths: &[PathBuf],
+    editor: Option<&EditorCheck>,
+) -> Checked {
+    let options = frontend_options(overlay, pkg_paths);
+    let label = source.path.display().to_string();
+    if let Some(checked) = editor.and_then(|cached| cached.reuse(source, &options, &label)) {
+        return checked;
+    }
+    let mut batch = hew_compile::SourceAnalysisBatch::new(options);
+    let mut checked = checked_frontend(source, batch.run_source_frontend(&source.text, &label));
+    checked.checkpoint = Some(batch);
+    checked
 }
 
 fn frontend_options(
@@ -271,9 +364,16 @@ struct DirectoryCheck {
 }
 
 impl Checks {
-    fn new(overlay: &hew_compile::SourceSet, pkg_paths: &[PathBuf]) -> Self {
+    fn new(
+        overlay: &hew_compile::SourceSet,
+        pkg_paths: &[PathBuf],
+        checkpoint: Option<&hew_compile::SourceAnalysisBatch>,
+    ) -> Self {
         Self {
-            batch: hew_compile::SourceAnalysisBatch::new(frontend_options(overlay, pkg_paths)),
+            batch: checkpoint.map_or_else(
+                || hew_compile::SourceAnalysisBatch::new(frontend_options(overlay, pkg_paths)),
+                |batch| batch.for_edits(overlay.clone()),
+            ),
             directory: None,
         }
     }
@@ -353,6 +453,23 @@ fn dependencies(program: &hew_parser::ast::Program) -> Arc<[PathBuf]> {
         .collect()
 }
 
+fn findings(state: &hew_compile::DocumentFrontendState) -> (usize, Option<String>) {
+    (
+        state
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| !hew_compile::is_warning_diagnostic(diagnostic))
+            .count(),
+        state.stopped.as_ref().map(|failure| {
+            state
+                .diagnostics
+                .iter()
+                .find(|diagnostic| !hew_compile::is_warning_diagnostic(diagnostic))
+                .map_or_else(|| failure.message.clone(), message_of)
+        }),
+    )
+}
+
 fn checked_file(
     source: &Source,
     parsed: hew_parser::ParseResult,
@@ -361,6 +478,7 @@ fn checked_file(
     dependencies: Arc<[PathBuf]>,
 ) -> Checked {
     let (imports, imports_complete) = checked_imports(source, &state.program, &parsed);
+    let (errors, failure) = findings(state);
     let resolved = state.typecheck_result.is_some();
     let index = output
         .as_ref()
@@ -373,18 +491,9 @@ fn checked_file(
     }
     let tokens = super::unexplained::tokens(&source.text);
     Checked {
-        errors: state
-            .diagnostics
-            .iter()
-            .filter(|diagnostic| !hew_compile::is_warning_diagnostic(diagnostic))
-            .count(),
-        failure: state.stopped.as_ref().map(|failure| {
-            state
-                .diagnostics
-                .iter()
-                .find(|diagnostic| !hew_compile::is_warning_diagnostic(diagnostic))
-                .map_or_else(|| failure.message.clone(), message_of)
-        }),
+        checkpoint: None,
+        errors,
+        failure,
         resolved,
         dependencies,
         imports,
@@ -623,7 +732,7 @@ fn declaration_span(checked: &Checked, target: &Function) -> Option<OffsetSpan> 
     let output = checked.doc.type_output.as_ref()?;
     output.defs.declarations().find_map(|(_, id)| {
         let resolution = Resolution::Def(id);
-        if function(output, resolution).as_ref() != Some(target) {
+        if checked.function(resolution) != Some(target) {
             return None;
         }
         hew_analysis::identity::declaration_name_span(
@@ -812,11 +921,25 @@ pub(super) fn prepare(
     uri: &Uri,
     position: Position,
 ) -> Option<PrepareRenameResponse> {
-    let snapshot = server.open_documents.read().ok()?.clone();
+    let open = server.open_documents.read().ok()?;
+    let snapshot = open.clone();
+    let generation = server.open_generation.load(Ordering::Acquire);
+    drop(open);
     let (_, mut overlay) = source_snapshot(&snapshot).ok()?;
     let query = query_source(&snapshot, uri)?;
     overlay.insert(query.path.clone(), query.text.clone());
-    let checked = check(&query, &overlay, &server.extra_pkg_paths);
+    let checked = check(
+        &query,
+        &overlay,
+        &server.extra_pkg_paths,
+        server
+            .rename_analysis
+            .lock()
+            .ok()
+            .as_deref()
+            .and_then(Option::as_ref)
+            .filter(|cached| cached.generation == generation),
+    );
     let offset = super::position_to_offset(&query.text, &checked.doc.line_offsets, position);
     if selected(&checked, uri, offset).is_some() {
         uri.to_checked_file_path()?;
@@ -874,26 +997,35 @@ pub(super) async fn rename(
         .ok();
     // A rename that concerns only the files it edits is planned and proved
     // here. One that must check other files crosses a worker handoff, with its
-    // full physical snapshot fence. The query itself is checked freshly here.
+    // full physical snapshot fence.
     let project = match prepare_rename(
         &snapshot,
         uri,
         position,
         new_name,
-        &server.extra_pkg_paths,
+        (
+            &server.extra_pkg_paths,
+            server
+                .rename_analysis
+                .lock()
+                .ok()
+                .as_deref()
+                .and_then(Option::as_ref)
+                .filter(|cached| cached.generation == generation),
+        ),
         &server.workspace_index,
         roots.as_deref(),
     )? {
         None => return Ok(None),
         Some(PreparedRename::Unchanged(planned)) => {
-            return complete_rename(server, &snapshot, planned);
+            return complete_rename(server, &snapshot, *planned);
         }
         Some(PreparedRename::Legacy(proof)) if proof.is_small() => {
             let planned = proof.prove(roots, &server.extra_pkg_paths, &|| true)?;
             return complete_rename(server, &snapshot, planned);
         }
         Some(PreparedRename::Legacy(proof)) => RenameJob::Legacy(proof),
-        Some(PreparedRename::Project(project)) => RenameJob::Project(Box::new(project)),
+        Some(PreparedRename::Project(project)) => RenameJob::Project(project),
     };
     drop(analysis);
     let roots =
@@ -1065,11 +1197,11 @@ struct ProjectPlan {
 }
 
 enum PreparedRename {
-    Project(ProjectRenameInputs),
+    Project(Box<ProjectRenameInputs>),
     /// An editor-level plan, with what the proof of its edits reads.
     Legacy(Box<proof::Proof>),
     /// An editor-level plan without edits.
-    Unchanged(PlannedRename),
+    Unchanged(Box<PlannedRename>),
 }
 
 /// The part of a rename that analyzes other files, on a worker.
@@ -1079,6 +1211,7 @@ enum RenameJob {
 }
 
 struct ProjectRenameInputs {
+    checkpoint: Option<hew_compile::SourceAnalysisBatch>,
     query: Source,
     target: Function,
     open: BTreeMap<PathBuf, Source>,
@@ -1090,7 +1223,7 @@ fn prepare_rename(
     uri: &Uri,
     position: Position,
     new_name: &str,
-    pkg_paths: &[PathBuf],
+    (pkg_paths, editor): (&[PathBuf], Option<&EditorCheck>),
     workspace_index: &super::workspace_index::WorkspaceIndex,
     roots: Option<&[PathBuf]>,
 ) -> Result<Option<PreparedRename>, RenameError> {
@@ -1103,7 +1236,7 @@ fn prepare_rename(
     if uri.to_checked_file_path().is_some() {
         open.insert(path.clone(), query.clone());
     }
-    let checked = check(&query, &overlay, pkg_paths);
+    let checked = check(&query, &overlay, pkg_paths, editor);
     let offset = super::position_to_offset(&query.text, &checked.doc.line_offsets, position);
     if (!checked.resolved
         || checked.doc.type_output.is_none()
@@ -1136,12 +1269,13 @@ fn prepare_rename(
         ));
     }
     let prepared = if let Some(target) = selected(&checked, uri, offset) {
-        PreparedRename::Project(ProjectRenameInputs {
+        PreparedRename::Project(Box::new(ProjectRenameInputs {
+            checkpoint: checked.checkpoint,
             query,
             target,
             open,
             overlay,
-        })
+        }))
     } else {
         if exported_declaration_at(&checked, offset) {
             return Err(refused(
@@ -1173,7 +1307,7 @@ fn prepare_rename(
         };
         match proof::prepare(planned, &query, checked, offset, new_name, snapshot, roots)? {
             Ok(proof) => PreparedRename::Legacy(Box::new(proof)),
-            Err(planned) => PreparedRename::Unchanged(planned),
+            Err(planned) => PreparedRename::Unchanged(Box::new(planned)),
         }
     };
     Ok(Some(prepared))
@@ -1250,7 +1384,7 @@ fn plan_project(
     new_name: &str,
     roots: Vec<PathBuf>,
     pkg_paths: &[PathBuf],
-    current: &dyn Fn() -> bool,
+    current: &(dyn Fn() -> bool + Sync),
 ) -> Result<PlannedRename, RenameError> {
     let path = inputs.query.path.clone();
     let planned = plan(inputs, new_name, &roots, pkg_paths, current)?;
@@ -1281,17 +1415,17 @@ fn rename_snapshot(
         uri,
         position,
         new_name,
-        pkg_paths,
+        (pkg_paths, None),
         &workspace_index,
         roots.as_deref(),
     )? {
         Some(PreparedRename::Project(project)) => {
             let roots = roots
                 .ok_or_else(|| refused(&project.query.path, "workspace roots are unavailable"))?;
-            plan_project(project, new_name, roots, pkg_paths, &|| true).map(Some)
+            plan_project(*project, new_name, roots, pkg_paths, &|| true).map(Some)
         }
         Some(PreparedRename::Legacy(proof)) => proof.prove(roots, pkg_paths, &|| true).map(Some),
-        Some(PreparedRename::Unchanged(planned)) => Ok(Some(planned)),
+        Some(PreparedRename::Unchanged(planned)) => Ok(Some(*planned)),
         None => Ok(None),
     }
 }
@@ -1323,6 +1457,7 @@ fn version_document_edits(edit: &mut WorkspaceEdit, open: &HashMap<Uri, OpenDocu
 )]
 fn plan(
     ProjectRenameInputs {
+        checkpoint,
         query,
         target,
         open,
@@ -1331,16 +1466,10 @@ fn plan(
     new_name: &str,
     workspace_roots: &[PathBuf],
     pkg_paths: &[PathBuf],
-    current: &dyn Fn() -> bool,
+    current: &(dyn Fn() -> bool + Sync),
 ) -> Result<ProjectPlan, RenameError> {
     hew_analysis::rename::validate_new_name(new_name)?;
     let (query, target, open) = (&query, &target, &open);
-    let superseded = |path: &Path| {
-        refused(
-            path,
-            "open documents changed during rename; retry the request",
-        )
-    };
     if target.name == new_name {
         return Ok(ProjectPlan {
             edit: None,
@@ -1360,7 +1489,7 @@ fn plan(
     let sources = project_sources(&root_paths, open, &mut overlay)?;
     // Dependency checkpoints belong to this exact original source snapshot.
     // Real roots still resolve independently and keep their physical facts.
-    let mut original = Checks::new(&overlay, pkg_paths);
+    let originals: Vec<_> = sources.values().collect();
     let mut changes: BTreeMap<PathBuf, Occurrences> = BTreeMap::new();
     let names = proof::Names {
         old: target.name.clone(),
@@ -1369,77 +1498,78 @@ fn plan(
     let mut sighted = BTreeMap::new();
     let mut proved_edits = proof::Edits::default();
     let mut definition = None;
-    for (path, source) in &sources {
-        if !current() {
-            return Err(superseded(path));
-        }
-        let checked = original.check(source);
-        if !checked.resolved {
-            return Err(refused(
-                path,
-                format!(
-                    "cannot prove rename completeness: {}",
-                    checked
-                        .failure
-                        .as_deref()
-                        .unwrap_or("incomplete import resolution")
-                ),
-            ));
-        }
-        let relevant = path == &target.source
-            || checked
-                .dependencies
-                .iter()
-                .any(|path| path == &target.source);
-        if !relevant {
-            continue;
-        }
-        if let Some(failure) = &checked.failure {
-            return Err(refused(
-                path,
-                format!("cannot prove rename completeness in a function consumer: {failure}"),
-            ));
-        }
-        if !checked.imports_complete {
-            return Err(refused(path, "cannot prove rename completeness: resolved import source provenance is unavailable"));
-        }
-        let mut found = occurrences(&checked, target)?;
-        if path == &target.source {
-            let span = declaration_span(&checked, target).ok_or_else(|| {
-                refused(
+    proof::check_files(
+        &originals,
+        &overlay,
+        pkg_paths,
+        checkpoint.as_ref(),
+        current,
+        |path, checked| {
+            if !checked.resolved {
+                return Err(refused(
                     path,
-                    "selected declaration no longer matches checked source",
-                )
-            })?;
-            found.edits.push(RenameEdit {
-                span,
-                new_text: String::new(),
-            });
-            definition = Some(span);
-        }
-        for edit in &mut found.edits {
-            edit.new_text = new_name.to_string();
-        }
-        super::navigation::sort_and_dedup_rename_edits(&mut found.edits);
-        proved_edits.insert(path.clone(), found.edits.clone());
-        if names.occur_in(&source.text) {
-            let sightings = proof::sightings(path, &checked, &overlay, &names)?;
-            sightings.refuse_unexplained(path, &names, None, &proved_edits)?;
-            sighted.insert(path.clone(), sightings);
-        }
-        if !found.edits.is_empty() || !found.references.is_empty() {
-            changes.insert(path.clone(), found);
-        }
-    }
+                    format!(
+                        "cannot prove rename completeness: {}",
+                        checked
+                            .failure
+                            .as_deref()
+                            .unwrap_or("incomplete import resolution")
+                    ),
+                ));
+            }
+            let relevant = path == target.source
+                || checked
+                    .dependencies
+                    .iter()
+                    .any(|path| path == &target.source);
+            if !relevant {
+                return Ok(());
+            }
+            if let Some(failure) = &checked.failure {
+                return Err(refused(
+                    path,
+                    format!("cannot prove rename completeness in a function consumer: {failure}"),
+                ));
+            }
+            if !checked.imports_complete {
+                return Err(refused(path, "cannot prove rename completeness: resolved import source provenance is unavailable"));
+            }
+            let mut found = occurrences(checked, target)?;
+            if path == target.source {
+                let span = declaration_span(checked, target).ok_or_else(|| {
+                    refused(
+                        path,
+                        "selected declaration no longer matches checked source",
+                    )
+                })?;
+                found.edits.push(RenameEdit {
+                    span,
+                    new_text: String::new(),
+                });
+                definition = Some(span);
+            }
+            for edit in &mut found.edits {
+                edit.new_text = new_name.to_string();
+            }
+            super::navigation::sort_and_dedup_rename_edits(&mut found.edits);
+            proved_edits.insert(path.to_path_buf(), found.edits.clone());
+            if names.occur_in(&checked.doc.source) {
+                let sightings = proof::sightings(path, checked, &overlay, &names)?;
+                sightings.refuse_unexplained(path, &names, None, &proved_edits)?;
+                sighted.insert(path.to_path_buf(), sightings);
+            }
+            if !found.edits.is_empty() || !found.references.is_empty() {
+                changes.insert(path.to_path_buf(), found);
+            }
+            Ok(())
+        },
+    )?;
     let definition = definition.ok_or_else(|| {
         refused(
             &target.source,
             "function declaration is outside the editable project",
         )
     })?;
-    // Only physical occurrences survive discovery. Release the original
-    // dependency checkpoints before allocating the proposed phase's state.
-    drop(original);
     let mut proposed = sources.clone();
     for (path, found) in &changes {
         let source = proposed
@@ -1453,9 +1583,8 @@ fn plan(
         }
         overlay.insert(path.clone(), source.text.clone());
     }
-    // The proposed snapshot gets a separate batch: none of the original
-    // dependency state can survive a changed declaration or import token.
-    let mut proposed_batch = Checks::new(&overlay, pkg_paths);
+    // Only unchanged dependency closures can match after re-resolution.
+    let mut proposed_batch = Checks::new(&overlay, pkg_paths, checkpoint.as_ref());
     let new_definition = translated(definition, &changes[&target.source].edits);
     let defining_source = &proposed[&target.source];
     let checked_definition = proposed_batch.check(defining_source);
@@ -1487,29 +1616,35 @@ fn plan(
         None => Ok(()),
     };
     prove(&target.source, &checked_definition)?;
-    let unchanged = Occurrences::default();
-    let consumers = sighted
+    let consumers: Vec<_> = sighted
         .keys()
         .filter(|path| !changes.contains_key(*path))
-        .map(|path| (path, &unchanged))
-        .chain(&changes);
-    for (path, found) in consumers {
-        if path == &target.source {
-            continue;
-        }
-        if !current() {
-            return Err(superseded(path));
-        }
-        let checked = proposed_batch.check(&proposed[path]);
-        if let Some(failure) = &checked.failure {
-            return Err(refused(
+        .chain(changes.keys())
+        .filter(|path| **path != target.source)
+        .map(|path| &proposed[path])
+        .collect();
+    proof::check_files(
+        &consumers,
+        &overlay,
+        pkg_paths,
+        Some(&proposed_batch.batch),
+        current,
+        |path, checked| {
+            if let Some(failure) = &checked.failure {
+                return Err(refused(
+                    path,
+                    format!("rename would introduce a conflict: {failure}"),
+                ));
+            }
+            verify_references(
                 path,
-                format!("rename would introduce a conflict: {failure}"),
-            ));
-        }
-        verify_references(path, &checked, found, &new_target)?;
-        prove(path, &checked)?;
-    }
+                checked,
+                changes.get(path).unwrap_or(&Occurrences::default()),
+                &new_target,
+            )?;
+            prove(path, checked)
+        },
+    )?;
     // A changed or newly created closed consumer invalidates the proof too,
     // even when the first snapshot contained no references in that file.
     verify_source_snapshot(&query.path, &sources, &root_paths, open)?;
@@ -2045,6 +2180,38 @@ mod tests {
     }
 
     struct Project(PathBuf);
+    #[test]
+    fn editor_rename_reuses_checked_facts_until_a_disk_input_changes() {
+        let project = Project::new(&[("freight_units.hew", "pub fn factor() -> i64 { 2 }")]);
+        let path = physical_path(&project.0).join("charge.hew");
+        let source = Source {
+            uri: Uri::from_checked_file_path(&path).unwrap(),
+            path,
+            text: "import freight_units; fn cost() -> i64 { freight_units.factor() }".into(),
+        };
+        let label = source.path.display().to_string();
+        let mut overlay = hew_compile::SourceSet::new();
+        overlay.insert(source.path.clone(), source.text.clone());
+        let options = frontend_options(&overlay, &[]);
+        let mut batch = hew_compile::SourceAnalysisBatch::new(options.clone());
+        let state = batch.run_source_frontend(&source.text, &label);
+        let cache = EditorCheck::capture(&state, batch, 1).unwrap();
+        let reused = cache.reuse(&source, &options, &label).expect("same inputs");
+        let edited = source.text.replace("cost", "price");
+        overlay.insert(source.path.clone(), edited.clone());
+        let mut proof = reused.checkpoint.unwrap().for_edits(overlay);
+        let result = proof.run_source_frontend(&edited, &label);
+        assert!(result.stopped.is_none(), "{:?}", result.diagnostics);
+        assert_eq!(proof.dependency_cache_hits(), 1);
+
+        std::fs::write(
+            project.0.join("freight_units.hew"),
+            "pub fn factor() -> bool { true }",
+        )
+        .unwrap();
+        assert!(cache.reuse(&source, &options, &label).is_none());
+        assert!(proof.run_source_frontend(&edited, &label).stopped.is_some());
+    }
 
     impl Project {
         fn new(files: &[(&str, &str)]) -> Self {
@@ -2061,7 +2228,7 @@ mod tests {
             &self,
             file: &str,
             new_name: &str,
-            current: &dyn Fn() -> bool,
+            current: &(dyn Fn() -> bool + Sync),
         ) -> Result<Option<WorkspaceEdit>, RenameError> {
             // The editor names the file through the root it opened; the
             // physical path is only the source's identity.
@@ -2074,11 +2241,12 @@ mod tests {
             };
             let mut overlay = hew_compile::SourceSet::new();
             overlay.insert(path.clone(), source.text.clone());
-            let checked = check(&source, &overlay, &[]);
+            let checked = check(&source, &overlay, &[], None);
             let offset = source.text.find("fn greet").unwrap() + 3;
             let target =
                 selected(&checked, &source.uri, offset).expect("checked exported function");
             let inputs = ProjectRenameInputs {
+                checkpoint: checked.checkpoint,
                 open: BTreeMap::from([(path, source.clone())]),
                 query: source,
                 target,
@@ -2114,17 +2282,14 @@ mod tests {
                 "import util;\npub fn b() -> i32 { util.greet() }\n",
             ),
         ]);
-        let checks = std::cell::Cell::new(0);
-        let current = || {
-            checks.set(checks.get() + 1);
-            checks.get() == 1
-        };
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let current = || checks.fetch_add(1, Ordering::Relaxed) == 0;
         assert!(matches!(
             project.rename_while("util.hew", "salute", &current),
             Err(RenameError::Io { .. })
         ));
         assert_eq!(
-            checks.get(),
+            checks.load(Ordering::Relaxed),
             2,
             "the plan stops at the first superseded source"
         );

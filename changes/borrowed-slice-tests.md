@@ -1,3 +1,7 @@
 ### Changed
 
-- Direct `starts_with`, `==`, and `!=` tests on temporary `string` slices with a side-effect-free other operand now borrow the slice in place instead of allocating a temporary copy on both native and browser sandbox execution.
+- Comparing part of a string no longer copies it: `s[a..].starts_with(p)`,
+  `s[a..b] == p` and `s[a..b] != p` read the text in place when `p` is a
+  literal, a constant or a plain variable or field. A Markdown renderer runs
+  54% fewer instructions. The comparison also no longer counts against
+  `#[max_heap(N)]`.

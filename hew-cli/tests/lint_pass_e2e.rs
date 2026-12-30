@@ -664,3 +664,50 @@ fn selective_import_fix_preserves_separators_comments_and_module_uses() {
         "fn main() {}"
     );
 }
+
+#[test]
+fn len_zero_fix_preserves_evaluation_and_handles_nested_tests() {
+    support::require_codegen();
+    let dir = tempdir();
+    let source = r#"fn choose(empty: bool) -> Vec<string> {
+    println(empty);
+    ["ready"]
+}
+fn main() {
+    let hours: HashMap<string, i64> = HashMap.new();
+    let seats: HashSet<i64> = HashSet.new();
+    println(1 <= choose(hours.len() == 0).len());
+    println(seats.len() < 1);
+    println("station".len() != 0);
+    println("".to_bytes().len() == 0);
+}"#;
+    let file = dir.path().join("main.hew");
+    std::fs::write(&file, source).unwrap();
+    let run = |args: &[&str]| {
+        let output = support::run_hew_in(dir.path(), args);
+        support::assert_success(&output, "emptiness checks");
+        output.stdout
+    };
+    let before = run(&["run", "main.hew"]);
+    let diagnostics = run(&["check", "--format", "json", "main.hew"]);
+    let warnings: Vec<serde_json::Value> = serde_json::from_slice(&diagnostics).unwrap();
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|w| w["code"] == "len_zero_comparison")
+            .count(),
+        5
+    );
+    run(&["fix", "--dry-run", "main.hew"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), source);
+    run(&["fix", "main.hew"]);
+    let after = run(&["run", "-D", "len_zero_comparison", "main.hew"]);
+    assert_eq!(before, after);
+    assert_eq!(
+        String::from_utf8(after)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["true"; 5]
+    );
+}

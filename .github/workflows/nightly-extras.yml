@@ -31,6 +31,9 @@ jobs:
       runner: ubuntu-24.04-arm
       nextest_shards: "[1, 2]"
       acceptance_shards: "[0, 1, 2]"
+      # Hand freed memory to the next allocation of any thread, as macOS often
+      # does, so that a program which still refers to it meets another value.
+      glibc_tunables: "glibc.malloc.tcache_count=0:glibc.malloc.arena_max=1:glibc.malloc.mxfast=0"
       nextest_plan: "not test(two_process_remote_ask) and not test(remote_ask_two_process) and not test(stream_poll_double_register_aborts)"
       report_name: Nightly Tests
 

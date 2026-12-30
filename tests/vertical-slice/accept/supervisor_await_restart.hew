@@ -8,11 +8,11 @@
 //   3. `restarted(sup.w)` parks the caller until the role is live again.
 //      The role reference resolves to the new incarnation on the next call.
 //   4. `await w2.get_value()` returns 7: the restarted actor's state was
-//      deep-cloned from HewChildSpec.init_state through the restart path.
+//      built again from its declaration.
 //
 // Exit code 7 proves:
 //   - The wait resumed when the role became Live.
-//   - The role reference answers with the restarted actor's deep-cloned
+//   - The role reference answers with the restarted actor's fresh
 //      state (the value-only-the-live-actor-can-produce sentinel — teeth).
 actor Worker {
     var value: i64;

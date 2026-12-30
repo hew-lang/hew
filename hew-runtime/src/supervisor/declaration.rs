@@ -109,10 +109,8 @@ fn register_native_child(
     let next_identity = s.next_child_spec_identity.checked_add(1)?;
     let index = if child.role_kind == ROLE_KIND_SUPERVISOR {
         let spec = SupervisorChildSpec {
-            spawn: SupervisorChildSpawn::Native {
-                spawn: child.spawn?,
-                config: s.config_buf.cast_const(),
-            },
+            spawn: child.spawn?,
+            config: s.config_buf.cast_const(),
             identity: s.next_child_spec_identity,
             restart_policy: child.restart_policy,
             stop_ns: child.stop_ns,
@@ -125,15 +123,20 @@ fn register_native_child(
         let vacated = member.and_then(|(declaration, _)| s.declarations[declaration].vacant.pop());
         let index = vacated.unwrap_or(s.children.len());
         i32::try_from(index).ok()?;
-        let mut spec = InternalChildSpec::default();
-        spec.identity = s.next_child_spec_identity;
-        spec.member = member.map(|(declaration, _)| declaration);
-        spec.backoff = child.backoff();
-        spec.restart_policy = child.restart_policy;
-        spec.stop_ns = child.stop_ns;
-        spec.native_spawn = child.spawn;
-        spec.dispatch = child.dispatch;
-        spec.config = s.config_buf;
+        let mut spec = InternalChildSpec {
+            identity: s.next_child_spec_identity,
+            spent: false,
+            name: ptr::null_mut(),
+            crashes: 0,
+            restart_policy: child.restart_policy,
+            stop_ns: child.stop_ns,
+            backoff: child.backoff(),
+            config: s.config_buf,
+            native_spawn: child.spawn,
+            dispatch: child.dispatch,
+            member: member.map(|(declaration, _)| declaration),
+            replay: None,
+        };
         if !child.name.is_null() {
             // SAFETY: the generated table stores each name as a C string literal.
             let name = unsafe { std::ffi::CStr::from_ptr(child.name) };
@@ -215,8 +218,6 @@ impl SupervisorRoster {
         declaration.slots.retain(|&index| index != slot);
         declaration.vacant.push(slot);
         spec.release_name();
-        spec.circuit_breaker.release_stats();
-        spec.circuit_breaker.crash_times = std::collections::VecDeque::new();
         spec.dispatch = None;
         spec.config = ptr::null_mut();
         spec.replay.take()
@@ -387,30 +388,6 @@ pub(super) unsafe fn adopt_native_child(
     true
 }
 
-/// Resolve one declared child's current incarnation, reporting what the role
-/// holds in `out_tag`: `0` live, `1` restarting, `2` spent. `INVALID` is
-/// returned for anything but a live occupant.
-///
-/// # Safety
-///
-/// `out_tag` is writable or null.
-pub unsafe extern "C" fn hew_supervisor_native_child(
-    token: crate::lifetime::local_handles::HewLocalPidId,
-    slot: u32,
-    out_tag: *mut c_int,
-) -> usize {
-    let result = hew_local_pid_supervisor_child_get(token, slot);
-    if !out_tag.is_null() {
-        // SAFETY: the caller supplies a writable occupancy slot.
-        unsafe { out_tag.write(c_int::from(result.tag)) };
-    }
-    if result.tag == 0 {
-        result.handle as usize
-    } else {
-        crate::lifetime::local_handles::HewLocalPidId::INVALID.as_usize()
-    }
-}
-
 /// Project a declared child's stable role from a supervisor or nested role.
 /// Consumes the caller's `owner` value and returns an owned role value.
 #[no_mangle]
@@ -494,8 +471,6 @@ pub(crate) fn nested_child_token(
     roster.child_supervisor_tokens.get(index).copied()
 }
 
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
 #[allow(
     unused_unsafe,
     reason = "test-owned raw supervisors often group several unsafe operations"
@@ -506,12 +481,7 @@ pub(crate) fn nested_child_token(
 )]
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use std::ffi::c_void;
-    use std::ptr;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, Barrier};
-
-    use crate::exit_status::{FaultRecord, FaultRuling};
+    use std::sync::atomic::AtomicUsize;
 
     macro_rules! locked_roster {
         ($sup:expr) => {{
@@ -521,44 +491,8 @@ mod tests {
         }};
     }
 
-    use super::{
-        actor, install_dynamic_child_reserved_hook_for_test, restart_child_from_spec,
-        restart_with_budget_and_strategy, supervisor_sys_dispatch_impl, take_child_slot,
-        ChildEvent, HewChildInitResult, HewChildSpec, HewSupervisor, OVERFLOW_DROP_NEW,
-        RESTART_PERMANENT, RESTART_TEMPORARY,
-    };
-    use crate::internal::types::HewActorState;
-    use crate::mailbox_header::HewSysMsg;
-    use crate::supervisor::{
-        hew_supervisor_add_child_dynamic, hew_supervisor_add_child_spec, hew_supervisor_is_running,
-        hew_supervisor_new, hew_supervisor_remove_child, hew_supervisor_set_child_state_drop,
-        hew_supervisor_start, hew_supervisor_stop,
-    };
-    use crate::util::MutexExt;
-
-    const STRATEGY_ONE_FOR_ONE: std::ffi::c_int = 0;
-
-    /// No-op child dispatch for the init-closure tests (mirrors the main test
-    /// module's helper; defined locally to keep `supervisor tests` self-contained).
-    unsafe extern "C-unwind" fn noop_child_dispatch(
-        _ctx: *mut crate::execution_context::HewExecutionContext,
-        _state: *mut c_void,
-        _msg_type: i32,
-        _data: *mut c_void,
-        _size: usize,
-        _borrow_mode: i32,
-    ) -> *mut c_void {
-        std::ptr::null_mut()
-    }
-
-    unsafe fn make_sup() -> *mut HewSupervisor {
-        unsafe { hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 3, 5) }
-    }
-
-    /// Mark the supervisor running for the dynamic registration tests.
-    unsafe fn mark_running(sup: *mut HewSupervisor) {
-        unsafe { (*sup).running.store(1, Ordering::Release) };
-    }
+    use super::*;
+    use crate::supervisor::test_tree::noop_child_dispatch;
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
@@ -567,7 +501,7 @@ mod tests {
         let _runtime = crate::runtime_test_guard();
         // SAFETY: the test exclusively owns the stopped parent and typed events.
         unsafe {
-            let sup = hew_supervisor_new(0, 0, 5);
+            let sup = new_supervisor(STRATEGY_ONE_FOR_ONE, 0, 5_000_000_000);
             let actor_record = crate::exit_status::open_supervised_fault();
             let nested_record = crate::exit_status::open_supervised_fault();
             let mut actor_event = ChildEvent {
@@ -620,7 +554,7 @@ mod tests {
         let _runtime = crate::runtime_test_guard();
         // SAFETY: this test exclusively owns the supervisor until stop.
         unsafe {
-            let sup = hew_supervisor_new(0, 3, 5);
+            let sup = new_supervisor(STRATEGY_ONE_FOR_ONE, 3, 5_000_000_000);
             (*sup).constructing.store(true, Ordering::Release);
             let actor_record = crate::exit_status::open_supervised_fault();
             let nested_record = crate::exit_status::open_supervised_fault();
@@ -679,7 +613,7 @@ mod tests {
         crate::exit_status::reset_process_exit_status();
         // SAFETY: this test exclusively owns the supervisor until stop.
         unsafe {
-            let sup = hew_supervisor_new(0, 3, 5);
+            let sup = new_supervisor(STRATEGY_ONE_FOR_ONE, 3, 5_000_000_000);
             (*sup).constructing.store(true, Ordering::Release);
             assert!(admit_child_event(
                 sup,
@@ -720,7 +654,8 @@ mod tests {
             let token = (|| {
                 let pin = crate::lifetime::local_handles::pin_current_supervisor(owner).unwrap();
                 // SAFETY: the pin retains the supervisor for this roster snapshot.
-                assert_eq!(unsafe { hew_supervisor_is_running(pin.supervisor()) }, 0);
+                let running = unsafe { &(*pin.supervisor()).running };
+                assert_eq!(running.load(Ordering::Acquire), 0);
                 let roster = unsafe { &(*pin.supervisor()).roster }.lock_or_recover();
                 assert_eq!(roster.child_specs.len(), 2);
                 assert_eq!(roster.child_specs[0].identity, 1);
@@ -959,601 +894,6 @@ mod tests {
             assert_eq!(DROPS.load(Ordering::SeqCst), index + 1);
             assert_eq!(SPAWNS.load(Ordering::SeqCst), 0);
         }
-    }
-
-    #[test]
-    fn dynamic_add_reservation_cannot_publish_into_removed_or_swapped_slot() {
-        let _rt = crate::runtime_test_guard();
-        let sup = unsafe { make_sup() };
-        assert!(!sup.is_null());
-        let base = HewChildSpec {
-            name: ptr::null(),
-            init_state: ptr::null_mut(),
-            init_state_size: 0,
-            dispatch: Some(noop_child_dispatch),
-            sys_dispatch: None,
-            restart_policy: RESTART_PERMANENT,
-            mailbox_capacity: -1,
-            overflow: OVERFLOW_DROP_NEW,
-            coalesce_match_fn: None,
-            coalesce_fallback: OVERFLOW_DROP_NEW,
-            message_drop_fn: None,
-            cycle_capable: 0,
-            lifecycle_fn: None,
-            init_fn: None,
-            config: ptr::null_mut(),
-            config_size: 0,
-        };
-        assert_eq!(
-            unsafe { hew_supervisor_add_child_spec(sup, &raw const base) },
-            0
-        );
-        unsafe { mark_running(sup) };
-
-        let rendezvous = Arc::new(Barrier::new(2));
-        let hook_gate = Arc::clone(&rendezvous);
-        let _hook = install_dynamic_child_reserved_hook_for_test(Arc::new(move || {
-            hook_gate.wait();
-            hook_gate.wait();
-        }));
-        let sup_addr = sup as usize;
-        let add = std::thread::spawn(move || {
-            let sup = sup_addr as *mut HewSupervisor;
-            let dynamic = HewChildSpec {
-                name: ptr::null(),
-                init_state: ptr::null_mut(),
-                init_state_size: 0,
-                dispatch: Some(noop_child_dispatch),
-                sys_dispatch: None,
-                restart_policy: RESTART_PERMANENT,
-                mailbox_capacity: -1,
-                overflow: OVERFLOW_DROP_NEW,
-                coalesce_match_fn: None,
-                coalesce_fallback: OVERFLOW_DROP_NEW,
-                message_drop_fn: None,
-                cycle_capable: 0,
-                lifecycle_fn: None,
-                init_fn: None,
-                config: ptr::null_mut(),
-                config_size: 0,
-            };
-            unsafe { hew_supervisor_add_child_dynamic(sup, &raw const dynamic) }
-        });
-
-        // Dynamic add has atomically reserved slot 1 but has not spawned. Remove
-        // slot 0, which swap-moves the reserved identity to slot 0, then restart
-        // that exact current slot. The stale add continuation must not publish a
-        // second actor into its former index 1.
-        rendezvous.wait();
-        assert_eq!(unsafe { hew_supervisor_remove_child(sup, 0) }, 0);
-        let published = unsafe { restart_child_from_spec(sup, 0) };
-        assert!(!published.is_null());
-        rendezvous.wait();
-        assert_eq!(add.join().expect("dynamic add thread panicked"), 1);
-
-        let roster_guard = unsafe { &(*sup).roster }.lock_or_recover();
-        let s = &*roster_guard;
-        assert_eq!(s.child_count, 1);
-        assert_eq!(s.children, vec![published]);
-        drop(roster_guard);
-        unsafe { hew_supervisor_stop(sup) };
-    }
-
-    // ── Init-closure restart model ─────────────────────────────────────────────
-    //
-    // These tests exercise the init-thunk path directly at the runtime ABI: the
-    // thunk produces a fresh, independently-owned state on the initial spawn and
-    // every restart; thunk OOM fails closed; the config buffer is freed exactly
-    // once at teardown; the byte-copy template is bypassed for init_fn children.
-
-    /// Thunk-produced actor state: a single owned heap pointer (the "owned value"
-    /// the init-closure model must re-clone fresh per incarnation) plus a tag.
-    /// Models the `string`/`Vec`-bearing actor state without pulling the Hew
-    /// runtime string type in — the ownership shape is identical.
-    #[repr(C)]
-    struct InitClosureState {
-        /// Owned heap allocation; freed exactly once by the registered drop fn.
-        owned: *mut u8,
-        /// Tag distinguishing incarnations (read from config in the thunk).
-        tag: u64,
-    }
-
-    /// Count of live `InitClosureState.owned` allocations. A correct
-    /// first-spawn/crash-drop/restart-reclone/teardown sequence returns this to
-    /// its starting value: every thunk allocation is matched by exactly one drop.
-    static INIT_CLOSURE_LIVE_OWNED: AtomicUsize = AtomicUsize::new(0);
-    /// Count of thunk invocations (proves restart re-RUNS the thunk).
-    static INIT_CLOSURE_THUNK_CALLS: AtomicUsize = AtomicUsize::new(0);
-    /// When set, the next thunk call returns a null state (models thunk OOM).
-    static INIT_CLOSURE_FAIL_NEXT: AtomicBool = AtomicBool::new(false);
-
-    /// The config struct the supervisor captures and the thunk reads.
-    #[repr(C)]
-    struct InitClosureConfig {
-        seed: u64,
-    }
-
-    /// Codegen-shaped init thunk: malloc a fresh state + a fresh owned heap
-    /// allocation, reading `config.seed` into the state tag. Returns a null
-    /// state when `INIT_CLOSURE_FAIL_NEXT` is set (models OOM, fail-closed).
-    unsafe extern "C" fn init_closure_thunk(config: *const c_void) -> HewChildInitResult {
-        INIT_CLOSURE_THUNK_CALLS.fetch_add(1, Ordering::SeqCst);
-        if INIT_CLOSURE_FAIL_NEXT.swap(false, Ordering::SeqCst) {
-            return HewChildInitResult {
-                state: ptr::null_mut(),
-                size: 0,
-            };
-        }
-        // SAFETY: config is the supervisor-owned buffer or null.
-        let seed = if config.is_null() {
-            0
-        } else {
-            unsafe { (*config.cast::<InitClosureConfig>()).seed }
-        };
-        // Fresh owned allocation — a NEW heap each incarnation, never aliased.
-        // SAFETY: 8-byte alloc; null-checked by the caller's fail-closed path.
-        let owned = crate::mem::buf_try_alloc(8).cast::<u8>();
-        if owned.is_null() {
-            return HewChildInitResult {
-                state: ptr::null_mut(),
-                size: 0,
-            };
-        }
-        INIT_CLOSURE_LIVE_OWNED.fetch_add(1, Ordering::SeqCst);
-        // SAFETY: state wrapper alloc; null-checked below.
-        let state = crate::mem::buf_try_alloc(std::mem::size_of::<InitClosureState>())
-            .cast::<InitClosureState>();
-        if state.is_null() {
-            // Free the owned alloc we just took before failing closed (no leak).
-            // SAFETY: owned was just allocated via the sized-block allocator.
-            unsafe { crate::mem::buf_free(owned.cast::<c_void>()) };
-            INIT_CLOSURE_LIVE_OWNED.fetch_sub(1, Ordering::SeqCst);
-            return HewChildInitResult {
-                state: ptr::null_mut(),
-                size: 0,
-            };
-        }
-        // SAFETY: state is valid for InitClosureState.
-        unsafe {
-            (*state).owned = owned;
-            (*state).tag = seed;
-        }
-        HewChildInitResult {
-            state: state.cast::<c_void>(),
-            size: std::mem::size_of::<InitClosureState>(),
-        }
-    }
-
-    /// Codegen-shaped state drop fn: frees the owned inner allocation exactly
-    /// once (the wrapper itself is freed by the runtime's `buf_free`).
-    unsafe extern "C" fn init_closure_drop(state: *mut c_void) {
-        if state.is_null() {
-            return;
-        }
-        let s = state.cast::<InitClosureState>();
-        // SAFETY: s is a valid InitClosureState produced by the thunk.
-        unsafe {
-            if !(*s).owned.is_null() {
-                crate::mem::buf_free((*s).owned.cast::<c_void>());
-                (*s).owned = ptr::null_mut();
-                INIT_CLOSURE_LIVE_OWNED.fetch_sub(1, Ordering::SeqCst);
-            }
-        }
-    }
-
-    /// Allocate a supervisor-owned config buffer (the capture codegen emits).
-    fn make_config_buf(seed: u64) -> (*mut c_void, usize) {
-        let size = std::mem::size_of::<InitClosureConfig>();
-        // SAFETY: alloc + init; ownership transfers to the supervisor.
-        let buf = crate::mem::buf_try_alloc(size).cast::<InitClosureConfig>();
-        assert!(!buf.is_null());
-        // SAFETY: buf is valid.
-        unsafe { (*buf).seed = seed };
-        (buf.cast::<c_void>(), size)
-    }
-
-    fn init_closure_spec(config: *mut c_void, config_size: usize) -> HewChildSpec {
-        HewChildSpec {
-            name: ptr::null(),
-            init_state: ptr::null_mut(),
-            init_state_size: 0,
-            dispatch: Some(noop_child_dispatch),
-            sys_dispatch: None,
-            restart_policy: RESTART_PERMANENT,
-            mailbox_capacity: -1,
-            overflow: OVERFLOW_DROP_NEW,
-            coalesce_match_fn: None,
-            coalesce_fallback: OVERFLOW_DROP_NEW,
-            message_drop_fn: None,
-            cycle_capable: 0,
-            lifecycle_fn: None,
-            init_fn: Some(init_closure_thunk),
-            config,
-            config_size,
-        }
-    }
-
-    #[test]
-    fn init_fn_first_spawn_produces_fresh_owned_state_from_config() {
-        let _rt = crate::runtime_test_guard();
-        INIT_CLOSURE_LIVE_OWNED.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_THUNK_CALLS.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_FAIL_NEXT.store(false, Ordering::SeqCst);
-
-        let sup = unsafe { hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 3, 5) };
-        assert!(!sup.is_null());
-        let (cfg, cfg_size) = make_config_buf(256);
-
-        let spec = init_closure_spec(cfg, cfg_size);
-        // The thunk is the state source: add_child_spec spawns via the thunk.
-        assert_eq!(
-            unsafe { hew_supervisor_add_child_spec(sup, &raw const spec) },
-            0
-        );
-        // Register the drop fn so the actor frees its owned field on teardown.
-        unsafe { hew_supervisor_set_child_state_drop(sup, 0, init_closure_drop) };
-        assert_eq!(unsafe { hew_supervisor_start(sup) }, 0);
-
-        // The thunk ran exactly once (initial spawn) and produced one owned alloc.
-        assert_eq!(INIT_CLOSURE_THUNK_CALLS.load(Ordering::SeqCst), 1);
-        assert_eq!(INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst), 1);
-
-        // The byte-copy template was BYPASSED: the spec carries no init_state.
-        {
-            let s = locked_roster!(sup);
-            assert!(s.child_specs[0].state_template.allocation.state.is_null());
-            assert_eq!(s.child_specs[0].state_template.allocation.size, 0);
-            assert!(s.child_specs[0].init_fn.is_some());
-            // The config buffer was adopted by the supervisor.
-            assert_eq!(s.config_buf, cfg);
-        }
-
-        // The child actor holds the thunk-produced state with the config seed.
-        unsafe {
-            let child = locked_roster!(sup).children[0];
-            assert!(!child.is_null());
-            let st = (*child).state.cast::<InitClosureState>();
-            assert!(!st.is_null());
-            assert_eq!((*st).tag, 256, "tag reflects the DYNAMIC config seed");
-        }
-
-        unsafe { hew_supervisor_stop(sup) };
-        // Teardown freed the owned alloc (drop fn) AND the config buffer — once.
-        assert_eq!(
-            INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst),
-            0,
-            "no leak: the owned alloc was freed exactly once at teardown"
-        );
-    }
-
-    #[test]
-    fn production_crash_event_drops_fresh_init_fn_state() {
-        let _rt = crate::runtime_test_guard();
-        INIT_CLOSURE_LIVE_OWNED.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_THUNK_CALLS.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_FAIL_NEXT.store(false, Ordering::SeqCst);
-
-        let sup = unsafe { hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 3, 5) };
-        assert!(!sup.is_null());
-        let (cfg, cfg_size) = make_config_buf(257);
-        let mut spec = init_closure_spec(cfg, cfg_size);
-        spec.restart_policy = RESTART_TEMPORARY;
-        assert_eq!(
-            unsafe { hew_supervisor_add_child_spec(sup, &raw const spec) },
-            0
-        );
-        unsafe { hew_supervisor_set_child_state_drop(sup, 0, init_closure_drop) };
-        let child = unsafe { locked_roster!(sup).children[0] };
-        assert!(!child.is_null());
-        assert!(
-            !unsafe { (*child).state_drop_borrowed.load(Ordering::Acquire) },
-            "init-thunk state is independently owned"
-        );
-        assert_eq!(INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst), 1);
-
-        // No crash escrow consumed this state: the production terminal-event
-        // path must therefore perform its one exact final drop.
-        unsafe {
-            (*child)
-                .actor_state
-                .store(HewActorState::Crashed as i32, Ordering::Release);
-            (*sup).running.store(1, Ordering::Release);
-            let event = ChildEvent {
-                child_index: 0,
-                child_id: (*child).id,
-                exit_state: HewActorState::Crashed as i32,
-                end_reason: crate::internal::types::ActorEndReason::Crashed,
-                crash_code: 0,
-                fault_record: 0,
-                declared: false,
-            };
-            supervisor_sys_dispatch_impl(
-                ptr::null_mut(),
-                sup.cast::<c_void>(),
-                HewSysMsg::ChildCrashed as i32,
-                (&raw const event).cast_mut().cast::<c_void>(),
-                std::mem::size_of::<ChildEvent>(),
-            );
-        }
-        assert_eq!(
-            INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst),
-            0,
-            "an unconsumed init-thunk incarnation must be dropped by terminal-event teardown"
-        );
-        assert!(unsafe { locked_roster!(sup).children[0].is_null() });
-        unsafe { hew_supervisor_stop(sup) };
-    }
-
-    #[test]
-    fn init_fn_restart_re_runs_thunk_producing_independent_fresh_state() {
-        let _rt = crate::runtime_test_guard();
-        INIT_CLOSURE_LIVE_OWNED.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_THUNK_CALLS.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_FAIL_NEXT.store(false, Ordering::SeqCst);
-
-        let sup_ptr = unsafe { hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 5, 60) };
-        assert!(!sup_ptr.is_null());
-        let (cfg, cfg_size) = make_config_buf(99);
-        let spec = init_closure_spec(cfg, cfg_size);
-        assert_eq!(
-            unsafe { hew_supervisor_add_child_spec(sup_ptr, &raw const spec) },
-            0
-        );
-        unsafe { hew_supervisor_set_child_state_drop(sup_ptr, 0, init_closure_drop) };
-
-        // Initial spawn: one thunk call, one live owned alloc.
-        assert_eq!(INIT_CLOSURE_THUNK_CALLS.load(Ordering::SeqCst), 1);
-        assert_eq!(INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst), 1);
-
-        // Drive a restart directly through the restart helper (the per-strategy
-        // arm); the crashed child is freed by the runtime, then the thunk
-        // re-runs to produce a SECOND independent state.
-        unsafe {
-            let s = &mut *sup_ptr;
-            // Free the old child first (mirrors the crash teardown that
-            // restart_with_budget_and_strategy / apply_restart performs before
-            // re-spawn). This drops the first incarnation's owned alloc.
-            let old = take_child_slot(s, 0);
-            assert!(!old.is_null());
-            actor::hew_actor_free(old);
-        }
-        // After the crash-drop, the first incarnation's owned alloc is gone.
-        assert_eq!(
-            INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst),
-            0,
-            "crash-drop freed the first incarnation's owned state exactly once"
-        );
-
-        // Restart: the thunk re-runs and produces fresh state #2.
-        let new_child = unsafe { restart_child_from_spec(sup_ptr, 0) };
-        assert!(!new_child.is_null(), "restart re-spawned the child");
-        assert_eq!(
-            INIT_CLOSURE_THUNK_CALLS.load(Ordering::SeqCst),
-            2,
-            "restart RE-RAN the thunk"
-        );
-        // The live-owned count discipline is the load-bearing memory-safety
-        // invariant: state #1 was dropped (count→0 above), state #2's thunk
-        // allocated a fresh owned heap (count→1). Equal/unequal wrapper
-        // *addresses* prove nothing (a freed wrapper's address can be reused by
-        // the allocator); the count + a valid, config-derived state #2 is the
-        // real proof the thunk re-ran and produced fresh, unaliased owned data.
-        assert_eq!(
-            INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst),
-            1,
-            "exactly one live owned alloc after restart (fresh state #2)"
-        );
-
-        // State #2 holds a fresh, non-null owned pointer and the config-derived
-        // tag — proving the thunk re-cloned from config rather than replaying a
-        // stale/aliased template value.
-        let second_owned = unsafe { (*new_child).state.cast::<InitClosureState>() };
-        unsafe {
-            assert!(
-                !(*second_owned).owned.is_null(),
-                "state #2 owns a fresh heap allocation"
-            );
-            assert_eq!((*second_owned).tag, 99, "re-cloned from the same config");
-        }
-
-        unsafe { hew_supervisor_stop(sup_ptr) };
-        assert_eq!(
-            INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst),
-            0,
-            "no leak after restart: every thunk alloc freed exactly once"
-        );
-    }
-
-    #[test]
-    fn init_fn_thunk_oom_fails_closed_null_slot_no_breaker_advance() {
-        let _rt = crate::runtime_test_guard();
-        INIT_CLOSURE_LIVE_OWNED.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_THUNK_CALLS.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_FAIL_NEXT.store(false, Ordering::SeqCst);
-
-        let sup_ptr = unsafe { hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 5, 60) };
-        let (cfg, cfg_size) = make_config_buf(7);
-        let spec = init_closure_spec(cfg, cfg_size);
-        assert_eq!(
-            unsafe { hew_supervisor_add_child_spec(sup_ptr, &raw const spec) },
-            0
-        );
-        unsafe { hew_supervisor_set_child_state_drop(sup_ptr, 0, init_closure_drop) };
-
-        // Free the live child, then make the next thunk call fail (OOM).
-        unsafe {
-            let old = take_child_slot(sup_ptr, 0);
-            actor::hew_actor_free(old);
-        }
-        assert_eq!(INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst), 0);
-
-        let breaker_state_before =
-            unsafe { locked_roster!(sup_ptr).child_specs[0].circuit_breaker.state };
-        INIT_CLOSURE_FAIL_NEXT.store(true, Ordering::SeqCst);
-
-        // Restart with a failing thunk: fail closed (null new_child, null slot).
-        let new_child = unsafe { restart_child_from_spec(sup_ptr, 0) };
-        assert!(new_child.is_null(), "thunk OOM => fail closed (null child)");
-        {
-            let s = locked_roster!(sup_ptr);
-            assert!(
-                s.children[0].is_null(),
-                "the slot is left null on fail-closed"
-            );
-            assert_eq!(
-                s.child_specs[0].circuit_breaker.state, breaker_state_before,
-                "thunk OOM must NOT advance the circuit breaker (mirror clone-OOM)"
-            );
-        }
-        // No owned alloc leaked on the OOM path (the thunk freed nothing because
-        // it returned before allocating, or freed what it took).
-        assert_eq!(INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst), 0);
-
-        unsafe { hew_supervisor_stop(sup_ptr) };
-        assert_eq!(INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst), 0);
-    }
-
-    /// A restart that produces no child is NOT a recovery.
-    ///
-    /// `restart_with_budget_and_strategy` must not notify restart waiters for a
-    /// null restart result; it takes the same `stop_and_maybe_escalate` route the nested-supervisor path takes on its
-    /// own null restart, and report the fault as unrecovered.
-    #[test]
-    fn failed_restart_is_reported_as_an_unrecovered_fault() {
-        let _rt = crate::runtime_test_guard();
-        INIT_CLOSURE_LIVE_OWNED.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_THUNK_CALLS.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_FAIL_NEXT.store(false, Ordering::SeqCst);
-
-        let sup_ptr = unsafe { hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 5, 60) };
-        let (cfg, cfg_size) = make_config_buf(21);
-        let spec = init_closure_spec(cfg, cfg_size);
-        assert_eq!(
-            unsafe { hew_supervisor_add_child_spec(sup_ptr, &raw const spec) },
-            0
-        );
-        unsafe { hew_supervisor_set_child_state_drop(sup_ptr, 0, init_closure_drop) };
-        assert_eq!(unsafe { hew_supervisor_start(sup_ptr) }, 0);
-        assert_eq!(unsafe { (*sup_ptr).running.load(Ordering::Acquire) }, 1);
-        let identity = unsafe { locked_roster!(sup_ptr).child_specs[0].identity };
-
-        // Retire the live child and make the next init thunk fail, so the
-        // restart below fails closed with a null child.
-        unsafe {
-            let old = take_child_slot(sup_ptr, 0);
-            actor::hew_actor_free(old);
-        }
-        INIT_CLOSURE_FAIL_NEXT.store(true, Ordering::SeqCst);
-
-        let outcome =
-            unsafe { restart_with_budget_and_strategy(sup_ptr, identity, FaultRecord::NONE) };
-        assert_eq!(
-            outcome,
-            FaultRuling::Unrecovered,
-            "a restart that produced no child recovered nothing"
-        );
-        assert!(
-            unsafe { locked_roster!(sup_ptr).children[0] }.is_null(),
-            "the slot stays null on a failed restart"
-        );
-        assert_eq!(
-            unsafe { (*sup_ptr).running.load(Ordering::Acquire) },
-            0,
-            "a supervisor that could not restart its child stops rather than \
-             reporting a successful recovery to restart waiters"
-        );
-
-        unsafe { hew_supervisor_stop(sup_ptr) };
-        assert_eq!(INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst), 0);
-    }
-
-    /// The counterfactual for the test above: a restart that DOES produce a
-    /// child is a recovery, reported as handled, and leaves the supervisor
-    /// running. Without this pair, returning `Unrecovered` unconditionally
-    /// would pass.
-    #[test]
-    fn successful_restart_is_reported_as_handled() {
-        let _rt = crate::runtime_test_guard();
-        INIT_CLOSURE_LIVE_OWNED.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_THUNK_CALLS.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_FAIL_NEXT.store(false, Ordering::SeqCst);
-
-        let sup_ptr = unsafe { hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 5, 60) };
-        let (cfg, cfg_size) = make_config_buf(22);
-        let spec = init_closure_spec(cfg, cfg_size);
-        assert_eq!(
-            unsafe { hew_supervisor_add_child_spec(sup_ptr, &raw const spec) },
-            0
-        );
-        unsafe { hew_supervisor_set_child_state_drop(sup_ptr, 0, init_closure_drop) };
-        assert_eq!(unsafe { hew_supervisor_start(sup_ptr) }, 0);
-        assert_eq!(unsafe { (*sup_ptr).running.load(Ordering::Acquire) }, 1);
-        let identity = unsafe { locked_roster!(sup_ptr).child_specs[0].identity };
-
-        unsafe {
-            let old = take_child_slot(sup_ptr, 0);
-            actor::hew_actor_free(old);
-        }
-
-        let outcome =
-            unsafe { restart_with_budget_and_strategy(sup_ptr, identity, FaultRecord::NONE) };
-        assert_eq!(outcome, FaultRuling::Handled);
-        assert!(
-            !unsafe { locked_roster!(sup_ptr).children[0] }.is_null(),
-            "the restart published a fresh child"
-        );
-        assert_eq!(
-            unsafe { (*sup_ptr).running.load(Ordering::Acquire) },
-            1,
-            "a supervisor that recovered its child keeps running"
-        );
-
-        unsafe { hew_supervisor_stop(sup_ptr) };
-        assert_eq!(INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn init_fn_config_buffer_freed_exactly_once_at_teardown() {
-        // Two init_fn children sharing ONE config buffer: the buffer is adopted
-        // once and freed once at teardown (no double-free across children).
-        let _rt = crate::runtime_test_guard();
-        INIT_CLOSURE_LIVE_OWNED.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_THUNK_CALLS.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_FAIL_NEXT.store(false, Ordering::SeqCst);
-
-        let sup_ptr = unsafe { hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 3, 5) };
-        let (cfg, cfg_size) = make_config_buf(11);
-
-        let spec0 = init_closure_spec(cfg, cfg_size);
-        let spec1 = init_closure_spec(cfg, cfg_size);
-        assert_eq!(
-            unsafe { hew_supervisor_add_child_spec(sup_ptr, &raw const spec0) },
-            0
-        );
-        assert_eq!(
-            unsafe { hew_supervisor_add_child_spec(sup_ptr, &raw const spec1) },
-            0
-        );
-        unsafe { hew_supervisor_set_child_state_drop(sup_ptr, 0, init_closure_drop) };
-        unsafe { hew_supervisor_set_child_state_drop(sup_ptr, 1, init_closure_drop) };
-
-        {
-            // Both specs borrow the same single supervisor-owned buffer.
-            let s = locked_roster!(sup_ptr);
-            assert_eq!(s.config_buf, cfg);
-            assert_eq!(s.child_specs[0].config, cfg);
-            assert_eq!(s.child_specs[1].config, cfg);
-            assert_eq!(s.config_size, cfg_size);
-        }
-        // Two children => two thunk calls => two live owned allocs.
-        assert_eq!(INIT_CLOSURE_THUNK_CALLS.load(Ordering::SeqCst), 2);
-        assert_eq!(INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst), 2);
-
-        // Teardown frees both owned allocs (drop fns) and the config buffer once.
-        // A double-free of the config buffer would abort under a hardened
-        // allocator; reaching the assertion proves the single-free contract.
-        unsafe { hew_supervisor_stop(sup_ptr) };
-        assert_eq!(INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst), 0);
     }
 
     #[test]

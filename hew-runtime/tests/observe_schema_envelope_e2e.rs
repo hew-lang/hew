@@ -8,7 +8,7 @@
 //! end-to-end — not just the `envelope_json` helper.
 //!
 //! Only the envelope wraps the response; the `#[repr(C)]` payloads crossing
-//! the FFI boundary (`CrashReport`, `CrashStats`) are unchanged.
+//! the FFI boundary (such as `CrashReport`) are unchanged.
 
 #![cfg(all(feature = "profiler", not(target_arch = "wasm32")))]
 

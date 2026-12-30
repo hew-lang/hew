@@ -7,8 +7,7 @@
 //     `spawn App { config: cfg }` bootstrap call carrying the config argument,
 //   - the `ChildInitArg::ConfigField` lowering (scalar `config.size` →
 //     `owned: false`; owned `config.label` → `owned: true`),
-//   - the `hew_supervisor_set_child_init_fn` RuntimeCall family the codegen
-//     bootstrap emits per config-init child (the #2229 corpus-pin discipline:
+//   - the RuntimeCall family the codegen bootstrap emits per config-init child (the #2229 corpus-pin discipline:
 //     pin every new RuntimeCall family in the golden corpus).
 type AppConfig {
     size: i64;

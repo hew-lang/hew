@@ -166,7 +166,7 @@
     ],
     "basis": "TLC on Supervision.tla and RoleSend.tla: flat and nested trees of up to four roles, three crashes, two role stops, crash hooks and root stop; mutation witnesses for each rule the runtime keeps",
     "confidence": "Bounded protocol model; seven properties fail against the runtime",
-    "missing": "Findings A-F, with B's stuck-record part and E unconfirmed at runtime,, with B's stuck-record part and E unconfirmed at runtime, (proofs/supervision/README.md) are open runtime defects: false Dead answers, a second fault record for a detached crashing child, double hook escalation, temporary and stopped siblings rebuilt by group restarts, and a nested stop racing its own restart. Backoff, pools, circuit breakers, stop bounds, links and monitors are not modelled.",
+    "missing": "Findings A-F, with B's stuck-record part and E unconfirmed at runtime,, with B's stuck-record part and E unconfirmed at runtime, (proofs/supervision/README.md) are open runtime defects: false Dead answers, a second fault record for a detached crashing child, double hook escalation, temporary and stopped siblings rebuilt by group restarts, and a nested stop racing its own restart. Backoff, pools, stop bounds, links and monitors are not modelled.",
     "summary": "Restart budgets, strategies, escalation, teardown and role calls, checked against the runtime's own steps."
   },
   {

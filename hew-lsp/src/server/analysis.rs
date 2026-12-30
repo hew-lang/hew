@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dashmap::DashMap;
@@ -81,25 +81,29 @@ pub(super) fn sort_and_dedup_diagnostics(diagnostics: &mut Vec<Diagnostic>) {
     diagnostics.retain(|diagnostic| seen.insert(format!("{diagnostic:?}")));
 }
 
-pub(super) fn collect_published_diagnostics(
+/// What to show for each of `uris`: the findings of every check that reached
+/// the file. An open file's text can be newer than what the checks named in
+/// `outdated` saw, so for that file they count only once they have run again.
+pub(super) fn published_diagnostics(
     documents: &DashMap<Url, DocumentState>,
-    publish_uris: HashSet<Url>,
+    uris: HashSet<Url>,
+    outdated: &HashSet<Url>,
 ) -> Vec<(Url, Vec<Diagnostic>)> {
-    let mut diagnostics_by_uri = DiagnosticMap::new();
-    for entry in documents {
-        merge_diagnostics(&mut diagnostics_by_uri, &entry.value().diagnostics_by_uri);
-    }
-
-    for uri in publish_uris {
-        diagnostics_by_uri.entry(uri).or_default();
-    }
-
-    let mut published: Vec<_> = diagnostics_by_uri.into_iter().collect();
-    published.sort_by(|left, right| left.0.cmp(&right.0));
-    for (_, diagnostics) in &mut published {
-        sort_and_dedup_diagnostics(diagnostics);
-    }
-    published.sort_by(|(left_uri, _), (right_uri, _)| left_uri.as_str().cmp(right_uri.as_str()));
+    let mut published: Vec<_> = uris
+        .into_iter()
+        .map(|uri| {
+            let open = documents.contains_key(&uri);
+            let mut diagnostics: Vec<_> = documents
+                .iter()
+                .filter(|entry| !open || *entry.key() == uri || !outdated.contains(entry.key()))
+                .filter_map(|entry| entry.diagnostics_by_uri.get(&uri).cloned())
+                .flatten()
+                .collect();
+            sort_and_dedup_diagnostics(&mut diagnostics);
+            (uri, diagnostics)
+        })
+        .collect();
+    published.sort_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
     published
 }
 
@@ -129,38 +133,68 @@ pub(super) fn frontend_options(
     documents: &DashMap<Url, DocumentState>,
     extra_pkg_paths: &[std::path::PathBuf],
 ) -> hew_compile::FrontendOptions {
-    hew_compile::FrontendOptions {
-        pkg_path: extra_pkg_paths.first().cloned(),
-        documents: document_set(root_path, root_source, documents),
-        check_recovered_parse: true,
-        ..hew_compile::FrontendOptions::default()
-    }
+    editor_options(
+        document_set(root_path, root_source, documents),
+        extra_pkg_paths,
+    )
 }
 
-/// The files the resolved program depends on, for the open-importer index.
-/// `None` when resolution did not complete, so the set is unknown.
-fn dependency_uris(
+/// The files the resolved program was checked against, with the fingerprint of
+/// the text that was read. `None` when resolution did not complete, so the set
+/// is unknown.
+fn dependencies(
     program: &hew_parser::ast::Program,
-    type_output: Option<&hew_types::TypeCheckOutput>,
-) -> Option<Vec<Url>> {
+    type_output: Option<&TypeCheckOutput>,
+    inputs: Vec<hew_types::compile_time::CompilationInput>,
+) -> Option<super::Dependencies> {
     let module_graph = program.module_graph.as_ref()?;
-    let mut uris: Vec<Url> = module_graph
+    let checked = type_output.map_or_else(Vec::new, |output| output.inputs.clone());
+    let mut dependencies: super::Dependencies = module_graph
         .modules
         .values()
         .flat_map(|module| module.source_paths.iter())
         .filter_map(Url::from_checked_file_path)
+        .map(|uri| (source_file_key(&uri), None))
         .collect();
-    if let Some(output) = type_output {
-        uris.extend(
-            output
-                .inputs
-                .iter()
-                .filter_map(|input| Url::from_checked_file_path(&input.path)),
-        );
+    for input in checked.into_iter().chain(inputs) {
+        if let Some(uri) = Url::from_checked_file_path(&input.path) {
+            dependencies.insert(source_file_key(&uri), input.sha256);
+        }
     }
-    uris.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-    uris.dedup();
-    Some(uris)
+    Some(dependencies)
+}
+
+/// The fingerprint of what a check would read for `uri` now.
+pub(super) fn current_fingerprint(uri: &Url, open_text: Option<&str>) -> Option<String> {
+    match open_text {
+        Some(text) => Some(hew_compile::source_fingerprint(text.as_bytes())),
+        None => std::fs::read(uri.to_checked_file_path()?)
+            .ok()
+            .map(|content| hew_compile::source_fingerprint(&content)),
+    }
+}
+
+/// The documents whose facts no longer hold now that `uri` has the content
+/// `current`. A document that never resolved its imports may resolve them now,
+/// unless `unresolved` says that nothing it could have read has changed.
+pub(super) fn outdated_dependents(
+    uri: &Url,
+    current: Option<&str>,
+    unresolved: bool,
+    documents: &DashMap<Url, DocumentState>,
+) -> Vec<Url> {
+    let key = source_file_key(uri);
+    documents
+        .iter()
+        .filter(|entry| entry.key() != uri && source_file_key(entry.key()) != key)
+        .filter(|entry| match &entry.dependency_uris {
+            None => unresolved,
+            Some(dependencies) => dependencies
+                .get(&key)
+                .is_some_and(|checked| checked.is_none() || checked.as_deref() != current),
+        })
+        .map(|entry| entry.key().clone())
+        .collect()
 }
 
 pub(super) fn analyze_document(
@@ -169,62 +203,49 @@ pub(super) fn analyze_document(
     documents: &DashMap<Url, DocumentState>,
     extra_pkg_paths: &[std::path::PathBuf],
 ) -> DocumentState {
-    analyze_document_with_batch(uri, source, documents, extra_pkg_paths, None)
+    let options = frontend_options(&root_path(uri), source, documents, extra_pkg_paths);
+    let state = hew_compile::run_source_frontend(source, &root_label(uri), &options);
+    finish_analysis(uri, source, documents, state)
 }
 
+/// Check a document against the sources of `batch`, keeping the dependencies it
+/// checks there.
 pub(super) fn analyze_document_with_batch(
     uri: &Url,
     source: &str,
     documents: &DashMap<Url, DocumentState>,
-    extra_pkg_paths: &[std::path::PathBuf],
-    batch: Option<&mut hew_compile::SourceAnalysisBatch>,
+    batch: &mut hew_compile::SourceAnalysisBatch,
 ) -> DocumentState {
-    analyze_buffer(uri, source, documents, extra_pkg_paths, batch, None)
+    let state = batch.run_source_frontend(source, &root_label(uri));
+    finish_analysis(uri, source, documents, state)
 }
 
-type RenameCapture<'a> = (
-    &'a std::sync::Mutex<Option<super::project_rename::EditorCheck>>,
-    u64,
-);
+/// An untitled buffer has no file to anchor module resolution, so it is checked
+/// as a standalone source under the server's working directory.
+fn root_path(uri: &Url) -> std::path::PathBuf {
+    uri.to_checked_file_path().map_or_else(
+        || std::path::PathBuf::from("./untitled.hew"),
+        Cow::into_owned,
+    )
+}
 
+pub(super) fn root_label(uri: &Url) -> String {
+    root_path(uri).display().to_string()
+}
+
+/// Turn the frontend's result into the facts and findings the editor reads.
 #[expect(
     clippy::too_many_lines,
     reason = "one document pass retains checked source provenance through diagnostic publication"
 )]
-fn analyze_buffer(
+pub(super) fn finish_analysis(
     uri: &Url,
     source: &str,
     documents: &DashMap<Url, DocumentState>,
-    extra_pkg_paths: &[std::path::PathBuf],
-    batch: Option<&mut hew_compile::SourceAnalysisBatch>,
-    capture: Option<RenameCapture<'_>>,
+    mut state: hew_compile::DocumentFrontendState,
 ) -> DocumentState {
     let line_offsets = compute_line_offsets(source);
-    // An untitled buffer has no file to anchor module resolution, so it is
-    // checked as a standalone source under the server's working directory.
-    // Its own text is what the driver reads either way, so both kinds of
-    // document take the same run.
-    let root_path = uri.to_checked_file_path().map_or_else(
-        || std::path::PathBuf::from("./untitled.hew"),
-        std::borrow::Cow::into_owned,
-    );
-
-    let label = root_path.display().to_string();
-    let mut state = if let Some(batch) = batch {
-        batch.run_source_frontend(source, &label)
-    } else {
-        let options = frontend_options(&root_path, source, documents, extra_pkg_paths);
-        if let Some((slot, generation)) = capture {
-            let mut batch = hew_compile::SourceAnalysisBatch::new(options);
-            let state = batch.run_source_frontend(source, &label);
-            if let Ok(mut cached) = slot.lock() {
-                *cached = super::project_rename::EditorCheck::capture(&state, batch, generation);
-            }
-            state
-        } else {
-            hew_compile::run_source_frontend(source, &label, &options)
-        }
-    };
+    let root_path = root_path(uri);
     let parse_result = state
         .parse_result
         .take()
@@ -242,6 +263,11 @@ fn analyze_buffer(
         .or_default()
         .extend(super::generation::diagnostics(&root_path));
 
+    let inputs = match (&state.stopped, &state.typecheck_result) {
+        (Some(failure), _) => failure.inputs.clone(),
+        (None, Some(result)) => result.sources.inputs(),
+        (None, None) => Vec::new(),
+    };
     let (mut type_output, admitted_sources) = state
         .typecheck_result
         .take()
@@ -331,7 +357,7 @@ fn analyze_buffer(
         hew_analysis::identity::focus_file(tco, file);
     }
 
-    let dependency_uris = dependency_uris(&state.program, type_output.as_ref());
+    let dependency_uris = dependencies(&state.program, type_output.as_ref(), inputs);
     DocumentState {
         expanded_program: (!state.program.expansions.is_empty()).then(|| Box::new(state.program)),
         source: source.to_string(),
@@ -344,163 +370,85 @@ fn analyze_buffer(
     }
 }
 
-/// Map each file to the open documents whose resolved module graph reaches it.
-fn build_reverse_importer_index(documents: &DashMap<Url, DocumentState>) -> HashMap<Url, Vec<Url>> {
-    let mut index: HashMap<Url, Vec<Url>> = HashMap::with_capacity(documents.len());
-
-    for entry in documents {
-        let importer_uri = entry.key().clone();
-        let Some(dependencies) = entry.value().dependency_uris.as_ref() else {
-            continue;
-        };
-        let importer_key = source_file_key(&importer_uri);
-        for dependency_uri in dependencies {
-            let dependency_key = source_file_key(dependency_uri);
-            if dependency_key == importer_key {
-                continue;
-            }
-            index
-                .entry(dependency_key)
-                .or_default()
-                .push(importer_uri.clone());
-        }
-    }
-
-    index
-}
-
-pub(super) fn refresh_open_importers(
-    target_uri: &Url,
+/// The text a check reads for each document the editor holds. Text that waits
+/// for its own check counts, so no check mixes it with what it replaced.
+pub(super) fn editor_sources(
     documents: &DashMap<Url, DocumentState>,
-    publish_uris: &mut HashSet<Url>,
-    extra_pkg_paths: &[std::path::PathBuf],
-) {
-    // BFS over the open-document importer graph so transitive importers
-    // (A -> B -> C when C changes) are re-analyzed; `visited` guards against
-    // diamonds and cycles.
-    let reverse_importer_index = build_reverse_importer_index(documents);
-    // Sources stay fixed throughout this refresh wave: replacing analysis below
-    // changes checker facts, never authored text. Reuse only the shared
-    // frontend's exact dependency checkpoints; each importer retains its real
-    // root and fresh mutable checker state. A later edit gets a new batch.
+    open: &HashMap<Url, super::OpenDocument>,
+) -> hew_compile::SourceSet {
     let mut sources = hew_compile::SourceSet::new();
     for entry in documents {
         if let Some(path) = entry.key().to_checked_file_path() {
             sources.insert(path.into_owned(), entry.value().source.clone());
         }
     }
-    // A dependency already rejected by the checker cannot seed its importers.
-    // Keep the ordinary path rather than paying for a doomed bootstrap first.
-    let rejected = documents.get(target_uri).is_some_and(|document| {
-        document
-            .type_output
-            .as_ref()
-            .is_some_and(|output| !output.errors.is_empty())
-    });
-    let mut batch = (!rejected).then(|| {
-        hew_compile::SourceAnalysisBatch::new(hew_compile::FrontendOptions {
-            pkg_path: extra_pkg_paths.first().cloned(),
-            documents: sources,
-            check_recovered_parse: true,
-            ..hew_compile::FrontendOptions::default()
-        })
-    });
-    let mut visited: HashSet<Url> = HashSet::from([target_uri.clone()]);
-    let mut queue: VecDeque<Url> = VecDeque::from([target_uri.clone()]);
-
-    // A document whose frontend stopped has no resolved module graph to index,
-    // so this edit may be the one that resolves it.
-    let mut unresolved: Vec<Url> = documents
-        .iter()
-        .filter(|entry| entry.value().dependency_uris.is_none())
-        .map(|entry| entry.key().clone())
-        .collect();
-
-    while let Some(current) = queue.pop_front() {
-        let dependents: Vec<_> = reverse_importer_index
-            .get(&source_file_key(&current))
-            .into_iter()
-            .flat_map(|uris| uris.iter())
-            .cloned()
-            .chain(std::mem::take(&mut unresolved))
-            .filter_map(|importer_uri| {
-                if visited.contains(&importer_uri) {
-                    return None;
-                }
-                let importer = documents.get(&importer_uri)?;
-                Some((
-                    importer_uri.clone(),
-                    importer.source.clone(),
-                    importer
-                        .diagnostics_by_uri
-                        .keys()
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                ))
-            })
-            .collect();
-
-        for (importer_uri, importer_source, previous_diagnostic_uris) in dependents {
-            visited.insert(importer_uri.clone());
-            publish_uris.insert(importer_uri.clone());
-            publish_uris.extend(previous_diagnostic_uris);
-            let document = analyze_document_with_batch(
-                &importer_uri,
-                &importer_source,
-                documents,
-                extra_pkg_paths,
-                batch.as_mut(),
-            );
-            documents.insert(importer_uri.clone(), document);
-            queue.push_back(importer_uri);
+    for (uri, document) in open {
+        if let Some(path) = uri.to_checked_file_path() {
+            sources.insert(path.into_owned(), document.source.clone());
         }
+    }
+    sources
+}
+
+pub(super) fn editor_options(
+    sources: hew_compile::SourceSet,
+    extra_pkg_paths: &[std::path::PathBuf],
+) -> hew_compile::FrontendOptions {
+    hew_compile::FrontendOptions {
+        pkg_path: extra_pkg_paths.first().cloned(),
+        documents: sources,
+        check_recovered_parse: true,
+        ..hew_compile::FrontendOptions::default()
     }
 }
 
+/// Check a document and then every document it affects, one after another.
+#[cfg(test)]
 pub(super) fn refresh_document_and_dependents(
     uri: &Url,
     source: &str,
     documents: &DashMap<Url, DocumentState>,
     extra_pkg_paths: &[std::path::PathBuf],
 ) -> Vec<(Url, Vec<Diagnostic>)> {
-    refresh_with_rename(uri, source, documents, extra_pkg_paths, None)
+    let document = analyze_document(uri, source, documents, extra_pkg_paths);
+    let previous = documents.insert(uri.clone(), document);
+    refresh_dependents(uri, Some(source), previous, documents, extra_pkg_paths)
 }
 
-pub(super) fn refresh_with_rename(
-    uri: &Url,
-    source: &str,
-    documents: &DashMap<Url, DocumentState>,
-    extra_pkg_paths: &[std::path::PathBuf],
-    capture: Option<RenameCapture<'_>>,
-) -> Vec<(Url, Vec<Diagnostic>)> {
-    let mut publish_uris = HashSet::from([uri.clone()]);
-    if let Some(previous) = documents.get(uri) {
-        publish_uris.extend(previous.diagnostics_by_uri.keys().cloned());
-    }
-
-    let document = analyze_buffer(uri, source, documents, extra_pkg_paths, None, capture);
-    documents.insert(uri.clone(), document);
-
-    refresh_open_importers(uri, documents, &mut publish_uris, extra_pkg_paths);
-
-    collect_published_diagnostics(documents, publish_uris)
-}
-
+#[cfg(test)]
 pub(super) fn close_document_and_dependents(
     uri: &Url,
     documents: &DashMap<Url, DocumentState>,
     extra_pkg_paths: &[std::path::PathBuf],
 ) -> Vec<(Url, Vec<Diagnostic>)> {
-    let Some((_removed_uri, removed_document)) = documents.remove(uri) else {
-        return vec![];
-    };
+    let previous = documents.remove(uri).map(|(_, document)| document);
+    refresh_dependents(uri, None, previous, documents, extra_pkg_paths)
+}
 
-    let mut publish_uris = HashSet::from([uri.clone()]);
-    publish_uris.extend(removed_document.diagnostics_by_uri.keys().cloned());
-
-    refresh_open_importers(uri, documents, &mut publish_uris, extra_pkg_paths);
-
-    collect_published_diagnostics(documents, publish_uris)
+#[cfg(test)]
+fn refresh_dependents(
+    uri: &Url,
+    text: Option<&str>,
+    replaced: Option<DocumentState>,
+    documents: &DashMap<Url, DocumentState>,
+    extra_pkg_paths: &[std::path::PathBuf],
+) -> Vec<(Url, Vec<Diagnostic>)> {
+    let current = current_fingerprint(uri, text);
+    let mut replaced: Vec<_> = replaced.into_iter().collect();
+    for dependent in outdated_dependents(uri, current.as_deref(), true, documents) {
+        let source = documents.get(&dependent).unwrap().source.clone();
+        let document = analyze_document(&dependent, &source, documents, extra_pkg_paths);
+        replaced.extend(documents.insert(dependent, document));
+    }
+    let mut shown = HashSet::from([uri.clone()]);
+    shown.extend(documents.iter().map(|entry| entry.key().clone()));
+    for document in documents {
+        shown.extend(document.diagnostics_by_uri.keys().cloned());
+    }
+    for document in replaced {
+        shown.extend(document.diagnostics_by_uri.into_keys());
+    }
+    published_diagnostics(documents, shown, &HashSet::new())
 }
 
 // ── Diagnostics ──────────────────────────────────────────────────────

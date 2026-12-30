@@ -1107,6 +1107,7 @@ non-declarable = [
   "hew_debug_current_actor",
   "hew_debug_dump_actors",
   "hew_debug_last_fault",
+  "hew_debug_parked_stack",
   "hew_dist_bound_port",
   "hew_dist_drop_peer_connection",
   "hew_dist_inject_swim_gossip",

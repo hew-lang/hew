@@ -291,7 +291,12 @@ fn lower_physical_with_inventory(
         })
         .collect::<Result<Vec<_>, PhysicalError>>()?;
     // The file table holds exactly the files attributed bodies index; the
-    // site table, each attributed body's terminator sites in that file.
+    // site table, each attributed body's terminator sites and each handler's reply.
+    let handlers: BTreeSet<_> = module
+        .actors
+        .iter()
+        .flat_map(|actor| actor.handlers.iter().map(|handler| handler.callable))
+        .collect();
     let mut fault_sites = BTreeSet::new();
     for function in &functions {
         let Some(attribution) = debug.functions.get(&function.callable) else {
@@ -307,6 +312,15 @@ fn lower_physical_with_inventory(
                     offset: site.offset,
                 });
             }
+        }
+        if let Some(offset) = attribution
+            .returned
+            .filter(|_| handlers.contains(&function.callable))
+        {
+            fault_sites.insert(hew_sir::SemSourceSite {
+                file: attribution.file,
+                offset,
+            });
         }
     }
     debug.fault_sites = fault_sites.into_iter().collect();
@@ -1695,6 +1709,15 @@ fn function_attribution(
                 .push(binding);
         }
     }
+    // A handler has one state receiver and a closure one environment, so the
+    // field number alone names the place.
+    let field_place = |is_field: &dyn Fn(&hew_sir::PlaceOrigin) -> bool| {
+        function
+            .places
+            .iter()
+            .find(|place| is_field(&place.origin))
+            .map(|place| BindingTarget::Place(place.id))
+    };
     let mut locals = BTreeMap::new();
     for entry in storage {
         let target = match entry.origin {
@@ -1705,7 +1728,12 @@ fn function_attribution(
             StorageOrigin::Parameter(value)
             | StorageOrigin::Value(value)
             | StorageOrigin::BlockArgument(value) => Some(BindingTarget::Value(value)),
-            StorageOrigin::ActorState { .. } | StorageOrigin::Capture { .. } => None,
+            StorageOrigin::ActorState { field, .. } => {
+                field_place(&|origin| matches!(origin, hew_sir::PlaceOrigin::ActorState { field: candidate, .. } if *candidate == field))
+            }
+            StorageOrigin::Capture { field, .. } => {
+                field_place(&|origin| matches!(origin, hew_sir::PlaceOrigin::Capture { field: candidate, .. } if *candidate == field))
+            }
         };
         let Some(bindings) = target.and_then(|target| names.get(&target)) else {
             continue;
@@ -1746,6 +1774,14 @@ fn function_attribution(
         available: BTreeMap::new(),
         changes: BTreeMap::new(),
         sites,
+        returned: function
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.terminator, SemTerminator::Return { .. }))
+            .filter_map(|block| debug.returned_site(&block.terminator_provenance))
+            .filter(|site| site.file == file)
+            .map(|site| site.offset)
+            .max(),
     }
 }
 

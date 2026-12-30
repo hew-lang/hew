@@ -34,7 +34,7 @@ fn main() {
 }
 ";
 
-fn verified(source: &str) -> hew_mir::VerifiedPhysicalModule {
+fn verified(source: &str, triple: &str) -> hew_mir::VerifiedPhysicalModule {
     let mut parsed = hew_parser::parse(source);
     assert!(
         parsed.errors.is_empty(),
@@ -52,9 +52,8 @@ fn verified(source: &str) -> hew_mir::VerifiedPhysicalModule {
         hir.diagnostics
     );
     let semantic = hew_sir::lower_module(&hir.module, &facts).module;
-    let triple = native_emission_triple();
     let inventory = hew_mir::physical::physical_type_inventory(&semantic);
-    let target = physical_target_for_inventory(&triple, &inventory).expect("physical target");
+    let target = physical_target_for_inventory(triple, &inventory).expect("physical target");
     hew_mir::lower_physical_module(&semantic, target).expect("verified physical module")
 }
 
@@ -82,10 +81,15 @@ fn emit(dir: &Path, debug: bool) -> EmitArtefacts {
 }
 
 fn emit_source(dir: &Path, name: &str, text: &str, debug: bool) -> EmitArtefacts {
+    emit_for(&native_emission_triple(), dir, name, text, debug)
+}
+
+fn emit_for(triple: &str, dir: &Path, name: &str, text: &str, debug: bool) -> EmitArtefacts {
     let source = dir.join(format!("{name}.hew"));
     std::fs::write(&source, text).expect("write fixture source");
     hew_codegen_emit(
-        &verified(text),
+        &verified(text, triple),
+        triple,
         dir,
         debug.then_some(DebugSource {
             path: &source,
@@ -96,6 +100,7 @@ fn emit_source(dir: &Path, name: &str, text: &str, debug: bool) -> EmitArtefacts
 
 fn hew_codegen_emit(
     verified: &hew_mir::VerifiedPhysicalModule,
+    triple: &str,
     dir: &Path,
     debug_source: Option<DebugSource<'_>>,
 ) -> EmitArtefacts {
@@ -104,7 +109,7 @@ fn hew_codegen_emit(
         &PhysicalEmitOptions {
             module_name: "fixture",
             out_dir: dir,
-            target_triple: None,
+            target_triple: Some(triple),
             opt_level: OptLevel::O0,
             emit_llvm: true,
             sanitizer: None,
@@ -252,6 +257,54 @@ fn a_build_without_debug_emits_no_debug_metadata() {
         with_debug.contains("DICompileUnit")
             && (with_debug.contains("#dbg_value") || with_debug.contains("#dbg_declare")),
         "the same build with -g must carry a compile unit and tracked local values"
+    );
+}
+
+const FIELDS: &str = "\
+actor Counter {
+    var total: i64 = 0;
+
+    receive fn add(amount: i64) -> i64 {
+        total = total + amount;
+        total
+    }
+}
+
+fn main() {
+    let counter = spawn Counter;
+    let _ = counter.add(3);
+}
+";
+
+/// Windows debuggers don't know LLVM's record for a value behind an address in
+/// a slot, and name a function without symbols after its neighbour.
+#[test]
+fn a_windows_object_describes_fields_and_dispatch_in_known_records() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let object = emit_for("x86_64-pc-windows-msvc", dir.path(), "fields", FIELDS, true)
+        .native_obj_path
+        .expect("object");
+    let output = Command::new(llvm_tool("llvm-readobj"))
+        .arg("--codeview")
+        .arg(&object)
+        .output()
+        .expect("run llvm-readobj");
+    let records = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{records}");
+    assert!(!records.contains("REL_INDIR"), "{records}");
+    for local in ["total", "counter"] {
+        let (before, _) = records
+            .split_once(&format!("VarName: {local}\n"))
+            .unwrap_or_else(|| panic!("no `{local}` in:\n{records}"));
+        let (_, described) = before.rsplit_once("Type: ").expect("the local's type");
+        assert!(
+            described.lines().next().is_some_and(|ty| ty.contains('&')),
+            "`{local}` is a reference:\n{described}"
+        );
+    }
+    assert!(
+        records.contains("DisplayName: __hew_actor_0_dispatch"),
+        "{records}"
     );
 }
 

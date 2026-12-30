@@ -427,7 +427,7 @@ pub(crate) fn source_refusals(
                     crate::Provenance::Derived(sites) => *sites.first()?,
                     crate::Provenance::Synthesized => return None,
                 };
-                if !allow_scope_exit && debug.scope_exit_sites.contains(&site) {
+                if !allow_scope_exit && debug.scope_exit_sites.contains_key(&site) {
                     return None;
                 }
                 debug

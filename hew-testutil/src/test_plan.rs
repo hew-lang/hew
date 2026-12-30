@@ -316,7 +316,9 @@ const RULES: &[Rule] = &[
         &[],
         Tests::Filter(
             "package(hew-codegen-rs) | package(hew-cli) \
-             & (kind(lib) | binary(dwarf_debugger_locals_e2e) | binary(lldb_paths_e2e))",
+             & (kind(lib) | binary(dwarf_debugger_locals_e2e) | binary(debugger_stepping_e2e) \
+             | binary(debugger_helper_e2e) \
+             | binary(lldb_paths_e2e))",
         ),
     ),
     rule(

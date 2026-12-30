@@ -111,8 +111,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     function,
                     target: &module.module.target,
                     slots: &slots,
+                    resumable: callable.is_resumable,
                 },
-            );
+                &builder,
+            )?;
         }
         let place_flags = partial::allocate_flags(module, function, &builder, &slots)?;
         let active_fault = coro::entry_storage(

@@ -142,6 +142,16 @@ fn assemble_module<'ctx>(
     }
     // Forward references must resolve before the verifier walks the module.
     if let Some(debug) = &emitter.debug {
+        // LLVM drops the debug information of a body it inlines into a
+        // function that has none, and a PDB doesn't name an internal function
+        // that has none, so a stack trace calls it by its neighbour's name.
+        if debug.optimized() || debug.codeview() {
+            for function in emitter.llvm.get_functions() {
+                if function.count_basic_blocks() > 0 && function.get_subprogram().is_none() {
+                    debug.shim(ctx, function, &function.get_name().to_string_lossy());
+                }
+            }
+        }
         debug.finalize();
     }
     c_abi::seal_c_scalar_widening(&emitter.llvm)?;

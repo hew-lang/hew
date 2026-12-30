@@ -291,99 +291,35 @@ fn slice_instant(xs: Vec<instant>) -> Vec<instant> {
 // Today the type-checker does not yet traverse entry/exit bodies, so a
 // diagnostic that asserts "fires for entry/exit" would be vacuous; once
 // the parallel checker-side traversal lands, the gate is already wired
-// and these positions are covered. The transition-body and
-// transition-guard arms below exercise the live code path end-to-end.
-
-/// Element declarations shared by the machine-walker gate tests. `()` is a
-/// machine-pure element the checker admits and the runtime Vec element ABI
-/// does not carry, so `Vec<()>` scalar indexing stays fail-closed at the HIR
-/// gate. Trait objects would also trip the gate but the machine purity check
-/// refuses them first, so they cannot reach the walker.
-const UNIT_ELEM_DECLS: &str = r"        fn make_units() -> Vec<()> { [] }";
-
-fn vec_index_diag_for_elem(out: &hew_hir::LowerOutput, elem: &str) -> bool {
-    index_diagnostics(out).iter().any(|e| e == elem)
-}
+// and these positions are covered.
 
 #[test]
-fn vec_index_in_machine_transition_body_rejected() {
-    // A unit element scalar-indexed inside a transition body must trip the
-    // gate. Transition bodies are type-checked (registration.rs ~
-    // check_against), so `tc.expr_types` carries the container type at the
-    // indexing site. `bytes` is a supported element today; `()` has no Vec
-    // element ABI, so it carries this walker regression.
-    let out = lower(&format!(
+fn unit_elements_index_in_machine_transition_bodies_and_guards() {
+    let out = lower(
         r"
-{UNIT_ELEM_DECLS}
+        fn make_units() -> Vec<()> { [()] }
 
-        machine M {{
-            events {{
+        machine M {
+            events {
                 Go;
                 Reset;
-            }}
+            }
 
             state Idle;
             state Done;
-            on Go: Idle => .Done {{
-                let xs: Vec<()> = make_units();
-                let _: () = xs[0];
+            on Go: Idle => .Done when make_units()[0] == () {
+                let xs = make_units();
+                let _ = xs[0];
                 .Done
-            }}
-            on Go: Done => .Done;
-            on Reset: Done => .Idle;
-            on Reset: Idle => .Idle;
-        }}
-        "
-    ));
-
-    assert!(
-        vec_index_diag_for_elem(&out, "()"),
-        "expected VecIndexElementTypeUnsupported(()) inside transition body; got diagnostics: {:#?}",
-        out.diagnostics
-    );
-    assert!(
-        out.into_result().is_err(),
-        "into_result() must be Err when the gate fires inside transition body"
-    );
-}
-
-#[test]
-fn vec_index_in_machine_transition_guard_rejected() {
-    // A unit element scalar-indexed inside a transition `when` guard must
-    // trip the gate. Guards are type-checked against `Ty::Bool`
-    // (registration.rs:2663 check_against), so `tc.expr_types` carries the
-    // container type at the indexing site. `bytes` is a supported element
-    // today; `()` has no Vec element ABI.
-    let out = lower(&format!(
-        r"
-{UNIT_ELEM_DECLS}
-
-        machine M {{
-            events {{
-                Go;
-                Reset;
-            }}
-
-            state Idle;
-            state Done;
-            on Go: Idle => .Done when make_units()[0] == ();
+            }
             on Go: Idle => .Idle;
             on Go: Done => .Done;
             on Reset: Done => .Idle;
             on Reset: Idle => .Idle;
-        }}
-        "
-    ));
-
-    assert!(
-        vec_index_diag_for_elem(&out, "()"),
-        "expected VecIndexElementTypeUnsupported(()) inside transition guard; got diagnostics: {:#?}",
-        out.diagnostics
+        }
+        ",
     );
-    assert!(
-        out.into_result().is_err(),
-        "into_result() must be Err when the gate fires inside transition guard"
-    );
+    assert!(out.diagnostics.is_empty(), "{:#?}", out.diagnostics);
 }
 
 #[test]

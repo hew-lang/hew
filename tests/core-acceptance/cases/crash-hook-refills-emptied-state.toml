@@ -35,5 +35,11 @@ close 31
 number 32
 close 32
 ran false
+held 50
+take 40
+close 40
+close 50
+close 41
+ran false
 """
 exit = 0

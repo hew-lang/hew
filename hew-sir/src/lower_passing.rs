@@ -724,22 +724,28 @@ impl<'a> InstanceService<'a> {
     }
 
     /// What each actor's crash hook may find empty. A failing turn ends in the
-    /// hook with the state as its body left it.
+    /// hook with the state as its body left it. A plain method counts through
+    /// the bodies that call it, and no hook follows a failed stop hook.
     fn emptied_before_crash(
         &self,
         emptied: &HashMap<CallableId, BTreeSet<u32>>,
     ) -> HashMap<CallableId, BTreeSet<u32>> {
         let mut found: HashMap<_, BTreeSet<u32>> = HashMap::new();
         for (callable, fields) in emptied {
-            if let crate::SemCallableKind::HewActor(actor) =
+            let crate::SemCallableKind::HewActor(actor) =
                 self.table.callables[callable.0 as usize].kind
+            else {
+                continue;
+            };
+            let actor = &self.actors[actor.0 as usize];
+            let Some(hook) = actor.crash else {
+                continue;
+            };
+            if hook != *callable
+                && !actor.method_fields.contains_key(callable)
+                && !actor.stop.contains(callable)
             {
-                match self.actors[actor.0 as usize].crash {
-                    Some(hook) if hook != *callable => {
-                        found.entry(hook).or_default().extend(fields);
-                    }
-                    _ => {}
-                }
+                found.entry(hook).or_default().extend(fields);
             }
         }
         found

@@ -113,6 +113,40 @@ actor Careful {
     }
 }
 
+// No turn calls `replace`, and what the stop hook takes never reaches the
+// crash hook, so the field is full when the crash hook starts.
+actor Keeper {
+    var seat: Seat = Seat { number: 40 };
+    var spare: Seat = Seat { number: 50 };
+
+    fn replace() {
+        take(seat);
+        seat = Seat { number: 41 };
+    }
+
+    fn held() -> i64 {
+        spare.number
+    }
+
+    receive fn run() {
+        panic("full");
+    }
+
+    #[on(stop)]
+    fn stopping() {
+        take(spare);
+        panic("stop");
+        spare = Seat { number: 51 };
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        println(f"held {held()}");
+        replace();
+        CrashAction.GiveUp
+    }
+}
+
 supervisor Desk {
     child booth: Booth;
 }
@@ -127,6 +161,10 @@ supervisor Hall {
 
 supervisor Porch {
     child careful: Careful;
+}
+
+supervisor Loft {
+    child keeper: Keeper;
 }
 
 fn main() {
@@ -152,4 +190,9 @@ fn main() {
     stop(porch);
     stopped(porch);
     println(f"ran {refilled}");
+    let loft = spawn Loft;
+    let kept = loft.keeper.run().is_ok();
+    stop(loft);
+    stopped(loft);
+    println(f"ran {kept}");
 }

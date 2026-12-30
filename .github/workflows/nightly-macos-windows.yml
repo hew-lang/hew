@@ -9,8 +9,7 @@ on:
   schedule:
     # Offset from nightly-sanitizers (06:00) and weekly coverage (Sun 07:00).
     - cron: "0 8 * * *"
-  # A dispatch can run one platform, or only the tests or acceptance case
-  # named, each on a single runner.
+  # A dispatch can run one platform, or only the tests or acceptance case named.
   workflow_dispatch:
     inputs:
       platform:
@@ -28,313 +27,43 @@ on:
   pull_request:
     paths:
       - .github/workflows/nightly-macos-windows.yml
+      - .github/workflows/native-suites.yml
 
 permissions:
   contents: read
   checks: write
 
 env:
-  WASMTIME_VERSION: "v47.0.2"
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Platform-scoped rows in tests/expected-failures.tsv are checked here, on
-  # their native hosts.
-  #
-  # The suites run in weighted partitions, as on Linux (ci.yml). Here the
-  # test run outweighs the build, so each partition builds its own tests
-  # rather than sharing one archive.
-  test-macos:
-    name: Tests (macOS arm64, ${{ matrix.shard }}/${{ strategy.job-total }})
-    if: ${{ inputs.platform != 'windows' && (inputs.tests || !inputs.acceptance-case) }}
-    # macos-15 is required because macos-14's lldb predates
-    # `DW_TAG_variant_part` support.
-    runs-on: macos-15
-    # This includes the macOS leak oracles (leaks(1) and the poisoned
-    # allocator), which only run here.
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(inputs.tests && '[1]' || '[1, 2, 3]') }}
-    env:
-      NEXTEST_PLAN: ${{ inputs.tests || 'all()' }}
-      NEXTEST_SHARD_BUILD: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  # The macOS tests include the leak oracles (leaks(1) and the poisoned
+  # allocator), which run only here: the release gate leaves them out.
+  macos:
+    name: macOS arm64
+    if: ${{ inputs.platform != 'windows' }}
+    uses: ./.github/workflows/native-suites.yml
+    with:
+      source_sha: ${{ github.sha }}
+      runner: macos-15
+      nextest_shards: ${{ inputs.tests && '[1]' || inputs.acceptance-case && '[]' || '[1, 2]' }}
+      nextest_plan: ${{ inputs.tests || 'all()' }}
+      acceptance_shards: ${{ inputs.acceptance-case && '[0]' || inputs.tests && '[]' || '[0, 1, 2]' }}
+      acceptance_case: ${{ inputs.acceptance-case }}
+      report_name: Nightly Tests
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - uses: ./.github/actions/setup-rust-build
-        with:
-          targets: "aarch64-apple-darwin, wasm32-wasip1"
-          tools: nextest@0.9.120
-          cache-shared-key: nightly-macos-tests
-
-      - name: Install LLVM
-        uses: ./.github/actions/setup-llvm
-
-      - name: Set macOS deployment target
-        run: echo "MACOSX_DEPLOYMENT_TARGET=13.0" >> "$GITHUB_ENV"
-
-      - name: Install wasmtime
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          WASMTIME_DIR="wasmtime-${WASMTIME_VERSION}-aarch64-macos"
-          WASMTIME_ROOT="${RUNNER_TEMP}/wasmtime"
-          mkdir -p "${WASMTIME_ROOT}"
-          .github/scripts/retry-download.sh \
-            gh release download "$WASMTIME_VERSION" --repo bytecodealliance/wasmtime \
-            --pattern "${WASMTIME_DIR}.tar.xz" --dir "${RUNNER_TEMP}" --clobber
-          tar -xJf "${RUNNER_TEMP}/${WASMTIME_DIR}.tar.xz" -C "${WASMTIME_ROOT}"
-          echo "${WASMTIME_ROOT}/${WASMTIME_DIR}" >> "$GITHUB_PATH"
-          "${WASMTIME_ROOT}/${WASMTIME_DIR}/wasmtime" --version
-
-      - name: Workspace test partition
-        run: make test-weighted NEXTEST_SHARD=${{ matrix.shard }} NEXTEST_SHARDS=${{ strategy.job-total }}
-
-      # A test that reports a child killed by a fault names the crash report
-      # macOS writes for it, usually a moment after the test has failed. A
-      # kill for memory leaves a system jetsam report instead.
-      - name: Upload crash reports
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos-crash-reports-${{ matrix.shard }}
-          path: |
-            ~/Library/Logs/DiagnosticReports/*.ips
-            /Library/Logs/DiagnosticReports/JetsamEvent-*.ips
-          if-no-files-found: ignore
-          retention-days: 14
-
-      - name: Upload test report
-        if: always()
-        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
-        with:
-          report_paths: target/nextest/ci/ratchet.xml
-          check_name: Nightly macOS Tests (${{ matrix.shard }}/${{ strategy.job-total }})
-          fail_on_failure: true
-          fail_on_parse_error: true
-          require_tests: true
-
-  test-windows:
-    name: Tests (Windows, ${{ matrix.shard }}/${{ strategy.job-total }})
-    if: ${{ inputs.platform != 'macos' && (inputs.tests || !inputs.acceptance-case) }}
-    runs-on: windows-2022
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(inputs.tests && '[1]' || '[1, 2, 3, 4]') }}
-    env:
-      NEXTEST_PLAN: ${{ inputs.tests || 'all()' }}
-      NEXTEST_SHARD_BUILD: "1"
-      # aws-lc-sys needs NASM for its Windows MSVC bootstrap. The prebuilt
-      # assembly path matches release-gate.yml's Windows gate.
-      AWS_LC_SYS_PREBUILT_NASM: "1"
-      # Windows LLVM/codegen compilation reaches its memory envelope with two
-      # concurrent jobs.
-      CARGO_BUILD_JOBS: "2"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Setup MSVC environment
-        uses: ./.github/actions/setup-msvc
-
-      - name: Install LLVM
-        uses: ./.github/actions/setup-llvm
-
-      - uses: ./.github/actions/setup-rust-build
-        with:
-          targets: wasm32-wasip1
-          tools: nextest@0.9.120
-          cache-shared-key: nightly-windows-tests
-
-      - name: Install GNU Make
-        shell: pwsh
-        run: choco install make --yes --no-progress
-
-      - name: Install wasmtime
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $dir = "wasmtime-${env:WASMTIME_VERSION}-x86_64-windows"
-          $archive = Join-Path $env:RUNNER_TEMP "$dir.zip"
-          $root = Join-Path $env:RUNNER_TEMP "wasmtime"
-          gh release download "${env:WASMTIME_VERSION}" --repo bytecodealliance/wasmtime --pattern "$dir.zip" --dir $env:RUNNER_TEMP --clobber
-          if ($LASTEXITCODE -ne 0) { throw "downloading $dir.zip from bytecodealliance/wasmtime failed" }
-          Expand-Archive -Path $archive -DestinationPath $root -Force
-          $wasmtimeBin = Join-Path $root $dir
-          $wasmtimeExe = Join-Path $wasmtimeBin "wasmtime.exe"
-          if (-not (Test-Path -LiteralPath $wasmtimeExe)) { throw "wasmtime.exe not found at $wasmtimeExe" }
-          Add-Content -Path $env:GITHUB_PATH -Value $wasmtimeBin
-          & $wasmtimeExe --version
-          if ($LASTEXITCODE -ne 0) { throw "wasmtime installed but --version exited $LASTEXITCODE" }
-          $wasmLd = Get-Command wasm-ld -ErrorAction SilentlyContinue
-          if (-not $wasmLd) { throw "wasm-ld not found on PATH" }
-          & $wasmLd.Source --version
-          if ($LASTEXITCODE -ne 0) { throw "wasm-ld --version exited $LASTEXITCODE" }
-
-      - name: Workspace test partition
-        shell: bash
-        run: make SHELL=bash test-weighted NEXTEST_SHARD=${{ matrix.shard }} NEXTEST_SHARDS=${{ strategy.job-total }}
-
-      - name: Upload test report
-        if: always()
-        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
-        with:
-          report_paths: target/nextest/ci/ratchet.xml
-          check_name: Nightly Windows Tests (${{ matrix.shard }}/${{ strategy.job-total }})
-          fail_on_failure: true
-          fail_on_parse_error: true
-          require_tests: true
-
-  # Native core acceptance at O0 and O2 against the same ledger as Linux,
-  # with its platform-scoped rows. Separate jobs: the workspace suites
-  # already use most of the test jobs' budgets. Each job runs one partition
-  # of the cases, and acceptance-summary totals them.
-  acceptance-macos:
-    name: Native acceptance (macOS arm64, ${{ matrix.shard }}/${{ strategy.job-total }})
-    if: ${{ inputs.platform != 'windows' && (inputs.acceptance-case || !inputs.tests) }}
-    runs-on: macos-15
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(inputs.acceptance-case && '[1]' || '[1, 2, 3]') }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - uses: ./.github/actions/setup-rust-build
-        with:
-          cache-shared-key: nightly-macos-acceptance
-
-      - name: Install LLVM
-        uses: ./.github/actions/setup-llvm
-
-      - name: Set macOS deployment target
-        run: echo "MACOSX_DEPLOYMENT_TARGET=13.0" >> "$GITHUB_ENV"
-
-      - name: Native acceptance partition
-        env:
-          ACCEPTANCE_CASE: ${{ inputs.acceptance-case }}
-        run: |
-          set -o pipefail
-          make core-acceptance \
-            CORE_ACCEPTANCE_ARGS="--partition ${{ strategy.job-index }}/${{ strategy.job-total }}${ACCEPTANCE_CASE:+ --case $ACCEPTANCE_CASE}" \
-            2>&1 | tee "$RUNNER_TEMP/core-acceptance-${{ runner.os }}-${{ matrix.shard }}of${{ strategy.job-total }}.log"
-
-      - name: Upload acceptance log
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: core-acceptance-${{ runner.os }}-${{ matrix.shard }}
-          path: ${{ runner.temp }}/core-acceptance-*.log
-          retention-days: 7
-
-  acceptance-windows:
-    name: Native acceptance (Windows, ${{ matrix.shard }}/${{ strategy.job-total }})
-    if: ${{ inputs.platform != 'macos' && (inputs.acceptance-case || !inputs.tests) }}
-    runs-on: windows-2022
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(inputs.acceptance-case && '[1]' || '[1, 2, 3]') }}
-    env:
-      AWS_LC_SYS_PREBUILT_NASM: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Setup MSVC environment
-        uses: ./.github/actions/setup-msvc
-
-      - uses: ./.github/actions/setup-rust-build
-        with:
-          cache-shared-key: nightly-windows-acceptance
-
-      - name: Install GNU Make
-        shell: pwsh
-        run: choco install make --yes --no-progress
-
-      - name: Install LLVM
-        uses: ./.github/actions/setup-llvm
-
-      - name: Native acceptance partition
-        env:
-          ACCEPTANCE_CASE: ${{ inputs.acceptance-case }}
-        shell: bash
-        run: |
-          set -o pipefail
-          make SHELL=bash core-acceptance \
-            CORE_ACCEPTANCE_ARGS="--partition ${{ strategy.job-index }}/${{ strategy.job-total }}${ACCEPTANCE_CASE:+ --case $ACCEPTANCE_CASE}" \
-            2>&1 | tee "$RUNNER_TEMP/core-acceptance-${{ runner.os }}-${{ matrix.shard }}of${{ strategy.job-total }}.log"
-
-      - name: Upload acceptance log
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: core-acceptance-${{ runner.os }}-${{ matrix.shard }}
-          path: ${{ runner.temp }}/core-acceptance-*.log
-          retention-days: 7
-
-  # Core acceptance writes no JUnit file; its FAIL, KNOWN and results lines
-  # go to one summary.
-  acceptance-summary:
-    name: Native acceptance summary
-    needs: [acceptance-macos, acceptance-windows]
-    if: ${{ !cancelled() && (inputs.acceptance-case || !inputs.tests) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: core-acceptance-*
-          path: logs
-          merge-multiple: true
-
-      - name: Summarize native acceptance
-        working-directory: logs
-        run: |
-          shopt -s nullglob
-          for os in macOS Windows; do
-            echo "## Native acceptance ($os)"
-            echo
-            echo '```'
-            logs=(core-acceptance-"$os"-*.log)
-            if ((${#logs[@]} == 0)); then
-              echo "no shard uploaded a log"
-            else
-              shards="${logs[0]##*of}"
-              awk -v shards="${shards%.log}" '
-                /^core-acceptance results: / { n++; passed += $3; known += $5; failed += $7 }
-                END { printf "%d of %d shards reported: %d passed, %d known-failing, %d failed\n", n, shards, passed, known, failed }
-              ' "${logs[@]}"
-              grep -h -E '^(FAIL|KNOWN|core-acceptance: )' "${logs[@]}" || true
-            fi
-            echo '```'
-          done >> "$GITHUB_STEP_SUMMARY"
+  windows:
+    name: Windows
+    if: ${{ inputs.platform != 'macos' }}
+    uses: ./.github/workflows/native-suites.yml
+    with:
+      source_sha: ${{ github.sha }}
+      runner: windows-2022
+      nextest_shards: ${{ inputs.tests && '[1]' || inputs.acceptance-case && '[]' || '[1, 2, 3, 4]' }}
+      nextest_plan: ${{ inputs.tests || 'all()' }}
+      acceptance_shards: ${{ inputs.acceptance-case && '[0]' || inputs.tests && '[]' || '[0, 1, 2, 3, 4]' }}
+      acceptance_case: ${{ inputs.acceptance-case }}
+      report_name: Nightly Tests
 
   # Linux Clippy runs in ci.yml (`make lint-rust`).
   clippy-native:
@@ -355,7 +84,7 @@ jobs:
             cache-key: nightly-clippy-windows
             jobs: "2"
     env:
-      # Windows values match test-windows (LLVM memory envelope).
+      # Two jobs at a time stay within a Windows runner's memory.
       AWS_LC_SYS_PREBUILT_NASM: "1"
       CARGO_BUILD_JOBS: ${{ matrix.jobs }}
     steps:

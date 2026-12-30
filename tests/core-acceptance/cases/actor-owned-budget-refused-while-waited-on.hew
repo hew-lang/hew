@@ -1,0 +1,33 @@
+// `Front` waits on `Back` while `Back` calls it with a value over its budget.
+// The refusal ends `Front`'s turn, so the two calls are no wait cycle: `Back`
+// hears of the crash.
+
+#[max_heap(64)]
+actor Front {
+    receive fn ask(back: Back, front: Front) -> string {
+        back.call_back(front) handle _ { "cut" }
+    }
+    receive fn size(text: string) -> i64 {
+        text.len()
+    }
+}
+
+actor Back {
+    receive fn call_back(front: Front) -> string {
+        match front.size("a".repeat(1000)) {
+            .Err(.Trapped(_)) => println("refused"),
+            other => println(f"unexpected: {other:?}"),
+        }
+        "done"
+    }
+}
+
+fn main() {
+    let front = spawn Front;
+    let back = spawn Back;
+    let failed = front.ask(back, front).is_err();
+    stopped(front);
+    stop(back);
+    stopped(back);
+    println(failed);
+}

@@ -119,9 +119,6 @@ fn lifetime_quiescent(a: &HewActor) -> bool {
 /// `actor` has finished terminal cleanup, and the caller keeps it live for the
 /// call.
 pub(crate) unsafe fn retire_terminal_runtime_actor(actor: &HewActor) {
-    // Pairs with the fence in [`release_after_end`]: an owner that hands the
-    // actor back reads its terminal state, or this reads the hand-back.
-    std::sync::atomic::fence(Ordering::SeqCst);
     if !live_actors::begin_retirement(actor) {
         return;
     }
@@ -140,49 +137,6 @@ pub(crate) unsafe fn retire_terminal_runtime_actor(actor: &HewActor) {
     }
     // SAFETY: the actor is retiring, untracked and kept live by the caller.
     unsafe { live_actors::finish_retirement(raw) };
-}
-
-/// Hand an actor its owner has detached back to the runtime, which frees it
-/// once its end has run and its last holder lets go. The owner never waits
-/// for an end it has asked for; one already over is freed here.
-///
-/// # Safety
-///
-/// `actor` is live and owned by the caller, which does not use it afterwards.
-pub(crate) unsafe fn release_after_end(actor: *mut HewActor) {
-    // Once the runtime owns the actor, an end running on another thread may
-    // retire and free it, so the hand-back holds a reference while it reads.
-    // SAFETY: the caller owns the live allocation.
-    let pin = unsafe { live_actors::pin_owned(actor) };
-    let a = pin.actor();
-    live_actors::mark_runtime_owned(a);
-    #[cfg(test)]
-    RELEASE_AFTER_END_HOOK.with(|hook| {
-        if let Some(hook) = hook.take() {
-            hook();
-        }
-    });
-    // Pairs with the fence in [`retire_terminal_runtime_actor`].
-    std::sync::atomic::fence(Ordering::SeqCst);
-    let state = a.actor_state.load(Ordering::Acquire);
-    let ended = state == HewActorState::Stopped as i32 || state == HewActorState::Crashed as i32;
-    // An end that passed retirement before the hand-back left the actor for
-    // its owner: take the allocation back and free it. Once retirement has
-    // claimed it, the runtime frees it when the last reference, perhaps this
-    // pin, lets go.
-    if ended && live_actors::claim_allocation(a) {
-        drop(pin);
-        // SAFETY: the allocation is the caller's again, and no longer used.
-        let _ = unsafe { hew_actor_free(actor) };
-    }
-}
-
-#[cfg(test)]
-std::thread_local! {
-    /// Runs once on this thread after the next hand-back gives the actor to
-    /// the runtime and before it reads the actor's state.
-    pub(crate) static RELEASE_AFTER_END_HOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -375,6 +329,7 @@ pub(crate) enum FinalizeDecision {
 /// - `Err(s)` with a quiescent `s` ⇒ already `Stopped`/`Crashed`; finalize
 ///   under it.
 /// - `Err(s)` otherwise ⇒ `Skip`: never free a queued, active or parked actor.
+/// - a crash waits in the actor's slot ⇒ queue it to be published, and `Skip`.
 pub(crate) fn decide_finalize_by_latch(a: &HewActor) -> FinalizeDecision {
     if !a.checked_invocation.load(Ordering::Acquire).is_null()
         || a.native_completion()
@@ -382,15 +337,16 @@ pub(crate) fn decide_finalize_by_latch(a: &HewActor) -> FinalizeDecision {
     {
         return FinalizeDecision::Skip;
     }
-    match a.actor_state.compare_exchange(
-        HewActorState::Idle as i32,
-        HewActorState::Stopped as i32,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    ) {
-        Ok(_) => FinalizeDecision::Finalize(HewActorState::Idle as i32),
-        Err(s) if actor_free_state_is_quiescent(s) => FinalizeDecision::Finalize(s),
-        Err(_) => FinalizeDecision::Skip,
+    // SAFETY: the caller keeps the actor live.
+    match unsafe { end_idle(std::ptr::from_ref(a).cast_mut()) } {
+        IdleEnd::Stopped => FinalizeDecision::Finalize(HewActorState::Idle as i32),
+        IdleEnd::Crashed => FinalizeDecision::Finalize(HewActorState::Crashed as i32),
+        IdleEnd::Lost => match a.actor_state.load(Ordering::Acquire) {
+            s if s != HewActorState::Idle as i32 && actor_free_state_is_quiescent(s) => {
+                FinalizeDecision::Finalize(s)
+            }
+            _ => FinalizeDecision::Skip,
+        },
     }
 }
 
@@ -486,6 +442,9 @@ pub(crate) unsafe fn cleanup_all_actors() {
                 // its caller blocks in `hew_reply_wait` forever. Retiring only
                 // swaps the slot and touches neither the frame nor the box.
                 retire_parked_activation_reply(a);
+                if let Some(native) = &a.native {
+                    native.tell_refused();
+                }
                 None
             }
         };
@@ -674,7 +633,7 @@ pub(crate) unsafe fn free_actor_resources(actor: *mut HewActor) {
 /// No active handler or lifecycle callback may borrow the actor's state.
 pub(crate) unsafe fn drop_initialized_actor_state(a: &HewActor) {
     let state_drop_consumed = a.state_drop_consumed.swap(true, Ordering::AcqRel);
-    if !a.state_drop_borrowed.load(Ordering::Acquire) && !state_drop_consumed {
+    if !state_drop_consumed {
         if let Some(state_drop_fn) = a.state_drop_fn {
             if !a.state.is_null() {
                 // SAFETY: `a.state` is the live state allocation;
@@ -942,19 +901,14 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
         let state = a.actor_state.load(Ordering::Acquire);
         if state == HewActorState::Idle as i32 {
             // No SPAN_STOP event: this is a free, not a user-visible stop.
-            if a.actor_state
-                .compare_exchange(
-                    HewActorState::Idle as i32,
-                    HewActorState::Stopped as i32,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-            {
-                break HewActorState::Stopped as i32;
+            // SAFETY: the actor is live until this free latches it.
+            match unsafe { end_idle(actor) } {
+                IdleEnd::Stopped => break HewActorState::Stopped as i32,
+                IdleEnd::Crashed => break HewActorState::Crashed as i32,
+                IdleEnd::Lost => {}
             }
-            // Lost the latch to a concurrent wake: loop until the queued
-            // activation drains it back to Idle.
+            // Loop until the queued activation drains it back to Idle, or
+            // publishes its crash.
         } else if state == HewActorState::Stopped as i32 || state == HewActorState::Crashed as i32 {
             break state;
         }
@@ -1390,9 +1344,6 @@ pub unsafe extern "C" fn hew_actor_set_terminate(
 /// **Calling window**: between a successful spawn and the first message
 /// dispatch; calling later is a data race on `state_drop_fn`.
 ///
-/// [`hew_supervisor_set_child_state_drop`] calls this on the already-spawned
-/// actor and re-applies it to each restart.
-///
 /// # Safety
 ///
 /// - `actor` must be a valid pointer returned by a spawn function.
@@ -1433,30 +1384,6 @@ pub unsafe extern "C" fn hew_actor_set_message_drop(
     unsafe {
         mailbox::hew_mailbox_set_message_drop_fn(mailbox_ptr.cast(), Some(message_drop_fn));
     }
-}
-
-/// Register the codegen-emitted deep-clone callback on a spawned actor.
-///
-/// Symmetric to [`hew_actor_set_state_drop`]; the supervisor back-fills this
-/// slot from its child spec after every restart.
-///
-/// # Safety
-///
-/// - `actor` must be a valid pointer returned by a spawn function, or null
-///   (null is a no-op for OOM-spawn parity with [`hew_actor_set_state_drop`]).
-/// - `state_clone_fn` must point to a function matching the [`HewStateCloneFn`]
-///   contract: reads `init_state_size` bytes from `src`, returns a freshly
-///   `malloc`-compatible heap-allocated wrapper with independent owned-field
-///   clones, or null on allocation failure. The function pointer must remain
-///   valid for the entire lifetime of the actor.
-pub unsafe extern "C" fn hew_actor_set_state_clone(
-    actor: *mut HewActor,
-    state_clone_fn: HewStateCloneFn,
-) {
-    cabi_guard!(actor.is_null());
-    // SAFETY: Caller guarantees `actor` is valid.
-    let a = unsafe { &mut *actor };
-    a.state_clone_fn = Some(state_clone_fn);
 }
 
 /// Update hibernation tracking after an activation cycle.
@@ -2039,45 +1966,6 @@ where
     send_result
 }
 
-/// Submit an ask with a caller-owned reply channel to an actor the caller has
-/// pinned (the stable-role path: `hew_supervisor_role_ask_with_channel` pins
-/// the resolved incarnation).
-///
-/// Channel-reference discipline is identical to
-/// [`hew_actor_ask_with_channel`]: the queued sender-side ref is retained here
-/// and released on a failed submission; the caller-provided creator ref
-/// survives failure so the caller can still free the channel.
-///
-/// # Safety
-///
-/// `data` and `ch` must satisfy [`hew_actor_ask_with_channel`]'s contract.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) unsafe fn ask_with_channel_pinned(
-    pin: &live_actors::ActorPin,
-    msg_type: i32,
-    data: *mut c_void,
-    size: usize,
-    ch: *mut c_void,
-) -> i32 {
-    // SAFETY: `pin` keeps the actor live; channel/data follow this fn's contract.
-    unsafe {
-        submit_ask_with_reply_channel(
-            ch.cast(),
-            AskReplyChannelFailureCleanup::KeepCreatorRef,
-            |ch| {
-                actor_send_pinned_reply(
-                    pin,
-                    msg_type,
-                    data,
-                    size,
-                    ch.cast(),
-                    crate::actor_caller::local_sender(),
-                )
-            },
-        )
-    }
-}
-
 // ── Ask (request-response) ──────────────────────────────────────────────
 // Native asks block on threaded reply channels; WASM asks cooperate by
 // driving the single-threaded scheduler in bounded ticks.
@@ -2424,100 +2312,113 @@ pub unsafe extern "C" fn hew_actor_trap(actor: *mut HewActor, error_code: i32) {
 }
 
 /// [`hew_actor_trap`] for a caller that already keeps the actor live for the
-/// whole call: a pin, or the activation that owns it.
+/// whole call: a pin, or the activation that owns it. Returns whether a crash
+/// ends the actor, this one or an earlier one; false when it ended cleanly
+/// first.
+///
+/// The crash may not be published yet. Only the activation that publishes it
+/// tells the supervisor and closes the mailbox, so this takes none of their
+/// locks and may be called under any other. A caller that owes a reply hands
+/// it to [`crate::actor_native::NativeActor::answer_refused`].
 ///
 /// # Safety
 ///
 /// `actor` must stay live until this call returns.
-pub(crate) unsafe fn trap_live_actor(actor: *mut HewActor, error_code: i32) {
+pub(crate) unsafe fn trap_live_actor(actor: *mut HewActor, error_code: i32) -> bool {
     // A checked turn owns its coroutine frame and state borrow while running
     // or parked. Drain it before publishing a terminal crash, so a
     // supervisor cannot reclaim an incarnation with a live invocation.
     if error_code != 0 {
         // SAFETY: the caller keeps `actor` live throughout this terminal
         // request.
-        if unsafe { defer_external_trap_until_checked_drain(actor, error_code) } {
-            return;
+        if let Some(crashes) = unsafe { defer_external_trap_until_checked_drain(actor, error_code) }
+        {
+            return crashes;
         }
     }
     // SAFETY: the caller keeps the actor live. An external trap may race a live
     // activation, so it drains only when no scheduler frame owns the mailbox
     // consumer. Otherwise that frame observes the terminal state and performs
     // the deferred drain before releasing `dispatch_active`.
-    unsafe { hew_actor_trap_inner(actor, error_code, TrapMailboxReclaim::IfQuiescent) };
+    unsafe {
+        hew_actor_trap_inner(actor, error_code, TrapMailboxReclaim::IfQuiescent);
+        (*actor).actor_state.load(Ordering::Acquire) == HewActorState::Crashed as i32
+    }
 }
 
 /// Request a terminal crash through the native activation owner.
 ///
 /// The same fault slot and stop latch cover computing, parked and idle turns.
 /// The activation publishes the fault only after checked cancellation drains.
+/// `None` when the actor's state leaves the crash to a direct trap; otherwise
+/// whether a crash ends the actor.
 ///
 /// # Safety
 ///
 /// `actor` must be valid for the duration of this call.
-unsafe fn defer_external_trap_until_checked_drain(actor: *mut HewActor, error_code: i32) -> bool {
+unsafe fn defer_external_trap_until_checked_drain(
+    actor: *mut HewActor,
+    error_code: i32,
+) -> Option<bool> {
     if actor.is_null() {
-        return false;
+        return None;
     }
     // SAFETY: caller guarantees a live actor allocation.
     let a = unsafe { &*actor };
-    if a.native
-        .as_ref()
-        .is_none_or(|native| native.cleanup.terminal_in_progress())
-    {
-        return false;
+    let native = a.native.as_ref()?;
+    if native.cleanup.terminal_in_progress() {
+        // Cleanup runs under `Runnable` and `Running` again. A published crash
+        // must not be published a second time from there.
+        return a.external_trap.is_crash().then_some(true);
     }
     let state = a.actor_state.load(Ordering::Acquire);
+    if state == HewActorState::Crashing as i32 {
+        // The frame that took `Crashing` publishes that crash.
+        return Some(true);
+    }
     if ![
         HewActorState::Idle as i32,
         HewActorState::Runnable as i32,
         HewActorState::Running as i32,
         HewActorState::Suspended as i32,
+        // The clean end under way closes the slot, or finds the crash in it.
+        HewActorState::Stopping as i32,
         HewActorState::Constructing as i32,
     ]
     .contains(&state)
     {
-        return false;
+        return None;
     }
     // The first request owns the diagnostic. Safepoints observe the existing
     // stop latch; only the activation owner touches its checked invocation.
-    let claimed = a.native.as_ref().map_or_else(
-        || {
-            a.pending_external_trap_code
-                .compare_exchange(0, error_code, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        },
-        |native| {
-            native.claim_external_trap(
-                &a.pending_external_trap_code,
-                error_code,
-                a.id,
-                a.spawn_serial(),
-                a.dispatch.map_or(0, |dispatch| dispatch as usize),
-            )
-        },
+    let request = native.claim_external_trap(
+        &a.external_trap,
+        error_code,
+        a.id,
+        a.spawn_serial(),
+        a.dispatch.map_or(0, |dispatch| dispatch as usize),
     );
-    if !claimed {
-        return true;
+    if request == TrapRequest::Stopped {
+        return Some(false);
     }
-    // SAFETY: the caller pins this actor and its mailbox. Publishing the cause
-    // before closing admission preserves it on a racing terminal edge.
-    unsafe {
-        mailbox::mailbox_close(a.mailbox.cast());
-        mailbox::mailbox_request_stop(a.mailbox.cast());
+    if request != TrapRequest::Accepted {
+        return Some(true);
     }
+    // The mailbox stays open until the crash is published. A sender refused by
+    // a closed one asks the role whether it returns, and the role does not
+    // know of the crash yet.
+    // SAFETY: the caller pins this actor and its mailbox.
+    unsafe { mailbox::mailbox_request_stop(a.mailbox.cast()) };
+    crate::actor_native::wait_graph::withdraw_for_crash(a);
     // A turn that waits in an ordinary function observes the latch itself.
     crate::turn_poll::wake_waiting_turn(a);
-    if a.native
-        .as_ref()
-        .is_some_and(|native| native.cancel_construction(error_code))
-    {
-        return true;
+    if native.cancel_construction(error_code) {
+        return Some(true);
     }
     // Latch then recheck: a Running turn may have parked or become idle while
     // the request was published. Queue it rather than terminalizing it here.
     loop {
-        let state = a.actor_state.load(Ordering::Acquire);
+        let state = a.actor_state.load(Ordering::SeqCst);
         if state != HewActorState::Idle as i32 && state != HewActorState::Suspended as i32 {
             break;
         }
@@ -2534,13 +2435,63 @@ unsafe fn defer_external_trap_until_checked_drain(actor: *mut HewActor, error_co
             break;
         }
     }
-    true
+    Some(true)
+}
+
+/// How [`end_idle`] left an actor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IdleEnd {
+    /// The caller moved the actor to `Stopped` and owns what follows.
+    Stopped,
+    /// The actor ended with the crash that waited, which is published.
+    Crashed,
+    /// A worker or another thread has the actor.
+    Lost,
+}
+
+/// End an idle actor outside an activation. One that a crash waits for is
+/// handed to a worker, whose activation publishes the crash. Once no worker
+/// runs nobody can, and the actor is trapped here.
+///
+/// # Safety
+///
+/// `actor` is live.
+pub(crate) unsafe fn end_idle(actor: *mut HewActor) -> IdleEnd {
+    // SAFETY: forwarded from this function's contract.
+    let a = unsafe { &*actor };
+    match end_cleanly(&a.actor_state, &a.external_trap, HewActorState::Idle) {
+        CleanEnd::Stopped => return IdleEnd::Stopped,
+        CleanEnd::Lost => return IdleEnd::Lost,
+        CleanEnd::CrashWaits => {}
+    }
+    if !crate::driver::active() && !crate::platform::executor::actor_progress_available() {
+        // The slot keeps the code, which the trap reads from it.
+        // SAFETY: forwarded; no activation owns an idle actor.
+        unsafe { hew_actor_trap_inner(actor, 0, TrapMailboxReclaim::IfQuiescent) };
+        if a.actor_state.load(Ordering::Acquire) == HewActorState::Crashed as i32 {
+            return IdleEnd::Crashed;
+        }
+        // Its cleanup needs a turn, as after any other crash.
+        return IdleEnd::Lost;
+    }
+    // A direct trap may have published the crash itself in between.
+    if a.actor_state
+        .compare_exchange(
+            HewActorState::Stopping as i32,
+            HewActorState::Runnable as i32,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_ok()
+    {
+        crate::resume::sched_enqueue(actor);
+    }
+    IdleEnd::Lost
 }
 
 /// Consume a deferred external terminal request after its checked turn drains.
 pub(crate) fn take_deferred_external_trap(a: &HewActor) -> Option<i32> {
-    let code = a.pending_external_trap_code.swap(0, Ordering::AcqRel);
-    (code != 0).then_some(code)
+    a.external_trap.take()
 }
 
 #[derive(Clone, Copy)]
@@ -2608,7 +2559,7 @@ fn publish_crash_fault_record(
     // The crash frame published the ruling and opened the record before it
     // released any caller; this finds that record, or publishes both now for
     // a crash that reached no frame.
-    // SAFETY: the back-pointer was set by `hew_supervisor_add_child` and the
+    // SAFETY: the back-pointer was set when the child was installed, and the
     // supervisor outlives the child that names it.
     unsafe { crate::supervisor::publish_crash_ruling(supervisor.cast(), child_index, actor) }
 }
@@ -2689,12 +2640,10 @@ impl TerminalNotification {
 
         // Propagate exit to linked actors and notify monitors.
         // Do this BEFORE notifying supervisor to ensure proper ordering.
-        run_crash_teardown_order_hook(HEW_ACTOR_CRASH_TEARDOWN_BEFORE_EXIT_PROPAGATION);
         crate::link::propagate_exit_to_links(
             actor_id,
             (terminal == HewActorState::Crashed as i32).then_some(error_code),
         );
-        run_crash_teardown_order_hook(HEW_ACTOR_CRASH_TEARDOWN_AFTER_EXIT_PROPAGATION);
         crate::monitor::notify_monitors_on_end(actor, reason, close_fault);
 
         // Notify supervisor if one exists. An actor whose supervisor index was
@@ -2708,7 +2657,7 @@ impl TerminalNotification {
                 // the supervisor rules, so a stopping supervisor or an early
                 // shutdown leaves it failing rather than silently successful.
                 let record = fault_record;
-                // SAFETY: supervisor back-pointer was set by hew_supervisor_add_child.
+                // SAFETY: the supervisor back-pointer was set when the child was installed.
                 let notified = unsafe {
                     crate::supervisor::notify_child_actor_end_event(
                         supervisor.cast(),
@@ -2806,10 +2755,7 @@ pub(crate) unsafe fn hew_actor_trap_inner(
     // A parked checked turn may already have accepted an external trap and be
     // racing a separate terminal edge while it drains. Preserve that first
     // cause if this caller wins publication before the scheduler consumes it.
-    let error_code = match a.pending_external_trap_code.load(Ordering::Acquire) {
-        0 => error_code,
-        deferred => deferred,
-    };
+    let error_code = a.external_trap.code().unwrap_or(error_code);
 
     // A shutdown-cancelled frame still takes `Crashed` here; whether it counts
     // as an unrecovered fault is decided in `publish_crash_fault_record`.
@@ -2857,7 +2803,8 @@ pub(crate) unsafe fn hew_actor_trap_inner(
         {
             // This terminal edge has consumed any deferred request. The
             // scheduler may now only observe its already-published terminal.
-            a.pending_external_trap_code.store(0, Ordering::Release);
+            a.external_trap
+                .close(terminal == HewActorState::Crashed as i32);
             break;
         }
     }
@@ -2898,11 +2845,13 @@ pub(crate) unsafe fn hew_actor_trap_inner(
     };
     let notice = if let Some(native) = &a.native {
         native.defer_terminal_notification(notice);
+        // The supervisor has the crash now, so its callers may hear of it.
+        native.tell_refused();
         None
     } else {
         Some(notice)
     };
-    run_crash_teardown_order_hook(HEW_ACTOR_CRASH_TEARDOWN_BEFORE_FIRST_WAKE);
+    run_first_wake_hook();
 
     // Close mailbox to reject new messages and wake any blocked senders. Safe
     // after the terminal CAS: sends are already rejected by the terminal state.

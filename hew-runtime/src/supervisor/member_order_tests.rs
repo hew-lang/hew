@@ -7,8 +7,6 @@
 //! temporary set. A gated member's `init` returns only once its test opens
 //! the gate; a quick member's returns at once.
 
-use std::sync::atomic::AtomicUsize;
-
 use super::order_hooks::{self as order, Point};
 use super::*;
 use crate::coro_state::{self, HewCoroState};

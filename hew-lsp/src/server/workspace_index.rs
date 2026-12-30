@@ -235,13 +235,9 @@ impl WorkspaceIndex {
         }
     }
 
-    /// Resolve the workspace root governing `uri`: prefers the nearest ancestor
-    /// containing `std/`, then falls back to the most specific configured
-    /// workspace root containing `uri`.
+    /// Keep indexing inside the most specific workspace the editor opened.
+    /// Infer a project from an ancestor only for a standalone document.
     pub(super) fn resolve_root_for_uri(&self, uri: &Url) -> Option<PathBuf> {
-        if let Some(root) = find_workspace_root_for_uri(uri) {
-            return Some(root);
-        }
         let path = uri.to_checked_file_path()?;
         let physical = resolved_physical_path(&path).unwrap_or_else(|_| path.into_owned());
         let state = self.state.read().ok()?;
@@ -251,6 +247,7 @@ impl WorkspaceIndex {
             .filter(|(_, canonical)| physical.starts_with(canonical))
             .max_by_key(|(_, canonical)| canonical.as_os_str().len())
             .map(|(spelled, _)| spelled.clone())
+            .or_else(|| find_workspace_root_for_uri(uri))
     }
 
     /// Incrementally index or update an open editor buffer (`didOpen` / `didChange`).
@@ -1332,6 +1329,17 @@ mod tests {
         std::fs::write(&path, content).expect("write fixture");
         let uri = Url::from_checked_file_path(&path).expect("valid file URI");
         (path, uri)
+    }
+
+    #[test]
+    fn a_nested_workspace_limits_indexing_even_under_a_checkout() {
+        let root = make_temp_dir("nested");
+        let (_, uri) = write_file(&root, "trial/main.hew", "fn main() {}");
+        let index = WorkspaceIndex::new();
+        let nested = root.join("trial");
+        index.set_roots(std::slice::from_ref(&nested));
+        assert_eq!(index.resolve_root_for_uri(&uri), Some(nested));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

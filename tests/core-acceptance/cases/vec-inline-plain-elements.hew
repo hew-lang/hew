@@ -1,0 +1,270 @@
+// Inline Vec access for plain bit-copyable aggregates:
+// - COW uniqueness on set/push across local aliases and actor messages
+// - Bounds faults (index, length, source position) and Option.None from get
+// - Multi-size enums, tuples, padded/nested structs, structs with Option<T>,
+//   and zero-size structs
+// - Authored Clone, close, and #[resource] (direct and nested in tuple, enum,
+//   generic) must keep their custom hooks and never bypass them
+// - Values read from a Vec remain independent copies after write, growth, and drop
+
+type Padded {
+    a: u8;
+    b: i64;
+    c: u8;
+}
+
+type Nested {
+    inner: Padded;
+    opt: Option<Padded>;
+    pair: (u8, i32);
+}
+
+enum Shape {
+    Empty;
+    Small(u8);
+    Medium { a: i32; b: f64; }
+    Large { x: f64; y: f64; z: f64; tag: u8; w: i64; }
+}
+
+type Marker {
+}
+
+type Tracked {
+    id: i64;
+}
+
+impl Clone for Tracked {
+    fn clone(self) -> Tracked {
+        println(f"clone {self.id}");
+        Tracked { id: self.id + 100 }
+    }
+}
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+type Boxed<T> {
+    val: T;
+    tag: i64;
+}
+
+fn describe_shape(s: Shape) -> string {
+    match s {
+        .Empty => "empty",
+        .Small(v) => f"small({v})",
+        .Medium { a, b } => f"medium({a},{b})",
+        .Large { x, y, z, tag, w } => f"large({x},{y},{z},{tag},{w})",
+    }
+}
+
+actor Vault {
+    var held: Vec<Padded> = [];
+
+    receive fn store(items: Vec<Padded>) {
+        held = items;
+    }
+
+    receive fn read_first() -> string {
+        let p = held[0];
+        f"{p.a}:{p.b}:{p.c}:{held.len()}"
+    }
+}
+
+actor BoundsProbe {
+    receive fn read_oob(items: Vec<Padded>, idx: i64) -> i64 {
+        items[idx].b
+    }
+
+    receive fn write_oob(var items: Vec<Padded>, idx: i64, val: Padded) -> i64 {
+        items.set(idx, val);
+        items.len()
+    }
+}
+
+fn check_cow_and_actor_sharing() {
+    var v: Vec<Padded> = [
+        Padded { a: 1, b: 100, c: 2 },
+        Padded { a: 3, b: 200, c: 4 },
+    ];
+    // Local alias must survive set and push on original.
+    let snap = v;
+    v.set(0, Padded { a: 9, b: 999, c: 8 });
+    v.push(Padded { a: 5, b: 300, c: 6 });
+    println(f"local snap={snap[0].a}:{snap[0].b}:{snap[0].c}:{snap.len()} live={v[0].a}:{v[0].b}:{v[0].c}:{v.len()}");
+
+    // Cross-actor message copy must keep its old elements after sender writes.
+    let vault = spawn Vault;
+    vault.store(v).expect("store");
+    v.set(0, Padded { a: 7, b: 777, c: 7 });
+    v.push(Padded { a: 8, b: 888, c: 8 });
+    let from_actor = vault.read_first().expect("read_first");
+    println(f"actor held={from_actor} sender={v[0].a}:{v[0].b}:{v[0].c}:{v.len()}");
+    stop(vault);
+    stopped(vault);
+}
+
+fn check_push_alone_separates() {
+    // The shared buffer has room for a third element.
+    var v: Vec<Padded> = [];
+    v.push(Padded { a: 1, b: 1, c: 1 });
+    v.push(Padded { a: 2, b: 2, c: 2 });
+    var other = v;
+    v.push(Padded { a: 3, b: 3, c: 3 });
+    other.push(Padded { a: 4, b: 4, c: 4 });
+    println(f"push alone={v[2].b}:{v.len()} {other[2].b}:{other.len()}");
+}
+
+fn check_bounds_and_get() {
+    let v: Vec<Padded> = [
+        Padded { a: 10, b: 1000, c: 20 },
+        Padded { a: 30, b: 2000, c: 40 },
+    ];
+    assert(v.get(-1).is_none());
+    assert(v.get(2).is_none());
+    assert(v.get(99).is_none());
+    let g = v.get(1).expect("present");
+    println(f"get_ok={g.a}:{g.b}:{g.c}");
+    let probe = spawn BoundsProbe;
+    match probe.read_oob(v, 2) {
+        .Err(.Trapped(info)) => println(f"oob_read_hi={info.kind:?}:{info.message}"),
+        _ => panic("expected trap on high index"),
+    }
+    let probe2 = spawn BoundsProbe;
+    match probe2.read_oob(v, -1) {
+        .Err(.Trapped(info)) => println(f"oob_read_neg={info.kind:?}:{info.message}"),
+        _ => panic("expected trap on negative index"),
+    }
+    let probe3 = spawn BoundsProbe;
+    match probe3.write_oob(v, 5, Padded { a: 0, b: 0, c: 0 }) {
+        .Err(.Trapped(info)) => println(f"oob_write={info.kind:?}:{info.message}"),
+        _ => panic("expected trap on out-of-range set"),
+    }
+}
+
+fn check_shapes_tuples_nested_and_zst() {
+    // Enums with different payload sizes: whole slot copy preserves every byte.
+    var shapes: Vec<Shape> = [
+        .Empty,
+        .Small(7),
+        .Medium { a: -42, b: 3.5 },
+        .Large { x: 1.25, y: 2.5, z: 3.75, tag: 99, w: 9876543210 },
+    ];
+    shapes.set(1, .Large { x: 9.5, y: 8.25, z: 7.125, tag: 42, w: -1234567890 });
+    shapes.set(3, .Small(55));
+    shapes.push(.Medium { a: 17, b: -0.5 });
+    for s in shapes {
+        println(f"shape={describe_shape(s)}");
+    }
+    let got_large = shapes.get(1).expect("shape 1");
+    println(f"shape_get={describe_shape(got_large)}");
+
+    // Tuples across growth beyond initial capacity.
+    var pairs: Vec<(u8, i64, bool, f64)> = [];
+    for i in 0..40 {
+        pairs.push(((i % 200) as u8, i * 1000, i % 2 == 0, i as f64 + 0.5));
+    }
+    pairs.set(39, (250, -99, true, 42.25));
+    let t0 = pairs[0];
+    let t39 = pairs[39];
+    println(f"tuple0={t0.0}:{t0.1}:{t0.2}:{t0.3} tuple39={t39.0}:{t39.1}:{t39.2}:{t39.3}");
+
+    // Nested structs with padding and Option<Padded>.
+    var nested: Vec<Nested> = [
+        Nested { inner: Padded { a: 1, b: 11, c: 2 }, opt: .None, pair: (3, 33) },
+        Nested {
+            inner: Padded { a: 4, b: 44, c: 5 },
+            opt: .Some(Padded { a: 6, b: 66, c: 7 }),
+            pair: (8, 88),
+        },
+    ];
+    nested.set(
+        0,
+        Nested {
+            inner: Padded { a: 9, b: 99, c: 10 },
+            opt: .Some(Padded { a: 11, b: 111, c: 12 }),
+            pair: (13, 133),
+        },
+    );
+    let n0 = nested[0];
+    let n0_opt = n0.opt.expect("some");
+    println(f"nested={n0.inner.a}:{n0.inner.b}:{n0.inner.c}:{n0_opt.a}:{n0_opt.b}:{n0_opt.c}:{n0.pair.0}:{n0.pair.1}");
+
+    // Zero-size struct stays on runtime path and works normally.
+    var zs: Vec<Marker> = [];
+    zs.push(Marker {});
+    zs.push(Marker {});
+    zs.set(0, Marker {});
+    let _ = zs[1];
+    assert(zs.get(0).is_some());
+    assert(zs.get(2).is_none());
+    println(f"zst_len={zs.len()}");
+}
+
+fn check_read_is_independent_copy() {
+    let (kept_idx, kept_get) = {
+        var tmp: Vec<Shape> = [
+            .Large { x: 4.5, y: 5.5, z: 6.5, tag: 77, w: 123456789 },
+            .Medium { a: 88, b: 9.25 },
+        ];
+        let a = tmp[0];
+        let b = tmp.get(1).expect("medium");
+        tmp.set(0, .Empty);
+        tmp.set(1, .Small(1));
+        for i in 0..64 {
+            tmp.push(.Small((i % 250) as u8));
+        }
+        (a, b)
+    };
+    println(f"independent={describe_shape(kept_idx)}|{describe_shape(kept_get)}");
+}
+
+fn check_authored_clone_and_resources() {
+    // Authored Clone directly and nested in tuple, enum (Option), and generic.
+    let v_direct: Vec<Tracked> = [Tracked { id: 1 }];
+    let c1 = v_direct[0];
+    println(f"direct_clone={c1.id}");
+    let v_tuple: Vec<(Tracked, i64)> = [(Tracked { id: 2 }, 20)];
+    let c2 = v_tuple[0];
+    println(f"tuple_clone={c2.0.id}:{c2.1}");
+    let v_enum: Vec<Option<Tracked>> = [.Some(Tracked { id: 3 })];
+    let c3 = v_enum[0].expect("tracked");
+    println(f"enum_clone={c3.id}");
+    let v_gen: Vec<Boxed<Tracked>> = [Boxed { val: Tracked { id: 4 }, tag: 40 }];
+    let c4 = v_gen[0];
+    println(f"generic_clone={c4.val.id}:{c4.tag}");
+
+    // #[resource] with close directly and nested in tuple, enum, and generic.
+    {
+        var r_direct: Vec<Ticket> = [Ticket { id: 10 }];
+        r_direct.set(0, Ticket { id: 11 });
+    };
+    {
+        var r_tuple: Vec<(Ticket, i64)> = [(Ticket { id: 20 }, 1)];
+        r_tuple.set(0, (Ticket { id: 21 }, 2));
+    };
+    {
+        var r_enum: Vec<Option<Ticket>> = [.Some(Ticket { id: 30 })];
+        r_enum.set(0, .None);
+    };
+    {
+        var r_gen: Vec<Boxed<Ticket>> = [Boxed { val: Ticket { id: 40 }, tag: 1 }];
+        r_gen.set(0, Boxed { val: Ticket { id: 41 }, tag: 2 });
+    }
+}
+
+fn main() {
+    check_cow_and_actor_sharing();
+    check_push_alone_separates();
+    check_bounds_and_get();
+    check_shapes_tuples_nested_and_zst();
+    check_read_is_independent_copy();
+    check_authored_clone_and_resources();
+}

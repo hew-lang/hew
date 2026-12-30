@@ -3,6 +3,7 @@ id = "linear-abandon-recursion-root"
 intent = "An abandonment action that abandons a fresh value of its own type recurses without bound and fails main with StackOverflow and exit 1, never a signal."
 source = "cases/linear-abandon-recursion-root.hew"
 suites = ["acceptance", "safety"]
+not_races = "ThreadSanitizer records at most some hundred thousand nested calls and crashes before the program's own stack runs out."
 timeout_seconds = 60
 engines = ["threads", "wasi", "vm"]
 

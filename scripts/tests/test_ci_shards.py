@@ -95,6 +95,17 @@ class Shards(unittest.TestCase):
                 json.loads(self.invoke("nextest-shards", inventory)), expected
             )
 
+    def test_part_of_a_binary_costs_that_part(self):
+        self.weights.write_text(json.dumps({"slow": 12000}))
+        matched = {"ignored": False, "filter-match": {"status": "matches"}}
+        skipped = dict(matched, **{"filter-match": {"status": "mismatch"}})
+        inventory = self.root / "inventory"
+        tests = {f"t{i}": matched if i == 0 else skipped for i in range(10)}
+        suites = {name: {"testcases": {"t": matched}} for name in "abcd"}
+        suites["slow"] = {"testcases": tests}
+        inventory.write_text(json.dumps({"rust-suites": suites}))
+        self.assertEqual(json.loads(self.invoke("nextest-shards", inventory)), [1, 2])
+
     def test_refresh_prices_whole_cases_and_binaries(self):
         jobs = self.root / "run.json"
         step = {

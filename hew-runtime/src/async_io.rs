@@ -1131,12 +1131,7 @@ mod native {
 
     /// Bytes of a write's item that reached the OS, or 0 for any other operation.
     pub(super) fn committed(operation: &HewAsyncIo) -> i64 {
-        let written = operation
-            .native
-            .net
-            .as_ref()
-            .and_then(net::NetOp::written)
-            .unwrap_or(0);
+        let written = operation.native.net.as_ref().map_or(0, net::NetOp::written);
         i64::try_from(written).unwrap_or(i64::MAX)
     }
 }

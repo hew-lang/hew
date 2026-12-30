@@ -61,7 +61,7 @@ fn emit_with_ir(dir: &Path, name: &str, text: &str) -> (PathBuf, PathBuf) {
             target_triple: None,
             opt_level: OptLevel::O0,
             emit_llvm: true,
-            address_sanitizer: false,
+            sanitizer: None,
             debug_source: Some(DebugSource {
                 path: &source,
                 text,

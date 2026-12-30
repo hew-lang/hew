@@ -12605,6 +12605,19 @@
         "native"
       ],
       "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_live_output_flush()"
+      },
+      "symbol": "hew_live_output_flush"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
@@ -25206,52 +25219,7 @@
         "native",
         "wasm32-wasip1"
       ],
-      "classification": "circuit-breaker-constant",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "static HEW_CIRCUIT_BREAKER_CLOSED: c_int",
-        "wasm32-wasip1": "static HEW_CIRCUIT_BREAKER_CLOSED: c_int"
-      },
-      "symbol": "HEW_CIRCUIT_BREAKER_CLOSED"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "circuit-breaker-constant",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "static HEW_CIRCUIT_BREAKER_HALF_OPEN: c_int",
-        "wasm32-wasip1": "static HEW_CIRCUIT_BREAKER_HALF_OPEN: c_int"
-      },
-      "symbol": "HEW_CIRCUIT_BREAKER_HALF_OPEN"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "circuit-breaker-constant",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "static HEW_CIRCUIT_BREAKER_OPEN: c_int",
-        "wasm32-wasip1": "static HEW_CIRCUIT_BREAKER_OPEN: c_int"
-      },
-      "symbol": "HEW_CIRCUIT_BREAKER_OPEN"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "circuit-breaker-constant",
+      "classification": "runtime-static",
       "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": "unmeasured",

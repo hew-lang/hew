@@ -11,6 +11,7 @@ use hew_testutil::schedule;
 use serde::Deserialize;
 
 use crate::command::{requests, run_command, CommandResult};
+use crate::lock_order;
 use crate::package_copy;
 use crate::workspace_root;
 
@@ -36,6 +37,9 @@ struct Case {
     suites: Vec<String>,
     #[serde(default)]
     platforms: Vec<String>,
+    /// Why the `races` suite leaves the program out: what `ThreadSanitizer`
+    /// cannot do.
+    not_races: Option<String>,
     timeout_seconds: u64,
     /// A case without a `kind` is `run`: compile and execute at O0 and O2.
     #[serde(default)]
@@ -92,6 +96,9 @@ struct Row {
     driver: bool,
     workers: Option<String>,
     schedule: Option<String>,
+    /// The number of the run, on worker threads. The std of the `races` build
+    /// pauses before locks and atomic writes in an order this picks.
+    noise: Option<u64>,
 }
 
 impl Row {
@@ -115,6 +122,7 @@ impl Case {
                 driver: schedule.is_some(),
                 workers: self.env.get(WORKERS_VARIABLE).cloned(),
                 schedule,
+                noise: None,
             }];
         }
         let mut rows = Vec::new();
@@ -124,12 +132,14 @@ impl Case {
                     driver: false,
                     workers: None,
                     schedule: None,
+                    noise: None,
                 });
             }
             rows.extend(self.workers.iter().map(|workers| Row {
                 driver: false,
                 workers: Some(workers.to_string()),
                 schedule: None,
+                noise: None,
             }));
         }
         if self.engines.contains(&Engine::Driver) {
@@ -137,6 +147,7 @@ impl Case {
                 driver: true,
                 workers: None,
                 schedule: Some(self.deterministic.clone().unwrap_or_default()),
+                noise: None,
             });
         }
         rows
@@ -163,15 +174,25 @@ impl Plan {
     }
 
     /// The row and the seed, when one drives it, of the `run`th run (from 1).
-    fn run(&self, run: usize) -> (Row, Option<u64>) {
+    /// The pauses of a worker-thread row in the races suite count up from
+    /// `noise`.
+    fn run(&self, run: usize, noise: Option<u64>) -> (Row, Option<u64>) {
         match self {
-            Self::Row(row) => (row.clone(), None),
+            Self::Row(row) => {
+                let mut row = row.clone();
+                row.noise = noise
+                    .filter(|_| !row.driver)
+                    .map(|first| first.wrapping_add(run as u64 - 1));
+                let seed = row.noise;
+                (row, seed)
+            }
             Self::Seeds { first, clock } => {
                 let seed = first.wrapping_add(run as u64 - 1);
                 let row = Row {
                     driver: true,
                     workers: None,
                     schedule: Some(schedule::seeded(seed, *clock)),
+                    noise: None,
                 };
                 (row, Some(seed))
             }
@@ -394,8 +415,13 @@ struct Options {
     /// The first seed of the schedules explored, or none for the rows as
     /// declared.
     seed: Option<u64>,
+    /// The first seed of the pauses in the [`RACES`] suite.
+    noise: Option<u64>,
     /// Optimization profiles each run case compiles at.
     profiles: Vec<Profile>,
+    /// Where the [`RACES`] suite leaves its recordings for `lock-order` to
+    /// check with those of other shards, instead of checking them itself.
+    lock_order: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -451,7 +477,11 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     resolve_stdout_files(&mut manifest, &root)?;
     validate_manifest(&manifest, &root)?;
     let ratchet = load_expected_failures(&root, &manifest, current_platform(), &options.cases)?;
-    let mut selected = select_cases(&manifest, &options.suite, &options.cases, &options.kinds)?;
+    let mut selected = if options.suite == RACES {
+        select_races(&manifest, &options.cases)?
+    } else {
+        select_cases(&manifest, &options.suite, &options.cases, &options.kinds)?
+    };
     let platform = current_platform();
     selected.retain(|case| {
         let applicable =
@@ -485,20 +515,20 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         return Ok(());
     }
     let fingerprint = compiler_fingerprint(&options.hew_bin)?;
-    let instrumentation_request = if options.suite == "safety" {
-        if !cfg!(target_os = "linux") {
-            return Err("environment failure: paired ASan/LSan safety requires Linux".to_string());
-        }
-        "address"
-    } else {
-        "none"
-    };
+    let instrumentation = Instrumentation::of_suite(&options.suite);
+    if instrumentation != Instrumentation::None && !cfg!(target_os = "linux") {
+        return Err(format!(
+            "environment failure: the {} suite requires Linux",
+            options.suite
+        ));
+    }
 
     println!(
-        "core-acceptance compiler={} version={fingerprint:?} host={}-{} instrumentation-requested={instrumentation_request}",
+        "core-acceptance compiler={} version={fingerprint:?} host={}-{} instrumentation-requested={}",
         options.hew_bin.display(),
         std::env::consts::OS,
         std::env::consts::ARCH,
+        instrumentation.label(),
     );
     println!(
         "core-acceptance suite={} selected={} jobs={} repeat={} build=prebuilt",
@@ -513,8 +543,12 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         options: &options,
         root: &root,
         run_dir: run_dir.path(),
-        instrumentation_request,
+        instrumentation,
     };
+    let locks = runner.locks();
+    if instrumentation == Instrumentation::Thread {
+        fs::create_dir_all(&locks).map_err(|err| format!("create {}: {err}", locks.display()))?;
+    }
     requests::install()?;
     let verdicts = run_selected(&runner, &selected, options.jobs);
     if let Some(signal) = requests::latest() {
@@ -522,7 +556,14 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         drop(run_dir);
         requests::end_by(signal);
     }
-    report(&verdicts, &ratchet)
+    let ordered = if instrumentation != Instrumentation::Thread {
+        Ok(())
+    } else if options.lock_order.is_none() {
+        lock_order::check(&root, &locks)
+    } else {
+        lock_order::recorded(&locks)
+    };
+    report(&verdicts, &ratchet).and(ordered)
 }
 
 /// Say which schedules the run explores and which rows no seed drives.
@@ -544,6 +585,11 @@ fn print_schedules(selected: &[&Case], options: &Options) {
                 }
             }
         }
+    } else if let Some(noise) = options.noise {
+        println!(
+            "core-acceptance schedules: worker threads with random pauses from seeds {noise:#x}..={:#x}",
+            noise.wrapping_add(options.repeat as u64 - 1),
+        );
     } else if options.repeat > 1 {
         println!("core-acceptance schedules: no seed applies; rows repeat as declared");
     }
@@ -557,7 +603,7 @@ fn list_rows(selected: &[&Case], options: &Options) {
     for case in selected {
         if case.kind == CaseKind::Run {
             for plan in case.plans(options.seed, false) {
-                let (row, _) = plan.run(1);
+                let (row, _) = plan.run(1, options.noise);
                 for &profile in &options.profiles {
                     println!(
                         "ROW {} profile={} {}",
@@ -741,6 +787,7 @@ fn load_expected_failures(
     Ok(out)
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm for each option")]
 fn parse_options(args: &[String]) -> Result<Options> {
     let root = workspace_root()?;
     let mut suite = "acceptance".to_string();
@@ -756,6 +803,7 @@ fn parse_options(args: &[String]) -> Result<Options> {
     let mut repeat = 1;
     let mut seed = None;
     let mut profiles = Vec::new();
+    let mut lock_order = None;
     let mut index = 0;
 
     while index < args.len() {
@@ -769,6 +817,14 @@ fn parse_options(args: &[String]) -> Result<Options> {
             }
             "--hew-bin" => {
                 hew_bin = PathBuf::from(required_value(args, &mut index, "--hew-bin")?);
+            }
+            "--lock-order" => {
+                let directory = required_value(args, &mut index, "--lock-order")?;
+                // Each program runs in a directory of its own.
+                lock_order = Some(
+                    std::path::absolute(directory)
+                        .map_err(|error| format!("--lock-order {directory}: {error}"))?,
+                );
             }
             "--kind" => {
                 for name in required_value(args, &mut index, "--kind")?.split(',') {
@@ -819,9 +875,9 @@ fn parse_options(args: &[String]) -> Result<Options> {
         index += 1;
     }
 
-    if !matches!(suite.as_str(), "acceptance" | "safety") {
+    if !matches!(suite.as_str(), "acceptance" | "safety" | RACES) {
         return Err(format!(
-            "unknown core-acceptance suite {suite:?}; expected acceptance or safety"
+            "unknown core-acceptance suite {suite:?}; expected acceptance, safety or races"
         ));
     }
     let jobs = jobs.unwrap_or_else(default_jobs);
@@ -829,6 +885,11 @@ fn parse_options(args: &[String]) -> Result<Options> {
     // between worker threads, which a single-thread schedule cannot reach.
     if repeat > 1 && suite == "acceptance" {
         seed = seed.or(Some(1));
+    }
+    // The races suite stays on worker threads, where a seed picks the pauses.
+    let noise = (suite == RACES).then(|| seed.take().unwrap_or(1));
+    if suite != RACES && lock_order.is_some() {
+        return Err("--lock-order applies to the races suite".into());
     }
     Ok(Options {
         suite,
@@ -843,7 +904,9 @@ fn parse_options(args: &[String]) -> Result<Options> {
         matching,
         repeat,
         seed,
+        noise,
         profiles: Profile::selected(&profiles),
+        lock_order,
     })
 }
 
@@ -897,6 +960,29 @@ fn partition_cases(selected: Vec<&Case>, partition: (usize, usize)) -> Vec<&Case
         .collect()
 }
 
+/// The suite that runs the programs of `acceptance` on worker threads under
+/// `ThreadSanitizer`. It has no manifest entries of its own: any program can
+/// reach a race in the runtime.
+const RACES: &str = "races";
+
+/// The cases of [`RACES`]: every `run` case with a row on worker threads whose
+/// manifest does not name a limit of `ThreadSanitizer`.
+fn select_races<'a>(manifest: &'a Manifest, requested: &[String]) -> Result<Vec<&'a Case>> {
+    let mut selected = select_cases(manifest, "acceptance", requested, &[CaseKind::Run])?;
+    selected.retain(|case| case.rows().iter().any(|row| !row.driver));
+    selected.retain(|case| {
+        if let Some(reason) = &case.not_races {
+            println!("EXCLUDED {} suite={RACES}: {reason}", case.id);
+        }
+        case.not_races.is_none()
+    });
+    Ok(selected)
+}
+
+/// Where in the run's directory each program of [`RACES`] writes its locks,
+/// unless `--lock-order` names a place.
+const LOCK_ORDER: &str = "lock-order";
+
 /// One case at a time per core, capped. Every case shells out to the compiler
 /// and then to the compiled program, so the runner is almost entirely waiting
 /// on child processes and the migrated suite is unusable serially — but each
@@ -928,7 +1014,7 @@ fn usage() -> String {
         "usage: cargo run -p xtask -- core-acceptance [options]",
         "",
         "options:",
-        "  --suite acceptance|safety              select a manifest suite (default: acceptance)",
+        "  --suite acceptance|safety|races        select a manifest suite (default: acceptance)",
         "  --case ID                             run one named manifest case",
         "  --hew-bin PATH                        use a prebuilt compiler binary",
         "  --kind run,check,reject               run only cases of these kinds",
@@ -938,9 +1024,10 @@ fn usage() -> String {
         "  --partition K/N                       run only shard K of N (0-based, stable by id)",
         "  --list                                print the selected executions and their count, run nothing",
         "  --match TEXT                          keep only cases whose id contains TEXT (repeatable)",
-        "  --repeat N                            run each case under N seeded schedules, compiling once; safety repeats its worker-thread rows",
-        "  --seed S                              run each case under the schedule of seed S, or of N seeds from S with --repeat N",
+        "  --repeat N                            run each case under N seeded schedules, compiling once; safety and races repeat their worker-thread rows",
+        "  --seed S                              run each case under the schedule of seed S, or of N seeds from S with --repeat N; in the races suite, S picks the pauses",
         "  --opt-level 0|2                       compile run cases only at this level (repeatable; default: 0 and 2)",
+        "  --lock-order DIR                      races: leave each program's lock order in DIR for `xtask lock-order`",
     ]
     .join("\n")
 }
@@ -1287,10 +1374,18 @@ struct Runner<'a> {
     options: &'a Options,
     root: &'a Path,
     run_dir: &'a Path,
-    instrumentation_request: &'a str,
+    instrumentation: Instrumentation,
 }
 
 impl Runner<'_> {
+    /// Where each program of [`RACES`] writes its locks.
+    fn locks(&self) -> PathBuf {
+        self.options
+            .lock_order
+            .clone()
+            .unwrap_or_else(|| self.run_dir.join(LOCK_ORDER))
+    }
+
     fn run_case(&self, case: &Case, log: &mut String) -> bool {
         let passed = match case.kind {
             CaseKind::Run => {
@@ -1502,7 +1597,11 @@ impl Runner<'_> {
         let Compiled::Binary(binary) = binary else {
             return false;
         };
-        let plans = case.plans(self.options.seed, needs_host);
+        let mut plans = case.plans(self.options.seed, needs_host);
+        if self.instrumentation == Instrumentation::Thread {
+            // The driver runs a program on one thread, which cannot race.
+            plans.retain(|plan| !matches!(plan, Plan::Row(row) if row.driver));
+        }
         if needs_host {
             for plan in &plans {
                 if let Plan::Row(row @ Row { driver: false, .. }) = plan {
@@ -1543,7 +1642,7 @@ impl Runner<'_> {
                 break;
             }
             done = run;
-            let (row, seed) = plan.run(run);
+            let (row, seed) = plan.run(run, self.options.noise);
             let label = if repeat == 1 {
                 row.label()
             } else {
@@ -1561,7 +1660,15 @@ impl Runner<'_> {
             if detailed < MAX_DETAILED_REPEAT_FAILURES {
                 detailed += 1;
                 log.push_str(&detail);
-                if let Some(seed) = seed.filter(|_| failed + timed_out > 0) {
+                let seed = seed.filter(|_| failed + timed_out > 0);
+                if let Some(seed) = seed.filter(|_| self.options.suite == RACES) {
+                    // Its compiler, std and time limit come from the Makefile.
+                    let _ = writeln!(
+                        log,
+                        "REPLAY make core-races CORE_RACES_SEED={seed:#x} CORE_ACCEPTANCE_ARGS='--case {}'",
+                        case.id,
+                    );
+                } else if let Some(seed) = seed {
                     let _ = writeln!(
                         log,
                         "REPLAY cargo xtask core-acceptance --suite {} --hew-bin {} --case {} --opt-level {} --seed {seed:#x}",
@@ -1593,8 +1700,14 @@ impl Runner<'_> {
         failed + timed_out == 0
     }
 
+    /// `ThreadSanitizer` slows every program, so there a limit for the run can
+    /// only raise a case's own.
     fn timeout(&self, case: &Case) -> Duration {
-        Duration::from_secs(self.options.timeout_seconds.unwrap_or(case.timeout_seconds))
+        let own = case.timeout_seconds;
+        Duration::from_secs(match self.options.timeout_seconds {
+            Some(limit) if self.instrumentation == Instrumentation::Thread => limit.max(own),
+            limit => limit.unwrap_or(own),
+        })
     }
 
     fn compile_command(
@@ -1616,12 +1729,13 @@ impl Runner<'_> {
         if deterministic {
             command.arg("--deterministic");
         }
-        if self.instrumentation_request == "address" {
-            command.arg("--emit-llvm").env("HEW_SANITIZE_ADDRESS", "1");
-            configure_safety_environment(&mut command);
-        } else {
-            command.env_remove("HEW_SANITIZE_ADDRESS");
+        command
+            .env_remove("HEW_SANITIZE_ADDRESS")
+            .env_remove("HEW_SANITIZE_THREAD");
+        if let Some(variable) = self.instrumentation.compiler_variable() {
+            command.arg("--emit-llvm").env(variable, "1");
         }
+        self.instrumentation.configure(self.root, &mut command);
         command
     }
 
@@ -1699,17 +1813,14 @@ impl Runner<'_> {
             }
             CommandResult::Completed { .. } => {
                 let binary = executable_path(emit_dir, source);
-                if self.instrumentation_request == "address" {
-                    if let Err(error) = verify_address_instrumentation(&binary.with_extension("ll"))
-                    {
-                        let _ = writeln!(
-                            log,
-                            "FAIL {} profile={} class=environment-failure detail={error}",
-                            case.id,
-                            profile.label()
-                        );
-                        return Compiled::Failed;
-                    }
+                if let Err(error) = self.instrumentation.verify_ir(&binary.with_extension("ll")) {
+                    let _ = writeln!(
+                        log,
+                        "FAIL {} profile={} class=environment-failure detail={error}",
+                        case.id,
+                        profile.label()
+                    );
+                    return Compiled::Failed;
                 }
                 if binary.is_file() {
                     Compiled::Binary(binary)
@@ -1802,8 +1913,13 @@ impl Runner<'_> {
             }
         };
         command.current_dir(working_dir);
-        if self.instrumentation_request == "address" {
-            configure_safety_environment(&mut command);
+        self.instrumentation.configure(self.root, &mut command);
+        if self.instrumentation == Instrumentation::Thread {
+            let program = format!("{} {}", case.id, profile.label());
+            command.env("HEW_LOCK_ORDER", self.locks().join(program));
+        }
+        if let Some(seed) = row.noise {
+            command.env("HEW_SCHEDULE_NOISE", seed.to_string());
         }
         let executed = match run_command(&mut command, self.timeout(case)) {
             Ok(result) => result,
@@ -1877,11 +1993,7 @@ impl Runner<'_> {
         // These are the enabled external tools' report headers, not compiler
         // diagnostic wording. A sanitizer finding must fail even if its exit
         // happens to match the program's expected application status.
-        if self.instrumentation_request == "address"
-            && stderr.lines().any(|line| {
-                line.contains("ERROR: AddressSanitizer:") || line.contains("ERROR: LeakSanitizer:")
-            })
-        {
+        if self.instrumentation.reported(stderr) {
             let _ = writeln!(
                 log,
                 "FAIL {} profile={} class=sanitizer{}{}",
@@ -1932,7 +2044,10 @@ impl Runner<'_> {
         let _ = writeln!(
             log,
             "PASS {} profile={} exit={} instrumentation-requested={}",
-            case.id, profile_label, actual_exit, self.instrumentation_request
+            case.id,
+            profile_label,
+            actual_exit,
+            self.instrumentation.label()
         );
         true
     }
@@ -1951,29 +2066,106 @@ fn executable_path(emit_dir: &Path, source: &Path) -> PathBuf {
     emit_dir.join(name)
 }
 
-fn verify_address_instrumentation(path: &Path) -> Result<()> {
-    let ir = fs::read_to_string(path).map_err(|error| {
-        format!(
-            "environment failure: cannot read generated safety IR {}: {error}",
-            path.display()
-        )
-    })?;
-    if !ir.contains("sanitize_address") || !ir.contains("call void @__asan_init()") {
-        return Err(format!(
-            "environment failure: generated IR has no AddressSanitizer instrumentation: {}",
-            path.display()
-        ));
-    }
-    Ok(())
+/// The sanitizer a suite compiles its programs and their runtime with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Instrumentation {
+    None,
+    /// `safety`: `AddressSanitizer` and `LeakSanitizer`.
+    Address,
+    /// `races`: `ThreadSanitizer`.
+    Thread,
 }
 
-fn configure_safety_environment(command: &mut Command) {
-    command
-        .env(
-            "ASAN_OPTIONS",
-            "detect_leaks=1:use_sigaltstack=0:halt_on_error=1:exitcode=99",
-        )
-        .env("LSAN_OPTIONS", "exitcode=99");
+impl Instrumentation {
+    fn of_suite(suite: &str) -> Self {
+        match suite {
+            "safety" => Self::Address,
+            RACES => Self::Thread,
+            _ => Self::None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Address => "address",
+            Self::Thread => "thread",
+        }
+    }
+
+    /// The variable that asks the compiler for this sanitizer.
+    fn compiler_variable(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Address => Some("HEW_SANITIZE_ADDRESS"),
+            Self::Thread => Some("HEW_SANITIZE_THREAD"),
+        }
+    }
+
+    /// An uninstrumented program would pass without having been checked.
+    fn verify_ir(self, path: &Path) -> Result<()> {
+        let (attribute, start, name) = match self {
+            Self::None => return Ok(()),
+            Self::Address => (
+                "sanitize_address",
+                "call void @__asan_init()",
+                "AddressSanitizer",
+            ),
+            Self::Thread => (
+                "sanitize_thread",
+                "call void @__tsan_init()",
+                "ThreadSanitizer",
+            ),
+        };
+        let ir = fs::read_to_string(path).map_err(|error| {
+            format!(
+                "environment failure: cannot read generated IR {}: {error}",
+                path.display()
+            )
+        })?;
+        if !ir.contains(attribute) || !ir.contains(start) {
+            return Err(format!(
+                "environment failure: generated IR has no {name} instrumentation: {}",
+                path.display()
+            ));
+        }
+        Ok(())
+    }
+
+    fn configure(self, root: &Path, command: &mut Command) {
+        match self {
+            Self::None => {}
+            Self::Address => {
+                command
+                    .env(
+                        "ASAN_OPTIONS",
+                        "detect_leaks=1:use_sigaltstack=0:halt_on_error=1:exitcode=99",
+                    )
+                    .env("LSAN_OPTIONS", "exitcode=99");
+            }
+            Self::Thread => {
+                command.env(
+                    "TSAN_OPTIONS",
+                    format!(
+                        "suppressions='{}' halt_on_error=1 exitcode=66 history_size=4",
+                        root.join("hew-runtime/tsan.supp").display()
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Whether `stderr` holds a report of the sanitizer's own, by its header.
+    fn reported(self, stderr: &str) -> bool {
+        let headers: &[&str] = match self {
+            Self::None => &[],
+            Self::Address => &["ERROR: AddressSanitizer:", "ERROR: LeakSanitizer:"],
+            Self::Thread => &["ThreadSanitizer:"],
+        };
+        stderr
+            .lines()
+            .any(|line| headers.iter().any(|header| line.contains(header)))
+    }
 }
 
 /// The slice of `hew check --format json`'s `JsonDiagnostic` this runner
@@ -2098,12 +2290,14 @@ fn diagnostics_match(
     Err(format!("missing={missing:?} extra={extra:?}"))
 }
 
+/// Long enough for a sanitizer report with its allocation stacks.
+const OUTPUT_LIMIT: usize = 16_000;
+
 fn summarise(text: &str) -> String {
     if text.is_empty() {
         String::new()
     } else {
-        let limit = 2_000;
-        let mut end = text.len().min(limit);
+        let mut end = text.len().min(OUTPUT_LIMIT);
         while !text.is_char_boundary(end) {
             end -= 1;
         }
@@ -2350,7 +2544,9 @@ mod tests {
             matching: Vec::new(),
             repeat: 1,
             seed: None,
+            noise: None,
             profiles: Profile::ALL.to_vec(),
+            lock_order: None,
             hew_bin: directory.path().join("hew"),
             timeout_seconds: None,
             compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
@@ -2359,7 +2555,7 @@ mod tests {
             options: &options,
             root: directory.path(),
             run_dir: directory.path(),
-            instrumentation_request: "none",
+            instrumentation: Instrumentation::None,
         };
         let first = runner.prepare_inputs(&case, Profile::O0, 0).unwrap();
         assert_eq!(fs::read(first.join("input.txt")).unwrap(), bytes);
@@ -2383,9 +2579,9 @@ mod tests {
     fn safety_requires_instrumented_ir_not_just_an_executable() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("program.ll");
-        assert!(verify_address_instrumentation(&path).is_err());
+        assert!(Instrumentation::Address.verify_ir(&path).is_err());
         fs::write(&path, "define i32 @main() { ret i32 0 }").unwrap();
-        assert!(verify_address_instrumentation(&path).is_err());
+        assert!(Instrumentation::Address.verify_ir(&path).is_err());
         fs::write(
             &path,
             "define void @body() sanitize_address { ret void }\n\
@@ -2393,7 +2589,7 @@ mod tests {
              define void @asan.module_ctor() { call void @__asan_init()\nret void }",
         )
         .unwrap();
-        verify_address_instrumentation(&path).unwrap();
+        Instrumentation::Address.verify_ir(&path).unwrap();
     }
 
     #[cfg(unix)]
@@ -2425,7 +2621,9 @@ mod tests {
             matching: Vec::new(),
             repeat: 7,
             seed: None,
+            noise: None,
             profiles: Profile::ALL.to_vec(),
+            lock_order: None,
             hew_bin: binary.clone(),
             timeout_seconds: None,
             compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
@@ -2434,7 +2632,7 @@ mod tests {
             options: &options,
             root: directory.path(),
             run_dir: directory.path(),
-            instrumentation_request: "none",
+            instrumentation: Instrumentation::None,
         };
         let mut log = String::new();
         let passed = runner.execute_repeated(
@@ -2471,7 +2669,8 @@ mod tests {
              case \"$HEW_DETERMINISTIC,\" in\n\
              *seed=0x3,*) exit 1 ;;\n\
              *seed=0x[567],*) exec sleep 60 ;;\n\
-             esac\n",
+             esac\n\
+             [ \"$HEW_SCHEDULE_NOISE\" != 9 ]\n",
         )
         .unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2486,14 +2685,16 @@ mod tests {
                 options: &options,
                 root: directory.path(),
                 run_dir: directory.path(),
-                instrumentation_request: "none",
+                instrumentation: Instrumentation::None,
             };
             let plans = case.plans(options.seed, false);
-            assert_eq!(
-                plans.len(),
-                2,
-                "one plan for the threads rows, one for the driver"
-            );
+            if options.seed.is_some() {
+                assert_eq!(
+                    plans.len(),
+                    2,
+                    "one for the threads rows, one for the driver"
+                );
+            }
             let mut log = String::new();
             let passed =
                 runner.execute_repeated(&case, Profile::O0, &binary, (0, &plans[0]), &mut log);
@@ -2515,9 +2716,42 @@ mod tests {
         );
         assert!(run(30, &["--seed", "2"]).0);
 
+        let (passed, log) = run(30, &["--suite", "races", "--repeat", "2", "--seed", "8"]);
+        assert!(!passed);
+        assert!(
+            log.contains("REPLAY make core-races CORE_RACES_SEED=0x9 "),
+            "{log}"
+        );
+
         let (passed, log) = run(1, &["--repeat", "5", "--seed", "5"]);
         assert!(!passed);
         assert!(log.contains("failed=0/3 timed-out=3/3 runs=3/5"), "{log}");
+    }
+
+    #[test]
+    fn a_seed_of_the_races_suite_picks_the_pauses() {
+        let options = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(ToString::to_string).collect();
+            parse_options(&args).unwrap()
+        };
+        let races = options(&["--suite", "races", "--repeat", "2", "--seed", "7"]);
+        assert_eq!((races.seed, races.noise), (None, Some(7)));
+        assert_eq!(options(&["--suite", "races"]).noise, Some(1));
+        assert_eq!(options(&["--suite", "safety"]).noise, None);
+        let recordings = options(&["--suite", "races", "--lock-order", "locks"]).lock_order;
+        assert!(recordings.unwrap().is_absolute());
+
+        let row = |driver| {
+            Plan::Row(Row {
+                driver,
+                workers: Some("2".into()),
+                schedule: None,
+                noise: None,
+            })
+        };
+        let (paused, seed) = row(false).run(2, races.noise);
+        assert_eq!((paused.noise, seed), (Some(8), Some(8)));
+        assert_eq!(row(true).run(2, races.noise).1, None);
     }
 
     /// The compiler refuses to schedule the program, which itself fails if it
@@ -2563,7 +2797,7 @@ exit 1
             options: &options,
             root: directory.path(),
             run_dir: directory.path(),
-            instrumentation_request: "none",
+            instrumentation: Instrumentation::None,
         };
         let mut log = String::new();
         assert!(runner.run_profile(&case, Profile::O0, &mut log), "{log}");
@@ -2577,14 +2811,14 @@ exit 1
         case.workers = vec![1, 4];
         assert_eq!(case.plans(Some(1), false).len(), 2);
         assert!(case.plans(Some(1), false).iter().all(|plan| {
-            let (row, seed) = plan.run(1);
+            let (row, seed) = plan.run(1, None);
             !row.driver && seed.is_none()
         }));
         case.engines = Vec::new();
         assert!(case
             .plans(Some(1), true)
             .iter()
-            .all(|plan| plan.run(1).1.is_none()));
+            .all(|plan| plan.run(1, None).1.is_none()));
         case.engines = vec![Engine::Driver];
         case.workers = Vec::new();
         case.deterministic = Some("schedule=random,seed=7".to_string());
@@ -2614,7 +2848,9 @@ exit 1
             matching: Vec::new(),
             repeat: 1,
             seed: None,
+            noise: None,
             profiles: Profile::ALL.to_vec(),
+            lock_order: None,
             hew_bin: binary.clone(),
             timeout_seconds: None,
             compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
@@ -2623,7 +2859,7 @@ exit 1
             options: &options,
             root: directory.path(),
             run_dir: directory.path(),
-            instrumentation_request: "address",
+            instrumentation: Instrumentation::Address,
         };
         for (report, accepted) in [
             ("ERROR: LeakSanitizer: fixture finding", false),
@@ -2685,8 +2921,11 @@ exit 1
 
     #[test]
     fn unicode_output_summary_never_slices_a_character() {
-        let text = format!("{}étail", "x".repeat(1_999));
-        assert_eq!(summarise(&text), format!(" output={:?}", "x".repeat(1_999)));
+        let kept = "x".repeat(OUTPUT_LIMIT - 1);
+        assert_eq!(
+            summarise(&format!("{kept}étail")),
+            format!(" output={kept:?}")
+        );
     }
 
     fn write_case(dir: &Path, file_name: &str, id: &str) {
@@ -2922,6 +3161,7 @@ exit 1
             fixtures: None,
             suites: suites.iter().map(ToString::to_string).collect(),
             platforms: Vec::new(),
+            not_races: None,
             // These cases run a stub compiler that returns at once. The budget
             // is generous so a loaded host cannot turn an expectation-matching
             // test into a stopwatch.
@@ -3268,7 +3508,9 @@ exit 1
             matching: Vec::new(),
             repeat: 1,
             seed: None,
+            noise: None,
             profiles: Profile::ALL.to_vec(),
+            lock_order: None,
             hew_bin: fake_hew,
             timeout_seconds: None,
             compile_timeout_seconds: 30,
@@ -3287,7 +3529,7 @@ exit 1
                 options,
                 root: directory.path(),
                 run_dir: directory.path(),
-                instrumentation_request: "none",
+                instrumentation: Instrumentation::None,
             };
             let mut log = String::new();
             assert!(!runner.run_profile(&case, Profile::O0, &mut log));
@@ -3349,7 +3591,9 @@ exit 1
                 matching: Vec::new(),
                 repeat: 1,
                 seed: None,
+                noise: None,
                 profiles: Profile::ALL.to_vec(),
+                lock_order: None,
                 hew_bin: fake_hew,
                 timeout_seconds: None,
                 compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
@@ -3358,7 +3602,7 @@ exit 1
                 options: &options,
                 root: directory.path(),
                 run_dir: directory.path(),
-                instrumentation_request: "none",
+                instrumentation: Instrumentation::None,
             };
             let case = make_case(
                 CaseKind::Check,
@@ -3417,7 +3661,9 @@ exit 1
             matching: Vec::new(),
             repeat: 1,
             seed: None,
+            noise: None,
             profiles: Profile::ALL.to_vec(),
+            lock_order: None,
             hew_bin: fake_hew,
             timeout_seconds: None,
             compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
@@ -3426,7 +3672,7 @@ exit 1
             options: &options,
             root: directory.path(),
             run_dir: directory.path(),
-            instrumentation_request: "none",
+            instrumentation: Instrumentation::None,
         };
 
         let correct_case = make_case(
@@ -3503,7 +3749,9 @@ exit 1
             matching: Vec::new(),
             repeat: 1,
             seed: None,
+            noise: None,
             profiles: Profile::ALL.to_vec(),
+            lock_order: None,
             hew_bin: hew_testutil::ensure_hew_bin_built().unwrap(),
             timeout_seconds: None,
             compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
@@ -3513,7 +3761,7 @@ exit 1
             options: &options,
             root: directory.path(),
             run_dir: run_dir.path(),
-            instrumentation_request: "none",
+            instrumentation: Instrumentation::None,
         };
         let case = make_case(
             CaseKind::Check,
@@ -3574,7 +3822,8 @@ exit 1
             vec![Row {
                 driver: false,
                 workers: Some("4".into()),
-                schedule: None
+                schedule: None,
+                noise: None,
             }]
         );
         let driver = engine_case(&format!(
@@ -3598,17 +3847,20 @@ exit 1
                 Row {
                     driver: false,
                     workers: Some("1".into()),
-                    schedule: None
+                    schedule: None,
+                    noise: None,
                 },
                 Row {
                     driver: false,
                     workers: Some("2".into()),
-                    schedule: None
+                    schedule: None,
+                    noise: None,
                 },
                 Row {
                     driver: true,
                     workers: None,
-                    schedule: Some("schedule=random,seed=1".into())
+                    schedule: Some("schedule=random,seed=1".into()),
+                    noise: None,
                 },
             ]
         );
@@ -3673,7 +3925,9 @@ exit 1
             matching: Vec::new(),
             repeat: 1,
             seed: None,
+            noise: None,
             profiles: Profile::ALL.to_vec(),
+            lock_order: None,
             hew_bin: directory.path().join("hew"),
             timeout_seconds: None,
             compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
@@ -3682,7 +3936,7 @@ exit 1
             options: &options,
             root: directory.path(),
             run_dir: directory.path(),
-            instrumentation_request: "none",
+            instrumentation: Instrumentation::None,
         };
         let mut case = engine_case(&format!(
             "engines = [\"threads\", \"driver\"]\n{}",

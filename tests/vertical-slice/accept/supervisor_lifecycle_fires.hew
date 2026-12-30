@@ -15,10 +15,8 @@
 //
 // Determinism: the restart is observed with `restarted`, the cooperative
 // barrier that suspends until the named child's slot is Live again. The
-// supervisor's restart counter advances only AFTER restart_child_from_spec +
-// store_child_slot complete, and the lifecycle wrapper fires inside
-// restart_child_from_spec (before store_child_slot), so when the barrier
-// resumes the restarted child has already run init()/#[on(start)] and is Live.
+// replacement is published only after its lifecycle wrapper ran, so when the
+// barrier resumes the restarted child has already run init()/#[on(start)] and is Live.
 // No sleep_ms; no race.
 //
 // Exit code 220 (= 110 initial + 110 after restart) proves init()+#[on(start)]

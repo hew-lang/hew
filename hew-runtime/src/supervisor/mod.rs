@@ -6,15 +6,14 @@
 
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use crate::actor::{self, HewActor, HewActorOpts};
+use crate::actor::{self, HewActor};
 use crate::clock::hew_now_ms;
 use crate::exit_status::{FaultRecord, FaultRuling};
-use crate::internal::types::{HewActorState, HewDispatchFn, HewLifecycleFn, HewSysDispatchFn};
-use crate::mailbox;
+use crate::internal::types::{HewActorState, HewDispatchFn};
 use crate::mailbox_header::HewSysMsg;
 use crate::set_last_error;
 use crate::timer_wheel::{
@@ -93,7 +92,7 @@ fn append_supervisor_rows(
     }
 
     // SAFETY: copy non-roster scalars from the live allocation.
-    let (self_actor, strategy) = unsafe { ((*sup).self_actor, (*sup).strategy) };
+    let (self_actor, strategy) = unsafe { ((*sup).self_actor(), (*sup).strategy) };
     // SAFETY: the supervisor pin retains its self actor.
     let owner = unsafe { self_actor.as_ref() }.map(crate::profiler::actor_registry::actor_identity);
     let self_serial = crate::pid::hew_pid_serial(owner.as_ref().map_or(0, |actor| actor.actor_id));
@@ -133,12 +132,7 @@ fn append_supervisor_rows(
             .map(|(index, child)| {
                 let spec = &roster.child_specs[index];
                 let name = child_name(spec.name, &format!("child[{index}]"));
-                let restarts = if spec.circuit_breaker.crash_stats.is_null() {
-                    0
-                } else {
-                    // SAFETY: crash stats pointer belongs to the child spec.
-                    unsafe { (*spec.circuit_breaker.crash_stats).total_crashes }
-                };
+                let restarts = spec.crashes;
                 // SAFETY: the roster retains this child until the guard is released.
                 let identity =
                     unsafe { child.as_ref() }.map(crate::profiler::actor_registry::actor_identity);
@@ -194,10 +188,8 @@ pub fn snapshot_tree_json() -> String {
 /// Append `(supervisor_label, child_label, restarts)` rows for one supervisor
 /// and, recursively, every nested child supervisor beneath it.
 ///
-/// `restarts` reads the same `CrashStats::total_crashes` lifetime counter
-/// `append_supervisor_rows` formats into its debug tree row above (under the
-/// same `roster.lock_or_recover()` discipline), not the bounded
-/// `roster.restart_times` history used only for the restart-budget window.
+/// `restarts` is the lifetime count `append_supervisor_rows` shows too, not the
+/// bounded `roster.restart_times` history behind the restart budget.
 #[cfg(feature = "profiler")]
 fn append_restart_rows(rows: &mut Vec<(String, String, u64)>, sup: *mut HewSupervisor) {
     if sup.is_null() {
@@ -205,7 +197,7 @@ fn append_restart_rows(rows: &mut Vec<(String, String, u64)>, sup: *mut HewSuper
     }
 
     // SAFETY: copy the self-actor pointer from the live allocation.
-    let self_actor = unsafe { (*sup).self_actor };
+    let self_actor = unsafe { (*sup).self_actor() };
     let self_actor_id = if self_actor.is_null() {
         0
     } else {
@@ -233,12 +225,7 @@ fn append_restart_rows(rows: &mut Vec<(String, String, u64)>, sup: *mut HewSuper
             .map(|(index, _child)| {
                 let spec = &roster.child_specs[index];
                 let name = child_name(spec.name, &format!("child[{index}]"));
-                let restarts: u64 = if spec.circuit_breaker.crash_stats.is_null() {
-                    0
-                } else {
-                    // SAFETY: crash stats pointer belongs to the child spec.
-                    u64::from(unsafe { (*spec.circuit_breaker.crash_stats).total_crashes })
-                };
+                let restarts = u64::from(spec.crashes);
                 (name, restarts)
             })
             .collect::<Vec<_>>();
@@ -286,8 +273,7 @@ pub fn restarts_by_child_snapshot() -> Vec<(String, String, u64)> {
 
 /// Reasons for non-`Live` slot results returned by child-lookup ABI functions.
 ///
-/// C ABI: `u8`. Six reasons cover the v0.5 surface; the enum is extensible by
-/// adding variants without breaking the `tag` discriminant.
+/// C ABI: `u8`.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildSlotReason {
@@ -297,8 +283,6 @@ pub enum ChildSlotReason {
     Restarting = 1,
     /// Exponential-backoff window not yet elapsed.
     BackoffDelay = 2,
-    /// Circuit breaker tripped; restart suppressed.
-    CircuitOpen = 3,
     /// `max_restarts` hit in window; child is Dead.
     BudgetExhausted = 4,
     /// Supervisor is shut down (`cancelled || running == 0`).
@@ -408,7 +392,7 @@ mod restart_policy;
 pub use restart_policy::{STRATEGY_ONE_FOR_ALL, STRATEGY_ONE_FOR_ONE, STRATEGY_REST_FOR_ONE};
 
 /// Restart policies. `pub` for the same reason as the strategy constants:
-/// codegen names them when emitting `HewChildSpec.restart_policy` from a
+/// codegen names them when emitting `HewNativeChildSpec.restart_policy` from a
 /// supervisor bootstrap.
 pub const RESTART_PERMANENT: c_int = 0;
 pub const RESTART_TRANSIENT: c_int = 1;
@@ -467,7 +451,7 @@ pub(crate) unsafe fn actor_stop_budget(actor: &HewActor) -> i64 {
 //
 // The child's drained native hook returns a tag in `std.failure.CrashAction`
 // declaration order. GiveUp spends the role; Escalate transfers the failure;
-// Restart applies the ordinary child policy, budget and circuit breaker.
+// Restart applies the ordinary child policy and budget.
 pub const CRASH_ACTION_RESTART: i32 = 0;
 pub const CRASH_ACTION_ESCALATE: i32 = 1;
 pub const CRASH_ACTION_GIVE_UP: i32 = 2;
@@ -913,7 +897,7 @@ fn signal_group_restart(supervisor: crate::lifetime::local_handles::HewLocalPidI
     };
     let sup = pin.supervisor();
     // SAFETY: the pin protects the self actor through mailbox admission.
-    let self_actor = unsafe { (*sup).self_actor };
+    let self_actor = unsafe { (*sup).self_actor() };
     if self_actor.is_null() {
         return;
     }
@@ -988,7 +972,7 @@ pub(crate) fn describe_supervisors(emit: &mut dyn FnMut(String)) {
         let label = lifecycle::supervisor_label(sup);
         let mut out = String::new();
         // SAFETY: the pin keeps the supervisor and its self actor live.
-        let self_actor = unsafe { (*sup).self_actor };
+        let self_actor = unsafe { (*sup).self_actor() };
         if !self_actor.is_null() {
             // SAFETY: the pin keeps the self actor and its mailbox live.
             unsafe {
@@ -1063,106 +1047,9 @@ pub(crate) fn describe_supervisors(emit: &mut dyn FnMut(String)) {
     }
 }
 
-/// Overflow policy: drop new messages.
-const OVERFLOW_DROP_NEW: c_int = 1;
-
 // ---------------------------------------------------------------------------
 // Child spec
 // ---------------------------------------------------------------------------
-
-/// Specification for a supervised child actor.
-#[repr(C)]
-#[derive(Debug)]
-pub struct HewChildSpec {
-    pub name: *const c_char,
-    /// Without `init_fn`, registration copies only these wrapper bytes. Heap
-    /// fields require clone registration or an explicit external-borrow contract
-    /// through [`hew_supervisor_set_child_state_borrowed`]; copying the wrapper
-    /// alone never transfers field ownership to the persistent template.
-    pub init_state: *mut c_void,
-    pub init_state_size: usize,
-    pub dispatch: Option<HewDispatchFn>,
-    pub restart_policy: c_int,
-    pub mailbox_capacity: c_int,
-    pub overflow: c_int,
-    pub coalesce_match_fn: Option<mailbox::HewCoalesceMatchFn>,
-    pub coalesce_fallback: c_int,
-    /// Non-zero when the child actor participates in an actor-ref cycle.
-    /// Future consumer: cycle-detection / Machine Lane B cycle handling.
-    pub cycle_capable: c_int,
-    /// Optional lifecycle wrapper that runs the child actor's `init()` /
-    /// `#[on(start)]` hooks. `None` / null when the actor declares neither.
-    ///
-    /// Read during `hew_supervisor_add_child_spec`
-    /// and copied into the internal spec so it fires on the INITIAL supervised
-    /// spawn — the spawn happens inside `add_child_spec`, before any post-hoc
-    /// setter runs, so the literal field (not the setter) is the load-bearing
-    /// carrier for the initial fire. `restart_child_from_spec` then calls it on
-    /// every spawn (initial and restart) from the one firing site.
-    ///
-    /// Read during `hew_supervisor_add_child_spec`
-    /// and copied into the internal spec so it fires on the INITIAL supervised
-    /// spawn — the spawn happens inside `add_child_spec`, before any post-hoc
-    /// setter runs, so the literal field (not the setter) is the load-bearing
-    /// carrier for the initial fire. `restart_child_from_spec` then calls it on
-    /// every spawn (initial and restart) from the one firing site.
-    ///
-    /// ABI: this is the trailing `#[repr(C)]` field; the codegen-emitted
-    /// `hew_child_spec_struct_type` mirror appends a matching `ptr` slot in the
-    /// same position. Field-order drift here is wrong-code at the FFI boundary.
-    pub lifecycle_fn: Option<HewLifecycleFn>,
-    /// Per-child init thunk — the init-closure restart model.
-    ///
-    /// When `Some`, this thunk is THE source of the child's actor state on the
-    /// initial spawn AND every restart, REPLACING the byte-copy state template
-    /// (`init_state`). `restart_child_from_spec` calls `init_fn(config)` to
-    /// PRODUCE a fresh, independently-owned state each time, so owned
-    /// (`string`/`Vec`) init args get unaliased heap on every incarnation.
-    /// `init_state`/`init_state_size` are left NULL/0 when this is
-    /// `Some` (the template deep-copy in `add_child_spec` is skipped).
-    ///
-    /// Carried IN the spec literal (like `lifecycle_fn`) so the
-    /// INITIAL supervised spawn — which happens inside `add_child_spec` before
-    /// any post-hoc setter runs — uses the thunk. The mirror precedent is
-    /// `SupervisorChildSpec.init_fn` for child *supervisors*.
-    ///
-    /// ABI: a trailing `#[repr(C)]` field; the codegen-emitted
-    /// `hew_child_spec_struct_type` mirror appends a matching `ptr` slot.
-    pub init_fn: Option<HewChildInitFn>,
-    /// Pointer to the supervisor's construction-time config buffer, passed to
-    /// `init_fn` on every call so the thunk re-reads `config.field` and
-    /// re-clones config-derived owned values per incarnation. `null` when the
-    /// supervisor takes no config (the thunk is a const-only producer).
-    ///
-    /// This is a BORROW: the buffer is owned by the supervisor (adopted once at
-    /// the first `hew_supervisor_set_child_init_fn` call) and freed exactly once
-    /// at supervisor teardown. `add_child_spec` copies the pointer into the
-    /// internal spec; the thunk only READS it, never frees it.
-    ///
-    /// ABI: a trailing `#[repr(C)]` field; the codegen mirror appends a `ptr`.
-    pub config: *mut c_void,
-    /// Size in bytes of the config buffer at `config`. Carried so the supervisor
-    /// can adopt the buffer with its exact length and the thunk can bounds-check
-    /// config reads if needed. `0` when `config` is null.
-    ///
-    /// ABI: the final trailing `#[repr(C)]` field; the codegen mirror appends an
-    /// `i64` slot. Field-order drift here is wrong-code at the FFI boundary.
-    pub config_size: usize,
-    /// Typed destructor for queued message payloads evicted before dispatch.
-    pub message_drop_fn: Option<mailbox::HewMessageDropFn>,
-    /// The child actor's SYSTEM dispatch entry point
-    /// (`__hew_actor_sys_dispatch_<Actor>`), or `None` when the actor declares
-    /// no `#[on(exit)]` / `#[on(down)]` hook.
-    ///
-    /// Carried IN the spec rather than set post-hoc so EVERY incarnation gets
-    /// it: the initial supervised spawn happens inside `add_child_spec` before
-    /// any setter could run, and each restart re-registers from this field.
-    ///
-    /// ABI: the final trailing `#[repr(C)]` field; the codegen-emitted
-    /// `hew_child_spec_struct_type` mirror appends a matching `ptr` slot.
-    /// Field-order drift here is wrong-code at the FFI boundary.
-    pub sys_dispatch: Option<HewSysDispatchFn>,
-}
 
 /// Child lifecycle event (payload of [`HewSysMsg::ChildStopped`] /
 /// [`HewSysMsg::ChildCrashed`]).
@@ -1333,7 +1220,7 @@ unsafe fn admit_child_event(sup: *mut HewSupervisor, event: ConstructionEvent) -
     }
     // Construction publishes self_actor before its release of constructing.
     // SAFETY: the caller retains the parent and its child-notification target.
-    let target = unsafe { (*sup).self_actor };
+    let target = unsafe { (*sup).self_actor() };
     if target.is_null() {
         return false;
     }
@@ -1367,62 +1254,11 @@ unsafe fn flush_construction_events(sup: *mut HewSupervisor, target: *mut HewAct
     }
 }
 
-// ---------------------------------------------------------------------------
-// Supervisor init function type (for nested supervisor restart)
-// ---------------------------------------------------------------------------
-
-/// Init function pointer type for child supervisors.
-/// Called to create and start a fresh supervisor instance.
-/// Returns a pointer to the new `HewSupervisor`.
-pub type SupervisorInitFn = unsafe extern "C" fn() -> *mut HewSupervisor;
-
-/// Result of a child init thunk: a freshly-produced, independently-owned actor
-/// state wrapper and its size.
-///
-/// `#[repr(C)]`, two-field — the codegen-emitted thunk returns this by value.
-/// `state` is a `malloc`-compatible heap allocation of exactly `size` bytes
-/// whose owned fields (`Vec`/`String` heap) are independent deep clones, NOT
-/// aliases of any template or config field. Ownership transfers to the caller;
-/// `state` is `null` on allocation failure (fail-closed — the thunk could not
-/// produce a fresh state).
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct HewChildInitResult {
-    /// The fresh, owned actor state wrapper (or `null` on OOM).
-    pub state: *mut c_void,
-    /// Size in bytes of `state`.
-    pub size: usize,
-}
-
-/// Per-child init thunk type — the init-closure restart model for ACTOR
-/// children (the analogue of [`SupervisorInitFn`] for child supervisors).
-///
-/// Produces a fresh, independently-owned actor state wrapper for a supervised
-/// child by re-running every init-arg expression (literal const, `config.field`
-/// load, or owned deep-clone) in the supervisor's config context. Called once
-/// at the initial spawn and again on EVERY restart, so each incarnation gets
-/// fresh, unaliased owned values — the structural fix the byte-copy template
-/// could not provide. Returns [`HewChildInitResult`]; `state == null` signals
-/// allocation failure (the restart path then fails closed: backoff, null slot,
-/// no circuit-breaker advance — mirroring the clone-OOM policy).
-///
-/// `config` is a borrow of the supervisor-owned config buffer (or `null` for a
-/// const-only thunk). The thunk only READS it.
-pub type HewChildInitFn = unsafe extern "C" fn(config: *const c_void) -> HewChildInitResult;
-
 /// Specification for a child supervisor so the parent can restart it.
-#[derive(Clone, Copy, Debug)]
-enum SupervisorChildSpawn {
-    Legacy(SupervisorInitFn),
-    Native {
-        spawn: HewNativeChildSpawnFn,
-        config: *const c_void,
-    },
-}
-
 #[derive(Debug)]
 pub(crate) struct SupervisorChildSpec {
-    spawn: SupervisorChildSpawn,
+    spawn: HewNativeChildSpawnFn,
+    config: *const c_void,
     identity: u64,
     restart_policy: c_int,
     /// Nested supervisors carry no separate deadline; their children do.
@@ -1469,7 +1305,6 @@ pub(crate) struct SupervisorRoster {
     /// Wake queued member starts when the supervisor turn releases construction.
     starts: Arc<crate::wake::ReadinessRegistrations>,
     config_buf: *mut c_void,
-    config_size: usize,
     config_drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
     native_code: Option<crate::code_owner::CodeRoot>,
 }
@@ -1548,12 +1383,6 @@ impl SupervisorRoster {
         // caller ends it once the roster is unlocked.
         book.write(slot, role_book::Event::Installed(occupant))
     }
-
-    /// Declare actor role `index` in `book`, with its restart kind and its
-    /// child's `stop:` bound.
-    fn declare_actor(book: &RoleBook, policy: c_int, stop_ns: i64) {
-        book.declare(false, role_state(policy).with_stop_bound(stop_ns));
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1582,6 +1411,9 @@ pub struct HewSupervisor {
     /// Private native construction permits calls through already started roles.
     /// This does not make the supervisor running for lifecycle observations.
     constructing: AtomicBool,
+    /// Whether the body of a nested role made this supervisor, for the parent
+    /// that ran it to adopt.
+    built_in_nested_body: bool,
     /// Wait-free cancellation observation for public/hot read paths. The
     /// restart-timer control mirrors this state under its mutex only for timer
     /// wakeup and raw-borrow exclusion.
@@ -1594,25 +1426,22 @@ pub struct HewSupervisor {
     /// supervisor access is complete; teardown cancels/wakes the control and
     /// waits for every lease to drain before reclaiming this allocation.
     restart_timers: Arc<RestartTimerControl>,
-    self_actor: *mut HewActor,
+    /// Published once, by a start whose children may already be running.
+    self_actor: AtomicPtr<HewActor>,
     /// Owns every mutable roster collection and its related count/config state.
     /// Any raw template read is converted to an owned restart snapshot while
     /// this lock is held; no spec-owned pointer crosses the guard boundary.
     roster: Mutex<SupervisorRoster>,
 
-    /// Parent supervisor (set by `hew_supervisor_add_child_supervisor`).
-    parent: *mut HewSupervisor,
+    /// Parent supervisor, set when it adopts this one.
+    /// Children run, and read it, before the adoption that names it.
+    parent: AtomicPtr<HewSupervisor>,
     /// Index of this supervisor in parent's `child_supervisors` vec.
-    index_in_parent: usize,
+    index_in_parent: AtomicUsize,
     /// Whether the role this supervisor holds in its parent is `temporary`,
     /// recorded when the parent adopts it so that a ruling made while the
     /// parent detaches or tears down the subtree never reads the parent.
     holds_temporary_role: AtomicBool,
-
-    /// Completed restart cycles for Rust test observers and
-    /// `hew_supervisor_get_child_wait`. Native role observers use retained
-    /// wakers and re-check their selected slot after each notification.
-    restart_epoch: (Mutex<u64>, Condvar),
 
     /// The ruling of every role this incarnation owns, shared with its
     /// identity and with the parent role that holds it. Role observers wait on
@@ -1620,12 +1449,43 @@ pub struct HewSupervisor {
     book: Arc<role_book::RoleBook>,
 }
 
-#[cfg(test)]
 impl HewSupervisor {
     pub(crate) fn self_actor(&self) -> *mut HewActor {
-        self.self_actor
+        self.self_actor.load(Ordering::Acquire)
     }
 
+    fn set_self_actor(&self, actor: *mut HewActor) {
+        self.self_actor.store(actor, Ordering::Release);
+    }
+
+    fn parent(&self) -> *mut HewSupervisor {
+        self.parent.load(Ordering::Acquire)
+    }
+
+    fn set_parent(&self, parent: *mut HewSupervisor) {
+        self.parent.store(parent, Ordering::Release);
+    }
+
+    /// The role this supervisor holds in its parent. Read the parent first.
+    fn index_in_parent(&self) -> usize {
+        self.index_in_parent.load(Ordering::Acquire)
+    }
+
+    /// Whether a parent is still to adopt this supervisor, which until then
+    /// looks like a root: a nested role's body is constructing it, or its own actor
+    /// is held for the adoption. Read [`parent`](Self::parent) after this
+    /// says no.
+    fn awaits_adoption(&self) -> bool {
+        // SAFETY: a live supervisor owns its published actor.
+        match unsafe { self.self_actor().as_ref() } {
+            None => self.built_in_nested_body,
+            Some(actor) => {
+                actor.actor_state.load(Ordering::Acquire) == HewActorState::Constructing as i32
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn token(&self) -> crate::lifetime::local_handles::HewLocalPidId {
         self.local_pid_id
     }
@@ -1847,10 +1707,6 @@ mod native_test_hooks {
         std::sync::OnceLock::new();
     static SUPERVISOR_TEARDOWN_HOOK: std::sync::OnceLock<Mutex<SupervisorTestHook>> =
         std::sync::OnceLock::new();
-    static RESTART_SPEC_SNAPSHOT_HOOK: std::sync::OnceLock<Mutex<SupervisorTestHook>> =
-        std::sync::OnceLock::new();
-    static DYNAMIC_CHILD_RESERVED_HOOK: std::sync::OnceLock<Mutex<SupervisorTestHook>> =
-        std::sync::OnceLock::new();
 
     pub(super) struct SupervisorTestHookGuard(
         &'static std::sync::OnceLock<Mutex<SupervisorTestHook>>,
@@ -1889,24 +1745,6 @@ mod native_test_hooks {
         SupervisorTestHookGuard(&SUPERVISOR_TEARDOWN_HOOK)
     }
 
-    pub(super) fn install_restart_spec_snapshot_hook_for_test(
-        hook: Arc<dyn Fn() + Send + Sync>,
-    ) -> SupervisorTestHookGuard {
-        *RESTART_SPEC_SNAPSHOT_HOOK
-            .get_or_init(|| Mutex::new(None))
-            .lock_or_recover() = Some(hook);
-        SupervisorTestHookGuard(&RESTART_SPEC_SNAPSHOT_HOOK)
-    }
-
-    pub(super) fn install_dynamic_child_reserved_hook_for_test(
-        hook: Arc<dyn Fn() + Send + Sync>,
-    ) -> SupervisorTestHookGuard {
-        *DYNAMIC_CHILD_RESERVED_HOOK
-            .get_or_init(|| Mutex::new(None))
-            .lock_or_recover() = Some(hook);
-        SupervisorTestHookGuard(&DYNAMIC_CHILD_RESERVED_HOOK)
-    }
-
     pub(super) fn run_supervisor_access_hook_for_test() {
         if let Some(hook) = SUPERVISOR_ACCESS_HOOK
             .get_or_init(|| Mutex::new(None))
@@ -1929,26 +1767,6 @@ mod native_test_hooks {
 
     pub(super) fn run_supervisor_teardown_hook_for_test() {
         if let Some(hook) = SUPERVISOR_TEARDOWN_HOOK
-            .get_or_init(|| Mutex::new(None))
-            .lock_or_recover()
-            .clone()
-        {
-            hook();
-        }
-    }
-
-    pub(super) fn run_restart_spec_snapshot_hook_for_test() {
-        if let Some(hook) = RESTART_SPEC_SNAPSHOT_HOOK
-            .get_or_init(|| Mutex::new(None))
-            .lock_or_recover()
-            .clone()
-        {
-            hook();
-        }
-    }
-
-    pub(super) fn run_dynamic_child_reserved_hook_for_test() {
-        if let Some(hook) = DYNAMIC_CHILD_RESERVED_HOOK
             .get_or_init(|| Mutex::new(None))
             .lock_or_recover()
             .clone()
@@ -1982,10 +1800,6 @@ mod native_test_hooks {
     #[inline]
     pub(super) fn run_supervisor_teardown_hook_for_test() {}
     #[inline]
-    pub(super) fn run_restart_spec_snapshot_hook_for_test() {}
-    #[inline]
-    pub(super) fn run_dynamic_child_reserved_hook_for_test() {}
-    #[inline]
     pub(super) fn take_fail_next_supervisor_access_close() -> bool {
         false
     }
@@ -1999,13 +1813,11 @@ mod native_test_hooks {
 use native_test_hooks::run_supervisor_access_hook_for_test;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use native_test_hooks::{
-    install_dynamic_child_reserved_hook_for_test, install_restart_spec_snapshot_hook_for_test,
     install_supervisor_access_hook_for_test, install_supervisor_close_hook_for_test,
     install_supervisor_teardown_hook_for_test, SupervisorTestHookGuard, FAIL_DELAYED_RESTART_ARM,
     FAIL_NEXT_SUPERVISOR_ACCESS_CLOSE,
 };
 use native_test_hooks::{
-    run_dynamic_child_reserved_hook_for_test, run_restart_spec_snapshot_hook_for_test,
     run_supervisor_close_hook_for_test, run_supervisor_teardown_hook_for_test,
     should_fail_delayed_restart_arm, take_fail_next_supervisor_access_close,
 };
@@ -2018,7 +1830,7 @@ unsafe fn begin_supervisor_access_close(
     Arc<crate::lifetime::local_handles::SupervisorControl>,
     *const crate::lifetime::local_handles::LocalHandles,
 )> {
-    // SAFETY: callers provide a live allocation created by `hew_supervisor_new`;
+    // SAFETY: callers provide a live supervisor allocation;
     // copy scalars without creating a whole-supervisor reference.
     let (handles, token) = unsafe { ((*sup).handles, (*sup).local_pid_id) };
     // SAFETY: the handle authority outlives every registered supervisor control.
@@ -2049,7 +1861,7 @@ unsafe fn close_supervisor_access(sup: *mut HewSupervisor) -> Option<ClosedSuper
 unsafe fn begin_supervisor_teardown(
     sup: *mut HewSupervisor,
 ) -> Option<crate::lifetime::local_handles::SupervisorTeardownLease> {
-    // SAFETY: callers provide a live allocation created by `hew_supervisor_new`.
+    // SAFETY: callers provide a live supervisor allocation.
     let handles = unsafe { (*sup).handles };
     // SAFETY: cleanup retains this authority until admitted teardown leases drain.
     unsafe { handles.as_ref() }?.begin_supervisor_teardown()
@@ -2059,57 +1871,6 @@ fn finish_supervisor_reclamation(access: &ClosedSupervisorAccess) {
     access.control.finish_terminal();
     // SAFETY: the runtime remains installed while supervisor reclamation runs.
     unsafe { &*access.handles }.remove_supervisor_control(&access.control);
-}
-
-/// Circuit breaker configuration and state for a child.
-#[derive(Debug)]
-struct CircuitBreakerState {
-    /// Circuit breaker state: CLOSED, OPEN, or `HALF_OPEN`.
-    state: c_int,
-    /// Maximum crashes allowed within `window_secs` before opening.
-    max_crashes: u32,
-    /// Time window in seconds for tracking crashes.
-    window_secs: u32,
-    /// Cooldown period in seconds before transitioning from OPEN to `HALF_OPEN`.
-    cooldown_secs: u32,
-    /// Timestamp when circuit was opened (monotonic nanoseconds).
-    opened_at_ns: u64,
-    /// Crash statistics for this child.
-    crash_stats: *mut crate::crash::CrashStats,
-    /// Decision history, bounded by the configured threshold rather than the
-    /// diagnostic crash log's fixed eight entries.
-    crash_times: std::collections::VecDeque<u64>,
-}
-
-impl Default for CircuitBreakerState {
-    fn default() -> Self {
-        Self {
-            state: 0, // HEW_CIRCUIT_BREAKER_CLOSED
-            max_crashes: 0,
-            window_secs: 0,
-            cooldown_secs: 60,
-            opened_at_ns: 0,
-            // SAFETY: crash::hew_crash_stats_new returns valid pointer.
-            crash_stats: unsafe { crate::crash::hew_crash_stats_new() },
-            crash_times: std::collections::VecDeque::new(),
-        }
-    }
-}
-
-impl CircuitBreakerState {
-    fn release_stats(&mut self) {
-        if !self.crash_stats.is_null() {
-            // SAFETY: crash_stats was created by hew_crash_stats_new.
-            unsafe { crate::crash::hew_crash_stats_free(self.crash_stats) };
-            self.crash_stats = ptr::null_mut();
-        }
-    }
-}
-
-impl Drop for CircuitBreakerState {
-    fn drop(&mut self) {
-        self.release_stats();
-    }
 }
 
 /// Per-role restart delay state, shared by actors, sets and nested supervisors.
@@ -2166,70 +1927,35 @@ impl RestartBackoff {
     }
 }
 
-/// Internal owned copy of a child spec.
+/// One actor role's restart facts.
 #[derive(Debug)]
 struct InternalChildSpec {
     /// Monotonic identity for this exact roster entry. A restart snapshots it
-    /// under `roster` and rechecks it before publishing, so a concurrent
-    /// swap-remove cannot redirect a completed spawn into another child's slot.
+    /// under `roster` and rechecks it before publishing, so a slot reused by a
+    /// later set member never receives an earlier member's replacement.
     identity: u64,
-    /// Metadata revision for non-template callback fields. Restarts validate
-    /// it with `identity` so a lifecycle/init setter cannot be lost to a late
-    /// publication from an earlier snapshot.
-    revision: u64,
     /// This supervisor ruled against restarting the role: budget exhausted, a
-    /// `temporary`/`transient` policy decline, a tripped breaker, or an
-    /// on-crash hook answering `Kill`. Mirrors `SupervisorChildSpec::spent` for
-    /// nested roles, and makes an empty slot classify Dead instead of
-    /// Transient. Set only by `mark_child_spec_spent`.
+    /// `temporary`/`transient` policy decline, or a crash hook answering
+    /// `GiveUp`. Mirrors `SupervisorChildSpec::spent` for nested roles, and
+    /// makes an empty slot classify Dead instead of Transient. Set only by
+    /// `mark_child_spec_spent`.
     spent: bool,
     name: *mut c_char,
-    /// Immutable, reference-counted template generation. Restart clones this
-    /// Arc under `roster`, then may call the user/codegen clone callback
-    /// without holding a supervisor lock. A concurrent setter installs a new
-    /// generation, while the old allocation remains alive until every restart
-    /// snapshot releases its lease.
-    state_template: Arc<ChildStateTemplate>,
-    dispatch: Option<HewDispatchFn>,
-    sys_dispatch: Option<HewSysDispatchFn>,
+    /// Crashes of this role so far, reported beside it in supervision dumps.
+    crashes: u32,
     restart_policy: c_int,
     /// Graceful stop deadline in nanoseconds; zero terminates at once and
     /// `-1` has no bound.
     stop_ns: i64,
-    mailbox_capacity: c_int,
-    overflow: c_int,
-    coalesce_match_fn: Option<mailbox::HewCoalesceMatchFn>,
-    coalesce_fallback: c_int,
-    message_drop_fn: Option<mailbox::HewMessageDropFn>,
     backoff: RestartBackoff,
-    /// Circuit breaker state for this child.
-    circuit_breaker: CircuitBreakerState,
-    /// Copied from `HewChildSpec::cycle_capable` and forwarded into
-    /// `HewActorOpts` for every restart.
-    cycle_capable: c_int,
-    /// Codegen-emitted lifecycle wrapper that runs the child actor's `init()` /
-    /// `#[on(start)]` hooks. Copied from `HewChildSpec::lifecycle_fn` at spec
-    /// registration (so the INITIAL supervised spawn fires it inside
-    /// `add_child_spec`), and re-applied by every restart path. `None` means
-    /// the actor has no lifecycle hook and the spawn fires no wrapper.
-    lifecycle_fn: Option<HewLifecycleFn>,
-    /// Per-child init thunk (the init-closure restart model). When `Some`,
-    /// `restart_child_from_spec` calls `init_fn(config)` to PRODUCE a fresh,
-    /// independently-owned actor state on the initial spawn and every restart,
-    /// instead of cloning/byte-copying `init_state`. `init_state`/
-    /// `init_state_size` are left NULL/0 in this mode. Copied from
-    /// `HewChildSpec::init_fn` at spec registration so the initial supervised
-    /// spawn (inside `add_child_spec`) uses the thunk.
-    init_fn: Option<HewChildInitFn>,
-    /// Borrowed pointer to the supervisor's `config_buf`, passed to `init_fn` on
-    /// every call. The supervisor owns the allocation (freed once at teardown);
-    /// this spec never frees it. `null` for a const-only thunk.
+    /// Borrowed from the supervisor, which frees it once at teardown.
     config: *mut c_void,
-    /// The native declared-child incarnation source. When `Some`, the adapter
-    /// re-runs the child's init arguments against `config` and publishes a
-    /// complete actor itself, so this restart path registers no state, no
-    /// dispatch and no lifecycle wrapper of its own.
+    /// Re-runs the child's init arguments against `config` and returns a
+    /// complete actor. Taken when a set member retires.
     native_spawn: Option<HewNativeChildSpawnFn>,
+    /// The declared interface a remote service names, read while no
+    /// incarnation runs.
+    dispatch: Option<HewDispatchFn>,
     /// The declaration owning a live set member, and its restart keys.
     member: Option<usize>,
     replay: Option<Arc<member::MemberConfig>>,
@@ -2247,79 +1973,6 @@ pub type HewNativeChildSpawnFn = unsafe extern "C-unwind" fn(
     *mut crate::coro_state::HewCoroState,
 ) -> *mut c_void;
 
-/// One state-drop descriptor shared by every immutable template generation.
-/// The setter may arrive after the initial generation was constructed; an
-/// atomic function word lets the eventual last allocation owner observe it
-/// without mutating or replacing an Arc generation.
-#[derive(Debug)]
-struct ChildStateDropDescriptor {
-    function: Mutex<Option<unsafe extern "C" fn(*mut c_void)>>,
-}
-
-impl ChildStateDropDescriptor {
-    fn new() -> Self {
-        Self {
-            function: Mutex::new(None),
-        }
-    }
-
-    fn store(&self, function: unsafe extern "C" fn(*mut c_void)) {
-        *self.function.lock_or_recover() = Some(function);
-    }
-
-    fn load(&self) -> Option<unsafe extern "C" fn(*mut c_void)> {
-        *self.function.lock_or_recover()
-    }
-}
-
-/// The allocation retained by one or more immutable template generations.
-#[derive(Debug)]
-struct ChildStateTemplateAllocation {
-    state: *mut c_void,
-    size: usize,
-    /// True only after a clone callback produced this allocation. Legacy
-    /// byte-copy templates deliberately own wrapper bytes but not typed fields.
-    owns_typed_fields: bool,
-    state_drop: Arc<ChildStateDropDescriptor>,
-}
-
-// SAFETY: the allocation is immutable after construction. Clone callbacks
-// receive only a const pointer; destruction occurs after the final Arc lease.
-unsafe impl Send for ChildStateTemplateAllocation {}
-// SAFETY: same immutable-allocation/final-Arc argument as the Send impl above.
-unsafe impl Sync for ChildStateTemplateAllocation {}
-
-impl Drop for ChildStateTemplateAllocation {
-    fn drop(&mut self) {
-        if self.state.is_null() {
-            return;
-        }
-        if self.owns_typed_fields {
-            if let Some(drop_fn) = self.state_drop.load() {
-                // SAFETY: a successful state clone produced an independently
-                // owned allocation for this exact actor-state layout.
-                unsafe { drop_fn(self.state) };
-            }
-        }
-        // SAFETY: every template wrapper is allocated by the sized-block
-        // allocator or a clone callback whose contract requires sized-block
-        // output.
-        unsafe { crate::mem::buf_free(self.state) }; // ALLOCATOR-PAIRING: GlobalAlloc
-        self.state = ptr::null_mut();
-    }
-}
-
-/// Immutable template metadata published atomically under `roster`.
-#[derive(Debug)]
-struct ChildStateTemplate {
-    /// Explicit unsafe caller contract: typed fields are externally owned and
-    /// remain live for every alias, including deferred actor reclamation.
-    /// Without this contract, a drop callback still requires clone/init.
-    borrows_typed_fields: bool,
-    allocation: Arc<ChildStateTemplateAllocation>,
-    clone_fn: Option<actor::HewStateCloneFn>,
-}
-
 impl InternalChildSpec {
     fn release_name(&mut self) {
         if !self.name.is_null() {
@@ -2333,45 +1986,6 @@ impl InternalChildSpec {
 impl Drop for InternalChildSpec {
     fn drop(&mut self) {
         self.release_name();
-    }
-}
-
-impl Default for InternalChildSpec {
-    fn default() -> Self {
-        Self {
-            identity: 0,
-            revision: 1,
-            spent: false,
-            name: ptr::null_mut(),
-            state_template: Arc::new(ChildStateTemplate {
-                borrows_typed_fields: false,
-                allocation: Arc::new(ChildStateTemplateAllocation {
-                    state: ptr::null_mut(),
-                    size: 0,
-                    owns_typed_fields: false,
-                    state_drop: Arc::new(ChildStateDropDescriptor::new()),
-                }),
-                clone_fn: None,
-            }),
-            dispatch: None,
-            sys_dispatch: None,
-            restart_policy: RESTART_PERMANENT,
-            stop_ns: -1,
-            mailbox_capacity: -1,
-            overflow: OVERFLOW_DROP_NEW,
-            coalesce_match_fn: None,
-            coalesce_fallback: OVERFLOW_DROP_NEW,
-            message_drop_fn: None,
-            native_spawn: None,
-            member: None,
-            replay: None,
-            backoff: RestartBackoff::default(),
-            circuit_breaker: CircuitBreakerState::default(),
-            cycle_capable: 0,
-            lifecycle_fn: None,
-            init_fn: None,
-            config: ptr::null_mut(),
-        }
     }
 }
 
@@ -2421,7 +2035,7 @@ fn record_restart(history: &mut restart_history::RestartHistory, max_restarts: u
 /// only to tag emitted supervisor lifecycle events.
 fn supervisor_actor_id(sup: *mut HewSupervisor) -> u64 {
     // SAFETY: callers keep the supervisor live for this scalar read.
-    let self_actor = unsafe { (*sup).self_actor };
+    let self_actor = unsafe { (*sup).self_actor() };
     if self_actor.is_null() {
         0
     } else {
@@ -2448,7 +2062,7 @@ fn supervisor_actor_id(sup: *mut HewSupervisor) -> u64 {
 fn escalate_to_parent(sup: *mut HewSupervisor, record: FaultRecord) -> bool {
     // SAFETY: caller guarantees the child and its non-null parent edge remain
     // live through this synchronous notification; copy only scalar fields.
-    let (parent, index_in_parent) = unsafe { ((*sup).parent, (*sup).index_in_parent) };
+    let (parent, index_in_parent) = unsafe { ((*sup).parent(), (*sup).index_in_parent()) };
     let Ok(supervisor_index) = u32::try_from(index_in_parent) else {
         eprintln!(
             "[supervisor] refusing to escalate: child-supervisor index {index_in_parent} exceeds u32"
@@ -2485,140 +2099,6 @@ fn escalate_to_parent(sup: *mut HewSupervisor, record: FaultRecord) -> bool {
     accepted
 }
 
-/// Check if circuit breaker allows restart for a child.
-#[expect(
-    clippy::match_same_arms,
-    reason = "CLOSED and HALF_OPEN have same logic but different semantic meaning"
-)]
-fn circuit_breaker_should_restart(spec: &mut InternalChildSpec, sup_actor_id: u64) -> bool {
-    // If circuit breaker is not configured (max_crashes == 0), always allow restart
-    if spec.circuit_breaker.max_crashes == 0 {
-        return true;
-    }
-
-    let now_ns = monotonic_time_ns();
-
-    match spec.circuit_breaker.state {
-        0 => {
-            // HEW_CIRCUIT_BREAKER_CLOSED
-            // Always allow restart when closed
-            true
-        }
-        1 => {
-            // HEW_CIRCUIT_BREAKER_OPEN
-            let cooldown_ns =
-                u64::from(spec.circuit_breaker.cooldown_secs).wrapping_mul(1_000_000_000);
-            if now_ns.wrapping_sub(spec.circuit_breaker.opened_at_ns) >= cooldown_ns {
-                // Transition to half-open for probe restart
-                spec.circuit_breaker.state = 2; // HEW_CIRCUIT_BREAKER_HALF_OPEN
-                                                // Observability (AFTER the OPEN → HALF_OPEN transition).
-                crate::tracing::record_supervisor_event(
-                    sup_actor_id,
-                    crate::tracing::SPAN_SUPERVISOR_CIRCUIT_HALF_OPEN,
-                    0,
-                );
-                true
-            } else {
-                false
-            }
-        }
-        2 => {
-            // HEW_CIRCUIT_BREAKER_HALF_OPEN
-            // Allow one probe restart
-            true
-        }
-        _ => false,
-    }
-}
-
-/// Update circuit breaker state after a crash.
-fn circuit_breaker_record_crash(spec: &mut InternalChildSpec, signal: i32, sup_actor_id: u64) {
-    let now_ns = monotonic_time_ns();
-    circuit_breaker_record_crash_at(&mut spec.circuit_breaker, signal, sup_actor_id, now_ns);
-}
-
-fn circuit_breaker_record_crash_at(
-    breaker: &mut CircuitBreakerState,
-    signal: i32,
-    sup_actor_id: u64,
-    now_ns: u64,
-) {
-    // Record crash in statistics
-    if !breaker.crash_stats.is_null() {
-        // SAFETY: crash_stats was created by hew_crash_stats_new.
-        unsafe {
-            crate::crash::hew_crash_stats_record(breaker.crash_stats, signal, now_ns);
-        }
-    }
-
-    if breaker.max_crashes == 0 {
-        return;
-    }
-
-    let threshold = usize::try_from(breaker.max_crashes).unwrap_or(usize::MAX);
-    let window_ns = u64::from(breaker.window_secs) * 1_000_000_000;
-    while breaker
-        .crash_times
-        .front()
-        .is_some_and(|stamp| now_ns.wrapping_sub(*stamp) > window_ns)
-        || breaker.crash_times.len() >= threshold
-    {
-        breaker.crash_times.pop_front();
-    }
-    breaker.crash_times.push_back(now_ns);
-
-    match breaker.state {
-        0 => {
-            // HEW_CIRCUIT_BREAKER_CLOSED
-            let recent_count = breaker.crash_times.len();
-            if recent_count >= threshold {
-                breaker.state = 1; // HEW_CIRCUIT_BREAKER_OPEN
-                breaker.opened_at_ns = now_ns;
-                // Observability (AFTER the CLOSED → OPEN transition).
-                crate::tracing::record_supervisor_event(
-                    sup_actor_id,
-                    crate::tracing::SPAN_SUPERVISOR_CIRCUIT_OPEN,
-                    i32::try_from(recent_count).unwrap_or(i32::MAX),
-                );
-            }
-        }
-        2 => {
-            // HEW_CIRCUIT_BREAKER_HALF_OPEN
-            // Probe restart failed, go back to open
-            breaker.state = 1; // HEW_CIRCUIT_BREAKER_OPEN
-            breaker.opened_at_ns = now_ns;
-            // Observability (AFTER the HALF_OPEN → OPEN transition).
-            crate::tracing::record_supervisor_event(
-                sup_actor_id,
-                crate::tracing::SPAN_SUPERVISOR_CIRCUIT_OPEN,
-                0,
-            );
-        }
-        _ => {
-            // Already open, no state change needed
-        }
-    }
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "../../../proofs/runtime_protocols/src/circuit_breaker_properties.rs"]
-mod failure_properties;
-
-/// Update circuit breaker state after a successful restart.
-fn circuit_breaker_record_success(spec: &mut InternalChildSpec, sup_actor_id: u64) {
-    if spec.circuit_breaker.state == 2 {
-        // HEW_CIRCUIT_BREAKER_HALF_OPEN
-        // Probe restart succeeded, close the circuit
-        spec.circuit_breaker.state = 0; // HEW_CIRCUIT_BREAKER_CLOSED
-                                        // Observability (AFTER the HALF_OPEN → CLOSED transition).
-        crate::tracing::record_supervisor_event(
-            sup_actor_id,
-            crate::tracing::SPAN_SUPERVISOR_CIRCUIT_CLOSE,
-            0,
-        );
-    }
-}
-
 /// Check if enough time has passed for a delayed restart.
 fn restart_delay_allows_restart(spec: &InternalChildSpec) -> bool {
     if spec.backoff.next_restart_time_ns == 0 {
@@ -2644,7 +2124,7 @@ struct RestartWheelTimer {
 fn send_delayed_restart(sup: *mut HewSupervisor, child_identity: u64, arming: u64) -> bool {
     // SAFETY: the caller's supervisor pin keeps `sup` live.
     unsafe {
-        let self_actor = (*sup).self_actor;
+        let self_actor = (*sup).self_actor();
         if (*sup).cancelled.load(Ordering::Acquire)
             || (*sup).running.load(Ordering::Acquire) == 0
             || self_actor.is_null()
@@ -2774,27 +2254,9 @@ fn schedule_delayed_restart(
     )
 }
 
-/// Publish a completed restart after the new child is stored in its slot.
-fn notify_restart(sup: *mut HewSupervisor) {
-    {
-        // SAFETY: callers keep `sup` live through this inline-field access.
-        let (lock, cv) = unsafe { &(*sup).restart_epoch };
-        let mut count = lock.lock_or_recover();
-        *count += 1;
-        cv.notify_all();
-    }
-    // SAFETY: callers keep the supervisor live through the notification.
-    unsafe { &(*sup).book }.wake();
-}
-
-/// Wake observers when a role becomes terminal without a completed restart.
+/// Wake whatever waits on this supervisor's roles: a role was refilled, or
+/// will stay empty.
 fn wake_restart_waiters(sup: *mut HewSupervisor) {
-    {
-        // SAFETY: callers keep `sup` live through this inline-field access.
-        let (lock, cv) = unsafe { &(*sup).restart_epoch };
-        let _epoch = lock.lock_or_recover();
-        cv.notify_all();
-    }
     // SAFETY: callers keep the supervisor live through the notification.
     unsafe { &(*sup).book }.wake();
 }
@@ -3116,7 +2578,7 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
     // this stopping supervisor can no longer rule on, a pending restart's
     // among them, joins the escalation.
     // SAFETY: callers keep the allocation live for these scalar reads.
-    if unsafe { !(*sup).parent.is_null() } {
+    if unsafe { !(*sup).parent().is_null() } {
         // SAFETY: as above.
         crate::exit_status::hand_over_subtree(unsafe { (*sup).local_pid_id }, record);
     }
@@ -3131,9 +2593,9 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
     publish_supervisor_cancellation(sup);
     // SAFETY: callers keep the allocation live through these field operations.
     unsafe { (*sup).running.store(0, Ordering::Release) };
-    notify_restart(sup);
+    wake_restart_waiters(sup);
     // SAFETY: callers keep the supervisor allocation live through escalation.
-    if unsafe { (*sup).parent.is_null() } {
+    if unsafe { (*sup).parent().is_null() } {
         // A supervisor detached from a `temporary` role is stopped by the
         // parent that detached it, and its give-up was declared: it neither
         // stops itself nor fails the program.
@@ -3198,8 +2660,9 @@ pub(super) unsafe fn adopt_nested_edge(
         (*child)
             .holds_temporary_role
             .store(temporary, Ordering::Release);
-        (*child).parent = parent;
-        (*child).index_in_parent = index;
+        // The index is in place before the parent that gives it a meaning.
+        (*child).index_in_parent.store(index, Ordering::Release);
+        (*child).set_parent(parent);
     }
 }
 
@@ -3256,11 +2719,12 @@ mod temporary_role_order_tests;
 pub(crate) use role_book::{Event, Occupant, RoleBook, RoleView, Slot, TreeEnd};
 pub(crate) mod roots;
 mod teardown;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod test_tree;
 
 pub use child::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use crash::free_supervisor_resources;
-pub use crash::hew_supervisor_handle_crash;
 pub use declaration::*;
 pub use lifecycle::*;
 pub use member::*;

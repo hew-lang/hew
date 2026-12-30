@@ -2635,11 +2635,10 @@ mod tests {
             local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
             sys_dispatch: None,
             state_drop_consumed: AtomicBool::new(false),
-            state_drop_borrowed: AtomicBool::new(false),
             parked_ask_channel: AtomicPtr::new(std::ptr::null_mut()),
             checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
             #[cfg(not(target_arch = "wasm32"))]
-            pending_external_trap_code: AtomicI32::new(0),
+            external_trap: crate::actor::ExternalTrap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),

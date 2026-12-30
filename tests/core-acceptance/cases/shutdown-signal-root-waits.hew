@@ -1,5 +1,6 @@
-// After a default termination request, main keeps waiting on the handles it
-// already holds, while new root work and actor calls are refused.
+// After a default termination request, a main that waits for the shutdown
+// keeps waiting on the handles it holds and can start the work it finishes
+// with: actor calls, processes and connections.
 import std.io;
 
 import std.net;
@@ -22,8 +23,7 @@ fn main() {
     let child = process.start(process.command("sh", ["-c", "exit 3"])).expect("start");
     let _ = process.run(f"kill -TERM {os.pid()}").expect("kill");
     os.wait_for_shutdown();
-    assert(counter.bump().is_err());
-    println("call refused");
+    println(f"bumped {counter.bump().expect("bump after Close")}");
     client.send("late".to_bytes()).expect("send on an open connection");
     match conn.recv() {
         .Ok(.Some(data)) => println(f"recv {data.len()} bytes"),

@@ -33,8 +33,33 @@ pub(crate) struct NativeActor {
     terminal_notice: InlineMutex<Option<crate::actor::TerminalNotification>>,
     /// The fault that ended the incarnation's turns.
     fault: InlineMutex<Option<crate::fault::HewFault>>,
+    /// Callers refused by the budget, answered once the crash is published.
+    refused: InlineMutex<RefusedCallers>,
     /// Why a supervisor stops this incarnation, recorded before it asks.
     stop_origin: std::sync::OnceLock<crate::supervisor::StopOrigin>,
+}
+
+/// The reply references of callers whose request exceeded the actor's budget.
+/// They must not hear of the crash before its supervisor does.
+#[derive(Debug, Default)]
+struct RefusedCallers {
+    /// The crash is published: a later caller is answered at once.
+    published: bool,
+    waiting: Vec<*mut crate::reply_channel::HewReplyChannel>,
+}
+
+// SAFETY: each entry is a sender's reference to a reply channel, which any
+// thread may publish on; the list owns it until it does.
+unsafe impl Send for RefusedCallers {}
+
+impl Drop for RefusedCallers {
+    fn drop(&mut self) {
+        // An actor freed before it could publish the crash still owes these.
+        for reply in self.waiting.drain(..) {
+            // SAFETY: the list owned this sender reference.
+            unsafe { crate::reply_channel::publish_crash_fallback_with_failure(reply, None) };
+        }
+    }
 }
 
 impl NativeActor {
@@ -65,6 +90,14 @@ impl NativeActor {
         }
     }
 
+    /// Whether a construction runs that nothing has cancelled yet.
+    pub(crate) fn is_constructing(&self) -> bool {
+        self.construction
+            .lock()
+            .as_ref()
+            .is_some_and(|wake| !wake.is_requested())
+    }
+
     pub(crate) fn crash_action(&self) -> Option<i32> {
         self.crash
             .filter(|_| self.completion.phase.load(Ordering::Acquire) >= 2)
@@ -79,26 +112,71 @@ impl NativeActor {
         );
     }
 
+    /// Answer a caller whose request exceeded this actor's budget with the
+    /// crash, once that is published.
+    ///
+    /// # Safety
+    ///
+    /// The caller owns `reply`, a live sender reference, and transfers it.
+    pub(crate) unsafe fn answer_refused(&self, reply: *mut crate::reply_channel::HewReplyChannel) {
+        {
+            let mut refused = self.refused.lock();
+            if !refused.published {
+                refused.waiting.push(reply);
+                return;
+            }
+        }
+        // SAFETY: forwarded from this function's contract.
+        unsafe {
+            crate::reply_channel::publish_crash_fallback_with_failure(reply, self.fault_snapshot());
+        }
+    }
+
+    /// Whether a refused caller still waits for the crash.
+    pub(crate) fn has_refused(&self) -> bool {
+        !self.refused.lock().waiting.is_empty()
+    }
+
+    /// Answer every refused caller, now and from now on. The crash's ruling
+    /// must be published first, unless this actor will never publish it.
+    /// Returns whether a caller was waiting.
+    pub(crate) fn tell_refused(&self) -> bool {
+        let waiting = {
+            let mut refused = self.refused.lock();
+            refused.published = true;
+            std::mem::take(&mut refused.waiting)
+        };
+        let told = !waiting.is_empty();
+        for reply in waiting {
+            // SAFETY: the list owned this sender reference.
+            unsafe {
+                crate::reply_channel::publish_crash_fallback_with_failure(
+                    reply,
+                    self.fault_snapshot(),
+                );
+            }
+        }
+        told
+    }
+
     /// Claim one external trap and retain its diagnostic before any waiter
     /// can observe it. The same lock serializes competing requests with the
     /// actor's checked-fault owner.
     pub(crate) fn claim_external_trap(
         &self,
-        pending: &AtomicI32,
+        pending: &crate::actor::ExternalTrap,
         code: i32,
         actor_id: u64,
         spawn_serial: u64,
         dispatch: usize,
-    ) -> bool {
+    ) -> crate::actor::TrapRequest {
         let mut retained = self.fault.lock();
         // Read before publishing the request. A draining turn can leave the
         // handler as soon as it observes the pending code.
         let stage = self.turn.delivery.get();
-        if pending
-            .compare_exchange(0, code, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return false;
+        let request = pending.request(code);
+        if request != crate::actor::TrapRequest::Accepted {
+            return request;
         }
         if code > 0 && retained.is_none() {
             let fault =
@@ -108,7 +186,7 @@ impl NativeActor {
             fault.raise();
             *retained = Some(fault);
         }
-        true
+        request
     }
 
     /// Share the originating request only with a checked cancellation of
@@ -918,7 +996,7 @@ mod tests {
     #[test]
     fn competing_external_traps_publish_one_shared_failure() {
         let native = Arc::new(NativeActor::default());
-        let pending = Arc::new(AtomicI32::new(0));
+        let pending = Arc::new(crate::actor::ExternalTrap::new());
         let ready = Arc::new(std::sync::Barrier::new(3));
         let threads: Vec<_> = [200, 212]
             .into_iter()
@@ -936,13 +1014,15 @@ mod tests {
         let winners: Vec<_> = threads
             .into_iter()
             .map(|thread| thread.join().unwrap())
-            .filter_map(|(code, won)| won.then_some(code))
+            .filter_map(|(code, came)| {
+                (came == crate::actor::TrapRequest::Accepted).then_some(code)
+            })
             .collect();
         assert_eq!(winners.len(), 1);
         let first = native.fault_snapshot().expect("failure snapshot");
         let second = native.fault_snapshot().expect("same failure snapshot");
         assert_eq!(first.code, winners[0]);
-        assert_eq!(pending.load(Ordering::Acquire), winners[0]);
+        assert_eq!(pending.code(), Some(winners[0]));
         assert!(Arc::ptr_eq(&first, &second));
     }
 

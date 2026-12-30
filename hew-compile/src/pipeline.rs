@@ -539,7 +539,7 @@ pub fn run_source_frontend(
 /// imports using its genuine source root and forks mutable semantic state from
 /// a dependency-only checkpoint when independence is proved. Uncertain root
 /// shapes use the ordinary full frontend. Use a separate batch for proposed
-/// source text; no cache or inference state survives this object's lifetime.
+/// source text. A fork can retain sealed dependencies but never root facts.
 #[derive(Debug)]
 pub struct SourceAnalysisBatch {
     options: FrontendOptions,
@@ -552,6 +552,20 @@ impl SourceAnalysisBatch {
         Self {
             options,
             dependencies: hew_types::check::DependencyAnalysisCache::default(),
+        }
+    }
+
+    /// Check another overlay under the same configuration. Only immutable
+    /// dependency seeds can match, after fresh resolution and source admission.
+    /// Rename proofs always require the strict parser.
+    #[must_use]
+    pub fn for_edits(&self, documents: crate::SourceSet) -> Self {
+        let mut options = self.options.clone();
+        options.documents = documents;
+        options.check_recovered_parse = false;
+        Self {
+            options,
+            dependencies: self.dependencies.fork(),
         }
     }
 

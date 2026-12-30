@@ -1978,36 +1978,49 @@ fn count_len_zero(diags: &[TypeError]) -> usize {
 }
 
 #[test]
-fn len_zero_flags_eq_zero_as_is_empty() {
-    let (errors, warnings) = parse_and_check("fn f(xs: Vec<i64>) -> bool { xs.len() == 0 }");
-    assert!(
-        errors.is_empty(),
-        "fixture should type-check, got: {errors:?}"
-    );
-    let hit = warnings
-        .iter()
-        .find(|w| w.kind == TypeErrorKind::Lint(LintId::LenZeroComparison))
-        .expect("expected a len_zero_comparison warning");
-    assert_eq!(hit.kind.as_kind_str(), "len_zero_comparison");
-    assert!(
-        hit.suggestions.iter().any(|s| s.contains("xs.is_empty()")),
-        "suggestions: {:?}",
-        hit.suggestions
-    );
+fn len_zero_offers_edits_for_both_operand_orders_and_polarities() {
+    for (expression, replacement) in [
+        ("xs.len() == 0", "xs.is_empty()"),
+        ("0 != xs.len()", "!xs.is_empty()"),
+        ("xs.len() > 0", "!xs.is_empty()"),
+        ("1 <= (xs.len())", "!xs.is_empty()"),
+        ("0 >= xs.len()", "xs.is_empty()"),
+        ("(xs).len() < 1", "(xs).is_empty()"),
+    ] {
+        let source = format!("pub fn f(xs: Vec<i64>) -> bool {{ {expression} }}");
+        let output = check_with_lint_level(&source, LintId::LenZeroComparison, LintLevel::Deny);
+        let [error] = output.errors.as_slice() else {
+            panic!("{expression}: {:?}", output.errors);
+        };
+        assert_eq!(error.kind.as_kind_str(), "len_zero_comparison");
+        let [fix] = error.fixes.as_slice() else {
+            panic!("{error:?}")
+        };
+        assert_eq!(
+            fix.applicability,
+            hew_parser::diagnostic::Applicability::MachineApplicable
+        );
+        let mut fixed = source.clone();
+        for edit in fix.edits.iter().rev() {
+            fixed.replace_range(edit.span.start..edit.span.end, &edit.new_text);
+        }
+        assert_eq!(fixed, source.replace(expression, replacement));
+        let (errors, warnings) = parse_and_check(&fixed);
+        assert!(
+            errors.is_empty() && warnings.is_empty(),
+            "{fixed}: {errors:?} {warnings:?}"
+        );
+    }
 }
 
 #[test]
-fn len_zero_flags_gt_zero_as_not_empty() {
-    let (_, warnings) = parse_and_check("fn f(xs: Vec<i64>) -> bool { xs.len() > 0 }");
-    let hit = warnings
-        .iter()
-        .find(|w| w.kind == TypeErrorKind::Lint(LintId::LenZeroComparison))
-        .expect("len() > 0 should fire");
-    assert!(
-        hit.suggestions.iter().any(|s| s.contains("!xs.is_empty()")),
-        "suggestions: {:?}",
-        hit.suggestions
-    );
+fn len_zero_keeps_comments_outside_the_call() {
+    for expression in ["xs.len() /* count */ > 0", "1 <= // threshold\n xs.len()"] {
+        let source = format!("pub fn f(xs: Vec<i64>) -> bool {{ {expression} }}");
+        let output = check_with_lint_level(&source, LintId::LenZeroComparison, LintLevel::Warn);
+        assert_eq!(count_len_zero(&output.warnings), 1);
+        assert!(output.warnings[0].fixes.is_empty());
+    }
 }
 
 #[test]
@@ -2104,25 +2117,6 @@ fn len_zero_suppressed_by_directive() {
         0,
         "a directive above the comparison must suppress, warnings: {:?}",
         out.warnings
-    );
-}
-
-#[test]
-fn len_zero_hashmap_len_not_flagged() {
-    // FP regression: HashMap has no `is_empty()` method in the dispatch
-    // registry (HashMapMethod has no IsEmpty variant), so the suggested
-    // `m.is_empty()` rewrite would fail at MIR lowering.  The lint must
-    // not fire on HashMap receivers.
-    let (errors, warnings) =
-        parse_and_check("fn f(m: HashMap<string, i64>) -> bool { m.len() == 0 }");
-    assert!(
-        errors.is_empty(),
-        "fixture should type-check cleanly, got: {errors:?}"
-    );
-    assert_eq!(
-        count_len_zero(&warnings),
-        0,
-        "HashMap has no is_empty() — lint must not fire, warnings: {warnings:?}"
     );
 }
 

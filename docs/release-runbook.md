@@ -197,6 +197,10 @@ The optional `deferrals` dispatch input accepts JSON notes, for example:
 }
 ```
 
+For a final X.Y.0, `scripts/check-release-qualification.py` refuses unless the
+gate's macOS, Windows and FreeBSD jobs all passed; for candidates and patch
+releases it prints their results for this assessment.
+
 Notes are informational and do not change product requirements. Use qualification
 evidence to assess impact; a generic packaging failure does not establish a major
 compiler/runtime regression. Known major build/run regressions still block a
@@ -276,7 +280,7 @@ exact candidate commit. Preserve a completed check's evidence while its inputs r
       selected or required job has executed and passed (see [Known gaps](#known-gaps-tracked))
 - [ ] The Miri gap has been assessed where changed unsafe contracts need that
       evidence; retain applicable prior decisions otherwise
-- [ ] FreeBSD nightly is green or has a known-issue note (check [Actions → FreeBSD CI](https://github.com/hew-lang/hew/actions/workflows/freebsd.yml))
+- [ ] The latest weekly FreeBSD run is green or has a known-issue note (check [Actions → FreeBSD CI](https://github.com/hew-lang/hew/actions/workflows/freebsd.yml))
 - [ ] `make changes` has moved every entry out of `changes/`
 - [ ] CHANGELOG.md has either a populated `[Unreleased]` section or the dated
       `[X.Y.Z]` section for the intended release
@@ -315,11 +319,22 @@ minor and the release finishes on its own branch.
    The pre-push check compares a branch with its open pull request's base,
    or before there is one, with the fix or release branch it was built on,
    so a fix checks only the commits its pull request adds.
-4. Bring the fixes back to `main` with a pull request from `vX.Y.Z-fixes`,
-   merged with a merge commit, never squashed, whenever it is convenient and
-   once more at the final. Nothing comes from `main` into the branch, except a
-   named fix taken by cherry-pick. `main` itself only has to be green when a
-   release is cut from it.
+4. Bring the fixes and release records back to `main` by cherry-pick. Don't
+   merge `vX.Y.Z-fixes` into `main`. Nothing comes from `main` into the branch,
+   except a named fix taken by cherry-pick. `main` itself only has to be green
+   when a release is cut from it.
+   - Send each fix to `main` as its own pull request, or pick the fix-branch
+     commit with `git cherry-pick -x`. Skip commits that came from `main` or
+     are already on it. Merge a pull request of picks with a merge commit, not
+     a squash, so that each pick keeps its record.
+   - From the release branch, take only the `CHANGELOG.md`, `BREAKING.md`,
+     release notes and runbook changes. Never take the version bump, so don't
+     pick a release commit whole.
+   - Replace `main`'s `X.Y.Z` sections in `CHANGELOG.md` (its candidates'
+     included) and `BREAKING.md` with the branch's, then check for duplicates.
+     Leave `main`'s `[Unreleased]` and `## Unreleased` entries in place.
+   - In the same commit, delete the `changes/` fragments those entries came
+     from, so the next release doesn't list them again.
 5. Nightlies on `main` no longer cover the candidate. Before each cut, run
    the ones that repeat the gate's platforms on the fixes branch, and cut once
    they pass:
@@ -331,8 +346,8 @@ minor and the release finishes on its own branch.
 
    Don't run those two on the release commit. They would compete with the gate
    for GitHub's five macOS machines, and the gate repeats their suites there.
-   Only Clippy on macOS and Windows, the lexer and parser unit tests, and the
-   macOS leak checks run in the nightly alone. Run the others, which need only
+   Only Clippy on macOS and Windows and the macOS leak checks run in the
+   nightly alone. Run the others, which need only
    Linux machines, on the release commit:
 
    ```bash
@@ -486,10 +501,20 @@ checks the release identity and `make release-checks`, then runs:
 Linux aarch64, macOS and Windows run `native-suites.yml`: one job builds the
 compiler, another the test programs, and every partition runs those files.
 FreeBSD x86-64 runs the partitions of `freebsd-suites.yml`, the same ones the
-nightly FreeBSD workflow runs, each in its own guest. Every partition of a
+weekly FreeBSD workflow runs, each in its own guest. Every partition of a
 platform must pass. The suites use the compiler that `ci.yml` uses, optimized
 with its debug assertions and overflow checks kept
 (`.github/ci-compiler.toml`); the dry run's tests use the compiler that ships.
+
+Every WebAssembly acceptance case runs in `ci.yml`, which the qualification
+requires. The other platforms run the cases that read host files and a sample
+of the rest, since a module's behaviour does not depend on the host that built
+it.
+
+The lexer, parser, HIR, SIR and MIR tests, the type checker's tests except its
+file lookups, and the diagnostic determinism check also run only in `ci.yml`
+(`NEXTEST_SKIP_PORTABLE` in the Makefile): that code does not touch the host.
+The other platforms still run it, in every program they compile.
 
 Ordinary toolchains carry `hew`, with language-server and Observe entry points at
 `hew lsp` and `hew observe`. Every archive with a shared runtime, so all but
@@ -680,15 +705,17 @@ release blocker.
 
 ## Phase 5 — Candidate tag and publication order
 
-Tag the qualified release-branch commit after its release PR merges into
-`main`. Use a merge commit so that the candidate and its tag are reachable
-from `main` and `git describe` resolves for later commits. Main can continue
+Tag the qualified release-branch commit after its release PR merges into its
+base: `main`, or `vX.Y.Z-fixes` for a release cut from a
+[fix branch](#fix-branches-main-stays-open-during-a-release). Use a merge commit
+so that the candidate and its tag are reachable from the base and
+`git describe` resolves for later commits there. Main can continue
 receiving changes while the candidate is qualified; the published source stays
 the exact source that passed the release gate and dry run.
 
 Restore `release_sha` from the recorded, fully qualified candidate if using a
 new shell, then check out that commit. Run these guards from its clean checkout
-after the merge; they use only `main`, so the release branch may be deleted:
+after the merge; they use only the base, so the release branch may be deleted:
 
 ```bash
 set -euo pipefail
@@ -697,8 +724,9 @@ set -euo pipefail
 test "$(git status --porcelain)" = ""
 test "$(git rev-parse HEAD)" = "$release_sha"
 release_tag="$(scripts/release-identity.sh)"
-git fetch origin main
-git merge-base --is-ancestor "$release_sha" origin/main
+release_base=main # vX.Y.Z-fixes for a release cut from a fix branch
+git fetch origin "$release_base"
+git merge-base --is-ancestor "$release_sha" "origin/$release_base"
 ```
 
 1. Confirm the recorded candidate satisfies the platform policy and required
@@ -711,8 +739,9 @@ git merge-base --is-ancestor "$release_sha" origin/main
    dependencies, an executed ASan step and assembled release assets. For
    Linux x86-64 it requires a complete CI run: a push of that commit with
    every job successful, none skipped, and no Linux row in
-   `tests/expected-failures.tsv`. It prints the secondary platform results
-   for the assessment in step 1. Its last line is `qualified`, or
+   `tests/expected-failures.tsv`. For a final X.Y.0 it also requires
+   every other platform; otherwise it prints their results for the
+   assessment in step 1. Its last line is `qualified`, or
    `not qualified:` and what is missing, whatever the other platforms are
    still running.
 
@@ -842,10 +871,11 @@ cause keyword-highlighting gaps that are invisible from this repo's CI.
 | Full release DAG dry run              | release.yml on `release/**` pushes                                      | Yes for release branches                                  |
 | macOS build + tests                   | release-gate.yml + nightly-macos-windows.yml                            | Platform policy                                           |
 | Windows build + tests                 | release-gate.yml + nightly-macos-windows.yml                            | Platform policy                                           |
-| FreeBSD x86_64 build + tests          | release-gate.yml, freebsd.yml (nightly)                                 | Platform policy                                           |
+| FreeBSD x86_64 build + tests          | release-gate.yml, freebsd.yml (weekly)                                  | Platform policy                                           |
 | FreeBSD aarch64 compiler + smoke      | release-gate.yml                                                        | Platform policy                                           |
 | Rust runtime ASan (`make asan`)       | release-gate.yml (`gate-sanitizers`) + nightly-sanitizers.yml           | Select for affected contracts; an executed gate must pass |
 | Generated-code/runtime ASan/LSan      | nightly-sanitizers.yml (`core-safety`, three partitions)                | Blocks nightly result; review when relevant               |
+| Races and lock order in programs      | nightly-sanitizers.yml (`core-races`, four partitions)                  | Blocks nightly result; review when relevant               |
 | Host and extern-byte safety           | nightly-sanitizers.yml (`test-host-safety`, `test-extern-bytes-safety`) | Blocks nightly result; review when relevant               |
 | Bounded parser fuzz smoke             | nightly-sanitizers.yml (`make fuzz-smoke`)                              | Blocks nightly result; review when relevant               |
 | Minimal runtime, link-race & lowering | nightly-extras.yml (daily / manual dispatch)                            | Blocks nightly result; dispatch before same-day cut       |
@@ -871,9 +901,11 @@ waiver parser.
 
 The current [nightly sanitizer workflow](../.github/workflows/nightly-sanitizers.yml)
 executes `make asan`, `make tsan` over the runtime's unit and integration
-tests with every feature, the partitions of `make core-safety`, the
+tests with every feature, the partitions of `make core-safety`, those of
+`make core-races` with a check of the lock order over all of them, the
 `make test-host-safety` and `make test-extern-bytes-safety` integrations, and
-`make fuzz-smoke`. Every job blocks the nightly result. When that evidence is
+`make fuzz-smoke`. One job builds the compiler and the instrumented runtime for
+the compiled-program suites, which run those files. Every job blocks the nightly result. When that evidence is
 relevant, record the reviewed run's revision and job outcomes; a successful
 run is evidence only for that revision and scope.
 

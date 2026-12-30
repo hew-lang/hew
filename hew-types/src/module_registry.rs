@@ -61,6 +61,14 @@ struct ProgramModuleState {
     drop_funcs: HashMap<String, String>,
 }
 
+/// Source ownership within one check. A package anchor does not establish a
+/// std module identity. The latter also requires the resolver's source proof.
+#[derive(Debug, Clone, Default)]
+struct SourceOwner {
+    std_module: Option<ModulePath>,
+    package: Option<ModuleAnchor>,
+}
+
 /// On-demand module loader with a persistent parse cache and per-program state.
 ///
 /// Replaces the baked-in `stdlib_generated.rs` tables. Discovers modules
@@ -69,6 +77,7 @@ struct ProgramModuleState {
 pub struct ModuleRegistry {
     input_provider: Option<Arc<dyn crate::compile_time::InputProvider>>,
     cache: ModuleParseCache,
+    source_owners: HashMap<PathBuf, SourceOwner>,
     configured: ProgramModuleState,
     active: ProgramModuleState,
     /// Ordered standard-library roots for module resolution, as the
@@ -699,8 +708,11 @@ impl ModuleRegistry {
                 && state.drop_types.is_empty()
                 && state.drop_funcs.is_empty()
         };
-        (self.cache.modules.is_empty() && empty(&self.configured) && empty(&self.active))
-            .then(|| self.search_paths.clone())
+        (self.cache.modules.is_empty()
+            && self.source_owners.is_empty()
+            && empty(&self.configured)
+            && empty(&self.active))
+        .then(|| self.search_paths.clone())
     }
     fn module_info_declares_nominal(info: &ModuleInfo, leaf: &str) -> bool {
         info.source_items.iter().any(|(item, _)| match item {
@@ -851,6 +863,7 @@ impl ModuleRegistry {
         Self {
             input_provider: None,
             cache: ModuleParseCache::default(),
+            source_owners: HashMap::new(),
             configured: ProgramModuleState::default(),
             active: ProgramModuleState::default(),
             search_paths,
@@ -860,6 +873,7 @@ impl ModuleRegistry {
     pub fn set_input_provider(&mut self, provider: Arc<dyn crate::compile_time::InputProvider>) {
         self.input_provider = Some(provider);
         self.cache.modules.clear();
+        self.source_owners.clear();
     }
 
     /// Retain parsed module data while discarding every resolution surface from
@@ -870,6 +884,7 @@ impl ModuleRegistry {
             cache,
             configured,
             active: _,
+            source_owners: _,
             search_paths,
         } = self;
         let active = configured.clone();
@@ -878,6 +893,7 @@ impl ModuleRegistry {
             cache,
             configured,
             active,
+            source_owners: HashMap::new(),
             search_paths,
         }
     }
@@ -907,11 +923,57 @@ impl ModuleRegistry {
         }
     }
 
+    /// Resolve each graph source once, before minting module identities.
+    pub(crate) fn admit_module_sources(&mut self, paths: &[PathBuf]) {
+        for path in paths {
+            if let Some(owner) = self.stdlib_owner(path) {
+                self.source_owners
+                    .entry(path.clone())
+                    .or_default()
+                    .std_module = Some(owner);
+            }
+        }
+    }
+
     pub(crate) fn stdlib_owner(&self, path: &std::path::Path) -> Option<ModulePath> {
-        stdlib_owner(path, &self.search_paths, self.input_provider.as_deref())
+        self.source_owners
+            .get(path)
+            .and_then(|owner| owner.std_module.clone())
+            .or_else(|| stdlib_owner(path, &self.search_paths, self.input_provider.as_deref()))
+    }
+
+    /// Imports revisit every module's package. Keep successful answers for
+    /// this provider, leaving errors at each original diagnostic site.
+    pub(crate) fn package_anchor(
+        &mut self,
+        source: &std::path::Path,
+        provider: &dyn crate::compile_time::InputProvider,
+    ) -> Result<ModuleAnchor, crate::compile_time::InputError> {
+        if let Some(anchor) = self
+            .source_owners
+            .get(source)
+            .and_then(|owner| owner.package.as_ref())
+        {
+            return Ok(anchor.clone());
+        }
+        let anchor = provider.package_anchor(source)?;
+        self.source_owners
+            .entry(source.to_path_buf())
+            .or_default()
+            .package = Some(anchor.clone());
+        Ok(anchor)
     }
 
     pub(crate) fn is_std_source(&self, path: &std::path::Path, owner: &str) -> bool {
+        // Another spelling can also select this source through a symlink.
+        if self
+            .source_owners
+            .get(path)
+            .and_then(|source| source.std_module.as_ref())
+            .is_some_and(|id| id.dotted() == owner)
+        {
+            return true;
+        }
         if let Some(documents) = self
             .input_provider
             .as_deref()
@@ -929,17 +991,10 @@ impl ModuleRegistry {
         requested: &ModulePath,
         paths: &[PathBuf],
     ) -> ModulePath {
-        if let Some(documents) = self
-            .input_provider
-            .as_deref()
-            .and_then(|p| p.virtual_stdlib())
-        {
-            return paths
-                .iter()
-                .find_map(|path| documents.module_for_source(path, &self.search_paths))
-                .unwrap_or_else(|| requested.clone());
-        }
-        canonical_source_module_identity(requested, paths, &self.search_paths)
+        paths
+            .iter()
+            .find_map(|path| self.stdlib_owner(path))
+            .unwrap_or_else(|| requested.clone())
     }
 
     fn module_info_has_stdlib_authority(&self, id: &ModulePath, info: &ModuleInfo) -> bool {
@@ -1574,6 +1629,32 @@ mod tests {
             "std.encoding.json",
             std::slice::from_ref(&other.root)
         ));
+    }
+
+    #[test]
+    fn a_new_directory_entry_changes_the_imported_source_owner_on_recheck() {
+        let tree = TestDir::new("stdlib-new-entry");
+        let dir = tree.root.join("std/parcel");
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("label.hew");
+        fs::write(&source, "pub type Label { value: string; }").unwrap();
+        let paths = std::slice::from_ref(&source);
+        let requested = ModulePath::new(["std", "parcel", "label"]);
+        let mut registry = ModuleRegistry::new(vec![tree.root.clone()]);
+        registry.admit_module_sources(paths);
+        assert_eq!(
+            registry.source_module_identity(&requested, paths),
+            requested
+        );
+
+        // The same file now contributes its declarations to std.parcel.
+        fs::write(dir.join("parcel.hew"), "").unwrap();
+        let mut registry = registry.for_new_program();
+        registry.admit_module_sources(paths);
+        assert_eq!(
+            registry.source_module_identity(&requested, paths),
+            ModulePath::new(["std", "parcel"])
+        );
     }
 
     #[test]

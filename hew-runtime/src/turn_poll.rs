@@ -873,6 +873,13 @@ unsafe fn observe_cancellation(state: *mut HewCoroState) -> i32 {
     code
 }
 
+/// Whether the running code is cancelled and has yet to reach the safepoint
+/// that says so. Cleanup, which runs to its end, never is.
+pub(crate) fn cancellation_is_pending() -> bool {
+    // SAFETY: a published invocation is live while its body runs.
+    !suppressed() && unsafe { cancellation(published_invocation()) } != 0
+}
+
 /// The fault code of a cancellation the running code observes, or 0.
 ///
 /// # Safety

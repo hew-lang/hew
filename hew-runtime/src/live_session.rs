@@ -202,6 +202,14 @@ pub unsafe extern "C" fn hew_live_slot_revision(
     }
 }
 
+/// Wait until everything the program has printed so far is written. A host that
+/// reports a submission as done, or then ends the process, calls this first:
+/// output reaches the streams through its own thread.
+#[no_mangle]
+pub extern "C" fn hew_live_output_flush() {
+    crate::output::flush();
+}
+
 /// Close one slot through ordinary Hew cleanup, including suspension and faults.
 /// # Safety
 /// The context is exclusively borrowed and no invocation or foreign view can

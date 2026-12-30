@@ -231,3 +231,100 @@ fn a_batch_refuses_commands_that_take_over_the_process() {
         );
     }
 }
+
+/// A workspace whose members are a library with a warning, two programs that
+/// do not compile and two that do, one of them with C code that two members
+/// share.
+fn workspace() -> tempfile::TempDir {
+    let dir = tempdir();
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let manifest = |name: &str, rest: &str| {
+        write(
+            &format!("{name}/hew.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{rest}"),
+        );
+    };
+    write(
+        "hew.toml",
+        "[workspace]\nmembers = [\"alpha\", \"beta\", \"delta\", \"gamma\", \"shared\"]\n",
+    );
+    let shared = "\n[dependencies]\nshared = { path = \"../shared\" }\n";
+    let program = "import shared;\n\nfn main() {\n    println(shared.answer());\n}\n";
+    manifest("alpha", shared);
+    write("alpha/main.hew", program);
+    manifest("beta", "");
+    write("beta/main.hew", PROGRAMS[1].1);
+    manifest("delta", "");
+    write("delta/main.hew", PROGRAMS[2].1);
+    manifest("gamma", shared);
+    write("gamma/main.hew", program);
+    manifest(
+        "shared",
+        "\n[native]\nsources = [\"answer.c\"]\ncflags = [\"-Wall\"]\n",
+    );
+    write(
+        "shared/shared.hew",
+        "extern \"C\" {\n    fn shared_answer() -> i64;\n}\n\npub fn answer() -> i64 {\n    let unused = 1;\n    unsafe { shared_answer() }\n}\n",
+    );
+    write(
+        "shared/answer.c",
+        "#include <stdint.h>\nstatic void idle(void) {}\nint64_t shared_answer(void) { return 42; }\n",
+    );
+    dir
+}
+
+#[test]
+fn a_workspace_reports_its_members_as_one_at_a_time_would() {
+    let members = ["alpha", "beta", "delta", "gamma", "shared"];
+    for command in [&["check"][..], &["build"], &["check", "--format=json"]] {
+        let run = |directory: &Path, more: &[&str]| {
+            let root = directory.canonicalize().unwrap();
+            let plain = |text: Vec<u8>| {
+                let text = String::from_utf8(text).unwrap();
+                text.replace(root.to_str().unwrap(), "ROOT")
+            };
+            let output = hew(directory).args(command).args(more).output().unwrap();
+            (
+                output.status.code().unwrap(),
+                plain(output.stdout),
+                plain(output.stderr),
+            )
+        };
+        let one_by_one = workspace();
+        let own: Vec<_> = members
+            .iter()
+            .map(|member| run(one_by_one.path(), &["-p", member]))
+            .collect();
+        let together = workspace();
+        let (exit, stdout, stderr) = run(together.path(), &[]);
+        assert_eq!(exit, own.iter().map(|own| own.0).max().unwrap());
+        let expected: String = own.iter().map(|own| own.2.as_str()).collect();
+        // The members may start the shared package's C code in any order.
+        let sorted = |text: &str| {
+            let mut lines: Vec<_> = text.lines().map(str::to_owned).collect();
+            lines.sort();
+            lines
+        };
+        assert_eq!(sorted(&stderr), sorted(&expected), "{command:?}");
+        if command.len() == 2 {
+            let all: Vec<Value> = own
+                .iter()
+                .flat_map(|own| serde_json::from_str::<Vec<Value>>(&own.1).unwrap())
+                .collect();
+            assert_eq!(serde_json::from_str::<Vec<Value>>(&stdout).unwrap(), all);
+            assert!(all.len() >= 2);
+        } else {
+            assert_eq!(
+                stdout,
+                own.iter().map(|own| own.1.as_str()).collect::<String>()
+            );
+            if command == ["check"] {
+                assert_eq!(stderr, expected);
+            }
+        }
+    }
+}

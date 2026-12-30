@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::io::Write as _;
 use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// What a contained command was started with.
 #[derive(Debug, Clone, Default)]
@@ -18,6 +19,8 @@ pub struct Invocation {
     pub args: Vec<OsString>,
     /// Whether the command reports its own failures as JSON.
     pub json: bool,
+    /// Whether what it prints may use the terminal's colours.
+    pub colour: bool,
 }
 
 /// How a contained command ended.
@@ -28,10 +31,85 @@ pub struct Output {
     pub stderr: String,
 }
 
-struct Current {
-    invocation: Invocation,
+/// Where a contained command prints. It keeps the text until it goes live.
+#[derive(Debug, Clone, Default)]
+pub struct Console(Arc<Mutex<Printed>>);
+
+#[derive(Debug, Default)]
+struct Printed {
     stdout: String,
     stderr: String,
+    live: bool,
+}
+
+impl Console {
+    fn printed(&self) -> MutexGuard<'_, Printed> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Print what the command has printed so far on the process's streams, and
+    /// everything after it at once.
+    ///
+    /// # Panics
+    ///
+    /// As `print!` does, when a stream cannot be written.
+    pub fn go_live(&self) {
+        let mut printed = self.printed();
+        printed.live = true;
+        let (stdout, stderr) = printed.take();
+        print_out(format_args!("{stdout}"));
+        print_err(format_args!("{stderr}"));
+    }
+
+    /// The text kept for standard output and standard error.
+    #[must_use]
+    pub fn take(&self) -> (String, String) {
+        self.printed().take()
+    }
+
+    fn write_out(&self, text: fmt::Arguments<'_>) {
+        let mut printed = self.printed();
+        if printed.live {
+            print_out(text);
+        } else {
+            let _ = fmt::Write::write_fmt(&mut printed.stdout, text);
+        }
+    }
+
+    fn write_err(&self, text: fmt::Arguments<'_>) {
+        let mut printed = self.printed();
+        if printed.live {
+            print_err(text);
+        } else {
+            let _ = fmt::Write::write_fmt(&mut printed.stderr, text);
+        }
+    }
+}
+
+impl Printed {
+    fn take(&mut self) -> (String, String) {
+        (
+            std::mem::take(&mut self.stdout),
+            std::mem::take(&mut self.stderr),
+        )
+    }
+}
+
+fn print_out(text: fmt::Arguments<'_>) {
+    std::io::stdout()
+        .write_fmt(text)
+        .expect("failed printing to stdout");
+}
+
+fn print_err(text: fmt::Arguments<'_>) {
+    std::io::stderr()
+        .write_fmt(text)
+        .expect("failed printing to stderr");
+}
+
+struct Current {
+    invocation: Invocation,
+    console: Console,
 }
 
 thread_local! {
@@ -50,9 +128,8 @@ impl Drop for Restore {
     }
 }
 
-/// Run `work` as a command of its own on this thread. What it prints through
-/// this module, its presentation paths and its type variables are its own, and
-/// [`exit`] ends the command, not the process.
+/// Run `work` as a command of its own on this thread and keep its output.
+/// See [`run_on`].
 ///
 /// # Errors
 ///
@@ -62,28 +139,40 @@ pub fn run(
     invocation: Invocation,
     work: impl FnOnce() -> i32,
 ) -> Result<Output, Box<dyn Any + Send>> {
-    let restore = Restore(CURRENT.replace(Some(Current {
+    let console = Console::default();
+    let exit = run_on(&console, invocation, work)?;
+    let (stdout, stderr) = console.take();
+    Ok(Output {
+        exit,
+        stdout,
+        stderr,
+    })
+}
+
+/// Run `work` as a command of its own on this thread and return its exit
+/// status. What it prints through this module goes to `console`, its
+/// presentation paths and its type variables are its own, and [`exit`] ends
+/// the command, not the process.
+///
+/// # Errors
+///
+/// Returns the payload of a panic.
+pub fn run_on(
+    console: &Console,
+    invocation: Invocation,
+    work: impl FnOnce() -> i32,
+) -> Result<i32, Box<dyn Any + Send>> {
+    let _restore = Restore(CURRENT.replace(Some(Current {
         invocation,
-        stdout: String::new(),
-        stderr: String::new(),
+        console: console.clone(),
     })));
     let _paths = crate::SourcePathPolicy::default().enter();
     let _variables = hew_types::ty::TypeVarScope::enter();
     let _busy = hew_sir::compiling();
     // Everything the closure can reach is dropped or replaced with the scopes
     // above, and a caller that sees a panic discards the command.
-    let exit = std::panic::catch_unwind(AssertUnwindSafe(work))
-        .or_else(|payload| payload.downcast::<Exit>().map(|exit| exit.0))?;
-    let (stdout, stderr) = CURRENT
-        .take()
-        .map(|current| (current.stdout, current.stderr))
-        .unwrap_or_default();
-    drop(restore);
-    Ok(Output {
-        exit,
-        stdout,
-        stderr,
-    })
+    std::panic::catch_unwind(AssertUnwindSafe(work))
+        .or_else(|payload| payload.downcast::<Exit>().map(|exit| exit.0))
 }
 
 /// Whether this thread runs a contained command.
@@ -111,6 +200,12 @@ pub fn json() -> Option<bool> {
     CURRENT.with_borrow(|current| current.as_ref().map(|current| current.invocation.json))
 }
 
+/// Whether a contained command may use colours; `None` outside one.
+#[must_use]
+pub fn colour() -> Option<bool> {
+    CURRENT.with_borrow(|current| current.as_ref().map(|current| current.invocation.colour))
+}
+
 /// End the command: the process, or only the contained command.
 pub fn exit(code: i32) -> ! {
     if contained() {
@@ -119,21 +214,19 @@ pub fn exit(code: i32) -> ! {
     std::process::exit(code)
 }
 
+fn console() -> Option<Console> {
+    CURRENT.with_borrow(|current| current.as_ref().map(|current| current.console.clone()))
+}
+
 /// Write to the command's standard output.
 ///
 /// # Panics
 ///
 /// As `print!` does, when the process's standard output cannot be written.
 pub fn write_out(text: fmt::Arguments<'_>) {
-    let kept = CURRENT.with_borrow_mut(|current| {
-        current
-            .as_mut()
-            .is_some_and(|current| fmt::Write::write_fmt(&mut current.stdout, text).is_ok())
-    });
-    if !kept {
-        std::io::stdout()
-            .write_fmt(text)
-            .expect("failed printing to stdout");
+    match console() {
+        Some(console) => console.write_out(text),
+        None => print_out(text),
     }
 }
 
@@ -143,15 +236,9 @@ pub fn write_out(text: fmt::Arguments<'_>) {
 ///
 /// As `eprint!` does, when the process's standard error cannot be written.
 pub fn write_err(text: fmt::Arguments<'_>) {
-    let kept = CURRENT.with_borrow_mut(|current| {
-        current
-            .as_mut()
-            .is_some_and(|current| fmt::Write::write_fmt(&mut current.stderr, text).is_ok())
-    });
-    if !kept {
-        std::io::stderr()
-            .write_fmt(text)
-            .expect("failed printing to stderr");
+    match console() {
+        Some(console) => console.write_err(text),
+        None => print_err(text),
     }
 }
 
@@ -194,6 +281,7 @@ mod tests {
         let invocation = Invocation {
             args: vec!["check".into()],
             json: true,
+            colour: false,
         };
         let output = run(invocation, || {
             assert_eq!(args(), ["check"]);

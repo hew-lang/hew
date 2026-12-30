@@ -65,6 +65,15 @@ pub(crate) fn json_output_active() -> bool {
     OUTPUT_FORMAT.with(|f| *f.borrow() == OutputFormat::Json)
 }
 
+pub(crate) fn output_format() -> OutputFormat {
+    OUTPUT_FORMAT.with(|format| *format.borrow())
+}
+
+/// Append diagnostics that another thread collected for this command.
+pub(crate) fn extend_json_diagnostics(diagnostics: Vec<JsonDiagnostic>) {
+    JSON_DIAGNOSTICS.with(|kept| kept.borrow_mut().extend(diagnostics));
+}
+
 /// Append a structured diagnostic to the per-thread JSON accumulator.
 pub(crate) fn push_json_diagnostic(mut diagnostic: JsonDiagnostic) {
     diagnostic.file = crate::diagnostic::display_filename(&diagnostic.file);

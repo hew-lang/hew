@@ -108,6 +108,7 @@ pub(crate) fn run_contained(args: &[String]) -> std::thread::Result<Output> {
     let invocation = Invocation {
         json: crate::router::reports_json(&args),
         args: args[1..].to_vec(),
+        colour: false,
     };
     let _render = RenderStateGuard::enter(OutputFormat::Text, false);
     let _settings = Settings(Some(diagnostic::take_settings()));

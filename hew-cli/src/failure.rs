@@ -34,7 +34,9 @@ pub(crate) fn report(failure: &Failure) -> i32 {
 /// Report `failure` and end the process.
 pub(crate) fn exit_with(failure: &Failure) -> ! {
     let code = report(failure);
-    if diagnostic_json::json_output_active() {
+    // A contained command unwinds, so whoever collects its diagnostics still
+    // gets to print them.
+    if diagnostic_json::json_output_active() && !hew_compile::command::contained() {
         diagnostic_json::flush_json_diagnostics();
     }
     hew_compile::command::exit(code)

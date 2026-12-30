@@ -4505,13 +4505,16 @@ fn replace_registry_package_copy_verified(
 }
 
 fn unique_materialization_path(path: &Path, purpose: &str) -> std::io::Result<PathBuf> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     let name = path.file_name().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("{} has no final path component", path.display()),
         )
     })?;
-    for counter in 0..100_u32 {
+    for _ in 0..100_u32 {
+        let counter = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let candidate = path.with_file_name(format!(
             ".{}.{}-{}-{counter}",
             name.to_string_lossy(),

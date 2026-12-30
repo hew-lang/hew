@@ -241,10 +241,7 @@ struct JsonDiagnosticFlush;
 
 impl Drop for JsonDiagnosticFlush {
     fn drop(&mut self) {
-        // A contained command ends by unwinding where its own process would
-        // exit, and what it had to print is printed already.
-        let exiting = hew_compile::command::contained() && std::thread::panicking();
-        if diagnostic_json::json_output_active() && !exiting {
+        if diagnostic_json::json_output_active() {
             diagnostic_json::flush_json_diagnostics();
         }
     }

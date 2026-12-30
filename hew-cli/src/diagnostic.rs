@@ -320,9 +320,9 @@ fn should_use_ansi_output(
 
 pub(crate) fn use_ansi_diagnostics() -> bool {
     should_use_ansi_output(
-        std::io::stderr().is_terminal(),
+        hew_compile::command::colour().unwrap_or_else(|| std::io::stderr().is_terminal()),
         std::env::var_os("NO_COLOR").is_some(),
-        diagnostic_capture_active() || hew_compile::command::contained(),
+        diagnostic_capture_active(),
     )
 }
 

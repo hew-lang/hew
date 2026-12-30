@@ -1,0 +1,65 @@
+// A bounded actor holds foreign handles: a compiled pattern, a parsed URL and
+// a running child process. Their runtime state is foreign bookkeeping outside
+// the heap budget, so the actor spawns on a small budget and works through
+// them. What they hand back is charged as ordinary results, so a handler that
+// keeps every match exceeds the budget and traps alone.
+
+import std.net.url;
+import std.os;
+import std.process;
+import std.text.regex;
+
+#[max_heap(16384)]
+actor Holder {
+    let pattern: regex.Pattern;
+    let address: url.Url;
+    let child: process.Child;
+
+    receive fn run(rounds: i64) -> i64 {
+        var total = 0;
+        for round in 0..rounds {
+            let text = f"item{round} at {address.host()}{address.path()}";
+            match pattern.find(text) {
+                .Some(found) => {
+                    total = total + found.len();
+                }
+                .None => panic("no match"),
+            }
+        }
+        match child.wait() {
+            .Ok(process.ExitStatus.Exited(code)) => total + code,
+            .Ok(_) => panic("child was signalled"),
+            .Err(e) => panic(f"wait failed: {e}"),
+        }
+    }
+
+    receive fn hoard(rounds: i64) -> i64 {
+        var kept: Vec<string> = [];
+        for round in 0..rounds {
+            match pattern.find(f"item{round} at {address.host()}") {
+                .Some(found) => kept.push(found),
+                .None => panic("no match"),
+            }
+        }
+        kept.len()
+    }
+}
+
+fn main() {
+    let args = os.args();
+    if args.len() > 1 {
+        return;
+    }
+    let pattern = regex.new("item[0-9]+").expect("valid pattern");
+    let address = url.parse("https://example.com/budget").expect("valid url");
+    let child = process.start(process.command(args.get(0).expect("program"), ["child"])).expect("start");
+    let holder = spawn Holder { pattern: pattern, address: address, child: child };
+    println(holder.run(2000).expect("run"));
+    match holder.hoard(5000) {
+        .Err(.Trapped(info)) => println(f"hoarder trapped: {info.kind:?}"),
+        .Ok(n) => println(f"hoarder kept {n} matches"),
+        .Err(_) => println("hoarder failed otherwise"),
+    }
+    stopped(holder);
+    println("main continues");
+}

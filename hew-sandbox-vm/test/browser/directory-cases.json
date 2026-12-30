@@ -20,6 +20,7 @@
     "stream_last_error_drops_cleanly"
   ],
   "write": [
+    "actor-owned-budget-file-reader",
     "directory-capabilities-cancellation",
     "directory-capabilities-copy",
     "file-resource-cursors",

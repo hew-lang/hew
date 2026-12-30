@@ -655,3 +655,24 @@ fn semaphore_wait_contract_preserves_nominal_facts_and_rejects_foreign_lookalike
         }
     }
 }
+
+/// A result its caller publishes is charged after the call returns, so the
+/// row must have a `HeapExceeded` edge for a refused charge.
+#[test]
+fn every_caller_published_result_can_exceed_the_heap() {
+    let uncharged: Vec<_> = all_runtime_call_families()
+        .into_iter()
+        .filter(|family| {
+            family.semantic_contract().is_some_and(|contract| {
+                contract.publishes_managed_result()
+                    && !contract
+                        .failures
+                        .contains(&RuntimeLogicalFailure::HeapExceeded)
+            })
+        })
+        .collect();
+    assert!(
+        uncharged.is_empty(),
+        "caller-published results without a heap failure edge: {uncharged:?}"
+    );
+}

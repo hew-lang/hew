@@ -917,27 +917,7 @@ impl Checker {
         cx: &CollectionTyCx,
         span: &Span,
     ) -> Ty {
-        match ret {
-            RetTemplate::Unit => Ty::Unit,
-            RetTemplate::Bool => Ty::Bool,
-            RetTemplate::I64 => Ty::I64,
-            RetTemplate::VecOfKey => self.make_vec_type(cx.key.clone(), span),
-            RetTemplate::VecOfVal => self.make_vec_type(cx.val.clone(), span),
-            RetTemplate::VecOfElem => self.make_vec_type(cx.elem.clone(), span),
-            RetTemplate::VecOfPair => {
-                self.make_vec_type(Ty::Tuple(vec![cx.key.clone(), cx.val.clone()]), span)
-            }
-            RetTemplate::SelfTy => match kind {
-                CollectionKind::HashMap => Ty::Named {
-                    head: crate::TypeHead::Builtin(BuiltinType::HashMap),
-                    args: vec![cx.key.clone(), cx.val.clone()],
-                },
-                CollectionKind::HashSet => Ty::Named {
-                    head: crate::TypeHead::Builtin(BuiltinType::HashSet),
-                    args: vec![cx.elem.clone()],
-                },
-            },
-        }
+        ret.instantiate(kind, cx, |elem| self.make_vec_type(elem, span))
     }
 
     /// Code-side hook dispatch for the genuinely divergent per-collection
@@ -1101,7 +1081,7 @@ impl Checker {
             let (expr, sp) = arg.expr();
             self.synthesize(expr, sp);
         }
-        let similar = self.method_spelling_hints(&receiver, kind.builtin_method_names(), method);
+        let similar = self.method_spelling_hints(&receiver, &[], method);
         self.report_error_with_suggestions(
             TypeErrorKind::UndefinedMethod,
             span,

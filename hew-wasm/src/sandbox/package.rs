@@ -203,7 +203,6 @@ pub enum ManagedProvider {
     Json,
     Yaml,
     Toml,
-    Opaque,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]

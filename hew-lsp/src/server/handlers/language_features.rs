@@ -260,7 +260,13 @@ pub(crate) fn completion(
                 offset,
             );
             let mut items: Vec<_> = analysis_items.into_iter().map(to_lsp_completion).collect();
-            append_concurrency_snippets(&mut items, &doc.source, offset);
+            // Statement snippets belong only in the general keyword list.
+            if items
+                .iter()
+                .any(|item| item.kind == Some(CompletionItemKind::KEYWORD))
+            {
+                append_concurrency_snippets(&mut items, &doc.source, offset);
+            }
             items
         }
         None => vec![],

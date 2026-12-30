@@ -12,6 +12,7 @@ mod navigation;
 mod progress;
 mod project_rename;
 pub mod query;
+mod schedule;
 mod test_runner;
 mod testing;
 #[cfg(test)]
@@ -22,9 +23,8 @@ mod workspace;
 mod workspace_index;
 
 // Items used by the LanguageServer impl handlers and sibling submodules.
-use self::analysis::close_document_and_dependents;
 #[cfg(test)]
-use self::analysis::refresh_document_and_dependents;
+use self::analysis::{close_document_and_dependents, refresh_document_and_dependents};
 use self::capabilities::{
     build_server_capabilities, modifier_bit, GENERATE_COMMAND, REMOVE_UNUSED_IMPORTS_KIND,
     RUN_TEST_COMMAND,
@@ -38,8 +38,9 @@ use self::navigation::{
     build_document_links, build_reference_locations, collect_import_items,
     find_cross_file_definition, find_definition_in_ast, find_stdlib_definition,
 };
+use self::schedule::{Cause, Need};
 use self::test_runner::{hew_cli_executable, with_test_diagnostics};
-use self::uri::{source_file_key, FileUriExt};
+use self::uri::FileUriExt;
 use self::workspace::{collect_project_workspace_symbols, test_inventory};
 
 use std::collections::{HashMap, HashSet};
@@ -67,7 +68,7 @@ use tower_lsp_server::ls_types::{
     DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentDiagnosticParams,
     DocumentDiagnosticReportResult, DocumentFormattingParams, DocumentHighlight,
     DocumentHighlightParams, DocumentLink, DocumentLinkParams, DocumentSymbolParams,
-    DocumentSymbolResponse, ExecuteCommandParams, FoldingRange, FoldingRangeParams,
+    DocumentSymbolResponse, ExecuteCommandParams, FileChangeType, FoldingRange, FoldingRangeParams,
     GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverParams, InitializeParams,
     InitializeResult, InitializedParams, InlayHint, InlayHintParams, Location, MessageType,
     Position, PrepareRenameResponse, Range, ReferenceParams, RenameParams, SelectionRange,
@@ -107,15 +108,18 @@ struct DocumentState {
     line_offsets: Vec<usize>,
     parse_result: ParseResult,
     type_output: Option<TypeCheckOutput>,
-    /// Files the resolved module graph reaches, so an edit to one of them
-    /// re-analyzes this document. `None` when the frontend stopped before
+    /// What this document was checked against, so a change to one of these
+    /// files outdates its facts. `None` when the frontend stopped before
     /// resolution completed, which leaves the dependency set unknown.
-    dependency_uris: Option<Vec<Url>>,
+    dependency_uris: Option<Dependencies>,
     diagnostics_by_uri: DiagnosticMap,
     /// Verified per-line compiler cost report cached on clean semantic lowering,
     /// cleared immediately on edits or errors.
     cost_report: Option<hew_compile::CostReport>,
 }
+
+/// The fingerprint of the text read for each file, where one was recorded.
+type Dependencies = HashMap<Url, Option<String>>;
 
 type DiagnosticMap = HashMap<Url, Vec<Diagnostic>>;
 
@@ -172,16 +176,9 @@ fn internal_error(message: impl Into<String>) -> tower_lsp_server::jsonrpc::Erro
 
 // ── Server ───────────────────────────────────────────────────────────
 
-/// Per-document debounce state: the generation counter incremented on each
-/// keystroke.  A spawned analysis task compares against this before doing
-/// work — if the value has changed since the task was created the edit has
-/// been superseded and the task exits without publishing stale diagnostics.
+/// The number of edits to each document, so a test run can tell whether its
+/// results still describe the text.
 type AnalysisVersions = Arc<DashMap<Url, u64>>;
-
-/// Debounce window: how long an analysis task waits before checking whether
-/// it is still the most recent edit.  100 ms is short enough to feel live on
-/// typical files while coalescing rapid-fire keystrokes into a single run.
-const DEBOUNCE_MS: u64 = 100;
 
 /// Hew language server providing IDE features via LSP.
 #[derive(Debug)]
@@ -208,11 +205,13 @@ pub struct HewLanguageServer {
     /// blocking computation is still running.
     rename_jobs: Arc<tokio::sync::Semaphore>,
     progress: progress::Progress,
-    /// Per-URI generation counters used by the debounced analysis path.
     analysis_versions: AnalysisVersions,
-    /// A document remains pending until its importers have also been refreshed.
-    pending_analysis: tokio::sync::watch::Sender<HashSet<Url>>,
-    /// Serialize source scheduling, diagnostic publication, close and pull snapshots.
+    /// The documents whose facts are outdated.
+    schedule: tokio::sync::watch::Sender<schedule::Schedule>,
+    /// The dependencies already checked, kept from one edit to the next.
+    dependencies: Arc<std::sync::Mutex<Option<hew_compile::SourceAnalysisBatch>>>,
+    /// Held to change what `documents` says, or to read it unchanged. Checks
+    /// run without it.
     analysis_jobs: Arc<tokio::sync::Mutex<()>>,
     diagnostic_reports: RwLock<handlers::editor::DiagnosticReports>,
     /// Failures from the CLI test stream, kept separate from source diagnostics.
@@ -252,7 +251,8 @@ impl HewLanguageServer {
             rename_jobs: Arc::new(tokio::sync::Semaphore::new(1)),
             progress: progress::Progress::default(),
             analysis_versions: Arc::new(DashMap::new()),
-            pending_analysis: tokio::sync::watch::channel(HashSet::new()).0,
+            schedule: tokio::sync::watch::Sender::default(),
+            dependencies: Arc::default(),
             analysis_jobs: Arc::new(tokio::sync::Mutex::new(())),
             diagnostic_reports: RwLock::new(handlers::editor::DiagnosticReports::default()),
             test_diagnostics: Arc::new(DashMap::new()),
@@ -343,122 +343,13 @@ impl HewLanguageServer {
         )))
     }
 
-    /// Re-lex, re-parse, and re-typecheck the document and any open importers,
-    /// then publish diagnostics.
-    ///
-    /// Rapid successive edits are coalesced: a short debounce window lets the
-    /// caller issue multiple `reanalyze` calls before the first analysis task
-    /// runs.  Each call increments a per-URI generation counter; the spawned
-    /// task checks that counter after sleeping and exits without doing work if a
-    /// newer edit has arrived in the meantime.
-    ///
-    /// The function itself is synchronous — analysis runs in a `tokio::spawn`
-    /// task so the handler path returns immediately.
-    fn reanalyze(&self, uri: &Url, source: &str, dependency_changed: bool) {
-        // Callers hold analysis_jobs while scheduling. Watchers and generation
-        // refreshes must preserve a newer authored buffer over analyzed text.
-        let source = self
-            .open_documents
-            .read()
-            .ok()
-            .and_then(|open| open.get(uri).map(|document| document.source.clone()))
-            .unwrap_or_else(|| source.to_owned());
+    fn forget_test_results(&self, uri: &Url) {
         self.test_diagnostics.remove(uri);
         if let Some(path) = uri.to_checked_file_path() {
             let prefix = format!("{}::", workspace::normalize_workspace_path(&path).display());
             self.test_seeds
                 .retain(|selector, _| !selector.starts_with(&prefix));
         }
-        // Increment the generation counter for this URI and capture the new value.
-        let version = {
-            let mut entry = self.analysis_versions.entry(uri.clone()).or_insert(0);
-            *entry += 1;
-            *entry
-        };
-
-        // Clone the shared state the spawned task needs.
-        let client = self.client.clone();
-        let documents = Arc::clone(&self.documents);
-        let test_diagnostics = Arc::clone(&self.test_diagnostics);
-        let versions = Arc::clone(&self.analysis_versions);
-        let rename_analysis = Arc::clone(&self.rename_analysis);
-        let generation = self
-            .open_generation
-            .load(std::sync::atomic::Ordering::Acquire);
-        let pending = self.pending_analysis.clone();
-        pending.send_if_modified(|documents| documents.insert(uri.clone()));
-        let analysis_jobs = Arc::clone(&self.analysis_jobs);
-        let inlay_refresh = self.supports_inlay_refresh();
-        let refresh_supported = self
-            .diagnostic_refresh_supported
-            .read()
-            .is_ok_and(|supported| *supported);
-        let uri = uri.clone();
-        let extra_pkg_paths = self.extra_pkg_paths.clone();
-
-        tokio::spawn(async move {
-            // Debounce: wait for the window to expire before running the pipeline.
-            tokio::time::sleep(tokio::time::Duration::from_millis(DEBOUNCE_MS)).await;
-
-            let analysis = analysis_jobs.lock().await;
-            // Bail if a newer edit has already superseded this one.
-            if versions.get(&uri).map(|v| *v) != Some(version) {
-                return;
-            }
-
-            let published = analysis::refresh_with_rename(
-                &uri,
-                &source,
-                &documents,
-                &extra_pkg_paths,
-                Some((&rename_analysis, generation)),
-            );
-            // Clients already update the edited document. Other open buffers
-            // have no text change to trigger a new hint request.
-            let refresh_hints = inlay_refresh
-                && (dependency_changed
-                    || published
-                        .iter()
-                        .any(|(updated, _)| updated != &uri && documents.contains_key(updated)));
-            pending.send_if_modified(|documents| documents.remove(&uri));
-            for (updated_uri, diagnostics) in with_test_diagnostics(published, &test_diagnostics) {
-                client
-                    .publish_diagnostics(updated_uri, diagnostics, None)
-                    .await;
-            }
-            drop(analysis);
-            tokio::join!(
-                async {
-                    if refresh_supported {
-                        let _ = client.workspace_diagnostic_refresh().await;
-                    }
-                },
-                async {
-                    if refresh_hints {
-                        let _ = client.inlay_hint_refresh().await;
-                    }
-                },
-            );
-        });
-    }
-
-    /// Navigation can arrive before the first diagnostics or between edits.
-    /// Check readiness under the scheduling lock so a refresh cannot race the read.
-    /// Never hold the lock across a wait for the task that needs it.
-    async fn analyzed_snapshot(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        let mut analysis = self.analysis_jobs.lock().await;
-        let mut pending = self.pending_analysis.subscribe();
-        // An unrelated edit that arrives later must not extend this request.
-        let scheduled = pending.borrow_and_update().clone();
-        while !scheduled.is_disjoint(&pending.borrow_and_update()) {
-            drop(analysis);
-            pending
-                .changed()
-                .await
-                .expect("server owns the analysis sender");
-            analysis = self.analysis_jobs.lock().await;
-        }
-        analysis
     }
 
     fn supports_inlay_refresh(&self) -> bool {
@@ -521,32 +412,28 @@ impl LanguageServer for HewLanguageServer {
             .map_or_else(|_| Vec::new(), |open| open.keys().cloned().collect());
         self.workspace_index
             .handle_watched_files(&params.changes, &open_uris);
-        let changed: HashSet<_> = params.changes.into_iter().map(|event| event.uri).collect();
-        let changed_paths = changed
-            .iter()
-            .filter_map(uri::FileUriExt::to_checked_file_path)
-            .map(|path| workspace::normalize_workspace_path(&path))
-            .collect::<HashSet<_>>();
-        let changed_keys: HashSet<_> = changed.iter().map(source_file_key).collect();
         let _analysis = self.analysis_jobs.lock().await;
-        let dependents: Vec<_> = self
+        let mut changed_paths = HashSet::new();
+        for event in &params.changes {
+            if let Some(path) = event.uri.to_checked_file_path() {
+                changed_paths.insert(workspace::normalize_workspace_path(&path));
+            }
+            // A new or removed source can settle an import that failed. A new
+            // text for an open document's file changes nothing the editor sees.
+            self.dependents_changed(&event.uri, event.typ != FileChangeType::CHANGED);
+        }
+        let generated: Vec<_> = self
             .documents
             .iter()
-            .filter_map(|document| {
-                (document.dependency_uris.as_ref().is_some_and(|inputs| {
-                    inputs
-                        .iter()
-                        .any(|uri| changed_keys.contains(&source_file_key(uri)))
-                }) || document
+            .filter(|document| {
+                document
                     .key()
                     .to_checked_file_path()
-                    .is_some_and(|path| generation::affected_by(&path, &changed_paths)))
-                .then(|| (document.key().clone(), document.source.clone()))
+                    .is_some_and(|path| generation::affected_by(&path, &changed_paths))
             })
+            .map(|document| document.key().clone())
             .collect();
-        for (uri, source) in dependents {
-            self.reanalyze(&uri, &source, true);
-        }
+        self.schedule_checks(generated, Cause::Dependency);
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
@@ -554,12 +441,19 @@ impl LanguageServer for HewLanguageServer {
     }
 
     async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self
+            .checked(&params.text_document_position.text_document.uri, Need::Now)
+            .await;
         Ok(Some(handlers::language_features::completion(self, &params)))
     }
 
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self
+            .checked(
+                &params.text_document_position_params.text_document.uri,
+                Need::Now,
+            )
+            .await;
         Ok(handlers::language_features::hover(self, &params))
     }
 
@@ -567,7 +461,12 @@ impl LanguageServer for HewLanguageServer {
         &self,
         params: GotoDefinitionParams,
     ) -> Result<Option<GotoDefinitionResponse>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self
+            .checked_with_edits(
+                &params.text_document_position_params.text_document.uri,
+                Need::Now,
+            )
+            .await;
         Ok(handlers::navigation::goto_definition(self, &params))
     }
 
@@ -575,7 +474,12 @@ impl LanguageServer for HewLanguageServer {
         &self,
         params: GotoTypeDefinitionParams,
     ) -> Result<Option<GotoTypeDefinitionResponse>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self
+            .checked_with_edits(
+                &params.text_document_position_params.text_document.uri,
+                Need::Now,
+            )
+            .await;
         Ok(handlers::editor::type_definition(self, &params))
     }
 
@@ -583,7 +487,12 @@ impl LanguageServer for HewLanguageServer {
         &self,
         params: GotoImplementationParams,
     ) -> Result<Option<GotoImplementationResponse>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self
+            .checked_with_edits(
+                &params.text_document_position_params.text_document.uri,
+                Need::Now,
+            )
+            .await;
         Ok(handlers::editor::implementations(self, &params))
     }
 
@@ -591,7 +500,12 @@ impl LanguageServer for HewLanguageServer {
         &self,
         params: DocumentHighlightParams,
     ) -> Result<Option<Vec<DocumentHighlight>>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self
+            .checked(
+                &params.text_document_position_params.text_document.uri,
+                Need::Now,
+            )
+            .await;
         Ok(handlers::editor::document_highlights(self, &params))
     }
 
@@ -599,7 +513,7 @@ impl LanguageServer for HewLanguageServer {
         &self,
         params: SelectionRangeParams,
     ) -> Result<Option<Vec<SelectionRange>>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self.checked(&params.text_document.uri, Need::Now).await;
         Ok(handlers::editor::selection_ranges(self, &params))
     }
 
@@ -614,7 +528,7 @@ impl LanguageServer for HewLanguageServer {
         &self,
         params: DocumentSymbolParams,
     ) -> Result<Option<DocumentSymbolResponse>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self.checked(&params.text_document.uri, Need::Soon).await;
         Ok(handlers::language_features::document_symbol(self, &params))
     }
 
@@ -622,12 +536,12 @@ impl LanguageServer for HewLanguageServer {
         &self,
         params: SemanticTokensParams,
     ) -> Result<Option<SemanticTokensResult>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self.checked(&params.text_document.uri, Need::Soon).await;
         handlers::language_features::semantic_tokens_full(self, &params)
     }
 
     async fn document_link(&self, params: DocumentLinkParams) -> Result<Option<Vec<DocumentLink>>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self.checked(&params.text_document.uri, Need::Soon).await;
         Ok(handlers::language_features::document_link(self, &params))
     }
 
@@ -635,7 +549,7 @@ impl LanguageServer for HewLanguageServer {
         &self,
         params: TypeHierarchyPrepareParams,
     ) -> Result<Option<Vec<TypeHierarchyItem>>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self.all_checked(Need::Now).await;
         Ok(handlers::hierarchy::prepare_type_hierarchy(self, &params))
     }
 
@@ -643,7 +557,7 @@ impl LanguageServer for HewLanguageServer {
         &self,
         params: TypeHierarchySupertypesParams,
     ) -> Result<Option<Vec<TypeHierarchyItem>>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self.all_checked(Need::Now).await;
         Ok(handlers::hierarchy::supertypes(self, &params))
     }
 
@@ -651,12 +565,12 @@ impl LanguageServer for HewLanguageServer {
         &self,
         params: TypeHierarchySubtypesParams,
     ) -> Result<Option<Vec<TypeHierarchyItem>>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self.all_checked(Need::Now).await;
         Ok(handlers::hierarchy::subtypes(self, &params))
     }
 
     async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self.all_checked(Need::Now).await;
         Ok(handlers::navigation::references(self, &params))
     }
 
@@ -664,7 +578,9 @@ impl LanguageServer for HewLanguageServer {
         &self,
         params: tower_lsp_server::ls_types::TextDocumentPositionParams,
     ) -> Result<Option<PrepareRenameResponse>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self
+            .checked_with_edits(&params.text_document.uri, Need::Now)
+            .await;
         Ok(handlers::navigation::prepare_rename(self, &params))
     }
 
@@ -676,7 +592,7 @@ impl LanguageServer for HewLanguageServer {
         &self,
         params: CallHierarchyPrepareParams,
     ) -> Result<Option<Vec<CallHierarchyItem>>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self.all_checked(Need::Now).await;
         Ok(handlers::hierarchy::prepare_call_hierarchy(self, &params))
     }
 
@@ -684,7 +600,7 @@ impl LanguageServer for HewLanguageServer {
         &self,
         params: CallHierarchyIncomingCallsParams,
     ) -> Result<Option<Vec<CallHierarchyIncomingCall>>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self.all_checked(Need::Now).await;
         Ok(handlers::hierarchy::incoming_calls(self, &params))
     }
 
@@ -692,12 +608,12 @@ impl LanguageServer for HewLanguageServer {
         &self,
         params: CallHierarchyOutgoingCallsParams,
     ) -> Result<Option<Vec<CallHierarchyOutgoingCall>>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self.all_checked(Need::Now).await;
         Ok(handlers::hierarchy::outgoing_calls(self, &params))
     }
 
     async fn code_lens(&self, params: CodeLensParams) -> Result<Option<Vec<CodeLens>>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self.checked(&params.text_document.uri, Need::Soon).await;
         Ok(handlers::workspace::code_lens(self, &params))
     }
 
@@ -705,17 +621,22 @@ impl LanguageServer for HewLanguageServer {
         &self,
         params: WorkspaceSymbolParams,
     ) -> Result<Option<WorkspaceSymbolResponse>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self.all_checked(Need::Now).await;
         Ok(handlers::workspace::symbol(self, &params).map(Into::into))
     }
 
     async fn inlay_hint(&self, params: InlayHintParams) -> Result<Option<Vec<InlayHint>>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self.checked(&params.text_document.uri, Need::Soon).await;
         Ok(handlers::language_features::inlay_hint(self, &params))
     }
 
     async fn signature_help(&self, params: SignatureHelpParams) -> Result<Option<SignatureHelp>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self
+            .checked(
+                &params.text_document_position_params.text_document.uri,
+                Need::Now,
+            )
+            .await;
         Ok(handlers::language_features::signature_help(self, &params))
     }
 
@@ -730,7 +651,7 @@ impl LanguageServer for HewLanguageServer {
     }
 
     async fn folding_range(&self, params: FoldingRangeParams) -> Result<Option<Vec<FoldingRange>>> {
-        let _analysis = self.analyzed_snapshot().await;
+        let _analysis = self.checked(&params.text_document.uri, Need::Soon).await;
         Ok(handlers::language_features::folding_range(self, &params))
     }
 

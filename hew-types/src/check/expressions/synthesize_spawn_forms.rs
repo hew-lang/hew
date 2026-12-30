@@ -120,6 +120,37 @@ impl Checker {
                 self.note_import_use_of_expr_head(&object.0);
                 return result;
             }
+            // A missing state or variant on a resolved type is not a
+            // request to load the type as a value. Retain its type for
+            // recovery so later contextual events still have a receiver.
+            let receiver = head.receiver_type(Vec::new());
+            if let Ty::Named { head: owner, .. } = &receiver {
+                if let Some(td) = self.head_type_def(*owner) {
+                    if matches!(td.kind, TypeDefKind::Machine | TypeDefKind::Enum)
+                        && !td.variants.contains_key(field)
+                        && !td.variants.is_empty()
+                    {
+                        let similar = crate::error::find_similar(
+                            field,
+                            td.variants.keys().map(String::as_str),
+                        );
+                        let kind = if td.kind == TypeDefKind::Machine {
+                            "state"
+                        } else {
+                            "variant"
+                        };
+                        let concrete = td.type_params.is_empty();
+                        self.report_error_with_suggestions_at(
+                            TypeErrorKind::PathMemberNotFound,
+                            span,
+                            field_span,
+                            format!("type `{}` has no {kind} `{field}`", head.canonical_type),
+                            similar,
+                        );
+                        return if concrete { receiver } else { Ty::Error };
+                    }
+                }
+            }
         }
 
         // Dotted type members were dispatched from the canonical head above.

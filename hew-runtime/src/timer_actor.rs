@@ -256,12 +256,20 @@ unsafe extern "C" fn fired(data: *mut c_void) {
 
 /// Schedule a checked one-shot request. A non-null result owns one handle Arc.
 /// On failure the caller retains the typed payload fields; this function frees
-/// only the unpublished shallow wrapper and envelope.
+/// only the unpublished shallow wrapper and envelope. A bounded actor's pending
+/// payload is sealed into its account exactly as a checked send is, so cancel,
+/// loss and delivery each settle that charge once. `out_status` receives
+/// `HEAP_EXCEEDED` when the account refuses that seal, and zero otherwise.
 /// # Safety
 /// The wrapper and callbacks match the checked handler protocol. The target is
 /// the current actor, and the caller retains all typed fields until success.
 /// `metadata` is null or a lexical snapshot borrowed through this call.
+/// `out_status` is a writable status slot.
 #[no_mangle]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "complete compiler-private one-shot timer registration contract"
+)]
 pub unsafe extern "C" fn hew_actor_timer_new(
     token: crate::lifetime::local_handles::HewLocalPidId,
     message: i32,
@@ -276,28 +284,37 @@ pub unsafe extern "C" fn hew_actor_timer_new(
     invocation: *const crate::coro_state::HewCoroState,
     payload_layout: *const hew_cabi::value::HewValueLayout,
     metadata: *const crate::bytes::BytesTriple,
+    out_status: *mut i32,
 ) -> *const OneShot {
-    // SAFETY: the caller supplies one unpublished wrapper and its exact destructor.
-    let envelope =
-        unsafe { crate::mailbox::hew_msg_envelope_new(payload, size, Some(drop_payload)) };
-    if envelope.is_null() {
-        // SAFETY: typed fields remain with the source on failure.
-        unsafe { crate::mem::buf_free(payload) };
-        return ptr::null();
-    }
-    // SAFETY: the unpublished envelope belongs to this call.
+    // SAFETY: the caller supplies one unpublished wrapper, its exact
+    // destructor and descriptor, and a writable status slot.
     unsafe {
+        out_status.write(0);
+        let envelope = match crate::cow_envelope::seal_checked(
+            payload,
+            size,
+            drop_payload,
+            payload_release,
+            payload_layout,
+            ptr::null(),
+        ) {
+            Ok(envelope) => envelope,
+            Err(status) => {
+                // Typed fields remain with the source on failure.
+                crate::mem::buf_free(payload);
+                out_status.write(status);
+                return ptr::null();
+            }
+        };
         timer_new_with_envelope(
             token,
             message,
             envelope,
-            payload_release,
             after_ns,
             overdue_ns,
             has_overdue,
             reject,
             invocation,
-            payload_layout,
             metadata,
         )
     }
@@ -308,8 +325,12 @@ pub unsafe extern "C" fn hew_actor_timer_new(
 ///
 /// # Safety
 /// `src` points to `size` initialized wrapper bytes live for this call.
-/// `metadata` satisfies the contract of [`hew_actor_timer_new`].
+/// `metadata` and `out_status` satisfy the contract of [`hew_actor_timer_new`].
 #[no_mangle]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "complete compiler-private one-shot timer registration contract"
+)]
 pub unsafe extern "C" fn hew_actor_timer_new_inline(
     token: crate::lifetime::local_handles::HewLocalPidId,
     message: i32,
@@ -324,26 +345,34 @@ pub unsafe extern "C" fn hew_actor_timer_new_inline(
     invocation: *const crate::coro_state::HewCoroState,
     payload_layout: *const hew_cabi::value::HewValueLayout,
     metadata: *const crate::bytes::BytesTriple,
+    out_status: *mut i32,
 ) -> *const OneShot {
     // SAFETY: copies `size` bytes synchronously from `src` into the envelope.
-    let envelope =
-        unsafe { crate::mailbox::hew_msg_envelope_new_inline(src, size, Some(drop_payload)) };
-    if envelope.is_null() {
-        return ptr::null();
-    }
-    // SAFETY: the unpublished envelope belongs to this call.
     unsafe {
+        out_status.write(0);
+        let envelope = match crate::cow_envelope::seal_checked_inline(
+            src,
+            size,
+            drop_payload,
+            payload_release,
+            payload_layout,
+            ptr::null(),
+        ) {
+            Ok(envelope) => envelope,
+            Err(status) => {
+                out_status.write(status);
+                return ptr::null();
+            }
+        };
         timer_new_with_envelope(
             token,
             message,
             envelope,
-            payload_release,
             after_ns,
             overdue_ns,
             has_overdue,
             reject,
             invocation,
-            payload_layout,
             metadata,
         )
     }
@@ -357,20 +386,16 @@ unsafe fn timer_new_with_envelope(
     token: crate::lifetime::local_handles::HewLocalPidId,
     message: i32,
     envelope: *mut HewMsgEnvelope,
-    payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
     after_ns: i64,
     overdue_ns: i64,
     has_overdue: bool,
     reject: bool,
     invocation: *const crate::coro_state::HewCoroState,
-    payload_layout: *const hew_cabi::value::HewValueLayout,
     metadata: *const crate::bytes::BytesTriple,
 ) -> *const OneShot {
-    // SAFETY: the unpublished envelope belongs to this call.
+    // SAFETY: the unpublished sealed envelope belongs to this call.
     unsafe {
         (*envelope).delivery = crate::call_metadata::DeliveryContext::capture(metadata);
-        (*envelope).release_start = payload_release;
-        crate::cow_envelope::set_layout(envelope, payload_layout);
     };
     let schedule = |arm: bool| {
         let target = crate::lifetime::local_handles::resolve_current_actor(token)?;
@@ -445,9 +470,10 @@ unsafe fn timer_new_with_envelope(
     if let Some(timer) = result {
         timer
     } else {
-        // SAFETY: failed registration retained the source's typed fields.
+        // SAFETY: failed registration returns the typed fields, and the
+        // seal's slot charge, to the source.
         unsafe {
-            crate::cow_envelope::discard_unpublished_shallow(envelope);
+            crate::cow_envelope::return_fields(envelope);
         }
         ptr::null()
     }
@@ -575,6 +601,7 @@ mod tests {
                     }),
                 );
                 let arm_timer = || {
+                    let mut status = -1;
                     let handle = hew_actor_timer_new_inline(
                         actor.local_pid_id,
                         7,
@@ -589,8 +616,10 @@ mod tests {
                         state,
                         ptr::null(),
                         ptr::null(),
+                        &raw mut status,
                     );
                     assert!(!handle.is_null(), "one-shot timer arm must succeed");
+                    assert_eq!(status, 0);
                     handle
                 };
 
@@ -651,6 +680,148 @@ mod tests {
                 "one-shot timer (delay_ms={delay_ms}) must be O(1) in pending timers"
             );
             assert_eq!(small, ([4, 4, 4], [1, 2, 2]));
+        }
+    }
+
+    /// Arm one timer carrying `text`, through the inline or the boxed wrapper,
+    /// as a bounded actor's turn charged to `owner` does.
+    /// # Safety
+    /// `token` names the actor bound to `state`, and `text` is a live string.
+    unsafe fn arm_string_timer(
+        token: crate::lifetime::local_handles::HewLocalPidId,
+        state: *mut crate::coro_state::HewCoroState,
+        owner: &crate::owned_value_budget::ValueOwner,
+        text: *mut hew_cabi::string::HewString,
+        inline: bool,
+        duration_ns: i64,
+    ) -> (*const OneShot, i32) {
+        unsafe extern "C" fn noop_drop(_: *mut c_void) {}
+        let layout = &crate::layout_intrinsics::hew_layout_val_string;
+        let mut status = -1;
+        let slot = text;
+        // SAFETY: the caller's string stays live; each wrapper owns it until
+        // the seal succeeds or returns it.
+        unsafe {
+            owner
+                .acquire_value(layout, (&raw const slot).cast())
+                .unwrap()
+                .commit();
+            let handle = crate::owned_value_budget::with_value_owner(&Some(owner.clone()), || {
+                if inline {
+                    hew_actor_timer_new_inline(
+                        token,
+                        7,
+                        (&raw const slot).cast(),
+                        layout.size,
+                        noop_drop,
+                        None,
+                        duration_ns,
+                        0,
+                        false,
+                        false,
+                        state,
+                        layout,
+                        ptr::null(),
+                        &raw mut status,
+                    )
+                } else {
+                    let wrapper = crate::mem::buf_try_alloc(layout.size);
+                    assert!(!wrapper.is_null());
+                    wrapper
+                        .cast::<*mut hew_cabi::string::HewString>()
+                        .write(slot);
+                    hew_actor_timer_new(
+                        token,
+                        7,
+                        wrapper,
+                        layout.size,
+                        noop_drop,
+                        None,
+                        duration_ns,
+                        0,
+                        false,
+                        false,
+                        state,
+                        layout,
+                        ptr::null(),
+                        &raw mut status,
+                    )
+                }
+            });
+            (handle, status)
+        }
+    }
+
+    #[test]
+    fn cancelled_timer_refunds_its_sealed_payload_to_the_arming_account() {
+        use crate::coro_state::{hew_coro_state_free, hew_coro_state_new, rebind_value_owner};
+        use crate::owned_value_budget::{
+            transfer::DestinationBinding, with_value_owner, ValueOwner,
+        };
+        use crate::timer_periodic::{timer_count_for_actor, ProcessWheelGuard};
+        use crate::wake::blocking::Readiness;
+        use hew_cabi::string::{string_from_str, HewString};
+
+        let _guard = ProcessWheelGuard::new();
+        let layout = &crate::layout_intrinsics::hew_layout_val_string;
+        let duration_ns = ProcessWheelGuard::far_delay_ms() * 1_000_000;
+        let (_ready, waker) = Readiness::new();
+        // SAFETY: this test owns the actor, mailbox, invocation state, every
+        // timer handle and each string, and settles all of them before teardown.
+        unsafe {
+            let mailbox = mailbox::hew_mailbox_new_with_policy(4, OverflowPolicy::Block);
+            let mut stub = stub_actor();
+            stub.mailbox = mailbox.cast();
+            let actor = TrackedTestActor::install(stub);
+            let state = hew_coro_state_new(waker.descriptor(), ptr::null_mut());
+            rebind_value_owner(
+                state,
+                None,
+                Some(DestinationBinding {
+                    actor_turn: actor.incarnation(),
+                    rc_owner: None,
+                }),
+            );
+            let arm = |owner: &ValueOwner, text: *mut HewString, inline: bool| {
+                arm_string_timer(actor.local_pid_id, state, owner, text, inline, duration_ns)
+            };
+
+            // Alternating lengths reuse freed addresses with a new size; a
+            // payload left in the account would refuse the next seal. Strings
+            // of one ASCII character are shared and charge nothing.
+            let owner = ValueOwner::new(Some(64));
+            for round in 0..64 {
+                let text = string_from_str(if round % 2 == 0 { "10" } else { "100" });
+                let (handle, status) = arm(&owner, text, round % 4 < 2);
+                assert_eq!(status, 0);
+                assert!(!handle.is_null());
+                assert_eq!(owner.live_bytes(), 8 + if round % 2 == 0 { 2 } else { 3 });
+                with_value_owner(&Some(owner.clone()), || hew_actor_timer_cancel(handle));
+                hew_actor_timer_release(handle);
+                assert_eq!(owner.live_bytes(), 0, "cancel refunds the pending message");
+            }
+
+            // A refused seal reports the account and leaves the string with
+            // its source, still charged once.
+            for inline in [true, false] {
+                let owner = ValueOwner::new(Some(13));
+                let text = string_from_str("retain");
+                let (handle, status) = arm(&owner, text, inline);
+                assert!(handle.is_null());
+                assert_eq!(status, hew_cabi::managed::HEAP_EXCEEDED);
+                assert_eq!(owner.live_bytes(), 6);
+                let slot: *mut HewString = text;
+                owner
+                    .release_value(layout, (&raw const slot).cast())
+                    .unwrap();
+                hew_cabi::string::string_release(text);
+                assert_eq!(owner.live_bytes(), 0);
+            }
+
+            assert_eq!(timer_count_for_actor(actor.ptr()), 0);
+            hew_coro_state_free(state);
+            drop(actor);
+            mailbox::hew_mailbox_free(mailbox);
         }
     }
 }

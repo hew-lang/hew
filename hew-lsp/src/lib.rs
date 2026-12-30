@@ -51,6 +51,21 @@ fn service(extra_pkg_paths: Vec<PathBuf>) -> (LspService<HewLanguageServer>, Cli
     .finish()
 }
 
+async fn connect(
+    input: impl tokio::io::AsyncRead + Unpin,
+    output: impl tokio::io::AsyncWrite,
+    service: LspService<HewLanguageServer>,
+    socket: ClientSocket,
+) {
+    // Requests wait for the text they ask about to be checked, and an editor
+    // sends several after each keystroke. They must not keep the next
+    // keystroke, or a cancellation, from being read.
+    Server::new(input, output, socket)
+        .concurrency_level(256)
+        .serve(service)
+        .await;
+}
+
 /// Serve the Language Server Protocol over stdin/stdout until client shutdown.
 ///
 /// # Errors
@@ -63,9 +78,7 @@ pub fn run(options: &Options) -> std::io::Result<()> {
     runtime.block_on(async move {
         let (service, socket) = service(extra_pkg_paths);
 
-        Server::new(tokio::io::stdin(), tokio::io::stdout(), socket)
-            .serve(service)
-            .await;
+        connect(tokio::io::stdin(), tokio::io::stdout(), service, socket).await;
     });
     Ok(())
 }

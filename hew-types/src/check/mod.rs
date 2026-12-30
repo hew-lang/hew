@@ -88,7 +88,8 @@ pub use machine_normalize::{
 };
 mod methods;
 mod nominal_identity;
-pub use self::methods::collection_dispatch_registry_for_tests;
+pub(crate) use self::methods::provided_methods;
+pub use self::methods::{collection_dispatch_registry_for_tests, compiler_methods};
 use self::nominal_identity::NominalOrigin;
 mod implicit_variant_fields;
 mod patterns;
@@ -5087,8 +5088,15 @@ impl Checker {
             LintLevel::Warn => crate::error::Severity::Warning,
             LintLevel::Deny => crate::error::Severity::Error,
         };
+        let fix = match id {
+            LintId::CloneOnCopy => self
+                .lint_sources
+                .source_for(module)
+                .and_then(|source| lints::edits::copy_clone(source, span)),
+            _ => None,
+        };
         let diag = TypeError {
-            fixes: Vec::new(),
+            fixes: fix.into_iter().collect(),
             severity,
             kind: TypeErrorKind::Lint(id),
             span: span.clone(),

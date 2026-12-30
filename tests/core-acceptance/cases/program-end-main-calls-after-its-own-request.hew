@@ -1,8 +1,14 @@
 actor Late {
+    var noted: bool = false;
+
+    // Printing here would race with `main`, which prints once it has sent.
     receive fn note() {
-        println("ran");
+        noted = true;
     }
     receive fn answer() -> i64 {
+        if noted {
+            println("ran");
+        }
         3
     }
     #[on(stop)]

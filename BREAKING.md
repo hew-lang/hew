@@ -724,8 +724,8 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   that has called `os.wait_for_shutdown()`, or that takes the signal itself
   with `os.shutdown_signal()`, still waits for its input.
 - **After `shutdown()` in a handler, `main` ends at its next new work.** A
-  call from `main` to an actor, or a new process or connection, used to return
-  an error there. `main` now ends instead, with its deferred actions and
+  call from `main` to an actor, also one it has just started, or a new process
+  or connection, used to return an error there. `main` now ends instead, with its deferred actions and
   closes, so code that matched on those errors no longer runs. The same calls
   as above keep such a `main` running.
 - **A `#[max_heap]` actor is charged for results built outside its turn:**

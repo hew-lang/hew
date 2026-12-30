@@ -863,10 +863,11 @@ pub(crate) struct MainRoot {
     poll: crate::turn_poll::ThreadPoll,
 }
 
-/// Only the live process main may hand accepted work to a new actor during
-/// Finish. Its forks, nested host invocations and external producers have
-/// distinct execution contexts, even when driven on the same thread.
-pub(crate) fn main_can_handoff() -> bool {
+/// Whether the running code is the body of a live `main` after Close. It may
+/// still start an actor, which is no work until something calls it. Its forks,
+/// nested host invocations and external producers have distinct execution
+/// contexts, even when driven on the same thread.
+pub(crate) fn main_can_spawn() -> bool {
     if !crate::coro_root::current_context_is_process_root() {
         return false;
     }

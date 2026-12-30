@@ -729,7 +729,7 @@ pub unsafe extern "C" fn hew_actor_construct_native(
         return crate::lifetime::local_handles::HewLocalPidId::INVALID;
     }
     let ingress = crate::platform::executor::admit_external_work();
-    if ingress.is_err() && !crate::program_end::main_can_handoff() {
+    if ingress.is_err() && !crate::program_end::main_can_spawn() {
         // SAFETY: publication was refused; the caller drains transferred state.
         unsafe {
             release_rejected_native_state(
@@ -974,10 +974,6 @@ pub unsafe extern "C" fn hew_actor_publish_native(
         .adoption_hold()
         .cloned();
     registration.take();
-    if crate::program_end::main_can_handoff() {
-        // SAFETY: the construction pin retains the actor and its mailbox.
-        unsafe { &*actor.mailbox.cast::<HewMailbox>() }.allow_first_main_turn();
-    }
     if let Some(hold) = hold {
         drop(registration);
         // A supervised child takes no turn its supervisor could not rule
@@ -1329,8 +1325,7 @@ unsafe fn submit_native_request(
         if actor_send_is_terminal(a) {
             return mailbox::SendOutcome::Closed;
         }
-        if refused && !(crate::program_end::main_can_handoff() && mailbox.allows_first_main_turn())
-        {
+        if refused {
             return if role_is_gone(token) {
                 mailbox::SendOutcome::Closed
             } else {

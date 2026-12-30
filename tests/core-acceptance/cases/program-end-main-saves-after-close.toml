@@ -7,6 +7,6 @@ timeout_seconds = 20
 engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
-stdout = "40\n42\nstore stopped with 42\n"
+stdout = "40\n42\n5\nstore stopped with 5\nstore stopped with 42\n"
 exit = 0
 reports = ""

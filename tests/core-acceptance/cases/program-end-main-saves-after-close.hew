@@ -1,5 +1,5 @@
 // A `main` that waits for the shutdown finishes like an accepted turn: its
-// calls run until it returns, and work it waits on is not cut.
+// calls run until it returns, also to an actor it spawns then, and work it waits on is not cut.
 import std.os;
 
 actor Store {
@@ -37,5 +37,6 @@ fn main() {
     scope {
         let last = fork save_last(store);
         println(await last);
-    }
+    };
+    println((spawn Store).save(5).expect("save in a new store"));
 }

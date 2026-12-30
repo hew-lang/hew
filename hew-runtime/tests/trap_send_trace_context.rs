@@ -22,21 +22,13 @@ use testkit::ensure_scheduler;
 /// ring buffer).
 static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// MINTING-LOCATION GUARD: a trap-originated supervisor notification
-/// (`hew_actor_trap` → the supervisor notification →
-/// `hew_mailbox_send_sys`) must carry ZERO/absent trace context AT SEND TIME.
-///
-/// This pins WHERE the crash-recovery root is minted. The trap runs in
-/// signal-handler-adjacent context with the crashing actor's execution context
-/// already torn down — so no execution context is installed, exactly the
-/// condition this test reproduces (a bare thread with tracing enabled and no
-/// installed context). System sends go through the non-minting
-/// `system_context()` seam, so the node carries zero and minting is deferred
-/// to `ensure_supervisor_trace_root` in `supervisor_dispatch_impl`; minting
-/// under the trap call chain would be a security violation.
+/// A crash is reported while the crashing actor's execution context is already
+/// torn down, so nothing may start a trace there: a system message sent
+/// without an installed context carries none. This thread has no context
+/// either.
 ///
 /// The contrast assertion shows a normal `hew_mailbox_send` under identical
-/// conditions still mints a sampled root.
+/// conditions still starts a sampled trace.
 #[test]
 fn trap_originated_system_send_carries_zero_context_at_send_time() {
     let _guard = TEST_LOCK
@@ -76,8 +68,7 @@ fn trap_originated_system_send_carries_zero_context_at_send_time() {
                 sys_ctx.flags
             ),
             (0, 0, 0, 0, 0),
-            "trap-originated system send must carry ZERO trace context at send time \
-             (mint deferred to supervisor_dispatch_impl); got {sys_ctx:?}"
+            "a system message sent without a context must carry no trace; got {sys_ctx:?}"
         );
         hew_msg_node_free(sys_node);
 

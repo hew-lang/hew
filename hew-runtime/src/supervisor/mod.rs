@@ -13,7 +13,9 @@ use crate::actor::{self, HewActor};
 use crate::internal::types::{HewActorState, HewDispatchFn};
 use crate::mailbox_header::HewSysMsg;
 use crate::set_last_error;
-use crate::util::{CondvarExt, MutexExt};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::util::CondvarExt;
+use crate::util::MutexExt;
 
 #[cfg(feature = "profiler")]
 /// # Safety
@@ -1000,6 +1002,7 @@ fn supervisor_actor_id(sup: *mut HewSupervisor) -> u64 {
 mod builder;
 mod child;
 mod child_stop;
+#[cfg(not(target_arch = "wasm32"))]
 mod crash;
 mod declaration;
 mod executor;

@@ -19,7 +19,6 @@ use super::*;
 ///
 /// Returns `false` when the supervisor has no access control to close; the
 /// tree then stays registered rather than being freed unsafely.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) unsafe fn free_supervisor_resources(sup: *mut HewSupervisor) -> bool {
     // Workers have joined, so canonical cleanup exclusively owns any pending
     // constructor. Its cancellation cleanup must release retained role pins

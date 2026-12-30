@@ -99,7 +99,7 @@ impl Checker {
         traits: &[crate::ty::TraitObjectBound],
         closure: Vec<DefId>,
         walk: &[DynLayoutSlot],
-    ) -> Result<(), String> {
+    ) -> Result<(), (TypeErrorKind, String)> {
         if self.trait_object_layouts.contains_key(traits) {
             return Ok(());
         }
@@ -107,9 +107,12 @@ impl Checker {
         for slot in walk {
             let Some(mut signature) = self.lookup_trait_method(slot.trait_id, &slot.method_name)
             else {
-                return Err(format!(
-                    "trait method `{}` has no signature",
-                    slot.method_name
+                return Err((
+                    TypeErrorKind::CheckerInvariant,
+                    format!(
+                        "trait method `{}` has no signature. Report this compiler bug",
+                        slot.method_name
+                    ),
                 ));
             };
             let applied: Vec<_> = traits
@@ -131,15 +134,22 @@ impl Checker {
                 .filter(|bound| bound.trait_id == slot.declaring_trait)
                 .map(|bound| &bound.args);
             let trait_args = arguments.next().cloned().ok_or_else(|| {
-                format!(
-                    "trait method `{}` has no applied declaring bound",
-                    slot.method_name
+                (
+                    TypeErrorKind::CheckerInvariant,
+                    format!(
+                        "trait method `{}` has no applied declaring bound. Report this compiler bug",
+                        slot.method_name
+                    ),
                 )
             })?;
             if arguments.any(|args| *args != trait_args) {
-                return Err(format!(
-                    "trait method `{}` is inherited with conflicting type arguments",
-                    slot.method_name
+                return Err((
+                    TypeErrorKind::DynBound,
+                    format!(
+                        "trait method `{}` is inherited with conflicting type arguments. \
+                         Use the same arguments for the declaring trait in every bound",
+                        slot.method_name
+                    ),
                 ));
             }
             self.apply_trait_object_bound_substitutions(&mut signature, &traits[slot.bound]);
@@ -260,7 +270,7 @@ impl Checker {
             return Some(resolved);
         }
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::InferenceFailed,
             span,
             format!(
                 "cannot erase into `{}`: its type arguments are not known here; \

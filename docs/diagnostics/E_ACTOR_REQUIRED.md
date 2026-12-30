@@ -10,6 +10,9 @@ the actor type in angle brackets when calling `Node.lookup`.
 When storing an actor operation as a function value, choose a concrete
 actor parameter type or wrap the call in a closure.
 
+For `Children` and `StartKeys`, give one actor type as the type
+argument. A supervisor cannot be the member type of a child set.
+
 The target of `mailbox` or `policy` must address an actor. For a peer
 service, export an actor handle or request an actor or interface type
 with `receive_service`.

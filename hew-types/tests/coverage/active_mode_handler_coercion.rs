@@ -239,7 +239,7 @@ fn runtime_handler_must_have_a_concrete_receive_protocol() {
         output
             .errors
             .iter()
-            .any(|error| error.message.contains("receive protocol")),
+            .any(|error| error.kind == hew_types::error::TypeErrorKind::ActorRequired),
         "{:#?}",
         output.errors
     );

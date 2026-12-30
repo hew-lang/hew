@@ -31,8 +31,8 @@ impl Checker {
             if let Some(id) = self.scopes.source_type_parameter(module, span, parameter.name) {
                 Some(crate::ParamHead::new(id, parameter.name.name))
             } else {
-                self.report_error(TypeErrorKind::InvalidOperation, span,
-                    format!("internal compiler error: generic parameter `{}` has no declaration identity in {} at {span:?}", parameter.name, self.defs.module_path(module)));
+                self.report_error(TypeErrorKind::CheckerInvariant, span,
+                    format!("internal compiler error: generic parameter `{}` has no declaration identity in {} at {span:?}. Report this compiler bug", parameter.name, self.defs.module_path(module)));
                 None
             }
         }).collect()
@@ -54,9 +54,9 @@ impl Checker {
             .or_else(|| self.lookup_declaration(name))
         else {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::CheckerInvariant,
                 &(0..0),
-                format!("internal compiler error: generic declaration `{name}` has no identity"),
+                format!("internal compiler error: generic declaration `{name}` has no identity. Report this compiler bug"),
             );
             return Vec::new();
         };
@@ -1011,9 +1011,9 @@ impl Checker {
     ) {
         let Some(declaration) = declaration else {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::CheckerInvariant,
                 &fd.fn_span,
-                format!("internal: function `{name}` has no declaration"),
+                format!("internal: function `{name}` has no declaration. Report this compiler bug"),
             );
             return;
         };

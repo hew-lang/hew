@@ -99,19 +99,25 @@ impl Checker {
         handler: &Spanned<Expr>,
         data_handler: &str,
         close_handler: &str,
-    ) -> Result<crate::check::dispatch::ResolvedActorEndpoints, String> {
+    ) -> Result<crate::check::dispatch::ResolvedActorEndpoints, (crate::error::TypeErrorKind, String)>
+    {
         use crate::check::dispatch::{ResolvedActorEndpoint, ResolvedActorEndpoints};
+        let internal = |reason: String| (crate::error::TypeErrorKind::CheckerInvariant, reason);
         let key = SpanKey::in_module(&handler.1, self.current_module_idx);
         let ty = self
             .expr_types
             .get(&key)
-            .ok_or_else(|| "runtime handler argument has no checked type".to_string())?;
+            .ok_or_else(|| internal("runtime handler argument has no checked type".to_string()))?;
         let Ty::Named {
             head: crate::TypeHead::Actor(actor),
             ..
         } = self.subst.resolve(ty)
         else {
-            return Err("runtime handler requires a concrete actor handle".to_string());
+            return Err((
+                crate::error::TypeErrorKind::ActorRequired,
+                "this operation delivers to an actor. Pass the handle of a concrete actor"
+                    .to_string(),
+            ));
         };
         let name = actor.spelling.to_string();
         let canonical = self.canonical_nominal_name(&name).unwrap_or(name.clone());
@@ -119,31 +125,32 @@ impl Checker {
             .actor_protocol_descriptors
             .get(&canonical)
             .or_else(|| self.actor_protocol_descriptors.get(&name))
-            .ok_or_else(|| format!("actor `{canonical}` has no receive protocol"))?;
+            .ok_or_else(|| (crate::error::TypeErrorKind::ActorRequired, format!("`{canonical}` does not name a concrete actor. Pass an actor that declares `receive fn {data_handler}` and `receive fn {close_handler}`")))?;
         let actor = self
             .lookup_declaration(&canonical)
-            .ok_or_else(|| format!("actor `{canonical}` has no declaration identity"))?;
-        let endpoint = |name: &str| -> Result<ResolvedActorEndpoint, String> {
-            let receive = protocol
+            .ok_or_else(|| internal(format!("actor `{canonical}` has no declaration identity")))?;
+        let endpoint =
+            |name: &str| -> Result<ResolvedActorEndpoint, (crate::error::TypeErrorKind, String)> {
+                let receive = protocol
                 .handlers
                 .iter()
                 .find(|handler| handler.name == name)
-                .ok_or_else(|| format!("actor `{canonical}` has no `{name}` receive handler"))?;
-            if receive.return_ty != ResolvedTy::Unit {
-                return Err(format!(
-                    "runtime delivery handler `{canonical}::{name}` must return unit"
-                ));
-            }
-            let handler = self
-                .lookup_declaration(&format!("{canonical}::{name}"))
-                .ok_or_else(|| {
-                    format!("handler `{canonical}::{name}` has no declaration identity")
-                })?;
-            Ok(ResolvedActorEndpoint {
-                handler,
-                msg_id: receive.msg_id,
-            })
-        };
+                .ok_or_else(|| (crate::error::TypeErrorKind::ServiceHandler, format!("actor `{canonical}` does not declare `receive fn {name}`. Declare it to receive this delivery")))?;
+                if receive.return_ty != ResolvedTy::Unit {
+                    return Err((crate::error::TypeErrorKind::ServiceHandler, format!("`receive fn {name}` of actor `{canonical}` returns a value that nothing receives. Remove its return type")));
+                }
+                let handler = self
+                    .lookup_declaration(&format!("{canonical}::{name}"))
+                    .ok_or_else(|| {
+                        internal(format!(
+                            "handler `{canonical}::{name}` has no declaration identity"
+                        ))
+                    })?;
+                Ok(ResolvedActorEndpoint {
+                    handler,
+                    msg_id: receive.msg_id,
+                })
+            };
         Ok(ResolvedActorEndpoints {
             actor,
             data: endpoint(data_handler)?,
@@ -259,10 +266,10 @@ impl Checker {
             self.insert_fn_sig(member, sig);
         } else {
             self.errors.push(crate::error::TypeError::new(
-                crate::error::TypeErrorKind::InvalidOperation,
+                crate::error::TypeErrorKind::CheckerInvariant,
                 0..0,
                 format!(
-                    "internal: `{}::{name}` has no constructor declaration",
+                    "internal: `{}::{name}` has no constructor declaration. Report this compiler bug",
                     self.defs.path(owner)
                 ),
             ));
@@ -286,9 +293,9 @@ impl Checker {
             self.trait_defs.insert(declaration, info);
         } else {
             self.errors.push(crate::error::TypeError::new(
-                crate::error::TypeErrorKind::InvalidOperation,
+                crate::error::TypeErrorKind::CheckerInvariant,
                 0..0,
-                format!("internal: trait `{path}` names no declaration"),
+                format!("internal: trait `{path}` names no declaration. Report this compiler bug"),
             ));
         }
         declaration

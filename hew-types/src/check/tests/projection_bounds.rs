@@ -283,7 +283,7 @@ fn unsupported_where_subjects_are_diagnosed_at_checker_boundary() {
                 !output
                     .errors
                     .iter()
-                    .any(|error| error.message.contains("where-clause subject")),
+                    .any(|error| error.kind == TypeErrorKind::WhereSubject),
                 "{:?}",
                 output.errors
             );
@@ -292,8 +292,8 @@ fn unsupported_where_subjects_are_diagnosed_at_checker_boundary() {
                 output
                     .errors
                     .iter()
-                    .any(|error| error.kind == TypeErrorKind::InvalidOperation
-                        && error.message.contains("where-clause subject")),
+                    .any(|error| error.kind == TypeErrorKind::WhereSubject
+                        && error.message.contains(subject)),
                 "{:?}",
                 output.errors
             );

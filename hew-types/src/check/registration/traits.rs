@@ -924,10 +924,10 @@ impl Checker {
                 || self.leaves_supplied_projection(&settled)
             {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::RecursiveAlias,
                     &entry_span,
                     format!(
-                        "associated type `Self.{}` recursively references itself",
+                        "associated type `Self.{}` recursively references itself. Choose a type that does not depend on this associated type",
                         assoc.name
                     ),
                 );
@@ -995,9 +995,9 @@ impl Checker {
                     let err_span = entry.expr.1.clone();
                     if should_report {
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::RecursiveAlias,
                             &err_span,
-                            format!("associated type `Self.{alias}` recursively references itself"),
+                            format!("associated type `Self.{alias}` recursively references itself. Choose a type that does not depend on this associated type"),
                         );
                     }
                     return Some(Ty::Error);

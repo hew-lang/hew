@@ -161,9 +161,9 @@ impl Checker {
         let Some(defers) = self.env.loop_edge_defers(label) else {
             self.errors.push(
                 TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::CheckerInvariant,
                     span.clone(),
-                    "cannot determine deferred move-state for this loop exit",
+                    "cannot determine deferred move-state for this loop exit. Report this compiler bug",
                 )
                 .with_suggestion(
                     "check that the loop label names an active enclosing loop".to_string(),
@@ -2166,9 +2166,9 @@ impl Checker {
                     Expr::Index { .. } => Some(AssignTargetKind::Index),
                     _ => {
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::MutabilityError,
                             span,
-                            "invalid assignment target; expected identifier, field access, or \
+                            "invalid assignment target. Assign to a mutable identifier, field access or \
                              index"
                                 .to_string(),
                         );
@@ -2698,9 +2698,9 @@ impl Checker {
                 if !self.env.register_defer(action) {
                     self.errors.push(
                         TypeError::new(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::CheckerInvariant,
                             span.clone(),
-                            "cannot register defer without an active lexical scope",
+                            "cannot register defer without an active lexical scope. Report this compiler bug",
                         )
                         .with_suggestion(
                             "place the defer inside a function or block scope".to_string(),

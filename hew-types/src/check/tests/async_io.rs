@@ -12,7 +12,7 @@ fn offload_errors(output: &crate::TypeCheckOutput) -> Vec<&str> {
     output
         .errors
         .iter()
-        .filter(|error| error.message.contains("[E_OFFLOAD_SIGNATURE]"))
+        .filter(|error| error.kind == crate::error::TypeErrorKind::OffloadSignature)
         .map(|error| error.message.as_str())
         .collect()
 }
@@ -673,12 +673,10 @@ fn blocking_on_checks_the_entire_foreign_signature() {
         ("suspending_hook", "interrupt"),
     ] {
         assert!(
-            output
-                .errors
-                .iter()
-                .any(|e| e.message.contains("[E_BLOCKING_ON_SIGNATURE]")
-                    && e.message.contains(&format!("{name}` "))
-                    && e.message.contains(reason)),
+            output.errors.iter().any(|e| e.kind
+                == crate::error::TypeErrorKind::BlockingOnSignature
+                && e.message.contains(&format!("{name}` "))
+                && e.message.contains(reason)),
             "missing {name} / {reason}: {:?}",
             output.errors
         );

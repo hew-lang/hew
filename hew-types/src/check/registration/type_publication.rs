@@ -489,8 +489,8 @@ impl Checker {
                 .site(declaration)
                 .map(crate::def_table::DeclarationOccurrence::span)
                 .unwrap_or_default();
-            let mut error = TypeError::new(TypeErrorKind::InvalidOperation, span,
-                format!("type alias `{name}` is recursive: aliases cannot refer to themselves, directly or through a chain"));
+            let mut error = TypeError::new(TypeErrorKind::RecursiveAlias, span,
+                format!("type alias `{name}` is recursive. Break the cycle by naming a type that does not depend on this alias, directly or through a chain"));
             error.source_module = source_module;
             self.errors.push(error);
         }
@@ -597,7 +597,7 @@ impl Checker {
 
     pub(in crate::check) fn report_unsupported_impl_drop(&mut self, span: &Span) {
         self.errors.push(TypeError::new(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::DropImpl,
             span.clone(),
             "`impl Drop` is not supported (its `drop` method would not run); use \
              `#[resource]` with a `close()` method for deterministic cleanup, or \
@@ -1435,9 +1435,9 @@ impl Checker {
             .and_then(|module| self.fn_in_module(module, function.name));
         let Some(declaration) = declaration else {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::CheckerInvariant,
                 span,
-                format!("internal: function `{key}` has no declaration"),
+                format!("internal: function `{key}` has no declaration. Report this compiler bug"),
             );
             return None;
         };

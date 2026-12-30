@@ -11,12 +11,8 @@ finishes, even if the caller is cancelled. Values with a single owner,
 ## Example
 
 ```hew,compile_fail
-#[resource]
-type Conn { fd: i64; }
-
-impl Conn {
-    fn close(consume self) {}
-}
+#[opaque]
+type Conn {}
 
 extern "C" {
     #[offload]
@@ -31,3 +27,12 @@ fn main() {}
 Pass plain values, such as strings, numbers and bytes, and keep handles on the
 calling side. For a call that needs one opaque resource, use
 [`#[blocking_on(conn)]`](E_BLOCKING_ON_SIGNATURE.md).
+
+```hew
+extern "C" {
+    #[offload]
+    fn db_query(database: string, sql: string) -> string;
+}
+
+fn main() {}
+```

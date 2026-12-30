@@ -647,6 +647,29 @@ fn selected_stdlib_tests_keep_their_canonical_source_module() {
 }
 
 #[test]
+fn invalid_manifest_after_import_resolution_reports_the_package_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = "import helper; fn main() { helper.work(); }";
+    let input = write_source(dir.path(), "main.hew", source);
+    write_source(dir.path(), "helper.hew", "pub fn work() {}");
+    let options = FrontendOptions::default();
+    let resolved = run_file_frontend_to_typecheck(&input, &options).unwrap();
+
+    // A client can recheck a resolved program after its package manifest changes.
+    fs::write(dir.path().join("hew.toml"), "[package").unwrap();
+    let Err(failure) = crate::typecheck_program(&resolved.program, source, &input, &options) else {
+        panic!("expected package resolution to fail");
+    };
+    assert!(
+        failure.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code() == "E_PACKAGE_MANIFEST" && diagnostic.text().contains("hew.toml")
+        }),
+        "{:?}",
+        failure.diagnostics
+    );
+}
+
+#[test]
 fn missing_selected_occurrence_is_a_type_error() {
     let dir = tempfile::tempdir().expect("create selected-entry fixture");
     let source = "fn main() {}\n\n#[test]\nfn selected_test() {}\n";
@@ -670,7 +693,7 @@ fn missing_selected_occurrence_is_a_type_error() {
         matches!(
             &diagnostic.kind,
             FrontendDiagnosticKind::Type(error)
-                if error.message.contains("selected process entry occurrence")
+                if error.kind == hew_types::error::TypeErrorKind::CheckerInvariant
         )
     }));
 }
@@ -723,7 +746,7 @@ fn selected_occurrence_from_another_module_is_rejected() {
         matches!(
             &diagnostic.kind,
             FrontendDiagnosticKind::Type(error)
-                if error.message.contains("selected process entry occurrence")
+                if error.kind == hew_types::error::TypeErrorKind::CheckerInvariant
         )
     }));
 }

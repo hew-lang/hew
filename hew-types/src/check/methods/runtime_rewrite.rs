@@ -430,6 +430,19 @@ impl Checker {
             .insert((declaration, identity.endpoint.clone()), signature);
     }
 
+    fn report_non_monomorphic_symbol(&mut self, template: &str, span: &Span) {
+        self.report_error(
+            TypeErrorKind::InvalidExternSymbolTemplate {
+                reason: "this receiver requires a monomorphic symbol".into(),
+            },
+            span,
+            format!(
+                "extern-symbol template `{template}` is not monomorphic. \
+                 This receiver only supports fixed FFI symbol names. Remove the placeholders"
+            ),
+        );
+    }
+
     pub(super) fn record_monomorphic_extern_symbol_rewrite_if_any(
         &mut self,
         sig: &FnSig,
@@ -444,15 +457,7 @@ impl Checker {
             return true;
         }
         if !spec.template.is_monomorphic() {
-            self.report_error(
-                TypeErrorKind::InvalidOperation,
-                span,
-                format!(
-                    "extern-symbol template `{}` is not monomorphic; this receiver dispatch \
-                     path only supports monomorphic FFI symbols",
-                    spec.template.raw
-                ),
-            );
+            self.report_non_monomorphic_symbol(&spec.template.raw, span);
             return false;
         }
         self.record_extern_symbol_method_call_rewrite(
@@ -492,24 +497,16 @@ impl Checker {
             return true;
         }
         if !matches!(receiver_type_name, "Option" | "Result") {
-            self.report_error(
-                TypeErrorKind::InvalidOperation,
-                span,
-                format!(
-                    "extern-symbol template `{}` is not monomorphic; this receiver dispatch \
-                     path only supports monomorphic FFI symbols",
-                    spec.template.raw
-                ),
-            );
+            self.report_non_monomorphic_symbol(&spec.template.raw, span);
             return false;
         }
         let Some(type_arg) = type_args.first() else {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::CheckerInvariant,
                 span,
                 format!(
                     "extern-symbol template `{}` requires receiver type argument `T`, \
-                     but `{receiver_type_name}` has no type argument",
+                     but `{receiver_type_name}` has no type argument. Report this compiler bug",
                     spec.template.raw
                 ),
             );
@@ -531,12 +528,14 @@ impl Checker {
                 convention,
             }) => {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::InvalidExternSymbolTemplate {
+                        reason: format!("unsupported runtime calling convention {convention:?}"),
+                    },
                     span,
                     format!(
                         "cannot lower {receiver_type_name}::{method}: extern-symbol template \
                          `{}` expands to unsupported runtime calling convention {:?} \
-                         (would require `{expected_symbol}`)",
+                         (would require `{expected_symbol}`). Use a fixed symbol for this representation",
                         spec.template.raw, convention
                     ),
                 );
@@ -730,14 +729,17 @@ impl Checker {
         let selected = (|| {
             let key = self.defs.path(declaration);
             let [handler] = args else {
-                return Err(format!("runtime method `{key}` requires one actor handler"));
+                return Err((
+                    TypeErrorKind::CheckerInvariant,
+                    format!("runtime method `{key}` requires one actor handler"),
+                ));
             };
             let endpoints = self.resolved_runtime_actor_endpoints(
                 handler.expr(),
                 contract.data_handler,
                 contract.close_handler,
             )?;
-            Ok::<_, String>(CallTarget::DeclaredRuntime {
+            Ok(CallTarget::DeclaredRuntime {
                 declaration,
                 family: contract.family,
                 actor_endpoints: Some(endpoints),
@@ -745,12 +747,9 @@ impl Checker {
         })();
         let target = match selected {
             Ok(target) => target,
-            Err(reason) => {
-                self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
-                    span.clone(),
-                    reason.clone(),
-                ));
+            Err((kind, reason)) => {
+                self.errors
+                    .push(TypeError::new(kind, span.clone(), reason.clone()));
                 CallTarget::Unsupported { reason }
             }
         };

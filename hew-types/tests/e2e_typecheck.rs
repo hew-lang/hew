@@ -1834,11 +1834,10 @@ fn main() {
 ",
     );
     assert!(
-        output.errors.iter().any(|e| {
-            e.kind == hew_types::error::TypeErrorKind::InvalidOperation
-                && e.message
-                    .contains("`impl Drop` is not supported (its `drop` method would not run)")
-        }),
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == hew_types::error::TypeErrorKind::DropImpl),
         "user impl Drop payload should fail closed, got: {:#?}",
         output.errors
     );

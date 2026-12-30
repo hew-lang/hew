@@ -389,9 +389,9 @@ impl Checker {
                 Ok(declaration) => declaration,
                 Err(error) => {
                     self.errors.push(TypeError::new(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::CheckerInvariant,
                         0..0,
-                        format!("extern declaration `{key}` in `{module_path}`: {error}"),
+                        format!("extern declaration `{key}` in `{module_path}`: {error}. Report this compiler bug"),
                     ));
                     return None;
                 }
@@ -423,9 +423,9 @@ impl Checker {
         // validation). No foreign unwinding may cross a Hew frame.
         if crate::CallableFailureDomain::for_extern_abi(&eb.abi).is_none() {
             self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::ExternAbi,
                 block_span.clone(),
-                format!("unsupported extern ABI `{}`; use `C` or `rt`, which cannot unwind across Hew frames", eb.abi),
+                format!("unsupported extern ABI `{}`. Use `extern \"C\"` or `extern \"rt\"`, which cannot unwind across Hew frames", eb.abi),
             ));
         }
         if eb.abi == "rt" {
@@ -507,10 +507,10 @@ impl Checker {
                     "return type".to_string()
                 };
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::ExternAbi,
                     span,
                     format!(
-                        "`extern fn {}` {position} is `{}`, which {reason} and has no C-ABI representation",
+                        "`extern fn {}` {position} is `{}`, which {reason} and has no C-ABI representation. Pass C scalars across the boundary and assemble the value in Hew",
                         f.name,
                         ty.user_facing()
                     ),
@@ -793,22 +793,29 @@ impl Checker {
                 self.extern_table.mark_offload(pending.declaration, kind);
                 continue;
             }
-            let (attr, code, note) = if pending.blocking_on.is_some() {
-                ("blocking_on", "E_BLOCKING_ON_SIGNATURE", "name one borrowed `#[opaque] #[resource]` parameter and pass only copyable values elsewhere")
+            let (attr, diagnostic, help) = if pending.blocking_on.is_some() {
+                (
+                    "blocking_on",
+                    TypeErrorKind::BlockingOnSignature,
+                    "name one borrowed `#[opaque] #[resource]` parameter and use copyable \
+                     values elsewhere in a fixed `extern \"C\"` signature, or remove `#[blocking_on]`",
+                )
             } else {
-                ("offload", "E_OFFLOAD_SIGNATURE", "an offloaded call runs on the blocking pool with its own copy of every argument; a cancelled caller resumes at once")
+                (
+                    "offload",
+                    TypeErrorKind::OffloadSignature,
+                    "use a fixed signature with copyable parameters and result, or remove \
+                     `#[offload]`. The blocking pool needs its own copy of every argument \
+                     because a cancelled caller resumes at once",
+                )
             };
             for refusal in refusals {
                 let mut error = TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    diagnostic.clone(),
                     pending.span.clone(),
-                    format!("`#[{attr}]` extern fn `{name}` {refusal} [{code}]"),
-                );
-                error.notes.push((
-                    pending.span.clone(),
-                    note.to_string(),
-                    pending.source_module.clone(),
-                ));
+                    format!("`#[{attr}]` extern fn `{name}` {refusal}"),
+                )
+                .with_suggestion(help);
                 error.source_module.clone_from(&pending.source_module);
                 self.errors.push(error);
             }

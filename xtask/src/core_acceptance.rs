@@ -2984,7 +2984,7 @@ exit 1
             CaseKind::Run,
             vec![ExpectedDiagnostic {
                 reason: None,
-                code: "InvalidOperation".to_string(),
+                code: "E_SELECT_ARM".to_string(),
                 line: Some(1),
                 column: Some(1),
                 severity: None,
@@ -3092,7 +3092,7 @@ exit 1
             CaseKind::Check,
             vec![ExpectedDiagnostic {
                 reason: None,
-                code: "InvalidOperation".to_string(),
+                code: "E_SELECT_ARM".to_string(),
                 line: Some(1),
                 column: Some(1),
                 severity: None,
@@ -3141,7 +3141,7 @@ exit 1
     fn diagnostics_match_respects_requested_identity_and_position() {
         let actual = vec![ActualDiagnostic {
             reason: None,
-            code: "InvalidOperation".to_string(),
+            code: "E_SELECT_ARM".to_string(),
             severity: "error".to_string(),
             channel: "user".to_string(),
             span: ActualSpan {
@@ -3153,7 +3153,7 @@ exit 1
         }];
         let mut wrong_line = vec![ExpectedDiagnostic {
             reason: None,
-            code: "InvalidOperation".to_string(),
+            code: "E_SELECT_ARM".to_string(),
             line: Some(11),
             column: Some(9),
             severity: None,
@@ -3412,7 +3412,7 @@ exit 1
             "#!/bin/sh\n",
             "cat <<'JSON'\n",
             "[{",
-            r#""code":"InvalidOperation","severity":"error","channel":"user","#,
+            r#""code":"E_SELECT_ARM","severity":"error","channel":"user","#,
             r#""source":"hew-types","file":"probe.hew","#,
             r#""span":{"start_line":10,"start_col":9,"end_line":10,"end_col":18,"start_byte":0,"end_byte":0},"#,
             r#""message":"a select needs at least one arm","notes":[],"fixes":[]"#,
@@ -3449,7 +3449,7 @@ exit 1
             CaseKind::Check,
             vec![ExpectedDiagnostic {
                 reason: None,
-                code: "InvalidOperation".to_string(),
+                code: "E_SELECT_ARM".to_string(),
                 line: Some(10),
                 column: Some(9),
                 severity: None,
@@ -3468,7 +3468,7 @@ exit 1
             CaseKind::Check,
             vec![ExpectedDiagnostic {
                 reason: None,
-                code: "InvalidOperation".to_string(),
+                code: "E_SELECT_ARM".to_string(),
                 line: Some(99),
                 column: Some(9),
                 severity: None,

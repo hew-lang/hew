@@ -1521,9 +1521,9 @@ impl Checker {
             return Some(declaration);
         }
         self.errors.push(TypeError::new(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::CheckerInvariant,
             span.clone(),
-            format!("checker identity table has no source declaration `{path}`"),
+            format!("checker identity table has no source declaration `{path}`. Report this compiler bug"),
         ));
         None
     }
@@ -1600,7 +1600,7 @@ impl Checker {
                         TypeErrorKind::CheckerInvariant,
                         span.clone(),
                         format!(
-                            "lambda actor identity conflicts with an existing declaration: {error}"
+                            "lambda actor identity conflicts with an existing declaration: {error}. Report this compiler bug"
                         ),
                     ));
                     return;
@@ -1639,10 +1639,10 @@ impl Checker {
             return Some(declaration);
         }
         self.errors.push(TypeError::new(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::CheckerInvariant,
             span.clone(),
             format!(
-                "checker identity table has no {kind:?} declaration at exact source occurrence"
+                "checker identity table has no {kind:?} declaration at exact source occurrence. Report this compiler bug"
             ),
         ));
         None
@@ -1707,13 +1707,13 @@ impl Checker {
                 if test_mode {
                     TypeErrorKind::TestSignature
                 } else {
-                    TypeErrorKind::InvalidOperation
+                    TypeErrorKind::CheckerInvariant
                 },
                 selected_entry.span(),
                 if test_mode {
                     "selected test occurrence is not a root function in this compilation"
                 } else {
-                    "selected process entry occurrence is not a root function in this compilation"
+                    "selected process entry occurrence is not a root function in this compilation. Report this compiler bug"
                 },
             ));
         }
@@ -1780,10 +1780,10 @@ impl Checker {
                 let display_declaration = selection.declaration;
                 let Some(display_signature) = resolved_fn_sigs.get(&display_declaration) else {
                     self.errors.push(TypeError::new(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::CheckerInvariant,
                         span.clone(),
                         format!(
-                            "checker has no resolved signature for entry Display target `{}`",
+                            "checker has no resolved signature for entry Display target `{}`. Report this compiler bug",
                             self.defs.display(display_declaration)
                         ),
                     ));
@@ -1944,10 +1944,10 @@ impl Checker {
             .map(|signature| signature.return_type.clone())
         else {
             self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::CheckerInvariant,
                 span.clone(),
                 format!(
-                    "checker has no resolved signature for process entry `{}`",
+                    "checker has no resolved signature for process entry `{}`. Report this compiler bug",
                     self.defs.display(entry)
                 ),
             ));
@@ -2307,9 +2307,9 @@ impl Checker {
                         },
                     ) => {
                         self.errors.push(TypeError::new(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::CheckerInvariant,
                             span.clone(),
-                            format!("internal compiler error: {error}"),
+                            format!("internal compiler error: {error}. Report this compiler bug"),
                         ));
                         None
                     }

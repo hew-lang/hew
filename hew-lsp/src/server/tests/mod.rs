@@ -43,7 +43,7 @@ use super::handlers::workspace::extract_run_test_name;
 use super::navigation::build_prepare_rename_response;
 use super::test_runner::build_run_test_invocation;
 use super::testing::TestFailureBatch;
-use super::workspace::{build_code_lenses, collect_workspace_symbols};
+use super::workspace::collect_workspace_symbols;
 use super::workspace_index::WorkspaceIndex;
 use super::*;
 

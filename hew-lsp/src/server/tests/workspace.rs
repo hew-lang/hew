@@ -2,90 +2,81 @@ use super::*;
 
 // ── Code lens tests ─────────────────────────────────────────────
 
+fn request_lenses(server: &HewLanguageServer, uri: Url) -> Vec<CodeLens> {
+    handlers::workspace::code_lens(
+        server,
+        &CodeLensParams {
+            text_document: TextDocumentIdentifier { uri },
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        },
+    )
+    .unwrap_or_default()
+}
+
 #[test]
-fn code_lenses_for_functions() {
-    let source = "fn foo() -> i32 { 0 }\nfn bar() -> i32 { foo() }";
-    let parse_result = hew_parser::parse(source);
-    let lo = compute_line_offsets(source);
-    let lenses = build_code_lenses(source, &lo, &parse_result, "sample.hew");
+fn reference_lenses_skip_implicit_calls() {
+    let source = r"fn main() { helper(); }
+#[test]
+#[ignore]
+fn checks() {}
+#[bench]
+fn measure(b: bench.Bencher) {}
+fn helper() {}
+fn unused() {}
+actor Clock {
+    #[on(start)]
+    fn boot() {}
+    #[every(1s)]
+    receive fn tick() {}
+    receive fn read() {}
+}
+";
+    let uri = make_test_uri("/sample.hew");
+    let (service, _socket) = tower_lsp_server::LspService::new(HewLanguageServer::new);
+    let server = service.inner();
+    let doc = make_doc(source);
     assert!(
-        lenses.len() >= 2,
-        "expected at least 2 code lenses (one per function), got {}",
-        lenses.len()
+        doc.parse_result.errors.is_empty(),
+        "{:?}",
+        doc.parse_result.errors
     );
-    // All lenses should have a command
-    for lens in &lenses {
-        assert!(lens.command.is_some());
+    server.documents.insert(uri.clone(), doc);
+    let lenses = request_lenses(server, uri);
+    let mut references = Vec::new();
+    let mut runs = Vec::new();
+    for lens in lenses {
+        let command = lens.command.unwrap();
+        if command.command == RUN_TEST_COMMAND {
+            runs.push(extract_run_test_name(&command.arguments.unwrap()).unwrap());
+        } else {
+            let count = command
+                .title
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            references.push((lens.range.start.line, count));
+        }
     }
-}
-
-#[test]
-fn code_lens_reference_count_reflects_usage() {
-    let source = "fn helper() -> i32 { 42 }\nfn main() { helper() }";
-    let parse_result = hew_parser::parse(source);
-    let lo = compute_line_offsets(source);
-    let lenses = build_code_lenses(source, &lo, &parse_result, "sample.hew");
-    let helper_lens = lenses
-        .iter()
-        .find(|l| {
-            l.command
-                .as_ref()
-                .is_some_and(|c| c.title.contains("reference"))
-                && l.range.start.line == 0
-        })
-        .expect("should find a reference lens for helper");
-    assert!(
-        helper_lens
-            .command
-            .as_ref()
-            .unwrap()
-            .title
-            .contains("1 reference"),
-        "helper should have 1 reference, got: {}",
-        helper_lens.command.as_ref().unwrap().title
-    );
-}
-
-#[test]
-fn code_lens_test_attribute() {
-    let source = "#[test]\nfn test_add() { 0 }";
-    let parse_result = hew_parser::parse(source);
-    let lo = compute_line_offsets(source);
-    let lenses = build_code_lenses(source, &lo, &parse_result, "sample.hew");
-    let run_test_lens = lenses.iter().find(|l| {
-        l.command
-            .as_ref()
-            .is_some_and(|c| c.title.contains("Run test"))
-    });
-    assert!(
-        run_test_lens.is_some(),
-        "expected a 'Run test' code lens for #[test] function"
-    );
-    assert!(lenses
-        .iter()
-        .any(|lens| lens.command.as_ref().is_some_and(|command| {
-            command.title.contains("Run file")
-                && command
-                    .arguments
-                    .as_ref()
-                    .is_some_and(|args| args[0] == "sample.hew")
-        })));
-    assert_eq!(
-        run_test_lens
-            .and_then(|lens| lens.command.as_ref())
-            .and_then(|command| command.arguments.as_ref())
-            .and_then(|args| args.first()),
-        Some(&json!("sample.hew::test_add"))
-    );
+    assert_eq!(runs.len(), 2);
+    assert!(runs[0].ends_with("sample.hew"));
+    assert_eq!(runs[1], format!("{}::checks", runs[0]));
+    // The called and unused helpers, the actor and its ordinary handler.
+    references.sort_unstable();
+    assert_eq!(references, [(6, 1), (7, 0), (8, 0), (13, 0)]);
 }
 
 #[test]
 fn failed_test_event_uses_fault_site_operands_and_seed_lens() {
     let source = "#[test]\nfn fails() { assert(1 == 2); }\n";
-    let file = std::env::temp_dir().join("hew-lsp-fault-site.hew");
+    let dir = TestDir::new("fault-site");
+    let file = dir.path().canonicalize().unwrap().join("sample.hew");
     let uri = Url::from_checked_file_path(&file).unwrap();
-    let documents = DashMap::new();
-    documents.insert(uri.clone(), make_doc(source));
+    let (service, _socket) = tower_lsp_server::LspService::new(HewLanguageServer::new);
+    let server = service.inner();
+    server.documents.insert(uri.clone(), make_doc(source));
     let event = json!({
         "event": "test_finished",
         "selector": format!("{}::fails", file.display()),
@@ -99,7 +90,7 @@ fn failed_test_event_uses_fault_site_operands_and_seed_lens() {
         }
     });
     let failure = TestFailureBatch::default()
-        .failure_from_event(&event, &documents)
+        .failure_from_event(&event, &server.documents)
         .expect("test failure diagnostic");
     assert_eq!(failure.uri, uri);
     assert_eq!(failure.diagnostic.range.start.line, 1);
@@ -108,26 +99,18 @@ fn failed_test_event_uses_fault_site_operands_and_seed_lens() {
     assert!(failure.diagnostic.message.contains("left: 1\nright: 2"));
     assert_eq!(failure.seed.as_deref(), Some("18446744073709551615"));
 
-    let seeds = DashMap::new();
-    seeds.insert(failure.selector.clone(), failure.seed.unwrap());
-    let doc = documents.get(&uri).unwrap();
-    let lenses = super::super::workspace::build_code_lenses_with_seeds(
-        source,
-        &doc.line_offsets,
-        &doc.parse_result,
-        doc.expanded_program.as_deref(),
-        &file.display().to_string(),
-        Some(&seeds),
-    );
-    let rerun = lenses
+    server
+        .test_seeds
+        .insert(failure.selector, failure.seed.unwrap());
+    let lenses = request_lenses(server, uri);
+    assert_eq!(lenses.len(), 3);
+    assert!(lenses
         .iter()
-        .filter_map(|lens| lens.command.as_ref())
-        .find(|command| command.title.contains("Rerun with seed"))
-        .expect("seeded rerun lens");
-    assert_eq!(
-        rerun.arguments.as_ref().unwrap()[0]["seed"],
-        "18446744073709551615"
-    );
+        .all(|lens| lens.command.as_ref().unwrap().command == RUN_TEST_COMMAND));
+    assert!(lenses.iter().any(|lens| {
+        let args = lens.command.as_ref().unwrap().arguments.as_ref().unwrap();
+        args[0]["seed"] == "18446744073709551615"
+    }));
 }
 
 #[cfg(unix)]

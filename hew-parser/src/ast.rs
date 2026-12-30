@@ -1099,7 +1099,7 @@ pub struct ContextVariantPattern {
 
 // ── Supporting types ─────────────────────────────────────────────────
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Block {
     pub stmts: Vec<Spanned<Stmt>>,
     pub trailing_expr: Option<Box<Spanned<Expr>>>,

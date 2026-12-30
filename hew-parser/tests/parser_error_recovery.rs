@@ -496,7 +496,7 @@ fn a_run_of_stray_tokens_in_a_block_is_one_error() {
 /// the following members report no cascade.
 #[test]
 fn recovery_keeps_the_closing_brace_of_the_block() {
-    let source = "actor A {\n    receive fn go() {\n        1 +\n    }}\n    receive fn stop() {}\n}\nfn bad( {}\n";
+    let source = "actor A {\n    receive fn go() {\n        1 + -\n    }}\n    receive fn stop() {}\n}\nfn bad( {}\n";
     let failed_at = source.find("}}").unwrap();
     let bad_at = source.find("fn bad").unwrap();
     let errors = hew_parser::parse(source).errors;
@@ -576,7 +576,7 @@ fn an_unfinished_expr_keeps_the_declarations_around_it() {
         ("if held { tidy( }", 1),
         ("tidy(\n        let next = 1;", 1),
         ("let held = tidy(1,\n        var next = 1;", 1),
-        ("tidy(1 + ", 2),
+        ("tidy(1 + ", 1),
     ] {
         let source = format!(
             "fn before() {{}}
@@ -675,4 +675,62 @@ fn a_member_access_still_being_typed_keeps_its_receiver() {
 
     let parsed = hew_parser::parse("fn go() { held.let; }");
     assert!(parsed.errors[0].message.contains("reserved word"));
+}
+
+/// An operator that still waits for its right operand, or a `.` for a variant,
+/// is one report. The statement keeps its name and its left operand.
+#[test]
+fn an_operator_still_waiting_for_its_operand_keeps_the_left_one() {
+    for (statement, message) in [
+        ("let next = held + ;", "expected expression, found `;`"),
+        (
+            "let next = held +\n        let last = 1;",
+            "expected expression, found `let`",
+        ),
+        (
+            "let next = tidy(held == .);",
+            "expected a variant name after `.`",
+        ),
+        (
+            "let next = held.get(.);",
+            "expected a variant name after `.`",
+        ),
+        ("let next = held == .;", "expected a variant name after `.`"),
+        (
+            "let next = held == .\n        tidy(1);",
+            "expected a variant name after `.`",
+        ),
+        (
+            "if held == . { let next = 1; }",
+            "expected a variant name after `.`",
+        ),
+        (
+            "if held == .\n        let next = 1;",
+            "expected a variant name after `.`",
+        ),
+        (
+            "while held.\n        let next = 1;",
+            "expected a field or method name after `.`",
+        ),
+        (
+            "let next = 1 < 2 && held != .;",
+            "expected a variant name after `.`",
+        ),
+    ] {
+        let source = format!("fn go() {{\n        {statement}\n}}\nfn after() {{}}\n");
+        let parsed = hew_parser::parse(&source);
+        let [error] = parsed.errors.as_slice() else {
+            panic!("{statement}: {:?}", parsed.errors);
+        };
+        assert_eq!(error.message, message, "{statement}");
+        let [(Item::Function(go), _), (Item::Function(_), _)] = parsed.program.items.as_slice()
+        else {
+            panic!("{statement}: {:?}", parsed.program.items);
+        };
+        let body = format!("{:?}", go.body);
+        assert!(
+            body.contains("held") && body.contains("next"),
+            "{statement}: {body}"
+        );
+    }
 }

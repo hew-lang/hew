@@ -1,8 +1,14 @@
 actor Late {
-    receive fn note() { println("ran"); }
-    receive fn answer() -> i64 { 3 }
+    receive fn note() {
+        println("ran");
+    }
+    receive fn answer() -> i64 {
+        3
+    }
     #[on(stop)]
-    fn stopped() { println("stopped"); }
+    fn stopped() {
+        println("stopped");
+    }
 }
 
 fn main() {

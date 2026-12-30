@@ -197,7 +197,7 @@ block-beta
     block:L3["<b>L3: Actors & Supervision</b>"]
         columns 2
         actor["actor/mod.rs & internal/types.rs<br/>HewActor<br/>HewActorState (10 states)"]
-        supervisor["supervisor/mod.rs<br/>HewChildSpec<br/>OneForOne/OneForAll/RestForOne"]
+        supervisor["supervisor/mod.rs<br/>HewNativeChildSpec<br/>OneForOne/OneForAll/RestForOne"]
     end
 
     block:L2["<b>L2: Scheduling & Messaging</b>"]
@@ -403,7 +403,7 @@ stateDiagram-v2
     end note
 ```
 
-**Restart policies** (`HewChildSpec.restart_policy`):
+**Restart policies** (`HewNativeChildSpec.restart_policy`):
 
 | Policy              | Value | Behaviour                               |
 | ------------------- | ----- | --------------------------------------- |

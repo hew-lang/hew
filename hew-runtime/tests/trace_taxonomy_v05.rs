@@ -6,10 +6,9 @@
 //! [`EVENT_TYPE_NAMES`] in `hew-observe`'s tests.
 //!
 //! Scenario:
-//! 1. Spawn a supervised actor that always crashes on `MSG_CRASH`.
-//! 2. Send `MSG_CRASH` → supervisor restarts the child → second spawn lands.
-//! 3. Send `MSG_OK` to the restarted child to record a clean stop.
-//! 4. Open + close a pipe (both halves).
+//! 1. Crash one actor with `MSG_CRASH`.
+//! 2. Send `MSG_OK` to another.
+//! 3. Open + close a pipe (both halves).
 //!
 //! Then drain the trace events as JSON and assert:
 //! - The drain is non-empty.
@@ -21,33 +20,27 @@
 #![cfg(all(not(target_arch = "wasm32"), feature = "profiler"))]
 #![allow(
     clippy::undocumented_unsafe_blocks,
-    reason = "Integration test — supervisor and dispatch FFI are inherently raw"
+    reason = "Integration test — dispatch and stream FFI is inherently raw"
 )]
 
 #[path = "common/testkit.rs"]
 mod testkit;
 
 use std::collections::HashSet;
-use std::ffi::{c_void, CString};
-use std::ptr;
+use std::ffi::c_void;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use hew_runtime::actor::hew_actor_send;
-use hew_runtime::crash::hew_crash_log_count;
 use hew_runtime::deterministic::hew_deterministic_reset;
 use hew_runtime::stream::{
     hew_sink_close, hew_stream_channel, hew_stream_close, hew_stream_pair_free,
     hew_stream_pair_sink, hew_stream_pair_stream,
 };
-use hew_runtime::supervisor::{
-    hew_supervisor_add_child_spec, hew_supervisor_get_child_wait, hew_trap_with_code,
-    test_wait_for_restart, HewChildSpec, HEW_TRAP_DIVIDE_BY_ZERO,
-};
+use hew_runtime::supervisor::{hew_trap_with_code, HEW_TRAP_DIVIDE_BY_ZERO};
 use hew_runtime::tracing::{
     drain_events_json, hew_trace_enable, hew_trace_is_enabled, hew_trace_reset, EVENT_TYPE_NAMES,
 };
-use testkit::{ensure_scheduler, TestSupervisor};
+use testkit::{ensure_scheduler, HewActorState, TestActor};
 
 /// Process-global lock — `RECENT_CRASHES`, fault-injection table, the
 /// scheduler, and the trace ring buffer are shared with other integration
@@ -70,17 +63,6 @@ unsafe extern "C-unwind" fn taxonomy_dispatch(
     }
     // MSG_OK: return normally.
     std::ptr::null_mut()
-}
-
-unsafe fn wait_for_crash_log_growth(initial: i32, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if unsafe { hew_crash_log_count() } > initial {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    false
 }
 
 #[derive(Debug)]
@@ -109,16 +91,10 @@ fn parse_event_types(json: &str) -> Vec<DrainedEvent> {
     out
 }
 
-/// E2E probe: drive a multi-actor supervised program with a crash → restart
-/// and a duplex channel, drain trace events, assert every drained
-/// `event_type` resolves to the closed taxonomy and that the canonical
-/// events for the exercised scenario actually appeared.
+/// Drive two actors, one of which crashes, and a pipe: every drained
+/// `event_type` is a published name, and the events of the scenario are there.
 #[test]
 fn v05_concurrency_program_has_no_unknown_trace_events() {
-    const STRATEGY_ONE_FOR_ONE: i32 = 0;
-    const RESTART_PERMANENT: i32 = 0;
-    const OVERFLOW_DROP_NEW: i32 = 1;
-
     let _guard = TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -131,55 +107,14 @@ fn v05_concurrency_program_has_no_unknown_trace_events() {
     hew_trace_enable(1);
     assert_eq!(hew_trace_is_enabled(), 1);
 
-    let sup = TestSupervisor::new(STRATEGY_ONE_FOR_ONE, 5, 60);
+    let healthy = TestActor::spawn(taxonomy_dispatch);
+    let crashing = TestActor::spawn(taxonomy_dispatch);
+    crashing.send_empty(MSG_CRASH);
+    assert!(crashing.wait_for_state(HewActorState::Crashed, Duration::from_secs(5)));
+    healthy.send_empty(MSG_OK);
+    // Freeing an actor waits for its last turn, whose events are then recorded.
+    drop(crashing);
     unsafe {
-        let mut state: i32 = 0;
-        let name = CString::new("taxonomy-child").unwrap();
-        let spec = HewChildSpec {
-            name: name.as_ptr(),
-            init_state: (&raw mut state).cast(),
-            init_state_size: std::mem::size_of::<i32>(),
-            dispatch: Some(taxonomy_dispatch),
-            restart_policy: RESTART_PERMANENT,
-            mailbox_capacity: -1,
-            overflow: OVERFLOW_DROP_NEW,
-            coalesce_match_fn: None,
-            coalesce_fallback: OVERFLOW_DROP_NEW,
-            message_drop_fn: None,
-            sys_dispatch: None,
-            cycle_capable: 0,
-            lifecycle_fn: None,
-            init_fn: None,
-            config: ptr::null_mut(),
-            config_size: 0,
-        };
-        assert_eq!(
-            hew_supervisor_add_child_spec(sup.as_ptr(), &raw const spec),
-            0,
-            "add_child_spec must succeed"
-        );
-        assert_eq!(sup.start(), 0, "supervisor must start");
-
-        let child = hew_supervisor_get_child_wait(sup.as_ptr(), 0, 5_000);
-        assert!(!child.is_null(), "initial child must spawn within 5s");
-
-        #[allow(clippy::cast_sign_loss, reason = "i32 → i32 compare seam")]
-        let log_before: i32 = hew_crash_log_count();
-
-        // Trigger a crash → restart.
-        hew_actor_send(child, MSG_CRASH, ptr::null_mut(), 0);
-        assert!(
-            wait_for_crash_log_growth(log_before, Duration::from_secs(5)),
-            "crash report must appear within 5s of MSG_CRASH"
-        );
-        let _ = test_wait_for_restart(sup.as_ptr(), 1, 5_000);
-
-        let restarted = hew_supervisor_get_child_wait(sup.as_ptr(), 0, 5_000);
-        assert!(!restarted.is_null(), "restarted child must spawn within 5s");
-        // Send a benign message to the restarted child so the SPAN_SEND
-        // emission for the restarted lane is exercised.
-        hew_actor_send(restarted, MSG_OK, ptr::null_mut(), 0);
-
         // Exercise the pipe substrate so sink_closed / stream_closed are emitted.
         let pair = hew_stream_channel(8);
         assert!(!pair.is_null(), "hew_stream_channel must succeed");
@@ -223,17 +158,7 @@ fn v05_concurrency_program_has_no_unknown_trace_events() {
     // Canonical events the exercised scenario MUST surface. A drain that
     // silently drops these would mask producer regressions across actor
     // lifecycle, dispatch begin/end, and the channel substrate.
-    //
-    // `send` and `crash` are not asserted here even though MSG_CRASH/MSG_OK
-    // are sent: `record_send` and the crash lifecycle emission both gate
-    // on a current trace context (`trace_context()`), which is installed
-    // only inside actor dispatch / scheduler frames. External
-    // `hew_actor_send` and crash-recovery unwind paths intentionally do
-    // not synthesize one. Their emission sites are still wired to the
-    // closed taxonomy (see `EVENT_TYPE_NAMES`) and round-tripped by the
-    // tracing-module unit tests; this probe asserts the no-unknown
-    // closure for the events that do drain.
-    for required in ["spawn", "begin", "end"] {
+    for required in ["send", "begin", "crash"] {
         assert!(
             seen.contains(required),
             "expected canonical lifecycle event {required:?} in drained \

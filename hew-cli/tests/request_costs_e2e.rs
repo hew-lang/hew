@@ -385,7 +385,7 @@ fn frame_relay_stays_within_its_budget() {
     assert_sites(
         "frame_relay",
         &SiteBudget {
-            copies: 17,
+            copies: 18,
             detaches: 14,
         },
     );

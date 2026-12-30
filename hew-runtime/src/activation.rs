@@ -2011,6 +2011,11 @@ impl Drop for ActivationOwnership<'_> {
     fn drop(&mut self) {
         #[cfg(test)]
         run_activation_hook(&ACTIVATION_PRE_TERMINAL_LOCK_HOOK, self.actor);
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        crate::supervisor::order_hooks::hit(
+            crate::supervisor::order_hooks::Point::TurnOver,
+            usize::try_from(self.actor.id).expect("an actor id fits"),
+        );
 
         // The activation's lifetime reference outlives this guard, so the
         // allocation stays live past `dispatch_active = false` for the
@@ -2058,6 +2063,17 @@ impl Drop for ActivationOwnership<'_> {
             // ownership release. All mailbox locks have been released before
             // invoking destructors.
             unsafe { crate::actor_native::finish_native_terminal(actor) };
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if actor.native.is_none() {
+            // A supervisor's own actor: its teardown waits for this turn to be
+            // over, and nothing after this says that it is. The fence pairs
+            // with the one in `actor_is_supervisor_quiescent`: either that
+            // finds the ownership released, or this finds the actor stopped.
+            std::sync::atomic::fence(Ordering::SeqCst);
+            if actor.actor_state.load(Ordering::Acquire) == HewActorState::Stopped as i32 {
+                crate::program_end::idle_edge();
+            }
         }
     }
 }

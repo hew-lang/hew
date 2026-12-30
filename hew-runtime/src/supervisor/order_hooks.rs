@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::util::MutexExt;
 
 /// Where a thread can be held. `who` is the supervisor's address, or the
-/// actor's id at [`Point::ActorEnd`].
+/// actor's id at [`Point::ActorEnd`] and [`Point::TurnOver`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Point {
     /// A restart of this supervisor is about to build a replacement.
@@ -24,6 +24,8 @@ pub(crate) enum Point {
     /// The last pin of this closing supervisor was released; the edge that
     /// says so is not yet raised.
     PinsDrained,
+    /// This actor's turn is over and its worker is about to release it.
+    TurnOver,
 }
 
 #[derive(Debug, Default)]

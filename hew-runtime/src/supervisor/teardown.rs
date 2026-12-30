@@ -61,6 +61,8 @@ pub(super) fn actor_is_supervisor_quiescent(actor: *mut HewActor) -> bool {
     // SAFETY: callers keep `actor` live throughout their wait.
     let actor = unsafe { &*actor };
     let state = actor.actor_state.load(Ordering::Acquire);
+    // Pairs with the fence after an activation releases the actor.
+    std::sync::atomic::fence(Ordering::SeqCst);
     state != HewActorState::Running as i32
         && state != HewActorState::Runnable as i32
         && !actor.dispatch_active.load(Ordering::Acquire)

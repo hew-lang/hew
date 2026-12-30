@@ -447,6 +447,12 @@ fn wake_parked(stale_only: bool) -> bool {
     any
 }
 
+/// How much work is parked until the program moves.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn parked_for_test() -> usize {
+    PARKED.lock_or_recover().len()
+}
+
 /// The driver found nothing ready: work parked since the program last moved
 /// looks again before the driver decides anything. Returns whether any did.
 pub(crate) fn wake_stale_parked() -> bool {

@@ -207,6 +207,41 @@ fn supervisor_teardown_waits_for_each_ownership_edge_without_a_limit() {
     );
 }
 
+/// A teardown that finds its supervisor's own last turn still leaving its
+/// worker goes on once it has left, though nothing else moves by then.
+#[test]
+fn a_teardown_goes_on_once_its_supervisors_own_turn_has_left() {
+    let _rt = crate::runtime_test_guard();
+    let _sched = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order_hooks::Reset::install();
+    // SAFETY: the test owns the tree, and the held turn keeps it live until
+    // the hold is released.
+    unsafe {
+        let (sup, _child, self_actor) = make_supervisor_with_child();
+        let id = usize::try_from((*self_actor).id).expect("an actor id fits");
+        order_hooks::hold(order_hooks::Point::TurnOver, id);
+        hew_supervisor_stop(sup);
+    }
+    order_hooks::wait_held(order_hooks::Point::TurnOver);
+    let parked = || crate::program_end::parked_for_test() == 1;
+    wait_until(parked);
+    // It has looked again since the program last moved, so only an edge
+    // wakes it now.
+    while crate::program_end::wake_stale_parked() {
+        wait_until(parked);
+    }
+    order_hooks::release(order_hooks::Point::TurnOver);
+    // The limit only ever fails the test.
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    wait_until(|| {
+        assert!(
+            std::time::Instant::now() < limit,
+            "nothing woke the teardown"
+        );
+        crate::lifetime::local_handles::current_supervisor_counts_for_test() == (0, 0)
+    });
+}
+
 /// A linked actor's exit is queued before the supervisor hears of the
 /// crash, so no restart can come between the two.
 #[test]

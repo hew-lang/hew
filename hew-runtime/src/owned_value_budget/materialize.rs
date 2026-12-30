@@ -406,7 +406,16 @@ pub unsafe extern "C" fn hew_budget_string_literal(
     out: *mut *mut hew_cabi::string::HewString,
 ) -> i32 {
     // SAFETY: the caller retains its optional invocation through publication.
-    let Some(owner) = (unsafe { invocation_owner(state) }) else {
+    let owner = unsafe { invocation_owner(state) };
+    // Shared text is charged to nobody.
+    let Some(owner) = owner.filter(|_| {
+        // SAFETY: non-null `data` is readable for `len` bytes per caller contract.
+        data.is_null()
+            || hew_cabi::string::string_shared(unsafe {
+                core::slice::from_raw_parts(data, len as usize)
+            })
+            .is_none()
+    }) else {
         // SAFETY: forwarded literal and output obligations.
         unsafe { crate::string::hew_string_literal_new(data, len, out) };
         return 0;
@@ -509,8 +518,9 @@ mod tests {
             hew_vec_clone_owned, hew_vec_free_owned, hew_vec_new_with_elem_layout,
             hew_vec_push_owned_move, hew_vec_truncate_release,
         };
-        // Four eight-byte slots and ten bytes of text. Only two new slots fit.
-        for limit in [57, 58] {
+        // Four eight-byte slots and nine charged bytes of text ("a" is an
+        // immortal single-ASCII string). Only two new slots fit.
+        for limit in [56, 57] {
             let owner = ValueOwner::new(Some(limit));
             let layout = vector_layout();
             // SAFETY: both handles and their matching account interests remain
@@ -531,26 +541,26 @@ mod tests {
                         .commit();
                 }
                 super::super::with_value_owner(&Some(owner.clone()), || {
-                    assert_eq!(owner.live_bytes(), 42);
+                    assert_eq!(owner.live_bytes(), 41);
                     crate::hew_clear_error();
                     crate::release_walker::hew_release_sync(hew_vec_truncate_release(
                         &raw mut copy,
                         2,
                     ));
                     assert_eq!((*v).len, 4);
-                    if limit == 58 {
+                    if limit == 57 {
                         assert!(crate::hew_last_error().is_null());
                         assert_ne!(v, copy);
                         assert_eq!((*copy).len, 2);
-                        assert_eq!(owner.live_bytes(), 58);
+                        assert_eq!(owner.live_bytes(), 57);
                     } else {
                         assert!(!crate::hew_last_error().is_null());
                         crate::hew_clear_error();
                         assert_eq!(v, copy);
-                        assert_eq!(owner.live_bytes(), 42);
+                        assert_eq!(owner.live_bytes(), 41);
                     }
                     hew_vec_free_owned(v);
-                    assert_eq!(owner.live_bytes(), if limit == 58 { 19 } else { 42 });
+                    assert_eq!(owner.live_bytes(), if limit == 57 { 18 } else { 41 });
                     hew_vec_free_owned(copy);
                     assert_eq!(owner.live_bytes(), 0);
                 });
@@ -735,7 +745,8 @@ mod tests {
         let owner = ValueOwner::new(Some(6));
         let layout = &crate::layout_intrinsics::hew_layout_val_string;
         let text = hew_cabi::string::string_from_str("shared");
-        let foreign = hew_cabi::string::string_from_str("x");
+        let foreign = hew_cabi::string::string_from_str("xy");
+        let immortal = hew_cabi::string::string_from_str("x");
         super::super::with_value_owner(&Some(owner.clone()), || {
             // SAFETY: both source handles stay live; each successful account
             // acquisition is paired with a physical retain and a managed drop.
@@ -752,7 +763,10 @@ mod tests {
                 assert_eq!(acquire(&text), 0);
                 let second = crate::string::hew_string_clone(text);
                 assert_eq!(acquire(&foreign), HEAP_EXCEEDED);
+                assert_eq!(acquire(&immortal), 0);
+                let third = crate::string::hew_string_clone(immortal);
                 assert_eq!(owner.live_bytes(), 6);
+                crate::string::hew_string_drop_managed(third);
                 crate::string::hew_string_drop_managed(first);
                 assert_eq!(owner.live_bytes(), 6);
                 crate::string::hew_string_drop_managed(second);
@@ -763,6 +777,7 @@ mod tests {
         unsafe {
             hew_cabi::string::string_release(text);
             hew_cabi::string::string_release(foreign);
+            hew_cabi::string::string_release(immortal);
         }
     }
 
@@ -789,15 +804,28 @@ mod tests {
                 assert_eq!(
                     hew_budget_string_literal(
                         core::ptr::null(),
-                        b"x".as_ptr(),
-                        1,
+                        b"xy".as_ptr(),
+                        2,
                         layout,
                         &raw mut refused
                     ),
                     HEAP_EXCEEDED
                 );
                 assert!(refused.is_null());
+                let mut ascii: *mut hew_cabi::string::HewString = core::ptr::null_mut();
+                assert_eq!(
+                    hew_budget_string_literal(
+                        core::ptr::null(),
+                        b"x".as_ptr(),
+                        1,
+                        layout,
+                        &raw mut ascii
+                    ),
+                    0
+                );
+                assert!(hew_cabi::string::string_is_immortal(ascii));
                 assert_eq!(owner.live_bytes(), 6);
+                crate::string::hew_string_drop_managed(ascii);
                 crate::string::hew_string_drop_managed(out);
             }
         });
@@ -934,7 +962,7 @@ mod tests {
                 );
             };
         }
-        let owner = ValueOwner::new(Some(5));
+        let owner = ValueOwner::new(Some(6));
         let mut layout = crate::layout_intrinsics::hew_layout_val_string;
         layout.drop_fn = Some(drop_string);
         // SAFETY: each fresh string is published or transferred into one cursor.
@@ -959,7 +987,7 @@ mod tests {
                 crate::release_walker::hew_release_sync(cleanup);
             });
             assert_eq!(owner.live_bytes(), 4);
-            let accepted = hew_cabi::string::string_from_str("x");
+            let accepted = hew_cabi::string::string_from_str("xy");
             super::super::with_value_owner(&Some(owner.clone()), || {
                 assert_eq!(
                     hew_budget_publish_value(
@@ -970,7 +998,7 @@ mod tests {
                     0
                 );
                 assert!(cleanup.is_null());
-                assert_eq!(owner.live_bytes(), 5);
+                assert_eq!(owner.live_bytes(), 6);
                 crate::string::hew_string_drop_managed(accepted);
                 crate::string::hew_string_drop_managed(retained);
             });

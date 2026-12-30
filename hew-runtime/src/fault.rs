@@ -991,28 +991,7 @@ pub unsafe extern "C" fn hew_fault_take_message(fault: *mut HewFault) -> *mut He
     // Recovery settles the fault: its cleanup window closes before the
     // recovery value is charged, so the recovery body runs under the limit.
     drop(fault);
-    if text.is_empty() {
-        return std::ptr::null_mut();
-    }
-    let reservation = if let Some(owner) = crate::owned_value_budget::current_owner() {
-        let Ok(reservation) = owner.reserve_new(text.len() as u64) else {
-            return std::ptr::null_mut();
-        };
-        Some(reservation)
-    } else {
-        None
-    };
-    let Some(message) = hew_cabi::string::string_try_from_str(&text) else {
-        return std::ptr::null_mut();
-    };
-    if let Some(reservation) = reservation {
-        reservation.commit(&[crate::owned_value_budget::ManagedStorage {
-            identity: message as usize,
-            // SAFETY: this function owns the freshly allocated string.
-            bytes: unsafe { hew_cabi::string::string_payload_capacity(message) } as u64,
-        }]);
-    }
-    message
+    crate::owned_value_budget::charged_string(&text).unwrap_or(std::ptr::null_mut())
 }
 
 /// Release one fault owner. Null is accepted for an empty fault output slot.
@@ -1953,6 +1932,14 @@ mod tests {
             // SAFETY: this consumes another fresh unique fault owner.
             let refused = unsafe { hew_fault_take_message(panic_fault("more")) };
             assert!(refused.is_null());
+            assert_eq!(owner.live_bytes(), 4);
+            // One ASCII character is shared text: it fits a full account.
+            // SAFETY: this consumes another fresh unique fault owner.
+            let shared = unsafe { hew_fault_take_message(panic_fault("x")) };
+            // SAFETY: the returned owner remains live during this borrow.
+            assert_eq!(unsafe { string_as_str(shared) }, "x");
+            // SAFETY: the shared handle carries no account edge.
+            unsafe { crate::string::hew_string_drop_managed(shared) };
             assert_eq!(owner.live_bytes(), 4);
             // SAFETY: the returned string owns the committed account edge.
             unsafe { crate::string::hew_string_drop_managed(accepted) };

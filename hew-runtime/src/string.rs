@@ -784,16 +784,26 @@ pub unsafe extern "C" fn hew_string_get(s: *const HewString, idx: i64) -> i32 {
     unsafe { string_scalar_at(s, idx) }.map_or(-1, |ch| ch as i32)
 }
 
+/// Whether an append leaves the receiver as it is, or replaces an empty one
+/// with a shared handle. Neither copies text into new storage.
+fn appends_nothing_owned(value: *const HewString, added: &[u8]) -> bool {
+    added.is_empty() || (value.is_null() && hew_cabi::string::string_shared(added).is_some())
+}
+
 /// Record UTF-8 bytes copied by appending `added` bytes to `value`, including
 /// the existing prefix whenever storage must grow or detach.
 ///
 /// # Safety
 /// `value` must be null or a live managed string handle.
-unsafe fn record_string_append_copy(value: *const HewString, added: usize) {
-    if added != 0 && crate::observe::observe_hot_tier_enabled() {
+unsafe fn record_string_append_copy(value: *const HewString, added: &[u8]) {
+    if appends_nothing_owned(value, added) {
+        return;
+    }
+    if crate::observe::observe_hot_tier_enabled() {
         // SAFETY: `value` is null or a live managed handle.
-        let (capacity, unique) = unsafe { hew_cabi::string::string_append_plan(value, added) }
-            .unwrap_or_else(|| std::process::abort());
+        let (capacity, unique) =
+            unsafe { hew_cabi::string::string_append_plan(value, added.len()) }
+                .unwrap_or_else(|| std::process::abort());
         // SAFETY: `value` is null or a live managed handle.
         let prefix =
             if !unique || capacity != unsafe { hew_cabi::string::string_payload_capacity(value) } {
@@ -802,7 +812,7 @@ unsafe fn record_string_append_copy(value: *const HewString, added: usize) {
             } else {
                 0
             };
-        crate::observe::record_string_copy(prefix + added);
+        crate::observe::record_string_copy(prefix + added.len());
     }
 }
 
@@ -817,7 +827,7 @@ pub unsafe extern "C" fn hew_string_append(
 ) -> *mut HewString {
     // SAFETY: the caller transfers the receiver and borrows the suffix.
     unsafe {
-        let added = hew_cabi::string::string_as_bytes(suffix).len();
+        let added = hew_cabi::string::string_as_bytes(suffix);
         record_string_append_copy(s, added);
         string_append(s, suffix)
     }
@@ -830,26 +840,27 @@ pub unsafe extern "C" fn hew_string_append(
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_push(s: *mut HewString, scalar: u32) -> *mut HewString {
     let scalar = char::from_u32(scalar).unwrap_or_else(|| std::process::abort());
+    let mut bytes = [0u8; 4];
     // SAFETY: the caller transfers the receiver owner.
     unsafe {
-        record_string_append_copy(s, scalar.len_utf8());
+        record_string_append_copy(s, scalar.encode_utf8(&mut bytes).as_bytes());
         string_push(s, scalar)
     }
 }
 
 unsafe fn prepare_string_append(
     value: *mut HewString,
-    added: usize,
+    added: &[u8],
 ) -> Result<Option<crate::owned_value_budget::BackingChange>, i32> {
     use crate::owned_value_budget::{current_owner, ManagedStorage};
     let Some(owner) = current_owner() else {
         return Ok(None);
     };
-    if added == 0 {
+    if appends_nothing_owned(value, added) {
         return Ok(None);
     }
     // SAFETY: the checked caller retains its immutable input until reservation.
-    let (capacity, unique) = unsafe { hew_cabi::string::string_append_plan(value, added) }
+    let (capacity, unique) = unsafe { hew_cabi::string::string_append_plan(value, added.len()) }
         .ok_or(hew_cabi::managed::HEAP_EXCEEDED)?;
     // An immortal literal owns no heap storage, so the append charges only
     // its fresh copy.
@@ -882,7 +893,7 @@ pub unsafe extern "C" fn hew_string_append_checked(
     // SAFETY: the caller lends both handles throughout the checked boundary.
     unsafe {
         out_status.write(0);
-        let added = hew_cabi::string::string_as_bytes(suffix).len();
+        let added = hew_cabi::string::string_as_bytes(suffix);
         let permit = match prepare_string_append(value, added) {
             Ok(permit) => permit,
             Err(status) => {
@@ -926,14 +937,14 @@ unsafe fn append_text_checked(
     // SAFETY: the original receiver stays initialized until reservation commits.
     unsafe {
         out_status.write(0);
-        let permit = match prepare_string_append(value, text.len()) {
+        let permit = match prepare_string_append(value, text.as_bytes()) {
             Ok(permit) => permit,
             Err(status) => {
                 out_status.write(status);
                 return core::ptr::null_mut();
             }
         };
-        record_string_append_copy(value, text.len());
+        record_string_append_copy(value, text.as_bytes());
         let result = hew_cabi::string::string_append_str(value, text);
         if let Some(permit) = permit {
             permit.commit(result as usize);
@@ -2392,6 +2403,99 @@ mod tests {
                 assert_eq!(owner.live_bytes(), 0);
 
                 hew_string_drop_managed(t1);
+                assert_eq!(owner.live_bytes(), 0);
+            });
+        }
+    }
+
+    #[test]
+    fn single_ascii_producers_are_immortal_and_respect_budget() {
+        use crate::owned_value_budget::{with_value_owner, ValueOwner};
+
+        let owner = ValueOwner::new(Some(32));
+        let layout = &crate::layout_intrinsics::hew_layout_val_string;
+        // SAFETY: all handles follow the managed string contract and are dropped below.
+        unsafe {
+            let split = hew_string_split(
+                ManagedString::new("a,b").as_ptr(),
+                ManagedString::new(",").as_ptr(),
+            );
+            let split_first = crate::vec::hew_vec_get_str(split, 0);
+            crate::vec::hew_vec_free(split);
+
+            with_value_owner(&Some(owner.clone()), || {
+                let text = ManagedString::new("  a,b  ");
+                let from_char = hew_char_to_string('a' as i32);
+                let from_slice = hew_string_slice_range(text.as_ptr(), 2, 3, false, false);
+                let from_trim = hew_string_trim(ManagedString::new("  a  ").as_ptr());
+                let from_i64 = hew_i64_to_string(7);
+                let mut status = -1;
+                let from_append =
+                    hew_string_append_checked(core::ptr::null_mut(), from_char, &raw mut status);
+                assert_eq!(status, 0);
+                let from_push =
+                    hew_string_push_checked(core::ptr::null_mut(), 'a' as u32, &raw mut status);
+                assert_eq!(status, 0);
+
+                for h in [
+                    from_char,
+                    from_slice,
+                    from_trim,
+                    from_append,
+                    from_push,
+                    split_first,
+                ] {
+                    assert_eq!(h, from_char);
+                    assert!(hew_cabi::string::string_is_immortal(h));
+                }
+                assert!(hew_cabi::string::string_is_immortal(from_i64));
+                assert_eq!(string_as_str(from_i64), "7");
+                assert_eq!(owner.live_bytes(), 0);
+
+                // Publishing and dropping immortal handles charges zero bytes.
+                let mut cleanup = core::ptr::null_mut();
+                assert_eq!(
+                    crate::owned_value_budget::materialize::hew_budget_publish_value(
+                        layout,
+                        (&raw const from_char).cast(),
+                        &raw mut cleanup,
+                    ),
+                    0
+                );
+                assert!(cleanup.is_null());
+                assert_eq!(owner.live_bytes(), 0);
+
+                // Growing an immortal 1-ASCII handle allocates a fresh counted buffer.
+                let grown = hew_string_append_checked(from_char, from_i64, &raw mut status);
+                assert_eq!(status, 0);
+                assert_ne!(grown, from_char);
+                assert!(!hew_cabi::string::string_is_immortal(grown));
+                assert_eq!(string_as_str(grown), "a7");
+                assert_eq!(owner.live_bytes(), 16);
+                hew_string_drop_managed(grown);
+                assert_eq!(owner.live_bytes(), 0);
+
+                // Non-ASCII single scalar still allocates and charges its UTF-8 bytes.
+                let accented = hew_char_to_string('é' as i32);
+                assert!(!hew_cabi::string::string_is_immortal(accented));
+                assert_eq!(
+                    crate::owned_value_budget::materialize::hew_budget_publish_value(
+                        layout,
+                        (&raw const accented).cast(),
+                        &raw mut cleanup,
+                    ),
+                    0
+                );
+                assert_eq!(owner.live_bytes(), 2);
+                hew_string_drop_managed(accented);
+                assert_eq!(owner.live_bytes(), 0);
+
+                hew_string_drop_managed(from_char);
+                hew_string_drop_managed(from_slice);
+                hew_string_drop_managed(from_trim);
+                hew_string_drop_managed(from_i64);
+                hew_string_drop_managed(from_append);
+                hew_string_drop_managed(from_push);
                 assert_eq!(owner.live_bytes(), 0);
             });
         }

@@ -28,7 +28,7 @@ impl super::HewAsyncIo {
     pub(super) fn read_owner(&self) -> Option<ValueOwner> {
         self.stream_content
             .as_ref()
-            .and_then(|ownership| ownership.lock_or_recover().owner.clone())
+            .and_then(|ownership| ownership.lock().owner.clone())
     }
 
     pub(super) fn prepare_content_publication(

@@ -15,7 +15,9 @@
   when to end. It can now keep calling its actors, and start processes and
   connections, until it returns, so it can save something at the end.
 - After a `shutdown()` in a handler, any other `main` ends quietly at the next
-  new work it starts, where that work used to fail with an error.
+  new work it starts, where that work used to fail with an error. A call to an
+  actor that it has just started counts, so a loop that starts one each round
+  ends too.
 - A monitor or link on a named actor of another node keeps the grant it was
   made under while it lasts, also after the handle is gone. It counts toward
   `HEW_NODE_GRANT_LIMIT`.
@@ -26,6 +28,10 @@
 
 ### Fixed
 
+- A program that is stopping now refuses new network clients at once, over TCP,
+  WebSocket and QUIC as it already did over HTTP. Before, a client could still
+  connect while the program finished its work, and then waited for an answer
+  until the program exited.
 - A `defer` in a cancelled function now runs to its end when it sends a
   message, as with `mailbox(leases, on_full: .Reject).release(id)`. Such a
   message from an actor that `terminate` ended used to be lost, together with

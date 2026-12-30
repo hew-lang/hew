@@ -634,12 +634,6 @@ fn let_field_read_in_receive_fn_is_accepted() {
 mod every_attribute {
     use super::*;
 
-    fn invalid_op_contains(output: &TypeCheckOutput, fragment: &str) -> bool {
-        output.errors.iter().any(|e| {
-            matches!(e.kind, TypeErrorKind::InvalidOperation) && e.message.contains(fragment)
-        })
-    }
-
     #[test]
     fn valid_millisecond_interval_accepted() {
         let output = check_source(
@@ -675,7 +669,10 @@ mod every_attribute {
         let output =
             check_source("actor Ticker { #[every(10ms)] receive fn tick(n: i64) {} } fn main() {}");
         assert!(
-            invalid_op_contains(&output, "must not have parameters"),
+            output
+                .errors
+                .iter()
+                .any(|e| e.kind == TypeErrorKind::EverySignature),
             "periodic handlers receive no payload; got: {:#?}",
             output.errors
         );
@@ -687,7 +684,10 @@ mod every_attribute {
             "actor Ticker { #[every(10ms)] receive fn tick() -> i64 { 1 } } fn main() {}",
         );
         assert!(
-            invalid_op_contains(&output, "must not have a return type"),
+            output
+                .errors
+                .iter()
+                .any(|e| e.kind == TypeErrorKind::EverySignature),
             "periodic handlers are fire-and-forget; got: {:#?}",
             output.errors
         );
@@ -699,7 +699,7 @@ mod every_attribute {
             "actor Ticker { #[every(10ms)] receive gen fn ticks() -> i64 { yield 1; } } fn main() {}",
         );
         assert!(
-            invalid_op_contains(&output, "must not be a generator"),
+            output.errors.iter().any(|e| e.kind == TypeErrorKind::EverySignature && e.message.contains("generator")),
             "generator receive fns have no dispatchable body for a tick; got: {:#?}",
             output.errors
         );
@@ -711,7 +711,10 @@ mod every_attribute {
             "actor Ticker { #[every(10ms)] #[every(20ms)] receive fn tick() {} } fn main() {}",
         );
         assert!(
-            invalid_op_contains(&output, "multiple #[every] attributes"),
+            output
+                .errors
+                .iter()
+                .any(|e| e.kind == TypeErrorKind::AttributeArgument),
             "only one #[every] per handler; got: {:#?}",
             output.errors
         );
@@ -1789,7 +1792,12 @@ fn deferred_field_errors(output: &TypeCheckOutput, code: &str) -> Vec<String> {
     output
         .errors
         .iter()
-        .filter(|e| e.message.starts_with(code))
+        .filter(|e| {
+            crate::error::reported_code(e.kind.as_kind_str(), &e.message)
+                .0
+                .as_deref()
+                == Some(code)
+        })
         .map(|e| e.message.clone())
         .collect()
 }
@@ -1886,9 +1894,12 @@ fn main() {
 }
 "#,
     );
-    let errors = deferred_field_errors(&output, "E_ACTOR_FIELD_CONDITIONAL_INIT");
     assert!(
-        errors.iter().any(|e| e.contains("`label`")),
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ActorFieldConditionalInit
+                && e.message.contains("`label`")),
         "a one-armed initialization must be rejected: {:#?}",
         output.errors
     );
@@ -1918,11 +1929,12 @@ fn main() {
 }
 "#,
     );
-    let errors = deferred_field_errors(&output, "E_ACTOR_FIELD_UNINITIALIZED");
     assert!(
-        errors
+        output
+            .errors
             .iter()
-            .any(|e| e.contains("can return without initializing state field `label`")),
+            .any(|e| e.kind == TypeErrorKind::ActorFieldUninitialized
+                && e.message.contains("`label`")),
         "an early return must initialize every deferred field: {:#?}",
         output.errors
     );
@@ -2133,11 +2145,13 @@ fn main() {
 }
 "#,
     );
-    let errors = deferred_field_errors(&output, "E_ACTOR_FIELD_UNINITIALIZED");
     assert!(
-        errors
+        output
+            .errors
             .iter()
-            .any(|e| e.contains("`describe`") && e.contains("`label`")),
+            .any(|e| e.kind == TypeErrorKind::ActorFieldUninitialized
+                && e.message.contains("`label`")
+                && e.message.contains("`describe`")),
         "a method call before the first store must be rejected: {:#?}",
         output.errors
     );

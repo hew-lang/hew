@@ -22,6 +22,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_ACTOR_HANDLE_TYPE`](E_ACTOR_HANDLE_TYPE.md)                                     | A retired actor handle wrapper such as `Pid<Worker>` was used as a type.                                                  |
 | [`E_ACTOR_METHOD_OUTSIDE`](E_ACTOR_METHOD_OUTSIDE.md)                               | An actor's private method was called from outside the actor, or from code that cannot see its state.                      |
 | [`E_ACTOR_REF_CYCLE`](E_ACTOR_REF_CYCLE.md)                                         | Actors hold handles to each other in a cycle, so none of them can stop on its own.                                        |
+| [`E_ACTOR_REQUIRED`](E_ACTOR_REQUIRED.md)                                           | A delivery view or peer service needs an actor.                                                                           |
 | [`E_ACTOR_WAITS_ON_SELF`](E_ACTOR_WAITS_ON_SELF.md)                                 | An actor tried to wait for itself to stop.                                                                                |
 | [`E_AMBIGUOUS_METHOD`](E_AMBIGUOUS_METHOD.md)                                       | A method call matches methods of the same name from more than one trait.                                                  |
 | [`E_AMBIGUOUS_NAME`](E_AMBIGUOUS_NAME.md)                                           | A bare name refers to declarations from more than one imported module.                                                    |
@@ -50,6 +51,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_CLOSURE_PIPE_SYNTAX`](E_CLOSURE_PIPE_SYNTAX.md)                                 | A closure used a removed spelling, or its parameter list could not be read.                                               |
 | [`E_CLOSURE_RECURSIVE`](E_CLOSURE_RECURSIVE.md)                                     | A closure refers to the binding it is being assigned to.                                                                  |
 | [`E_CLOSURE_SHAPE_MISMATCH`](E_CLOSURE_SHAPE_MISMATCH.md)                           | A closure was assigned where a closure of a different shape was expected.                                                 |
+| [`E_COALESCE_KEY`](E_COALESCE_KEY.md)                                               | A mailbox cannot use the selected parameter to combine messages.                                                          |
 | [`E_CODEGEN_ARTEFACT_MISSING`](E_CODEGEN_ARTEFACT_MISSING.md)                       | Code generation finished without producing an object file.                                                                |
 | [`E_CODEGEN_ENV`](E_CODEGEN_ENV.md)                                                 | Code generation failed because of the build environment.                                                                  |
 | [`E_CODEGEN_FAIL_CLOSED`](E_CODEGEN_FAIL_CLOSED.md)                                 | Code generation reached a state the compiler does not expect.                                                             |
@@ -57,6 +59,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_COMMAND_FAILED`](E_COMMAND_FAILED.md)                                           | The command ran, but could not do what it was asked.                                                                      |
 | [`E_COMMAND_MOVED`](E_COMMAND_MOVED.md)                                             | The command has a new name.                                                                                               |
 | [`E_COMPILER_VERSION`](E_COMPILER_VERSION.md)                                       | The package needs a different version of Hew.                                                                             |
+| [`E_COMPLETION_CYCLE`](E_COMPLETION_CYCLE.md)                                       | An actor waits for a call that needs its current turn to finish.                                                          |
 | [`E_CONFINED_AUTHORITY`](E_CONFINED_AUTHORITY.md)                                   | A `#[confined]` function or actor acquires access to the outside world.                                                   |
 | [`E_CONFINED_INDIRECT_CALL`](E_CONFINED_INDIRECT_CALL.md)                           | A `#[confined]` body calls a function value whose target the compiler cannot see.                                         |
 | [`E_CONFLICTING_EXTERN`](E_CONFLICTING_EXTERN.md)                                   | Two `extern` declarations name the same foreign symbol with different signatures.                                         |
@@ -69,6 +72,8 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_DEFERRED_DECL_TYPE`](E_DEFERRED_DECL_TYPE.md)                                   | A declaration without a value did not name its type.                                                                      |
 | [`E_DEFER_ESCAPE`](E_DEFER_ESCAPE.md)                                               | `return`, `break`, `continue` or `?` tries to leave a `defer` body.                                                       |
 | [`E_DEFER_SUSPENDS`](E_DEFER_SUSPENDS.md)                                           | A `defer` body might suspend.                                                                                             |
+| [`E_DELIVERY_ARGUMENTS`](E_DELIVERY_ARGUMENTS.md)                                   | A delivery view has the wrong argument list.                                                                              |
+| [`E_DELIVERY_FIELDS`](E_DELIVERY_FIELDS.md)                                         | Code tried to read or construct the fields of a message or delivery view.                                                 |
 | [`E_DEPENDENCY_INSTALL`](E_DEPENDENCY_INSTALL.md)                                   | The package's dependencies could not be installed.                                                                        |
 | [`E_DERIVED_PREDICATE_IMPL`](E_DERIVED_PREDICATE_IMPL.md)                           | `Send`, `Sync` or `Num` was implemented by hand.                                                                          |
 | [`E_DETERMINISTIC_ENTRY`](E_DETERMINISTIC_ENTRY.md)                                 | The entry point selected for a deterministic run could not be found.                                                      |
@@ -79,6 +84,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_DUPLEX_NON_SEND`](E_DUPLEX_NON_SEND.md)                                         | An actor message, reply, stream item or capture lacks a `Send` guarantee.                                                 |
 | [`E_DUPLICATE_DEFINITION`](E_DUPLICATE_DEFINITION.md)                               | The same name is declared twice where only one declaration is allowed.                                                    |
 | [`E_DUPLICATE_FIELD`](E_DUPLICATE_FIELD.md)                                         | A record literal or record pattern names the same field more than once.                                                   |
+| [`E_DUPLICATE_HOOK`](E_DUPLICATE_HOOK.md)                                           | An actor or supervisor declares a hook more than once.                                                                    |
 | [`E_DUPLICATE_PARAMETER`](E_DUPLICATE_PARAMETER.md)                                 | Two parameters of one function have the same name.                                                                        |
 | [`E_DYN_NOT_SEND`](E_DYN_NOT_SEND.md)                                               | An actor message or reply contains a trait object without a `Send` guarantee.                                             |
 | [`E_DYN_SLOT_SUSPENDS`](E_DYN_SLOT_SUSPENDS.md)                                     | A trait method that may suspend was used through a `dyn Trait` whose method is declared as never suspending.              |
@@ -93,6 +99,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_ENTRY_FILE_IMPORT`](E_ENTRY_FILE_IMPORT.md)                                     | An import names a directory module's entry file instead of the directory.                                                 |
 | [`E_ERROR_NO_CONVERSION`](E_ERROR_NO_CONVERSION.md)                                 | `?` cannot convert the callee's error type into the caller's.                                                             |
 | [`E_EVENT_HEAD_PARENS`](E_EVENT_HEAD_PARENS.md)                                     | A machine transition bound its event's fields in parentheses.                                                             |
+| [`E_EVERY_SIGNATURE`](E_EVERY_SIGNATURE.md)                                         | A periodic receive function takes arguments, returns a value or generates a stream.                                       |
 | [`E_EXPECTED_EXPRESSION`](E_EXPECTED_EXPRESSION.md)                                 | A value was required, but the code at that position cannot start one.                                                     |
 | [`E_EXPECTED_PATTERN`](E_EXPECTED_PATTERN.md)                                       | A pattern was required, but the code at that position cannot start one.                                                   |
 | [`E_EXTERN_OWNERSHIP`](E_EXTERN_OWNERSHIP.md)                                       | An `extern` declaration disagrees with what a Hew runtime symbol does with ownership.                                     |
@@ -117,6 +124,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_GENERIC_HANDLER`](E_GENERIC_HANDLER.md)                                         | A `receive fn` declares type parameters of its own.                                                                       |
 | [`E_GEN_BLOCK_SYNTAX`](E_GEN_BLOCK_SYNTAX.md)                                       | `gen` was not followed by a block.                                                                                        |
 | [`E_GEN_RETURN_SPELLING`](E_GEN_RETURN_SPELLING.md)                                 | A `gen fn` declares `Generator<Y, R>` as its return type.                                                                 |
+| [`E_HOOK_SIGNATURE`](E_HOOK_SIGNATURE.md)                                           | A lifecycle method has the wrong signature for its event.                                                                 |
 | [`E_HOST_EXPORT`](E_HOST_EXPORT.md)                                                 | A function cannot be exported to C as requested.                                                                          |
 | [`E_IMPL_PARAM_NAME_MISMATCH`](E_IMPL_PARAM_NAME_MISMATCH.md)                       | An `impl` method renamed a parameter that the trait declares.                                                             |
 | [`E_IMPL_RECEIVER`](E_IMPL_RECEIVER.md)                                             | An `impl` was written for a type that cannot have one yet.                                                                |
@@ -131,6 +139,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_INCLUDE_OUTSIDE_PACKAGE`](E_INCLUDE_OUTSIDE_PACKAGE.md)                         | A compile-time include points outside the package.                                                                        |
 | [`E_INDEX_OUT_OF_RANGE`](E_INDEX_OUT_OF_RANGE.md)                                   | A constant index is negative or outside the bounds of a fixed-size array.                                                 |
 | [`E_INTERCEPT_ESCAPE`](E_INTERCEPT_ESCAPE.md)                                       | An interceptor's `Call` or `Outcome` was kept beyond the interceptor.                                                     |
+| [`E_INTERCEPT_SIGNATURE`](E_INTERCEPT_SIGNATURE.md)                                 | An interceptor has the wrong signature.                                                                                   |
 | [`E_INTERCEPT_WAIT`](E_INTERCEPT_WAIT.md)                                           | An interceptor may wait only through `call.proceed()`.                                                                    |
 | [`E_INTRINSIC_ON_METHOD`](E_INTRINSIC_ON_METHOD.md)                                 | `#[intrinsic(...)]` was placed on a method instead of a free function.                                                    |
 | [`E_INTRINSIC_OUTSIDE_FLOOR`](E_INTRINSIC_OUTSIDE_FLOOR.md)                         | A compiler-internal memory operation was called from ordinary code.                                                       |
@@ -175,11 +184,13 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_MACRO_RESERVED_NAME`](E_MACRO_RESERVED_NAME.md)                                 | A macro was given the name of a built-in attribute or macro.                                                              |
 | [`E_MACRO_UNBOUND_NAME`](E_MACRO_UNBOUND_NAME.md)                                   | A macro template refers to a name that does not exist where the macro is defined.                                         |
 | [`E_MAILBOX_BOUND`](E_MAILBOX_BOUND.md)                                             | A mailbox declaration has a bound outside its allowed range.                                                              |
+| [`E_MAILBOX_REPLY`](E_MAILBOX_REPLY.md)                                             | A one-way submission called a handler that returns a value.                                                               |
 | [`E_MAIN_SIGNATURE`](E_MAIN_SIGNATURE.md)                                           | `main` takes parameters or returns something other than `()`, an integer or `Result<(), E>`.                              |
 | [`E_MALFORMED_STD_SOURCE`](E_MALFORMED_STD_SOURCE.md)                               | The standard library source is missing a declaration the language needs.                                                  |
 | [`E_MANIFEST`](E_MANIFEST.md)                                                       | `hew.toml`, `hew.lock` or the workspace they describe is not valid.                                                       |
 | [`E_MEMBER_TERMINATOR`](E_MEMBER_TERMINATOR.md)                                     | A field or member declaration is missing its closing `;`.                                                                 |
 | [`E_MESSAGE`](E_MESSAGE.md)                                                         | A diagnostic that has no more specific code.                                                                              |
+| [`E_MESSAGE_RECOVERY`](E_MESSAGE_RECOVERY.md)                                       | A returned message or request was resubmitted with an invalid call.                                                       |
 | [`E_META_DUPLICATE`](E_META_DUPLICATE.md)                                           | A metadata scope binds the same key twice.                                                                                |
 | [`E_META_KEY`](E_META_KEY.md)                                                       | Metadata requires a constant declared with `MetaKey.new()`.                                                               |
 | [`E_META_PARENS`](E_META_PARENS.md)                                                 | `with` requires parentheses around the metadata bindings.                                                                 |
@@ -265,6 +276,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_REGEX_NOT_STRING`](E_REGEX_NOT_STRING.md)                                       | A regular-expression pattern was matched against a value that is not a string.                                            |
 | [`E_REGEX_OP_REMOVED`](E_REGEX_OP_REMOVED.md)                                       | A regular expression was matched with a removed operator such as `=~`.                                                    |
 | [`E_REGISTRY`](E_REGISTRY.md)                                                       | The package registry could not be reached, or it refused the request.                                                     |
+| [`E_REQUEST_TARGET`](E_REQUEST_TARGET.md)                                           | A redirected request needs an actor with a matching handler.                                                              |
 | [`E_RESERVED_NAME`](E_RESERVED_NAME.md)                                             | A reserved word was used as a name.                                                                                       |
 | [`E_RESERVED_NATIVE_SYMBOL`](E_RESERVED_NATIVE_SYMBOL.md)                           | Native code in a package defines a symbol with the runtime's reserved prefix.                                             |
 | [`E_RESERVED_TYPE_NAME`](E_RESERVED_TYPE_NAME.md)                                   | A type was declared with a name the language reserves.                                                                    |
@@ -282,6 +294,9 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_SERIAL_KEY_COLLISION`](E_SERIAL_KEY_COLLISION.md)                               | Two fields or variants of a type encode to the same key.                                                                  |
 | [`E_SERIAL_LEGACY_SPELLING`](E_SERIAL_LEGACY_SPELLING.md)                           | A type or field used a retired serialization attribute.                                                                   |
 | [`E_SERIAL_SKIP`](E_SERIAL_SKIP.md)                                                 | A field marked `#[serial(skip)]` is not an `Option`.                                                                      |
+| [`E_SERVICE_HANDLER`](E_SERVICE_HANDLER.md)                                         | An actor lacks a matching receive function for a service interface.                                                       |
+| [`E_SERVICE_INTERFACE`](E_SERVICE_INTERFACE.md)                                     | An actor names an invalid service interface in its header.                                                                |
+| [`E_SERVICE_WIRE`](E_SERVICE_WIRE.md)                                               | A peer service is missing wire handlers.                                                                                  |
 | [`E_SHIFT_OVERFLOW`](E_SHIFT_OVERFLOW.md)                                           | A bitwise shift uses a constant shift count outside `0..bit_width` of the left operand.                                   |
 | [`E_SHUTDOWN_ARG`](E_SHUTDOWN_ARG.md)                                               | `shutdown` was called with an argument it does not take.                                                                  |
 | [`E_SIR_ICE`](E_SIR_ICE.md)                                                         | The compiler hit an internal error while analysing the program.                                                           |
@@ -358,6 +373,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_WILDCARD_VALUE`](E_WILDCARD_VALUE.md)                                           | `_` was used as a value.                                                                                                  |
 | [`E_WIRE_OPTIONAL_REQUIRES_OPTION`](E_WIRE_OPTIONAL_REQUIRES_OPTION.md)             | A `#[wire]` field is marked `optional` but its type is not an `Option`.                                                   |
 | [`E_WIRE_SERVICE_CONTRACT`](E_WIRE_SERVICE_CONTRACT.md)                             | A service contract names two payload types alike or does not fit a peer offer.                                            |
+| [`E_WIRE_VARIANT_TAG`](E_WIRE_VARIANT_TAG.md)                                       | An enum variant has a numeric tag outside a wire schema.                                                                  |
 | [`E_WORKSPACE_CYCLE`](E_WORKSPACE_CYCLE.md)                                         | Workspace members depend on each other in a loop.                                                                         |
 | [`E_WORKSPACE_MANIFEST`](E_WORKSPACE_MANIFEST.md)                                   | A `hew.toml` declares both `[package]` and `[workspace]`.                                                                 |
 | [`E_WORKSPACE_MEMBER`](E_WORKSPACE_MEMBER.md)                                       | A workspace member is not a valid package directory.                                                                      |
@@ -440,6 +456,7 @@ in the `code` field of `hew check --format json` and in editor diagnostics.
 | `VecSliceElementTypeUnsupported`        | User     | `hew-hir`   | `Vec<T>` range slicing uses an element type without a runtime slice ABI.                                                                    |
 | `CloneNotYetSupported`                  | User     | `hew-hir`   | `.clone()` was called on a type without a wired runtime copy path.                                                                          |
 | `InvalidOperation`                      | User     | `hew-types` | Operation or construct is not supported for this type.                                                                                      |
+| `CheckerInvariant`                      | Internal | `hew-types` | A type checker invariant failed.                                                                                                            |
 | `UnusedVariable`                        | User     | `hew-types` | Declared binding is never read.                                                                                                             |
 | `UnusedMut`                             | User     | `hew-types` | Mutable `var` binding is never reassigned.                                                                                                  |
 | `StyleSuggestion`                       | User     | `hew-types` | Style warning suggesting a clearer idiomatic Hew construct.                                                                                 |

@@ -138,15 +138,15 @@ impl Checker {
                     Some((target, Some(value)))
                 } else {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::NamedArgUnknown,
                         label,
-                        "the delivery view option is named `on_full`".to_string(),
+                        format!("unknown `{view}` option `{name}`. Use `on_full: .Reject` or omit the option"),
                     );
                     None
                 }
             }
             _ => {
-                self.report_error(TypeErrorKind::InvalidOperation, span,
+                self.report_error(TypeErrorKind::DeliveryArguments, span,
                     format!("a delivery view requires `{view}(actor)`, or `{view}(actor, on_full: .Reject)` to tighten admission"));
                 None
             }
@@ -180,9 +180,12 @@ impl Checker {
         // same two views.
         if !target_ty.addresses_local_actor() {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::ActorRequired,
                 &target.1,
-                format!("a delivery view requires an actor value, found `{target_ty}`"),
+                format!(
+                    "pass an actor handle to `{view}`, found `{}`",
+                    target_ty.user_facing()
+                ),
             );
             return Ty::Error;
         }
@@ -234,9 +237,9 @@ impl Checker {
             } = arg
             else {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::DeliveryArguments,
                     &arg.expr().1,
-                    "timer options must be named after, overdue or on_full".into(),
+                    "name each timer option with `after`, `overdue` or `on_full`".into(),
                 );
                 return Ty::Error;
             };
@@ -246,18 +249,20 @@ impl Checker {
                 "on_full" => &mut on_full,
                 _ => {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::NamedArgUnknown,
                         label,
-                        "timer options are after, overdue and on_full".into(),
+                        format!(
+                            "unknown timer option `{name}`. Use `after`, `overdue` or `on_full`"
+                        ),
                     );
                     return Ty::Error;
                 }
             };
             if slot.replace(index).is_some() {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::NamedArgDuplicate,
                     label,
-                    "a timer option cannot be repeated".into(),
+                    format!("remove the repeated timer option `{name}`"),
                 );
                 return Ty::Error;
             }
@@ -267,9 +272,9 @@ impl Checker {
         }
         let Some(after) = after else {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::NamedArgMissing,
                 span,
-                "a one-shot timer requires after: duration".into(),
+                "supply a delay for the timer, as in `mailbox(self, after: 1s)`".into(),
             );
             return Ty::Error;
         };
@@ -313,11 +318,15 @@ impl Checker {
                     self.synthesize(expr, sp);
                 }
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    if method == "send" {
+                        TypeErrorKind::LambdaActorSend
+                    } else {
+                        TypeErrorKind::UndefinedMethod
+                    },
                     span,
                     format!(
-                        "a lambda actor has no method `{method}`; call the view \
-                         itself: `view(message)`"
+                        "a lambda actor has no method `{method}`. Call the view \
+                         itself with `view(message)`"
                     ),
                 );
                 return Some(Ty::Error);
@@ -365,7 +374,7 @@ impl Checker {
         }
         if method != "to" || args.len() != 1 || args[0].name().is_some() {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::MessageRecovery,
                 span,
                 "a returned message supports `.retry()` and `.to(actor)`".to_string(),
             );
@@ -446,10 +455,11 @@ impl Checker {
             && !self.suspension_operands.contains(&key)
         {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::CompletionCycle,
                 span,
-                "a completion call to self waits for the actor turn that is already running; \
-                 use mailbox(self, on_full: .Reject) for a one-way submission"
+                "a completion call to self waits for the current turn to finish. \
+                 Use a private method for an immediate result or submit a one-way message \
+                 through `mailbox(self, on_full: .Reject)`"
                     .into(),
             );
         }
@@ -615,12 +625,12 @@ impl Checker {
                 .collect::<Vec<_>>()
                 .join(" -> ");
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::CompletionCycle,
                 &span,
                 format!(
                     "completion calls form a cycle: {path}. Every handler in the ring waits for \
-                     the next, so none can finish; make one leg a `mailbox(..)` submission or \
-                     `fork` it"
+                     the next, so none can finish. Break the cycle with a one-way submission or \
+                     move a call into a separate task"
                 ),
             );
         }
@@ -631,12 +641,12 @@ impl Checker {
     fn reject_replying_handler_through_view(&mut self, method: crate::DefId, span: &Span) {
         let handler = self.defs.name(method);
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::MailboxReply,
             span,
             format!(
                 "`{handler}` returns a value, so it cannot be called through a mailbox view, \
-                 which only submits; call it on the actor handle to wait for the reply, or \
-                 `fork target.{handler}(..)` to run it concurrently"
+                 which only submits. Call it on the actor handle to wait for the reply, or \
+                 use `fork` to run the call concurrently"
             ),
         );
     }
@@ -781,7 +791,7 @@ impl Checker {
             ("to", [arg]) if arg.name().is_none() => true,
             _ => {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::MessageRecovery,
                     span,
                     "a returned request supports `.retry()` and `.to(actor)`".into(),
                 );
@@ -799,9 +809,9 @@ impl Checker {
             } else {
                 let Some(Ty::Named { head, .. }) = destination.as_local_actor_ref() else {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::RequestTarget,
                         &argument.1,
-                        "request redirection requires a compatible actor handle".into(),
+                        "pass `.to` an actor handle with the same handler, parameter types, reply and failure type".into(),
                     );
                     return Ty::Error;
                 };
@@ -822,8 +832,8 @@ impl Checker {
                                     == Ty::result(success.clone(), Ty::actor_error(failure.clone()))
                         });
                 let Some(redirected) = redirected.filter(|_| compatible) else {
-                    self.report_error(TypeErrorKind::InvalidOperation, &argument.1,
-                    format!("request for `{}` cannot be redirected to `{}::{handler_name}`: the handler name, parameters and reply must agree",
+                    self.report_error(TypeErrorKind::RequestTarget, &argument.1,
+                    format!("request for `{}` cannot be redirected to `{}::{handler_name}`: the handler name, parameter types, reply and failure type must match",
                         self.defs.path(handler),
                         self.defs.path(head.nominal().map_or(handler, crate::NominalId::declaration))));
                     return Ty::Error;
@@ -890,8 +900,8 @@ impl Checker {
                 true
             }
             Some(delivery::SealedFields::Delivery) => {
-                self.report_error(TypeErrorKind::InvalidOperation, span,
-                    "actor message and view fields are sealed; use receive calls, `mailbox`, `policy`, `.retry` and `.to`".to_string());
+                self.report_error(TypeErrorKind::DeliveryFields, span,
+                    "actor message and view fields are sealed. Create views with `mailbox` or `policy` and resubmit returned messages with `.retry()` or `.to(actor)`".to_string());
                 true
             }
             None => false,

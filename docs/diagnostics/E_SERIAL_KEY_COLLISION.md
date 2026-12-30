@@ -25,7 +25,7 @@ fn main() {
 
 ## How to fix
 
-Give every field or variant its own key.
+Rename one of the variants or give a field its own key with `#[serial]`.
 
 ```hew
 import std.encoding.json;

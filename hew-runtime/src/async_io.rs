@@ -215,7 +215,7 @@ pub struct HewAsyncIo {
     /// Immutable across worker changes and socket inactivity timer restarts.
     cap: RequestDeadline,
     /// Set once the operation leaves `Pending` (completed or cancelled), so
-    /// write loops can check settlement without inverting locks with `state`.
+    /// write loops and `is_pending` can check settlement without taking `state`.
     settled: std::sync::atomic::AtomicBool,
     state: InlineMutex<State>,
     stream_content: Option<InlineMutex<content::ReadOwnership>>,

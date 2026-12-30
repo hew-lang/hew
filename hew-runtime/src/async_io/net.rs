@@ -44,7 +44,7 @@ pub(crate) fn parked_stdin_task(operation: &HewAsyncIo) -> Option<Owner> {
 }
 
 impl NetOp {
-    pub(super) fn lock_action(&self) -> impl Drop + '_ {
+    pub(super) fn lock_action(&self) -> impl Sized + '_ {
         self.action.lock()
     }
 }

@@ -168,8 +168,9 @@ def nextest_costs(inventory, weights):
 def nextest_shards(costs):
     """Shard numbers for the job matrix: enough to finish in SHARD_SECONDS."""
     needed = math.ceil(sum(costs.values()) / SHARD_SECONDS)
-    # No runner may be left without a test.
-    return list(range(1, max(1, min(needed, MAX_SHARDS, len(costs))) + 1))
+    # No runner may be left without a test. A plan can hold only tests of
+    # another platform, and then there is nothing to run here.
+    return list(range(1, min(needed, MAX_SHARDS, len(costs)) + 1))
 
 
 def filterset(assignment, shard):

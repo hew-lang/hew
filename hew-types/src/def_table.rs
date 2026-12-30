@@ -911,6 +911,9 @@ impl DefTable {
                     | BuiltinType::Option
                     | BuiltinType::Result
                     | BuiltinType::Generator
+                    | BuiltinType::Rc
+                    | BuiltinType::Weak
+                    | BuiltinType::Range
                     | BuiltinType::Stream
                     | BuiltinType::Sink
             ),

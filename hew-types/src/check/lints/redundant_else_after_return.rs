@@ -49,15 +49,59 @@ pub(super) fn check(ctx: &LintCtx, levels: &LintLevels, body: &Block, out: &mut 
     };
     super::walk_body(body, &mut visitor);
     for span in visitor.hits {
-        ctx.warn(
+        ctx.emit(
             levels,
             LintId::RedundantElseAfterReturn,
             &span,
             "this `else` is redundant — the `if` branch always diverges".to_string(),
             "drop the `else` and de-indent its body to run after the `if`".to_string(),
+            ctx.source.and_then(|source| drop_else(source, &span)),
             out,
         );
     }
+}
+
+/// Keep the braces. They own any defers, local temporaries and comments.
+fn drop_else(source: &str, span: &Span) -> Option<hew_parser::diagnostic::DiagnosticFix> {
+    use hew_lexer::Token;
+    use hew_parser::diagnostic::{Applicability, DiagnosticFix, TextEdit};
+    let mut depth = 0_usize;
+    let mut found = None;
+    let mut tokens = hew_lexer::lex(source.get(span.clone())?).into_iter();
+    if tokens.next()?.0 != Token::If {
+        return None;
+    }
+    for (token, range) in tokens {
+        match token {
+            Token::LeftBrace => depth += 1,
+            Token::RightBrace => depth = depth.checked_sub(1)?,
+            Token::Else if depth == 0 => {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(span.start + range.start..span.start + range.end);
+            }
+            _ => {}
+        }
+    }
+    let mut fix = DiagnosticFix::replace(
+        "Remove the redundant else",
+        found?,
+        "",
+        Applicability::MachineApplicable,
+    );
+    // Parentheses around a block tail lie outside its AST span. Keep the
+    // two resulting statements in one expression even if a comment comes
+    // between the branch and its closing parenthesis.
+    if source.get(span.end..)?.trim_start().starts_with([')', '/']) {
+        for (at, text) in [(span.start, "{ "), (span.end, " }")] {
+            fix.edits.push(TextEdit {
+                span: (at..at).into(),
+                new_text: text.into(),
+            });
+        }
+    }
+    Some(fix)
 }
 
 struct RedundantElse<'a> {

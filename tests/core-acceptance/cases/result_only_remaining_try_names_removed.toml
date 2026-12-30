@@ -9,4 +9,4 @@ kind = "reject"
 [[case.expected.diagnostics]]
 code = "E_PATH_MEMBER_NOT_FOUND"
 line = 13
-column = 13
+column = 21

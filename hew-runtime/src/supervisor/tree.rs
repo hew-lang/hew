@@ -92,17 +92,16 @@ impl Tree {
         self.change(|forest, now| ((), forest.apply(event, now))).1
     }
 
-    /// Admit a set member the program started (see [`Forest::join`]).
-    pub(super) fn join(
+    /// Admit a set member the program started (see [`Forest::admit`]).
+    pub(super) fn admit(
         self: &Arc<Self>,
         node: NodeId,
         role: RoleIx,
         declared: Declared,
         actor: u64,
-        waited: bool,
     ) -> (Admission, Orders) {
         self.change(|forest, now| {
-            let admission = forest.join(node, role, declared, actor, waited, now);
+            let admission = forest.admit(node, role, declared, actor, now);
             (admission, Vec::new())
         })
     }

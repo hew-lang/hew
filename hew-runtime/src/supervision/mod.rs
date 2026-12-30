@@ -238,6 +238,9 @@ struct Node {
     intensity: u64,
     window: u64,
     restarts: Vec<u64>,
+    /// The first role its budget could not restart, and the restarts it had
+    /// made. It gives up once no construction is under way.
+    refused: Option<(RoleIx, u64)>,
     /// Its children are still being started for the first time.
     starting: bool,
     end: Option<End>,
@@ -449,6 +452,7 @@ impl Forest {
                         intensity,
                         window,
                         restarts: Vec::new(),
+                        refused: None,
                         starting: true,
                         end: None,
                         heir: None,
@@ -533,18 +537,16 @@ impl Forest {
 
     /// Take in a set member whose `init` returned, as the occupant of a new
     /// `role`. The answer and the member's place are one step, so no stop
-    /// comes between them. `waited` is whether an earlier attempt was told to
-    /// wait.
-    pub(crate) fn join(
+    /// comes between them.
+    pub(crate) fn admit(
         &mut self,
         node: NodeId,
         role: RoleIx,
         declared: Declared,
         actor: u64,
-        waited: bool,
         now: u64,
     ) -> Admission {
-        if self.is_ending(node) || (!waited && self.refuses_starts(node)) {
+        if self.refuses_starts(node) {
             return Admission::Refused;
         }
         let restarting = self.recoveries.values().any(|recovery| {
@@ -561,16 +563,20 @@ impl Forest {
         Admission::Joined
     }
 
-    /// Whether `node` takes in no more members: it ends, or it is a top-level
-    /// supervisor that was asked to. A start that already waited for a
-    /// construction goes on waiting behind such a stop, and one below a
-    /// nested supervisor does whenever the stop came (spec 5.2).
+    /// Whether `node` takes in no more members: it, or a supervisor above it,
+    /// ends or was asked to (spec 5.1). A stop held behind a restart counts,
+    /// because that restart may wait on the start.
     pub(crate) fn refuses_starts(&self, node: NodeId) -> bool {
-        self.is_ending(node)
-            || self
-                .nodes
-                .get(&node)
-                .is_some_and(|state| state.held && state.parent.is_none())
+        self.upward(node).any(|at| {
+            self.nodes.get(&at).is_none_or(|state| {
+                state.end.is_some()
+                    || state.held
+                    || state.parent.is_some_and(|(parent, role)| {
+                        self.role(parent, role)
+                            .is_some_and(|slot| slot.held.is_some())
+                    })
+            })
+        })
     }
 
     fn role(&self, node: NodeId, role: RoleIx) -> Option<&Role> {

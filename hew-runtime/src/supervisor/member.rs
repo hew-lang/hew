@@ -82,9 +82,7 @@ pub struct HewMemberStart {
     invocation: Option<Box<native::NativeInvocation>>,
     /// The actor `init` returned, held undispatched until publication.
     built: Option<HewLocalPidId>,
-    /// The built member waits for a construction or restart to end.
-    waited: bool,
-    /// That wait, when a task makes it.
+    /// A task's wait for a construction or restart to end.
     #[cfg(not(target_arch = "wasm32"))]
     waiting: Option<StartWait>,
     result: HewLocalPidId,
@@ -187,7 +185,6 @@ pub unsafe extern "C" fn hew_supervisor_member_new(
         reservation: None,
         invocation: None,
         built: None,
-        waited: false,
         #[cfg(not(target_arch = "wasm32"))]
         waiting: None,
         result: HewLocalPidId::INVALID,
@@ -314,18 +311,12 @@ impl HewMemberStart {
         let declared = roster.declarations[self.declaration]
             .spec
             .declared(self.declaration);
-        let (admission, joined) = sup.book.tree.join(
-            sup.book.node,
-            role,
-            declared,
-            tree::actor_id(token),
-            self.waited,
-        );
+        let (admission, joined) =
+            sup.book
+                .tree
+                .admit(sup.book.node, role, declared, tree::actor_id(token));
         match admission {
-            Admission::Wait => {
-                self.waited = true;
-                return None;
-            }
+            Admission::Wait => return None,
             Admission::Refused => {
                 sup.book.tree.wakers.unregister(waker);
                 return Some(Err(()));

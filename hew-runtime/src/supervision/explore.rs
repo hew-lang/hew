@@ -188,8 +188,6 @@ struct World {
     builds: Vec<Build>,
     /// Members whose `init` returned, waiting for an answer.
     joining: BTreeSet<(NodeId, RoleIx)>,
-    /// Those of `joining` that were told to wait.
-    waited: BTreeSet<(NodeId, RoleIx)>,
     timers: BTreeSet<(NodeId, ArmingId)>,
     next: u64,
     left: Budget,
@@ -250,7 +248,6 @@ impl World {
             sups: BTreeMap::new(),
             builds: Vec::new(),
             joining: BTreeSet::new(),
-            waited: BTreeSet::new(),
             timers: BTreeSet::new(),
             next: 0,
             left: case.budget.clone(),
@@ -803,17 +800,15 @@ impl World {
             let declared = declared.unwrap_or_else(|| actor(Temporary).declared(role));
             let mut asked = self.clone();
             let id = asked.id();
-            let waited = self.waited.contains(seat);
-            let answer = asked
-                .forest
-                .join(node, role, declared, id, waited, self.now);
+            let answer = asked.forest.admit(node, role, declared, id, self.now);
             if answer == Admission::Wait {
                 assert_eq!(asked.forest, self.forest, "a start that waits acts");
-                if !waited {
-                    step(true, format!("the member of {seat:?} waits"), &|w| {
-                        w.waited.insert(*seat);
-                    });
-                }
+                // The restart it waits for may itself wait on the start.
+                let above = self.path_of(node, role);
+                assert!(
+                    !above.iter().any(|(at, _)| self.asked_sups.contains(at)),
+                    "a start waits behind a stop"
+                );
                 continue;
             }
             step(
@@ -821,7 +816,6 @@ impl World {
                 format!("the member of {seat:?} is {answer:?}"),
                 &|w| {
                     w.joining.remove(seat);
-                    w.waited.remove(seat);
                     w.forest = asked.forest.clone();
                     w.next = asked.next;
                     let stopped = w
@@ -830,13 +824,7 @@ impl World {
                         .any(|(at, _)| w.asked_sups.contains(at));
                     if answer == Admission::Joined {
                         assert!(!w.is_ending(node), "a member joins after the end began");
-                        // Only a start that already waited goes on waiting
-                        // behind a stop of its top-level supervisor.
-                        let top = w.path_of(node, role).len() == 1;
-                        assert!(
-                            waited || !(top && w.asked_sups.contains(&node)),
-                            "a new member joins after a stop"
-                        );
+                        assert!(!stopped, "a member joins after a stop");
                         assert!(
                             w.sups[&node].building.is_none()
                                 && w.builds
@@ -853,10 +841,12 @@ impl World {
                         };
                         w.actors.insert(id, member);
                     } else {
-                        // A request made while the role above was empty is
-                        // held for the supervisor that returns to it.
+                        // A request that a role above has yet to carry out
+                        // passes to the supervisor that returns to it.
                         let held = w.path_of(node, role).iter().skip(1).any(|(at, role)| {
                             w.asked_roles.iter().any(|a| (a.0, a.1) == (*at, *role))
+                                || (!w.asked_nodes.is_empty()
+                                    && w.ended_nested.contains(&(*at, *role)))
                         });
                         assert!(
                             stopped || held || w.is_ending(node),

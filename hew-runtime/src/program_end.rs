@@ -297,7 +297,14 @@ pub(crate) trait EdgeWaiter: Send + Sync {
 /// The parked waits, each with the progress stamp it parked on.
 #[cfg(feature = "stall-dump")]
 pub(crate) fn describe_parked(out: &mut String) {
-    let Ok(parked) = PARKED.try_lock() else {
+    // Copied out first: a waiter takes its own locks to describe itself.
+    let copied = PARKED.try_lock().map(|parked| {
+        parked
+            .iter()
+            .map(|entry| (entry.stamp, std::sync::Arc::clone(&entry.waiter)))
+            .collect::<Vec<_>>()
+    });
+    let Ok(parked) = copied else {
         out.push_str("parked waits: locked\n");
         return;
     };
@@ -311,13 +318,8 @@ pub(crate) fn describe_parked(out: &mut String) {
         EDGES.load(Ordering::SeqCst),
         EDGE_WAITERS.load(Ordering::SeqCst),
     );
-    for entry in parked.iter() {
-        let _ = writeln!(
-            out,
-            "  parked at progress={} {}",
-            entry.stamp,
-            entry.waiter.describe()
-        );
+    for (stamp, waiter) in parked {
+        let _ = writeln!(out, "  parked at progress={stamp} {}", waiter.describe());
     }
 }
 
@@ -401,10 +403,14 @@ impl Drop for WakingParkedGuard {
 /// [`EdgeWaiter::ends_by_itself`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn parked_wait_ends_by_itself() -> bool {
-    PARKED
+    // A waiter takes its own locks to answer, and code that holds those locks
+    // can raise an edge, which takes this one.
+    let parked: Vec<_> = PARKED
         .lock_or_recover()
         .iter()
-        .any(|entry| entry.waiter.ends_by_itself())
+        .map(|entry| std::sync::Arc::clone(&entry.waiter))
+        .collect();
+    parked.iter().any(|waiter| waiter.ends_by_itself())
 }
 
 /// Wake the parked work: all of it on an idle edge, and at an idle point only

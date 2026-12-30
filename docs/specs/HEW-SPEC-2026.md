@@ -7781,12 +7781,10 @@ Initial construction and a restart's construction stay serialized, so a
 member start that the `init` of a declared child or initial member waits
 on, directly or through another actor, cannot join until that `init`
 returns, and neither can finish. The supervisor waits without running.
-A `stop(sup)` of that supervisor itself requested before the start begins
-to wait answers it `Stopping`: the `init` finishes, the restart settles and
-the held stop (§5.3) then applies. A `stop(sup)` requested once the start
-waits is held behind the restart and waits with it. So does a stop of a
-nested supervisor, by `stop(parent.role)` or by a stop of an ancestor,
-whenever it arrives. A `terminate` of the supervisor or of an ancestor, or
+A stop asked of that supervisor or of one above it, by `stop(sup)` or
+`stop(parent.role)`, answers the start `Stopping`, whether the start already
+waits or comes later: the `init` finishes, the restart settles and the held
+stop (§5.3) then applies. A `terminate` of the supervisor or of an ancestor, or
 a shutdown request, cuts the construction and cancels that `init`. The
 program's end reports a start that the `init` awaits, directly, through a task
 it forked or through another actor, as a stall (§5.9.5).
@@ -7925,9 +7923,9 @@ A stop requested of a supervisor while it restarts children to answer a
 crash, whether `stop(sup)` of a top-level supervisor or `stop(parent.role)`
 of a nested one, is held until that restart settles: the replacements start,
 the crash counts as recovered, and the stop then takes every child within its
-own bound (§5.5). A restart whose replacement's `init` waits on a member start
-of the same supervisor does not settle; §5.1 says which ends meet it. A
-restart waiting out a backoff delay does not hold it. `terminate` is never held: it cuts the restart, the
+own bound (§5.5). A member start that a replacement's `init` waits on does not
+keep the restart from settling, because the held stop answers it `Stopping`
+(§5.1). A restart waiting out a backoff delay does not hold it. `terminate` is never held: it cuts the restart, the
 replacements that have not started never run, and the crash stays
 unrecovered. A shutdown request or a termination signal (§5.9) does not
 wait either: a held stop applies at once and a replacement still in its

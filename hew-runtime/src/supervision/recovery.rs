@@ -409,20 +409,16 @@ impl Forest {
     fn charge(&mut self, node: NodeId, role: Option<RoleIx>, at: u64, now: u64) -> bool {
         let restarts = self.spent(node, at);
         let room = restarts < self.nodes[&node].intensity;
-        self.commands.extend(role.map(|role| {
-            if room {
-                Command::Restarting { node, role }
-            } else {
-                Command::Exhausted {
-                    node,
-                    role,
-                    restarts,
-                }
-            }
-        }));
+        if room {
+            self.commands
+                .extend(role.map(|role| Command::Restarting { node, role }));
+        }
         let Some(node) = self.nodes.get_mut(&node) else {
             return false;
         };
+        if !room && node.refused.is_none() {
+            node.refused = role.map(|role| (role, restarts));
+        }
         // A failure not yet judged still counts from when it happened.
         let oldest = node.roles.values().filter_map(|role| role.failed_at).min();
         let oldest = oldest.unwrap_or(now).min(now);
@@ -680,6 +676,13 @@ impl Forest {
             let id = self.open(node, role, Phase::Waiting { granted: false });
             self.assign(fault, id);
             return;
+        }
+        if let Some((role, restarts)) = self.nodes[&node].refused {
+            self.commands.push(Command::Exhausted {
+                node,
+                role,
+                restarts,
+            });
         }
         let parent = self.nodes[&node].parent;
         let slot = parent.and_then(|(at, role)| self.role(at, role));

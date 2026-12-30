@@ -15,5 +15,8 @@
   had recovered could exit with status 1.
 - A program whose replacement `init` awaits a task that starts a member of its
   own supervisor is reported as a stall at its end. It hung with no report.
+- `stop` answers a member start `Stopping` when the `init` of a restarting child
+  waits on it, whenever the stop comes and also from a supervisor above. A stop
+  that came after the start, or reached a nested supervisor, waited for ever.
 - A supervised actor whose replacement panics in `init` reports the panic.
 - Trace events and crash reports name a supervisor by its type.

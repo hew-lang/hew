@@ -3116,15 +3116,10 @@ returns during a group restart joins the rebuilt group afterwards. A
 declared child's `init` is different: the supervisor builds declared
 children one at a time, so a member start that such an `init` waits for
 cannot join until the `init` returns. The supervisor then waits, idle. A
-`stop` of that supervisor itself that arrives before the start begins to
-wait answers it `Stopping`, and the `init` finishes; one that arrives later
-waits with the restart. A stop of a nested supervisor, through its parent's
-role or an ancestor, always waits with the restart. Terminating the
-supervisor or an ancestor, or shutting the program down, cancels the
-`init`. If nothing ends the wait, the program cannot finish and reports a
-stall at its end, when the `init` waits on the start itself or through
-another actor; a start awaited through a forked task waits the same way but
-may not be reported.
+stop of that supervisor or of one above it answers the start `Stopping`, and
+the `init` finishes. Terminating the supervisor or an ancestor, or shutting
+the program down, cancels the `init`. If nothing ends the wait, the program
+cannot finish and reports a stall at its end.
 
 Set members default to `temporary`. A temporary handle names one incarnation.
 A `permanent` or `transient` handle follows replacements, so all its keys must

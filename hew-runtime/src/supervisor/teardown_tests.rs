@@ -268,6 +268,7 @@ fn a_crash_reaches_linked_actors_before_the_supervisor() {
         }
         assert_eq!(woken[..3], [child, linked, self_actor]);
         hew_supervisor_stop(sup);
+        assert_eq!(actor::hew_actor_free(linked), 0);
     }
 }
 

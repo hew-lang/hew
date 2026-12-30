@@ -37,7 +37,7 @@ pub(crate) fn print_text(report: &hew_compile::CostReport) {
     }
     let width = rows.iter().map(|(loc, _)| loc.len()).max().unwrap_or(0);
     for (location, description) in rows {
-        println!("{location:<width$}  {description}");
+        hew_compile::outln!("{location:<width$}  {description}");
     }
 }
 
@@ -62,6 +62,6 @@ pub(crate) fn print_json(
         diagnostics,
     };
     let rendered = serde_json::to_string_pretty(&payload)?;
-    println!("{rendered}");
+    hew_compile::outln!("{rendered}");
     Ok(())
 }

@@ -3070,6 +3070,7 @@ impl Checker {
         &mut self,
         program: &Program,
     ) -> Option<std::sync::Arc<machine_normalize::NormalizedProgram>> {
+        let preparing = crate::timing::Phase::start("declarations");
         let (normalized_program, normalization_errors) = match machine_normalize::normalize(program)
         {
             Ok(normalized) => (normalized, Vec::new()),
@@ -3093,8 +3094,13 @@ impl Checker {
             |normalized| normalized.next_free_span(),
         );
         self.validate_macro_templates(program);
-        self.check_dependency_bodies(program);
-        self.check_embedded_builtin_impl_bodies(program);
+        drop(preparing);
+        {
+            let _phase = crate::timing::Phase::start("imported bodies");
+            self.check_dependency_bodies(program);
+            self.check_embedded_builtin_impl_bodies(program);
+        }
+        let _phase = crate::timing::Phase::start("program bodies");
         self.check_root_bodies(program);
         self.settle_body_constraints(program);
         normalized_program
@@ -3936,6 +3942,7 @@ impl Checker {
             matches!(ty, Ty::Var(_)) || ty.any_child(&ty_contains_var)
         }
 
+        let _phase = crate::timing::Phase::start("checked facts");
         if let Some(normalized) = normalized_program.as_mut() {
             let origins = &mut std::sync::Arc::make_mut(normalized).source_origins;
             let origins = std::sync::Arc::make_mut(origins);

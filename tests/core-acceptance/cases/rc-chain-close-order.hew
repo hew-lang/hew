@@ -1,0 +1,55 @@
+// Each cell of a chain of `Rc` cells holds a chain of ordinary cells, and a
+// ticket whose `close` reports how many ordinary cells are still alive. The
+// fields release last declared first, so each close finds its own ordinary
+// chain gone, and the closes run from the far end of the chain to the head.
+
+#[resource]
+type Ticket {
+    id: i64;
+    probe: Weak<Plain>;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        let alive = match self.probe.upgrade() {
+            .Some(_) => "alive",
+            .None => "gone",
+        };
+        print(f"{self.id} {alive} ");
+    }
+}
+
+type Plain {
+    next: Option<Rc<Plain>>;
+    v: i64;
+}
+
+type Cell {
+    ticket: Ticket;
+    plain: Rc<Plain>;
+    next: Option<Rc<Cell>>;
+}
+
+fn plain_chain(length: i64) -> Rc<Plain> {
+    var head = Rc.new(Plain { next: .None, v: 0 });
+    for v in 1..length {
+        head = Rc.new(Plain { next: .Some(head), v: v });
+    }
+    head
+}
+
+fn main() {
+    {
+        var head: Option<Rc<Cell>> = .None;
+        for id in 1..6 {
+            let plain = plain_chain(20000);
+            let ticket = Ticket { id: id, probe: plain.downgrade() };
+            head = .Some(Rc.new(Cell { ticket: ticket, plain: plain, next: head }));
+        }
+        match head {
+            .Some(cell) => println(cell.strong_count()),
+            .None => println(0),
+        }
+    };
+    println("released");
+}

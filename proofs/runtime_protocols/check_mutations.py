@@ -368,8 +368,8 @@ MUTATIONS = [
         "wait_slot_epoch",
         "wait_slot_loom",
         "actor_native_wait_graph_slot.rs",
-        "let pending = ((word & !MODE_MASK).wrapping_add(EPOCH_ONE)) | PENDING;",
-        "let pending = (word & !MODE_MASK) | PENDING;",
+        "let pending = epoch.wrapping_add(EPOCH_ONE) | cut | PENDING;",
+        "let pending = epoch | cut | PENDING;",
         "loom_re_pend_after_a_read_is_not_pending_throughout",
     ),
     (

@@ -8,6 +8,15 @@
   type that a map or set has as its key, or a function either of them calls.
   Before, it applied the edit, and maps the program already had could miss the
   keys they held.
+- A crash asked for from another thread, such as a call refused by the
+  receiver's `#[max_heap]`, is no longer lost when the actor is just becoming
+  idle. It was recorded as a clean stop: nothing reported it, and a program
+  with no other failure exited 0.
+- `restarted(role)` right after a call answered `Trapped` because of the
+  receiver's `#[max_heap]` waits for the replacement. It could return before
+  the supervisor knew of the crash, so the next call was answered `Dead`.
+- A monitor's notice that an actor ended is handled before a call made because
+  of that end. On more than one worker the call could be handled first.
 
 ## [0.15.0-rc2] - 2026-12-29
 

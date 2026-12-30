@@ -351,6 +351,8 @@ pub(super) fn deposit_reply_envelope(
     publication: u64,
     envelope: &EnvelopeFrame,
 ) {
+    #[cfg(test)]
+    crate::hew_node::REPLY_RECEIVED_HOOK.hit();
     // SAFETY: the reader pins this manager throughout envelope dispatch.
     if unsafe { mgr.as_ref() }
         .and_then(|manager| super::claim_send(manager, conn_id, Some(publication)))

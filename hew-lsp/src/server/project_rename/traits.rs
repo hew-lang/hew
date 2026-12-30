@@ -23,22 +23,28 @@ pub(super) fn declare_method(
     pkg_paths: &[PathBuf],
 ) -> bool {
     let options = frontend_options(overlay, pkg_paths);
-    let mut library = HashSet::new();
-    let mut declared = false;
-    for root in options.std_roots() {
-        // A root that is not there holds no traits.
-        let _ = crate::server::workspace::for_each_hew_file(&root, |path| {
-            library.insert(physical_path(path));
-            declared = declared
-                || std::fs::read_to_string(path).is_ok_and(|text| {
-                    names.occur_in(&text) && declares(names, &hew_parser::parse(&text))
-                });
-            Ok::<(), RenameError>(())
-        });
-    }
-    if declared {
-        return true;
-    }
+    // A declaration in the project already requires the full proof. Walk
+    // the library only to classify an external import or rule out a match.
+    let library = std::cell::LazyCell::new(|| {
+        struct Library {
+            paths: HashSet<PathBuf>,
+            declared: bool,
+        }
+        let mut paths = HashSet::new();
+        let mut declared = false;
+        for root in options.std_roots() {
+            // A root that is not there holds no traits.
+            let _ = crate::server::workspace::for_each_hew_file(&root, |path| {
+                paths.insert(physical_path(path));
+                declared = declared
+                    || std::fs::read_to_string(path).is_ok_and(|text| {
+                        names.occur_in(&text) && declares(names, &hew_parser::parse(&text))
+                    });
+                Ok::<(), RenameError>(())
+            });
+        }
+        Library { paths, declared }
+    });
     let mut seen: HashSet<PathBuf> = sources.keys().cloned().collect();
     let mut waiting: Vec<PathBuf> = sources.keys().cloned().collect();
     while let Some(path) = waiting.pop() {
@@ -62,7 +68,13 @@ pub(super) fn declare_method(
             let Some(found) = found.map(|found| physical_path(&found)) else {
                 return true;
             };
-            if library.contains(&found) || sources.contains_key(&found) {
+            if sources.contains_key(&found) {
+                continue;
+            }
+            if library.declared {
+                return true;
+            }
+            if library.paths.contains(&found) {
                 continue;
             }
             // The files beside it can belong to the same module.
@@ -73,7 +85,7 @@ pub(super) fn declare_method(
             }
         }
     }
-    false
+    library.declared
 }
 
 /// Whether a trait in the file declares a method with one of the names. A

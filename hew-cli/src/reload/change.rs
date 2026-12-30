@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use hew_codegen_rs::physical::{ReloadKind, ReloadRedirect, ReloadSlot};
+use hew_codegen_rs::physical::{KeyFunctions, ReloadKind, ReloadRedirect, ReloadSlot};
 
 use super::outline::{self, Name, Outline};
 
@@ -13,6 +13,8 @@ pub(super) struct Version {
     pub(super) slots: Vec<ReloadSlot>,
     /// The wire schema of each metadata key it reads.
     pub(super) metadata: BTreeMap<u64, u64>,
+    /// What hashes and compares each type of key its maps and sets have.
+    pub(super) keys: BTreeMap<String, KeyFunctions>,
 }
 
 /// The versions loaded into one run of the program, oldest first.
@@ -102,6 +104,12 @@ impl History {
             .any(|(key, schema)| next.metadata.get(key).is_some_and(|next| next != schema))
         {
             reasons.push("a metadata key now carries another type".to_owned());
+        }
+        for name in self.0.iter().flat_map(|version| moved_keys(version, next)) {
+            push_new(
+                &mut reasons,
+                format!("{name}, which maps and sets find keys by, changed"),
+            );
         }
         let mut outdated = Vec::new();
         for (index, slot) in next.slots.iter().enumerate() {
@@ -236,6 +244,26 @@ fn push_new(names: &mut Vec<String>, name: String) {
     }
 }
 
+/// The functions `next` changes that decide where a map or set of `version`
+/// keeps its keys. A key stays where the earlier code put it, so other code
+/// would not find it.
+fn moved_keys(version: &Version, next: &Version) -> Vec<String> {
+    let mut names = Vec::new();
+    for (ty, functions) in &version.keys {
+        if let Some(after) = next.keys.get(ty) {
+            for path in functions.methods.symmetric_difference(&after.methods) {
+                push_new(&mut names, outline::spoken(path));
+            }
+        }
+        for path in &functions.reached {
+            if version.outline.code(path) != next.outline.code(path) {
+                push_new(&mut names, outline::spoken(path));
+            }
+        }
+    }
+    names
+}
+
 /// Why actors of one version cannot run the next version's code.
 fn actor_reasons(
     (version, slot): (&Version, &ReloadSlot),
@@ -320,6 +348,7 @@ mod tests {
             outline: Outline::of(&parsed.program),
             slots,
             metadata: BTreeMap::new(),
+            keys: BTreeMap::new(),
         }
     }
 

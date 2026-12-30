@@ -97,37 +97,55 @@ fn checked_sources() -> Vec<PathBuf> {
     sources
 }
 
-#[test]
-fn reports_are_identical_across_checks() {
+/// Checks every `PARTS`th source, starting with source `part`.
+fn check_part(part: usize) {
     let sources = checked_sources();
     assert!(!sources.is_empty(), "vertical-slice sources");
-    let workers = std::thread::available_parallelism().map_or(4, usize::from);
-    let chunk = sources.len().div_ceil(workers);
-    let mismatches: Vec<String> = std::thread::scope(|scope| {
-        let handles: Vec<_> = sources
-            .chunks(chunk)
-            .map(|paths| {
-                std::thread::Builder::new()
-                    .stack_size(COMPILER_STACK_SIZE)
-                    .spawn_scoped(scope, move || {
-                        paths
-                            .iter()
-                            .filter(|path| frontend_report(path) != frontend_report(path))
-                            .map(|path| path.display().to_string())
-                            .collect::<Vec<_>>()
-                    })
-                    .expect("spawn checker thread")
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|handle| handle.join().expect("worker"))
-            .collect()
-    });
+    let mismatches: Vec<String> = std::thread::Builder::new()
+        .stack_size(COMPILER_STACK_SIZE)
+        .spawn(move || {
+            sources
+                .iter()
+                .skip(part)
+                .step_by(PARTS)
+                .filter(|path| frontend_report(path) != frontend_report(path))
+                .map(|path| path.display().to_string())
+                .collect()
+        })
+        .expect("spawn checker thread")
+        .join()
+        .expect("checker thread");
     assert!(
         mismatches.is_empty(),
         "reports changed between two checks: {mismatches:#?}"
     );
+}
+
+/// One test per part: as a single test, this ran into the time limit for a hung
+/// test on a slow machine. Each part's index comes from its place in the list,
+/// so the parts always cover every source.
+macro_rules! parts {
+    ($($name:ident)*) => {
+        const PARTS: usize = [$(stringify!($name)),*].len();
+
+        mod reports_are_identical_across_checks {
+            #[derive(Clone, Copy)]
+            #[allow(non_camel_case_types, reason = "named after the tests")]
+            enum Part { $($name),* }
+
+            $(
+                #[test]
+                fn $name() {
+                    super::check_part(Part::$name as usize);
+                }
+            )*
+        }
+    };
+}
+
+parts! {
+    part_00 part_01 part_02 part_03 part_04 part_05 part_06 part_07
+    part_08 part_09 part_10 part_11 part_12 part_13 part_14 part_15
 }
 
 #[test]

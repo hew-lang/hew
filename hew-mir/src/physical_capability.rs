@@ -58,6 +58,45 @@ pub(super) fn build(
         .collect()
 }
 
+/// The bodies that place the keys of one type in maps and sets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyBodies {
+    /// The `hash` and `eq` methods selected for the key and its parts.
+    pub selected: BTreeSet<hew_sir::CallableId>,
+    /// Those and everything they can call.
+    pub reached: BTreeSet<hew_sir::CallableId>,
+}
+
+impl PhysicalModule {
+    /// The bodies that hash and compare each type of key a map or set has.
+    ///
+    /// # Errors
+    /// Returns an error when a call names no body.
+    pub fn key_bodies(&self) -> Result<BTreeMap<&ResolvedTy, KeyBodies>, PhysicalError> {
+        let maps = self.map_glue.iter().map(|glue| &glue.key.ty);
+        let sets = self.set_glue.iter().map(|glue| &glue.element.ty);
+        let mut keys = BTreeMap::new();
+        for ty in maps.chain(sets) {
+            if keys.contains_key(ty) {
+                continue;
+            }
+            let mut selected = BTreeSet::new();
+            for capability in [ValueCapability::Hash, ValueCapability::Eq] {
+                // A type is named without its selections where no code uses it.
+                if self
+                    .value_capabilities
+                    .contains_key(&(ty.clone(), capability))
+                {
+                    selected.extend(callees(self, ty, capability)?);
+                }
+            }
+            let reached = super::suspend::reached(self, &selected)?;
+            keys.insert(ty, KeyBodies { selected, reached });
+        }
+        Ok(keys)
+    }
+}
+
 pub(super) fn callees(
     module: &PhysicalModule,
     ty: &ResolvedTy,

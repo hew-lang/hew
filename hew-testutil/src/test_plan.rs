@@ -128,7 +128,7 @@ const SERVICES: &str = "package(hew-live) \
 const COMPILER_STAGES: &str = "package(hew-types) | package(hew-hir) | package(hew-sir) \
      | package(hew-mir) | package(hew-compile) | package(hew-analysis) \
      | binary(error_pages_e2e)";
-/// Checks every refused program twice on all of a runner's cores.
+/// Checks every refused program twice, about twelve minutes of machine time.
 const REPEATS: &str = "binary(diagnostic_determinism)";
 
 const COMPILER_TESTS: Tests = Tests::OwnerExcept(&[TOOLS, SERVICES, REPEATS]);

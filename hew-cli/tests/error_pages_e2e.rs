@@ -11,8 +11,6 @@ mod support;
 
 use std::fs;
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
 
 use support::{hew_binary, repo_root};
 
@@ -64,8 +62,8 @@ fn hew_check(path: &std::path::Path, json: bool) -> std::process::Output {
         .expect("hew check must run")
 }
 
-#[test]
-fn every_failing_example_reports_its_page_code() {
+/// Every failing example, with its page's code and its place on the page.
+fn examples() -> Vec<(String, usize, String)> {
     let directory = repo_root().join(PAGES);
     let mut pages: Vec<_> = fs::read_dir(&directory)
         .expect("read error pages")
@@ -89,57 +87,42 @@ fn every_failing_example_reports_its_page_code() {
             examples.push((code.clone(), index + 1, example));
         }
     }
-    let checked = examples.len();
+    assert!(!examples.is_empty(), "no `hew,compile_fail` examples found");
+    examples
+}
 
-    // Run in-process with one shared dependency cache per worker so stdlib
-    // analysis is not repeated across hundreds of examples.
-    let scratch = tempfile::tempdir().expect("scratch directory");
-    let options = hew_compile::FrontendOptions {
-        module_search_paths: Some(vec![repo_root().to_path_buf()]),
-        ..hew_compile::FrontendOptions::default()
-    };
-    let next = AtomicUsize::new(0);
-    let failures = Mutex::new(Vec::new());
-    // Cap worker count so large machines do not run dozens of redundant
-    // dependency-cache bootstraps while smaller CI runners still use all cores.
-    let workers = std::thread::available_parallelism()
-        .map_or(4, std::num::NonZero::get)
-        .min(8);
-    std::thread::scope(|scope| {
-        for worker in 0..workers {
-            let (examples, next, failures) = (&examples, &next, &failures);
-            let worker_options = options.clone();
-            let directory = scratch.path().join(worker.to_string());
-            fs::create_dir(&directory).expect("worker directory");
-            let label = directory.join("example.hew").display().to_string();
-            std::thread::Builder::new()
-                .name(format!("error-pages-{worker}"))
-                .stack_size(hew_compile::COMPILER_STACK_SIZE)
-                .spawn_scoped(scope, move || {
-                    let mut batch = hew_compile::SourceAnalysisBatch::new(worker_options);
-                    while let Some((code, index, example)) =
-                        examples.get(next.fetch_add(1, Ordering::Relaxed))
-                    {
-                        let checked =
-                            hew_cli::check_source_for_diagnostics(&mut batch, example, &label);
-                        let codes = json_diagnostic_codes(&checked.json);
-                        let in_text = checked.text.contains(&format!("error[{code}]"))
-                            || checked.text.contains(&format!("warning[{code}]"));
-                        if !codes.contains(code) || !in_text {
-                            failures.lock().unwrap().push(format!(
-                                "{PAGES}/{code}.md example {index}: expected `{code}` in the \
-                                 header and JSON, JSON reported {codes:?}\n{}",
-                                checked.text
-                            ));
-                        }
-                    }
-                })
-                .expect("spawn error-pages worker");
-        }
-    });
-    let mut failures = failures.into_inner().unwrap();
-    failures.sort();
-    assert!(checked > 0, "no `hew,compile_fail` examples found");
+/// Checks every `PARTS`th example, starting with example `part`.
+fn check_part(part: usize) {
+    let failures: Vec<String> = std::thread::Builder::new()
+        .stack_size(hew_compile::COMPILER_STACK_SIZE)
+        .spawn(move || {
+            let scratch = tempfile::tempdir().expect("scratch directory");
+            let label = scratch.path().join("example.hew").display().to_string();
+            // One dependency cache for the part, so that the standard library
+            // is not analysed again for each example.
+            let mut batch = hew_compile::SourceAnalysisBatch::new(hew_compile::FrontendOptions {
+                module_search_paths: Some(vec![repo_root().to_path_buf()]),
+                ..hew_compile::FrontendOptions::default()
+            });
+            let mut failures = Vec::new();
+            for (code, index, example) in examples().iter().skip(part).step_by(PARTS) {
+                let checked = hew_cli::check_source_for_diagnostics(&mut batch, example, &label);
+                let codes = json_diagnostic_codes(&checked.json);
+                let in_text = checked.text.contains(&format!("error[{code}]"))
+                    || checked.text.contains(&format!("warning[{code}]"));
+                if !codes.contains(code) || !in_text {
+                    failures.push(format!(
+                        "{PAGES}/{code}.md example {index}: expected `{code}` in the \
+                         header and JSON, JSON reported {codes:?}\n{}",
+                        checked.text
+                    ));
+                }
+            }
+            failures
+        })
+        .expect("spawn checker thread")
+        .join()
+        .expect("checker thread");
     assert!(
         failures.is_empty(),
         "{} error page example(s) do not report their code:\n\n{}",
@@ -147,6 +130,30 @@ fn every_failing_example_reports_its_page_code() {
         failures.join("\n")
     );
 }
+
+/// One test per part, to stay well within the time limit for a hung test on a
+/// slow machine. Each part's index comes from its place in the list, so the
+/// parts always cover every example.
+macro_rules! parts {
+    ($($name:ident)*) => {
+        const PARTS: usize = [$(stringify!($name)),*].len();
+
+        mod every_failing_example_reports_its_page_code {
+            #[derive(Clone, Copy)]
+            #[allow(non_camel_case_types, reason = "named after the tests")]
+            enum Part { $($name),* }
+
+            $(
+                #[test]
+                fn $name() {
+                    super::check_part(Part::$name as usize);
+                }
+            )*
+        }
+    };
+}
+
+parts! { part_0 part_1 part_2 part_3 part_4 part_5 part_6 part_7 }
 
 #[test]
 fn cli_subprocess_smoke_test() {

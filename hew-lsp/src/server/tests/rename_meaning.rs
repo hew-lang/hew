@@ -323,6 +323,121 @@ async fn a_file_that_depends_on_a_name_without_writing_it_refuses_the_rename() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn independent_importers_report_the_first_structural_conflict_in_path_order() {
+    let caller = "import app.source;\nimport app.item;\n\
+                  pub fn total() -> i64 { source.require(item.Item { v: 4 }) }\n";
+    let independent = "import app.item;\npub fn total() -> i64 { item.Item { v: 4 }.v }\n";
+    let workspace = Workspace::new(&[
+        (
+            "source.hew",
+            "pub trait Read { fn read(self) -> i64; }\n\
+             pub fn require<T: Read>(t: T) -> i64 { t.read() }\n",
+        ),
+        (
+            "item.hew",
+            "pub type Item { v: i64; }\n\
+             impl Item { pub fn read(self) -> i64 { self.v } }\n",
+        ),
+        ("alpha.hew", independent),
+        ("beta.hew", caller),
+        ("gamma.hew", caller),
+    ]);
+    let message = workspace.refusal("item.hew", "read(self)", "fetch").await;
+    assert!(message.contains("beta.hew"), "{message}");
+
+    // A fresh request after a refusal must see the remaining conflict.
+    std::fs::write(workspace.root.join("beta.hew"), independent).unwrap();
+    let message = workspace.refusal("item.hew", "read(self)", "fetch").await;
+    assert!(message.contains("gamma.hew"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_method_can_be_required_through_a_peer_or_transitive_import() {
+    let files = [
+        (
+            "item.hew",
+            "pub type Item { v: i64; }\n\
+             impl Item { pub fn read(self) -> i64 { self.v } }\n",
+        ),
+        (
+            "factory/factory.hew",
+            "import app.item;\npub fn make() -> item.Item { item.Item { v: 4 } }\n",
+        ),
+        (
+            "source.hew",
+            "pub trait Read { fn read(self) -> i64; }\n\
+             pub fn use_it<T: Read>(t: T) -> i64 { t.read() }\n",
+        ),
+    ];
+    for (file, affected, caller) in [
+        (
+            "factory/peer.hew",
+            "factory.hew",
+            "import app.source;\npub fn total() -> i64 { source.use_it(make()) }\n",
+        ),
+        (
+            "main.hew",
+            "main.hew",
+            "import app.source;\nimport app.factory;\n\
+             fn main() { println(source.use_it(factory.make())); }\n",
+        ),
+    ] {
+        let mut project = files.to_vec();
+        project.push((file, caller));
+        let workspace = Workspace::new(&project);
+        let message = workspace.refusal("item.hew", "read(self)", "fetch").await;
+        assert!(message.contains(affected), "{message}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn identical_offsets_in_directory_peers_keep_their_own_method_targets() {
+    let item = "pub type Item { v: i64; }\n\
+                impl Item { pub fn read(self) -> i64 { self.v } }\n";
+    let workspace = Workspace::new(&[
+        ("item.hew", item),
+        ("other.hew", item),
+        (
+            "client/client.hew",
+            "import app.item;\nimport app.other;\n\
+             pub fn mk_a() -> other.Item { other.Item { v: 1 } }\n\
+             pub fn mk_b() -> item.Item { item.Item { v: 2 } }\n\
+             pub trait Read { fn read(self) -> i64; }\n",
+        ),
+        ("client/a.hew", "pub fn first() -> i64 { mk_a().read() }\n"),
+        ("client/b.hew", "pub fn again() -> i64 { mk_b().read() }\n"),
+    ]);
+    let message = workspace.refusal("item.hew", "read(self)", "fetch").await;
+    assert!(message.contains("b.hew"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_trait_method_name_leaves_unrelated_peer_calls_alone() {
+    let item = "pub type Item { v: i64; }\n\
+                impl Item { pub fn fetch(self) -> i64 { self.v } }\n";
+    let workspace = Workspace::new(&[
+        ("item.hew", item),
+        (
+            "client/client.hew",
+            "import app.item;\npub trait Read { fn read(self) -> i64; }\n\
+             pub fn make() -> item.Item { item.Item { v: 4 } }\n",
+        ),
+        (
+            "client/peer.hew",
+            "pub fn get<T: Read>(t: T) -> i64 { t.read() }\n",
+        ),
+    ]);
+    let changed = workspace
+        .rename("item.hew", "fetch(self)", "read")
+        .await
+        .unwrap();
+    assert_eq!(
+        changed,
+        [("item.hew".to_string(), item.replace("fetch", "read"))]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_use_through_another_files_import_refuses_the_rename() {
     let lib = "\
 pub type P { size: i64; }

@@ -278,6 +278,8 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
             .unwrap_or_else(|error| crate::failure::exit_with(&error));
     }
 
+    // Before the first temporary directory, so none outlives an interrupt.
+    let interrupts = crate::process::BuildInterrupts::arm().watch_owned();
     let doc_sources = args.doc.then(|| {
         doc_examples::prepare(&paths).unwrap_or_else(|error| {
             crate::failure::exit(crate::failure::Kind::Command, error);
@@ -341,17 +343,17 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
     }
 
     if had_parse_errors {
-        std::process::exit(1);
+        finish(1);
     }
 
     if discovered_files == 0 {
         eprintln!("No test files found.");
-        std::process::exit(i32::from(!args.allow_empty));
+        finish(i32::from(!args.allow_empty));
     }
 
     if all_tests.is_empty() {
         eprintln!("No test functions found.");
-        std::process::exit(i32::from(!args.allow_empty));
+        finish(i32::from(!args.allow_empty));
     }
 
     let root = std::env::current_dir()
@@ -379,7 +381,7 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
     }
     if all_tests.is_empty() {
         eprintln!("No tests matched the requested selectors.");
-        std::process::exit(i32::from(!args.allow_empty));
+        finish(i32::from(!args.allow_empty));
     }
     if let Some(partition) = partition {
         all_tests.retain(|test| partition.contains(&test_identity(test, &root)));
@@ -389,7 +391,7 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
     }
     if all_tests.is_empty() {
         eprintln!("No tests matched the requested selection.");
-        std::process::exit(i32::from(!args.allow_empty));
+        finish(i32::from(!args.allow_empty));
     }
 
     if args.no_capture
@@ -428,6 +430,10 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
         let _guard = output_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // An interrupt is ending the run: what it cut short did not fail.
+        if crate::process::pending_build_interrupt().is_some() {
+            return;
+        }
         output::output_event(event, format, &root, use_color, args.show_output);
     };
     let coverage = args.coverage.then(coverage::Coverage::default);
@@ -468,6 +474,7 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
                 .expect("the argument parser admits only known levels"),
         },
     );
+    drop(interrupts);
     if let Some(coverage) = coverage {
         let path = root.join(".hew/coverage/lcov.info");
         if let Err(error) = coverage.write(&path) {
@@ -487,7 +494,7 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
             crate::failure::exit(crate::failure::Kind::File, error);
         }
         if summary.failed > 0 {
-            std::process::exit(1);
+            finish(1);
         }
         return;
     }
@@ -497,8 +504,15 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
     output::output_results(&summary, use_color, format, &root);
 
     if summary.failed > 0 {
-        std::process::exit(1);
+        finish(1);
     }
+}
+
+/// End the command with `code`, removing the temporary directories that a
+/// plain exit would leave behind.
+fn finish(code: i32) -> ! {
+    crate::owned_temp::remove_for_exit();
+    std::process::exit(code)
 }
 
 fn save_failed_tests(

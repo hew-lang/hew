@@ -565,7 +565,7 @@ pub(crate) fn reset() {
     SIGNAL_REQUESTED.store(false, Ordering::SeqCst);
     WAITED_FOR_SHUTDOWN.store(false, Ordering::SeqCst);
     MAIN_TAKES_PART.store(false, Ordering::SeqCst);
-    REFUSAL_ENDED_MAIN.store(false, Ordering::SeqCst);
+    STOP_ENDED_MAIN.store(false, Ordering::SeqCst);
     observer::reset();
     if let Some(handle) = previous.deadline_timer {
         remove_deadline_timer(handle);
@@ -590,8 +590,8 @@ pub(crate) fn note_wait_for_shutdown() {
 /// `main` ends at the first new work that Close refuses.
 static MAIN_TAKES_PART: AtomicBool = AtomicBool::new(false);
 
-/// New work that Close refused cancelled `main`.
-static REFUSAL_ENDED_MAIN: AtomicBool = AtomicBool::new(false);
+/// The stop cancelled `main`: a signal did, or new work that Close refused.
+static STOP_ENDED_MAIN: AtomicBool = AtomicBool::new(false);
 
 /// Whether the running code belongs to `main`: its body, a task of it, or a
 /// generator either one drives.
@@ -630,17 +630,34 @@ pub(crate) fn refusal_ends_main() -> bool {
             return false;
         }
     }
-    REFUSAL_ENDED_MAIN.store(true, Ordering::SeqCst);
+    STOP_ENDED_MAIN.store(true, Ordering::SeqCst);
     cancel_main();
     true
 }
 
-/// Whether the running code is a `main` that a refusal ended and that has not
+/// A termination signal ends a `main` that has no part in the stop: at its
+/// next suspension or safepoint, or in the wait it is in, as an expired scope
+/// ends, with no report. Accepted turns finish.
+fn signal_ends_main() {
+    if MAIN_TAKES_PART.load(Ordering::SeqCst) {
+        return;
+    }
+    {
+        let state = lock();
+        if state.stage != Stage::Running || !matches!(state.main, MainTask::Live(_)) {
+            return;
+        }
+    }
+    STOP_ENDED_MAIN.store(true, Ordering::SeqCst);
+    cancel_main();
+}
+
+/// Whether the running code is a `main` that the stop ended and that has not
 /// yet unwound. A refused start of a process or a listener has no wait to
 /// withdraw, so `main` meets the refusal before its cancellation: unwrapping
 /// it is the end the request asked for, not a failure.
 pub(crate) fn main_unwraps_its_refusal() -> bool {
-    REFUSAL_ENDED_MAIN.load(Ordering::SeqCst)
+    STOP_ENDED_MAIN.load(Ordering::SeqCst)
         && is_main_work()
         && crate::turn_poll::cancellation_is_pending()
 }
@@ -988,7 +1005,10 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
     }
     end_arrived();
     if origin == Origin::Signal {
-        announce_signal_stop();
+        signal_ends_main();
+        if !announce_signal_stop() {
+            announce_if_the_stop_lingers();
+        }
     }
     // A stall the Close leaves is decided after the announcement.
     if first {
@@ -997,24 +1017,87 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
     changed();
 }
 
-/// A termination signal that finds work remaining says what it waits for
-/// and how to end the program now.
-fn announce_signal_stop() {
+/// How long a stop that found no work to announce may take before it says
+/// what it still runs. An ordinary cleanup is over by then and says nothing.
+const QUIET_STOP: Duration = Duration::from_secs(1);
+
+/// A signal's stop had nothing to finish but cleanup and stop hooks. If they
+/// are slow, say what runs and how to end the program now. The driver runs on
+/// virtual time, where nothing is slow.
+#[cfg(not(target_arch = "wasm32"))]
+fn announce_if_the_stop_lingers() {
+    if crate::driver::active() {
+        return;
+    }
+    // Without the thread the stop is only quieter.
+    let _ = std::thread::Builder::new()
+        .name("hew-stopping".into())
+        .spawn(|| {
+            std::thread::sleep(QUIET_STOP);
+            announce_slow_stop();
+        });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn announce_if_the_stop_lingers() {}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn announce_slow_stop() {
     let (main, bound) = {
         let state = lock();
-        if matches!(state.stage, Stage::Stopping | Stage::Closed) {
+        if state.stage == Stage::Closed {
             return;
         }
-        let main = main_activity(&state);
-        let bound = state.deadline.map_or_else(
-            || "no deadline".to_owned(),
-            |deadline| format!("within {}", literal_duration(deadline.within)),
-        );
-        (main, bound)
+        // The deadline bounds only the work before Stop.
+        let bound = if state.stage == Stage::Running {
+            format!(" ({})", deadline_text(&state))
+        } else {
+            String::new()
+        };
+        (main_activity(&state), bound)
     };
     let work = census();
     if main.is_none() && work.is_empty() {
         return;
+    }
+    write_stopping_report(&bound, main, &work);
+}
+
+fn deadline_text(state: &State) -> String {
+    state.deadline.map_or_else(
+        || "no deadline".to_owned(),
+        |deadline| format!("within {}", literal_duration(deadline.within)),
+    )
+}
+
+fn write_stopping_report(bound: &str, main: Option<&str>, work: &Census) {
+    let finishing = if work.is_empty() {
+        "main".to_owned()
+    } else {
+        actors(work.len())
+    };
+    write_report(
+        &format!("stopping; finishing {finishing}{bound}. Signal again to end now."),
+        main,
+        work,
+    );
+}
+
+/// A termination signal that finds work remaining says what it waits for
+/// and how to end the program now. Returns whether it did.
+fn announce_signal_stop() -> bool {
+    let (main, bound) = {
+        let state = lock();
+        if matches!(state.stage, Stage::Stopping | Stage::Closed) {
+            return false;
+        }
+        // One the stop ended has only its cleanup left.
+        let main = main_activity(&state).filter(|_| !STOP_ENDED_MAIN.load(Ordering::SeqCst));
+        (main, deadline_text(&state))
+    };
+    let work = census();
+    if main.is_none() && work.is_empty() {
+        return false;
     }
     // A program that only waits at a prompt ends now.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1023,18 +1106,10 @@ fn announce_signal_stop() {
         && stdin_released()
         && crate::shutdown::only_stdin_holds()
     {
-        return;
+        return false;
     }
-    let finishing = if work.is_empty() {
-        "main".to_owned()
-    } else {
-        actors(work.len())
-    };
-    write_report(
-        &format!("stopping; finishing {finishing} ({bound}). Signal again to end now."),
-        main,
-        &work,
-    );
+    write_stopping_report(&format!(" ({bound})"), main, &work);
+    true
 }
 
 fn arm_deadline_timer(at_ns: u64) -> Option<HewTimerHandle> {
@@ -1604,6 +1679,28 @@ pub(crate) fn reach_safepoint() {
         // SAFETY: as above. The turn observes the request at this safepoint.
         unsafe { crate::actor::hew_actor_terminate(actor) };
         changed();
+    }
+}
+
+/// At a safepoint that observes no cancellation: when a cut has cancelled
+/// `main` and this is its cleanup, which runs to its end, `main` has noticed
+/// the cancellation and unwinds once the cleanup is done.
+pub(crate) fn reach_cleanup_safepoint() {
+    if !PROGRAM.watching.load(Ordering::Acquire)
+        || !crate::coro_root::current_context_is_process_root()
+    {
+        return;
+    }
+    let cancelled = match lock().main {
+        // SAFETY: the registration's reference keeps the token live under the
+        // lock.
+        MainTask::Live(main) => unsafe {
+            crate::cancel_token::hew_cancel_token_is_requested(main.token) != 0
+        },
+        MainTask::Unreachable | MainTask::Cancelled | MainTask::Returned => false,
+    };
+    if cancelled {
+        main_yielded();
     }
 }
 

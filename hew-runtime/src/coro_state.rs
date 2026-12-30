@@ -1290,13 +1290,16 @@ pub unsafe extern "C" fn hew_coro_safepoint_budget(
 pub unsafe extern "C" fn hew_coro_safepoint(state: *mut HewCoroState, budget: u32) -> i32 {
     // SAFETY: the invocation owner keeps the state live during execution.
     let state = unsafe { &*state };
-    if state.invocation.poll_suppression != 0 {
-        return 0;
-    }
+    // A countdown left at zero would wrap, and not poll again for 2^32 steps.
     state
         .execution()
         .shared_budget()
         .store(budget, Ordering::Relaxed);
+    if state.invocation.poll_suppression != 0 {
+        crate::program_end::reach_safepoint();
+        crate::program_end::reach_cleanup_safepoint();
+        return 0;
+    }
     // A publication filter has its worker to itself: it ends at its budget and
     // has nothing to yield to.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1322,6 +1325,7 @@ pub unsafe extern "C" fn hew_coro_safepoint(state: *mut HewCoroState, budget: u3
         }
         return 2;
     }
+    crate::program_end::reach_cleanup_safepoint();
     let runnable = crate::platform::executor::has_runnable_work();
     if runnable {
         state.execution().waker.wake();

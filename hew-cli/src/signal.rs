@@ -130,10 +130,15 @@ impl RunSignals {
         reason = "request reads require an installed signal guard"
     )]
     pub(crate) fn take(&self) -> Requests {
-        Requests {
-            terminations: take_terminations(),
-            quits: QUITS.swap(0, Ordering::SeqCst),
-        }
+        take_requests()
+    }
+}
+
+/// Take every pending request, from any thread.
+pub(crate) fn take_requests() -> Requests {
+    Requests {
+        terminations: take_terminations(),
+        quits: QUITS.swap(0, Ordering::SeqCst),
     }
 }
 
@@ -156,10 +161,7 @@ pub(crate) fn pending() -> Option<libc::c_int> {
 /// Take any pending request, from any thread, as the signal that should end a
 /// runner that is still building: the latest termination, else SIGQUIT.
 pub(crate) fn take_pending() -> Option<libc::c_int> {
-    let requests = Requests {
-        terminations: take_terminations(),
-        quits: QUITS.swap(0, Ordering::SeqCst),
-    };
+    let requests = take_requests();
     requests
         .termination()
         .or((requests.quits > 0).then_some(libc::SIGQUIT))

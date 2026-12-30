@@ -10,8 +10,7 @@ use super::{
     PhysicalSelectSource, PhysicalSetOp, PhysicalStorage, PhysicalTerminator, PhysicalVariantArm,
     PhysicalVariantId, PhysicalVectorOp, PhysicalVtableId, PhysicalWireDecodeResult, ResolvedTy,
     ReturnTransfer, RuntimeCallFamily, RuntimePhysicalForm, SemOp, SemOpKind, SemTerminator,
-    SetValueOp, SnapshotDecision, StorageId, StorageOrigin, TypeInstanceKey, UnaryOp, ValueId,
-    VecValueOp,
+    SetValueOp, SnapshotDecision, StorageId, StorageOrigin, UnaryOp, ValueId, VecValueOp,
 };
 
 impl FunctionLowerer<'_> {
@@ -1512,16 +1511,12 @@ impl FunctionLowerer<'_> {
     }
 
     pub(crate) fn clone_action(&self, ty: &ResolvedTy) -> Result<CloneAction, PhysicalError> {
-        let facts = self
-            .module
-            .type_facts
-            .get(&TypeInstanceKey(ty.clone()))
-            .ok_or_else(|| {
-                PhysicalError::new(format!(
-                    "physical copy of `{}` has no checker-owned type facts",
-                    ty.user_facing()
-                ))
-            })?;
+        let facts = self.module.type_facts.get(ty).ok_or_else(|| {
+            PhysicalError::new(format!(
+                "physical copy of `{}` has no checker-owned type facts",
+                ty.user_facing()
+            ))
+        })?;
         clone_action_for_type(ty, facts.clone, self.glue_ids)?.ok_or_else(|| {
             PhysicalError::new(format!(
                 "physical copy of `{}` has no admitted clone action",
@@ -2003,16 +1998,12 @@ impl FunctionLowerer<'_> {
             | SemOpKind::ArrayRepeat { .. } => {
                 !self.module.clone_impls.is_empty()
                     && operation.results.iter().any(|result| {
-                        self.module
-                            .type_facts
-                            .get(&TypeInstanceKey(result.ty.clone()))
-                            .is_some_and(|facts| {
-                                matches!(
-                                    facts.clone,
-                                    hew_types::CloneKind::DeepCopy
-                                        | hew_types::CloneKind::FieldWise
-                                )
-                            })
+                        self.module.type_facts.get(&result.ty).is_some_and(|facts| {
+                            matches!(
+                                facts.clone,
+                                hew_types::CloneKind::DeepCopy | hew_types::CloneKind::FieldWise
+                            )
+                        })
                     })
             }
             _ => false,

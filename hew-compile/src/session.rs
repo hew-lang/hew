@@ -307,31 +307,35 @@ impl Session {
         let mut roots = roots.to_vec();
         roots.extend(tco.c_abi.exports.keys().copied());
         let phase = hew_types::timing::Phase::start("SIR lowering");
-        let sir =
-            hew_sir::lower_analyzed_module_with_roots(analysis, tco, &roots).map_err(|errors| {
-                let Some(error) = errors.into_iter().next() else {
-                    return SessionError::Lowering {
-                        callable: None,
-                        error: hew_sir::SirLoweringError::Internal(
-                            "root selection failed without reporting a cause".into(),
-                        ),
-                        site: None,
-                    };
-                };
-                SessionError::Lowering {
+        let sir = hew_sir::lower_for_verification(analysis, tco, &roots).map_err(|errors| {
+            let Some(error) = errors.into_iter().next() else {
+                return SessionError::Lowering {
                     callable: None,
-                    error: error.reason.with_context(&format!(
-                        "SIR root `{}`",
-                        module.defs.path(error.declaration)
-                    )),
+                    error: hew_sir::SirLoweringError::Internal(
+                        "root selection failed without reporting a cause".into(),
+                    ),
                     site: None,
-                }
-            })?;
-        require_complete_semantics(&sir, module.entry_exit_plan.is_some(), &module.defs)?;
+                };
+            };
+            SessionError::Lowering {
+                callable: None,
+                error: error.reason.with_context(&format!(
+                    "SIR root `{}`",
+                    module.defs.path(error.declaration)
+                )),
+                site: None,
+            }
+        })?;
+        require_complete_semantics(
+            sir.lowered(),
+            module.entry_exit_plan.is_some(),
+            &module.defs,
+        )?;
         drop(phase);
         let phase = hew_types::timing::Phase::start("SIR verification");
-        let mut sir =
-            hew_sir::VerifiedModule::new(sir).map_err(SessionError::from_semantic_diagnostics)?;
+        let mut sir = sir
+            .verify()
+            .map_err(SessionError::from_semantic_diagnostics)?;
         drop(phase);
         let semantic = &sir.lowered().module;
         if semantic.test_entries.len() != module.test_entry_plans.len()

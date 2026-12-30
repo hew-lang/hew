@@ -40,7 +40,7 @@ pub(crate) struct Plan {
     reason = "keep region boundaries and exact free-place validation together"
 )]
 pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
-    let blocks: BTreeMap<_, _> = function.blocks.iter().map(|b| (b.id, b)).collect();
+    let mut blocks = None;
     let mut plan = Plan::default();
     for block in &function.blocks {
         for op in block.operations() {
@@ -76,6 +76,13 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
         let SemTerminator::EnterDefer { defer, park, body } = &block.terminator else {
             continue;
         };
+        let blocks = blocks.get_or_insert_with(|| {
+            function
+                .blocks
+                .iter()
+                .map(|b| (b.id, b))
+                .collect::<BTreeMap<_, _>>()
+        });
         // A source action has a registration naming its scope and free
         // places; a compiler-made body has neither.
         let registration = match defer {
@@ -122,7 +129,7 @@ pub(crate) fn plan(function: &SemFunction) -> Result<Plan, &'static str> {
                 region.values.extend(op.results.iter().map(|v| v.id));
             }
             if let SemTerminator::Call { unwind, .. } = &block.terminator {
-                if !matches!(unwind, crate::CallUnwind::Cleanup(edge) if crate::verify::defer_drain_suffix(edge.target, &blocks, &mut BTreeSet::new()))
+                if !matches!(unwind, crate::CallUnwind::Cleanup(edge) if crate::verify::defer_drain_suffix(edge.target, blocks, &mut BTreeSet::new()))
                 {
                     return Err("defer call failure must leave through bounded cleanup");
                 }

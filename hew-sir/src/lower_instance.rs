@@ -55,7 +55,6 @@ impl<'a> InstanceService<'a> {
             offloads_by_declaration: HashMap::new(),
             entry_adapters: HashMap::new(),
             test_entries: Vec::new(),
-            used_templates: std::collections::HashSet::new(),
             scanned_record_closes: 0,
             demanded_opaque_closes: std::collections::HashSet::new(),
             pending: VecDeque::new(),
@@ -174,7 +173,7 @@ impl<'a> InstanceService<'a> {
             })?;
         if let hew_types::ValueMethodPlan::User { method, .. } = selected.plan() {
             if let Some(template) = self.table.templates.get(method) {
-                let parameters = &template.function.type_params;
+                let parameters = &template.type_params;
                 selected.complete_arguments(self.checked_facts.context(), parameters)?;
             }
         }
@@ -1142,15 +1141,14 @@ impl<'a> InstanceService<'a> {
         if let Some(reason) = self.table.ineligible.get(&declaration) {
             return Err(reason.clone());
         }
-        let Some(admissible) = self.table.admissible.get(&declaration) else {
+        let Some(&function) = self.table.admissible.get(&declaration) else {
             return Err(
                 "the declaration is not present as a HIR function in this module"
                     .to_string()
                     .into(),
             );
         };
-        let function = admissible.function;
-        let symbol = admissible.symbol.clone();
+        let symbol = format!("__hew_fn_{}", self.table.direct_symbols[&declaration]);
         let signature = callable_signature(self.module, function, &mut self.checked_facts)
             .and_then(|signature| {
                 self.require_signature_shapes(&signature)?;
@@ -1310,7 +1308,7 @@ impl<'a> InstanceService<'a> {
         let Some(template) = self.table.templates.get(&declaration) else {
             return self.admit_monomorphic(declaration);
         };
-        let function = template.function;
+        let function = *template;
         let [receiver] = function.params.as_slice() else {
             return Err("resource close requires one receiver".into());
         };
@@ -1341,17 +1339,19 @@ impl<'a> InstanceService<'a> {
     /// runs only once the queue has drained, which bounds the scans to the
     /// number of authored handles the module reaches.
     pub(super) fn demand_opaque_closes(&mut self) {
-        let templates: Vec<SemGenericTemplate> = self
-            .table
-            .generic_templates
-            .iter()
-            .filter(|template| self.used_templates.contains(&template.id))
-            .cloned()
-            .collect();
+        if !self
+            .module
+            .type_classes
+            .lifecycle_registry()
+            .opaque_resources()
+            .any(|lifecycle| lifecycle.release_declaration == lifecycle.close_declaration)
+        {
+            return;
+        }
         let mentioned = project_type_facts(
             self.checked_facts.rows(),
             &self.table.callables,
-            &templates,
+            self.table.generic_templates.values(),
             &self.functions,
             &self.actors,
             &self.aggregate_shapes,
@@ -2121,7 +2121,7 @@ impl<'a> InstanceService<'a> {
         declaration: DefId,
         type_args: Vec<ResolvedTy>,
     ) -> Result<CallableId, SirLoweringError> {
-        let template = self.table.templates.get(&declaration).ok_or_else(|| {
+        let &function = self.table.templates.get(&declaration).ok_or_else(|| {
             SirLoweringError::from(format!(
                 "generic direct callee `{}` has no SIR template admission record",
                 self.module.defs.path(declaration)
@@ -2133,17 +2133,17 @@ impl<'a> InstanceService<'a> {
         let type_args = self
             .checked_facts
             .context()
-            .complete_instance_arguments(&template.function.type_params, type_args)?;
-        if type_args.len() != template.function.type_params.len() {
+            .complete_instance_arguments(&function.type_params, type_args)?;
+        if type_args.len() != function.type_params.len() {
             return Err(format!(
                 "generic direct callee `{template_name}` expects {} type argument(s), HIR supplied {}",
-                template.function.type_params.len(),
+                function.type_params.len(),
                 type_args.len()
             )
             .into());
         }
         let key = SirInstanceKey {
-            template: template.id.clone(),
+            template: super::GenericTemplateId { declaration },
             type_args,
         };
         // An admitted instance retains its type facts and shapes for this
@@ -2151,7 +2151,6 @@ impl<'a> InstanceService<'a> {
         if let Some(existing) = self.by_instance.get(&key).copied() {
             return Ok(existing);
         }
-        let template = template.clone();
         for (index, argument) in key.type_args.iter().enumerate() {
             if !is_supported_instance_type_arg(self.module, &self.checked_facts, argument) {
                 return Err(format!(
@@ -2165,12 +2164,25 @@ impl<'a> InstanceService<'a> {
                 self.require_type_facts(argument)?;
             }
         }
-        self.used_templates.insert(key.template.clone());
+        // As with monomorphic headers, an unreached template needs no
+        // emitted symbol, signature, or copy of its source metadata.
+        self.table
+            .generic_templates
+            .entry(key.template.clone())
+            .or_insert_with(|| SemGenericTemplate {
+                id: key.template.clone(),
+                function: function.id,
+                symbol: format!("__hew_fn_{}", self.table.direct_symbols[&declaration]),
+                source_origin: function_source_origin(self.module, function),
+                type_params: function.type_params.clone(),
+                unconstrained_parameters: self.callable_facts.unconstrained_parameters(declaration),
+                signature: super::generic_template_signature(function),
+            });
         let substitution =
-            TypeSubstitution::for_instance(&self.module.defs, template.function, &key.type_args)?;
+            TypeSubstitution::for_instance(&self.module.defs, function, &key.type_args)?;
         let signature = callable_signature_with_substitution(
             self.module,
-            template.function,
+            function,
             &substitution,
             &mut self.checked_facts,
         )?;
@@ -2180,20 +2192,14 @@ impl<'a> InstanceService<'a> {
                 "SIR callable count exceeds the module-local ID range".to_string(),
             )
         })?);
-        let symbol = self
-            .table
-            .generic_templates
-            .iter()
-            .find(|header| header.id == key.template)
-            .expect("admitted generic template has a semantic header")
-            .instance_symbol(id);
+        let header = &self.table.generic_templates[&key.template];
         self.table.callables.push(SemCallable {
             id,
-            function: template.function.id,
-            declaration: template.function.declaration,
+            function: function.id,
+            declaration: function.declaration,
             instance: CallableInstance::Generic(key.clone()),
-            symbol,
-            source_origin: template.source_origin,
+            symbol: header.instance_symbol(id),
+            source_origin: header.source_origin.clone(),
             signature,
             call_conv: SemCallConv::Default,
             kind: SemCallableKind::HewDirect,
@@ -2206,9 +2212,16 @@ impl<'a> InstanceService<'a> {
         Ok(id)
     }
 
-    pub(super) fn source_status(&self, function: &HirFn) -> SirLoweringStatus {
+    pub(super) fn source_status(
+        &self,
+        function: &HirFn,
+        counts: &HashMap<DefId, (usize, usize)>,
+    ) -> SirLoweringStatus {
         if self.table.templates.contains_key(&function.declaration) {
-            let (instances, failed_instances) = self.template_instance_counts(function.declaration);
+            let (instances, failed_instances) = counts
+                .get(&function.declaration)
+                .copied()
+                .unwrap_or_default();
             return SirLoweringStatus::GenericTemplate {
                 instances,
                 failed_instances,
@@ -2248,20 +2261,6 @@ impl<'a> InstanceService<'a> {
             .unwrap_or(SirLoweringStatus::NotReached)
     }
 
-    pub(super) fn template_instance_counts(&self, declaration: DefId) -> (usize, usize) {
-        let mut instances = 0;
-        let mut failed = 0;
-        for (key, callable) in &self.by_instance {
-            if key.template.declaration == declaration {
-                instances += 1;
-                if self.state(*callable) == Some(CallableState::Failed) {
-                    failed += 1;
-                }
-            }
-        }
-        (instances, failed)
-    }
-
     pub(super) fn state(&self, callable: CallableId) -> Option<CallableState> {
         self.states.get(usize::try_from(callable.0).ok()?).copied()
     }
@@ -2277,17 +2276,9 @@ impl<'a> InstanceService<'a> {
     )]
     pub(super) fn into_module(mut self, debug: crate::SemDebugFacts) -> SemModule {
         self.project_callable_targets();
-        let generic_templates: Vec<SemGenericTemplate> =
-            std::mem::take(&mut self.table.generic_templates)
-                .into_iter()
-                .filter(|template| self.used_templates.contains(&template.id))
-                .map(|mut template| {
-                    template.unconstrained_parameters = self
-                        .callable_facts
-                        .unconstrained_parameters(template.id.declaration);
-                    template
-                })
-                .collect();
+        let generic_templates: Vec<_> = std::mem::take(&mut self.table.generic_templates)
+            .into_values()
+            .collect();
         let type_facts = project_type_facts(
             self.checked_facts.rows(),
             &self.table.callables,

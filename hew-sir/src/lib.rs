@@ -59,9 +59,9 @@ pub use lifetime::{
     ReleaseDisposition,
 };
 pub use lower::{
-    lower_analyzed_module_with_roots, lower_module, lower_module_with_demand,
-    lower_module_with_roots, LoweredModule, SirLoweringDemand, SirLoweringStatus,
-    SirRootSelectionError, SirSourceRefusal, SirSourceStatus,
+    lower_analyzed_module_with_roots, lower_for_verification, lower_module,
+    lower_module_with_demand, lower_module_with_roots, LoweredModule, SirLoweringDemand,
+    SirLoweringStatus, SirRootSelectionError, SirSourceRefusal, SirSourceStatus,
 };
 pub use lower_error::{SirLoweringError, SirOwnershipError, SirRefusalDetail, SirRefusalNote};
 pub use managed_storage::{
@@ -106,8 +106,8 @@ pub use supervisor::{
 };
 pub use verify::{
     check_module, place_lifetimes, verify_function, verify_function_in_module, verify_module,
-    CfgDiscardSafetyReason, CheckedFunction, CheckedModule, SirDiagnostic, SirDiagnosticKind,
-    VerifiedModule,
+    CfgDiscardSafetyReason, CheckedFunction, CheckedModule, PendingModule, SirDiagnostic,
+    SirDiagnosticKind, VerifiedModule,
 };
 
 pub use hew_hir::{HirSelectionOrder as TaskSelectionOrder, SiteId};

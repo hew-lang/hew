@@ -42,10 +42,23 @@ fn optimized(source: &str) -> VerifiedModule {
     assert!(facts.errors.is_empty(), "{:#?}", facts.errors);
     let hir = lower_program_host_target(&parsed.program, &facts, &ResolutionCtx);
     assert!(hir.diagnostics.is_empty(), "{:#?}", hir.diagnostics);
-    VerifiedModule::new(lower_module(&hir.module, &facts))
+    let optimized = VerifiedModule::new(lower_module(&hir.module, &facts))
         .expect("lowered module verifies")
         .optimize()
-        .expect("optimized module verifies")
+        .expect("optimized module verifies");
+    // This module has both lent and retained reads. The certificates handed
+    // to physical lowering must describe each final body, including the
+    // cleanup and loan edges of any accepted rewrite.
+    let retained = optimized.checked();
+    let fresh = hew_sir::check_module(retained.module()).expect("recheck optimized bodies");
+    for function in &retained.module().functions {
+        let actual = retained.function(function.callable).unwrap();
+        let expected = fresh.function(function.callable).unwrap();
+        assert_eq!(actual.cfg(), expected.cfg());
+        assert_eq!(actual.place_plan(), expected.place_plan());
+        assert_eq!(actual.place_lifetimes(), expected.place_lifetimes());
+    }
+    optimized
 }
 
 #[test]

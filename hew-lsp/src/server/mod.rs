@@ -100,7 +100,7 @@ pub struct TestsParams {
 
 // ── Document state ───────────────────────────────────────────────────
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct DocumentState {
     expanded_program: Option<Box<hew_parser::ast::Program>>,
     source: String,
@@ -200,8 +200,9 @@ pub struct HewLanguageServer {
     /// Cached, incrementally updated workspace index backing cross-file
     /// navigation, workspace-wide references, and unopened-importer rename checks.
     workspace_index: workspace_index::WorkspaceIndex,
-    /// One CPU-heavy rename job per server, including cancelled requests whose
-    /// blocking computation is still running.
+    /// One job that checks the files of the project per server, a rename or a
+    /// search for uses, including cancelled requests whose blocking computation
+    /// is still running.
     rename_jobs: Arc<tokio::sync::Semaphore>,
     progress: progress::Progress,
     analysis_versions: AnalysisVersions,
@@ -558,8 +559,7 @@ impl LanguageServer for HewLanguageServer {
     }
 
     async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {
-        let _analysis = self.all_checked(Need::Now).await;
-        Ok(handlers::navigation::references(self, &params))
+        Ok(handlers::navigation::project_references(self, params).await)
     }
 
     async fn prepare_rename(

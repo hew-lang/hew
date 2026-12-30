@@ -1308,7 +1308,7 @@ pub struct ParseError {
     pub kind: ParseDiagnosticKind,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ParseResult {
     pub program: Program,
     pub errors: Vec<ParseError>,

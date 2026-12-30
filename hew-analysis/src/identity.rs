@@ -489,7 +489,7 @@ pub fn field_declaration_at(
             let Some(target) = declaration_target(output, resolution) else {
                 continue;
             };
-            if target.source.is_some() && target.occurrence.module() != output.defs.root_module() {
+            if target.source.is_some() && target.occurrence.module() != output.viewed_source() {
                 continue;
             }
             let Some(span) = declaration_name_span(source, parsed, &target) else {
@@ -518,7 +518,7 @@ pub fn declaration_at(
     let named = |id: &DefId| output.defs.name(*id).as_str() == word;
     let declared = |id: DefId, resolution: Resolution| {
         let target = declaration_target(output, resolution)?;
-        if target.occurrence.module() != output.defs.root_module() {
+        if target.occurrence.module() != output.viewed_source() {
             return None;
         }
         let span = declaration_name_span(source, parsed, &target)?;

@@ -48,6 +48,69 @@ fn hover_on_variable() {
 }
 
 #[test]
+fn hover_shows_what_another_file_documents() {
+    let lib = "/// The most items.\npub const LIMIT: i64 = 10;\n\
+               /// Has a price.\npub trait Priced { fn price(self) -> i64; }\n\
+               /// How to pay.\npub enum Pay {\n    /// By card.\n    Card(string);\n}\n\
+               pub type Till {\n    /// In cents.\n    cash: i64;\n}\n\
+               /// A turnstile.\npub machine Gate {\n    events { Push; }\n    state Open;\n\
+               state Shut;\n    on Push: Open => Shut;\n    on Push: Shut => Open;\n}\n";
+    let main = "import lib.{self, LIMIT, Priced, Pay};\n\
+                fn main() {\n    let _ = Pay.Card(\"x\");\n    let till = lib.Till { cash: LIMIT };\n\
+                println(till.cash);\n    let _ = lib.Gate.Open;\n}\n";
+    let root = make_temp_workspace_dir(&[
+        (
+            "hew.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+        ),
+        ("lib.hew", lib),
+        ("main.hew", main),
+    ]);
+    let uri = Url::from_checked_file_path(root.join("main.hew")).unwrap();
+    let (service, _socket) = tower_lsp_server::LspService::new(|client| {
+        HewLanguageServer::new_with_options(client, Vec::new())
+    });
+    let server = service.inner();
+    let document = analyze_document(&uri, main, &DashMap::new(), &[]);
+    server.documents.insert(uri.clone(), document);
+    let hover = |at: &str| {
+        let offset = main.find(at).unwrap();
+        let answer = handlers::language_features::hover(
+            server,
+            &HoverParams {
+                text_document_position_params: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: offset_range_to_lsp(
+                        main,
+                        &compute_line_offsets(main),
+                        offset,
+                        offset,
+                    )
+                    .start,
+                },
+                work_done_progress_params: WorkDoneProgressParams::default(),
+            },
+        );
+        match answer.map(|answer| answer.contents) {
+            Some(tower_lsp_server::ls_types::HoverContents::Markup(markup)) => markup.value,
+            other => panic!("{at}: {other:?}"),
+        }
+    };
+    for (at, code, doc) in [
+        ("LIMIT", "const LIMIT: i64 = 10", "The most items."),
+        ("Priced", "trait Priced {", "Has a price."),
+        ("Pay}", "enum Pay {", "How to pay."),
+        ("Card", "Pay.Card(string)", "By card."),
+        ("cash);", "(field) cash: i64;", "In cents."),
+        ("Gate", "machine Gate {\n    state Open;", "A turnstile."),
+    ] {
+        let text = hover(at);
+        assert!(text.contains(code), "{at}: {text}");
+        assert!(text.contains(&format!("---\n\n{doc}")), "{at}: {text}");
+    }
+}
+
+#[test]
 fn hover_on_function_name() {
     let source = "fn greet(name: string) -> string { name }\nfn main() { greet(\"world\"); }";
     let parse_result = hew_parser::parse(source);

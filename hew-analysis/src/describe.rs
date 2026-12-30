@@ -1,6 +1,7 @@
 //! Hover text for what a name denotes, written the way the source declares it.
 
 use std::fmt::Write;
+use std::path::Path;
 
 use hew_lexer::Token;
 use hew_parser::ast::Item;
@@ -15,12 +16,16 @@ use hew_types::{
 use crate::hover::{format_fn_hover_params, format_fn_sig_line};
 use crate::OffsetSpan;
 
+/// Gives the text of another file of the project.
+pub type ReadFile<'a> = &'a dyn Fn(&Path) -> Option<String>;
+
 /// The open file and the checker's facts about it.
 #[derive(Clone, Copy)]
 pub(crate) struct Viewed<'a> {
     pub source: &'a str,
     pub parsed: &'a ParseResult,
     pub output: &'a TypeCheckOutput,
+    pub read: Option<ReadFile<'a>>,
 }
 
 impl Viewed<'_> {
@@ -148,7 +153,8 @@ impl Viewed<'_> {
                 let definition = output.type_defs.get(&owner)?;
                 let name = definition.field_order.get(index as usize)?;
                 let ty = definition.fields.get(name)?;
-                Some(code(&format!("(field) {name}: {};", ty.user_facing())))
+                let text = format!("(field) {name}: {};", ty.user_facing());
+                Some(documented(&text, self.written(resolution).doc.as_deref()))
             }
             Resolution::Module(module) => {
                 Some(code(&format!("module {}", defs.module_path(module))))
@@ -173,11 +179,25 @@ impl Viewed<'_> {
                     bounds.map_or_else(String::new, |bounds| bounds_text(defs, bounds, parameter));
                 Some(code(&format!("(type parameter) {word}{bounds}")))
             }
-            Resolution::Nominal(id) => type_text(output, TypeHead::of_declaration(defs, id)),
+            Resolution::Nominal(id) => {
+                let text = type_text(output, TypeHead::of_declaration(defs, id))?;
+                // The checker keeps no documentation for a machine.
+                let machine = is_machine(defs, id.declaration());
+                Some(match self.written(resolution).doc.filter(|_| machine) {
+                    Some(doc) => with_doc(text, &doc),
+                    None => text,
+                })
+            }
             Resolution::Builtin(builtin) => type_text(output, TypeHead::Builtin(builtin))
                 .or_else(|| builtin_enum_text(builtin))
                 .or_else(|| Some(code(&format!("type {word}")))),
-            Resolution::Variant(head, index) => variant_text(output, head, index),
+            Resolution::Variant(head, index) => {
+                let text = variant_text(output, head, index)?;
+                Some(match self.written(resolution).doc {
+                    Some(doc) => with_doc(text, &doc),
+                    None => text,
+                })
+            }
             Resolution::Def(id) | Resolution::Member(id) => match defs.kind(id) {
                 DeclarationKind::Trait => Some(self.trait_text(id)),
                 DeclarationKind::Const => Some(self.constant(word, span, id)),
@@ -220,37 +240,34 @@ impl Viewed<'_> {
     }
 
     fn constant(self, word: &str, span: OffsetSpan, id: DefId) -> String {
-        let output = self.output;
-        let declared = self
-            .parsed
-            .program
-            .items
-            .iter()
-            .find_map(|(item, item_span)| match item {
-                Item::Const(constant)
-                    if constant.name.name.as_str() == word
-                        && output.defs.site(id).is_some_and(|site| {
-                            site.module() == output.viewed_source()
-                                && site.span().start == item_span.start
-                        }) =>
-                {
-                    Some(constant)
-                }
-                _ => None,
-            });
-        let ty = output
-            .expr_types
-            .get(&SpanKey::in_module(&(span.start..span.end), 0))
-            .map(|ty| ty.user_facing().to_string())
-            .or_else(|| {
-                let ty = output
-                    .resolved_annotation_types
-                    .get(&SpanKey::in_module(&declared?.ty.1, 0))?;
-                Some(ty.user_facing().to_string())
-            });
-        let ty = ty.map_or_else(String::new, |ty| format!(": {ty}"));
-        let doc = declared.and_then(|constant| constant.doc_comment.as_deref());
-        documented(&format!("const {word}{ty}"), doc)
+        let written = self.written(Resolution::Def(id));
+        let declared = written.rest.clone().or_else(|| {
+            let ty = self
+                .output
+                .expr_types
+                .get(&SpanKey::in_module(&(span.start..span.end), 0))?;
+            Some(format!(": {}", ty.user_facing()))
+        });
+        let text = format!("const {word}{}", declared.unwrap_or_default());
+        documented(&text, written.doc.as_deref())
+    }
+
+    /// What the source says at the declaration that `resolution` names, in this
+    /// file or in the one that declares it.
+    fn written(self, resolution: Resolution) -> Written {
+        self.find_written(resolution).unwrap_or_default()
+    }
+
+    fn find_written(self, resolution: Resolution) -> Option<Written> {
+        let target = crate::identity::declaration_target(self.output, resolution)?;
+        if target.occurrence.module() == self.output.viewed_source() {
+            let name = crate::identity::declaration_name_span(self.source, self.parsed, &target)?;
+            return Some(Written::at(self.source, name));
+        }
+        let source = self.read?(target.source.as_deref()?)?;
+        let parsed = hew_parser::parse(&source);
+        let name = crate::identity::declaration_name_span(&source, &parsed, &target)?;
+        Some(Written::at(&source, name))
     }
 
     fn trait_text(self, id: DefId) -> String {
@@ -275,23 +292,64 @@ impl Viewed<'_> {
             }
             text.push('}');
         }
-        let doc = self
-            .parsed
-            .program
-            .items
-            .iter()
-            .find_map(|(item, span)| match item {
-                Item::Trait(declaration)
-                    if defs.site(id).is_some_and(|site| {
-                        site.module() == output.viewed_source() && site.span().start == span.start
-                    }) =>
-                {
-                    declaration.doc_comment.as_deref()
-                }
-                _ => None,
-            });
-        documented(&text, doc)
+        documented(&text, self.written(Resolution::Def(id)).doc.as_deref())
     }
+}
+
+/// The parts of a declaration that the checker doesn't keep.
+#[derive(Default)]
+struct Written {
+    doc: Option<String>,
+    /// What follows the name on its line: the type and value of a constant.
+    rest: Option<String>,
+}
+
+impl Written {
+    fn at(source: &str, name: OffsetSpan) -> Self {
+        let line = source[..name.start].rfind('\n').map_or(0, |end| end + 1);
+        let after = source[name.end..].lines().next().unwrap_or_default();
+        let mut depth = 0_usize;
+        let mut value = None;
+        let mut end = None;
+        for (token, span) in hew_lexer::lex(after) {
+            match token {
+                Token::LeftParen | Token::LeftBrace | Token::LeftBracket => depth += 1,
+                Token::RightParen | Token::RightBrace | Token::RightBracket => {
+                    depth = depth.saturating_sub(1);
+                }
+                Token::Equal if depth == 0 => value = value.or(Some(span.start)),
+                Token::Semicolon if depth == 0 => {
+                    end = Some(span.start);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        // A value that takes several lines is left out.
+        let rest = end.or(value).map(|end| after[..end].trim_end().to_string());
+        // `enum Pay { Cash; }` on one line: the comment above is about `Pay`.
+        let first_on_line = !source[line..name.start].contains(['{', '}', ';', ',']);
+        let mut doc: Vec<&str> = source[..line]
+            .lines()
+            .rev()
+            .map(str::trim)
+            .skip_while(|line| line.starts_with("#["))
+            .map_while(|line| line.strip_prefix("///"))
+            .map(|line| line.strip_prefix(' ').unwrap_or(line))
+            .collect();
+        doc.reverse();
+        Self {
+            doc: (first_on_line && !doc.is_empty()).then(|| doc.join("\n")),
+            rest,
+        }
+    }
+}
+
+/// Whether `id` declares a machine, which the checker sees as an enum.
+fn is_machine(defs: &DefTable, id: DefId) -> bool {
+    defs.members_of_kind(id, DeclarationKind::MachineState)
+        .next()
+        .is_some()
 }
 
 /// A type's declaration: its fields or variants, and what can be called on it.
@@ -341,8 +399,9 @@ pub(crate) fn type_text(output: &TypeCheckOutput, head: TypeHead) -> Option<Stri
             Some(output.defs.site(id)?.ordinal())
         })
     };
-    let mut text = type_header(&output.defs, &definition, is_interface);
-    let members = type_members(&definition, order)
+    let machine = owner.is_some_and(|owner| is_machine(&output.defs, owner));
+    let mut text = type_header(&output.defs, &definition, machine, is_interface);
+    let members = type_members(&definition, machine, order)
         .into_iter()
         .chain(methods)
         .collect::<Vec<_>>();
@@ -352,8 +411,9 @@ pub(crate) fn type_text(output: &TypeCheckOutput, head: TypeHead) -> Option<Stri
     Some(documented(&text, definition.doc_comment.as_deref()))
 }
 
-fn type_header(defs: &DefTable, definition: &TypeDef, is_interface: bool) -> String {
+fn type_header(defs: &DefTable, definition: &TypeDef, machine: bool, is_interface: bool) -> String {
     let kind = match definition.kind {
+        _ if machine => "machine",
         TypeDefKind::Struct => "type",
         TypeDefKind::Enum => "enum",
         TypeDefKind::Actor if is_interface => "interface",
@@ -367,7 +427,11 @@ fn type_header(defs: &DefTable, definition: &TypeDef, is_interface: bool) -> Str
 }
 
 /// The fields and variants of a type, in the order it declares them.
-fn type_members(definition: &TypeDef, order: impl Fn(&str) -> Option<u32>) -> Vec<String> {
+fn type_members(
+    definition: &TypeDef,
+    machine: bool,
+    order: impl Fn(&str) -> Option<u32>,
+) -> Vec<String> {
     let mut fields: Vec<_> = definition.fields.iter().collect();
     fields.sort_by_key(|(name, _)| {
         let declared = definition
@@ -389,11 +453,14 @@ fn type_members(definition: &TypeDef, order: impl Fn(&str) -> Option<u32>) -> Ve
                 format!("{name}: {};", ty.user_facing())
             }
         })
-        .chain(
-            variants
-                .into_iter()
-                .map(|(name, payload)| variant_declaration(name, payload)),
-        )
+        .chain(variants.into_iter().map(|(name, payload)| {
+            let variant = variant_declaration(name, payload);
+            if machine {
+                format!("state {variant}")
+            } else {
+                variant
+            }
+        }))
         .collect()
 }
 
@@ -598,7 +665,12 @@ pub(crate) fn code(text: &str) -> String {
 fn documented(text: &str, doc: Option<&str>) -> String {
     let code = code(text);
     match doc {
-        Some(doc) => format!("{code}\n\n---\n\n{doc}"),
+        Some(doc) => with_doc(code, doc),
         None => code,
     }
+}
+
+fn with_doc(mut text: String, doc: &str) -> String {
+    let _ = write!(text, "\n\n---\n\n{doc}");
+    text
 }

@@ -17,6 +17,8 @@ type Site = (Option<String>, Span);
 /// Relationships that a line number or span overlap cannot establish.
 #[derive(Clone, Debug, Default)]
 pub(super) struct DiagnosticSites {
+    pub(super) closed_bindings: HashMap<(crate::ty::EffectBody, Ident), Span>,
+    pub(super) unknown_bounds: HashMap<crate::TypeParamId, Site>,
     pub(super) vec_elements: HashSet<TypeVar>,
     pub(super) binding_holes: HashMap<Site, HashSet<TypeVar>>,
     pub(super) interpolations: HashMap<Site, String>,
@@ -744,10 +746,13 @@ pub(super) fn similar_unfilled<'a, T>(
     declared: impl Iterator<Item = &'a str>,
     written: &[(Ident, T)],
 ) -> Vec<String> {
-    find_similar(
-        name,
-        declared.filter(|field| written.iter().all(|(set, _)| set.name.as_str() != *field)),
-    )
+    let available: Vec<_> = declared
+        .filter(|field| written.iter().all(|(set, _)| set.name.as_str() != *field))
+        .collect();
+    if let [only] = available.as_slice() {
+        return vec![(*only).to_owned()];
+    }
+    find_similar(name, available)
 }
 
 fn display_impl_advice(shown: &str) -> String {

@@ -289,6 +289,12 @@ pub(crate) fn running_turns() -> Vec<crate::program_end::RunningTurn> {
         .collect()
 }
 
+/// The actors whose turns run a deferred action now, for a cut under way.
+pub(crate) fn turns_in_deferred_actions() -> Vec<u64> {
+    // SAFETY: runtime cleanup, which ends the workers, waits for a cut.
+    unsafe { crate::observe::turns_in_deferred_actions() }
+}
+
 /// The deadline timer fires on the reactor thread, which a cancelled turn
 /// may still need to unwind; the cut waits for them on a thread of its own.
 pub(crate) fn start_deadline_cut() {

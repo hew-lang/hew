@@ -410,6 +410,51 @@ pub fn importable_segments(
     prefix: &[&str],
     options: &FrontendOptions,
 ) -> Vec<String> {
+    let mut segments: Vec<_> = import_continuations(importer, prefix, options)
+        .into_iter()
+        .map(|next| next.segment)
+        .collect();
+    segments.dedup();
+    segments
+}
+
+/// The dotted path of every module that `importer` can import, sorted.
+#[must_use]
+pub fn importable_modules(importer: &Path, options: &FrontendOptions) -> Vec<String> {
+    // As deep as the folders `holds_modules` looks through.
+    const DEPTH: usize = 4;
+    let mut modules = std::collections::BTreeSet::new();
+    let mut prefixes = vec![Vec::<String>::new()];
+    while let Some(prefix) = prefixes.pop() {
+        let written: Vec<_> = prefix.iter().map(String::as_str).collect();
+        for next in import_continuations(importer, &written, options) {
+            let path = [prefix.as_slice(), &[next.segment]].concat();
+            if next.is_module {
+                modules.insert(path.join("."));
+            }
+            if next.leads_further && path.len() < DEPTH {
+                prefixes.push(path);
+            }
+        }
+    }
+    modules.into_iter().collect()
+}
+
+/// A segment that an import path can go on with.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct ImportContinuation {
+    segment: String,
+    /// The path with this segment names a module.
+    is_module: bool,
+    /// The path can go on after this segment.
+    leads_further: bool,
+}
+
+fn import_continuations(
+    importer: &Path,
+    prefix: &[&str],
+    options: &FrontendOptions,
+) -> std::collections::BTreeSet<ImportContinuation> {
     let std_dirs = options
         .std_roots()
         .into_iter()
@@ -440,11 +485,15 @@ pub fn importable_segments(
     };
     let mut segments = std::collections::BTreeSet::new();
     if prefix.is_empty() && !std_dirs.is_empty() {
-        segments.insert("std".to_string());
+        segments.insert(ImportContinuation {
+            segment: "std".to_string(),
+            is_module: false,
+            leads_further: true,
+        });
     }
     for directory in directories {
         // The files beside a directory module's entry are part of that module.
-        let is_module = !prefix.is_empty()
+        let within_module = !prefix.is_empty()
             && directory
                 .file_name()
                 .is_some_and(|name| directory.join(name).with_extension("hew").is_file());
@@ -461,21 +510,29 @@ pub fn importable_segments(
             if !suggest_module_import(&spelled) {
                 continue;
             }
-            let offered = if path.is_dir() {
-                path.extension().is_none()
-                    && (resolves(&spelled) || holds_modules(&path, &spelled, 3))
+            let (is_module, leads_further) = if path.is_dir() {
+                let plain = path.extension().is_none();
+                (
+                    plain && resolves(&spelled),
+                    plain && holds_modules(&path, &spelled, 3),
+                )
             } else {
-                !is_module
+                let is_module = !within_module
                     && path.extension().is_some_and(|extension| extension == "hew")
                     && !name.ends_with("_test")
-                    && resolves(&spelled)
+                    && resolves(&spelled);
+                (is_module, false)
             };
-            if offered {
-                segments.insert(name.to_string());
+            if is_module || leads_further {
+                segments.insert(ImportContinuation {
+                    segment: name.to_string(),
+                    is_module,
+                    leads_further,
+                });
             }
         }
     }
-    segments.into_iter().collect()
+    segments
 }
 
 /// Offer a folder only if it leads to a visible module within `depth` levels.

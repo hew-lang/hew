@@ -121,17 +121,220 @@ async fn renamed(source: &str, at: &str, new_name: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_use_in_another_file_refuses_the_rename() {
+async fn a_rename_reaches_the_uses_in_other_files() {
     let workspace = Workspace::new(&[("shapes.hew", SHAPES), ("main.hew", MAIN)]);
-    for (at, line, name) in [
-        ("bump", 6, "bump"),
-        ("total", 4, "total"),
-        ("LIMIT", 4, "LIMIT"),
-        ("factor", 7, "factor"),
+    let expected = |old: &str, new: &str| {
+        [("main.hew", MAIN), ("shapes.hew", SHAPES)]
+            .map(|(file, text)| (file.to_string(), text.replace(old, new)))
+            .to_vec()
+    };
+    for (at, old, new) in [
+        ("Point", "Point", "Spot"),
+        ("total", "total", "sum"),
+        ("bump", "bump", "add"),
+        ("LIMIT", "LIMIT", "MOST"),
+        ("factor", "factor", "times"),
     ] {
-        let message = workspace.refusal("shapes.hew", at, "renamed").await;
-        let expected = format!("main.hew: line {line} also uses `{name}`");
-        assert!(message.contains(&expected), "{at}: {message}");
+        assert_eq!(
+            workspace.rename("shapes.hew", at, new).await.unwrap(),
+            expected(old, new),
+            "{at}"
+        );
+    }
+    // The same rename can start from a use.
+    for (at, old, new) in [
+        ("Counter", "Counter", "Tally"),
+        ("total", "total", "sum"),
+        ("factor", "factor", "times"),
+    ] {
+        assert_eq!(
+            workspace.rename("main.hew", at, new).await.unwrap(),
+            expected(old, new),
+            "{at}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_follows_imported_names_and_keeps_aliases() {
+    let workspace = Workspace::new(&[
+        ("shapes.hew", SHAPES),
+        (
+            "alias.hew",
+            "import app.shapes.{Point as Spot, LIMIT};
+\
+             pub fn far(p: Spot) -> bool { p.total() > LIMIT }\n",
+        ),
+        (
+            "named.hew",
+            "import app.shapes.{Point};
+\
+             pub fn flip(p: Point) -> Point { let Point { x, y } = p; Point { x: y, y: x } }\n",
+        ),
+    ]);
+    let changed: HashMap<_, _> = workspace
+        .rename("shapes.hew", "Point", "Pair")
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(changed["shapes.hew"], SHAPES.replace("Point", "Pair"));
+    assert_eq!(
+        changed["alias.hew"],
+        workspace.text("alias.hew").replace("Point as", "Pair as")
+    );
+    assert_eq!(
+        changed["named.hew"],
+        workspace.text("named.hew").replace("Point", "Pair")
+    );
+    let changed: HashMap<_, _> = workspace
+        .rename("shapes.hew", "x: i64", "left")
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(
+        changed["shapes.hew"],
+        SHAPES
+            .replace("x: i64", "left: i64")
+            .replace("self.x", "self.left")
+    );
+    assert!(
+        changed["named.hew"]
+            .ends_with("{ let Point { left: x, y } = p; Point { left: y, y: x } }\n"),
+        "{}",
+        changed["named.hew"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trait_method_is_renamed_with_its_implementations() {
+    let workspace = Workspace::new(&[
+        (
+            "priced.hew",
+            "pub trait Priced { fn total(self) -> i64; }\n\
+             pub trait Counted { fn total(self) -> i64; }\n\
+             pub fn twice<T: Priced>(t: T) -> i64 { t.total() * 2 }\n",
+        ),
+        (
+            "line.hew",
+            "import app.priced.{Priced, Counted};\n\
+             pub type Line { n: i64; }\n\
+             impl Priced for Line { fn total(self) -> i64 { self.n } }\n\
+             pub type Bag { n: i64; }\n\
+             impl Counted for Bag { fn total(self) -> i64 { self.n } }\n\
+             pub fn bag(b: Bag) -> i64 { b.total() }\n",
+        ),
+        (
+            "main.hew",
+            "import app.priced;\nimport app.line;\n\
+             fn main() { let l = line.Line { n: 1 }; println(l.total() + priced.twice(l)); }\n",
+        ),
+    ]);
+    let wanted = [
+        (
+            "line.hew",
+            workspace.text("line.hew").replacen("total", "price", 1),
+        ),
+        (
+            "main.hew",
+            workspace.text("main.hew").replace("total", "price"),
+        ),
+        (
+            "priced.hew",
+            workspace
+                .text("priced.hew")
+                .replacen("total", "price", 1)
+                .replace("t.total", "t.price"),
+        ),
+    ]
+    .map(|(file, text)| (file.to_string(), text));
+    for (file, at) in [
+        ("priced.hew", "total"),
+        ("line.hew", "total"),
+        ("main.hew", "total"),
+        ("priced.hew", "total() * 2"),
+    ] {
+        assert_eq!(
+            workspace.rename(file, at, "price").await.unwrap(),
+            wanted,
+            "{file}: {at}"
+        );
+    }
+}
+
+/// A test file sees its module without an import, and can still write one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_reaches_the_test_file_of_a_module() {
+    let workspace = Workspace::new(&[
+        ("shapes.hew", SHAPES),
+        (
+            "shapes_test.hew",
+            "import app.shapes.{Point};\n\n#[test]\nfn adds() {\n    \
+             let p = Point { x: 1, y: 2 };\n    assert(scaled(p.total(), 2) == 6);\n}\n",
+        ),
+    ]);
+    for (at, old, new) in [
+        ("Point", "Point", "Spot"),
+        ("scaled", "scaled", "grown"),
+        ("total", "total", "sum"),
+    ] {
+        let expected = ["shapes.hew", "shapes_test.hew"]
+            .map(|file| (file.to_string(), workspace.text(file).replace(old, new)));
+        assert_eq!(
+            workspace.rename("shapes.hew", at, new).await.unwrap(),
+            expected,
+            "{at}"
+        );
+    }
+}
+
+/// The files of a directory module are checked together.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declaration_in_a_directory_peer_is_renamed() {
+    let workspace = Workspace::new(&[
+        (
+            "shop/shop.hew",
+            "pub fn open() -> Till { Till { cash: 1 } }\n",
+        ),
+        (
+            "shop/till.hew",
+            "pub type Till { cash: i64; }\n\
+             impl Till { pub fn count(self) -> i64 { self.cash } }\n",
+        ),
+        (
+            "main.hew",
+            "import app.shop;\nfn main() { println(shop.open().count()); }\n",
+        ),
+    ]);
+    for (at, old, new, files) in [
+        ("Till", "Till", "Drawer", 2),
+        ("cash", "cash", "coins", 2),
+        ("count", "count", "total", 2),
+    ] {
+        let changed = workspace.rename("shop/till.hew", at, new).await.unwrap();
+        assert_eq!(changed.len(), files, "{changed:?}");
+        for (file, text) in changed {
+            let folder = if file == "main.hew" { "" } else { "shop/" };
+            assert_eq!(
+                text,
+                workspace.text(&format!("{folder}{file}")).replace(old, new)
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_declared_outside_the_workspace_is_not_renamed() {
+    let source = "\
+import std.fmt.{Display};
+type P { v: i64; }
+impl Display for P { fn fmt(self) -> string { \"p\" } }
+fn main() { let words: Vec<i64> = []; println(words.len()); println(P { v: 1 }); }
+";
+    let workspace = Workspace::new(&[("main.hew", source)]);
+    for at in ["Display", "fmt(self)", "len()"] {
+        workspace.refusal("main.hew", at, "Renamed").await;
     }
 }
 
@@ -407,8 +610,17 @@ async fn identical_offsets_in_directory_peers_keep_their_own_method_targets() {
         ("client/a.hew", "pub fn first() -> i64 { mk_a().read() }\n"),
         ("client/b.hew", "pub fn again() -> i64 { mk_b().read() }\n"),
     ]);
-    let message = workspace.refusal("item.hew", "read(self)", "fetch").await;
-    assert!(message.contains("b.hew"), "{message}");
+    let changed = workspace.rename("item.hew", "read(self)", "fetch").await;
+    assert_eq!(
+        changed.unwrap(),
+        [
+            (
+                "b.hew".to_string(),
+                "pub fn again() -> i64 { mk_b().fetch() }\n".to_string()
+            ),
+            ("item.hew".to_string(), item.replace("read", "fetch")),
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -438,7 +650,7 @@ async fn a_new_trait_method_name_leaves_unrelated_peer_calls_alone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_use_through_another_files_import_refuses_the_rename() {
+async fn a_use_through_another_files_import_is_renamed() {
     let lib = "\
 pub type P { size: i64; }
 impl P { pub fn grown(self) -> i64 { self.size } }
@@ -460,8 +672,14 @@ pub fn mk() -> P { P { size: 3 } }
         ),
     ]);
     for (at, new) in [("grown(self)", "larger"), ("size: i64", "extent")] {
-        let message = workspace.refusal("x/lib.hew", at, new).await;
-        assert!(message.contains("peer.hew"), "{message}");
+        let old = at.split(['(', ':']).next().unwrap();
+        assert_eq!(
+            workspace.rename("x/lib.hew", at, new).await.unwrap(),
+            ["x/lib.hew", "g/peer.hew"].map(|file| (
+                file.rsplit('/').next().unwrap().to_string(),
+                workspace.text(file).replace(old, new)
+            ))
+        );
     }
 }
 
@@ -560,8 +778,14 @@ fn main() {
     ] {
         let main = format!("import app.lib;\n{main}");
         let workspace = Workspace::new(&[("lib.hew", library), ("main.hew", &main)]);
-        let error = workspace.rename("lib.hew", at, "other").await.unwrap_err();
-        assert!(error.contains("line 2 also uses"), "{error}");
+        let main = main.replace(at, "other");
+        assert_eq!(
+            workspace.rename("lib.hew", at, "other").await.unwrap(),
+            [
+                ("lib.hew".to_string(), library.replace(at, "other")),
+                ("main.hew".to_string(), main),
+            ]
+        );
     }
 }
 

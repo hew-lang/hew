@@ -95,15 +95,21 @@ pub(crate) struct RunSignals {
 
 impl RunSignals {
     pub(crate) fn install() -> Result<Self, String> {
-        Self::install_for(&RUN_SIGNALS)
+        Self::install_for(&RUN_SIGNALS, false)
+    }
+
+    /// Leave alone the requests that this process was started to ignore, as
+    /// `nohup` starts one.
+    pub(crate) fn install_unless_ignored() -> Result<Self, String> {
+        Self::install_for(&RUN_SIGNALS, true)
     }
 
     /// Outlive Ctrl-C alone, which a prompt answers by dropping the line.
     pub(crate) fn install_interrupt() -> Result<Self, String> {
-        Self::install_for(&[libc::SIGINT])
+        Self::install_for(&[libc::SIGINT], false)
     }
 
-    fn install_for(signals: &[libc::c_int]) -> Result<Self, String> {
+    fn install_for(signals: &[libc::c_int], keep_ignored: bool) -> Result<Self, String> {
         // Declared before the lock, so that a failure releases the lock
         // before the guard's drop takes it again.
         let mut guard = Self {
@@ -124,6 +130,12 @@ impl RunSignals {
                 unsafe {
                     let mut action: libc::sigaction = std::mem::zeroed();
                     let mut saved: libc::sigaction = std::mem::zeroed();
+                    if keep_ignored
+                        && libc::sigaction(signal, std::ptr::null(), &raw mut saved) == 0
+                        && saved.sa_sigaction == libc::SIG_IGN
+                    {
+                        continue;
+                    }
                     action.sa_sigaction = request_termination as *const () as libc::sighandler_t;
                     libc::sigemptyset(&raw mut action.sa_mask);
                     action.sa_flags = libc::SA_RESTART;
@@ -148,10 +160,15 @@ impl RunSignals {
         reason = "request reads require an installed signal guard"
     )]
     pub(crate) fn take(&self) -> Requests {
-        Requests {
-            terminations: take_terminations(),
-            quits: QUITS.swap(0, Ordering::SeqCst),
-        }
+        take_requests()
+    }
+}
+
+/// Take every pending request, from any thread.
+pub(crate) fn take_requests() -> Requests {
+    Requests {
+        terminations: take_terminations(),
+        quits: QUITS.swap(0, Ordering::SeqCst),
     }
 }
 
@@ -174,10 +191,7 @@ pub(crate) fn pending() -> Option<libc::c_int> {
 /// Take any pending request, from any thread, as the signal that should end a
 /// runner that is still building: the latest termination, else SIGQUIT.
 pub(crate) fn take_pending() -> Option<libc::c_int> {
-    let requests = Requests {
-        terminations: take_terminations(),
-        quits: QUITS.swap(0, Ordering::SeqCst),
-    };
+    let requests = take_requests();
     requests
         .termination()
         .or((requests.quits > 0).then_some(libc::SIGQUIT))

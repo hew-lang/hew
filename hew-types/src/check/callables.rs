@@ -1145,6 +1145,12 @@ impl Checker {
                 if let Some(taken) = fact.taken.clone() {
                     self.env.note_capture_take(fact.binding_id, taken);
                 }
+            } else if self
+                .env
+                .binding_by_id(fact.binding_id)
+                .is_some_and(|binding| binding.is_moved)
+            {
+                // The read already reported the consume. There is no owner to transfer.
             } else if fact.ty.has_inference_var() || snapshot == SnapshotSupport::CheckInstance {
                 self.record_owned_generic_requirement(
                     capture_owner,

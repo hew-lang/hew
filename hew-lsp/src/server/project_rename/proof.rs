@@ -1,7 +1,7 @@
 //! The proof that a rename keeps what every name means.
 //!
-//! A rename edits the uses it found. Before its edits are published, each file
-//! they could affect is checked as written and as edited. An identifier
+//! Each file a rename could affect is checked as written, which gives the uses
+//! to edit, and again as edited, before the edits are published. An identifier
 //! spelled like the old or the new name must stand for the same declaration in
 //! both, and one the checker cannot explain refuses the rename. Declarations
 //! are compared by where their names are written, because each frontend run
@@ -14,18 +14,19 @@ use hew_analysis::identity;
 use hew_analysis::util::compute_line_offsets;
 use hew_analysis::{OffsetSpan, RenameEdit, RenameError};
 use hew_parser::ast::Item;
-use hew_types::check::scope::Resolution;
+use hew_types::check::scope::{Binding, Resolution};
 use hew_types::check::SpanKey;
 use hew_types::{DeclarationKind, TypeCheckOutput};
-use tower_lsp_server::ls_types::Uri;
+use tower_lsp_server::ls_types::{TextEdit, Uri, WorkspaceEdit};
 
 use super::{
     apply, physical_path, project_sources, refused, source_snapshot, verify_source_snapshot,
     Checked, Checks, OpenDocument, PlannedRename, ProjectSnapshot, Source,
 };
-use crate::server::position_to_offset;
+use crate::server::navigation::find_named_import_spans;
 use crate::server::unexplained::{identifiers, reference_leaf, Parameter, Place, TokenRole};
 use crate::server::uri::FileUriExt;
+use crate::server::{offset_range_to_lsp, position_to_offset};
 
 /// What a name stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,12 +61,28 @@ struct Sighting {
     /// Set when neither part of the meaning is known and the identifier can
     /// be a use of something.
     unexplained: Option<Place>,
-    is_method: bool,
+    /// A colon follows, so a label here stands beside its value.
+    labels: bool,
+    /// A dot stands before it.
+    is_member: bool,
+}
+
+/// A name in the braces of an import.
+struct ImportedName {
+    span: OffsetSpan,
+    /// The name that the file uses, when the import gives it one.
+    alias: Option<String>,
+    /// The files of the module it comes from.
+    from: Vec<PathBuf>,
 }
 
 /// The identifiers in one file that a rename concerns.
 pub(super) struct Sightings {
     tokens: Vec<Sighting>,
+    /// Each method that implements a trait's, with the trait's own.
+    implements: Vec<(Referent, Referent)>,
+    /// Each `old` in the braces of an import.
+    imports: Vec<ImportedName>,
     failure: Option<String>,
     errors: usize,
 }
@@ -120,17 +137,29 @@ impl Names {
 pub(super) struct Target {
     source: PathBuf,
     span: OffsetSpan,
-    /// The top-level item around a local: nothing outside it is a use.
-    within: Option<std::ops::Range<usize>>,
-    /// Calls can label it, from any file.
-    parameter: Option<Parameter>,
-    /// An actor's field, which `wired_to` can fill.
-    is_state_field: bool,
-    /// A trait and its implementations declare a method together.
-    in_trait: bool,
+    kind: TargetKind,
+}
+
+#[derive(Debug, Clone)]
+enum TargetKind {
+    /// A binding or a parameter. Nothing outside the top-level item around it
+    /// is a use, except a label of an argument for a parameter.
+    Local {
+        item: std::ops::Range<usize>,
+        parameter: Option<Parameter>,
+    },
+    /// Imports can name it.
+    Item,
     /// A type satisfies a trait by declaring its methods, so a file can depend
     /// on this name without writing it.
-    is_method: bool,
+    Method {
+        /// A trait or an implementation of one declares it.
+        in_trait: bool,
+    },
+    /// An actor's field, which `wired_to` can fill.
+    StateField,
+    /// A field, a variant or a handler.
+    Member,
 }
 
 impl Target {
@@ -139,17 +168,39 @@ impl Target {
         let Some(place) = sighting.unexplained else {
             return false;
         };
-        self.within
-            .as_ref()
-            .map_or(place.can_name_item(self.is_state_field), |item| {
+        match &self.kind {
+            TargetKind::Local { item, parameter } => {
                 let beside = path == self.source && item.contains(&sighting.span.start);
-                place.can_name_local(self.parameter, beside)
-            })
+                place.can_name_local(*parameter, beside)
+            }
+            kind => place.can_name_item(matches!(kind, TargetKind::StateField)),
+        }
     }
 
-    fn is(&self, referent: Option<&Referent>) -> bool {
-        matches!(referent, Some(Referent::Written(source, span))
-            if *source == self.source && *span == self.span)
+    /// Whether other files can use it.
+    fn is_shared(&self) -> bool {
+        !matches!(
+            self.kind,
+            TargetKind::Local {
+                parameter: None,
+                ..
+            }
+        )
+    }
+
+    /// Every declaration that takes the new name together with this one: a
+    /// trait's method and the methods that implement it.
+    fn family(&self, files: &BTreeMap<PathBuf, Sightings>) -> Vec<Referent> {
+        let own = Referent::Written(self.source.clone(), self.span);
+        let implements = || files.values().flat_map(|found| &found.implements);
+        let slot = implements()
+            .find(|(method, _)| *method == own)
+            .map_or(own, |(_, slot)| slot.clone());
+        let methods: Vec<_> = implements()
+            .filter(|(_, of)| *of == slot)
+            .map(|(method, _)| method.clone())
+            .collect();
+        std::iter::once(slot).chain(methods).collect()
     }
 }
 
@@ -301,6 +352,77 @@ impl<'a> Reader<'a> {
             .as_ref()
     }
 
+    /// What a name in the braces of an import stands for.
+    fn imported(&mut self, token: OffsetSpan, name: &str) -> Option<Resolution> {
+        let from = imports_of(self.checked, name)
+            .into_iter()
+            .find(|import| import.span == token)?
+            .from;
+        let defs = &self.output.defs;
+        defs.ids()
+            .filter(|id| defs.name(*id).as_str() == name)
+            .filter_map(|id| match Binding::of_item(defs, id)? {
+                Binding::Type(id) | Binding::Actor(id) => Some(Resolution::Nominal(id)),
+                Binding::Fn(id) | Binding::Const(id) | Binding::Trait(id) => {
+                    Some(Resolution::Def(id))
+                }
+                _ => None,
+            })
+            .find(|resolution| {
+                identity::declaration_target(self.output, *resolution)
+                    .and_then(|target| target.source)
+                    .is_some_and(|source| from.contains(&physical_path(&source)))
+            })
+    }
+
+    /// The methods named `name` in this file that implement a trait's, each
+    /// with the declaration in the trait.
+    fn implements(&mut self, name: &str) -> Vec<(Referent, Referent)> {
+        let checked = self.checked;
+        let mut found = Vec::new();
+        for (item, _) in &checked.doc.parse_result.program.items {
+            let Item::Impl(implementation) = item else {
+                continue;
+            };
+            let Some(bound) = &implementation.trait_bound else {
+                continue;
+            };
+            let Some(method) = implementation
+                .methods
+                .iter()
+                .find(|method| method.name.name.as_str() == name)
+            else {
+                continue;
+            };
+            let written = bound.path.segments.last().map(|(_, span)| OffsetSpan {
+                start: span.start,
+                end: span.end,
+            });
+            let Some(Resolution::Def(declared)) =
+                written.and_then(|written| self.resolution(written))
+            else {
+                continue;
+            };
+            let defs = &self.output.defs;
+            let slot = defs
+                .members_of_kind(declared, DeclarationKind::TraitMethod)
+                .find(|id| defs.name(*id).as_str() == name);
+            if let Some(slot) = slot.and_then(|id| self.referent(Resolution::Member(id))) {
+                found.push((
+                    Referent::Written(
+                        self.path.to_path_buf(),
+                        OffsetSpan {
+                            start: method.decl_span.start,
+                            end: method.decl_span.end,
+                        },
+                    ),
+                    slot,
+                ));
+            }
+        }
+        found
+    }
+
     fn referent(&mut self, resolution: Resolution) -> Option<Referent> {
         if let Some(known) = self.referents.get(&resolution) {
             return known.clone();
@@ -379,6 +501,18 @@ pub(super) fn sightings(
         |name| names.spelling(name).is_some(),
         |span| reader.meaning(span) != Meaning::default(),
     );
+    let dot_precedes = |span: OffsetSpan| {
+        let at = checked
+            .tokens
+            .partition_point(|(_, token)| token.start < span.start);
+        at > 0 && checked.tokens[at - 1].0 == TokenRole::Dot
+    };
+    let colon_follows = |span: OffsetSpan| {
+        let after = checked
+            .tokens
+            .partition_point(|(_, token)| token.start < span.end);
+        matches!(checked.tokens.get(after), Some((TokenRole::Colon, _)))
+    };
     let tokens = found
         .into_iter()
         .filter_map(|(span, unexplained)| {
@@ -387,18 +521,43 @@ pub(super) fn sightings(
                 line: line_of(source, span.start),
                 spelling: names.spelling(&source[span.start..span.end])?,
                 unexplained,
-                is_method: reader
-                    .resolution(span)
-                    .is_some_and(|resolution| is_method(reader.output, resolution)),
+                labels: colon_follows(span),
+                is_member: dot_precedes(span),
                 meaning: reader.meaning(span),
             })
         })
         .collect();
     Ok(Sightings {
         tokens,
+        implements: reader.implements(&names.old),
+        imports: imports_of(checked, &names.old),
         failure: checked.failure.clone(),
         errors: checked.errors,
     })
+}
+
+/// Where this file's imports write `name`.
+fn imports_of(checked: &Checked, name: &str) -> Vec<ImportedName> {
+    let source = &checked.doc.source;
+    checked
+        .imports
+        .iter()
+        .flat_map(|(import, span)| {
+            import
+                .spec
+                .iter()
+                .flat_map(hew_parser::ast::ImportSpec::items)
+                .filter(|item| item.name.name.as_str() == name)
+                .filter_map(move |item| {
+                    let from = &import.resolved_source_paths;
+                    Some(ImportedName {
+                        span: find_named_import_spans(source, span, item)?.0,
+                        alias: item.alias.map(|alias| alias.name.as_str().to_string()),
+                        from: from.iter().map(|path| physical_path(path)).collect(),
+                    })
+                })
+        })
+        .collect()
 }
 
 impl Sightings {
@@ -448,47 +607,53 @@ impl Sightings {
         Ok(())
     }
 
-    /// Refuse to leave a use of `target` under its old name.
-    fn refuse_uses_left(
-        &self,
-        path: &Path,
-        checked: &Checked,
-        names: &Names,
-        target: &Target,
-        edits: &Edits,
-    ) -> Result<(), RenameError> {
-        let imported = |span: OffsetSpan| {
-            target.within.is_none()
-                && checked.imports.iter().any(|(import, item)| {
-                    item.start <= span.start
-                        && span.end <= item.end
-                        && import.spec.is_some()
-                        && import
-                            .resolved_source_paths
-                            .iter()
-                            .any(|path| physical_path(path) == target.source)
+    /// The edits that give every use of `target` in this file its new name.
+    fn uses(&self, names: &Names, target: &Target, family: &[Referent]) -> Vec<RenameEdit> {
+        let imports: Vec<_> = self
+            .imports
+            .iter()
+            .filter(|import| {
+                matches!(target.kind, TargetKind::Item) && import.from.contains(&target.source)
+            })
+            .collect();
+        let imported = |span: OffsetSpan| imports.iter().any(|import| import.span == span);
+        // `import m.{f as f}` gives the file a name of its own.
+        let aliased = imports
+            .iter()
+            .any(|import| import.alias.as_ref() == Some(&names.old));
+        self.tokens
+            .iter()
+            .filter(|sighting| sighting.spelling != Spelling::New)
+            .filter(|sighting| !aliased || sighting.is_member || imported(sighting.span))
+            .filter_map(|sighting| {
+                let stands_for = |referent: &Option<Referent>| {
+                    referent
+                        .as_ref()
+                        .is_some_and(|referent| family.contains(referent))
+                };
+                let old = names.spelled(sighting.spelling);
+                let new = match sighting.spelling {
+                    Spelling::OldLabel => names.new.strip_prefix('_').unwrap_or(&names.new),
+                    Spelling::Old | Spelling::New => &names.new,
+                };
+                let Meaning { name, label } = &sighting.meaning;
+                let new_text = match (stands_for(name), stands_for(label)) {
+                    // A shorthand is written out to keep its other half.
+                    (true, false) if label.is_some() && !sighting.labels => {
+                        format!("{old}: {new}")
+                    }
+                    (false, true) if name.is_some() && !sighting.labels => {
+                        format!("{new}: {old}")
+                    }
+                    (false, false) if !imported(sighting.span) => return None,
+                    _ => new.to_string(),
+                };
+                Some(RenameEdit {
+                    span: sighting.span,
+                    new_text,
                 })
-        };
-        for sighting in &self.tokens {
-            if sighting.spelling == Spelling::New || edits.touches(path, sighting.span) {
-                continue;
-            }
-            let uses = target.is(sighting.meaning.name.as_ref())
-                || target.is(sighting.meaning.label.as_ref())
-                || (sighting.spelling == Spelling::Old
-                    && ((target.in_trait && sighting.is_method) || imported(sighting.span)));
-            if uses {
-                return Err(refused(
-                    path,
-                    format!(
-                        "line {} also uses `{}`, and this rename would not change it",
-                        sighting.line,
-                        names.spelled(sighting.spelling)
-                    ),
-                ));
-            }
-        }
-        Ok(())
+            })
+            .collect()
     }
 
     /// Refuse edits after which some identifier stands for something else.
@@ -631,43 +796,39 @@ fn target(
 ) -> Option<Target> {
     let mut reader = Reader::new(&query.path, checked, overlay)?;
     let output = reader.output;
-    let resolution = reader.resolution(token)?;
-    let Referent::Written(source, span) = reader.referent(resolution)? else {
+    let resolution = reader
+        .resolution(token)
+        .or_else(|| reader.imported(token, &query.text[token.start..token.end]));
+    let named = resolution.and_then(|resolution| reader.referent(resolution));
+    let (resolution, Referent::Written(source, span)) = (match named {
+        Some(written @ Referent::Written(..)) => (resolution, written),
+        // An argument label stands for a parameter and nothing else.
+        _ => (None, reader.parameter(token)?),
+    }) else {
         return None;
     };
     let (_, parsed) = reader.parsed(&source)?;
     let items = &parsed.program.items;
-    let around = |(_, item): &&(Item, hew_parser::ast::Span)| {
-        item.start <= span.start && span.end <= item.end
-    };
-    let local = matches!(resolution, Resolution::Local(_) | Resolution::Param(_));
-    let in_trait = !local
-        && items
-            .iter()
-            .find(around)
-            .is_some_and(|(item, _)| match item {
-                Item::Trait(item) => !item
-                    .name
-                    .name
-                    .as_str()
-                    .eq(&query.text[token.start..token.end]),
+    let around = items
+        .iter()
+        .find(|(_, item)| item.start <= span.start && span.end <= item.end);
+    let kind = match resolution {
+        None | Some(Resolution::Local(_) | Resolution::Param(_)) => TargetKind::Local {
+            item: around.map_or(0..usize::MAX, |(_, item)| item.clone()),
+            parameter: Parameter::at(parsed, span),
+        },
+        Some(resolution) if is_method(output, resolution) => TargetKind::Method {
+            in_trait: around.is_some_and(|(item, _)| match item {
+                Item::Trait(_) => true,
                 Item::Impl(item) => item.trait_bound.is_some(),
                 _ => false,
-            });
-    Some(Target {
-        within: local.then(|| {
-            items
-                .iter()
-                .find(around)
-                .map_or(0..usize::MAX, |(_, item)| item.clone())
-        }),
-        parameter: local.then(|| Parameter::at(parsed, span)).flatten(),
-        is_state_field: hew_analysis::identity::is_state_field(parsed, span),
-        in_trait,
-        is_method: is_method(output, resolution),
-        source,
-        span,
-    })
+            }),
+        },
+        Some(Resolution::Def(_) | Resolution::Nominal(_)) => TargetKind::Item,
+        Some(_) if identity::is_state_field(parsed, span) => TargetKind::StateField,
+        Some(_) => TargetKind::Member,
+    };
+    Some(Target { source, span, kind })
 }
 
 /// Whether `token` is an import alias: a name of its own, which only its file
@@ -686,10 +847,24 @@ fn is_import_alias(checked: &Checked, name: &str, token: OffsetSpan) -> bool {
             .is_some_and(|(role, _)| *role == TokenRole::Dot)
 }
 
-/// Collect what the proof of a planned rename reads. A plan without edits has
+/// The identifier at `offset`, when the checker explains what a rename of it
+/// changes.
+pub(super) fn renames(
+    query: &Source,
+    checked: &Checked,
+    overlay: &hew_compile::SourceSet,
+    offset: usize,
+) -> Option<OffsetSpan> {
+    let (name, token) = hew_analysis::util::simple_word_at_offset(&query.text, offset)?;
+    (!is_import_alias(checked, &name, token) && target(query, checked, overlay, token).is_some())
+        .then_some(token)
+}
+
+/// Collect what a rename reads: the declaration it changes, or for a name the
+/// checker does not explain the edits from `plan`. Without either there is
 /// nothing to prove.
 pub(super) fn prepare(
-    planned: PlannedRename,
+    plan: impl FnOnce(&Checked) -> Result<PlannedRename, RenameError>,
     query: &Source,
     checked: Checked,
     offset: usize,
@@ -697,11 +872,10 @@ pub(super) fn prepare(
     snapshot: &HashMap<Uri, OpenDocument>,
     workspace_roots: Option<&[PathBuf]>,
 ) -> Result<Result<Proof, PlannedRename>, RenameError> {
-    let Some(changes) = planned.edit.as_ref().and_then(|edit| edit.changes.clone()) else {
-        return Ok(Err(planned));
-    };
-    let Some((old, token)) = hew_analysis::util::simple_word_at_offset(&query.text, offset) else {
-        return Ok(Err(planned));
+    let Some((old, token)) = hew_analysis::util::simple_word_at_offset(&query.text, offset)
+        .filter(|(old, _)| old != new_name)
+    else {
+        return Ok(Err(plan(&checked)?));
     };
     let (open, mut overlay) = source_snapshot(snapshot)?;
     overlay.insert(query.path.clone(), query.text.clone());
@@ -716,34 +890,31 @@ pub(super) fn prepare(
     };
     let mut files = BTreeMap::from([(query.path.clone(), query.clone())]);
     let mut edits = Edits::default();
-    for (uri, changes) in changes {
-        let path = uri
-            .to_checked_file_path()
-            .map_or_else(|| query.path.clone(), |path| physical_path(&path));
-        let text = text_of(&overlay, &path)
-            .ok_or_else(|| refused(&path, "cannot read a file this rename changes"))?;
-        let lines = compute_line_offsets(&text);
-        edits.insert(
-            path.clone(),
-            changes
-                .into_iter()
-                .map(|edit| RenameEdit {
-                    span: OffsetSpan {
-                        start: position_to_offset(&text, &lines, edit.range.start),
-                        end: position_to_offset(&text, &lines, edit.range.end),
-                    },
-                    new_text: edit.new_text,
-                })
-                .collect(),
-        );
-        files
-            .entry(path.clone())
-            .or_insert_with(|| Source { uri, path, text });
+    // A name the checker explains is renamed where it explains it. The
+    // editor-level plan is for the others.
+    let planned = if target.is_some() {
+        hew_analysis::rename::validate_new_name(new_name)?;
+        PlannedRename {
+            edit: None,
+            roots: None,
+            path: query.path.clone(),
+            physical_snapshot: None,
+        }
+    } else {
+        plan(&checked)?
+    };
+    let changes = planned.edit.as_ref().and_then(|edit| edit.changes.clone());
+    if target.is_none() && changes.is_none() {
+        return Ok(Err(planned));
+    }
+    for (source, planned) in planned_edits(changes.unwrap_or_default(), query, &overlay)? {
+        edits.insert(source.path.clone(), planned);
+        files.entry(source.path.clone()).or_insert(source);
     }
     if (names.old == "fmt" || names.new == "fmt")
         && target
             .as_ref()
-            .is_some_and(|target| target.is_method && !target.in_trait)
+            .is_some_and(|target| matches!(target.kind, TargetKind::Method { in_trait: false }))
     {
         return Err(refused(
             &query.path,
@@ -751,9 +922,7 @@ pub(super) fn prepare(
              what the program prints",
         ));
     }
-    let shared = target
-        .as_ref()
-        .is_some_and(|target| target.within.is_none() || target.parameter.is_some())
+    let shared = target.as_ref().is_some_and(Target::is_shared)
         && query.uri.to_checked_file_path().is_some();
     let project = if shared {
         let mut root_paths = workspace_roots
@@ -765,6 +934,17 @@ pub(super) fn prepare(
             ));
         }
         let sources = project_sources(&root_paths, &open, &mut overlay)?;
+        // Files the rename cannot see may use what an outside file exports.
+        if !root_paths.is_empty()
+            && !sources.contains_key(&query.path)
+            && super::exported_declaration_at(&checked, offset)
+        {
+            return Err(refused(
+                &query.path,
+                "this file is outside the workspace folders, so the uses of what it exports \
+                 cannot be found",
+            ));
+        }
         for (path, source) in &sources {
             if !files.contains_key(path) && may_use(source, target.as_ref(), &names) {
                 files.insert(path.clone(), source.clone());
@@ -790,14 +970,50 @@ pub(super) fn prepare(
     }))
 }
 
+/// The files that an editor-level plan changes, each with its edits.
+fn planned_edits(
+    changes: HashMap<Uri, Vec<TextEdit>>,
+    query: &Source,
+    overlay: &hew_compile::SourceSet,
+) -> Result<Vec<(Source, Vec<RenameEdit>)>, RenameError> {
+    changes
+        .into_iter()
+        .map(|(uri, changes)| {
+            let path = uri
+                .to_checked_file_path()
+                .map_or_else(|| query.path.clone(), |path| physical_path(&path));
+            let text = text_of(overlay, &path)
+                .ok_or_else(|| refused(&path, "cannot read a file this rename changes"))?;
+            let lines = compute_line_offsets(&text);
+            let edits = changes
+                .into_iter()
+                .map(|edit| RenameEdit {
+                    span: OffsetSpan {
+                        start: position_to_offset(&text, &lines, edit.range.start),
+                        end: position_to_offset(&text, &lines, edit.range.end),
+                    },
+                    new_text: edit.new_text,
+                })
+                .collect();
+            Ok((Source { uri, path, text }, edits))
+        })
+        .collect()
+}
+
 /// Whether another file of the project can use the name.
 fn may_use(source: &Source, target: Option<&Target>, names: &Names) -> bool {
     let Some(target) = target else {
         return names.occur_in(&source.text);
     };
-    (target.is_method || names.occur_in(&source.text))
-        // Only an argument label names a parameter from another file.
-        && (target.within.is_none() || labels_an_argument(&source.text, names))
+    source.path == target.source
+        || match target.kind {
+            TargetKind::Method { .. } => true,
+            // Only an argument label names a parameter from another file.
+            TargetKind::Local { .. } => {
+                names.occur_in(&source.text) && labels_an_argument(&source.text, names)
+            }
+            _ => names.occur_in(&source.text),
+        }
 }
 
 fn labels_an_argument(source: &str, names: &Names) -> bool {
@@ -934,10 +1150,60 @@ impl Proof {
             .all(|path| *path == self.planned.path || !self.edits.of(path).is_empty())
     }
 
-    /// Accept the plan when its edits change every use of the declaration and
-    /// nothing else, and refuse it otherwise.
+    /// Every declaration that takes the new name must be in a file that this
+    /// rename can edit.
+    fn refuse_declarations_left(&self, family: &[Referent]) -> Result<(), RenameError> {
+        for declaration in family {
+            if let Referent::Written(source, span) = declaration {
+                if !self.edits.touches(source, *span) {
+                    return Err(refused(
+                        source,
+                        format!(
+                            "`{}` is declared here, outside the files this rename can change",
+                            self.names.old
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The proved edits as the client applies them.
+    fn workspace_edit(&self) -> WorkspaceEdit {
+        let changes = self
+            .files
+            .iter()
+            .filter(|(path, _)| !self.edits.of(path).is_empty())
+            .map(|(path, source)| {
+                let lines = compute_line_offsets(&source.text);
+                let edits = self
+                    .edits
+                    .of(path)
+                    .iter()
+                    .map(|edit| TextEdit {
+                        range: offset_range_to_lsp(
+                            &source.text,
+                            &lines,
+                            edit.span.start,
+                            edit.span.end,
+                        ),
+                        new_text: edit.new_text.clone(),
+                    })
+                    .collect();
+                (source.uri.clone(), edits)
+            })
+            .collect();
+        WorkspaceEdit {
+            changes: Some(changes),
+            ..WorkspaceEdit::default()
+        }
+    }
+
+    /// Edit every use of the declaration, and accept the edits when they change
+    /// what no name means.
     pub(super) fn prove(
-        self,
+        mut self,
         roots: Option<Vec<PathBuf>>,
         pkg_paths: &[PathBuf],
         current: &(dyn Fn() -> bool + Sync),
@@ -963,6 +1229,9 @@ impl Proof {
             let edited = !self.edits.of(path).is_empty();
             let sees_target = self.target.as_ref().is_none_or(|target| {
                 *path == target.source
+                    // An implementation can start the rename of a method that
+                    // files without it use through the trait.
+                    || matches!(target.kind, TargetKind::Method { in_trait: true })
                     || !checked.resolved
                     || checked.dependencies.contains(&target.source)
             });
@@ -970,13 +1239,9 @@ impl Proof {
                 return Ok(());
             }
             let found = sightings(path, checked, &self.overlay, &self.names)?;
-            if let Some(target) = &self.target {
-                found.refuse_uses_left(path, checked, &self.names, target, &self.edits)?;
-            }
             // Another file that does not resolve cannot be shown to use the
             // new name either, but it is not this rename that breaks it.
             if edited || checked.resolved || found.has_old_name() {
-                found.refuse_unexplained(path, &self.names, self.target.as_ref(), &self.edits)?;
                 before.insert(path.to_path_buf(), found);
             }
             Ok(())
@@ -997,6 +1262,18 @@ impl Proof {
             current,
             observe,
         )?;
+        if let Some(target) = &self.target {
+            let family = target.family(&before);
+            for (path, found) in &before {
+                self.edits
+                    .insert(path.clone(), found.uses(&self.names, target, &family));
+            }
+            self.refuse_declarations_left(&family)?;
+        }
+        for (path, found) in &before {
+            found.refuse_unexplained(path, &self.names, self.target.as_ref(), &self.edits)?;
+        }
+        self.planned.edit = Some(self.workspace_edit());
         let mut overlay = self.overlay;
         let mut proposed = self.files;
         for (path, source) in &mut proposed {

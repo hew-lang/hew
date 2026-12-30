@@ -27,6 +27,9 @@ pub fn complete(
     // The editor filters by what is typed of the word, so the answer depends
     // only on where the word starts.
     let offset = word_start(source, crate::util::clamp_char_boundary(source, offset));
+    if !reads_code_at(source, offset) {
+        return Vec::new();
+    }
     if let Some(items) = try_dot_completions(source, parse_result, type_output, offset) {
         return items;
     }
@@ -55,6 +58,59 @@ pub fn complete(
     }
 
     names_and_keywords(source, parse_result, type_output, offset, spawning)
+}
+
+/// Whether a word written at `offset` would be code, and not part of a comment
+/// or the text of a string. What a string without its closing quote holds
+/// counts as code: an interpolation may be being typed in it.
+fn reads_code_at(source: &str, offset: usize) -> bool {
+    let written = format!("{} x{}", &source[..offset], &source[offset..]);
+    hew_lexer::lex_with_interpolations(&written)
+        .iter()
+        .any(|(token, span)| {
+            span.start == offset + 1
+                || (matches!(token, hew_lexer::Token::Error(_))
+                    && (span.start..span.end).contains(&offset))
+        })
+}
+
+/// Where another import goes, and the text around it: after the last import, or
+/// above the first item, below the comment that heads the file.
+#[must_use]
+pub fn import_insertion(
+    source: &str,
+    parsed: &hew_parser::ParseResult,
+) -> (usize, &'static str, &'static str) {
+    let last_import = parsed
+        .program
+        .items
+        .iter()
+        .filter(|(item, _)| matches!(item, Item::Import(_)))
+        .map(|(_, span)| span.end)
+        .max();
+    if let Some(end) = last_import {
+        return (end, "\n", "");
+    }
+    let mut start = 0;
+    let mut heading = 0;
+    for line in source.split_inclusive('\n') {
+        start += line.len();
+        let text = line.trim();
+        if text.is_empty() || text.starts_with("//!") {
+            heading = start;
+        } else if !text.starts_with("//") || text.starts_with("///") {
+            break;
+        }
+    }
+    (heading, "", "\n\n")
+}
+
+/// Whether the word at `offset` can be the name of a module: it starts a type,
+/// an expression or a statement.
+#[must_use]
+pub fn can_name_a_module(source: &str, offset: usize) -> bool {
+    let start = word_start(source, crate::util::clamp_char_boundary(source, offset));
+    !source[..start].trim_end().ends_with('.')
 }
 
 /// Everything that can start an expression or a statement at `offset`.
@@ -186,17 +242,27 @@ pub(crate) fn plain_item(label: String, kind: CompletionKind) -> CompletionItem 
 /// Whether this file declares or imports `label`.
 fn named_here(parsed: &hew_parser::ParseResult, label: &str) -> bool {
     let head = label.split('.').next().unwrap_or(label);
-    parsed.program.items.iter().any(|(item, _)| match item {
-        Item::Import(import) => {
-            import
-                .module_binding()
-                .is_some_and(|binding| binding.name.as_str() == head)
-                || import.spec.as_ref().is_some_and(|spec| {
-                    spec.items()
-                        .any(|name| name.alias.unwrap_or(name.name).name.as_str() == head)
-                })
-        }
-        _ => item_name_and_kind(item).is_some_and(|(name, _)| name == head),
+    imports_name(parsed, head)
+        || parsed.program.items.iter().any(|(item, _)| {
+            !matches!(item, Item::Import(_))
+                && item_name_and_kind(item).is_some_and(|(name, _)| name == head)
+        })
+}
+
+/// Whether one of this file's imports binds `name`.
+#[must_use]
+pub fn imports_name(parsed: &hew_parser::ParseResult, name: &str) -> bool {
+    parsed.program.items.iter().any(|(item, _)| {
+        let Item::Import(import) = item else {
+            return false;
+        };
+        import
+            .module_binding()
+            .is_some_and(|binding| binding.name.as_str() == name)
+            || import.spec.as_ref().is_some_and(|spec| {
+                spec.items()
+                    .any(|item| item.alias.unwrap_or(item.name).name.as_str() == name)
+            })
     })
 }
 
@@ -1886,6 +1952,26 @@ fn item_name_and_kind(item: &Item) -> Option<(String, CompletionKind)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_word_in_a_comment_or_a_string_is_not_code() {
+        for (marked, code) in [
+            ("fn main() { | }", true),
+            ("fn main() { spawn| }", true),
+            ("fn main() { let s = f\"a {|} b\"; }", true),
+            ("fn main() { let s = f\"a {x.|} b\"; }", true),
+            ("fn main() { let s = f\"a | {x} b\"; }", false),
+            ("fn main() { let s = f\"a {x.|\n}", true),
+            ("fn main() { let s = \"a | b\"; }", false),
+            ("fn main() { // a | b\n}", false),
+            ("/// a |\nfn main() {}", false),
+            ("fn main() { /* a | b */ }", false),
+        ] {
+            let offset = marked.find('|').unwrap();
+            let source = marked.replacen('|', "", 1);
+            assert_eq!(super::reads_code_at(&source, offset), code, "{marked}");
+        }
+    }
+
     use super::*;
 
     #[test]

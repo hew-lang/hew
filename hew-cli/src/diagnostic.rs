@@ -3,10 +3,9 @@
 //! Produces Rust/Elm-style diagnostics with `^^^` underlines pointing at the
 //! relevant source location.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::IsTerminal;
 use std::ops::Range;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "diagnostic_renderer.rs"]
 mod renderer;
@@ -32,18 +31,21 @@ thread_local! {
 /// says otherwise.
 pub(crate) const DEFAULT_ERROR_LIMIT: usize = 100;
 
-static ERROR_LIMIT: AtomicUsize = AtomicUsize::new(DEFAULT_ERROR_LIMIT);
+thread_local! {
+    static ERROR_LIMIT: Cell<usize> = const { Cell::new(DEFAULT_ERROR_LIMIT) };
+}
 
-/// Set how many errors and warnings are printed; `0` prints them all.
+/// Set how many errors and warnings the command on this thread prints; `0`
+/// prints them all.
 pub(crate) fn set_error_limit(limit: usize) {
-    ERROR_LIMIT.store(limit, Ordering::Relaxed);
+    ERROR_LIMIT.set(limit);
 }
 
 /// The diagnostics to print: the first `limit` errors and the first `limit`
 /// warnings, in their original order. A note after the last one reports what
 /// was left out.
 pub(crate) fn limit_diagnostics<T>(items: &[T], is_error: impl Fn(&T) -> bool) -> Vec<&T> {
-    limit_diagnostics_at(ERROR_LIMIT.load(Ordering::Relaxed), items, is_error)
+    limit_diagnostics_at(ERROR_LIMIT.get(), items, is_error)
 }
 
 fn limit_diagnostics_at<T>(limit: usize, items: &[T], is_error: impl Fn(&T) -> bool) -> Vec<&T> {
@@ -110,7 +112,7 @@ fn diag_println(s: &str) {
             buf.push_str(s);
             buf.push('\n');
         } else {
-            eprintln!("{s}");
+            hew_compile::errln!("{s}");
         }
     });
 }
@@ -123,6 +125,26 @@ pub(crate) fn emit_plain_diagnostic_line(s: &str) {
 thread_local! {
     /// The checked file, canonical and as written on the command line.
     static ROOT_INPUT: RefCell<Option<(std::path::PathBuf, String)>> = const { RefCell::new(None) };
+}
+
+/// The rendering settings one command changes, taken by [`take_settings`].
+pub(crate) struct Settings {
+    root_input: Option<(std::path::PathBuf, String)>,
+    error_limit: usize,
+}
+
+/// Reset the rendering settings to a new command's, returning the previous
+/// ones for [`restore_settings`].
+pub(crate) fn take_settings() -> Settings {
+    Settings {
+        root_input: ROOT_INPUT.take(),
+        error_limit: ERROR_LIMIT.replace(DEFAULT_ERROR_LIMIT),
+    }
+}
+
+pub(crate) fn restore_settings(settings: Settings) {
+    ROOT_INPUT.set(settings.root_input);
+    ERROR_LIMIT.set(settings.error_limit);
 }
 
 /// Name `input` as written wherever a diagnostic reaches it by its
@@ -163,8 +185,8 @@ pub(crate) fn display_filename(filename: &str) -> String {
 /// Whether the command line gives `path`, or a source beside or above it, as
 /// an absolute path. Whoever does so expects absolute paths back.
 fn named_absolutely(path: &std::path::Path) -> bool {
-    std::env::args_os().skip(1).any(|argument| {
-        let argument = std::path::Path::new(&argument);
+    hew_compile::command::args().iter().any(|argument| {
+        let argument = std::path::Path::new(argument);
         argument.is_absolute()
             && argument
                 .extension()
@@ -300,7 +322,7 @@ pub(crate) fn use_ansi_diagnostics() -> bool {
     should_use_ansi_output(
         std::io::stderr().is_terminal(),
         std::env::var_os("NO_COLOR").is_some(),
-        diagnostic_capture_active(),
+        diagnostic_capture_active() || hew_compile::command::contained(),
     )
 }
 
@@ -445,7 +467,7 @@ fn render_presentation(
         if let Some(buffer) = capture.borrow_mut().as_mut() {
             buffer.push_str(&rendered);
         } else {
-            eprint!("{rendered}");
+            hew_compile::err!("{rendered}");
         }
     });
 }

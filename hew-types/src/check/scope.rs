@@ -544,6 +544,7 @@ impl Scopes {
                     .is_some_and(|items| items.contains_key(&Ident::new(name.as_str())))
             })
             .collect();
+        modules.sort_unstable();
         modules.dedup();
         modules
     }

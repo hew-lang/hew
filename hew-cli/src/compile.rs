@@ -96,7 +96,7 @@ pub(crate) fn debugger_source_map() -> Vec<(PathBuf, PathBuf)> {
 pub(crate) fn print_debugger_source_map() {
     for (display, real) in debugger_source_map() {
         let (display, real) = (display.display(), real.display());
-        eprintln!(
+        hew_compile::errln!(
             "   Sources {display} -> {real} (gdb: set substitute-path {display} {real}; \
              lldb: settings set target.source-map {display} {real})"
         );

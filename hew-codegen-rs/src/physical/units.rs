@@ -255,11 +255,11 @@ impl Division {
     ) -> CodegenResult<Vec<Emitted>> {
         // SAFETY: this query reads how the linked LLVM library was built.
         let threaded = unsafe { inkwell::llvm_sys::core::LLVMIsMultithreaded() } != 0;
-        let workers = if threaded {
-            std::thread::available_parallelism().map_or(1, usize::from)
+        let helpers = hew_sir::Helpers::claim(if threaded {
+            objects.len().saturating_sub(1)
         } else {
-            1
-        };
+            0
+        });
         let next = AtomicUsize::new(0);
         let emitted: Mutex<Vec<(usize, CodegenResult<Emitted>)>> = Mutex::new(Vec::new());
         let work = || {
@@ -276,7 +276,7 @@ impl Division {
             }
         };
         std::thread::scope(|scope| {
-            for _ in 1..workers.min(objects.len()) {
+            for _ in 0..helpers.count() {
                 // This thread works through whatever a refused helper leaves.
                 let _ = std::thread::Builder::new().spawn_scoped(scope, work);
             }

@@ -688,7 +688,7 @@ impl KnownDecl {
 /// Interned handle for one source module, independent of how the module was
 /// reached (root unit, import, alias, dual-import). Index into the owning
 /// [`DefTable`]; meaningless across tables.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ModuleId(u32);
 
 #[derive(Debug, Clone, PartialEq, Eq)]

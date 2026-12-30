@@ -88,7 +88,7 @@ pub(crate) fn push_json_diagnostic(mut diagnostic: JsonDiagnostic) {
 /// Called once at the end of a command's diagnostic phase, only when JSON
 /// output is active.
 pub(crate) fn flush_json_diagnostics() {
-    println!("{}", take_json_diagnostics());
+    hew_compile::outln!("{}", take_json_diagnostics());
 }
 
 /// Take the accumulated JSON diagnostics vector, clearing the accumulator.

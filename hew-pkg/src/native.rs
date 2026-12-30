@@ -450,7 +450,7 @@ fn compile_one(
     }
     // Warnings are build output the package asked for (`-Wall` and friends).
     if !stderr.trim().is_empty() {
-        eprint!("{stderr}");
+        hew_compile::err!("{stderr}");
     }
     if language != SourceLanguage::Assembly {
         std::fs::rename(&depfile_tmp, depfile)
@@ -1355,11 +1355,11 @@ pub(crate) fn build_rust_crate(
     }
     let mut progress = CrateProgress::new(registry.map(|registry| registry.package.as_str()));
     let output = output_showing_progress(&mut command, |line| {
-        eprint!("{}", progress.show(&paths.display_text(line)));
+        hew_compile::err!("{}", progress.show(&paths.display_text(line)));
     })
     .map_err(|e| format!("failed to run cargo: {e}"))?;
     if !output.status.success() {
-        eprint!("{}", progress.held);
+        hew_compile::err!("{}", progress.held);
         return Err(format!(
             "cargo build failed for [native] crate {}",
             crate_dir.display()

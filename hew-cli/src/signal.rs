@@ -2,6 +2,7 @@
 //! default SIGPIPE disposition.
 
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 /// Requests the runner outlives so it can clean up after its program. SIGQUIT
 /// is included: a terminal's Ctrl-\\ must not kill the runner and orphan its
@@ -25,6 +26,11 @@ static QUITS: AtomicUsize = AtomicUsize::new(0);
 /// build in progress) must survive an inner guard's installation (the run of
 /// the program it built), so only the outermost guard starts and ends clean.
 static GUARDS: AtomicUsize = AtomicUsize::new(0);
+/// How many guards handle each of [`RUN_SIGNALS`], and the disposition from
+/// before the first. Builds on several threads hold guards that end in any
+/// order, so only the last one to end may restore it.
+static HANDLED: Mutex<[(usize, Option<libc::sigaction>); RUN_SIGNALS.len()]> =
+    Mutex::new([(0, None); RUN_SIGNALS.len()]);
 
 /// Record a request for the wait loop to take. Child ownership and forwarding
 /// belong to the wait loop, which can safely report errors and reap the child.
@@ -80,10 +86,11 @@ fn clear() {
 }
 
 /// Install before spawning so a termination request cannot orphan a child in
-/// the gap between spawn and handler installation. Restore all previous
-/// dispositions when the owned run has finished, including failed spawns.
+/// the gap between spawn and handler installation. The previous dispositions
+/// return when the last guard ends, including after failed spawns.
 pub(crate) struct RunSignals {
-    previous: Vec<(libc::c_int, libc::sigaction)>,
+    /// Positions in [`RUN_SIGNALS`].
+    handled: Vec<usize>,
 }
 
 impl RunSignals {
@@ -97,29 +104,40 @@ impl RunSignals {
     }
 
     fn install_for(signals: &[libc::c_int]) -> Result<Self, String> {
+        // Declared before the lock, so that a failure releases the lock
+        // before the guard's drop takes it again.
+        let mut guard = Self {
+            handled: Vec::new(),
+        };
+        let mut handled = HANDLED.lock().unwrap_or_else(PoisonError::into_inner);
         if GUARDS.fetch_add(1, Ordering::SeqCst) == 0 {
             clear();
         }
-        let mut guard = Self {
-            previous: Vec::new(),
-        };
-        for &signal in signals {
-            // SAFETY: both actions are valid C structs; the handler performs
-            // only lock-free atomic operations and retains no process handles.
-            unsafe {
-                let mut action: libc::sigaction = std::mem::zeroed();
-                let mut previous: libc::sigaction = std::mem::zeroed();
-                action.sa_sigaction = request_termination as *const () as libc::sighandler_t;
-                libc::sigemptyset(&raw mut action.sa_mask);
-                action.sa_flags = libc::SA_RESTART;
-                if libc::sigaction(signal, &raw const action, &raw mut previous) != 0 {
-                    return Err(format!(
-                        "cannot install run signal handler: {}",
-                        std::io::Error::last_os_error()
-                    ));
-                }
-                guard.previous.push((signal, previous));
+        for (position, &signal) in RUN_SIGNALS.iter().enumerate() {
+            if !signals.contains(&signal) {
+                continue;
             }
+            let (count, previous) = &mut handled[position];
+            if *count == 0 {
+                // SAFETY: both actions are valid C structs; the handler performs
+                // only lock-free atomic operations and retains no process handles.
+                unsafe {
+                    let mut action: libc::sigaction = std::mem::zeroed();
+                    let mut saved: libc::sigaction = std::mem::zeroed();
+                    action.sa_sigaction = request_termination as *const () as libc::sighandler_t;
+                    libc::sigemptyset(&raw mut action.sa_mask);
+                    action.sa_flags = libc::SA_RESTART;
+                    if libc::sigaction(signal, &raw const action, &raw mut saved) != 0 {
+                        return Err(format!(
+                            "cannot install run signal handler: {}",
+                            std::io::Error::last_os_error()
+                        ));
+                    }
+                    *previous = Some(saved);
+                }
+            }
+            *count += 1;
+            guard.handled.push(position);
         }
         Ok(guard)
     }
@@ -167,9 +185,23 @@ pub(crate) fn take_pending() -> Option<libc::c_int> {
 
 impl Drop for RunSignals {
     fn drop(&mut self) {
-        for (signal, previous) in self.previous.iter().rev() {
-            // SAFETY: restore the exact disposition saved during installation.
-            unsafe { libc::sigaction(*signal, previous, std::ptr::null_mut()) };
+        let mut handled = HANDLED.lock().unwrap_or_else(PoisonError::into_inner);
+        for &position in &self.handled {
+            let (count, previous) = &mut handled[position];
+            *count -= 1;
+            if *count > 0 {
+                continue;
+            }
+            if let Some(previous) = previous.take() {
+                // SAFETY: restore the exact disposition saved during installation.
+                unsafe {
+                    libc::sigaction(
+                        RUN_SIGNALS[position],
+                        &raw const previous,
+                        std::ptr::null_mut(),
+                    )
+                };
+            }
         }
         if GUARDS.fetch_sub(1, Ordering::SeqCst) == 1 {
             clear();

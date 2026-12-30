@@ -37,7 +37,7 @@ pub(crate) fn exit_with(failure: &Failure) -> ! {
     if diagnostic_json::json_output_active() {
         diagnostic_json::flush_json_diagnostics();
     }
-    std::process::exit(code)
+    hew_compile::command::exit(code)
 }
 
 /// Report a failure without further help and end the process.

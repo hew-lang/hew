@@ -31,6 +31,7 @@
 
 mod agent;
 mod args;
+mod batch;
 mod clean;
 mod compile;
 mod cost;
@@ -240,7 +241,10 @@ struct JsonDiagnosticFlush;
 
 impl Drop for JsonDiagnosticFlush {
     fn drop(&mut self) {
-        if diagnostic_json::json_output_active() {
+        // A contained command ends by unwinding where its own process would
+        // exit, and what it had to print is printed already.
+        let exiting = hew_compile::command::contained() && std::thread::panicking();
+        if diagnostic_json::json_output_active() && !exiting {
             diagnostic_json::flush_json_diagnostics();
         }
     }
@@ -255,7 +259,7 @@ fn run_with_json_diagnostic_flush(run: impl FnOnce() -> i32) {
         run()
     };
     if code != 0 {
-        std::process::exit(code);
+        hew_compile::command::exit(code);
     }
 }
 
@@ -1298,7 +1302,7 @@ pub(crate) fn intermediate_dir(output: &Path) -> Result<Intermediates, DiagChann
         )
     })?;
     // A build inside a watched directory, as `hew run` makes, goes with it.
-    let armed = (!process::build_interrupts_watched()).then(process::BuildInterrupts::arm);
+    let armed = (!process::interrupt_removes(parent)).then(process::BuildInterrupts::arm);
     let dir = tempfile::Builder::new()
         .prefix(".hew-build-")
         .tempdir_in(parent)
@@ -1601,13 +1605,15 @@ fn cmd_build_run(a: &args::BuildArgs) -> i32 {
         &options,
     ) {
         Ok(prerequisites) => {
-            eprintln!(
+            hew_compile::errln!(
                 "   Built {}",
                 display_relative_to_cwd(&output_path).display()
             );
             if a.debug && !target.is_wasm() {
                 match link::finish_debug_output(&output_path, &target, a.split_debug) {
-                    Ok(lines) => lines.iter().for_each(|line| eprintln!("   {line}")),
+                    Ok(lines) => lines
+                        .iter()
+                        .for_each(|line| hew_compile::errln!("   {line}")),
                     Err(error) => {
                         return failure::report(&error);
                     }
@@ -1677,12 +1683,66 @@ fn cmd_dump_sir(a: &args::CompileArgs, json: bool) -> i32 {
     };
     let dump = hew_sir::dump_lowering(&sir);
     if json {
-        eprint!("{dump}");
+        hew_compile::err!("{dump}");
     } else {
-        print!("{dump}");
+        hew_compile::out!("{dump}");
     }
     report_sir_inspection(&sir);
     0
+}
+
+/// Write the artefacts of `hew tool compile` for one optimization level.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent result of the shared front end"
+)]
+fn emit_and_link(
+    a: &args::CompileArgs,
+    pipeline: &hew_mir::VerifiedPhysicalModule,
+    inputs: &native_link::ProgramInputs,
+    source: (&str, &str),
+    target: &target::TargetSpec,
+    module_name: &str,
+    emit_dir: &Path,
+    opt_level: hew_codegen_rs::OptLevel,
+) -> Result<(), DiagChannel> {
+    let artefacts = emit_module(
+        pipeline,
+        module_name,
+        emit_dir,
+        target.is_wasm_freestanding(),
+        opt_level,
+        a.emit_llvm,
+        Some(source),
+        false,
+    )?;
+
+    if artefacts.native_obj_path.is_some() {
+        // On Windows the linker writes `<stem>.exe` whatever stem it is
+        // given, so the reported path must carry the target's suffix.
+        let bin_path = target.executable_path(emit_dir, module_name);
+        let native = link_program_native(inputs, target, false, opt_level)?;
+        link_native_objects_for_target_with_hew_lib(
+            &artefacts.native_objects(),
+            &bin_path,
+            target,
+            false,
+            &native.libraries(&[]),
+            None,
+            &crate::link::LinkOptions::default(),
+        )?;
+        if a.format != args::OutputFormat::Json {
+            hew_compile::outln!("native: {}", bin_path.display());
+        }
+    }
+    if artefacts.wasm_obj_path.is_some() {
+        let module_path = target.executable_path(emit_dir, module_name);
+        link_wasm_module_for_target(&artefacts, &module_path, target, link::RuntimeLink::Static)?;
+        if a.format != args::OutputFormat::Json {
+            hew_compile::outln!("wasm:   {}", module_path.display());
+        }
+    }
+    Ok(())
 }
 
 /// Body of `hew tool compile`. Returns the process exit code; MUST NOT call
@@ -1712,9 +1772,9 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
     if a.dump_mir.is_some() {
         let dump = format!("{:#?}\n", pipeline.module());
         if json {
-            eprint!("{dump}");
+            hew_compile::err!("{dump}");
         } else {
-            print!("{dump}");
+            hew_compile::out!("{dump}");
         }
         return 0;
     }
@@ -1731,12 +1791,18 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
 
     // The clap `value_parser` constrains `--opt-level` to {"0","2"}; fail closed
     // if that contract ever drifts rather than silently defaulting.
-    let Some(opt_level) = hew_codegen_rs::OptLevel::from_cli_str(&a.opt_level) else {
-        return failure::report(&Failure::new(
-            Kind::Usage,
-            format!("invalid --opt-level `{}` (expected 0 or 2)", a.opt_level),
-        ));
-    };
+    let mut levels = Vec::new();
+    for level in &a.opt_level {
+        let Some(level) = hew_codegen_rs::OptLevel::from_cli_str(level) else {
+            return failure::report(&Failure::new(
+                Kind::Usage,
+                format!("invalid --opt-level `{level}` (expected 0 or 2)"),
+            ));
+        };
+        if !levels.contains(&level) {
+            levels.push(level);
+        }
+    }
 
     if !target.is_wasm() && !target.can_link_with_host_tools() {
         return failure::report(&Failure::new(
@@ -1744,55 +1810,25 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
             target.unsupported_native_link_error(),
         ));
     }
-    let artefacts = match emit_module(
-        &pipeline,
-        module_name,
-        emit_dir,
-        target.is_wasm_freestanding(),
-        opt_level,
-        a.emit_llvm,
-        Some(sources.root()),
-        false,
-    ) {
-        Ok(artefacts) => artefacts,
-        Err(channel) => return channel.exit_code(),
-    };
-
-    if artefacts.native_obj_path.is_some() {
-        // On Windows the linker writes `<stem>.exe` whatever stem it is
-        // given, so the reported path must carry the target's suffix.
-        let bin_path = target.executable_path(emit_dir, module_name);
-        let native = match link_program_native(&inputs, &target, false, opt_level) {
-            Ok(native) => native,
-            Err(channel) => return channel.exit_code(),
+    for level in &levels {
+        let directory = match levels.len() {
+            1 => emit_dir.clone(),
+            _ => emit_dir.join(match level {
+                hew_codegen_rs::OptLevel::O0 => "O0",
+                hew_codegen_rs::OptLevel::O2 => "O2",
+            }),
         };
-        if let Err(channel) = link_native_objects_for_target_with_hew_lib(
-            &artefacts.native_objects(),
-            &bin_path,
+        if let Err(channel) = emit_and_link(
+            a,
+            &pipeline,
+            &inputs,
+            sources.root(),
             &target,
-            false,
-            &native.libraries(&[]),
-            None,
-            &crate::link::LinkOptions::default(),
+            module_name,
+            &directory,
+            *level,
         ) {
             return channel.exit_code();
-        }
-        if !json {
-            println!("native: {}", bin_path.display());
-        }
-    }
-    if artefacts.wasm_obj_path.is_some() {
-        let module_path = target.executable_path(emit_dir, module_name);
-        if let Err(channel) = link_wasm_module_for_target(
-            &artefacts,
-            &module_path,
-            &target,
-            link::RuntimeLink::Static,
-        ) {
-            return channel.exit_code();
-        }
-        if !json {
-            println!("wasm:   {}", module_path.display());
         }
     }
     // Clean compile: exit 0. The guard flushes the (possibly empty) JSON array.
@@ -1825,7 +1861,7 @@ fn report_sir_inspection(sir: &hew_sir::LoweredModule) {
         .iter()
         .filter(|source| matches!(source.status, hew_sir::SirLoweringStatus::NotReached))
         .count();
-    eprintln!(
+    hew_compile::errln!(
         "SIR inspect: verified {lowered} monomorphic HIR body/bodies and registered {templates} generic template(s) across {} HIR function declaration(s); emitted {} concrete SIR body/bodies; {not_reached} declaration(s) the entry never reached",
         sir.statuses.len(),
         sir.module.functions.len()
@@ -2599,7 +2635,7 @@ fn check_sources(
         });
     }
     if worst == 0 && a.format != args::OutputFormat::Json {
-        eprintln!("{label}: OK");
+        hew_compile::errln!("{label}: OK");
     }
     // Clean program (warnings may still be in the array): the guard flushes the
     // collected diagnostics — `[]` when none — and we exit 0.
@@ -2646,7 +2682,7 @@ fn check_source(
         if let Some(membership) = hew_compile::module_membership(source, frontend_options)
             .filter(hew_types::module_registry::ModuleMembership::checks_as_directory_module)
         {
-            eprintln!(
+            hew_compile::errln!(
                 "note: {input} belongs to directory module `{}`; checking the entry and all its peers",
                 membership.module.dotted()
             );
@@ -2709,7 +2745,7 @@ fn check_source(
     });
     if repairable > 0 {
         let fixes = if repairable == 1 { "fix" } else { "fixes" };
-        eprintln!("help: run `hew fix {input}` to apply {repairable} {fixes}");
+        hew_compile::errln!("help: run `hew fix {input}` to apply {repairable} {fixes}");
     }
     if exit_code != 0 {
         return (exit_code, read);

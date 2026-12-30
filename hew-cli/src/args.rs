@@ -192,8 +192,10 @@ pub struct CompileArgs {
     #[arg(long, value_name = "TRIPLE")]
     pub target: Option<String>,
     /// Optimization level: `2` (default) or `0`, which compiles fastest.
-    #[arg(long = "opt-level", value_parser = ["0", "2"], default_value = "2", value_name = "LEVEL")]
-    pub opt_level: String,
+    /// `0,2` checks the program once and writes the artefacts of each level
+    /// into the `O0` and `O2` directories below the emit directory.
+    #[arg(long = "opt-level", value_parser = ["0", "2"], value_delimiter = ',', default_value = "2", value_name = "LEVEL")]
+    pub opt_level: Vec<String>,
     /// Refuse a program that reaches host operations the deterministic driver
     /// cannot schedule, as `hew run --deterministic` does.
     #[arg(long)]
@@ -1433,10 +1435,29 @@ pub enum ToolSubcommand {
     Expand(ExpandArgs),
     /// Inspect compiler stages or emit native and WebAssembly artefacts for a .hew file.
     Compile(CompileArgs),
+    /// Run many `check`, `build` and `tool compile` commands in one process.
+    ///
+    /// Each line of standard input is a JSON request, `{"id": 1, "args":
+    /// ["check", "a.hew"], "timeout_ms": 60000}`, and each gets one JSON line
+    /// on standard output, in the order they finish. `args` is a `hew` command
+    /// line. `id` may be any JSON value and `timeout_ms` may be left out. `cwd`
+    /// names a directory to run the command in, instead of this one. Every
+    /// command has the environment of this one.
+    Batch(BatchArgs),
     /// Compile and run each runnable playground example and verify its stdout
     /// against the checked-in `.expected` file.
     #[command(name = "playground-verify")]
     PlaygroundVerify(PlaygroundVerifyArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct BatchArgs {
+    /// Commands to run at once (default: one for each core).
+    #[arg(long, short = 'j', value_name = "N")]
+    pub jobs: Option<std::num::NonZeroUsize>,
+    /// Run the commands for a parent `hew tool batch`.
+    #[arg(long, hide = true)]
+    pub worker: bool,
 }
 
 #[derive(Debug, Args)]

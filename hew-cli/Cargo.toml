@@ -65,6 +65,9 @@ proptest.workspace = true
 hew-live = { path = "../hew-live" }
 libc.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libmimalloc-sys = { version = "3.7.3", features = ["override"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
   "Win32_Foundation",

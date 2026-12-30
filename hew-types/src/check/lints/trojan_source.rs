@@ -72,7 +72,19 @@ fn emit(
     c: char,
     out: &mut Vec<TypeError>,
 ) {
-    ctx.warn(
+    let code = format!("U+{:04X}", c as u32);
+    let fix = ctx
+        .source
+        .filter(|source| source.get(span.clone()) == Some(c.encode_utf8(&mut [0; 4])))
+        .map(|_| {
+            hew_parser::diagnostic::DiagnosticFix::replace(
+                format!("Spell out {code} in the comment"),
+                span.clone(),
+                &code,
+                hew_parser::diagnostic::Applicability::MachineApplicable,
+            )
+        });
+    ctx.emit(
         levels,
         kind.id,
         span,
@@ -83,6 +95,7 @@ fn emit(
             c as u32
         ),
         kind.suggestion.to_string(),
+        fix,
         out,
     );
 }

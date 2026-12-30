@@ -46,6 +46,7 @@ use crate::ty::{Substitution, Ty};
 use super::types::SpanKey;
 
 mod dead_error_handler;
+pub(super) mod edits;
 mod len_zero_comparison;
 mod monitor_dropped;
 mod must_use;

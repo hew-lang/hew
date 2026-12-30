@@ -9,7 +9,9 @@ export const SLOT_BYTES = 8;
 export const ELEMENT_BYTES = 32;
 export const STRING_BYTES = 128;
 
-type Meter = { chargeAllocation(bytes: number): void };
+type Meter = {
+  chargeAllocation(bytes: number): void;
+};
 let meter: Meter | undefined;
 
 /** Charge the run that is executing. Storage has no run of its own to ask. */

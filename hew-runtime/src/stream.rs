@@ -217,6 +217,12 @@ trait StreamBacking: Send + std::fmt::Debug {
 
     /// Return the next item, or `None` on EOF. Blocks until an item is available.
     fn next(&mut self) -> Option<Item>;
+    /// The next item for a reader whose result is charged to `owner`. A
+    /// backing that chooses its chunk size sizes it by
+    /// [`crate::owned_value_budget::read_limit`].
+    fn next_for(&mut self, _owner: Option<&crate::owned_value_budget::ValueOwner>) -> Option<Item> {
+        self.next()
+    }
     /// Non-blocking item poll. Returns `Some(item)` if one is immediately
     /// available, or `None` if the stream is empty or closed. `layout` is the
     /// receiver's element witness. The default falls back to `next()`
@@ -672,7 +678,11 @@ impl StreamBacking for FileReadStream {
     }
 
     fn next(&mut self) -> Option<Item> {
-        let mut buf = vec![0u8; self.chunk_size];
+        self.next_for(None)
+    }
+
+    fn next_for(&mut self, owner: Option<&crate::owned_value_budget::ValueOwner>) -> Option<Item> {
+        let mut buf = vec![0u8; crate::owned_value_budget::read_limit(owner, self.chunk_size)];
         match self.reader.read(&mut buf) {
             Ok(n) if n > 0 => {
                 buf.truncate(n);

@@ -2096,17 +2096,18 @@ impl<'a> Flow<'a> {
                         state = preserved;
                     }
                     let transfers_fault = match &block.terminator {
+                        // A refused budget charge of a C call's result owns
+                        // a `HeapExceeded` fault, as a runtime call's does.
                         SemTerminator::WireCodec { .. }
                         | SemTerminator::ActorCall { .. }
                         | SemTerminator::Call { .. }
                         | SemTerminator::ValueCall { .. }
                         | SemTerminator::IndirectCall { .. }
-                        | SemTerminator::DynCall { .. } => true,
+                        | SemTerminator::DynCall { .. }
+                        | SemTerminator::ExternCall { .. } => true,
                         SemTerminator::RtCall { family, .. } => family
                             .semantic_contract()
                             .is_some_and(hew_types::RuntimeSemanticContract::propagates_fault),
-                        // A C call has no fault ABI and therefore no unwind edge.
-                        SemTerminator::ExternCall { .. } => false,
                         _ => unreachable!("matched call terminator"),
                     };
                     if transfers_fault {

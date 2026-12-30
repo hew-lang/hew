@@ -7,8 +7,12 @@
 // reports to the counter and then finishes is fixed.
 actor Counter {
     var n: i64 = 0;
-    receive fn bump() { n += 1; }
-    receive fn count() -> i64 { n }
+    receive fn bump() {
+        n += 1;
+    }
+    receive fn count() -> i64 {
+        n
+    }
 }
 
 fn label(counter: Counter, x: i64) -> string {
@@ -17,7 +21,9 @@ fn label(counter: Counter, x: i64) -> string {
     text
 }
 
-fn twice(x: i64) -> i64 { x * 2 }
+fn twice(x: i64) -> i64 {
+    x * 2
+}
 
 fn check(x: i64) -> i64 {
     if x > 0 {
@@ -60,13 +66,13 @@ actor Forker {
             var seen: i64 = 0;
             while seen < rounds {
                 // Pacing only: the loop ends on the count, not on the clock.
-            sleep(1ms);
+                sleep(1ms);
                 seen = match counter.count() {
                     .Ok(n) => n,
                     .Err(_) => rounds,
                 };
             }
-                let big = "x".repeat(6000);
+            let big = "x".repeat(6000);
             let _ = fork check(big.len());
             "the failing child was lost"
         } handle failure {

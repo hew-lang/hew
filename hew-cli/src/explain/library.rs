@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::doc::extract::{extract_docs, DocMethod, DocModule};
+use crate::doc::extract::{DocMethod, DocModule};
 
 /// Where the published reference lives. Each module page is `<base>/<module>`.
 const REFERENCE_URL: &str = "https://docs.hew.sh";
@@ -98,7 +98,7 @@ fn collect_file(file: &Path, std: &Path, entries: &mut Vec<Entry>) {
     };
     let name = crate::doc::derive_module_name_with_root(file, std, "std").replace("::", ".");
     collect_module(
-        &extract_docs(&hew_parser::parse(&source).program, &name),
+        &crate::doc::provided::file_docs(&hew_parser::parse(&source).program, &name, file),
         entries,
     );
 }

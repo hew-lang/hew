@@ -7,6 +7,7 @@ mod config;
 pub mod extract;
 pub mod highlight;
 pub mod markdown;
+pub(crate) mod provided;
 mod render;
 mod template;
 
@@ -286,7 +287,7 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
             }
         }
 
-        let module = extract_docs(&result.program, module_name);
+        let module = provided::file_docs(&result.program, module_name, file_path);
         modules.push(module);
     }
 

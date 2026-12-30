@@ -52,6 +52,7 @@ macro_rules! builtin_named_types {
                 methods: [
                     $(
                         $method_name:literal => {
+                            doc: $doc:literal,
                             signature: $signature:ident,
                             runtime: $runtime:expr
                         }
@@ -93,6 +94,15 @@ macro_rules! builtin_named_types {
         ];
 
         impl BuiltinNamedType {
+            fn method_doc(self, name: &str) -> Option<String> {
+                match self {
+                    $(Self::$variant => match name {
+                        $($method_name => Some($doc.to_owned()),)*
+                        _ => None,
+                    }),*
+                }
+            }
+
             #[must_use]
             pub const fn canonical_name(self) -> &'static str {
                 match self {
@@ -138,18 +148,22 @@ builtin_named_types! {
             // describable element type. Content adapters are ordinary source
             // methods in std.stream.
             "recv" => {
+                doc: "Wait for the next item. Return `.None` at the end of the stream.",
                 signature: ReturnOptionT,
                 runtime: BuiltinMethodRuntime::Fixed("hew_stream_next_layout")
             },
             "try_recv" => {
+                doc: "Read an available item without waiting.",
                 signature: ReturnOptionT,
                 runtime: BuiltinMethodRuntime::Fixed("hew_stream_try_next_layout")
             },
             "close" => {
+                doc: "Close the read end of the stream.",
                 signature: ReturnUnit,
                 runtime: BuiltinMethodRuntime::Fixed("hew_stream_close")
             },
             "take" => {
+                doc: "Limit the stream to the given number of items.",
                 signature: CountToSelf,
                 runtime: BuiltinMethodRuntime::Fixed("hew_stream_take")
             },
@@ -168,22 +182,27 @@ builtin_named_types! {
             // producer handle; `finish` publishes EOF and keeps the handle;
             // `close` finishes and releases it.
             "send" => {
+                doc: "Send an item, waiting for space if the pipe is full.",
                 signature: ValueToSendResult,
                 runtime: BuiltinMethodRuntime::Fixed("hew_stream_send_layout")
             },
             "try_send" => {
+                doc: "Send without waiting. A full or closed pipe returns an error.",
                 signature: ValueToSendResult,
                 runtime: BuiltinMethodRuntime::Fixed("hew_stream_try_send_layout")
             },
             "clone" => {
+                doc: "Create another writer for the same pipe.",
                 signature: CloneSelf,
                 runtime: BuiltinMethodRuntime::Fixed("hew_sink_clone")
             },
             "finish" => {
+                doc: "Signal the end of the stream while retaining the writer.",
                 signature: ReturnUnit,
                 runtime: BuiltinMethodRuntime::Fixed("hew_sink_finish")
             },
             "close" => {
+                doc: "Finish the stream and release this writer.",
                 signature: ReturnUnit,
                 runtime: BuiltinMethodRuntime::Fixed("hew_sink_close")
             },
@@ -396,7 +415,10 @@ pub fn builtin_method_sigs(kind: BuiltinNamedType) -> &'static HashMap<String, F
                         .map(|method| {
                             (
                                 method.name.to_string(),
-                                method.sig_template.instantiate(info.kind),
+                                FnSig {
+                                    doc_comment: info.kind.method_doc(method.name),
+                                    ..method.sig_template.instantiate(info.kind)
+                                },
                             )
                         })
                         .collect(),

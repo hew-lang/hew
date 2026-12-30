@@ -181,7 +181,7 @@ impl Checker {
                 }
             }
             Item::Const(cd) => self.check_const(cd, span),
-            Item::Impl(id) => self.check_impl(id, span),
+            Item::Impl(id) => self.check_impl(id, span, None),
             Item::Trait(td) => {
                 if !crate::ty::is_reserved_type_name(td.name.name.as_str()) {
                     let trait_id = self.lookup_declaration(&self.declaration_identity(td.name));
@@ -3631,7 +3631,12 @@ impl Checker {
         }
     }
 
-    pub(super) fn check_impl(&mut self, id: &ImplDecl, span: &Span) {
+    pub(super) fn check_impl(
+        &mut self,
+        id: &ImplDecl,
+        span: &Span,
+        requested: Option<&std::collections::HashSet<crate::DefId>>,
+    ) {
         if self.source_impl_is_rejected(span) {
             return;
         }
@@ -3693,6 +3698,19 @@ impl Checker {
             let scope_pushed = self.enter_impl_scope(id, span, Some(type_name.as_str()), true);
 
             for method in &id.methods {
+                let declaration = self.impl_method_declaration(method);
+                if let Some(requested) = requested {
+                    if !declaration.is_some_and(|id| requested.contains(&id)) {
+                        continue;
+                    }
+                } else if declaration.is_some_and(|id| self.defs.std_body(id).is_some()) {
+                    // FnSig stores the receiver separately. HIR also needs
+                    // the source type of the implicit Self parameter.
+                    if let Some(receiver) = method.params.first().filter(|p| p.is_receiver) {
+                        self.resolve_type_expr(&receiver.ty);
+                    }
+                    continue;
+                }
                 self.env.push_scope();
                 // Check the body against its own declaration's signature: an
                 // inherent method and trait methods of one name on one type

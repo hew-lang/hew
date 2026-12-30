@@ -68,7 +68,46 @@ fn typecheck_program_with_diagnostics(
     options: &FrontendOptions,
     entry_selection: Option<hew_types::DeclarationOccurrence>,
 ) -> (TypeCheckResult, Vec<FrontendDiagnostic>) {
-    typecheck_program_with_dependency_cache(program, source, input, options, entry_selection, None)
+    typecheck_program_with_dependency_cache(
+        program,
+        source,
+        input,
+        options,
+        entry_selection,
+        DependencyRequest::Program(None),
+    )
+}
+
+// The snapshot owns the bytes used for this request. Never reopen a file
+// to decide whether to defer bodies, or trust prepared syntax in an overlay.
+fn record_disk_sources(
+    checker: &mut hew_types::Checker,
+    program: &Program,
+    sources: &SourceSnapshot,
+) {
+    let Some(graph) = &program.module_graph else {
+        return;
+    };
+    if !sources.documents.uses_filesystem() {
+        return;
+    }
+    for module in graph.modules.values() {
+        let [path] = module.source_paths.as_slice() else {
+            continue;
+        };
+        if sources.documents.get_bytes(path).is_none() {
+            if let Some((text, _)) = sources.modules().get(&module.id.dotted()) {
+                checker.record_disk_source(path, text);
+            }
+        }
+    }
+}
+
+// A std directory is checked through a synthetic importer. It has the
+// same obligation to check every body as a directly checked std file.
+enum DependencyRequest<'a> {
+    Program(Option<&'a mut hew_types::check::DependencyAnalysisCache>),
+    StdDirectory,
 }
 
 fn typecheck_program_with_dependency_cache(
@@ -77,7 +116,7 @@ fn typecheck_program_with_dependency_cache(
     input: &str,
     options: &FrontendOptions,
     entry_selection: Option<hew_types::DeclarationOccurrence>,
-    cache: Option<&mut hew_types::check::DependencyAnalysisCache>,
+    request: DependencyRequest<'_>,
 ) -> (TypeCheckResult, Vec<FrontendDiagnostic>) {
     let std_roots = options.std_roots();
     let module_registry = hew_types::module_registry::ModuleRegistry::new(std_roots.clone());
@@ -140,7 +179,10 @@ fn typecheck_program_with_dependency_cache(
         lint_sources.set_module(module.clone(), Arc::clone(module_source));
     }
     checker.set_lint_sources(lint_sources);
-    let tco = if let Some(cache) = cache {
+    if matches!(request, DependencyRequest::Program(_)) {
+        record_disk_sources(&mut checker, program, &module_source_map);
+    }
+    let tco = if let DependencyRequest::Program(Some(cache)) = request {
         let sources = module_source_map
             .modules()
             .iter()
@@ -364,9 +406,9 @@ fn run_directory_module_frontend(
             entry.display()
         )));
     };
-    if let Some(module) =
-        canonical_direct_stdlib_module_for_source(entry, &options.std_roots(), &options.documents)
-    {
+    let std_module =
+        canonical_direct_stdlib_module_for_source(entry, &options.std_roots(), &options.documents);
+    if let Some(module) = &std_module {
         state.program.items.push((
             Item::Import(ImportDecl {
                 path: hew_parser::ast::Path::from_spellings(
@@ -392,7 +434,12 @@ fn run_directory_module_frontend(
             .items
             .push(file_import(entry_name.to_string()));
     }
-    run_frontend_after_parse(state, &project, &label, options, None)
+    let request = if std_module.is_some() {
+        DependencyRequest::StdDirectory
+    } else {
+        DependencyRequest::Program(None)
+    };
+    run_frontend_after_parse(state, &project, &label, options, None, request)
 }
 
 /// State produced by [`run_file_frontend_to_typecheck`] after loading,
@@ -670,7 +717,10 @@ fn run_admitted_document_frontend(
     roots: RootSelection,
     cache: Option<&mut hew_types::check::DependencyAnalysisCache>,
 ) -> DocumentFrontendState {
-    if roots == RootSelection::Module {
+    // Discovery selects tests by span and ordinal in the expanded source
+    // file. A synthetic importing root would move those declarations out
+    // of the root for VM tests of a package's own library.
+    if roots == RootSelection::Module && options.test_entry_selections.is_empty() {
         if let Some(membership) = module_membership(Path::new(input), options)
             .filter(|m| m.checks_as_directory_module() || m.is_package_root_module())
         {
@@ -733,13 +783,13 @@ fn run_admitted_document_frontend(
     }
 
     let parse_diagnostics = parse_failed.then(|| state.diagnostics.clone());
-    let mut state = run_frontend_after_parse_with_dependency_cache(
+    let mut state = run_frontend_after_parse(
         state,
         &project,
         input,
         options,
         entry_selection,
-        cache,
+        DependencyRequest::Program(cache),
     );
     if let Some(diagnostics) = parse_diagnostics {
         // The checker's facts about the recovered program serve the editor;
@@ -778,29 +828,12 @@ fn repeats_companion(
 /// The frontend stages every host shares once a program exists: import
 /// resolution, the builtins preload, manifest validation and type-checking.
 fn run_frontend_after_parse(
-    state: DocumentFrontendState,
-    project: &ProjectContext,
-    input: &str,
-    options: &FrontendOptions,
-    entry_selection: Option<hew_types::DeclarationOccurrence>,
-) -> DocumentFrontendState {
-    run_frontend_after_parse_with_dependency_cache(
-        state,
-        project,
-        input,
-        options,
-        entry_selection,
-        None,
-    )
-}
-
-fn run_frontend_after_parse_with_dependency_cache(
     mut state: DocumentFrontendState,
     project: &ProjectContext,
     input: &str,
     options: &FrontendOptions,
     entry_selection: Option<hew_types::DeclarationOccurrence>,
-    cache: Option<&mut hew_types::check::DependencyAnalysisCache>,
+    request: DependencyRequest<'_>,
 ) -> DocumentFrontendState {
     if let Err(failure) = require_host_typecheck(options) {
         return state.stop(failure);
@@ -823,7 +856,7 @@ fn run_frontend_after_parse_with_dependency_cache(
         input,
         options,
         entry_selection,
-        cache,
+        request,
     );
     state.diagnostics.extend(type_diagnostics);
     let type_check_failed = type_check_failed(&typecheck_result);
@@ -921,7 +954,14 @@ pub fn run_program_frontend(
         typecheck_result: None,
         stopped: None,
     };
-    run_frontend_after_parse(state, &project, source_label, options, None)
+    run_frontend_after_parse(
+        state,
+        &project,
+        source_label,
+        options,
+        None,
+        DependencyRequest::Program(None),
+    )
 }
 
 /// Parse, resolve imports, and type-check a Hew source file.

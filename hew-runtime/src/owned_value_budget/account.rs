@@ -170,6 +170,14 @@ impl ValueOwner {
         self.ledger().live
     }
 
+    /// The bytes a new allocation may take now, or `None` when unbounded.
+    #[must_use]
+    pub fn headroom(&self) -> Option<u64> {
+        let ledger = self.ledger();
+        super::budget_limit::window_limit(self.0.limit, ledger.cleanup.is_open())
+            .map(|limit| limit.saturating_sub(ledger.live.saturating_add(ledger.reserved)))
+    }
+
     /// Move an exclusive shallow payload charge into its new storage carriers.
     /// Typed descendants retain their existing edges; the total charge never
     /// changes, so a queue pop succeeds even when the account is at its limit.

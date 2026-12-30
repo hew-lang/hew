@@ -1,0 +1,89 @@
+// A handler refills the field a failed method may have emptied. The value the
+// method left there, if any, closes once.
+#[resource]
+type Seat {
+    number: i64;
+}
+
+impl Seat {
+    fn close(consume self) {
+        println(f"close {self.number}");
+    }
+}
+
+fn take(consume s: Seat) {
+    println(f"take {s.number}");
+}
+
+actor Booth {
+    var seat: Seat = Seat { number: 1 };
+    var spare: Seat = Seat { number: 100 };
+
+    fn replace(k: i64) {
+        take(seat);
+        if k == 0 {
+            panic("empty");
+        }
+        seat = Seat { number: 2 };
+        if k == 1 {
+            panic("full");
+        }
+    }
+
+    fn outer(k: i64) {
+        replace(k);
+    }
+
+    // Nothing can fail between the move and the refill, so the field is full
+    // whenever this method fails.
+    fn exchange(k: i64) {
+        let next = Seat { number: 4 };
+        let old = seat;
+        seat = next;
+        take(old);
+        if k == 0 {
+            panic("full");
+        }
+    }
+
+    fn note<T: Display>(value: T) {
+        println(f"note {value}");
+    }
+
+    receive fn refill(k: i64) {
+        scope {
+            outer(k);
+        } handle e {
+            note("refill");
+            println(f"spare {spare.number}");
+            seat = Seat { number: 3 };
+        }
+    }
+
+    receive fn keep(k: i64) {
+        scope {
+            exchange(k);
+        } handle e {
+            println("kept");
+        }
+    }
+
+    receive fn number() -> i64 {
+        seat.number
+    }
+}
+
+fn main() {
+    let booth = spawn Booth;
+    for k in 0..3 {
+        println(booth.refill(k).is_ok());
+        println(booth.number().expect("number"));
+    }
+    for k in 0..2 {
+        println(booth.keep(k).is_ok());
+        println(booth.number().expect("number"));
+    }
+    stop(booth);
+    stopped(booth);
+    println("end");
+}

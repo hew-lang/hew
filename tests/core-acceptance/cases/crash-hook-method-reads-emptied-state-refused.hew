@@ -1,0 +1,54 @@
+// A crash hook may not reach a field another body consumes, directly or
+// through a method that reads it.
+#[resource]
+type Seat {
+    number: i64;
+}
+
+impl Seat {
+    fn close(consume self) {
+        println(f"close {self.number}");
+    }
+}
+
+fn take(consume s: Seat) {
+    println(s.number);
+}
+
+actor Booth {
+    var seat: Seat = Seat { number: 1 };
+    var visits: i64 = 0;
+
+    fn number() -> i64 {
+        seat.number
+    }
+
+    fn describe() -> string {
+        f"seat {number()}"
+    }
+
+    fn count() -> i64 {
+        visits += 1;
+        visits
+    }
+
+    receive fn run(k: i64) {
+        take(seat);
+        if k == 0 {
+            panic("empty");
+        }
+        seat = Seat { number: k };
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        println(count());
+        println(describe());
+        CrashAction.GiveUp
+    }
+}
+
+fn main() {
+    let booth = spawn Booth;
+    println(booth.run(0).is_ok());
+}

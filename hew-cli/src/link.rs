@@ -557,6 +557,8 @@ fn add_debug_info_flags(
         // the PDB beside the executable from any directory and no build path
         // is embedded. `/NOIMPLIB` stops the runtime's exported symbols from
         // leaving a stray import library beside every program.
+        // `/Brepro` writes a hash of the image where the time of the link would
+        // go, so the same program always links to the same file.
         DebugInfoLayout::WindowsPdb => {
             if debug {
                 cmd.arg("-Wl,/DEBUG:FULL");
@@ -567,6 +569,7 @@ fn add_debug_info_flags(
                 }
             }
             cmd.arg("-Wl,/NOIMPLIB");
+            cmd.arg("-Wl,/Brepro");
         }
         // zstd-compressed DWARF is several times smaller on disk and loads
         // faster; the flag needs a linker built with zstd, probed once.

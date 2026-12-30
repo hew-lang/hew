@@ -491,6 +491,11 @@ platform must pass. The suites use the compiler that `ci.yml` uses, optimized
 with its debug assertions and overflow checks kept
 (`.github/ci-compiler.toml`); the dry run's tests use the compiler that ships.
 
+Every WebAssembly acceptance case runs in `ci.yml`, which the qualification
+requires. The other platforms run the cases that read host files and a sample
+of the rest, since a module's behaviour does not depend on the host that built
+it.
+
 Ordinary toolchains carry `hew`, with language-server and Observe entry points at
 `hew lsp` and `hew observe`. Every archive with a shared runtime, so all but
 Windows and musl, also carries `hew-live-host`, the worker that keeps the
@@ -873,7 +878,8 @@ The current [nightly sanitizer workflow](../.github/workflows/nightly-sanitizers
 executes `make asan`, `make tsan` over the runtime's unit and integration
 tests with every feature, the partitions of `make core-safety`, the
 `make test-host-safety` and `make test-extern-bytes-safety` integrations, and
-`make fuzz-smoke`. Every job blocks the nightly result. When that evidence is
+`make fuzz-smoke`. One job builds the compiler and the instrumented runtime for
+the compiled-program suites, which run those files. Every job blocks the nightly result. When that evidence is
 relevant, record the reviewed run's revision and job outcomes; a successful
 run is evidence only for that revision and scope.
 

@@ -234,7 +234,7 @@ jobs:
     with:
       source_sha: ${{ needs.gate-release-checks.outputs.source_sha }}
       runner: ubuntu-24.04-arm
-      nextest_shards: "[1, 2, 3, 4]"
+      nextest_shards: "[1, 2]"
       acceptance_shards: "[0, 1, 2]"
       # The two-process remote-ask tests fail only on hosted arm64 runners
       # (child helper exits 101); they pass natively on arm64 Linux
@@ -270,7 +270,7 @@ jobs:
     with:
       source_sha: ${{ needs.gate-release-checks.outputs.source_sha }}
       runner: macos-15
-      nextest_shards: "[1, 2, 3, 4]"
+      nextest_shards: "[1, 2]"
       acceptance_shards: "[0, 1, 2]"
       # Leak-oracle binaries drive macOS leaks(1) with MallocScribble and
       # need entitlements/wall-time hosted runners cannot give (300s
@@ -302,7 +302,7 @@ jobs:
     with:
       source_sha: ${{ needs.gate-release-checks.outputs.source_sha }}
       runner: windows-2022
-      nextest_shards: "[1, 2, 3, 4, 5, 6]"
+      nextest_shards: "[1, 2, 3, 4]"
       acceptance_shards: "[0, 1, 2, 3, 4]"
 
   gate-windows-debugger:

@@ -197,6 +197,10 @@ The optional `deferrals` dispatch input accepts JSON notes, for example:
 }
 ```
 
+For a final X.Y.0, `scripts/check-release-qualification.py` refuses unless the
+gate's macOS, Windows and FreeBSD jobs all passed; for candidates and patch
+releases it prints their results for this assessment.
+
 Notes are informational and do not change product requirements. Use qualification
 evidence to assess impact; a generic packaging failure does not establish a major
 compiler/runtime regression. Known major build/run regressions still block a
@@ -502,6 +506,11 @@ platform must pass. The suites use the compiler that `ci.yml` uses, optimized
 with its debug assertions and overflow checks kept
 (`.github/ci-compiler.toml`); the dry run's tests use the compiler that ships.
 
+Every WebAssembly acceptance case runs in `ci.yml`, which the qualification
+requires. The other platforms run the cases that read host files and a sample
+of the rest, since a module's behaviour does not depend on the host that built
+it.
+
 Ordinary toolchains carry `hew`, with language-server and Observe entry points at
 `hew lsp` and `hew observe`. Every archive with a shared runtime, so all but
 Windows and musl, also carries `hew-live-host`, the worker that keeps the
@@ -725,8 +734,9 @@ git merge-base --is-ancestor "$release_sha" "origin/$release_base"
    dependencies, an executed ASan step and assembled release assets. For
    Linux x86-64 it requires a complete CI run: a push of that commit with
    every job successful, none skipped, and no Linux row in
-   `tests/expected-failures.tsv`. It prints the secondary platform results
-   for the assessment in step 1. Its last line is `qualified`, or
+   `tests/expected-failures.tsv`. For a final X.Y.0 it also requires
+   every other platform; otherwise it prints their results for the
+   assessment in step 1. Its last line is `qualified`, or
    `not qualified:` and what is missing, whatever the other platforms are
    still running.
 
@@ -887,7 +897,8 @@ The current [nightly sanitizer workflow](../.github/workflows/nightly-sanitizers
 executes `make asan`, `make tsan` over the runtime's unit and integration
 tests with every feature, the partitions of `make core-safety`, the
 `make test-host-safety` and `make test-extern-bytes-safety` integrations, and
-`make fuzz-smoke`. Every job blocks the nightly result. When that evidence is
+`make fuzz-smoke`. One job builds the compiler and the instrumented runtime for
+the compiled-program suites, which run those files. Every job blocks the nightly result. When that evidence is
 relevant, record the reviewed run's revision and job outcomes; a successful
 run is evidence only for that revision and scope.
 

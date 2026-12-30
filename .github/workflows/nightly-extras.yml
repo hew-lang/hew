@@ -37,6 +37,7 @@ jobs:
           tools: nextest@0.9.120
           cache-shared-key: nightly-runtime-unit
       - run: make test-runtime-unit
+      - run: make test-stall-dump
 
   link-race:
     if: >-

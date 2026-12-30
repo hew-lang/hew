@@ -123,14 +123,22 @@ pub fn type_within(checked: &TypeCheckOutput, span: &Range<usize>) -> Option<Ty>
         .map(|(_, ty)| ty.clone())
 }
 
-/// Whether the checker refused generated root-file code that `within` accepts
-/// by the position an error starts at.
-pub fn refuses(diagnostics: &[FrontendDiagnostic], within: impl Fn(usize) -> bool) -> bool {
+/// Whether the checker refused to show a value: an error starting in root-file
+/// code that `generated` accepts, or a missing trait in the author's
+/// `expression`, which is where printing an uncalled function is reported.
+/// If the author wrote that mistake, the next way to show the value repeats it.
+pub fn refuses(
+    diagnostics: &[FrontendDiagnostic],
+    expression: &Range<usize>,
+    generated: impl Fn(usize) -> bool,
+) -> bool {
     diagnostics.iter().any(|diagnostic| {
         matches!(&diagnostic.kind, FrontendDiagnosticKind::Type(error)
             if error.source_module.is_none()
                 && error.severity == hew_types::error::Severity::Error
-                && within(error.span.start))
+                && (generated(error.span.start)
+                    || error.kind == hew_types::error::TypeErrorKind::BoundsNotSatisfied
+                        && expression.contains(&error.span.start)))
     })
 }
 

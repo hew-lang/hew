@@ -279,8 +279,8 @@ fn bool_strings_are_immortal_and_stable() {
 #[test]
 fn single_ascii_strings_are_immortal_and_stable() {
     use super::{
-        string_append_str, string_from_ascii_byte, string_from_str_nonnull, string_is_immortal,
-        string_join, string_try_from_str,
+        string_append_str, string_from_str_nonnull, string_is_immortal, string_join, string_shared,
+        string_try_from_str,
     };
 
     // SAFETY: static immortal handles outlive every retain, release, and read.
@@ -288,7 +288,7 @@ fn single_ascii_strings_are_immortal_and_stable() {
         for byte in 0u8..128 {
             let text = [byte];
             let s = core::str::from_utf8(&text).unwrap();
-            let direct = string_from_ascii_byte(byte);
+            let direct = string_shared(&[byte]).unwrap();
             let from_str = string_from_str(s);
             let from_nonnull = string_from_str_nonnull(s);
             let from_try = string_try_from_str(s).unwrap();

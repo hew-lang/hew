@@ -152,19 +152,17 @@ static IMMORTAL_ASCII: [StaticAsciiString<1>; 128] = {
     table
 };
 
-/// Return an immortal managed string handle for one ASCII byte (`0x00..=0x7F`).
+/// The shared handle for text of one ASCII character, or `None` for other text.
 ///
-/// Retain, release, and budget accounting treat the returned handle as a
-/// zero-cost static literal; any append copies it into a counted allocation.
-///
-/// # Panics
-///
-/// Panics if `byte` is not ASCII (`byte >= 0x80`).
+/// It owns no heap storage, so a caller that charges a budget for new text
+/// must not charge for this.
 #[inline]
 #[must_use]
-pub const fn string_from_ascii_byte(byte: u8) -> *mut HewString {
-    assert!(byte.is_ascii(), "string_from_ascii_byte requires ASCII");
-    IMMORTAL_ASCII[byte as usize].as_ptr()
+pub const fn string_shared(text: &[u8]) -> Option<*mut HewString> {
+    match text {
+        [byte] if byte.is_ascii() => Some(IMMORTAL_ASCII[*byte as usize].as_ptr()),
+        _ => None,
+    }
 }
 
 /// Return an immortal managed string handle for `"true"` or `"false"`.
@@ -323,8 +321,8 @@ unsafe fn string_alloc_nonnull(source: *const u8, len: usize) -> *mut HewString 
     }
     // SAFETY: the caller supplies valid UTF-8 readable for its complete length.
     let bytes = unsafe { slice::from_raw_parts(source, len) };
-    if len == 1 && bytes[0].is_ascii() {
-        return string_from_ascii_byte(bytes[0]);
+    if let Some(shared) = string_shared(bytes) {
+        return shared;
     }
     let scalar_len = count_utf8_scalars(bytes);
     // SAFETY: one valid UTF-8 piece with its exact scalar count.
@@ -462,14 +460,13 @@ pub unsafe fn string_join(parts: &[*const HewString], sep: *const HewString) -> 
     if total_bytes == 0 {
         return core::ptr::null_mut();
     }
-    if total_bytes == 1 && total_scalars == 1 {
-        // SAFETY: all part handles are live managed strings per contract.
-        let byte = parts
+    if total_bytes == 1 {
+        let shared = parts
             .iter()
-            .find_map(|&part| unsafe { string_as_bytes(part) }.first().copied())
-            .or_else(|| sep_bytes.first().copied())
-            .unwrap_or_else(|| std::process::abort());
-        return string_from_ascii_byte(byte);
+            // SAFETY: all part handles are live managed strings per contract.
+            .find_map(|&part| string_shared(unsafe { string_as_bytes(part) }))
+            .or_else(|| string_shared(sep_bytes));
+        return shared.unwrap_or_else(|| std::process::abort());
     }
 
     let indexed = total_scalars != total_bytes;
@@ -544,8 +541,8 @@ pub fn string_try_from_str(value: &str) -> Option<*mut HewString> {
         return Some(core::ptr::null_mut());
     }
     let len = value.len();
-    if len == 1 && value.as_bytes()[0].is_ascii() {
-        return Some(string_from_ascii_byte(value.as_bytes()[0]));
+    if let Some(shared) = string_shared(value.as_bytes()) {
+        return Some(shared);
     }
     let scalar_len = count_utf8_scalars(value.as_bytes());
     let indexed = scalar_len != len;

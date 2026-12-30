@@ -784,13 +784,19 @@ pub unsafe extern "C" fn hew_string_get(s: *const HewString, idx: i64) -> i32 {
     unsafe { string_scalar_at(s, idx) }.map_or(-1, |ch| ch as i32)
 }
 
+/// Whether an append leaves the receiver as it is, or replaces an empty one
+/// with a shared handle. Neither copies text into new storage.
+fn appends_nothing_owned(value: *const HewString, added: &[u8]) -> bool {
+    added.is_empty() || (value.is_null() && hew_cabi::string::string_shared(added).is_some())
+}
+
 /// Record UTF-8 bytes copied by appending `added` bytes to `value`, including
 /// the existing prefix whenever storage must grow or detach.
 ///
 /// # Safety
 /// `value` must be null or a live managed string handle.
 unsafe fn record_string_append_copy(value: *const HewString, added: &[u8]) {
-    if added.is_empty() || (value.is_null() && added.len() == 1 && added[0].is_ascii()) {
+    if appends_nothing_owned(value, added) {
         return;
     }
     if crate::observe::observe_hot_tier_enabled() {
@@ -850,7 +856,7 @@ unsafe fn prepare_string_append(
     let Some(owner) = current_owner() else {
         return Ok(None);
     };
-    if added.is_empty() || (value.is_null() && added.len() == 1 && added[0].is_ascii()) {
+    if appends_nothing_owned(value, added) {
         return Ok(None);
     }
     // SAFETY: the checked caller retains its immutable input until reservation.

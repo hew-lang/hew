@@ -994,6 +994,9 @@ pub unsafe extern "C" fn hew_fault_take_message(fault: *mut HewFault) -> *mut He
     if text.is_empty() {
         return std::ptr::null_mut();
     }
+    if let Some(shared) = hew_cabi::string::string_shared(text.as_bytes()) {
+        return shared;
+    }
     let reservation = if let Some(owner) = crate::owned_value_budget::current_owner() {
         let Ok(reservation) = owner.reserve_new(text.len() as u64) else {
             return std::ptr::null_mut();
@@ -1953,6 +1956,14 @@ mod tests {
             // SAFETY: this consumes another fresh unique fault owner.
             let refused = unsafe { hew_fault_take_message(panic_fault("more")) };
             assert!(refused.is_null());
+            assert_eq!(owner.live_bytes(), 4);
+            // One ASCII character is shared text: it fits a full account.
+            // SAFETY: this consumes another fresh unique fault owner.
+            let shared = unsafe { hew_fault_take_message(panic_fault("x")) };
+            // SAFETY: the returned owner remains live during this borrow.
+            assert_eq!(unsafe { string_as_str(shared) }, "x");
+            // SAFETY: the shared handle carries no account edge.
+            unsafe { crate::string::hew_string_drop_managed(shared) };
             assert_eq!(owner.live_bytes(), 4);
             // SAFETY: the returned string owns the committed account edge.
             unsafe { crate::string::hew_string_drop_managed(accepted) };

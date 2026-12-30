@@ -134,7 +134,7 @@ impl Tree {
         let orders = Orders {
             tree: Arc::clone(self),
             commands,
-            _closed: closed,
+            closed,
         };
         (answer, orders)
     }
@@ -270,14 +270,14 @@ pub(crate) struct Orders {
     tree: Arc<Tree>,
     commands: Vec<Command>,
     /// Each actor whose admission closed stays until its end is requested.
-    _closed: Vec<ActorPin>,
+    closed: Vec<ActorPin>,
 }
 
 impl Orders {
     /// Carry out what `later` left to do after this.
     pub(super) fn append(&mut self, later: Self) {
         self.commands.extend(later.commands);
-        self._closed.extend(later._closed);
+        self.closed.extend(later.closed);
     }
 
     pub(crate) fn carry_out(self) {

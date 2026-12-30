@@ -255,7 +255,7 @@ pub(super) fn turn(sup: &HewSupervisor) -> bool {
             return false;
         };
         sup.builder.state.lock_or_recover().current = None;
-        finish(sup, active, built);
+        finish(sup, *active, built);
     }
 }
 
@@ -316,19 +316,23 @@ fn begin(sup: &HewSupervisor) -> Begun {
 
 fn finish(
     sup: &HewSupervisor,
-    active: Box<Active>,
+    active: Active,
     built: Result<HewLocalPidId, *mut crate::fault::HewFault>,
 ) {
-    let (recovery, role) = active.wanted;
+    let Active {
+        wanted: (recovery, role),
+        berth,
+        invocation,
+        _replay: replay,
+    } = active;
     match built {
         Ok(token) => {
-            let orders =
-                declaration::install(sup, active.berth.clone(), token, |occupant| Event::Built {
-                    recovery,
-                    role,
-                    occupant: Some(occupant),
-                });
-            active.invocation.release_member();
+            let orders = declaration::install(sup, berth, token, |occupant| Event::Built {
+                recovery,
+                role,
+                occupant: Some(occupant),
+            });
+            invocation.release_member();
             orders.carry_out();
         }
         Err(fault) => {
@@ -348,6 +352,7 @@ fn finish(
             });
         }
     }
+    drop(replay);
 }
 
 impl HewSupervisor {

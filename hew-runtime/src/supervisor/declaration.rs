@@ -455,10 +455,6 @@ pub(crate) fn nested_child_token(
     unused_unsafe,
     reason = "test-owned raw supervisors often group several unsafe operations"
 )]
-#[expect(
-    clippy::undocumented_unsafe_blocks,
-    reason = "supervisor unit tests — safety invariants are documented per-test in comments"
-)]
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::sync::atomic::AtomicUsize;

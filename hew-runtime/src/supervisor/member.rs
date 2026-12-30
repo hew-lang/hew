@@ -434,19 +434,15 @@ impl HewMemberStart {
         // could hold it.
         let invocation = self.invocation.take().expect("constructor acquired");
         invocation.release_member();
-        Some(match published {
-            Ok(orders) => {
-                orders.carry_out();
-                Outcome::Started
-            }
-            Err(()) => {
-                self.discard(sup, token);
-                if cancelled {
-                    Outcome::Cancelled
-                } else {
-                    self.stopped_during_init(&sup.roster.lock_or_recover())
-                }
-            }
+        if let Ok(orders) = published {
+            orders.carry_out();
+            return Some(Outcome::Started);
+        }
+        self.discard(sup, token);
+        Some(if cancelled {
+            Outcome::Cancelled
+        } else {
+            self.stopped_during_init(&sup.roster.lock_or_recover())
         })
     }
 

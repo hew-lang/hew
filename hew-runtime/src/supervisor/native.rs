@@ -277,6 +277,13 @@ pub struct HewSupervisorConstruction {
 }
 
 impl HewSupervisorConstruction {
+    /// Fail with `code`, unless a fault says why already.
+    fn fail(&mut self, code: i32) {
+        if self.fault.is_null() {
+            self.fault = crate::fault::hew_fault_new(code);
+        }
+    }
+
     /// Begin a validated singleton or initial member. Empty sets have no
     /// construction entry and therefore require no adapter.
     unsafe fn begin_next(&mut self) {
@@ -583,10 +590,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_poll(
                     invocation.release_member();
                     orders.carry_out();
                     if cancelled || sup.cancelled.load(Ordering::Acquire) {
-                        if op.fault.is_null() {
-                            op.fault =
-                                crate::fault::hew_fault_new(crate::fault::HEW_FAULT_CANCELLED);
-                        }
+                        op.fail(crate::fault::HEW_FAULT_CANCELLED);
                         break;
                     }
                     op.next += 1;
@@ -612,15 +616,11 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_poll(
             }
             local_handles::hew_actor_handle_release(token);
         }
-        if op.fault.is_null() {
-            op.fault = crate::fault::hew_fault_new(
-                if (*op.supervisor).cancelled.load(Ordering::Acquire) {
-                    crate::fault::HEW_FAULT_CANCELLED
-                } else {
-                    crate::internal::types::HewError::ErrOom as i32
-                },
-            );
-        }
+        op.fail(if (*op.supervisor).cancelled.load(Ordering::Acquire) {
+            crate::fault::HEW_FAULT_CANCELLED
+        } else {
+            crate::internal::types::HewError::ErrOom as i32
+        });
         op.rollback();
         op.final_state = op
             .rollback

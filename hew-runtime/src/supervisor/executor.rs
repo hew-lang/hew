@@ -68,7 +68,7 @@ pub(super) fn drain() -> bool {
     let mut any = false;
     while let Some((tree, step)) = QUEUE.with_borrow_mut(|queue| queue.steps.pop_front()) {
         match step {
-            Step::Command(command) => execute(&tree, command),
+            Step::Command(command) => execute(&tree, &command),
             Step::Changed => tree.changed(),
         }
         any = true;
@@ -107,8 +107,8 @@ fn trace(supervisor: *mut HewSupervisor, span: i32, value: i32) {
     crate::tracing::record_supervisor_event(super::supervisor_actor_id(supervisor), span, value);
 }
 
-fn execute(tree: &Arc<Tree>, command: Command) {
-    match command {
+fn execute(tree: &Arc<Tree>, command: &Command) {
+    match *command {
         Command::EndActor { actor, request, .. } => end_actor(actor, request),
         Command::DiscardActor { actor } => end_actor(actor, Request::Stop),
         Command::EndNode {

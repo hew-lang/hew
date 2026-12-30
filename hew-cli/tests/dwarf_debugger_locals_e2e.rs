@@ -1666,7 +1666,8 @@ fn hew_debug_attaches_and_stops_at_a_failure() {
 volatile int proceed = 0;
 __attribute__((noinline)) void hew_fault_raise(void) { __asm__ volatile(""); }
 int main(void) {
-    if (prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) != 0) return 2;
+    /* Fails on a kernel without Yama, where attaching needs no permission. */
+    prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY);
     puts("ready"); fflush(stdout);
     while (!proceed) sched_yield();
     hew_fault_raise();

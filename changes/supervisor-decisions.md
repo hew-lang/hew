@@ -20,7 +20,8 @@
   that came after the start, or reached a nested supervisor, waited for ever.
 - `stop` and `terminate` of a child below a supervisor that is being replaced
   reach the child that the new supervisor starts, and `stopped` waits for that
-  child. The request was lost, and `stopped` answered for the old child.
+  child. The request was lost, and `stopped` answered for the old child. The same
+  holds for a request that already waited when the replacement began.
 - A restart is refused only when one intensity window holds it and too many
   others. One that began before earlier restarts were charged could be refused
   although no window held them all.
@@ -37,3 +38,5 @@
   children rebuilt as they stop.
 - A program that is stuck behind a stop always reports its stall. The report
   could be missed when another call used the supervisor at that moment.
+- A nested supervisor that its `stop:` bound cuts ends as `Terminated`, as an
+  actor does. `stopped` and a monitor read `Stopped`.

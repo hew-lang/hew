@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-children-slow-init-unheld"
+intent = "While one set member's init waits, a start in another set, a start in the same set and a crashed declared sibling's restart all complete; the slow member is published once its init returns."
+source = "cases/supervisor-children-slow-init-unheld.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+
+[case.expected]
+stdout = "other set: 1\nsame set: m=1\ncrashed sibling restarted: 1\nslow member started\nm=2\n"
+exit = 0

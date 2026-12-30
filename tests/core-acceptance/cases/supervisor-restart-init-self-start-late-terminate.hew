@@ -1,0 +1,110 @@
+// A nested supervisor's replacement init starts a member of that
+// supervisor directly, and the start waits to join its set behind the
+// restart. A terminate of the root, after a stop of it or alone, or of the
+// nested supervisor itself, then cancels the init, which never sees the
+// start's answer; the crash stays unrecovered.
+import std.stream;
+
+actor Job {
+    receive fn hi() -> i64 { 1 }
+}
+
+actor Helper {
+    let entered: Sink<i64>;
+    let release: Stream<i64>;
+    var office: Option<Office> = Option.None;
+    receive fn attach(o: Office) {
+        office = Option.Some(o);
+    }
+    receive fn office_for_hire() -> Option<Office> {
+        match office {
+            .Some(o) => {
+                entered.send(1).expect("announce");
+                let _ = release.recv();
+                Option.Some(o)
+            }
+            .None => Option.None,
+        }
+    }
+}
+
+actor Boss {
+    init(hr: Helper) {
+        if let .Some(o) = hr.office_for_hire().expect("office") {
+            match spawn o.jobs {} {
+                .Ok(_) => println("self-start: started"),
+                .Err(.Stopping(_)) => println("self-start: stopping"),
+                .Err(_) => println("self-start: other"),
+            }
+        }
+    }
+    receive fn hi() -> i64 { 2 }
+    receive fn boom() { panic("boss"); }
+}
+
+supervisor Office(helper: Helper) {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child boss: Boss { hr: helper };
+    children jobs: Job;
+}
+
+supervisor Root(helper: Helper) {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child office: Office { helper: helper };
+}
+
+supervisor Holder(helper: Helper) {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child office: Office { helper: helper } restart: temporary;
+}
+
+// Once the start waits: a terminate of the root, after a stop of it when
+// `stop_first`.
+fn late_root(stop_first: bool) {
+    let (entered, hiring): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (go, release): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let helper = spawn Helper { entered, release };
+    let root = spawn Root { helper };
+    helper.attach(root.office).expect("attach");
+    let _ = root.office.boss.boom();
+    hiring.recv().expect("the replacement's init is hiring");
+    go.send(1).expect("release the hire");
+    // On the VM and the driver's fifo schedule the clock moves once no work
+    // is ready, so the start waits before the sleep ends.
+    sleep(20ms);
+    if stop_first {
+        stop(root);
+    }
+    terminate(root);
+    stopped(root);
+}
+
+// Once the start waits: a terminate of the nested supervisor itself.
+fn late_nested() {
+    let (entered, hiring): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (go, release): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let helper = spawn Helper { entered, release };
+    let holder = spawn Holder { helper };
+    let office = holder.office;
+    helper.attach(office).expect("attach");
+    let _ = office.boss.boom();
+    hiring.recv().expect("the replacement's init is hiring");
+    go.send(1).expect("release the hire");
+    // On the VM and the driver's fifo schedule the clock moves once no work
+    // is ready, so the start waits before the sleep ends.
+    sleep(20ms);
+    terminate(office);
+    stopped(office);
+}
+
+fn main() {
+    late_root(false);
+    println("a late terminate ended the root");
+    late_root(true);
+    println("a late stop and terminate ended the root");
+    late_nested();
+    println("a late terminate ended the nested supervisor");
+}

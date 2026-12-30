@@ -89,8 +89,16 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             let mut frame =
                 coro::begin(ctx, target_data, &module.llvm, &builder, value, execution)?;
             if let Some((emitter, function_debug, _)) = &debug {
-                builder
-                    .set_current_debug_location(emitter.unattributed_location(ctx, function_debug));
+                let unattributed = emitter.unattributed_location(ctx, function_debug);
+                builder.set_current_debug_location(unattributed);
+                // Every suspension leaves through these blocks. Under the first
+                // statement's line, stepping past a `yield` would go back there.
+                for block in value
+                    .get_basic_block_iter()
+                    .skip_while(|block| *block != frame.finish)
+                {
+                    debug::relocate(block, unattributed);
+                }
             }
             frame.completion_state = state;
             if callable.is_authored_close {
@@ -417,7 +425,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             // Blocks are emitted in id order, not execution order, so a block
             // opens on its own first source point rather than inheriting the
             // line of whichever block was emitted before it.
-            self.enter_block(block)?;
+            let leading_binding = self.enter_block(block);
             if let Some(counter) = self
                 .module
                 .coverage
@@ -446,6 +454,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 self.locate(block.id, index);
                 self.emit_op(operation)?;
                 self.debug_changes(block.id, index);
+                if leading_binding == Some(index) {
+                    self.open_first_line(block);
+                }
             }
             self.locate_terminator(block);
             self.emit_terminator(block, plan.calls.contains_key(&block.id))?;
@@ -455,9 +466,58 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
 
     /// Open a block at the earliest source point anything in it names, or at
     /// line 0 when it names none: such a block is cleanup or fault plumbing.
-    fn enter_block(&self, block: &PhysicalBlock) -> CodegenResult<()> {
+    ///
+    /// A block that follows a call or a suspension can begin by storing the
+    /// result in its local. The store names no source point, and under the next
+    /// statement's line a breakpoint there would stop before the local holds its
+    /// value. It runs on line 0; the returned operation is the last such store,
+    /// after which [`Self::open_first_line`] begins the statement.
+    fn enter_block(&self, block: &PhysicalBlock) -> Option<usize> {
+        let (emitter, function_debug, attribution) = self.debug.as_ref()?;
+        let leading_binding = if block.id == self.function.entry {
+            None
+        } else {
+            attribution
+                .changes
+                .range((block.id, 0)..=(block.id, u32::MAX))
+                .take_while(|((_, index), _)| {
+                    attribution
+                        .sites
+                        .range((block.id, 0)..=(block.id, *index))
+                        .next()
+                        .is_none()
+                })
+                .filter(|(_, change)| !change.bound.is_empty())
+                .last()
+                .map(|((_, index), _)| *index as usize)
+        };
+        if leading_binding.is_some() {
+            self.builder.set_current_debug_location(
+                emitter.unattributed_location(self.ctx, function_debug),
+            );
+        } else {
+            self.open_first_line(block);
+        }
+        // Unoptimized value ranges follow the order blocks are laid out, not
+        // the order they run, so each block states which locals hold a value
+        // on entry. A debugger then never carries one block's reading into
+        // another.
+        if let Some(insertion) = self.builder.get_insert_block() {
+            let held = attribution.available.get(&block.id).cloned();
+            emitter.restate_locals(
+                self.ctx,
+                function_debug,
+                held.unwrap_or_default(),
+                insertion,
+            );
+        }
+        leading_binding
+    }
+
+    /// Point the builder at the earliest source point a block names.
+    fn open_first_line(&self, block: &PhysicalBlock) {
         let Some((emitter, function_debug, attribution)) = &self.debug else {
-            return Ok(());
+            return;
         };
         let first = attribution
             .sites
@@ -477,20 +537,6 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             |site| emitter.location(self.ctx, function_debug, site),
         );
         self.builder.set_current_debug_location(location);
-        // Unoptimized value ranges follow the order blocks are laid out, not
-        // the order they run, so each block states which locals hold a value
-        // on entry. A debugger then never carries one block's reading into
-        // another.
-        if let Some(insertion) = self.builder.get_insert_block() {
-            let held = attribution.available.get(&block.id).cloned();
-            emitter.restate_locals(
-                self.ctx,
-                function_debug,
-                held.unwrap_or_default(),
-                insertion,
-            );
-        }
-        Ok(())
     }
 
     /// Point the builder at the source this operation lowered from. An

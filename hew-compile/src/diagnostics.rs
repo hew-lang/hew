@@ -546,9 +546,10 @@ impl SourceSnapshot {
 
     pub(crate) fn source(&self, origin: &str) -> Option<(Arc<str>, String)> {
         self.modules.get(origin).cloned().or_else(|| {
+            let path = Path::new(origin);
             self.documents
-                .admitted_diagnostic_text(Path::new(origin))
-                .map(|source| (source, display_path(Path::new(origin))))
+                .admitted_diagnostic_text(path)
+                .map(|source| (source, display_path(self.documents.diagnostic_path(path))))
         })
     }
 }
@@ -617,7 +618,11 @@ pub(crate) fn build_module_source_map(
         .unwrap_or_else(|_| Arc::from(root_source));
     let mut snapshot = SourceSnapshot {
         root_source,
-        root_filename: root_filename.to_string(),
+        // A fence that imports its own module needs a distinct root for
+        // resolution. Its source locations still belong to the document.
+        root_filename: documents
+            .standalone_origin(Path::new(root_filename))
+            .map_or_else(|| root_filename.to_string(), display_path),
         modules: HashMap::new(),
         documents: documents.clone(),
     };

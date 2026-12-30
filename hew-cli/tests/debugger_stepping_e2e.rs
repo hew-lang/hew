@@ -39,16 +39,29 @@ fn apply(f: fn(i64) -> i64, n: i64) -> i64 {
     f(n)
 }
 
+gen fn tens(limit: i64) -> i64 {
+    var i: i64 = 0;
+    while i < limit {
+        let shown = i * 10;
+        yield shown;
+        i += 1;
+    }
+}
+
 fn main() {
     let ledger = spawn Ledger;
-    let _ = ledger.record("tea", 3);
-    let _ = ledger.record("milk", 4);
+    let first = ledger.record("tea", 3);
+    let second = ledger.record("milk", 4);
     let base = 100;
     let shift = |n: i64| -> i64 {
         let moved = n + base;
         moved
     };
     println(apply(shift, 5));
+    println(f"{first:?} {second:?}");
+    for ten in tens(2) {
+        println(ten);
+    }
 }
 "#;
 
@@ -171,6 +184,35 @@ fn a_handler_shows_its_actor_fields() {
         .map(|(_, value)| value)
         .collect();
     assert_eq!(totals, ["3", "7"], "{transcript}");
+}
+
+/// Stepping on from a `yield` leaves the generator. It must not pass through
+/// one of the generator's earlier lines on the way.
+#[test]
+fn stepping_past_a_yield_leaves_the_generator() {
+    let transcript = session("yield shown;", &["WHERE", "NEXT", "WHERE"]);
+    assert_eq!(
+        lines_reported(&transcript),
+        [line_of("yield shown;")],
+        "{transcript}"
+    );
+}
+
+/// Each result is stored after its call has suspended `main`, so the store
+/// opens a block of its own.
+#[test]
+fn a_local_holds_its_value_on_the_next_line() {
+    for (stop, local) in [("let second =", "first"), ("let base =", "second")] {
+        let transcript = session(stop, &["LOCALS"]);
+        let shown = transcript
+            .lines()
+            .find(|line| line.contains(&format!("{local} = ")))
+            .unwrap_or_else(|| panic!("no `{local}` at `{stop}`:\n{transcript}"));
+        assert!(
+            !shown.contains("optimized out") && !shown.contains("not available"),
+            "`{local}` has no value at `{stop}`:\n{transcript}"
+        );
+    }
 }
 
 #[test]

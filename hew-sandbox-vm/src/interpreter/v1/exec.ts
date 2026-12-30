@@ -7291,7 +7291,7 @@ class ExecutorV1 {
     );
   }
 
-  /// Bytecode has real function identities but no file/line table. Capture
+  /// Capture
   /// up to the native snapshot's 48 physical activations at the origin, before
   /// unwind replaces them. The VM always captures available frames; it has no
   /// environment-variable trace policy. Repeated frames retain their count.
@@ -12989,6 +12989,9 @@ class ExecutorV1 {
 
   private haltWithFault(fault: Fault): never {
     this.captureFault(this.current, fault);
+    const site = (fault.primary ?? fault).site;
+    if (site !== undefined)
+      this.options.onFaultSite?.(this.pkg.source_sites![site]!);
     const status = fault.kind === "panic" ? "panic" : "trap";
     // Native writes the failure line to stderr before it exits; so does this.
     this.reportFault(fault);

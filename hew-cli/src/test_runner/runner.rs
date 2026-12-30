@@ -252,7 +252,6 @@ pub struct TestRunOptions<'a> {
     pub opt_level: hew_codegen_rs::OptLevel,
     pub cases: u32,
     pub coverage: Option<&'a super::coverage::Coverage>,
-    pub filter: Option<&'a str>,
     pub include_ignored: bool,
     pub compile_paths: Option<&'a TestCompilePaths>,
     pub engine: crate::args::TestEngine,
@@ -282,6 +281,17 @@ pub enum TestEvent {
 fn emit(options: &TestRunOptions<'_>, event: TestEvent) {
     if let Some(sink) = options.on_event {
         sink(event);
+    }
+}
+
+/// A selector in a reproduction command is one shell argument, even for a
+/// path containing spaces or a documentation identity containing parentheses.
+fn replay_selector(test: &TestCase) -> String {
+    let quoted = shell_word(&super::test_selector(test));
+    if test.doc.is_some() {
+        format!("--doc {quoted}")
+    } else {
+        quoted
     }
 }
 
@@ -412,15 +422,11 @@ fn executions(test: &TestCase, options: &TestRunOptions<'_>) -> Vec<Execution> {
 
 /// Run a set of test cases.
 ///
-/// Each selected file is compiled once. Every test then runs in its own child
+/// Each selected module is compiled once. Every test then runs in its own child
 /// process using the same binary and an ordinal-selected entry.
 #[must_use]
 pub fn run_tests(tests: &[TestCase], options: TestRunOptions<'_>) -> TestSummary {
-    if options.jobs <= 1 {
-        return run_tests_serial(tests, &options);
-    }
-
-    run_tests_parallel(tests, &options)
+    run_tasks(tests, &options)
 }
 
 fn skip_reason(test: &TestCase, engine: crate::args::TestEngine) -> String {
@@ -450,152 +456,64 @@ fn reported_test_names(tests: &[&TestCase]) -> Vec<String> {
         .collect()
 }
 
-fn run_tests_serial(tests: &[TestCase], options: &TestRunOptions<'_>) -> TestSummary {
-    let mut results = Vec::new();
-    let mut compile_failures = Vec::new();
-
-    // Group tests by file for efficiency while preserving discovery order.
-    let mut by_file: Vec<(&str, Vec<&TestCase>)> = Vec::new();
-    for test in tests {
-        if let Some(pat) = options.filter {
-            if !super::test_identity(test, options.root).contains(pat) {
-                continue;
-            }
-        }
-        if let Some((_, grouped_tests)) = by_file
-            .iter_mut()
-            .find(|(file, _)| *file == test.file.as_str())
-        {
-            grouped_tests.push(test);
-        } else {
-            by_file.push((test.file.as_str(), vec![test]));
-        }
-    }
-
-    for (_, file_tests) in by_file {
-        let selected: Vec<_> = file_tests
-            .iter()
-            .copied()
-            .filter(|test| {
-                (!test.ignored || options.include_ignored)
-                    && !(options.engine == crate::args::TestEngine::Vm
-                        && test.clock == TestClock::RealTime)
-            })
-            .collect();
-        let compilation = if selected.is_empty() {
-            None
-        } else {
-            let start = std::time::Instant::now();
-            match compile_test(&selected, options) {
-                Ok(artifact) => {
-                    emit(
-                        options,
-                        TestEvent::FileCompiled {
-                            file: reported_file(selected[0]),
-                            tests: reported_test_names(&selected),
-                            diagnostics: None,
-                        },
-                    );
-                    Some(artifact)
-                }
-                Err(message) => {
-                    emit(
-                        options,
-                        TestEvent::FileCompiled {
-                            file: reported_file(selected[0]),
-                            tests: reported_test_names(&selected),
-                            diagnostics: Some(message.clone()),
-                        },
-                    );
-                    compile_failures.push(FileCompileFailure {
-                        file: reported_file(selected[0]),
-                        tests: reported_test_names(&selected),
-                        message,
-                        duration: start.elapsed(),
-                    });
-                    None
-                }
-            }
-        };
-        for test in file_tests {
-            if (test.ignored && !options.include_ignored)
-                || (options.engine == crate::args::TestEngine::Vm
-                    && test.clock == TestClock::RealTime)
-            {
-                let result = TestResult {
-                    test: test.clone(),
-                    outcome: TestOutcome::Ignored(skip_reason(test, options.engine)),
-                    output: String::new(),
-                    duration: Duration::ZERO,
-                    report: None,
-                };
-                emit(options, TestEvent::TestStarted(Box::new(test.clone())));
-                emit(options, TestEvent::TestFinished(Box::new(result.clone())));
-                results.push(result);
-                continue;
-            }
-            if let Some(artifact) = compilation.as_ref() {
-                let ordinal = selected
-                    .iter()
-                    .position(|candidate| std::ptr::eq(*candidate, test))
-                    .expect("selected test has a dispatcher ordinal");
-                emit(options, TestEvent::TestStarted(Box::new(test.clone())));
-                let result = run_compiled_test(test, ordinal, artifact, options);
-                emit(options, TestEvent::TestFinished(Box::new(result.clone())));
-                results.push(result);
-            }
+fn compile_task(
+    selected: &[&TestCase],
+    options: &TestRunOptions<'_>,
+    failures: &Mutex<Vec<FileCompileFailure>>,
+) -> Option<CompiledTestArtifact> {
+    selected.first()?;
+    let start = std::time::Instant::now();
+    let result = compile_test(selected, options);
+    // Compilation is shared, but events and rerun selectors belong to the
+    // files in which the tests were discovered.
+    for group in selected.chunk_by(|left, right| left.file == right.file) {
+        let file = reported_file(group[0]);
+        let tests = reported_test_names(group);
+        emit(
+            options,
+            TestEvent::FileCompiled {
+                file: file.clone(),
+                tests: tests.clone(),
+                diagnostics: result.as_ref().err().cloned(),
+            },
+        );
+        if let Err(message) = &result {
+            failures
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(FileCompileFailure {
+                    file,
+                    tests,
+                    message: message.clone(),
+                    duration: start.elapsed(),
+                });
         }
     }
-    summarize(results, compile_failures, options)
+    result.ok()
 }
 
-struct TestTask {
-    tests: Vec<(usize, TestCase)>,
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "parallel scheduling, stable result placement, and serial-test exclusion form one cohesive execution policy"
-)]
-fn run_tests_parallel(tests: &[TestCase], options: &TestRunOptions<'_>) -> TestSummary {
-    let mut by_file: Vec<(&str, Vec<&TestCase>)> = Vec::new();
-    for test in tests {
-        if options
-            .filter
-            .is_some_and(|pattern| !super::test_identity(test, options.root).contains(pattern))
-        {
-            continue;
-        }
-        if let Some((_, grouped_tests)) = by_file
-            .iter_mut()
-            .find(|(file, _)| *file == test.file.as_str())
-        {
-            grouped_tests.push(test);
-        } else {
-            by_file.push((test.file.as_str(), vec![test]));
-        }
+fn run_tasks(tests: &[TestCase], options: &TestRunOptions<'_>) -> TestSummary {
+    let mut indices = std::collections::HashMap::new();
+    let mut tasks = Vec::<Vec<(usize, &TestCase)>>::new();
+    for (index, test) in tests.iter().enumerate() {
+        let root = test
+            .module_entry
+            .as_deref()
+            .unwrap_or_else(|| Path::new(&test.file));
+        let task = indices
+            .entry((root, test.doc.as_ref().map(|doc| &doc.selector)))
+            .or_insert_with(|| {
+                tasks.push(Vec::new());
+                tasks.len() - 1
+            });
+        tasks[*task].push((index, test));
     }
-
-    let result_count = by_file.iter().map(|(_, tests)| tests.len()).sum();
-    let result_slots: Vec<Option<TestResult>> =
-        std::iter::repeat_with(|| None).take(result_count).collect();
-    let mut tasks = Vec::new();
-    let mut result_index = 0;
-
-    for (_, file_tests) in by_file {
-        let mut file_task = Vec::new();
-        for test in file_tests {
-            file_task.push((result_index, test.clone()));
-            result_index += 1;
-        }
-        tasks.push(TestTask { tests: file_task });
-    }
-
+    let result_slots = vec![None; tests.len()];
     let next_task = AtomicUsize::new(0);
     let result_slots = Mutex::new(result_slots);
     let compile_failures = Mutex::new(Vec::new());
     let serial_gate = Mutex::new(());
-    let worker_count = options.jobs.min(tasks.len().max(1));
+    let worker_count = options.jobs.max(1).min(tasks.len());
 
     std::thread::scope(|scope| {
         for worker_index in 0..worker_count {
@@ -607,58 +525,20 @@ fn run_tests_parallel(tests: &[TestCase], options: &TestRunOptions<'_>) -> TestS
                     let Some(task) = tasks.get(task_index) else {
                         break;
                     };
-                    let selected: Vec<_> = task
-                        .tests
-                        .iter()
-                        .map(|(_, test)| test)
-                        .filter(|test| {
-                            (!test.ignored || options.include_ignored)
-                                && !(options.engine == crate::args::TestEngine::Vm
-                                    && test.clock == TestClock::RealTime)
-                        })
-                        .collect();
-                    let start = std::time::Instant::now();
-                    let artifact = if selected.is_empty() {
-                        None
-                    } else {
-                        match compile_test(&selected, options) {
-                            Ok(artifact) => {
-                                emit(
-                                    options,
-                                    TestEvent::FileCompiled {
-                                        file: reported_file(selected[0]),
-                                        tests: reported_test_names(&selected),
-                                        diagnostics: None,
-                                    },
-                                );
-                                Some(artifact)
-                            }
-                            Err(message) => {
-                                emit(
-                                    options,
-                                    TestEvent::FileCompiled {
-                                        file: reported_file(selected[0]),
-                                        tests: reported_test_names(&selected),
-                                        diagnostics: Some(message.clone()),
-                                    },
-                                );
-                                compile_failures
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .push(FileCompileFailure {
-                                        file: reported_file(selected[0]),
-                                        tests: reported_test_names(&selected),
-                                        message,
-                                        duration: start.elapsed(),
-                                    });
-                                None
-                            }
-                        }
-                    };
-                    for (result_index, test) in &task.tests {
-                        let skipped = (test.ignored && !options.include_ignored)
+                    let skipped = |test: &TestCase| {
+                        (test.ignored && !options.include_ignored)
                             || (options.engine == crate::args::TestEngine::Vm
-                                && test.clock == TestClock::RealTime);
+                                && test.clock == TestClock::RealTime)
+                    };
+                    let selected: Vec<_> = task
+                        .iter()
+                        .map(|&(_, test)| test)
+                        .filter(|test| !skipped(test))
+                        .collect();
+                    let artifact = compile_task(&selected, options, &compile_failures);
+                    let mut ordinal = 0;
+                    for &(result_index, test) in task {
+                        let skipped = skipped(test);
                         if !skipped && artifact.is_none() {
                             continue;
                         }
@@ -671,36 +551,25 @@ fn run_tests_parallel(tests: &[TestCase], options: &TestRunOptions<'_>) -> TestS
                                 duration: Duration::ZERO,
                                 report: None,
                             }
-                        } else if test.serial {
-                            let ordinal = selected
-                                .iter()
-                                .position(|candidate| std::ptr::eq(*candidate, test))
-                                .expect("selected test has a dispatcher ordinal");
-                            let _serial_guard = serial_gate
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            run_compiled_test(
-                                test,
-                                ordinal,
-                                artifact.as_ref().expect("compiled test"),
-                                options,
-                            )
                         } else {
-                            let ordinal = selected
-                                .iter()
-                                .position(|candidate| std::ptr::eq(*candidate, test))
-                                .expect("selected test has a dispatcher ordinal");
-                            run_compiled_test(
+                            let _guard = test.serial.then(|| {
+                                serial_gate
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            });
+                            let result = run_compiled_test(
                                 test,
                                 ordinal,
                                 artifact.as_ref().expect("compiled test"),
                                 options,
-                            )
+                            );
+                            ordinal += 1;
+                            result
                         };
                         emit(options, TestEvent::TestFinished(Box::new(result.clone())));
                         result_slots
                             .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)[*result_index] =
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)[result_index] =
                             Some(result);
                     }
                 })
@@ -782,9 +651,6 @@ fn compile_test(
     if let Some(error) = test.doc.as_ref().and_then(|doc| doc.parse_error.as_ref()) {
         return Err(error.clone());
     }
-    if tests.iter().any(|candidate| candidate.file != test.file) {
-        return Err("selected test entries span multiple source files".into());
-    }
     if options.engine == crate::args::TestEngine::Vm {
         let artifact = super::vm::compile_test(tests, options.coverage.is_some())?;
         if let (Some(collector), Some(map)) = (options.coverage, artifact.coverage()) {
@@ -807,6 +673,11 @@ fn compile_test(
         .target
         .executable_path(emit_dir.path(), binary_name);
     let compile_options = crate::compile::CompileOptions {
+        documents: test
+            .doc
+            .as_ref()
+            .map(|doc| doc.documents.clone())
+            .unwrap_or_default(),
         project_dir: test.doc.as_ref().map(|doc| doc.project_dir.clone()),
         opt_level: Some(options.opt_level),
         coverage_map: options
@@ -1053,9 +924,8 @@ fn run_compiled_test(
                     crate::args::TestEngine::Native => "native",
                     crate::args::TestEngine::Vm => "vm",
                 };
-                let _ = write!(failure.message, "\nminimal counterexample: {values:?}\nproperty seed: {seed:#x}\nreproduce: hew test {}{} --engine {engine} --seed {seed:#x} --cases {} --schedule {} --schedules {} --step-budget {} --timeout {}ms{}",
-                    if test.doc.is_some() { "--doc " } else { "" },
-                    shell_word(&super::test_selector(test)), options.cases,
+                let _ = write!(failure.message, "\nminimal counterexample: {values:?}\nproperty seed: {seed:#x}\nreproduce: hew test {} --engine {engine} --seed {seed:#x} --cases {} --schedule {} --schedules {} --step-budget {} --timeout {}ms{}",
+                    replay_selector(test), options.cases,
                     options.schedules.schedule.as_str(), options.schedules.explore,
                     options.step_budget, options.timeout.as_millis(),
                     if options.include_ignored { " --include-ignored" } else { "" });
@@ -1220,22 +1090,15 @@ fn run_compiled_test_input(
             }
             if property.is_some() {
                 let _ = write!(message, "\nschedule {}, seed {seed:#x}", schedule.as_str());
-            } else if test.doc.is_some() {
-                let _ = write!(
-                    message,
-                    "\nschedule {}, seed {seed:#x}\nreproduce: hew test --doc {} --schedule {} --seed {seed:#x}",
-                    schedule.as_str(),
-                    shell_word(&super::test_selector(test)),
-                    schedule.as_str(),
-                );
             } else {
+                let engine = match options.engine {
+                    crate::args::TestEngine::Native => "native",
+                    crate::args::TestEngine::Vm => "vm",
+                };
                 let _ = write!(
                     message,
-                    "\nschedule {}, seed {seed:#x}\nreproduce: hew test {} --filter {} --schedule {} --seed {seed:#x}",
-                    schedule.as_str(),
-                    shell_word(&test.file),
-                    shell_word(&test.name),
-                    schedule.as_str(),
+                    "\nschedule {}, seed {seed:#x}\nreproduce: hew test {} --engine {engine} --schedule {} --seed {seed:#x}",
+                    schedule.as_str(), replay_selector(test), schedule.as_str(),
                 );
             }
             message
@@ -1660,7 +1523,6 @@ mod tests {
                 coverage: None,
                 cases: 100,
                 opt_level: hew_codegen_rs::OptLevel::O0,
-                filter: None,
                 include_ignored: false,
                 compile_paths: Some(cargo_test_compile_paths()),
                 engine: crate::args::TestEngine::Native,
@@ -1689,7 +1551,6 @@ mod tests {
                 coverage: None,
                 cases: 100,
                 opt_level: hew_codegen_rs::OptLevel::O0,
-                filter: None,
                 include_ignored: false,
                 compile_paths: Some(cargo_test_compile_paths()),
                 engine: crate::args::TestEngine::Native,
@@ -1728,7 +1589,6 @@ mod tests {
                 coverage: None,
                 cases: 100,
                 opt_level,
-                filter: None,
                 include_ignored: false,
                 compile_paths: Some(cargo_test_compile_paths()),
                 engine: crate::args::TestEngine::Native,
@@ -2116,6 +1976,7 @@ fn held_open() {
             TestCase {
                 name: "alpha".into(),
                 file: "alpha_test.hew".into(),
+                module_entry: None,
                 occurrence: hew_types::DeclarationOccurrence::new(
                     None,
                     &(0..0),
@@ -2134,6 +1995,7 @@ fn held_open() {
             TestCase {
                 name: "beta".into(),
                 file: "nested/beta_test.hew".into(),
+                module_entry: None,
                 occurrence: hew_types::DeclarationOccurrence::new(
                     None,
                     &(0..0),
@@ -2152,6 +2014,7 @@ fn held_open() {
             TestCase {
                 name: "gamma".into(),
                 file: "tests/gamma.hew".into(),
+                module_entry: None,
                 occurrence: hew_types::DeclarationOccurrence::new(
                     None,
                     &(0..0),
@@ -2183,7 +2046,6 @@ fn held_open() {
                 coverage: None,
                 cases: 100,
                 opt_level: hew_codegen_rs::OptLevel::O0,
-                filter: None,
                 include_ignored: false,
                 compile_paths: Some(&unused_paths),
                 engine: crate::args::TestEngine::Native,

@@ -73,7 +73,7 @@ pub struct DeclarationOccurrence {
     module: Option<ModuleId>,
     item_start: usize,
     item_end: usize,
-    synthetic_item_ordinal: u32,
+    item_discriminator: u32,
     kind: DeclarationKind,
     ordinal: u32,
 }
@@ -110,7 +110,7 @@ impl DeclarationOccurrence {
             module,
             item_start: item_span.start,
             item_end: item_span.end,
-            synthetic_item_ordinal: if item_span.is_empty() {
+            item_discriminator: if item_span.is_empty() {
                 u32::try_from(synthetic_item_ordinal)
                     .expect("more than u32::MAX synthetic source declarations in one module")
             } else {
@@ -119,6 +119,20 @@ impl DeclarationOccurrence {
             kind,
             ordinal: u32::try_from(ordinal)
                 .expect("more than u32::MAX same-kind child declarations in one item"),
+        }
+    }
+
+    /// A selection in an expanded module, before the checker interns its files.
+    /// File-relative spans can coincide across peers. Keep the item index until
+    /// the checker replaces it with the defining file's identity.
+    ///
+    /// # Panics
+    /// Panics if the module has more than `u32::MAX` items.
+    #[must_use]
+    pub fn test_item(span: &std::ops::Range<usize>, index: usize) -> Self {
+        Self {
+            item_discriminator: u32::try_from(index).expect("too many module items"),
+            ..Self::new(None, span, DeclarationKind::Function, 0)
         }
     }
 

@@ -1524,9 +1524,6 @@ pub fn lower_program(
                 let source_module = mod_id.dotted();
                 // Keep source attribution under the checker's full module owner.
                 ctx.current_module_name = Some(source_module.clone());
-                let diag_start = ctx.diagnostics.len();
-                let item_start = items.len();
-                let lambda_actor_start = ctx.pending_lambda_actors.len();
                 let imported_private_closure = collect_imported_private_fn_closure(
                     &ctx,
                     module,
@@ -1576,6 +1573,9 @@ pub fn lower_program(
                     ctx.current_module_idx = span_indices
                         .item_index(mod_id, item_idx)
                         .unwrap_or(module_idx);
+                    let diag_start = ctx.diagnostics.len();
+                    let item_start = items.len();
+                    let lambda_actor_start = ctx.pending_lambda_actors.len();
                     match item {
                         Item::Function(func) if func.visibility.is_pub() => {
                             if item_is_duplicated_in_distinct_leaf_module(
@@ -1796,21 +1796,28 @@ pub fn lower_program(
                         | Item::TypeAlias(_)
                         | Item::Machine(_) => {}
                     }
+                    // The namespace is shared, but diagnostics, faults and
+                    // coverage index the file that supplied this item.
+                    let peer = (ctx.current_module_idx != module_idx)
+                        .then(|| span_indices.file_path(ctx.current_module_idx))
+                        .flatten()
+                        .map(|path| path.display().to_string());
+                    let origin = peer.as_deref().unwrap_or(&source_module);
+                    ctx.tag_diagnostics_since(diag_start, origin);
+                    record_source_modules_for_items(
+                        &items[item_start..],
+                        origin,
+                        &mut diagnostic_source_modules,
+                    );
+                    diagnostic_source_modules.extend(
+                        ctx.pending_lambda_actors[lambda_actor_start..]
+                            .iter()
+                            .map(|actor| (actor.id, origin.to_string())),
+                    );
                 }
                 // Restore the const scope after lowering this module's bodies.
                 ctx.imported_module_consts = prev_module_consts;
                 ctx.imported_actor_rewrites = prev_actor_rewrites;
-                ctx.tag_diagnostics_since(diag_start, &source_module);
-                record_source_modules_for_items(
-                    &items[item_start..],
-                    &source_module,
-                    &mut diagnostic_source_modules,
-                );
-                diagnostic_source_modules.extend(
-                    ctx.pending_lambda_actors[lambda_actor_start..]
-                        .iter()
-                        .map(|actor| (actor.id, source_module.clone())),
-                );
             }
         }
         // Restore to 0 so any subsequent root-level expression lowering (e.g.

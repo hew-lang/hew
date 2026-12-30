@@ -178,6 +178,60 @@ extern "C" void hewLLVMReferToHomedLocals(LLVMModuleRef module) {
   }
 }
 
+// A reload that instruction selection adds has no location, so it continues
+// the line before it unless it opens a block. Give code that belongs to no line
+// a block of its own where it would otherwise join a source line:
+//
+// - A coroutine's ramp returns once its first segment suspends. Its return
+//   starts with such a reload, and a debugger stepping out of the segment would
+//   stop on the ramp's first statement again.
+// - CodeView has no line 0. LLVM gives the instructions at the head of a block
+//   that have none the block's first real line, so a breakpoint there would
+//   stop before the stores that say where the locals are. A block with no line
+//   at all adds nothing to the line table.
+extern "C" void hewLLVMSeparateUnattributedCode(LLVMModuleRef module) {
+  auto *ir = reinterpret_cast<Module *>(module);
+  if (!ir->getNamedMetadata("llvm.dbg.cu"))
+    return;
+  const bool codeview = ir->getModuleFlag("CodeView");
+  auto lined = [](const Instruction &instruction) {
+    return instruction.getDebugLoc() && instruction.getDebugLoc().getLine();
+  };
+  for (auto &function : *ir) {
+    if (function.isDeclaration() || !function.getSubprogram())
+      continue;
+    SmallVector<Instruction *, 16> starts;
+    for (auto &block : function) {
+      auto *end = block.getTerminator();
+      if (isa<ReturnInst>(end) && !lined(*end))
+        if (auto *call = dyn_cast_or_null<CallInst>(end->getPrevNode()))
+          if (lined(*call))
+            starts.push_back(end);
+      if (!codeview || block.isEntryBlock())
+        continue;
+      bool stores = false;
+      for (auto &instruction : block) {
+        if (isa<PHINode>(instruction))
+          continue;
+        if (lined(instruction)) {
+          if (stores)
+            starts.push_back(&instruction);
+          break;
+        }
+        stores |= isa<StoreInst>(instruction);
+      }
+    }
+    for (auto *start : starts) {
+      auto *head = start->getParent();
+      head->splitBasicBlock(start);
+      head->getTerminator()->setDebugLoc(
+          DILocation::get(ir->getContext(), 0, 0,
+                          start->getDebugLoc() ? start->getDebugLoc().getScope()
+                                               : function.getSubprogram()));
+    }
+  }
+}
+
 // Emission appends the helper blocks of an operation after every block the body
 // already has, so one statement's code lies in several places. Each place opens
 // the line again for a debugger, which then stops on it once per place while

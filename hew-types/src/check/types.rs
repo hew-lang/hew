@@ -4509,6 +4509,10 @@ pub struct Checker {
     /// Conformance answers for types without inference variables, by receiver
     /// and bound. A type can repeat a member many times.
     pub(super) conformance: HashMap<(Ty, TraitRef), ConformanceAnswer>,
+    /// Closed types that have value equality or hashing. Proving one copies
+    /// every declaration, and each call on a map or set asks again. Kept once
+    /// every impl is registered, because an impl can change an answer.
+    pub(super) proven_capabilities: std::sync::Mutex<HashSet<(ResolvedTy, crate::ValueCapability)>>,
     /// How many proofs have answered with a provisional default, for a cycle
     /// or the query budget. An answer computed while this changed is not kept.
     pub(super) provisional_trait_proofs: usize,
@@ -5422,6 +5426,7 @@ impl Checker {
             trait_method_selections: None,
             active_trait_proofs: Vec::new(),
             conformance: HashMap::new(),
+            proven_capabilities: std::sync::Mutex::default(),
             provisional_trait_proofs: 0,
             trait_proof_limit_reached: false,
             assumed_facts: None,

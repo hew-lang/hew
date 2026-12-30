@@ -3413,6 +3413,7 @@ impl Checker {
             trait_method_selections: None,
             active_trait_proofs: self.active_trait_proofs.clone(),
             conformance: self.conformance.clone(),
+            proven_capabilities: std::sync::Mutex::default(),
             provisional_trait_proofs: 0,
             trait_proof_limit_reached: self.trait_proof_limit_reached,
             assumed_facts: None,

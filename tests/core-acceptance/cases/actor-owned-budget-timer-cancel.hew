@@ -1,0 +1,68 @@
+// A bounded actor arms one-shot timers whose messages carry fresh strings of
+// alternating length, then cancels them, holds them in a field and re-arms,
+// or lets them fire. Each pending message is charged to the actor once and
+// refunded once, so a small budget never runs out.
+import std.stream;
+
+#[max_heap(16384)]
+actor Debounce {
+    let rings: Sink<i64>;
+    var pending: Option<Timer> = .None;
+    var delivered: i64 = 0;
+
+    receive fn arm_cancel(n: i64) -> i64 {
+        let timer = mailbox(self, after: 1h).flush(f"{n}");
+        timer.cancel();
+        n
+    }
+
+    receive fn rearm(n: i64) -> i64 {
+        if let .Some(timer) = pending {
+            timer.cancel();
+        }
+        pending = .Some(mailbox(self, after: 1h).flush(f"{n}"));
+        n
+    }
+
+    receive fn arm_fire(n: i64) -> i64 {
+        let _ = mailbox(self, after: 0ms).ring(f"{n}");
+        n
+    }
+
+    receive fn flush(text: string) {
+        delivered += text.len();
+    }
+
+    receive fn ring(text: string) {
+        rings.send(text.len()).expect("ring");
+    }
+
+    receive fn delivered() -> i64 {
+        delivered
+    }
+}
+
+fn width(n: i64) -> i64 {
+    if n % 2 == 0 { 9 } else { 10 + n }
+}
+
+fn main() {
+    let (done, rings): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("rings");
+    let d = spawn Debounce { rings: done };
+    var total = 0;
+    for round in 0..4000 {
+        total += d.arm_cancel(width(round)).expect("arm and cancel");
+    }
+    for round in 0..4000 {
+        total += d.rearm(width(round)).expect("re-arm");
+    }
+    for round in 0..500 {
+        let n = width(round);
+        total += d.arm_fire(n).expect("arm to fire");
+        assert(rings.recv().expect("fired") == f"{n}".len());
+    }
+    assert(d.delivered().expect("delivered") == 0);
+    println(total);
+    stop(d);
+    stopped(d);
+}

@@ -1,0 +1,15 @@
+[[case]]
+id = "actor-owned-budget-pad-once"
+intent = "A 64 KiB bounded actor pads a string to 60000 scalars in one write, as repeat does, and traps alone on a result past its budget, on every engine."
+source = "cases/actor-owned-budget-pad-once.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "wasi", "vm"]
+workers = [1, 4, 8]
+timeout_seconds = 60
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "left 40000: 40000\nright 40000: 40000\nleft 60000: 60000\nright 60000: 60000\nleft 70000: trapped HeapExceeded\nright 70000: trapped HeapExceeded\n00x|abcd\n"
+exit = 1

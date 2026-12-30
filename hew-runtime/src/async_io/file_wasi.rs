@@ -28,8 +28,9 @@ pub(crate) unsafe fn start_stream_read(
         HewAsyncIo::pending(waker, Some(super::content::ReadOwnership::new(owner)))
     });
     let deadline = operation.cap;
+    let owner = operation.read_owner();
     // SAFETY: no other reader can advance the stream during this host call.
-    let result = unsafe { crate::stream::native::read_content(stream, deadline) };
+    let result = unsafe { crate::stream::native::read_content(stream, deadline, owner.as_ref()) };
     operation.complete(result.map(IoValue::StreamItem));
     Arc::into_raw(operation)
 }

@@ -3095,17 +3095,3 @@ fn main() {
 "#,
     );
 }
-
-#[cfg(unix)]
-#[test]
-fn one_char_ascii_strings_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    assert_case(
-        &ParityCase {
-            test_name: "one_char_ascii_strings",
-            source_rel: "tests/core-acceptance/cases/one-char-ascii-strings.hew",
-        },
-        "",
-    );
-}

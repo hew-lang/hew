@@ -2,6 +2,8 @@
 
 - In gdb, `hew-break NAME` breaks on a Hew function, method or handler and on
   every form of a generic one.
+- In gdb, `hew-actor ID` shows the stack of an actor that waits, and
+  `hew-actor ID COMMAND` runs a gdb command there.
 
 ### Changed
 

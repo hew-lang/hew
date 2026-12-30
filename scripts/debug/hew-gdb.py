@@ -11,6 +11,7 @@ Or automatically via `hew debug <file.hew>`.
 
 import json
 import re
+import struct
 
 import gdb  # type: ignore[import-untyped]
 import gdb.FrameDecorator  # type: ignore[import-untyped]
@@ -341,17 +342,86 @@ def table(rows):
         print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
 
 
-def live_actors():
-    """The runtime's own list of actors. Reading it runs code in the program."""
+def ask_runtime(call):
+    """The result of a runtime accessor, which runs in the stopped program."""
     try:
-        text = gdb.parse_and_eval(
-            "((unsigned char *(*)(void)) &hew_debug_dump_actors)()"
-        )
+        return gdb.parse_and_eval(call)
     except gdb.error as error:
-        raise gdb.GdbError(f"cannot read the actors: {error}")
+        raise gdb.GdbError(f"cannot ask the runtime: {error}")
+
+
+def live_actors():
+    """The runtime's own list of actors."""
+    text = ask_runtime("((unsigned char *(*)(void)) &hew_debug_dump_actors)()")
     if not int(text):
-        raise gdb.GdbError("cannot read the actors: the runtime is listing them")
+        raise gdb.GdbError("the runtime is already listing its actors")
     return json.loads(text.string("utf-8"))
+
+
+def actor_name(identity):
+    return f"{identity.get('actor_type') or 'actor'} {identity['actor_id']}"
+
+
+# What `hew_fiber_switch` leaves at a parked stack pointer, in 8-byte words.
+PARKED_REGISTERS = {
+    "x86-64": (["r15", "r14", "r13", "r12", "rbx", "rbp", "pc"], 1, "sp", 8),
+    "aarch64": ([f"x{number}" for number in range(19, 30)] + ["pc"], 0, "sp", 20),
+}
+
+
+def parked_registers(stack):
+    """The registers of the turn whose parked stack is at `stack`."""
+    architecture = gdb.newest_frame().architecture().name()
+    for family, (names, first, pointer, words) in PARKED_REGISTERS.items():
+        if family in architecture:
+            break
+    else:
+        raise gdb.GdbError(f"parked turns can't be read on {architecture}")
+    memory = gdb.selected_inferior().read_memory(stack, words * 8)
+    saved = struct.unpack(f"<{words}Q", bytes(memory))
+    registers = dict(zip(names, saved[first:]))
+    registers[pointer] = stack + words * 8
+    return registers
+
+
+class HewActorCommand(gdb.Command):
+    """Run a command where a waiting actor is parked, as `thread apply` does.
+
+    Usage: hew-actor ID [COMMAND]
+
+    ID is the actor's in `hew-actors`. COMMAND is `bt` when left out.
+    """
+
+    def __init__(self):
+        super().__init__("hew-actor", gdb.COMMAND_STACK, gdb.COMPLETE_COMMAND)
+
+    def invoke(self, arg, from_tty):
+        actor, _, command = arg.strip().partition(" ")
+        if not actor.isdigit():
+            raise gdb.GdbError("usage: hew-actor ID [COMMAND]")
+        stack = int(
+            ask_runtime(
+                "((unsigned long long (*)(unsigned long long))"
+                f" &hew_debug_parked_stack)({actor})"
+            )
+        )
+        if not stack:
+            raise gdb.GdbError(f"actor {actor} has no parked turn")
+        selected = gdb.selected_frame()
+        gdb.newest_frame().select()
+        parked = parked_registers(stack)
+        current = {
+            name: int(gdb.parse_and_eval(f"(long long) ${name}")) for name in parked
+        }
+        try:
+            for name, value in parked.items():
+                gdb.execute(f"set ${name} = {value}")
+            gdb.execute(command or "bt")
+        finally:
+            for name, value in current.items():
+                gdb.execute(f"set ${name} = {value}")
+            if selected.is_valid():
+                selected.select()
 
 
 class HewActorsCommand(gdb.Command):
@@ -369,7 +439,7 @@ class HewActorsCommand(gdb.Command):
             activity = actor.get("activity") or {}
             capacity = actor.get("mailbox", {}).get("capacity")
             depth = actor.get("mbox_depth", "0")
-            waits = [str(wait) for wait in activity.get("waiting_for") or []]
+            waits = map(actor_name, activity.get("waiting_for") or [])
             rows.append(
                 (
                     actor["id"],
@@ -476,7 +546,8 @@ if "hew" not in gdb.frame_filters:
     gdb.events.stop.connect(show_failing_line)
     HewFrameFilter()
     HewActorsCommand()
+    HewActorCommand()
     HewBreakCommand()
     HewBreakReceiveCommand()
     HewBacktraceCommand()
-    print("Hew: hew-actors, hew-break, hew-break-receive, hew-bt")
+    print("Hew: hew-actors, hew-actor, hew-break, hew-break-receive, hew-bt")

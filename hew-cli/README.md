@@ -401,6 +401,7 @@ line that failed, and adds these commands:
 | `hew-break NAME`                    | Break on a function, method or handler, and every generic form     |
 | `hew-break-receive ACTOR [HANDLER]` | Break on one of an actor's functions, or on all of them            |
 | `hew-actors`                        | List the actors: state, handler, what each waits on, mailbox depth |
+| `hew-actor ID [COMMAND]`            | Show a waiting actor's stack, or run a gdb command there           |
 | `hew-bt`                            | Show the Hew frames of the current stack with their variables      |
 
 ## Profiling and observability

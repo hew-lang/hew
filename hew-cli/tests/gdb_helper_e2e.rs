@@ -70,17 +70,53 @@ fn main() {
 }
 "#;
 
-/// What gdb prints for `commands`, run over the program with the helper loaded.
+const WAITING: &str = r#"actor Slow {
+    receive fn work(name: string) -> i64 {
+        sleep(1h);
+        name.len()
+    }
+}
+
+actor Front {
+    let slow: Slow;
+
+    receive fn ask(n: i64) -> i64 {
+        match slow.work(f"job {n}") {
+            .Ok(value) => value,
+            .Err(_) => 0,
+        }
+    }
+}
+
+fn tick() {
+    println("tick");
+}
+
+fn main() {
+    let front = spawn Front { slow: spawn Slow };
+    let _pending = fork { front.ask(7) };
+    loop {
+        sleep(1ms);
+        tick();
+    }
+}
+"#;
+
+/// What gdb prints for `commands`, run over [`PROGRAM`] with the helper loaded.
 fn gdb(commands: &[&str]) -> String {
+    gdb_over(PROGRAM, commands)
+}
+
+fn gdb_over(program: &str, commands: &[&str]) -> String {
     let dir = tempdir();
     let source = dir.path().join("values.hew");
-    std::fs::write(&source, PROGRAM).expect("write the program");
-    let program = hew_testutil::compiled_binary_path(dir.path(), "values");
+    std::fs::write(&source, program).expect("write the program");
+    let binary = hew_testutil::compiled_binary_path(dir.path(), "values");
     let build = Command::new(hew_binary())
         .args(["build", "-g"])
         .arg(&source)
         .arg("-o")
-        .arg(&program)
+        .arg(&binary)
         .output()
         .expect("run hew build -g");
     assert!(
@@ -95,7 +131,7 @@ fn gdb(commands: &[&str]) -> String {
     for command in commands {
         gdb.args(["-ex", command]);
     }
-    gdb.arg(&program);
+    gdb.arg(&binary);
     let output = try_run_bounded_command(gdb, "gdb with the Hew helper", BUDGET)
         .unwrap_or_else(|error| panic!("{error}"));
     format!(
@@ -180,4 +216,45 @@ fn a_failure_stops_on_the_hew_line_that_failed() {
             && transcript.contains("$1 = 0"),
         "{transcript}"
     );
+}
+
+#[test]
+fn a_waiting_actor_shows_its_wait_and_its_stack() {
+    // The program ticks until both turns are parked.
+    let until_parked = "python \
+        while gdb.execute('hew-actors', to_string=True).count('suspended') < 2: \
+            gdb.execute('continue', to_string=True)";
+    let transcript = gdb_over(
+        WAITING,
+        &[
+            "hew-break tick",
+            "run",
+            until_parked,
+            "hew-actors",
+            "hew-actor 1",
+            "hew-actor 2 frame function Front.ask",
+            "echo back\\n",
+            "bt",
+        ],
+    );
+    let row = |handler: &str| {
+        transcript
+            .lines()
+            .find(|line| line.contains("suspended") && line.contains(handler))
+            .unwrap_or_else(|| panic!("no row for {handler} in:\n{transcript}"))
+    };
+    assert!(row("Slow.work").contains(" sleep "), "{transcript}");
+    assert!(row("Front.ask").contains(" reply, Slow 1 "), "{transcript}");
+    assert!(
+        transcript.contains("in Slow.work (name=\"job 7\") at values.hew:3"),
+        "{transcript}"
+    );
+    assert!(
+        transcript.contains("in Front.ask (n=7) at values.hew:12"),
+        "{transcript}"
+    );
+    let (_, after) = transcript
+        .rsplit_once("back\n")
+        .expect("the last backtrace follows");
+    assert!(after.starts_with("#0  tick ("), "{transcript}");
 }

@@ -517,6 +517,19 @@ impl SupervisorTeardown {
         }
     }
 
+    /// The supervisor whose handle pins the teardown waits to drain, its own
+    /// or a nested one's.
+    fn pin_wait(&self) -> Option<Arc<crate::lifetime::local_handles::SupervisorControl>> {
+        match &self.stage {
+            Stage::Pins(access) => Some(Arc::clone(&access.control)),
+            Stage::Nested {
+                teardown: Some(nested),
+                ..
+            } => nested.pin_wait(),
+            _ => None,
+        }
+    }
+
     /// Whether what the teardown waits for has ended, so a poll goes further.
     pub(crate) fn can_advance(&self) -> bool {
         match &self.stage {
@@ -958,6 +971,8 @@ impl SupervisorTeardown {
 pub(crate) struct TeardownTask {
     ready: crate::wake::scheduled::ReadyState,
     stop: Mutex<Option<SupervisorTeardown>>,
+    /// The supervisor whose pins its last look found it waiting to drain.
+    pin_wait: Mutex<Option<Arc<crate::lifetime::local_handles::SupervisorControl>>>,
 }
 
 impl TeardownTask {
@@ -968,6 +983,7 @@ impl TeardownTask {
         let task = Arc::new(Self {
             ready: crate::wake::scheduled::ReadyState::queued(),
             stop: Mutex::new(Some(stop)),
+            pin_wait: Mutex::new(None),
         });
         #[cfg(feature = "stall-dump")]
         {
@@ -1038,6 +1054,8 @@ impl crate::wake::scheduled::ReadyWork for TeardownTask {
                 if matches!(outcome, None | Some(TeardownPoll::Done(_))) {
                     *guard = None;
                 }
+                *self.pin_wait.lock_or_recover() =
+                    guard.as_ref().and_then(SupervisorTeardown::pin_wait);
                 outcome
             };
             match outcome {
@@ -1076,6 +1094,17 @@ impl crate::program_end::EdgeWaiter for TeardownTask {
         if self.ready.notify() {
             self.schedule();
         }
+    }
+
+    /// A pin its runtime call holds ends with that call, and the last
+    /// release raises an edge: see
+    /// [`SupervisorControl::pins_end_by_themselves`](crate::lifetime::local_handles::SupervisorControl::pins_end_by_themselves).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ends_by_itself(&self) -> bool {
+        self.pin_wait
+            .lock_or_recover()
+            .as_ref()
+            .is_some_and(|control| control.pins_end_by_themselves())
     }
 
     #[cfg(feature = "stall-dump")]

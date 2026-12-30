@@ -212,6 +212,9 @@ struct FileScope {
     /// single-file module, the assembler for a directory module's peer file.
     namespace: Option<ModuleId>,
     imports: HashMap<Symbol, (Binding, ImportSite)>,
+    /// Modules whose items would be available bare if public. Keep these
+    /// separate from bindings so a diagnostic cannot grant access.
+    file_imports: Vec<ModuleId>,
     /// Names two imports of this file bind to different declarations; a
     /// reference to one is ambiguous.
     ambiguous: HashMap<Symbol, Vec<Binding>>,
@@ -501,6 +504,19 @@ impl Scopes {
             return;
         }
         self.bind_import(file, name, Binding::Module(module), site);
+    }
+
+    pub(super) fn record_file_import(&mut self, file: ModuleId, namespace: ModuleId) {
+        let imports = &mut self.files.entry(file).or_default().file_imports;
+        if !imports.contains(&namespace) {
+            imports.push(namespace);
+        }
+    }
+
+    pub(super) fn file_imports(&self, file: ModuleId) -> &[ModuleId] {
+        self.files
+            .get(&file)
+            .map_or(&[], |scope| &scope.file_imports)
     }
 
     /// The modules `file` imports whole that declare `name`, for the hint

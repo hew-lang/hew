@@ -373,6 +373,8 @@ pub(crate) struct SupervisorControl {
     direct_id: HewLocalPidId,
     runtime_id: RuntimeId,
     pins: PinState,
+    /// Pins held past the runtime call that took them: see [`HeldSupervisorPin`].
+    held_pins: AtomicUsize,
     /// The claimed teardown owner gave the live allocation back to canonical
     /// cleanup as a root and kept its claim. A losing stop reads this through
     /// its control reference, never through the allocation.
@@ -416,6 +418,7 @@ impl SupervisorControl {
             direct_id,
             runtime_id,
             pins: PinState::new(),
+            held_pins: AtomicUsize::new(0),
             handed_back: AtomicBool::new(false),
             terminate_requested: AtomicBool::new(false),
             stop_constraint: Mutex::new(None),
@@ -586,6 +589,12 @@ impl SupervisorControl {
         self.pins.teardown_is_claimed()
     }
 
+    /// Whether a teardown has closed stable access to the supervisor.
+    #[cfg(test)]
+    pub(crate) fn is_closing(&self) -> bool {
+        !self.pins.accepts_pins()
+    }
+
     /// Whether stable access is closed and every admitted operation drained.
     pub(crate) fn is_closed_and_drained(&self) -> bool {
         self.pins.is_closed_and_drained()
@@ -601,8 +610,24 @@ impl SupervisorControl {
         self.pins.has_pins()
     }
 
-    /// Wait until every pin is released. A pin is a scoped guard that never
-    /// escapes the runtime call that took it, so each release is an edge.
+    /// Whether a teardown parked on this closed supervisor's pins moves
+    /// again without anything else moving: a pin is held that its runtime
+    /// call releases, or the pins have drained and the last release's edge
+    /// is in flight. The holder may be a thread no turn counts, such as the
+    /// process thread reading an armed restart's supervisors for a stall.
+    ///
+    /// A drained count cannot stay true for a parked teardown: once the
+    /// supervisor closes, its count reaches zero only through a release that
+    /// then raises an edge, which takes every parked teardown off the parked
+    /// list, and a teardown that parks after the drain sampled its edges
+    /// before it looked, so it runs again at once.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pins_end_by_themselves(&self) -> bool {
+        let pins = self.pins.pin_count();
+        pins == 0 || pins > self.held_pins.load(Ordering::SeqCst)
+    }
+
+    /// Wait until every pin is released. The last release raises an edge.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn wait_for_pins(&self) {
         let mut guard = self
@@ -627,9 +652,19 @@ impl SupervisorControl {
     }
 }
 
+/// Stable access to a live supervisor, for the runtime call that took it. A
+/// pin kept past that call is a [`HeldSupervisorPin`].
 pub(crate) struct SupervisorPin(Arc<SupervisorControl>);
 
 impl SupervisorPin {
+    /// Keep the pin past the runtime call that took it: a set member's start
+    /// keeps its reservation while `init` runs. What releases it is program
+    /// work, so a teardown waiting on it waits like on any other.
+    pub(crate) fn hold(self) -> HeldSupervisorPin {
+        self.0.held_pins.fetch_add(1, Ordering::SeqCst);
+        HeldSupervisorPin(self)
+    }
+
     pub(crate) fn supervisor(&self) -> *mut crate::supervisor::HewSupervisor {
         self.0.supervisor()
     }
@@ -642,6 +677,11 @@ impl SupervisorPin {
 impl Drop for SupervisorPin {
     fn drop(&mut self) {
         if self.0.pins.release_pin() {
+            #[cfg(test)]
+            crate::supervisor::order_hooks::hit(
+                crate::supervisor::order_hooks::Point::PinsDrained,
+                self.0.supervisor() as usize,
+            );
             let _guard = self
                 .0
                 .drain_mutex
@@ -650,6 +690,23 @@ impl Drop for SupervisorPin {
             self.0.drained.notify_all();
             crate::program_end::idle_edge();
         }
+    }
+}
+
+/// A pin kept past the runtime call that took it.
+pub(crate) struct HeldSupervisorPin(SupervisorPin);
+
+impl HeldSupervisorPin {
+    pub(crate) fn supervisor(&self) -> *mut crate::supervisor::HewSupervisor {
+        self.0.supervisor()
+    }
+}
+
+impl Drop for HeldSupervisorPin {
+    fn drop(&mut self) {
+        // Counted out first: while the pin itself remains, it reads as one
+        // its call releases, and its release raises the edge.
+        self.0 .0.held_pins.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

@@ -40,7 +40,7 @@ def unit(binary, test):
 def workload(key):
     # Spread each class before adding the next: a change to compiler speed
     # or prebuilt modules should affect all legs about equally.
-    if key.startswith(LSP + " ") or key == "hew-compile::diagnostic_determinism":
+    if key.startswith(LSP + " "):
         return 0  # nextest reserves all test threads
     if key.startswith(WASI + " "):
         return 3 if "::host_" in key else 4

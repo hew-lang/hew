@@ -86,6 +86,47 @@ pub(super) fn slots(module: &PhysicalModule) -> CodegenResult<Vec<ReloadSlot>> {
     Ok(targets(module)?.into_iter().map(|(_, slot)| slot).collect())
 }
 
+/// The functions that hash and compare one type of key, by path.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyFunctions {
+    /// The `hash` and `eq` methods of the key and its parts.
+    pub methods: BTreeSet<String>,
+    /// Those and every function they can call.
+    pub reached: BTreeSet<String>,
+}
+
+/// The functions that decide where the maps and sets of `verified` keep their
+/// keys, by type of key.
+///
+/// # Errors
+/// Returns an error when a call names no body.
+pub fn key_functions(
+    verified: &VerifiedPhysicalModule,
+) -> CodegenResult<BTreeMap<String, KeyFunctions>> {
+    let module = verified.module();
+    let paths = |bodies: &BTreeSet<CallableId>| {
+        bodies
+            .iter()
+            .map(|id| module.callables[id.0 as usize].declaration)
+            .filter(|declaration| is_program_declaration(module, *declaration))
+            .map(|declaration| module.defs.path(declaration).to_owned())
+            .collect()
+    };
+    let keys = module
+        .key_bodies()
+        .map_err(|error| CodegenError::FailClosed(error.to_string()))?;
+    Ok(keys
+        .into_iter()
+        .map(|(ty, bodies)| {
+            let functions = KeyFunctions {
+                methods: paths(&bodies.selected),
+                reached: paths(&bodies.reached),
+            };
+            (ty.to_string(), functions)
+        })
+        .collect())
+}
+
 /// The wire schema of each metadata key `verified` reads, by key. A process
 /// holds one schema per key, in whatever image it is.
 #[must_use]

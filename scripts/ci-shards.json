@@ -527,7 +527,7 @@
   "hew-compile": 472.22,
   "hew-compile::build_script": 0.11,
   "hew-compile::cost_report": 10.27,
-  "hew-compile::diagnostic_determinism": 183.95,
+  "hew-compile::diagnostic_determinism": 735.8,
   "hew-compile::native_io_effects": 12.5,
   "hew-debug-abi": 0.04,
   "hew-expand": 0.03,

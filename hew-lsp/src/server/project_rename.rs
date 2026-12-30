@@ -14,7 +14,7 @@ mod traits;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use hew_analysis::{OffsetSpan, RenameEdit, RenameError};
 use hew_parser::ast::{ImportDecl, Item};
@@ -150,21 +150,37 @@ struct Checked {
     doc: DocumentState,
     imports: Vec<(ImportDecl, hew_parser::ast::Span)>,
     imports_complete: bool,
-    functions: HashMap<hew_types::DefId, Function>,
+    functions: OnceLock<HashMap<hew_types::DefId, Function>>,
     /// Every token, those inside f-string interpolations included.
     tokens: Vec<(TokenRole, OffsetSpan)>,
-    dependencies: Vec<PathBuf>,
+    dependencies: Arc<[PathBuf]>,
     failure: Option<String>,
     errors: usize,
     resolved: bool,
 }
 
 impl Checked {
+    // Only the exported function planner needs the graph's function index.
+    fn functions(&self) -> &HashMap<hew_types::DefId, Function> {
+        self.functions.get_or_init(|| {
+            let Some(output) = &self.doc.type_output else {
+                return HashMap::new();
+            };
+            output
+                .defs
+                .declarations()
+                .filter_map(|(_, id)| {
+                    function(output, Resolution::Def(id)).map(|function| (id, function))
+                })
+                .collect()
+        })
+    }
+
     fn function(&self, resolution: Resolution) -> Option<&Function> {
         let (Resolution::Def(id) | Resolution::Member(id)) = resolution else {
             return None;
         };
-        self.functions.get(&id)
+        self.functions().get(&id)
     }
 }
 
@@ -239,9 +255,70 @@ fn frontend_options(
     }
 }
 
-fn check_batched(source: &Source, batch: &mut hew_compile::SourceAnalysisBatch) -> Checked {
-    let state = batch.run_source_frontend(&source.text, &source.path.display().to_string());
-    checked_frontend(source, state)
+/// Checks against one immutable rename overlay. The frontend checks a
+/// directory entry and its peers through the same synthetic import. Keep
+/// that result unfocused while visiting the directory in source path order.
+/// Retaining just one graph bounds memory even for a large workspace.
+struct Checks {
+    batch: hew_compile::SourceAnalysisBatch,
+    directory: Option<DirectoryCheck>,
+}
+
+struct DirectoryCheck {
+    entry: PathBuf,
+    state: hew_compile::DocumentFrontendState,
+    dependencies: Arc<[PathBuf]>,
+}
+
+impl Checks {
+    fn new(overlay: &hew_compile::SourceSet, pkg_paths: &[PathBuf]) -> Self {
+        Self {
+            batch: hew_compile::SourceAnalysisBatch::new(frontend_options(overlay, pkg_paths)),
+            directory: None,
+        }
+    }
+
+    fn check(&mut self, source: &Source) -> Checked {
+        let options = self.batch.options();
+        // Only share checks when the source override leaves the overlay intact.
+        let directory = hew_compile::module_membership(&source.path, options).filter(|module| {
+            module.checks_as_directory_module()
+                && options.documents.get(&source.path) == Some(source.text.as_str())
+        });
+        let label = source.path.display().to_string();
+        let Some(module) = directory else {
+            return checked_frontend(source, self.batch.run_source_frontend(&source.text, &label));
+        };
+        let checked = match &mut self.directory {
+            Some(checked) if checked.entry == module.entry => checked,
+            slot => {
+                let state = self.batch.run_source_frontend(&source.text, &label);
+                slot.insert(DirectoryCheck {
+                    entry: module.entry,
+                    dependencies: dependencies(&state.program),
+                    state,
+                })
+            }
+        };
+        // Every file retains its own syntax and import provenance. Focusing
+        // swaps span keys, so each file starts with the original indices.
+        let state = &mut checked.state;
+        let parsed = state
+            .parse_result
+            .take()
+            .unwrap_or_else(|| hew_parser::parse(&source.text));
+        let output = state
+            .typecheck_result
+            .as_ref()
+            .and_then(|result| result.tco.clone());
+        checked_file(
+            source,
+            parsed,
+            output,
+            state,
+            Arc::clone(&checked.dependencies),
+        )
+    }
 }
 
 fn message_of(diagnostic: &hew_compile::FrontendDiagnostic) -> String {
@@ -255,28 +332,36 @@ fn message_of(diagnostic: &hew_compile::FrontendDiagnostic) -> String {
 }
 
 fn checked_frontend(source: &Source, mut state: hew_compile::DocumentFrontendState) -> Checked {
-    let dependencies = state
-        .program
+    let parsed = state
+        .parse_result
+        .take()
+        .expect("source frontend parses its root");
+    let output = state
+        .typecheck_result
+        .as_mut()
+        .and_then(|result| result.tco.take());
+    checked_file(source, parsed, output, &state, dependencies(&state.program))
+}
+
+fn dependencies(program: &hew_parser::ast::Program) -> Arc<[PathBuf]> {
+    program
         .module_graph
-        .as_ref()
-        .map_or_else(Vec::new, |graph| {
-            graph
-                .modules
-                .values()
-                .flat_map(|module| &module.source_paths)
-                .map(|path| physical_path(path))
-                .collect()
-        });
-    let (imports, imports_complete) = checked_imports(
-        source,
-        &state.program,
-        state
-            .parse_result
-            .as_ref()
-            .expect("source frontend parses its root"),
-    );
+        .iter()
+        .flat_map(|graph| graph.modules.values())
+        .flat_map(|module| &module.source_paths)
+        .map(|path| physical_path(path))
+        .collect()
+}
+
+fn checked_file(
+    source: &Source,
+    parsed: hew_parser::ParseResult,
+    mut output: Option<TypeCheckOutput>,
+    state: &hew_compile::DocumentFrontendState,
+    dependencies: Arc<[PathBuf]>,
+) -> Checked {
+    let (imports, imports_complete) = checked_imports(source, &state.program, &parsed);
     let resolved = state.typecheck_result.is_some();
-    let mut output = state.typecheck_result.take().and_then(|result| result.tco);
     let index = output
         .as_ref()
         .and_then(|output| output.file_span_indices.path_index(&source.path));
@@ -284,22 +369,8 @@ fn checked_frontend(source: &Source, mut state: hew_compile::DocumentFrontendSta
         hew_analysis::identity::focus_file(output, index);
     }
     if output.is_none() {
-        output = Some(hew_analysis::identity::source_identities(
-            state
-                .parse_result
-                .as_ref()
-                .expect("source frontend parses its root"),
-        ));
+        output = Some(hew_analysis::identity::source_identities(&parsed));
     }
-    let functions = output.as_ref().map_or_else(HashMap::new, |output| {
-        output
-            .defs
-            .declarations()
-            .filter_map(|(_, id)| {
-                function(output, Resolution::Def(id)).map(|function| (id, function))
-            })
-            .collect()
-    });
     let tokens = super::unexplained::tokens(&source.text);
     Checked {
         errors: state
@@ -307,24 +378,24 @@ fn checked_frontend(source: &Source, mut state: hew_compile::DocumentFrontendSta
             .iter()
             .filter(|diagnostic| !hew_compile::is_warning_diagnostic(diagnostic))
             .count(),
-        failure: state.stopped.map(|failure| {
+        failure: state.stopped.as_ref().map(|failure| {
             state
                 .diagnostics
                 .iter()
                 .find(|diagnostic| !hew_compile::is_warning_diagnostic(diagnostic))
-                .map_or(failure.message, message_of)
+                .map_or_else(|| failure.message.clone(), message_of)
         }),
         resolved,
         dependencies,
         imports,
         imports_complete,
-        functions,
+        functions: OnceLock::new(),
         tokens,
         doc: DocumentState {
             expanded_program: None,
             source: source.text.clone(),
             line_offsets: hew_analysis::util::compute_line_offsets(&source.text),
-            parse_result: state.parse_result.expect("source frontend parses its root"),
+            parse_result: parsed,
             type_output: output,
             dependency_uris: None,
             diagnostics_by_uri: HashMap::new(),
@@ -334,7 +405,7 @@ fn checked_frontend(source: &Source, mut state: hew_compile::DocumentFrontendSta
 }
 
 fn imported_function(checked: &Checked, import: &ImportDecl, name: &str) -> Option<Function> {
-    checked.functions.values().find_map(|target| {
+    checked.functions().values().find_map(|target| {
         (target.name == name
             && import
                 .resolved_source_paths
@@ -1289,7 +1360,7 @@ fn plan(
     let sources = project_sources(&root_paths, open, &mut overlay)?;
     // Dependency checkpoints belong to this exact original source snapshot.
     // Real roots still resolve independently and keep their physical facts.
-    let mut original = hew_compile::SourceAnalysisBatch::new(frontend_options(&overlay, pkg_paths));
+    let mut original = Checks::new(&overlay, pkg_paths);
     let mut changes: BTreeMap<PathBuf, Occurrences> = BTreeMap::new();
     let names = proof::Names {
         old: target.name.clone(),
@@ -1302,7 +1373,7 @@ fn plan(
         if !current() {
             return Err(superseded(path));
         }
-        let checked = check_batched(source, &mut original);
+        let checked = original.check(source);
         if !checked.resolved {
             return Err(refused(
                 path,
@@ -1384,11 +1455,10 @@ fn plan(
     }
     // The proposed snapshot gets a separate batch: none of the original
     // dependency state can survive a changed declaration or import token.
-    let mut proposed_batch =
-        hew_compile::SourceAnalysisBatch::new(frontend_options(&overlay, pkg_paths));
+    let mut proposed_batch = Checks::new(&overlay, pkg_paths);
     let new_definition = translated(definition, &changes[&target.source].edits);
     let defining_source = &proposed[&target.source];
-    let checked_definition = check_batched(defining_source, &mut proposed_batch);
+    let checked_definition = proposed_batch.check(defining_source);
     if let Some(failure) = &checked_definition.failure {
         return Err(refused(
             &target.source,
@@ -1430,7 +1500,7 @@ fn plan(
         if !current() {
             return Err(superseded(path));
         }
-        let checked = check_batched(&proposed[path], &mut proposed_batch);
+        let checked = proposed_batch.check(&proposed[path]);
         if let Some(failure) = &checked.failure {
             return Err(refused(
                 path,
@@ -1978,20 +2048,9 @@ mod tests {
 
     impl Project {
         fn new(files: &[(&str, &str)]) -> Self {
-            let unique = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let root = std::env::temp_dir().join(format!(
-                "hew-function-rename-{}-{unique}",
-                std::process::id()
-            ));
-            for (name, text) in files {
-                let path = root.join(name);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(path, text).unwrap();
-            }
-            Self(root)
+            Self(crate::server::analysis::tests::make_temp_workspace_dir(
+                files,
+            ))
         }
 
         fn rename(&self, file: &str, new_name: &str) -> Result<Option<WorkspaceEdit>, RenameError> {

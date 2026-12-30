@@ -854,7 +854,7 @@ impl Checker {
                     }
                 } else {
                     let qualified_name = format!("{owner}::{}", context.name);
-                    let actual = self.resolve_identifier_variant(&qualified_name, span);
+                    let actual = self.resolve_identifier_variant(Ident::new(&qualified_name), span);
                     let n = self.errors.len();
                     self.expect_type(expected, &actual, span);
                     if self.errors.len() > n {

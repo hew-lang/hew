@@ -20,9 +20,8 @@ use hew_types::{DeclarationKind, TypeCheckOutput};
 use tower_lsp_server::ls_types::Uri;
 
 use super::{
-    apply, check_batched, frontend_options, physical_path, project_sources, refused,
-    source_snapshot, verify_source_snapshot, Checked, OpenDocument, PlannedRename, ProjectSnapshot,
-    Source,
+    apply, physical_path, project_sources, refused, source_snapshot, verify_source_snapshot,
+    Checked, Checks, OpenDocument, PlannedRename, ProjectSnapshot, Source,
 };
 use crate::server::position_to_offset;
 use crate::server::unexplained::{identifiers, reference_leaf, Parameter, Place, TokenRole};
@@ -827,6 +826,95 @@ fn labels_an_argument(source: &str, names: &Names) -> bool {
         })
 }
 
+fn superseded(path: &Path) -> RenameError {
+    refused(
+        path,
+        "open documents changed during rename; retry the request",
+    )
+}
+
+/// Check independent roots concurrently, but consume their evidence in source
+/// order. Each worker owns its batch and can have just one result outstanding.
+/// Dropping the receivers on refusal releases every waiting worker.
+fn check_files(
+    sources: &[&Source],
+    overlay: &hew_compile::SourceSet,
+    pkg_paths: &[PathBuf],
+    current: &(dyn Fn() -> bool + Sync),
+    mut visit: impl FnMut(&Path, &Checked) -> Result<(), RenameError>,
+) -> Result<(), RenameError> {
+    // Each worker retains its own dependency checkpoints and compiler stack.
+    const MAX_WORKERS: usize = 8;
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(MAX_WORKERS)
+        .min(sources.len());
+    if workers < 2 {
+        let mut checks = Checks::new(overlay, pkg_paths);
+        for source in sources {
+            if !current() {
+                return Err(superseded(&source.path));
+            }
+            visit(&source.path, &checks.check(source))?;
+        }
+        return Ok(());
+    }
+
+    // Assign roots in turn, keeping adjacent directory peers together. This
+    // only routes work. Checks still decides which results a peer may use.
+    let options = super::frontend_options(overlay, pkg_paths);
+    let mut queues = Vec::with_capacity(workers);
+    let mut order = Vec::with_capacity(sources.len());
+    let mut previous = None;
+    let mut worker = 0;
+    for &source in sources {
+        if !current() {
+            return Err(superseded(&source.path));
+        }
+        let entry = hew_compile::module_membership(&source.path, &options)
+            .filter(hew_types::module_registry::ModuleMembership::checks_as_directory_module)
+            .map(|module| module.entry);
+        if !order.is_empty() && (entry.is_none() || entry != previous) {
+            worker = (worker + 1) % workers;
+        }
+        previous = entry;
+        if worker == queues.len() {
+            queues.push(Vec::new());
+        }
+        queues[worker].push(source);
+        order.push(worker);
+    }
+    std::thread::scope(|scope| {
+        let mut results = Vec::new();
+        for queue in queues {
+            let (send, receive) = std::sync::mpsc::sync_channel(0);
+            let path = &queue[0].path;
+            std::thread::Builder::new()
+                .stack_size(hew_compile::COMPILER_STACK_SIZE)
+                .spawn_scoped(scope, move || {
+                    let mut checks = Checks::new(overlay, pkg_paths);
+                    for source in queue {
+                        if !current() || send.send(Box::new(checks.check(source))).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|error| refused(path, error.to_string()))?;
+            results.push(receive);
+        }
+        for (source, worker) in sources.iter().zip(order) {
+            let checked = results[worker]
+                .recv()
+                .map_err(|_| superseded(&source.path))?;
+            if !current() {
+                return Err(superseded(&source.path));
+            }
+            visit(&source.path, &checked)?;
+        }
+        Ok(())
+    })
+}
+
 impl Proof {
     /// Whether the proof reads only files that the rename already read.
     pub(super) fn is_small(&self) -> bool {
@@ -841,17 +929,9 @@ impl Proof {
         self,
         roots: Option<Vec<PathBuf>>,
         pkg_paths: &[PathBuf],
-        current: &dyn Fn() -> bool,
+        current: &(dyn Fn() -> bool + Sync),
     ) -> Result<PlannedRename, RenameError> {
-        let superseded = |path: &Path| {
-            refused(
-                path,
-                "open documents changed during rename; retry the request",
-            )
-        };
         let mut before = BTreeMap::new();
-        let mut batch =
-            hew_compile::SourceAnalysisBatch::new(frontend_options(&self.overlay, pkg_paths));
         // Any other file can only depend on a method through its name, or
         // through a trait that declares it.
         let by_name_only = self.project.as_ref().is_some_and(|project| {
@@ -861,24 +941,14 @@ impl Proof {
         // often refuses a rename.
         let (queried, others): (Vec<_>, Vec<_>) = self
             .files
-            .iter()
-            .filter(|(path, source)| {
+            .values()
+            .filter(|source| {
                 !by_name_only
-                    || !self.edits.of(path).is_empty()
+                    || !self.edits.of(&source.path).is_empty()
                     || self.names.occur_in(&source.text)
             })
-            .partition(|(path, _)| **path == self.queried.0);
-        for (path, source) in queried.into_iter().chain(others) {
-            if !current() {
-                return Err(superseded(path));
-            }
-            let fresh;
-            let checked = if *path == self.queried.0 {
-                &self.queried.1
-            } else {
-                fresh = check_batched(source, &mut batch);
-                &fresh
-            };
+            .partition(|source| source.path == self.queried.0);
+        let mut observe = |path: &Path, checked: &Checked| {
             let edited = !self.edits.of(path).is_empty();
             let sees_target = self.target.as_ref().is_none_or(|target| {
                 *path == target.source
@@ -886,7 +956,7 @@ impl Proof {
                     || checked.dependencies.contains(&target.source)
             });
             if !edited && !sees_target {
-                continue;
+                return Ok(());
             }
             let found = sightings(path, checked, &self.overlay, &self.names)?;
             if let Some(target) = &self.target {
@@ -896,10 +966,18 @@ impl Proof {
             // new name either, but it is not this rename that breaks it.
             if edited || checked.resolved || found.has_old_name() {
                 found.refuse_unexplained(path, &self.names, self.target.as_ref(), &self.edits)?;
-                before.insert(path.clone(), found);
+                before.insert(path.to_path_buf(), found);
             }
+            Ok(())
+        };
+        for source in queried {
+            let path = &source.path;
+            if !current() {
+                return Err(superseded(path));
+            }
+            observe(path, &self.queried.1)?;
         }
-        drop(batch);
+        check_files(&others, &self.overlay, pkg_paths, current, observe)?;
         let mut overlay = self.overlay;
         let mut proposed = self.files;
         for (path, source) in &mut proposed {
@@ -909,15 +987,10 @@ impl Proof {
             }
             overlay.insert(path.clone(), source.text.clone());
         }
-        let mut batch =
-            hew_compile::SourceAnalysisBatch::new(frontend_options(&overlay, pkg_paths));
-        for (path, found) in &before {
-            if !current() {
-                return Err(superseded(path));
-            }
-            let checked = check_batched(&proposed[path], &mut batch);
-            found.verify(path, &checked, &overlay, &self.names, &self.edits)?;
-        }
+        let sources: Vec<_> = before.keys().map(|path| &proposed[path]).collect();
+        check_files(&sources, &overlay, pkg_paths, current, |path, checked| {
+            before[path].verify(path, checked, &overlay, &self.names, &self.edits)
+        })?;
         let Some(project) = self.project else {
             return Ok(self.planned);
         };

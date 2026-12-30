@@ -3,6 +3,7 @@
 
 use super::{AsyncIoStatus, HewAsyncIo, IoFailure, IoValue, State};
 use crate::generator::Access;
+#[cfg(unix)]
 use crate::util::MutexExt as _;
 use crate::wake::HewWaker;
 use hew_cabi::string::HewString;

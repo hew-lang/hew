@@ -1456,7 +1456,7 @@ const STRATEGIES: [Strategy; 3] = [
 const KINDS: [Kind; 3] = [Permanent, Transient, Temporary];
 
 /// Explore every shape under every budget, one case to a thread at a time.
-fn run(shapes: Vec<(String, Shape)>, budgets: &[Budget], answers: &[Answer]) {
+fn run(shapes: &[(String, Shape)], budgets: &[Budget], answers: &[Answer]) {
     let cases: Vec<_> = shapes
         .iter()
         .flat_map(|(name, shape)| {
@@ -1655,7 +1655,7 @@ fn budgets() -> Vec<Budget> {
 
 #[test]
 fn every_ordering_of_one_supervisor() {
-    run(flat_trees(), &budgets(), &[Answer::Restart]);
+    run(&flat_trees(), &budgets(), &[Answer::Restart]);
 }
 
 /// A restart counts for as long as the window, its last instant included
@@ -1806,17 +1806,17 @@ fn every_ordering_of_two_delays() {
         role_requests: vec![Request::Stop],
         ..Budget::default()
     };
-    run(pairs.collect(), &[budget], &[Answer::Restart]);
+    run(&pairs.collect::<Vec<_>>(), &[budget], &[Answer::Restart]);
 }
 
 #[test]
 fn every_ordering_of_a_nested_supervisor() {
-    run(nested_trees(), &budgets(), &[Answer::Restart]);
+    run(&nested_trees(), &budgets(), &[Answer::Restart]);
 }
 
 #[test]
 fn every_ordering_of_three_levels() {
-    run(deep_trees(), &budgets(), &[Answer::Restart]);
+    run(&deep_trees(), &budgets(), &[Answer::Restart]);
 }
 
 /// A member's start against a crash, its restart and each kind of end.
@@ -1824,12 +1824,12 @@ fn every_ordering_of_three_levels() {
 fn every_ordering_of_a_member_start() {
     let budgets = budgets().into_iter().filter(|b| b.crashes == 1);
     let budgets: Vec<_> = budgets.map(|b| Budget { joins: 1, ..b }).collect();
-    run(growing_trees(), &budgets, &[Answer::Restart]);
+    run(&growing_trees(), &budgets, &[Answer::Restart]);
 }
 
 #[test]
 fn every_ordering_of_a_group() {
-    run(group_trees(), &budgets(), &[Answer::Restart]);
+    run(&group_trees(), &budgets(), &[Answer::Restart]);
 }
 
 #[test]
@@ -1847,6 +1847,6 @@ fn every_ordering_of_a_hook_that_gives_up_or_escalates() {
         ..crash
     };
     let answers = [Answer::GiveUp, Answer::Escalate];
-    run(flat_trees(), &[stop.clone(), child.clone()], &answers);
-    run(nested_trees(), &[stop, child], &answers);
+    run(&flat_trees(), &[stop.clone(), child.clone()], &answers);
+    run(&nested_trees(), &[stop, child], &answers);
 }

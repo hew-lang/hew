@@ -2110,6 +2110,7 @@ pub fn lower_program(
             .iter()
             .filter_map(|(site, key)| type_check_output.io_timeouts.contains(key).then_some(*site))
             .collect(),
+        pattern_scopes: ctx.pattern_scopes,
         checked_sites: ctx.checked_sites,
         indexed_place_operations: ctx.indexed_place_operations,
         items,

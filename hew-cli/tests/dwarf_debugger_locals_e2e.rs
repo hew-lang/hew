@@ -479,6 +479,107 @@ fn debugger_reads_shadowed_local_by_innermost_binding() {
     );
 }
 
+/// Query the whole frame. An unavailable local outside its scope is still a
+/// leak, and asking for one name can hide a second declaration of that name.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#[test]
+fn debugger_lists_only_the_current_loop_and_pattern_bindings() {
+    require_codegen();
+    let dbg = require_debugger();
+    let fixture = build_debug_fixture(
+        "binding-scopes",
+        include_str!("fixtures/debug_binding_scopes.hew"),
+    );
+    let src = debugger_quote(fixture.src.to_str().expect("src path utf8"));
+    // The same function runs twice. Both arms bind `part`, with different values.
+    let stops = [
+        (3, None),
+        (5, Some(("index", "11"))),
+        (7, None),
+        (9, Some(("found", "22"))),
+        (13, None),
+        (16, Some(("part", "22"))),
+        (20, None),
+        (22, Some(("item", "22"))),
+        (25, None),
+        (30, Some(("kept", "22"))),
+        (3, None),
+        (5, Some(("index", "11"))),
+        (7, None),
+        (11, None),
+        (13, None),
+        (18, Some(("part", "33"))),
+        (20, None),
+        (25, None),
+        (27, None),
+    ];
+    let mut command = Command::new(dbg);
+    let (batch, execute, list, separator) = if dbg == "lldb" {
+        (
+            "-b",
+            "-o",
+            "frame variable",
+            format!("script print(\"{STOP_SPLIT}\")"),
+        )
+    } else {
+        (
+            "--batch",
+            "-ex",
+            "info locals",
+            format!("echo {STOP_SPLIT}\\n"),
+        )
+    };
+    command.arg(batch);
+    let lines: std::collections::BTreeSet<_> = stops.iter().map(|(line, _)| *line).collect();
+    for line in lines {
+        let breakpoint = if dbg == "lldb" {
+            format!("breakpoint set --file {src} --line {line}")
+        } else {
+            format!("break {src}:{line}")
+        };
+        command.arg(execute).arg(breakpoint);
+    }
+    for index in 0..stops.len() {
+        let resume = if index == 0 { "run" } else { "continue" };
+        command.args([execute, resume, execute, &separator, execute, list]);
+    }
+    command.arg(&fixture.binary);
+    let out = run_debugger_query(command, format!("{dbg} binding scopes"));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{dbg} failed:\n{text}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Match the marker on its own line so LLDB's command echo never splits a stop.
+    let lines: Vec<_> = text.lines().collect();
+    let sections: Vec<_> = lines
+        .split(|line| line.trim() == STOP_SPLIT)
+        .skip(1)
+        .collect();
+    assert_eq!(sections.len(), stops.len(), "{text}");
+    for ((line, binding), section) in stops.into_iter().zip(sections) {
+        let mut locals: Vec<_> = section
+            .iter()
+            .filter_map(|row| {
+                let (left, value) = row.split_once(" = ")?;
+                let name = left.split_whitespace().last()?;
+                matches!(
+                    name,
+                    "outside" | "index" | "found" | "part" | "item" | "kept"
+                )
+                .then_some((name, value.trim()))
+            })
+            .collect();
+        let mut expected = vec![("outside", "99")];
+        expected.extend(binding);
+        expected.sort_unstable();
+        locals.sort_unstable();
+        assert_eq!(locals, expected, "{dbg} locals at line {line}:\n{text}");
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 #[test]
 fn debugger_hits_await_body_before_and_after_suspend_with_live_local() {

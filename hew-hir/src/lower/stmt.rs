@@ -1004,6 +1004,11 @@ impl LowerCtx<'_> {
         let match_expr =
             self.pattern_conditional_match(scrutinee_hir, hir_arms, fallthrough, &packed_ty, span);
 
+        if !escapees.is_empty() {
+            self.pattern_scopes
+                .continuations
+                .insert(match_expr.site, self.ids.scope());
+        }
         let kind = match escapees.len() {
             0 => HirStmtKind::Expr(match_expr),
             1 => {

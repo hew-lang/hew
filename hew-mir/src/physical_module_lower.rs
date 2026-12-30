@@ -7,16 +7,17 @@ use super::{
     BuiltinType, CallResult, CloneAction, CloneKind, DestroyAction, EncodingFormat, OwnKind,
     ParamCarrier, PhysicalAggregateDescriptor, PhysicalAggregateGlue, PhysicalAggregateId,
     PhysicalBlock, PhysicalCallSignature, PhysicalCallable, PhysicalClosure, PhysicalDebug,
-    PhysicalDebugFunction, PhysicalDebugLocal, PhysicalDebugVariant, PhysicalEnvironmentGlue,
-    PhysicalError, PhysicalFunction, PhysicalLayout, PhysicalMapDescriptor, PhysicalMapGlue,
-    PhysicalMapId, PhysicalModule, PhysicalOffload, PhysicalOffloadSlot, PhysicalRepr,
-    PhysicalResourceDescriptor, PhysicalResourceId, PhysicalSetDescriptor, PhysicalSetGlue,
-    PhysicalSetId, PhysicalSharedDescriptor, PhysicalSharedGlue, PhysicalSharedId, PhysicalStorage,
-    PhysicalTarget, PhysicalTerminator, PhysicalTypeInventory, PhysicalVariantCase,
-    PhysicalVariantDescriptor, PhysicalVariantGlue, PhysicalVariantId, PhysicalVectorDescriptor,
-    PhysicalVectorGlue, PhysicalVectorId, PhysicalVtable, PhysicalVtableId, PhysicalVtableSlot,
-    ReleaseEffects, ResolvedTy, SemFunction, SemModule, SemTerminator, StorageId, StorageOrigin,
-    TypeInstanceKey, ValueId, VerifiedPhysicalModule,
+    PhysicalDebugFunction, PhysicalDebugLocal, PhysicalDebugSite, PhysicalDebugVariant,
+    PhysicalEnvironmentGlue, PhysicalError, PhysicalFunction, PhysicalLayout,
+    PhysicalMapDescriptor, PhysicalMapGlue, PhysicalMapId, PhysicalModule, PhysicalOffload,
+    PhysicalOffloadSlot, PhysicalRepr, PhysicalResourceDescriptor, PhysicalResourceId,
+    PhysicalSetDescriptor, PhysicalSetGlue, PhysicalSetId, PhysicalSharedDescriptor,
+    PhysicalSharedGlue, PhysicalSharedId, PhysicalStorage, PhysicalTarget, PhysicalTerminator,
+    PhysicalTypeInventory, PhysicalVariantCase, PhysicalVariantDescriptor, PhysicalVariantGlue,
+    PhysicalVariantId, PhysicalVectorDescriptor, PhysicalVectorGlue, PhysicalVectorId,
+    PhysicalVtable, PhysicalVtableId, PhysicalVtableSlot, ReleaseEffects, ResolvedTy, SemFunction,
+    SemModule, SemTerminator, StorageId, StorageOrigin, TypeInstanceKey, ValueId,
+    VerifiedPhysicalModule,
 };
 
 /// An immutable semantic input and its exact demanded physical types.
@@ -298,13 +299,13 @@ fn lower_physical_with_inventory(
             continue;
         };
         for block in &function.blocks {
-            if let Some(offset) = attribution
+            if let Some(site) = attribution
                 .sites
                 .get(&(block.id, index_key(block.ops.len())))
             {
                 fault_sites.insert(hew_sir::SemSourceSite {
                     file: attribution.file,
-                    offset: *offset,
+                    offset: site.offset,
                 });
             }
         }
@@ -1488,12 +1489,15 @@ fn lower_function(
     // A body's sites index the file it was lowered from. A site in another
     // file has no line in this body's coordinate space.
     let file = module.debug.item_file(function.id);
-    let site_offset = |provenance: &hew_sir::Provenance| {
+    let debug_site = |provenance: &hew_sir::Provenance| {
         module
             .debug
-            .site(provenance)
-            .filter(|site| Some(site.file) == file)
-            .map(|site| site.offset)
+            .scoped_site(provenance)
+            .filter(|(site, _)| Some(site.file) == file)
+            .map(|(site, scope)| PhysicalDebugSite {
+                offset: site.offset,
+                scope,
+            })
     };
     let mut owner_sites = SuspensionOwners::new();
     let mut available = super::PhysicalDebugAvailability::new();
@@ -1521,7 +1525,7 @@ fn lower_function(
         }
         Ok(())
     };
-    let mut sites: BTreeMap<(BlockId, u32), u32> = BTreeMap::new();
+    let mut sites = BTreeMap::new();
     let blocks = function
         .blocks
         .iter()
@@ -1581,9 +1585,9 @@ fn lower_function(
                 ops.extend(lowerer.lower_op(operation, (block.id, first))?);
                 if ops.len() != first {
                     record_owners(block.id, index, first)?;
-                    if let Some(offset) = site_offset(&operation.provenance) {
+                    if let Some(site) = debug_site(&operation.provenance) {
                         for index in first..ops.len() {
-                            sites.insert((block.id, index_key(index)), offset);
+                            sites.insert((block.id, index_key(index)), site);
                         }
                     }
                     if !bound.is_empty() || !ended.is_empty() {
@@ -1598,20 +1602,20 @@ fn lower_function(
                 }
             }
             record_owners(block.id, block.ops.len(), ops.len())?;
-            let terminator_offset = match &block.terminator {
+            let terminator_site = match &block.terminator {
                 hew_sir::SemTerminator::Materialize { operation, .. } => {
-                    site_offset(&operation.provenance)
-                        .or_else(|| site_offset(&block.terminator_provenance))
+                    debug_site(&operation.provenance)
+                        .or_else(|| debug_site(&block.terminator_provenance))
                 }
                 // A jump belongs to the statement before it, not to the one whose
                 // evaluation opened the block.
                 hew_sir::SemTerminator::Goto(_) if !block.ops.is_empty() => None,
-                _ => site_offset(&block.terminator_provenance),
+                _ => debug_site(&block.terminator_provenance),
             };
-            if let Some(offset) = terminator_offset {
+            if let Some(site) = terminator_site {
                 // The terminator's attribution takes the index one past the
                 // last op, the position codegen reaches it at.
-                sites.insert((block.id, index_key(ops.len())), offset);
+                sites.insert((block.id, index_key(ops.len())), site);
             }
             let proof = lowerer.nonwaiting_application(&block.terminator)?;
             let terminator = lowerer.lower_terminator(block, proof.is_some())?;
@@ -1629,8 +1633,14 @@ fn lower_function(
 
     let place_storage = lowerer.lower_place_storage()?;
     let attribution = file.map(|file| {
-        let mut attribution =
-            function_attribution(function, file, &lowerer.storage, &parameters, sites);
+        let mut attribution = function_attribution(
+            function,
+            &module.debug,
+            file,
+            &lowerer.storage,
+            &parameters,
+            sites,
+        );
         for slots in available.values_mut() {
             slots.retain(|slot| attribution.locals.contains_key(slot));
         }
@@ -1671,29 +1681,37 @@ pub(crate) fn index_key(index: usize) -> u32 {
 /// Join SIR's ordered binding table onto the storage that realizes each source
 /// name. Every body whose file is known is attributed in that file's
 /// coordinates.
-pub(crate) fn function_attribution(
+fn function_attribution(
     function: &SemFunction,
+    debug: &hew_sir::SemDebugFacts,
     file: u32,
     storage: &[PhysicalStorage],
     parameters: &[StorageId],
-    sites: BTreeMap<(BlockId, u32), u32>,
+    sites: BTreeMap<(BlockId, u32), PhysicalDebugSite>,
 ) -> PhysicalDebugFunction {
+    use hew_sir::BindingTarget;
+    let mut names = BTreeMap::new();
+    for binding in &function.bindings {
+        if !binding.name.starts_with("__hew_") {
+            names
+                .entry(binding.target)
+                .or_insert_with(Vec::new)
+                .push(binding);
+        }
+    }
     let mut locals = BTreeMap::new();
     for entry in storage {
-        let binding = match entry.origin {
+        let target = match entry.origin {
             StorageOrigin::Session { slot, .. } => function.places.iter()
                 .find(|place| matches!(place.origin, hew_sir::PlaceOrigin::Session { slot: candidate, .. } if candidate == slot))
-                .and_then(|place| function.binding_rooting(place.id)),
-            StorageOrigin::Local(place) | StorageOrigin::Aggregate(place) => {
-                function.binding_rooting(place)
-            }
+                .map(|place| BindingTarget::Place(place.id)),
+            StorageOrigin::Local(place) | StorageOrigin::Aggregate(place) => Some(BindingTarget::Place(place)),
             StorageOrigin::Parameter(value)
             | StorageOrigin::Value(value)
-            | StorageOrigin::BlockArgument(value) => function.binding_naming(value),
+            | StorageOrigin::BlockArgument(value) => Some(BindingTarget::Value(value)),
             StorageOrigin::ActorState { .. } | StorageOrigin::Capture { .. } => None,
         };
-        // Lowering names the variables it adds itself `__hew_…`.
-        let Some(binding) = binding.filter(|binding| !binding.name.starts_with("__hew_")) else {
+        let Some(bindings) = target.and_then(|target| names.get(&target)) else {
             continue;
         };
         // An owned parameter is stored in a place of its own on entry, and
@@ -1706,20 +1724,28 @@ pub(crate) fn function_attribution(
                 .iter()
                 .position(|parameter| *parameter == entry.id),
         };
-        locals.insert(
-            entry.id,
-            PhysicalDebugLocal {
-                name: binding.name.clone(),
-                decl: u32::try_from(binding.span.start).unwrap_or(u32::MAX),
-                parameter: parameter.and_then(|index| u32::try_from(index + 1).ok()),
-            },
-        );
+        let declarations = bindings
+            .iter()
+            .map(|binding| {
+                let scope = binding
+                    .hir_id
+                    .and_then(|id| debug.binding_scopes.get(&id).copied());
+                PhysicalDebugLocal {
+                    name: binding.name.clone(),
+                    scope,
+                    decl: u32::try_from(binding.span.start).unwrap_or(u32::MAX),
+                    parameter: parameter
+                        .filter(|_| scope.is_none())
+                        .and_then(|index| u32::try_from(index + 1).ok()),
+                }
+            })
+            .collect();
+        locals.insert(entry.id, declarations);
     }
     PhysicalDebugFunction {
         name: function.name.clone(),
         file,
         decl: u32::try_from(function.span.start).unwrap_or(u32::MAX),
-        end: u32::try_from(function.span.end).unwrap_or(u32::MAX),
         locals,
         available: BTreeMap::new(),
         changes: BTreeMap::new(),

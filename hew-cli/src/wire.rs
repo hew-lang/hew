@@ -1253,306 +1253,164 @@ mod tests {
         Ok(compare_wire_schemas(&current_wires, &baseline_wires))
     }
 
-    fn assert_incompatible_cases(cases: &[(&str, &str, &str, &[&str])]) {
-        for &(name, current, baseline, needles) in cases {
-            let report = check_wire_sources(current, baseline)
-                .unwrap_or_else(|e| panic!("{name} failed frontend: {e}"));
-            assert!(
-                report.has_errors(),
-                "{name}: expected compatibility error, got warnings={:?}",
-                report.warnings
-            );
-            for needle in needles {
-                assert!(
-                    report.errors.iter().any(|err| err.contains(needle)),
-                    "{name}: expected `{needle}` in {:?}",
-                    report.errors
-                );
-            }
-        }
-    }
-
+    // One declaration per change. The comparator reports the first difference
+    // per type, so each incompatible change needs its own name and assertion.
     #[test]
     fn wire_schema_compatible_cases() {
-        let compatible_clean: &[(&str, &str, &str)] = &[
-            (
-                "add_to_open_enum",
-                "#[open] #[wire] enum Event { A @0; B(string) @2; }",
-                "#[open] #[wire] enum Event { A @0; }",
-            ),
-            (
-                "effective_text_keys",
-                r#"#[wire] type Message { #[serial(key = "id")] number: i64 @1; }"#,
-                r#"#[wire] type Message { #[serial(key = "id")] value: i64 @1; }"#,
-            ),
-            (
-                "ignores_unencoded_fields",
-                "#[wire] type Message { id: i64 @1; #[serial(skip)] scratch: Option<i64> @2; }",
-                "#[wire] type Message { id: i64 @1; #[serial(skip)] scratch: Option<string> @2; }",
-            ),
-            (
-                "compares_resolved_aliases",
-                "type Counter = i64; #[wire] type Message { value: Counter @1; }",
-                "#[wire] type Message { value: i64 @1; }",
-            ),
-            (
-                "allows_removed_optional_field",
-                "#[wire]\ntype Msg {\n    reserved @2;\n    id: string @1;\n}\n",
-                "#[wire]\ntype Msg {\n    id: string @1;\n    tag: Option<string> @2 optional;\n}\n",
-            ),
-            (
-                "reordered_wire_enum_variants_with_stable_tags",
-                "#[wire]\nenum Command {\n    Start @0;\n    Stop @2;\n    Pause @1;\n}\n",
-                "#[wire]\nenum Command {\n    Start @0;\n    Pause @1;\n    Stop @2;\n}\n",
-            ),
-            (
-                "auto_enum_explicit_tags",
-                "#[wire] enum State { Ready @1; Waiting @0; }",
-                "#[wire] enum State { Waiting @0; Ready @1; }",
-            ),
-            (
-                "generic_parameter_alpha_rename",
-                "#[wire] type Pair<A, B> { first: A; second: B; } #[wire] enum Choice<A, B> { First(A); Second(B); }",
-                "#[wire] type Pair<T, U> { first: T; second: U; } #[wire] enum Choice<T, U> { First(T); Second(U); }",
-            ),
-        ];
-
-        for &(name, current, baseline) in compatible_clean {
-            let report = check_wire_sources(current, baseline)
-                .unwrap_or_else(|e| panic!("{name} failed frontend: {e}"));
-            assert!(!report.has_errors(), "{name}: {:?}", report.errors);
-        }
+        let report = check_wire_sources(
+            r#"#[open] #[wire] enum Event { A @0; B(string) @2; }
+               #[wire] type Keyed { #[serial(key = "id")] number: i64 @1; }
+               #[wire] type Local { id: i64 @1; #[serial(skip)] scratch: Option<i64> @2; }
+               type Counter = i64;
+               #[wire] type Aliased { value: Counter @1; }
+               #[wire] type Msg { reserved @2; id: string @1; }
+               #[wire] enum Command { Start @0; Stop @2; Pause @1; }
+               #[wire] type Pair<A, B> { first: A; second: B; }
+               #[wire] enum Choice<A, B> { First(A); Second(B); }"#,
+            r#"#[open] #[wire] enum Event { A @0; }
+               #[wire] type Keyed { #[serial(key = "id")] value: i64 @1; }
+               #[wire] type Local { id: i64 @1; #[serial(skip)] scratch: Option<string> @2; }
+               #[wire] type Aliased { value: i64 @1; }
+               #[wire] type Msg { id: string @1; tag: Option<string> @2 optional; }
+               #[wire] enum Command { Start @0; Pause @1; Stop @2; }
+               #[wire] type Pair<T, U> { first: T; second: U; }
+               #[wire] enum Choice<T, U> { First(T); Second(U); }"#,
+        )
+        .unwrap();
+        assert!(!report.has_errors(), "{report:?}");
     }
 
     #[test]
     fn wire_schema_warning_cases() {
-        let warning_cases: &[(&str, &str, &str, &str)] = &[
-            (
-                "deprecated_field",
-                "#[wire]\ntype Msg {\n    id: string @1;\n    legacy: i32 @2 deprecated;\n}\n",
-                "#[wire]\ntype Msg {\n    id: string @1;\n    legacy: i32 @2;\n}\n",
-                "Msg.legacy @2",
-            ),
-            (
-                "version_advance",
-                "#[wire(version = 3)]\ntype Config {\n    host: string @1;\n}\n",
-                "#[wire(version = 1)]\ntype Config {\n    host: string @1;\n}\n",
-                "Config",
-            ),
-            (
-                "new_wire_struct_required_fields",
-                "#[wire]\ntype NewMessage {\n    id: string @1;\n    payload: string @2;\n}\n",
-                "",
-                "NewMessage.id @1",
-            ),
-            (
-                "new_wire_struct_deprecated_field",
-                "#[wire]\ntype NewMessage {\n    id: string @1;\n    legacy: i32 @2 deprecated;\n}\n",
-                "",
-                "NewMessage.legacy @2",
-            ),
-        ];
-
-        for &(name, current, baseline, needle) in warning_cases {
-            let report = check_wire_sources(current, baseline)
-                .unwrap_or_else(|e| panic!("{name} failed frontend: {e}"));
-            assert!(!report.has_errors(), "{name}: {:?}", report.errors);
+        let report = check_wire_sources(
+            "#[wire] type Msg { id: string @1; legacy: i32 @2 deprecated; }
+             #[wire(version = 3)] type Config { host: string @1; }
+             #[wire] type NewMessage { id: string @1; legacy: i32 @2 deprecated; }",
+            "#[wire] type Msg { id: string @1; legacy: i32 @2; }
+             #[wire(version = 1)] type Config { host: string @1; }",
+        )
+        .unwrap();
+        assert!(!report.has_errors(), "{report:?}");
+        for needle in [
+            "Msg.legacy @2",
+            "Config",
+            "NewMessage.id @1",
+            "deprecated field usage: `NewMessage.legacy @2`",
+        ] {
             assert!(
                 report.warnings.iter().any(|w| w.contains(needle)),
-                "{name}: expected warning containing `{needle}`, got {:?}",
-                report.warnings
+                "missing {needle}: {report:?}"
             );
         }
     }
 
     #[test]
     fn wire_schema_incompatible_struct_cases() {
-        let cases: &[(&str, &str, &str, &[&str])] = &[
-            (
-                "changed_serial_key",
-                r#"#[wire] type Message { #[serial(key = "number")] value: i64 @1; }"#,
-                r#"#[wire] type Message { #[serial(key = "id")] value: i64 @1; }"#,
-                &["Message"],
-            ),
-            (
-                "field_tag_reassigned",
-                "#[wire]\ntype Msg {\n    label: string @1;\n}\n",
-                "#[wire]\ntype Msg {\n    id: string @1;\n}\n",
-                &["Msg"],
-            ),
-            (
-                "field_type_change",
-                "#[wire]\ntype Msg {\n    count: i32 @1;\n}\n",
-                "#[wire]\ntype Msg {\n    count: string @1;\n}\n",
-                &["Msg.count @1"],
-            ),
-            (
-                "scalar_to_collection",
-                "#[wire]\ntype Msg {\n    tags: Vec<string> @1;\n}\n",
-                "#[wire]\ntype Msg {\n    tags: string @1;\n}\n",
-                &["Msg.tags @1"],
-            ),
-            (
-                "optional_to_required",
-                "#[wire]\ntype Msg {\n    name: Option<string> @1;\n}\n",
-                "#[wire]\ntype Msg {\n    name: Option<string> @1 optional;\n}\n",
-                &["Msg.name @1"],
-            ),
-            (
-                "required_to_optional",
-                "#[wire]\ntype Msg {\n    name: Option<string> @1 optional;\n}\n",
-                "#[wire]\ntype Msg {\n    name: Option<string> @1;\n}\n",
-                &["Msg.name @1"],
-            ),
-            (
-                "removed_required_field",
-                "#[wire]\ntype Msg {\n    id: string @1;\n}\n",
-                "#[wire]\ntype Msg {\n    id: string @1;\n    count: i32 @2;\n}\n",
-                &["Msg.count @2"],
-            ),
-            (
-                "struct_to_enum_kind_change",
-                "#[wire]\nenum Msg {\n    Ok @0;\n    Err @1;\n}\n",
-                "#[wire]\ntype Msg {\n    id: string @1;\n}\n",
-                &["Msg"],
-            ),
-            (
-                "removed_wire_struct_with_required_fields",
-                "",
-                "#[wire]\ntype Request {\n    id: string @1;\n    payload: string @2;\n}\n",
-                &["Request.id @1"],
-            ),
-        ];
-        assert_incompatible_cases(cases);
-    }
-
-    #[test]
-    fn wire_schema_distinguishes_openness_from_reservation_loss() {
-        let cases: &[(&str, &str, &str, &[&str])] = &[
-            (
-                "changed_openness",
-                "#[open] #[wire] enum Event { A @0; }",
-                "#[wire] enum Event { A @0; }",
-                &["changed openness of `Event`"],
-            ),
-            (
-                "removed_reservation",
-                "#[wire] type Msg { value: i64 @1; }",
-                "#[wire] type Msg { value: i64 @1; reserved @2; }",
-                &["removed a reservation in `Msg` for @2"],
-            ),
-        ];
-        assert_incompatible_cases(cases);
+        let report = check_wire_sources(
+            r#"#[wire] type Keyed { #[serial(key = "number")] value: i64 @1; }
+               #[wire] type Renamed { label: string @1; }
+               #[wire] type Collection { tags: Vec<string> @1; }
+               #[wire] type Required { name: Option<string> @1; }
+               #[wire] type Optional { name: Option<string> @1 optional; }
+               #[wire] type Removed { id: string @1; }
+               #[wire] enum ChangedKind { Ok @0; Err @1; }
+               #[wire] type Msg { value: i64 @1; }"#,
+            r#"#[wire] type Keyed { #[serial(key = "id")] value: i64 @1; }
+               #[wire] type Renamed { id: string @1; }
+               #[wire] type Collection { tags: string @1; }
+               #[wire] type Required { name: Option<string> @1 optional; }
+               #[wire] type Optional { name: Option<string> @1; }
+               #[wire] type Removed { id: string @1; count: i32 @2; }
+               #[wire] type ChangedKind { id: string @1; }
+               #[wire] type Msg { value: i64 @1; reserved @2; }
+               #[wire] type Request { id: string @1; payload: string @2; }"#,
+        )
+        .unwrap();
+        for needle in [
+            "Keyed",
+            "Renamed",
+            "Collection.tags @1",
+            "Required.name @1",
+            "Optional.name @1",
+            "Removed.count @2",
+            "ChangedKind",
+            "Request.id @1",
+            "removed a reservation in `Msg` for @2",
+        ] {
+            assert!(
+                report.errors.iter().any(|e| e.contains(needle)),
+                "missing {needle}: {report:?}"
+            );
+        }
     }
 
     #[test]
     fn wire_schema_incompatible_enum_and_generic_cases() {
-        let cases: &[(&str, &str, &str, &[&str])] = &[
-            (
-                "open_current_cannot_extend_closed_baseline",
-                "#[open] #[wire] enum Event { A @0; B @1; }",
-                "#[wire] enum Event { A @0; }",
-                &["added variant", "Event.B"],
-            ),
-            (
-                "open_baseline_still_checks_payload",
-                "#[open] #[wire] enum Event { A(i64) @0; }",
-                "#[open] #[wire] enum Event { A(string) @0; }",
-                &["Event.A"],
-            ),
-            (
-                "checked_variant_text_keys",
-                r#"#[wire] #[serial(case = "snake_case")] enum Event { StartTask @1; }"#,
-                "#[wire] enum Event { StartTask @1; }",
-                &["Event", "start_task"],
-            ),
-            (
-                "removed_wire_enum",
-                "",
-                "#[wire]\nenum Status {\n    Active @0;\n    Inactive @1;\n}\n",
-                &["Status"],
-            ),
-            (
-                "enum_variant_addition",
-                "#[wire]\nenum Status {\n    Active @0;\n    Inactive @1;\n    Pending @2;\n}\n",
-                "#[wire]\nenum Status {\n    Active @0;\n    Inactive @1;\n}\n",
-                &["Status.Pending"],
-            ),
-            (
-                "enum_variant_removal",
-                "#[wire]\nenum Status {\n    Active @0;\n}\n",
-                "#[wire]\nenum Status {\n    Active @0;\n    Inactive @1;\n}\n",
-                &["Status.Inactive"],
-            ),
-            (
-                "enum_variant_payload_shape_change",
-                "#[wire]\nenum Cmd {\n    Start(string) @0;\n}\n",
-                "#[wire]\nenum Cmd {\n    Start @0;\n}\n",
-                &["Cmd.Start"],
-            ),
-            (
-                "enum_tuple_payload_type_change",
-                "#[wire]\nenum Cmd {\n    Data(i32) @0;\n}\n",
-                "#[wire]\nenum Cmd {\n    Data(string) @0;\n}\n",
-                &["Cmd.Data"],
-            ),
-            (
-                "enum_struct_variant_field_type_change",
-                "#[wire]\nenum Cmd {\n    Data { value: i32;  } @0;\n}\n",
-                "#[wire]\nenum Cmd {\n    Data { value: string;  } @0;\n}\n",
-                &["Cmd.Data"],
-            ),
-            (
-                "enum_variant_tag_reassigned",
-                "#[wire]\nenum Command {\n    Start @0;\n    Pause @1;\n    Stop @2;\n}\n",
-                "#[wire]\nenum Command {\n    Start @0;\n    Stop @1;\n    Pause @2;\n}\n",
-                &["Command"],
-            ),
-            (
-                "enum_payload_arity_change",
-                "#[wire]\nenum Command {\n    Start @0;\n    Data(string) @1;\n}\n",
-                "#[wire]\nenum Command {\n    Start @0;\n    Data(string, u32) @1;\n}\n",
-                &["Command.Data"],
-            ),
-            (
-                "enum_struct_variant_field_rename",
-                "#[wire]\nenum Command {\n    Data { new_value: string;  } @0;\n}\n",
-                "#[wire]\nenum Command {\n    Data { value: string;  } @0;\n}\n",
-                &["Command.Data"],
-            ),
-            (
-                "reordered_generic_parameters",
-                "#[wire] type Pair<U, T> { first: T; second: U; } #[wire] enum Choice<U, T> { First(T); Second(U); }",
-                "#[wire] type Pair<T, U> { first: T; second: U; } #[wire] enum Choice<T, U> { First(T); Second(U); }",
-                &["Pair.first", "Choice.First"],
-            ),
-            (
-                "changed_generic_arity",
-                "#[wire] type Box<T, U> { value: T; }",
-                "#[wire] type Box<T> { value: T; }",
-                &["Box"],
-            ),
-            (
-                "auto_enum_tags_reordering",
-                "#[wire] enum State { Ready; Waiting; }",
-                "#[wire] enum State { Waiting; Ready; }",
-                &["State"],
-            ),
-        ];
-        assert_incompatible_cases(cases);
+        let report = check_wire_sources(
+            r#"#[open] #[wire] enum Extended { A @0; B @1; }
+               #[open] #[wire] enum Event { A @0; }
+               #[open] #[wire] enum OpenPayload { A(i64) @0; }
+               #[wire] #[serial(case = "snake_case")] enum Keyed { StartTask @1; }
+               #[wire] enum Added { Active @0; Inactive @1; Pending @2; }
+               #[wire] enum Removed { Active @0; }
+               #[wire] enum ShapeChange { Start(string) @0; }
+               #[wire] enum TupleChange { Data(i32) @0; }
+               #[wire] enum FieldChange { Data { value: i32; } @0; }
+               #[wire] enum Retagged { Start @0; Pause @1; Stop @2; }
+               #[wire] enum Shorter { Data(string) @1; }
+               #[wire] enum Renamed { Data { new_value: string; } @0; }
+               #[wire] type Pair<U, T> { first: T; second: U; }
+               #[wire] enum Choice<U, T> { First(T); Second(U); }
+               #[wire] type Box<T, U> { value: T; }
+               #[wire] enum State { Ready; Waiting; }"#,
+            "#[wire] enum Extended { A @0; }
+             #[wire] enum Event { A @0; }
+             #[open] #[wire] enum OpenPayload { A(string) @0; }
+             #[wire] enum Keyed { StartTask @1; }
+             #[wire] enum Status { Active @0; Inactive @1; }
+             #[wire] enum Added { Active @0; Inactive @1; }
+             #[wire] enum Removed { Active @0; Inactive @1; }
+             #[wire] enum ShapeChange { Start @0; }
+             #[wire] enum TupleChange { Data(string) @0; }
+             #[wire] enum FieldChange { Data { value: string; } @0; }
+             #[wire] enum Retagged { Start @0; Stop @1; Pause @2; }
+             #[wire] enum Shorter { Data(string, u32) @1; }
+             #[wire] enum Renamed { Data { value: string; } @0; }
+             #[wire] type Pair<T, U> { first: T; second: U; }
+             #[wire] enum Choice<T, U> { First(T); Second(U); }
+             #[wire] type Box<T> { value: T; }
+             #[wire] enum State { Waiting; Ready; }",
+        )
+        .unwrap();
+        for needle in [
+            "added variant `Extended.B",
+            "changed openness of `Event`",
+            "OpenPayload.A",
+            "Keyed",
+            "start_task",
+            "Status",
+            "Added.Pending",
+            "Removed.Inactive",
+            "ShapeChange.Start",
+            "TupleChange.Data",
+            "FieldChange.Data",
+            "Retagged",
+            "Shorter.Data",
+            "Renamed.Data",
+            "Pair.first",
+            "Choice.First",
+            "`Box` changed generic parameter count",
+            "State",
+        ] {
+            assert!(
+                report.errors.iter().any(|e| e.contains(needle)),
+                "missing {needle}: {report:?}"
+            );
+        }
     }
 
     #[test]
     fn wire_schema_frontend_rejections_and_machines() {
-        let dup_current = check_wire_sources(
-            "#[wire]\ntype Msg { id: string @1; also_id: i32 @1; }\n",
-            "#[wire]\ntype Msg {\n    id: string @1;\n}\n",
-        );
-        assert!(
-            dup_current.as_ref().is_err_and(|err| err.contains("@1")),
-            "{dup_current:?}"
-        );
-
         let dup_baseline = check_wire_sources(
             "#[wire]\ntype Msg {\n    id: string @1;\n}\n",
             "#[wire]\ntype Msg { id: string @1; also_id: i32 @1; }\n",

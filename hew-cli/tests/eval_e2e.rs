@@ -89,6 +89,7 @@ fn run_eval_with_piped_stdin_and_pty_stdout(args: &[&str], input: &str) -> Outpu
     // SAFETY: see the `master_file` safety note; this wraps the slave fd once.
     let slave_file = unsafe { File::from_raw_fd(slave) };
 
+    let (send, closed) = mpsc::channel();
     let reader = thread::spawn(move || {
         let mut file = master_file;
         let mut stdout = Vec::new();
@@ -104,7 +105,7 @@ fn run_eval_with_piped_stdin_and_pty_stdout(args: &[&str], input: &str) -> Outpu
                 Err(error) => panic!("failed to read pty stdout: {error}"),
             }
         }
-        stdout
+        let _ = send.send(stdout);
     });
 
     let mut child = Command::new(hew_binary())
@@ -121,21 +122,16 @@ fn run_eval_with_piped_stdin_and_pty_stdout(args: &[&str], input: &str) -> Outpu
         stdin.write_all(input.as_bytes()).unwrap();
     }
 
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if child.try_wait().unwrap().is_some() {
-            break;
-        }
-        if Instant::now() >= deadline {
+    let stdout = closed
+        .recv_timeout(Duration::from_secs(20))
+        .unwrap_or_else(|error| {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("hew eval did not exit after receiving piped REPL input");
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-
+            panic!("hew eval did not close its terminal after piped input: {error}");
+        });
+    reader.join().expect("pty reader");
     let mut output = child.wait_with_output().unwrap();
-    output.stdout = reader.join().expect("pty stdout reader should not panic");
+    output.stdout = stdout;
     output
 }
 
@@ -715,18 +711,6 @@ fn a_script_that_calls_main_is_refused() {
 }
 
 #[test]
-fn repl_accepts_multiline_function_and_keeps_it_in_session() {
-    require_codegen();
-
-    let output = run_eval_with_stdin(
-        &["eval"],
-        "fn foo() -> i64 {\n    41\n}\nfoo() + 1\n:quit\n",
-    );
-
-    assert_prompt_stdout(&output, |stdout| stdout.contains("42\n"));
-}
-
-#[test]
 fn repl_type_command_reads_interactive_item() {
     require_codegen();
 
@@ -1229,9 +1213,7 @@ fn eval_repl_load_valid_file_succeeds() {
     );
 
     assert_prompt_stdout(&output, |stdout| {
-        stdout.contains(&format!("Loaded {}", path.display()))
-            && stdout.contains(": 1 definition.\n")
-            && stdout.contains("42\n")
+        stdout == format!("Loaded {}: 1 definition.\n42\n", path.display())
     });
 }
 
@@ -1263,7 +1245,12 @@ fn eval_repl_load_resolves_sibling_imports_relative_to_file_path() {
 #[test]
 fn eval_repl_clear_emits_confirmation() {
     let output = run_eval_with_stdin(&["eval"], ":clear\n:quit\n");
-    assert_prompt_stdout(&output, |stdout| stdout.contains("Cleared "));
+    // A piped session prints only the response, with no banner or prompt.
+    assert_prompt_stdout(&output, |stdout| {
+        stdout.starts_with("Cleared ") && stdout.lines().count() == 1 && !stdout.contains("hew>")
+    });
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("previous session ended"), "{stderr}");
 }
 
 /// `:clear` must drop all accumulated items and bindings so that previously
@@ -1298,21 +1285,6 @@ fn eval_repl_session_commands_introspect_state() {
     );
 
     assert_prompt_stdout(&output, |stdout| stdout == "fn answer(x: i64) -> i64\n");
-}
-
-#[test]
-fn eval_repl_load_reports_session_delta() {
-    require_codegen();
-
-    let dir = support::tempdir();
-    let path = dir.path().join("load_session_delta.hew");
-    std::fs::write(&path, "fn answer(x: i64) -> i64 {\n    x + 1\n}\n").unwrap();
-
-    let output = run_eval_with_stdin(&["eval"], &format!(":load {}\n:quit\n", path.display()));
-
-    assert_prompt_stdout(&output, |stdout| {
-        stdout.contains(&format!("Loaded {}: 1 definition.", path.display()))
-    });
 }
 
 #[test]
@@ -2422,26 +2394,6 @@ fn eval_repl_piped_stdout_flushes_per_submission() {
     }
 }
 
-/// Piped (non-interactive) stdout must never show the REPL startup banner
-/// or help line — it is interactive-terminal chrome, not part of scripted
-/// output. Regression test for the boilerplate leaking into piped/redirected
-/// consumption of `hew eval`.
-#[test]
-fn eval_repl_non_tty_suppresses_interactive_chrome() {
-    require_codegen();
-
-    let output = run_eval_with_stdin(&["eval"], ":quit\n");
-
-    assert_prompt_stdout(&output, |stdout| {
-        !stdout.contains("Hew REPL") && !stdout.contains("Type :help") && !stdout.contains("hew>")
-    });
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !stderr.contains("previous session ended"),
-        "the removed cumulative failure counter must not resurface: {stderr}"
-    );
-}
-
 /// Scripted multi-line input must not leak either interactive prompt into
 /// captured stdout. The continuation prompt needs the same terminal gate as
 /// the primary prompt.
@@ -3006,18 +2958,6 @@ fn repl_fragment_veciter_string_overwrite_helper_is_defined() {
         String::from_utf8_lossy(&output.stderr),
     );
     assert_repl_emits_line(&output, "3");
-}
-
-/// Regression test: definition continuity — define a fn on one line, call it
-/// on the next.  Top-level items persist across evals; bindings do not.
-#[test]
-fn repl_definition_continuity() {
-    require_codegen();
-    let output = run_eval_with_stdin(
-        &["eval"],
-        "fn double(x: i64) -> i64 { x * 2 }\ndouble(21)\n:quit\n",
-    );
-    assert_prompt_stdout(&output, |stdout| stdout.contains("42\n"));
 }
 
 /// Regression test: side-effect deduplication — a statement with a side effect

@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # Install packages of LLVM ${LLVM_MAJOR} from apt.llvm.org, and make that
-# Clang the `clang` on PATH when it is installed. Only the LLVM source is
+# Clang the `clang` on PATH when it is installed. lld comes with it: hew links
+# with GNU ld when there is no `ld.lld`, which takes four times as long. Only the LLVM source is
 # refreshed, so an unrelated source on the image cannot fail the step.
 set -euo pipefail
 
 : "${LLVM_MAJOR:?LLVM_MAJOR must be set}"
+if [[ " $* " == *" clang-${LLVM_MAJOR} "* ]]; then
+    set -- "$@" "lld-${LLVM_MAJOR}"
+fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 list=/etc/apt/sources.list.d/llvm.list
 
@@ -25,4 +29,6 @@ if ! "${apt[@]}" install -y -qq "$@"; then
 fi
 if [[ -x "/usr/bin/clang-${LLVM_MAJOR}" ]]; then
     sudo update-alternatives --install /usr/bin/clang clang "/usr/bin/clang-${LLVM_MAJOR}" 100
+    sudo update-alternatives --install /usr/bin/ld.lld ld.lld "/usr/bin/ld.lld-${LLVM_MAJOR}" 100
+    ld.lld --version
 fi

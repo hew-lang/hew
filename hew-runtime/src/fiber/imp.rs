@@ -627,7 +627,11 @@ impl Handoff {
 /// Fiber annotations for sanitizer builds, which track each stack's extent.
 #[cfg(hew_asan)]
 mod sanitizer {
+    use std::cell::Cell;
     use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Once;
+    use std::time::{Duration, Instant};
 
     extern "C" {
         fn __sanitizer_start_switch_fiber(
@@ -640,6 +644,26 @@ mod sanitizer {
             bottom: *mut *const c_void,
             size: *mut usize,
         );
+    }
+
+    /// Threads driving a run, counted once for each run they are inside.
+    static DRIVING: AtomicUsize = AtomicUsize::new(0);
+    static EXITING: AtomicBool = AtomicBool::new(false);
+    thread_local! {
+        static DRIVING_HERE: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Hold every other thread on its own stack before the leak check, which
+    /// scans only the stack a thread runs on: what a worker's own frames held
+    /// was reported as leaked when the program exited during a turn. A turn
+    /// that outlasts the wait keeps its worker's stack out of the check.
+    extern "C" fn hold_drivers() {
+        EXITING.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let here = DRIVING_HERE.with(Cell::get);
+        while DRIVING.load(Ordering::SeqCst) > here && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// The fake stack a pooled stack keeps between runs. Making one maps
@@ -698,6 +722,22 @@ mod sanitizer {
 
         /// Driver side, before switching onto `stack`.
         pub(super) fn enter(&mut self, stack: &super::Stack) {
+            static HOLD: Once = Once::new();
+            // Exit handlers run last registered first, so this one runs before
+            // the leak check, which the sanitizer registered at startup.
+            // SAFETY: registers a function that lives as long as the process.
+            HOLD.call_once(|| unsafe {
+                libc::atexit(hold_drivers);
+            });
+            let here = DRIVING_HERE.with(Cell::get);
+            DRIVING.fetch_add(1, Ordering::SeqCst);
+            if here == 0 && EXITING.load(Ordering::SeqCst) {
+                DRIVING.fetch_sub(1, Ordering::SeqCst);
+                loop {
+                    std::thread::park();
+                }
+            }
+            DRIVING_HERE.with(|count| count.set(here + 1));
             // SAFETY: announces the switch to the stack the next switch lands on.
             unsafe {
                 __sanitizer_start_switch_fiber(
@@ -746,6 +786,8 @@ mod sanitizer {
                     std::ptr::null_mut(),
                 );
             }
+            DRIVING_HERE.with(|count| count.set(count.get() - 1));
+            DRIVING.fetch_sub(1, Ordering::SeqCst);
             if finished {
                 stack.kept = Kept(std::mem::replace(&mut self.own_fake, std::ptr::null_mut()));
             }

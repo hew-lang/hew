@@ -140,6 +140,7 @@ class PublishedEvidence(unittest.TestCase):
                 "Build & test (Linux)",
             )
         ] + [self.shard]
+        self.version = "1.2.3"
         self.ledger = "# suite\tplatforms\tid\texpect\tissue\treason\n"
         self.jobs = [
             {
@@ -172,6 +173,7 @@ class PublishedEvidence(unittest.TestCase):
         with (
             patch.object(qualification, "api", side_effect=answers),
             patch.object(qualification, "ledger", return_value=self.ledger),
+            patch.object(qualification, "version", return_value=self.version),
             patch(
                 "sys.argv",
                 ["check-release-qualification.py", self.sha, "101", "102", "103"],
@@ -185,6 +187,40 @@ class PublishedEvidence(unittest.TestCase):
         report = self.check()
         report.assert_any_call("  Release Gate — macOS aarch64: queued")
         report.assert_called_with("qualified")
+
+    def test_final_minor_release_needs_every_platform(self):
+        self.version = "1.3.0"
+        with self.assertRaises(SystemExit) as refusal:
+            self.check()
+        self.assertEqual(
+            str(refusal.exception),
+            "not qualified: Release Gate — macOS aarch64 (pending), "
+            "Release Gate — Windows x86_64 (not started), "
+            "Release Gate — FreeBSD x86_64 (not started), "
+            "Release Gate — FreeBSD aarch64 (not started)",
+        )
+        self.jobs[3:] = [
+            {"name": name, "conclusion": "success"} for name in qualification.SECONDARY
+        ]
+        self.check().assert_called_with("qualified")
+        for index in range(3, len(self.jobs)):
+            job = self.jobs[index]
+            with (
+                self.subTest(name=job["name"]),
+                patch.dict(job, conclusion="failure"),
+                self.assertRaisesRegex(SystemExit, job["name"]),
+            ):
+                self.check()
+
+    def test_candidates_and_patches_do_not_need_every_platform(self):
+        for version in ("1.3.0-rc1", "1.3.1"):
+            with self.subTest(version=version):
+                self.version = version
+                self.check().assert_called_with("qualified")
+
+    def test_workflow_has_every_job_the_check_names(self):
+        for name in qualification.PRIMARY + qualification.SECONDARY:
+            self.assertEqual(WORKFLOW.count(f"    name: {name}\n"), 1, name)
 
     def test_every_missing_requirement_is_named_at_once(self):
         self.jobs[2].update(conclusion=None, status="in_progress")

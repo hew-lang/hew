@@ -73,6 +73,8 @@ runs:
       with:
         prefix-key: ${{ inputs.cache-prefix-key }}
         shared-key: ${{ inputs.cache-shared-key }}
+        # Another branch's caches would only push these out of the storage.
+        save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release') }}
         # Hew's own crates are always compiled.
         add-rust-environment-hash-key: ${{ inputs.cache-dependencies }}
         key: deps-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'llvm-version.env', '.cargo/config.toml') }}

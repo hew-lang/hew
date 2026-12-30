@@ -54,10 +54,14 @@ pub(super) fn carry_out(tree: &Arc<Tree>, commands: Vec<Command>) {
 
 /// Empty this thread's queue. A teardown that finishes a tree on its own
 /// thread waits for what these commands do, so it empties the queue itself.
-pub(super) fn drain() {
+/// Returns whether there was anything to do.
+pub(super) fn drain() -> bool {
+    let mut any = false;
     while let Some((tree, command)) = QUEUE.with_borrow_mut(|queue| queue.commands.pop_front()) {
         execute(&tree, command);
+        any = true;
     }
+    any
 }
 
 /// The cause a request ends `actor` with: a stop whose bound is zero cuts it

@@ -103,21 +103,14 @@ pub(crate) fn begin_supervisor_end(sup: *mut HewSupervisor, cause: crate::actor_
     book.wake();
 }
 
+/// Refuse every later publication, cancel what is being constructed and wake
+/// the member starts that wait for their turn.
 pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
-    // Publish the wait-free mirror first. Timer callbacks that already own the
-    // control mutex observe this bit and skip their send; acquiring the control
-    // next wakes sleepers and waits out any raw access already in progress.
-    // SAFETY: callers keep `sup` live for these projected field operations.
-    unsafe {
-        (*sup).cancelled.store(true, Ordering::Release);
-        (*sup).restart_timers.cancel();
-    }
-    // The control owns only an independent cancellation registration; no
-    // external caller touches the suspended frame or its borrowed config.
-    // SAFETY: The unique teardown claim retains the parent and exclusively owns its constructor after self-actor quiescence.
-    let token = unsafe { (*sup).local_pid_id };
+    // SAFETY: callers keep `sup` live.
+    let sup = unsafe { &*sup };
+    sup.cancelled.store(true, Ordering::Release);
     if let Some(control) =
-        crate::lifetime::local_handles::current_supervisor_control_for_raw(token, sup)
+        crate::lifetime::local_handles::current_supervisor_control(sup.local_pid_id)
     {
         control.cancel_construction(crate::fault::HEW_FAULT_CANCELLED);
         #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -125,90 +118,19 @@ pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
             hook();
         }
     }
-    // Cancellation comes from a `terminate`, a shutdown, a give-up or a held
-    // stop once its restart has settled; a stop held behind a group restart
-    // is not cancelled until then (spec 5.3). A group restart still pending
-    // here will never run. Its stopped incarnations stay with the roster
-    // until teardown frees them; its records settle now.
-    let (records, construction_events, starts) = {
-        // SAFETY: callers keep `sup` live; no roster reference is held here.
-        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-        // The group will never bring a role back, so no crash joins it.
-        roster.taking = None;
-        let records = roster
-            .pending_group_restart
-            .as_mut()
-            .map(|group| std::mem::take(&mut group.failures))
-            .unwrap_or_default();
-        (
-            records,
-            std::mem::take(&mut roster.construction_events),
-            Arc::clone(&roster.starts),
-        )
-    };
+    let starts = Arc::clone(&sup.roster.lock_or_recover().starts);
     starts.finish();
-    for event in construction_events {
-        event.discard();
-    }
-    for (_, record) in records {
-        crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
-    }
-    // Every slot now reads Dead. Release the restart barriers so a blocked
-    // waiter drops its supervisor pin before teardown drains pins.
-    wake_restart_waiters(sup);
 }
 
-/// Record that this supervisor will not restart `identity` and release every
-/// restart barrier on it.
-///
-/// The decline exits of `decide_child_failure` land here: the roster slot stays
-/// empty for good, so `classify_null_child_slot` must read it as Dead rather
-/// than Transient and a barrier waiting on it must return instead of blocking
-/// on a restart that will never come.
-///
-/// LOCK ORDER: the roster guard is released before the wake acquires the epoch.
-pub(crate) fn mark_child_spec_spent(sup: *mut HewSupervisor, identity: u64) {
-    let mut replay = None;
-    {
-        // SAFETY: callers keep `sup` live; the guard serializes this scoped
-        // spec mutation with restart publication.
-        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-        let declined = role_book::Event::Ruled(role_book::Outcome::Declined);
-        // SAFETY: callers keep `sup` live.
-        let book = unsafe { &(*sup).book };
-        if let Some(index) = roster
-            .child_specs
-            .iter()
-            .position(|candidate| candidate.identity == identity)
-        {
-            roster.child_specs[index].spent = true;
-            replay = roster.retire_member(index);
-            book.write(
-                role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX)),
-                declined,
-            );
-        } else if let Some(index) = roster
-            .child_supervisor_specs
-            .iter()
-            .position(|spec| spec.as_ref().is_some_and(|spec| spec.identity == identity))
-        {
-            if let Some(spec) = roster.child_supervisor_specs[index].as_mut() {
-                spec.spent = true;
-            }
-            book.write(
-                role_book::Slot::nested(u32::try_from(index).unwrap_or(u32::MAX)),
-                declined,
-            );
-        }
-    }
-    drop(replay);
-    wake_restart_waiters(sup);
-}
-
+/// Whether a supervisor's own actor runs no turn and will run none: the turn
+/// that saw it stop can still be on its way out of the actor.
 pub(super) fn actor_is_supervisor_quiescent(actor: *mut HewActor) -> bool {
     // SAFETY: callers keep `actor` live throughout their wait.
-    let state = unsafe { (*actor).actor_state.load(Ordering::Acquire) };
-    state != HewActorState::Running as i32 && state != HewActorState::Runnable as i32
+    let actor = unsafe { &*actor };
+    let state = actor.actor_state.load(Ordering::Acquire);
+    state != HewActorState::Running as i32
+        && state != HewActorState::Runnable as i32
+        && !actor.dispatch_active.load(Ordering::Acquire)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -232,7 +154,7 @@ pub(super) unsafe fn return_supervisor_to_runtime_cleanup(sup: *mut HewSuperviso
     let control = unsafe { handles.as_ref() }
         .and_then(|handles| handles.supervisor_control_for_raw(token, sup));
     // SAFETY: the deferred owner still holds the live supervisor allocation.
-    if unsafe { (*sup).parent().is_null() } {
+    if unsafe { (*sup).place() }.is_none() {
         // Publish the handback before the root is back: a stop that takes the
         // restored root from the cleanup set and loses the claim must see it.
         if let Some(control) = control {
@@ -247,142 +169,6 @@ pub(super) unsafe fn return_supervisor_to_runtime_cleanup(sup: *mut HewSuperviso
             }
         });
     }
-}
-
-/// Race for a nested supervisor's teardown authority while its parent still
-/// owns the roster entry. Only the winner detaches and publishes a cleanup
-/// root. The stable-token pin keeps the allocation live through the claim, so
-/// a losing parent can discard its roster word without dereferencing a pointer
-/// the token-based winner may immediately reclaim.
-///
-/// # Safety
-///
-/// `sup` and `token` must be the parallel values extracted from one parent
-/// roster critical section.
-pub(crate) unsafe fn claim_nested_supervisor_for_detach(
-    sup: *mut HewSupervisor,
-    token: crate::lifetime::local_handles::HewLocalPidId,
-) -> bool {
-    if sup.is_null() {
-        return false;
-    }
-    let pin = crate::lifetime::local_handles::pin_current_supervisor(token);
-    let control = if let Some(pin) = pin.as_ref() {
-        if pin.supervisor() != sup {
-            return false;
-        }
-        pin.control()
-    } else {
-        let Some(control) =
-            crate::lifetime::local_handles::current_supervisor_control_for_raw(token, sup)
-        else {
-            return false;
-        };
-        // Cleanup may close this nested route before the parent's already-
-        // admitted teardown owner resumes. Only use the raw parent ownership
-        // edge after closure has also drained every admitted dereference.
-        if !control.is_closed_and_drained() {
-            return false;
-        }
-        control
-    };
-    if control.claim_teardown() != crate::lifetime::local_handles::TeardownClaim::Won {
-        return false;
-    }
-    // SAFETY: the stable pin proves the allocation live and the successful
-    // claim makes this path the only authority allowed to detach/publish it.
-    // On the cleanup fallback, the exact control proves access is closed and
-    // fully drained while the parent roster retains allocation ownership.
-    unsafe { (*sup).set_parent(ptr::null_mut()) };
-    #[cfg(test)]
-    order_hooks::hit(order_hooks::Point::NestedDetached, sup as usize);
-    // SAFETY: the claimed detached allocation remains live through stop or a
-    // fail-closed handoff back to canonical cleanup.
-    unsafe { roots::hew_shutdown_register_supervisor(sup) };
-    drop(pin);
-    true
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn take_nested_supervisor_roster(
-    sup: *mut HewSupervisor,
-) -> Vec<(
-    *mut HewSupervisor,
-    crate::lifetime::local_handles::HewLocalPidId,
-    Option<SupervisorChildSpec>,
-)> {
-    // SAFETY: callers keep `sup` live and transfer the complete nested roster
-    // as one lock-protected ownership unit.
-    let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-    debug_assert_eq!(
-        roster.child_supervisors.len(),
-        roster.child_supervisor_tokens.len()
-    );
-    debug_assert_eq!(
-        roster.child_supervisors.len(),
-        roster.child_supervisor_specs.len()
-    );
-    let supervisors = std::mem::take(&mut roster.child_supervisors);
-    let tokens = std::mem::take(&mut roster.child_supervisor_tokens);
-    let specs = std::mem::take(&mut roster.child_supervisor_specs);
-    supervisors
-        .into_iter()
-        .zip(tokens)
-        .zip(specs)
-        .map(|((supervisor, token), spec)| (supervisor, token, spec))
-        .collect()
-}
-
-fn take_nested_supervisor_slot(
-    sup: *mut HewSupervisor,
-    index: usize,
-) -> Option<(
-    *mut HewSupervisor,
-    crate::lifetime::local_handles::HewLocalPidId,
-)> {
-    // SAFETY: callers retain exclusive teardown ownership over `sup`.
-    let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-    let pointer = roster.child_supervisors.get_mut(index)?;
-    let supervisor_ptr = std::mem::replace(pointer, ptr::null_mut());
-    if supervisor_ptr.is_null() {
-        return None;
-    }
-    let token = std::mem::replace(
-        &mut roster.child_supervisor_tokens[index],
-        crate::lifetime::local_handles::HewLocalPidId::INVALID,
-    );
-    roster.child_supervisor_specs[index].take();
-    Some((supervisor_ptr, token))
-}
-
-/// The self actor has quiesced, transferring its pending invocation to this
-/// unique teardown owner. Keep siblings/config live until typed cleanup ends.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) unsafe fn drain_cancelled_native_group(sup: *mut HewSupervisor) {
-    // SAFETY: The unique teardown claim retains the parent and exclusively owns its constructor after self-actor quiescence.
-    let Some(mut group) = ({
-        // SAFETY: as above; the guard ends with this block.
-        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-        roster.taking = None;
-        roster.pending_group_restart.take()
-    }) else {
-        return;
-    };
-    if let Some(construction) = group.construction.as_mut() {
-        // The construction is cancelled, so each wait ends at its next
-        // safepoint; foreign code that never reaches one is bounded by the
-        // cancellation grace.
-        loop {
-            group.readiness.clear();
-            // SAFETY: The unique teardown claim retains the parent and exclusively owns its constructor after self-actor quiescence.
-            if unsafe { construction.drain_cancelled(sup) } {
-                break;
-            }
-            group.readiness.wait();
-        }
-        group.construction.take();
-    }
-    group.abandon();
 }
 
 /// What a poll of a [`SupervisorTeardown`] found.
@@ -422,34 +208,30 @@ unsafe impl Send for SupervisorTeardown {}
 /// roster slots are separate, so release order is the exact reverse of
 /// construction order rather than one kind followed by the other.
 enum TeardownChild {
-    Actor { index: usize, stop_ns: i64 },
-    Supervisor { index: usize, stop_ns: i64 },
+    Actor(crate::lifetime::live_actors::ActorIncarnation),
+    Supervisor {
+        token: crate::lifetime::local_handles::HewLocalPidId,
+        stop_ns: i64,
+    },
 }
 
 enum Stage {
     /// The self actor finishes its last turn.
     SelfActor,
-    /// The group restart the stop interrupted: its constructor finishes its
-    /// cleanup, and each sibling it was still stopping finishes within its
-    /// own bound before any other child stops.
-    Constructor(PendingGroupRestart),
+    /// The replacement whose `init` the stop interrupted finishes its cleanup.
+    Constructor,
     /// Admitted handle operations release their pins.
     Pins(ClosedSupervisorAccess),
     /// The next child, latest started first.
     Children,
-    /// A nested supervisor's own teardown, then its retiring incarnations.
+    /// A nested supervisor's own teardown runs beside this one.
     Nested {
-        teardown: Option<Box<SupervisorTeardown>>,
-        control: Option<Arc<crate::lifetime::local_handles::SupervisorControl>>,
-        /// The nested supervisor's completion, retained among the retiring.
-        completion: Option<Arc<crate::actor_native::NativeActorCompletion>>,
+        token: crate::lifetime::local_handles::HewLocalPidId,
+        completion: Arc<crate::actor_native::NativeActorCompletion>,
         escalated: bool,
     },
     /// A child's stop, until its cleanup, stop hooks included, finishes.
-    Stopping {
-        stop: child_stop::ChildStop,
-        index: usize,
-    },
+    Stopping(child_stop::ChildStop),
     /// Detached incarnations finish.
     Retiring,
     /// Reclaimed or handed back.
@@ -522,15 +304,10 @@ impl SupervisorTeardown {
         }
     }
 
-    /// The supervisor whose handle pins the teardown waits to drain, its own
-    /// or a nested one's.
+    /// The supervisor whose handle pins the teardown waits to drain.
     fn pin_wait(&self) -> Option<Arc<crate::lifetime::local_handles::SupervisorControl>> {
         match &self.stage {
             Stage::Pins(access) => Some(Arc::clone(&access.control)),
-            Stage::Nested {
-                teardown: Some(nested),
-                ..
-            } => nested.pin_wait(),
             _ => None,
         }
     }
@@ -539,20 +316,15 @@ impl SupervisorTeardown {
     pub(crate) fn can_advance(&self) -> bool {
         match &self.stage {
             Stage::SelfActor => self.self_actor_quiescent(),
-            Stage::Constructor(group) => group.readiness.is_ready() || group.stops_can_advance(),
+            Stage::Constructor => self.sup().builder.is_ready(),
             Stage::Pins(access) => !access.control.has_pins(),
             Stage::Children | Stage::Done => true,
             Stage::Nested {
-                teardown,
+                completion,
                 escalated,
                 ..
-            } => {
-                (!escalated && self.control().terminating())
-                    || teardown
-                        .as_ref()
-                        .map_or_else(|| self.retiring_finished(), |nested| nested.can_advance())
-            }
-            Stage::Stopping { stop, .. } => stop.can_advance(),
+            } => completion.is_settled() || (!escalated && self.control().terminating()),
+            Stage::Stopping(stop) => stop.can_advance(),
             Stage::Retiring => self.retiring_finished(),
         }
     }
@@ -565,9 +337,13 @@ impl SupervisorTeardown {
             .control
     }
 
+    fn sup(&self) -> &HewSupervisor {
+        // SAFETY: the claim keeps `sup` live.
+        unsafe { &*self.sup }
+    }
+
     fn self_actor_quiescent(&self) -> bool {
-        // SAFETY: the claim keeps `sup` and its self actor live.
-        let self_actor = unsafe { (*self.sup).self_actor() };
+        let self_actor = self.sup().self_actor();
         self_actor.is_null() || actor_is_supervisor_quiescent(self_actor)
     }
 
@@ -597,37 +373,15 @@ impl SupervisorTeardown {
                 if !self.self_actor_quiescent() {
                     return Move::Wait(Stage::SelfActor, false);
                 }
-                // SAFETY: self-actor quiescence handed the pending constructor
-                // to this unique teardown claim.
-                let group = {
-                    // SAFETY: as above; the guard ends with this block.
-                    let mut roster = unsafe { &(*self.sup).roster }.lock_or_recover();
-                    roster.taking = None;
-                    roster.pending_group_restart.take()
-                };
-                match group {
-                    Some(group) => Move::To(Stage::Constructor(group)),
-                    None => self.close_access(),
-                }
+                Move::To(Stage::Constructor)
             }
-            Stage::Constructor(mut group) => {
-                group.readiness.clear();
-                if let Some(construction) = group.construction.as_mut() {
-                    // SAFETY: the unique teardown claim retains the parent and
-                    // exclusively owns its constructor after self-actor
-                    // quiescence.
-                    if !unsafe { construction.drain_cancelled(self.sup) } {
-                        return Move::Wait(Stage::Constructor(group), false);
-                    }
-                    group.construction.take();
+            Stage::Constructor => {
+                // The self actor's last turn is over, which hands its
+                // construction to this unique teardown.
+                if !builder::turn(self.sup()) {
+                    return Move::Wait(Stage::Constructor, false);
                 }
-                let due = group.stops_can_advance();
-                if !group.advance_stops() {
-                    return Move::Wait(Stage::Constructor(group), due);
-                }
-                group.abandon();
-                // Its typed cleanup may release restart-wait pins, so the
-                // pins drain after it.
+                // Its typed cleanup may release pins, so they drain after it.
                 self.close_access()
             }
             Stage::Pins(access) => {
@@ -641,34 +395,44 @@ impl SupervisorTeardown {
             }
             Stage::Children => match self.children.pop() {
                 None => Move::To(Stage::Retiring),
-                Some(TeardownChild::Supervisor { index, stop_ns }) => {
-                    self.start_nested(index, stop_ns)
+                Some(TeardownChild::Supervisor { token, stop_ns }) => {
+                    self.start_nested(token, stop_ns)
                 }
-                Some(TeardownChild::Actor { index, stop_ns }) => self.start_child(index, stop_ns),
+                Some(TeardownChild::Actor(actor)) => self.start_child(actor),
             },
             Stage::Nested {
-                teardown,
-                control,
+                token,
                 completion,
-                escalated,
-            } => self.step_nested(teardown, control, completion, escalated),
-            Stage::Stopping { mut stop, index } => {
+                mut escalated,
+            } => {
+                if completion.is_settled() {
+                    self.left_child |= completion.is_left();
+                    return Move::To(Stage::Children);
+                }
+                let due = !escalated && self.control().terminating();
+                if due {
+                    escalated = true;
+                    self.request_nested(token, crate::supervision::Request::Terminate);
+                }
+                Move::Wait(
+                    Stage::Nested {
+                        token,
+                        completion,
+                        escalated,
+                    },
+                    due,
+                )
+            }
+            Stage::Stopping(mut stop) => {
                 let due = stop.can_advance();
                 if stop.left() {
                     // A stall left the child behind: it stays in its slot for
                     // runtime cleanup while its siblings stop.
-                    store_child_slot(self.sup, index, stop.child());
                     self.left_child = true;
                     return Move::To(Stage::Children);
                 }
                 if !stop.poll() {
-                    return Move::Wait(Stage::Stopping { stop, index }, due);
-                }
-                // SAFETY: the child's completion has finished all state
-                // release; the runtime frees it once its last holder lets go.
-                unsafe {
-                    (*self.sup).book.finish_member_stop(index);
-                    actor::release_ended_actor(stop.child());
+                    return Move::Wait(Stage::Stopping(stop), due);
                 }
                 Move::To(Stage::Children)
             }
@@ -688,63 +452,18 @@ impl SupervisorTeardown {
         }
     }
 
-    /// A nested supervisor's teardown runs inside its parent's; its retiring
-    /// incarnations finish after it. A parent stop that turns into
-    /// termination terminates the subtree too. A subtree whose teardown
-    /// handed it back, because a child in it could not end, is left behind as
-    /// that child is, and its siblings stop.
-    fn step_nested(
-        &mut self,
-        mut teardown: Option<Box<SupervisorTeardown>>,
-        control: Option<Arc<crate::lifetime::local_handles::SupervisorControl>>,
-        mut completion: Option<Arc<crate::actor_native::NativeActorCompletion>>,
-        mut escalated: bool,
-    ) -> Move {
-        let mut moved = false;
-        if !escalated && self.control().terminating() {
-            if let Some(control) = control.as_deref() {
-                control.request_terminate();
-            }
-            escalated = true;
-            moved = true;
-        }
-        if let Some(nested) = teardown.as_mut() {
-            match nested.poll() {
-                TeardownPoll::Done(complete) => {
-                    if !complete {
-                        if let Some(left) = completion.take() {
-                            // SAFETY: the claim keeps `sup` live.
-                            unsafe { &(*self.sup).roster }
-                                .lock_or_recover()
-                                .retiring_children
-                                .retain(|pending| !Arc::ptr_eq(pending, &left));
-                        }
-                        self.left_child = true;
-                    }
-                    teardown = None;
-                    moved = true;
-                }
-                TeardownPoll::Waiting { moved: further } => {
-                    let stage = Stage::Nested {
-                        teardown,
-                        control,
-                        completion,
-                        escalated,
-                    };
-                    return Move::Wait(stage, moved || further);
-                }
-            }
-        }
-        if !self.retiring_finished() {
-            let stage = Stage::Nested {
-                teardown,
-                control,
-                completion,
-                escalated,
-            };
-            return Move::Wait(stage, moved);
-        }
-        Move::To(Stage::Children)
+    fn request_nested(
+        &self,
+        token: crate::lifetime::local_handles::HewLocalPidId,
+        request: crate::supervision::Request,
+    ) {
+        self.sup()
+            .book
+            .tree
+            .report(crate::supervision::Event::RequestNode {
+                node: tree::node_id(token),
+                request,
+            });
     }
 
     /// Close handle admission; the pins already admitted drain next.
@@ -760,115 +479,73 @@ impl SupervisorTeardown {
     }
 
     fn collect_children(&self) -> Vec<TeardownChild> {
-        // SAFETY: access is closed and every pin drained: the roster is this
-        // owner's alone.
-        let roster = unsafe { &(*self.sup).roster }.lock_or_recover();
+        let roster = self.sup().roster.lock_or_recover();
         let mut children = Vec::new();
-        for (index, (pointer, spec)) in roster
-            .child_supervisors
-            .iter()
-            .zip(&roster.child_supervisor_specs)
-            .enumerate()
-        {
-            if !pointer.is_null() {
-                // A supervisor attached without a declaration goes last.
-                let identity = spec.as_ref().map_or(0, |spec| spec.identity);
-                let stop_ns = spec.as_ref().map_or(-1, |spec| spec.stop_ns);
-                children.push((identity, TeardownChild::Supervisor { index, stop_ns }));
-            }
-        }
-        for (index, child) in roster.children.iter().enumerate() {
-            if !child.is_null() {
-                let spec = &roster.child_specs[index];
+        for nested in &roster.nested {
+            if nested.token != crate::lifetime::local_handles::HewLocalPidId::INVALID {
                 children.push((
-                    spec.identity,
-                    TeardownChild::Actor {
-                        index,
-                        stop_ns: spec.stop_ns,
+                    nested.spec.identity,
+                    TeardownChild::Supervisor {
+                        token: nested.token,
+                        stop_ns: nested.spec.stop_ns,
                     },
                 ));
             }
         }
-        super::restart_policy::stop_order(&mut children, &roster.native_startup_order(), |entry| {
-            entry.0
-        });
-        // The next one to release is popped from the end.
-        children.into_iter().rev().map(|(_, child)| child).collect()
+        for (index, child) in roster.children.iter().enumerate() {
+            // SAFETY: a slot holds an actor that has yet to retire, which
+            // empties the slot under this lock first.
+            if let Some(child) = unsafe { child.as_ref() } {
+                children.push((
+                    roster.child_specs[index].identity,
+                    TeardownChild::Actor(
+                        crate::lifetime::live_actors::ActorIncarnation::from_parts(
+                            child.id,
+                            child.local_pid_id,
+                        ),
+                    ),
+                ));
+            }
+        }
+        // The next one to release is popped from the end, so start order it is.
+        let order = roster.native_startup_order();
+        children.sort_by_key(|(identity, _)| order.iter().position(|at| at == identity));
+        children.into_iter().map(|(_, child)| child).collect()
     }
 
-    fn start_nested(&mut self, index: usize, stop_ns: i64) -> Move {
-        let Some((pointer, token)) = take_nested_supervisor_slot(self.sup, index) else {
+    fn start_nested(
+        &self,
+        token: crate::lifetime::local_handles::HewLocalPidId,
+        stop_ns: i64,
+    ) -> Move {
+        let Some(control) = crate::lifetime::local_handles::current_supervisor_control(token)
+        else {
+            // It ended and was reclaimed since the roster was read.
             return Move::To(Stage::Children);
         };
-        #[cfg(test)]
-        order_hooks::hit(order_hooks::Point::NestedSlotTaken, self.sup as usize);
-        let completion = retain_nested_completion(self.sup, token);
-        // SAFETY: the supervisor retains its runtime and stable control until
-        // this unique teardown owner publishes completion.
-        let handles = unsafe { &*(*self.sup).handles };
-        let control = handles.supervisor_control_for_raw(token, pointer);
-        if let Some(control) = control.as_ref() {
-            control.inherit_stop_deadline(Arc::clone(self.control()), stop_ns);
-        }
-        // SAFETY: the extracted pointer and token are one roster entry.
-        let teardown = if unsafe { claim_nested_supervisor_for_detach(pointer, token) } {
-            // SAFETY: this claim owns the nested teardown exactly once.
-            unsafe { Self::claimed_nested(pointer, self.teardown.clone()) }.map(Box::new)
-        } else {
-            None
-        };
+        control.inherit_stop_deadline(Arc::clone(self.control()), stop_ns);
+        let escalated = self.control().terminating();
+        self.request_nested(
+            token,
+            if escalated {
+                crate::supervision::Request::Terminate
+            } else {
+                crate::supervision::Request::Stop
+            },
+        );
         Move::To(Stage::Nested {
-            teardown,
-            control,
-            completion,
-            escalated: false,
+            token,
+            completion: control.completion(),
+            escalated,
         })
     }
 
-    /// Begin a detached nested supervisor's teardown inside its parent's.
-    ///
-    /// # Safety
-    ///
-    /// The caller won `sup`'s teardown claim and its detach published it as a
-    /// root.
-    unsafe fn claimed_nested(
-        sup: *mut HewSupervisor,
-        teardown: crate::lifetime::local_handles::SupervisorTeardownLease,
-    ) -> Option<Self> {
-        request_supervisor_shutdown(sup);
-        // Retire the public route before the teardown begins.
-        // SAFETY: the claimed teardown owner retains this supervisor.
-        if unsafe { begin_supervisor_access_close(sup) }.is_none() {
-            // SAFETY: closure failed without consuming the claimed allocation.
-            unsafe { return_supervisor_to_runtime_cleanup(sup) };
-            return None;
+    fn start_child(&self, actor: crate::lifetime::live_actors::ActorIncarnation) -> Move {
+        match child_stop::ChildStop::begin(actor, self.control()) {
+            Some(stop) => Move::To(Stage::Stopping(stop)),
+            // It ended since the roster was read.
+            None => Move::To(Stage::Children),
         }
-        // SAFETY: the detach registered the live allocation as a root.
-        unsafe { roots::hew_shutdown_unregister_supervisor(sup) };
-        run_supervisor_teardown_hook_for_test();
-        // SAFETY: the claim and the allocation pass to the teardown.
-        Some(unsafe { Self::new(sup, teardown) })
-    }
-
-    fn start_child(&mut self, index: usize, stop_ns: i64) -> Move {
-        let taken_over = take_role_stop(self.sup, index);
-        let child = take_child_slot(self.sup, index);
-        if child.is_null() {
-            return Move::To(Stage::Children);
-        }
-        // SAFETY: this unique teardown owner keeps the detached child live
-        // until its stop ends.
-        let stop = unsafe {
-            child_stop::ChildStop::begin(
-                child,
-                stop_ns,
-                taken_over,
-                None,
-                Some(Arc::clone(self.control())),
-                None,
-            )
-        };
-        Move::To(Stage::Stopping { stop, index })
     }
 
     fn finish(&mut self) {
@@ -876,21 +553,9 @@ impl SupervisorTeardown {
             .access
             .take()
             .expect("a finished teardown closed access");
-        // Every incarnation a pending group restart stopped has finished.
-        // SAFETY: the claim keeps `sup` live.
-        let pending = {
-            // SAFETY: as above; the guard ends with this block.
-            let mut roster = unsafe { &(*self.sup).roster }.lock_or_recover();
-            roster.taking = None;
-            roster.pending_group_restart.take()
-        };
-        if let Some(group) = pending {
-            group.abandon();
-        }
         // SAFETY: teardown ownership was claimed once for this supervisor, the
         // self actor is no longer dispatching, and every child is released.
         let mut s = unsafe { Box::from_raw(self.sup) }; // ALLOCATOR-PAIRING: GlobalAlloc
-        s.book.finish_sets();
         if !s.self_actor().is_null() {
             drop(s.actor_name.take());
             // SAFETY: self_actor was stopped and waited for; it is no longer
@@ -940,25 +605,9 @@ impl SupervisorTeardown {
         self.stage = Stage::Done;
     }
 
-    /// Give the live tree back to canonical runtime cleanup, a released child
-    /// back in its slot.
+    /// Give the live tree back to canonical runtime cleanup.
     fn hand_back(&mut self) -> bool {
-        match std::mem::replace(&mut self.stage, Stage::Done) {
-            Stage::Constructor(group) => {
-                // SAFETY: the claim keeps `sup` live.
-                unsafe { &(*self.sup).roster }
-                    .lock_or_recover()
-                    .pending_group_restart = Some(group);
-            }
-            Stage::Stopping { stop, index } => store_child_slot(self.sup, index, stop.child()),
-            Stage::Nested {
-                teardown: Some(mut nested),
-                ..
-            } => {
-                nested.hand_back();
-            }
-            _ => {}
-        }
+        self.stage = Stage::Done;
         // SAFETY: no ownership was consumed; the allocation is live.
         unsafe { return_supervisor_to_runtime_cleanup(self.sup) };
         false
@@ -1017,10 +666,13 @@ impl TeardownTask {
         let mut guard = self.stop.lock_or_recover();
         if let Some(mut stop) = guard.take() {
             loop {
-                match stop.poll() {
+                let outcome = stop.poll();
+                // What the stop asked of the tree runs on this thread too.
+                let carried = executor::drain();
+                match outcome {
                     TeardownPoll::Done(_) => break,
                     TeardownPoll::Waiting { moved: true } => {}
-                    TeardownPoll::Waiting { moved: false } if stop.can_advance() => {}
+                    TeardownPoll::Waiting { moved: false } if carried || stop.can_advance() => {}
                     TeardownPoll::Waiting { moved: false } => {
                         set_last_error("supervisor teardown outlived its scheduler");
                         stop.hand_back();
@@ -1138,26 +790,15 @@ impl SupervisorTeardown {
     fn describe(&self) -> String {
         let stage = match &self.stage {
             Stage::SelfActor => format!("SelfActor quiescent={}", self.self_actor_quiescent()),
-            Stage::Constructor(group) => format!(
-                "Constructor stopping={} construction={}",
-                group.stopping.len(),
-                group.construction.is_some()
-            ),
+            Stage::Constructor => {
+                format!("Constructor ready={}", self.sup().builder.is_ready())
+            }
             Stage::Pins(access) => format!("Pins has_pins={}", access.control.has_pins()),
             Stage::Children => String::from("Children"),
-            Stage::Nested { teardown, .. } => format!(
-                "Nested[{}] retiring_finished={}",
-                teardown
-                    .as_ref()
-                    .map_or_else(|| String::from("none"), |nested| nested.describe()),
-                self.retiring_finished()
-            ),
-            Stage::Stopping { stop, index } => format!(
-                "Stopping index={index} finished={} left={} reports_end={}",
-                stop.finished(),
-                stop.left(),
-                stop.reports_end()
-            ),
+            Stage::Nested {
+                token, completion, ..
+            } => format!("Nested {token:?} {}", completion.describe()),
+            Stage::Stopping(stop) => format!("Stopping {}", stop.describe()),
             Stage::Retiring => format!("Retiring finished={}", self.retiring_finished()),
             Stage::Done => String::from("Done"),
         };

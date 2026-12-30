@@ -2,7 +2,7 @@ use super::*;
 use std::ffi::c_void;
 use std::io::{Read, Write};
 use std::ptr;
-use std::sync::{Barrier, Condvar};
+use std::sync::{Barrier, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use hew_cabi::string::{string_as_str, string_from_str, string_release, HewString};
@@ -781,7 +781,7 @@ fn tcp_accept_untaken_result_closes_the_peer_and_taken_result_stays_owned() {
         // SAFETY: creator reference is live; inspection records the exact socket
         // whose external close/table lifetime the test checks below.
         let accepted = unsafe {
-            let state = (*operation).state.lock_or_recover();
+            let state = (*operation).state.lock();
             let State::Ready(Ok(IoValue::Connection(connection))) = &*state else {
                 panic!("accept failed: {:?}", state.status());
             };

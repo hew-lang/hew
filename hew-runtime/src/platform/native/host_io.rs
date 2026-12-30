@@ -589,7 +589,6 @@ pub(crate) unsafe fn start_async_sink_finish(
     operation: &Arc<crate::async_io::HewAsyncIo>,
     waker: *const HewWaker,
 ) -> bool {
-    use crate::util::MutexExt as _;
     // SAFETY: the sink retains its channel core until it finishes below.
     let channel = unsafe { crate::stream::clone_sink_channel_core(sink_ref) };
     // SAFETY: caller's loan survives mandatory finish drain.
@@ -614,7 +613,7 @@ pub(crate) unsafe fn start_async_sink_finish(
     if let Some(owner) = &owner {
         owner.observe(&waker);
     }
-    *operation.native.sink_finish.lock_or_recover() =
+    *operation.native.sink_finish.lock() =
         Some(crate::async_io::sink::Finish::new(pending, owner, waker));
     true
 }

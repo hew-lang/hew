@@ -4373,12 +4373,16 @@ mod vec_owned_tests {
                 Ordering::Release,
             );
             // The handler traps OOB and unwinds. `MovedValueGuard` drives the resumable
-            // release to its end before terminal cleanup begins.
+            // release to its end before terminal cleanup begins, which frees the
+            // child unless something still holds it.
+            let held = crate::lifetime::live_actors::pin_actor((*child).local_pid_id)
+                .expect("the child is live");
             crate::scheduler::activate_actor_for_test(child);
             assert_eq!(
                 (*child).error_code.load(Ordering::Acquire),
                 HEW_TRAP_INDEX_OUT_OF_BOUNDS
             );
+            drop(held);
             assert_eq!(RESUMABLE_TEST_POLLS.load(Ordering::SeqCst), 1);
             assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 1);
             assert_eq!(live_allocations(), 0);

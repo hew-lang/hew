@@ -9400,6 +9400,14 @@ Five rules make every answer independent of scheduling:
    A role below a supervisor that is being replaced is `Returning` with it.
    The request is held for the incarnation that the new supervisor starts in
    that role, and `stopped` waits for that incarnation's end.
+   So is a request that was already held there when the supervisor above it
+   began to end. A role keeps its history through the replacement: `stopped`
+   on one that ended before, with no request held, returns at once. A member of
+   a `children` set belongs to the supervisor it joined and does not come back
+   with the new one, so it is `Gone`, and a request held for it is dropped.
+   The same holds when the role, or that of a supervisor above it, turns
+   `Gone` while a request waits: a supervisor further up that is replaced
+   later starts the role without it.
 
 #### 5.10.4 Waiting for an end, and stop bounds
 
@@ -10316,6 +10324,12 @@ an exhausted budget does: the supervisor stops and transfers the failure to its
 parent once, instead of restarting locally (§5.5); at a top-level supervisor,
 where no parent can recover it, the child's role is spent, the tree fails and
 stops, and the program is asked to shut down (§5.9.2).
+
+The answer also counts for a crash that follows a requested `stop` or
+`terminate` of the child, where the request would let the role return:
+`GiveUp` then leaves the child down and `Escalate` gives the failure up. Where
+the request already leaves the role down, it stays down, and `Escalate` does
+not end the supervisor.
 
 **Signature rules (normative):**
 

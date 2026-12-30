@@ -41,8 +41,8 @@ impl Ruling {
     }
 }
 
-/// Read the role `slot` under `owner` from the
-/// books on its path. `waker`, when given, is registered on each of them.
+/// Read the role `slot` under `owner` from the books on its path. `waker`,
+/// when given, hears of every change in the tree.
 fn read_role(
     owner: crate::lifetime::local_handles::HewLocalPidId,
     slot: Slot,
@@ -53,8 +53,8 @@ fn read_role(
     role_book::view(&root, &path, slot, waker).ok_or(Ruling::Gone(ChildSlotReason::UnknownSlot))
 }
 
-/// Read role `slot` under `owner` for an observer, registering `waker` on
-/// every book on its path.
+/// Read role `slot` under `owner` for an observer, whose `waker` hears of every
+/// change in the tree.
 pub(crate) fn role_view(
     owner: crate::lifetime::local_handles::HewLocalPidId,
     slot: Slot,

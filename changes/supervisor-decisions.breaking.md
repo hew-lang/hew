@@ -30,3 +30,19 @@ restart at once. Leave out `backoff:` on a child that must return at once.
 **A `transient` nested supervisor restarts after `terminate`.** It follows the
 rule every other `transient` child follows. It used to stay gone. Use `stop` to
 end it for good.
+
+**`stopped(role)` returns at once when the role ended before its supervisor was
+replaced.** It used to wait for the new supervisor's child to end. To wait for
+the live child's end, use `monitor(role)`.
+
+**A terminated child's restart delay keeps the program alive after `main`.** The
+child comes back and the program then ends as usual. It used to end during the
+delay. Stop the supervisor at the end of `main` where the restart is not wanted.
+
+**A crash hook's `GiveUp` or `Escalate` counts after a request too.** A crash
+that follows a `stop` or `terminate` of the child used to restart it whatever
+the hook answered. Answer `Restart` where the child must come back.
+
+**A `children` member whose supervisor is being replaced answers `Dead`.** It
+used to answer `Restarting`, although it never comes back. Start a new member
+in the set of the new supervisor.

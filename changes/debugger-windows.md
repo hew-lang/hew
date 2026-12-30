@@ -5,3 +5,5 @@
   unavailable.
 - On Windows, a debugger's stack trace names the code that starts a handler
   instead of giving it a neighbouring function's name.
+- On Windows a local shows its value from the first instruction of the line
+  after its `let`.

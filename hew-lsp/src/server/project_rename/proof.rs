@@ -20,9 +20,8 @@ use hew_types::{DeclarationKind, TypeCheckOutput};
 use tower_lsp_server::ls_types::Uri;
 
 use super::{
-    apply, check_batched, frontend_options, physical_path, project_sources, refused,
-    source_snapshot, verify_source_snapshot, Checked, OpenDocument, PlannedRename, ProjectSnapshot,
-    Source,
+    apply, physical_path, project_sources, refused, source_snapshot, verify_source_snapshot,
+    Checked, Checks, OpenDocument, PlannedRename, ProjectSnapshot, Source,
 };
 use crate::server::position_to_offset;
 use crate::server::unexplained::{identifiers, reference_leaf, Parameter, Place, TokenRole};
@@ -850,8 +849,7 @@ impl Proof {
             )
         };
         let mut before = BTreeMap::new();
-        let mut batch =
-            hew_compile::SourceAnalysisBatch::new(frontend_options(&self.overlay, pkg_paths));
+        let mut batch = Checks::new(&self.overlay, pkg_paths);
         // Any other file can only depend on a method through its name, or
         // through a trait that declares it.
         let by_name_only = self.project.as_ref().is_some_and(|project| {
@@ -876,7 +874,7 @@ impl Proof {
             let checked = if *path == self.queried.0 {
                 &self.queried.1
             } else {
-                fresh = check_batched(source, &mut batch);
+                fresh = batch.check(source);
                 &fresh
             };
             let edited = !self.edits.of(path).is_empty();
@@ -909,13 +907,12 @@ impl Proof {
             }
             overlay.insert(path.clone(), source.text.clone());
         }
-        let mut batch =
-            hew_compile::SourceAnalysisBatch::new(frontend_options(&overlay, pkg_paths));
+        let mut batch = Checks::new(&overlay, pkg_paths);
         for (path, found) in &before {
             if !current() {
                 return Err(superseded(path));
             }
-            let checked = check_batched(&proposed[path], &mut batch);
+            let checked = batch.check(&proposed[path]);
             found.verify(path, &checked, &overlay, &self.names, &self.edits)?;
         }
         let Some(project) = self.project else {

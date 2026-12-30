@@ -26,6 +26,7 @@ export PATH="$HOME/.cargo/bin:$HEW_LLVM/bin:/usr/local/bin:/usr/local/sbin:/usr/
 export CARGO="$HOME/.cargo/bin/cargo"
 export PYTHON=/usr/local/bin/python3.12
 export MAKE=gmake
+export NEXTEST_SKIP_PORTABLE=1
 rustc --version | grep -q "^rustc $channel "
 
 # cargo-nextest is not in FreeBSD pkg yet.

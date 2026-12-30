@@ -511,6 +511,11 @@ requires. The other platforms run the cases that read host files and a sample
 of the rest, since a module's behaviour does not depend on the host that built
 it.
 
+The lexer, parser, HIR, SIR and MIR tests, the type checker's tests except its
+file lookups, and the diagnostic determinism check also run only in `ci.yml`
+(`NEXTEST_SKIP_PORTABLE` in the Makefile): that code does not touch the host.
+The other platforms still run it, in every program they compile.
+
 Ordinary toolchains carry `hew`, with language-server and Observe entry points at
 `hew lsp` and `hew observe`. Every archive with a shared runtime, so all but
 Windows and musl, also carries `hew-live-host`, the worker that keeps the

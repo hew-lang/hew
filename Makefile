@@ -433,6 +433,14 @@ endif
 # nextest invocation through `test-strict`, but require an all-pass exit.
 NEXTEST_WORKSPACE_FILTER ?=
 NEXTEST_WORKSPACE_EXCLUDE ?=
+# Tests of the compiler's own logic give the same answer on every host, so
+# Linux x86-64 runs them for all platforms and the others set
+# NEXTEST_SKIP_PORTABLE. The type checker's file lookups stay on every platform.
+NEXTEST_PORTABLE_CRATES := hew-lexer hew-parser hew-hir hew-sir hew-mir
+NEXTEST_PORTABLE := binary(diagnostic_determinism) | (package(hew-types) - test(/^(module_registry|def_table)::/))
+ifdef NEXTEST_SKIP_PORTABLE
+NEXTEST_WORKSPACE_EXCLUDE += $(NEXTEST_PORTABLE_CRATES)
+endif
 NEXTEST_WORKSPACE_SELECTION_ARGS := --workspace --exclude hew-cabi $(foreach package,$(NEXTEST_WORKSPACE_EXCLUDE),--exclude $(package)) --profile ci
 # CI builds the test executables once, in an archive that each shard unpacks
 # over the repository root before it installs the shared compiler and SDK.
@@ -1450,6 +1458,9 @@ nextest-archive:
 # The tests a change needs, as a nextest filterset. The test-plan program in
 # hew-testutil chooses it; the default is every test.
 NEXTEST_PLAN ?= all()
+ifdef NEXTEST_SKIP_PORTABLE
+NEXTEST_PLAN := ($(NEXTEST_PLAN)) - ($(NEXTEST_PORTABLE))
+endif
 # A shard runs the shared archive's tests over installed test artefacts.
 NEXTEST_PLAN_SELECTION = --profile ci --binaries-metadata "$(NEXTEST_BINARIES)"
 NEXTEST_SHARD_TEST_ARGS = -o test-artifacts NEXTEST_USE_BINARIES=1

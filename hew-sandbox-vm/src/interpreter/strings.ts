@@ -183,6 +183,24 @@ export class IndexedString {
     return new IndexedString(newStorage(this.live().bytes.subarray(from, to)));
   }
 
+  /** Whether the text from `start` to `end` starts with `other`, or equals it
+   * when `whole`, without copying. Undefined for a range outside the text. */
+  sliceMatches(
+    start: number,
+    end: number,
+    other: IndexedString,
+    whole: boolean,
+  ): boolean | undefined {
+    const from = this.scalarOffset(start);
+    const to = this.scalarOffset(end);
+    if (from === undefined || to === undefined || from > to) return undefined;
+    const target = other.encoded();
+    const length = to - from;
+    if (whole ? target.length !== length : target.length > length) return false;
+    const bytes = this.live().bytes;
+    return target.every((byte, at) => bytes[from + at] === byte);
+  }
+
   private scalarIndex(byte: number): number {
     const storage = this.live();
     if (!storage.offsets) return byte;

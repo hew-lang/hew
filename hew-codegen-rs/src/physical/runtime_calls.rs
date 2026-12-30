@@ -693,6 +693,81 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .llvm_ctx("finish absent string range")?;
                 self.builder.position_at_end(complete);
             }
+            RuntimeCallFamily::StringSliceRangeStartsWith
+            | RuntimeCallFamily::StringSliceRangeEquals => {
+                let i32_ty = self.ctx.i32_type();
+                let function_type = i32_ty.fn_type(
+                    &[
+                        ptr.into(),
+                        self.ctx.i64_type().into(),
+                        self.ctx.i64_type().into(),
+                        self.ctx.bool_type().into(),
+                        self.ctx.bool_type().into(),
+                        ptr.into(),
+                    ],
+                    false,
+                );
+                let function =
+                    get_or_declare_external(self.llvm, action.family.c_symbol(), function_type)?;
+                let mut arguments = Vec::with_capacity(6);
+                for index in 0..6 {
+                    let value = self.load(source(index)?, "string.range.test.argument")?;
+                    arguments.push(value.into());
+                }
+                let status = self
+                    .runtime_call_value(function, &arguments, "string.range.test.status")?
+                    .into_int_value();
+                let failure = failure.ok_or_else(|| {
+                    CodegenError::FailClosed(
+                        "string range test lacks its cleanup failure edge".into(),
+                    )
+                })?;
+                let in_bounds = self
+                    .builder
+                    .build_int_compare(
+                        IntPredicate::SGE,
+                        status,
+                        i32_ty.const_zero(),
+                        "string.range.test.in_bounds",
+                    )
+                    .llvm_ctx("check string range test bounds")?;
+                let valid = self
+                    .ctx
+                    .append_basic_block(self.value, "string.range.test.valid");
+                let invalid = self
+                    .ctx
+                    .append_basic_block(self.value, "string.range.test.invalid");
+                self.builder
+                    .build_conditional_branch(in_bounds, valid, invalid)
+                    .llvm_ctx("branch string range test bounds")?;
+                self.builder.position_at_end(invalid);
+                let zero = self.ctx.i64_type().const_zero();
+                self.initialize_bounds_fault(
+                    hew_runtime::fault::BOUNDS_STRING_RANGE,
+                    zero,
+                    zero,
+                    zero,
+                )?;
+                self.emit_edge(failure)?;
+                self.builder.position_at_end(valid);
+                if let Some(slot) = result {
+                    let matched = self
+                        .builder
+                        .build_int_compare(
+                            IntPredicate::NE,
+                            status,
+                            i32_ty.const_zero(),
+                            "string.range.test.matched",
+                        )
+                        .llvm_ctx("convert string range test status")?;
+                    let stored = self
+                        .builder
+                        .build_int_z_extend(matched, self.ctx.i8_type(), "string.range.test.bool")
+                        .llvm_ctx("extend string range test bool")?;
+                    self.store(slot, stored.into())?;
+                }
+                return self.emit_result_edge(result, normal);
+            }
             RuntimeCallFamily::CharFromI64
             | RuntimeCallFamily::CharFromU64
             | RuntimeCallFamily::CharToDigit

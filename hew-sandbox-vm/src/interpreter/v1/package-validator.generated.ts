@@ -4269,6 +4269,18 @@ const schema19 = {
         {
           properties: {
             detail: { type: "null" },
+            family: { const: "StringSliceRangeStartsWith" },
+          },
+        },
+        {
+          properties: {
+            detail: { type: "null" },
+            family: { const: "StringSliceRangeEquals" },
+          },
+        },
+        {
+          properties: {
+            detail: { type: "null" },
             family: { const: "StringAppend" },
           },
         },
@@ -59917,6 +59929,18 @@ const schema89 = {
     {
       properties: {
         detail: { type: "null" },
+        family: { const: "StringSliceRangeStartsWith" },
+      },
+    },
+    {
+      properties: {
+        detail: { type: "null" },
+        family: { const: "StringSliceRangeEquals" },
+      },
+    },
+    {
+      properties: {
+        detail: { type: "null" },
         family: { const: "StringAppend" },
       },
     },
@@ -69044,7 +69068,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringAppend") {
+                } else if (tag0 === "StringSliceRangeStartsWith") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs616 = errors;
@@ -69067,13 +69091,15 @@ function validate279(
                     if (valid307) {
                       if (data.family !== undefined) {
                         const _errs618 = errors;
-                        if ("StringAppend" !== data.family) {
+                        if ("StringSliceRangeStartsWith" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/152/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringAppend" },
+                              params: {
+                                allowedValue: "StringSliceRangeStartsWith",
+                              },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69085,7 +69111,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringPush") {
+                } else if (tag0 === "StringSliceRangeEquals") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs620 = errors;
@@ -69108,13 +69134,15 @@ function validate279(
                     if (valid309) {
                       if (data.family !== undefined) {
                         const _errs622 = errors;
-                        if ("StringPush" !== data.family) {
+                        if ("StringSliceRangeEquals" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/153/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringPush" },
+                              params: {
+                                allowedValue: "StringSliceRangeEquals",
+                              },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69126,7 +69154,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringClear") {
+                } else if (tag0 === "StringAppend") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs624 = errors;
@@ -69149,13 +69177,13 @@ function validate279(
                     if (valid311) {
                       if (data.family !== undefined) {
                         const _errs626 = errors;
-                        if ("StringClear" !== data.family) {
+                        if ("StringAppend" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/154/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringClear" },
+                              params: { allowedValue: "StringAppend" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69167,7 +69195,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringAppendU64") {
+                } else if (tag0 === "StringPush") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs628 = errors;
@@ -69190,13 +69218,13 @@ function validate279(
                     if (valid313) {
                       if (data.family !== undefined) {
                         const _errs630 = errors;
-                        if ("StringAppendU64" !== data.family) {
+                        if ("StringPush" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/155/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringAppendU64" },
+                              params: { allowedValue: "StringPush" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69208,7 +69236,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringAppendF64") {
+                } else if (tag0 === "StringClear") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs632 = errors;
@@ -69231,13 +69259,13 @@ function validate279(
                     if (valid315) {
                       if (data.family !== undefined) {
                         const _errs634 = errors;
-                        if ("StringAppendF64" !== data.family) {
+                        if ("StringClear" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/156/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringAppendF64" },
+                              params: { allowedValue: "StringClear" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69249,7 +69277,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringAppendBool") {
+                } else if (tag0 === "StringAppendU64") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs636 = errors;
@@ -69272,13 +69300,13 @@ function validate279(
                     if (valid317) {
                       if (data.family !== undefined) {
                         const _errs638 = errors;
-                        if ("StringAppendBool" !== data.family) {
+                        if ("StringAppendU64" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/157/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringAppendBool" },
+                              params: { allowedValue: "StringAppendU64" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69290,7 +69318,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringFindFrom") {
+                } else if (tag0 === "StringAppendF64") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs640 = errors;
@@ -69313,13 +69341,13 @@ function validate279(
                     if (valid319) {
                       if (data.family !== undefined) {
                         const _errs642 = errors;
-                        if ("StringFindFrom" !== data.family) {
+                        if ("StringAppendF64" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/158/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringFindFrom" },
+                              params: { allowedValue: "StringAppendF64" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69331,7 +69359,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringByteLen") {
+                } else if (tag0 === "StringAppendBool") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs644 = errors;
@@ -69354,13 +69382,13 @@ function validate279(
                     if (valid321) {
                       if (data.family !== undefined) {
                         const _errs646 = errors;
-                        if ("StringByteLen" !== data.family) {
+                        if ("StringAppendBool" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/159/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringByteLen" },
+                              params: { allowedValue: "StringAppendBool" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69372,7 +69400,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringConcat") {
+                } else if (tag0 === "StringFindFrom") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs648 = errors;
@@ -69395,13 +69423,13 @@ function validate279(
                     if (valid323) {
                       if (data.family !== undefined) {
                         const _errs650 = errors;
-                        if ("StringConcat" !== data.family) {
+                        if ("StringFindFrom" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/160/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringConcat" },
+                              params: { allowedValue: "StringFindFrom" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69413,7 +69441,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringEquals") {
+                } else if (tag0 === "StringByteLen") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs652 = errors;
@@ -69436,13 +69464,13 @@ function validate279(
                     if (valid325) {
                       if (data.family !== undefined) {
                         const _errs654 = errors;
-                        if ("StringEquals" !== data.family) {
+                        if ("StringByteLen" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/161/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringEquals" },
+                              params: { allowedValue: "StringByteLen" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69454,7 +69482,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringCompare") {
+                } else if (tag0 === "StringConcat") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs656 = errors;
@@ -69477,13 +69505,13 @@ function validate279(
                     if (valid327) {
                       if (data.family !== undefined) {
                         const _errs658 = errors;
-                        if ("StringCompare" !== data.family) {
+                        if ("StringConcat" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/162/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringCompare" },
+                              params: { allowedValue: "StringConcat" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69495,7 +69523,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringStartsWith") {
+                } else if (tag0 === "StringEquals") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs660 = errors;
@@ -69518,13 +69546,13 @@ function validate279(
                     if (valid329) {
                       if (data.family !== undefined) {
                         const _errs662 = errors;
-                        if ("StringStartsWith" !== data.family) {
+                        if ("StringEquals" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/163/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringStartsWith" },
+                              params: { allowedValue: "StringEquals" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69536,7 +69564,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringEndsWith") {
+                } else if (tag0 === "StringCompare") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs664 = errors;
@@ -69559,13 +69587,13 @@ function validate279(
                     if (valid331) {
                       if (data.family !== undefined) {
                         const _errs666 = errors;
-                        if ("StringEndsWith" !== data.family) {
+                        if ("StringCompare" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/164/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringEndsWith" },
+                              params: { allowedValue: "StringCompare" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69577,7 +69605,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringContains") {
+                } else if (tag0 === "StringStartsWith") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs668 = errors;
@@ -69600,13 +69628,13 @@ function validate279(
                     if (valid333) {
                       if (data.family !== undefined) {
                         const _errs670 = errors;
-                        if ("StringContains" !== data.family) {
+                        if ("StringStartsWith" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/165/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringContains" },
+                              params: { allowedValue: "StringStartsWith" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69618,7 +69646,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringIsEmpty") {
+                } else if (tag0 === "StringEndsWith") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs672 = errors;
@@ -69641,13 +69669,13 @@ function validate279(
                     if (valid335) {
                       if (data.family !== undefined) {
                         const _errs674 = errors;
-                        if ("StringIsEmpty" !== data.family) {
+                        if ("StringEndsWith" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/166/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringIsEmpty" },
+                              params: { allowedValue: "StringEndsWith" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69659,7 +69687,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StructuralFormat") {
+                } else if (tag0 === "StringContains") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs676 = errors;
@@ -69682,13 +69710,13 @@ function validate279(
                     if (valid337) {
                       if (data.family !== undefined) {
                         const _errs678 = errors;
-                        if ("StructuralFormat" !== data.family) {
+                        if ("StringContains" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/167/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StructuralFormat" },
+                              params: { allowedValue: "StringContains" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69700,7 +69728,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringFind") {
+                } else if (tag0 === "StringIsEmpty") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs680 = errors;
@@ -69723,13 +69751,13 @@ function validate279(
                     if (valid339) {
                       if (data.family !== undefined) {
                         const _errs682 = errors;
-                        if ("StringFind" !== data.family) {
+                        if ("StringIsEmpty" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/168/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringFind" },
+                              params: { allowedValue: "StringIsEmpty" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69741,7 +69769,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringIndex") {
+                } else if (tag0 === "StructuralFormat") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs684 = errors;
@@ -69764,13 +69792,13 @@ function validate279(
                     if (valid341) {
                       if (data.family !== undefined) {
                         const _errs686 = errors;
-                        if ("StringIndex" !== data.family) {
+                        if ("StructuralFormat" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/169/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringIndex" },
+                              params: { allowedValue: "StructuralFormat" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69782,7 +69810,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringCursorStep") {
+                } else if (tag0 === "StringFind") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs688 = errors;
@@ -69805,13 +69833,13 @@ function validate279(
                     if (valid343) {
                       if (data.family !== undefined) {
                         const _errs690 = errors;
-                        if ("StringCursorStep" !== data.family) {
+                        if ("StringFind" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/170/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringCursorStep" },
+                              params: { allowedValue: "StringFind" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69823,7 +69851,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringLen") {
+                } else if (tag0 === "StringIndex") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs692 = errors;
@@ -69846,13 +69874,13 @@ function validate279(
                     if (valid345) {
                       if (data.family !== undefined) {
                         const _errs694 = errors;
-                        if ("StringLen" !== data.family) {
+                        if ("StringIndex" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/171/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringLen" },
+                              params: { allowedValue: "StringIndex" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69864,7 +69892,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringReplace") {
+                } else if (tag0 === "StringCursorStep") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs696 = errors;
@@ -69887,13 +69915,13 @@ function validate279(
                     if (valid347) {
                       if (data.family !== undefined) {
                         const _errs698 = errors;
-                        if ("StringReplace" !== data.family) {
+                        if ("StringCursorStep" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/172/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringReplace" },
+                              params: { allowedValue: "StringCursorStep" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69905,7 +69933,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringClone") {
+                } else if (tag0 === "StringLen") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs700 = errors;
@@ -69928,13 +69956,13 @@ function validate279(
                     if (valid349) {
                       if (data.family !== undefined) {
                         const _errs702 = errors;
-                        if ("StringClone" !== data.family) {
+                        if ("StringLen" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/173/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringClone" },
+                              params: { allowedValue: "StringLen" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69946,7 +69974,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringSliceCodepoints") {
+                } else if (tag0 === "StringReplace") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs704 = errors;
@@ -69969,13 +69997,13 @@ function validate279(
                     if (valid351) {
                       if (data.family !== undefined) {
                         const _errs706 = errors;
-                        if ("StringSliceCodepoints" !== data.family) {
+                        if ("StringReplace" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/174/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringSliceCodepoints" },
+                              params: { allowedValue: "StringReplace" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -69987,7 +70015,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringSliceCodepointsFrom") {
+                } else if (tag0 === "StringClone") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs708 = errors;
@@ -70010,15 +70038,13 @@ function validate279(
                     if (valid353) {
                       if (data.family !== undefined) {
                         const _errs710 = errors;
-                        if ("StringSliceCodepointsFrom" !== data.family) {
+                        if ("StringClone" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/175/properties/family/const",
                               keyword: "const",
-                              params: {
-                                allowedValue: "StringSliceCodepointsFrom",
-                              },
+                              params: { allowedValue: "StringClone" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70030,7 +70056,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringToLowercase") {
+                } else if (tag0 === "StringSliceCodepoints") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs712 = errors;
@@ -70053,13 +70079,13 @@ function validate279(
                     if (valid355) {
                       if (data.family !== undefined) {
                         const _errs714 = errors;
-                        if ("StringToLowercase" !== data.family) {
+                        if ("StringSliceCodepoints" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/176/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringToLowercase" },
+                              params: { allowedValue: "StringSliceCodepoints" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70071,7 +70097,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringToBytes") {
+                } else if (tag0 === "StringSliceCodepointsFrom") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs716 = errors;
@@ -70094,13 +70120,15 @@ function validate279(
                     if (valid357) {
                       if (data.family !== undefined) {
                         const _errs718 = errors;
-                        if ("StringToBytes" !== data.family) {
+                        if ("StringSliceCodepointsFrom" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/177/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringToBytes" },
+                              params: {
+                                allowedValue: "StringSliceCodepointsFrom",
+                              },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70112,7 +70140,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringToUppercase") {
+                } else if (tag0 === "StringToLowercase") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs720 = errors;
@@ -70135,13 +70163,13 @@ function validate279(
                     if (valid359) {
                       if (data.family !== undefined) {
                         const _errs722 = errors;
-                        if ("StringToUppercase" !== data.family) {
+                        if ("StringToLowercase" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/178/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringToUppercase" },
+                              params: { allowedValue: "StringToLowercase" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70153,7 +70181,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringTrim") {
+                } else if (tag0 === "StringToBytes") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs724 = errors;
@@ -70176,13 +70204,13 @@ function validate279(
                     if (valid361) {
                       if (data.family !== undefined) {
                         const _errs726 = errors;
-                        if ("StringTrim" !== data.family) {
+                        if ("StringToBytes" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/179/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringTrim" },
+                              params: { allowedValue: "StringToBytes" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70194,7 +70222,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "U8ToString") {
+                } else if (tag0 === "StringToUppercase") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs728 = errors;
@@ -70217,13 +70245,13 @@ function validate279(
                     if (valid363) {
                       if (data.family !== undefined) {
                         const _errs730 = errors;
-                        if ("U8ToString" !== data.family) {
+                        if ("StringToUppercase" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/180/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "U8ToString" },
+                              params: { allowedValue: "StringToUppercase" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70235,7 +70263,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "I32ToString") {
+                } else if (tag0 === "StringTrim") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs732 = errors;
@@ -70258,13 +70286,13 @@ function validate279(
                     if (valid365) {
                       if (data.family !== undefined) {
                         const _errs734 = errors;
-                        if ("I32ToString" !== data.family) {
+                        if ("StringTrim" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/181/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "I32ToString" },
+                              params: { allowedValue: "StringTrim" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70276,7 +70304,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "I64ToString") {
+                } else if (tag0 === "U8ToString") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs736 = errors;
@@ -70299,13 +70327,13 @@ function validate279(
                     if (valid367) {
                       if (data.family !== undefined) {
                         const _errs738 = errors;
-                        if ("I64ToString" !== data.family) {
+                        if ("U8ToString" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/182/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "I64ToString" },
+                              params: { allowedValue: "U8ToString" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70317,7 +70345,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "U32ToString") {
+                } else if (tag0 === "I32ToString") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs740 = errors;
@@ -70340,13 +70368,13 @@ function validate279(
                     if (valid369) {
                       if (data.family !== undefined) {
                         const _errs742 = errors;
-                        if ("U32ToString" !== data.family) {
+                        if ("I32ToString" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/183/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "U32ToString" },
+                              params: { allowedValue: "I32ToString" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70358,7 +70386,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "U64ToString") {
+                } else if (tag0 === "I64ToString") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs744 = errors;
@@ -70381,13 +70409,13 @@ function validate279(
                     if (valid371) {
                       if (data.family !== undefined) {
                         const _errs746 = errors;
-                        if ("U64ToString" !== data.family) {
+                        if ("I64ToString" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/184/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "U64ToString" },
+                              params: { allowedValue: "I64ToString" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70399,7 +70427,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "F64ToString") {
+                } else if (tag0 === "U32ToString") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs748 = errors;
@@ -70422,13 +70450,13 @@ function validate279(
                     if (valid373) {
                       if (data.family !== undefined) {
                         const _errs750 = errors;
-                        if ("F64ToString" !== data.family) {
+                        if ("U32ToString" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/185/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "F64ToString" },
+                              params: { allowedValue: "U32ToString" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70440,7 +70468,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "CharToString") {
+                } else if (tag0 === "U64ToString") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs752 = errors;
@@ -70463,13 +70491,13 @@ function validate279(
                     if (valid375) {
                       if (data.family !== undefined) {
                         const _errs754 = errors;
-                        if ("CharToString" !== data.family) {
+                        if ("U64ToString" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/186/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "CharToString" },
+                              params: { allowedValue: "U64ToString" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70481,7 +70509,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "BoolToString") {
+                } else if (tag0 === "F64ToString") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs756 = errors;
@@ -70504,13 +70532,13 @@ function validate279(
                     if (valid377) {
                       if (data.family !== undefined) {
                         const _errs758 = errors;
-                        if ("BoolToString" !== data.family) {
+                        if ("F64ToString" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/187/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "BoolToString" },
+                              params: { allowedValue: "F64ToString" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70522,7 +70550,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "SupervisorChildGet") {
+                } else if (tag0 === "CharToString") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs760 = errors;
@@ -70545,13 +70573,13 @@ function validate279(
                     if (valid379) {
                       if (data.family !== undefined) {
                         const _errs762 = errors;
-                        if ("SupervisorChildGet" !== data.family) {
+                        if ("CharToString" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/188/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "SupervisorChildGet" },
+                              params: { allowedValue: "CharToString" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70563,7 +70591,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "SupervisorNestedGet") {
+                } else if (tag0 === "BoolToString") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs764 = errors;
@@ -70586,13 +70614,13 @@ function validate279(
                     if (valid381) {
                       if (data.family !== undefined) {
                         const _errs766 = errors;
-                        if ("SupervisorNestedGet" !== data.family) {
+                        if ("BoolToString" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/189/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "SupervisorNestedGet" },
+                              params: { allowedValue: "BoolToString" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70604,7 +70632,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "SupervisorStop") {
+                } else if (tag0 === "SupervisorChildGet") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs768 = errors;
@@ -70627,13 +70655,13 @@ function validate279(
                     if (valid383) {
                       if (data.family !== undefined) {
                         const _errs770 = errors;
-                        if ("SupervisorStop" !== data.family) {
+                        if ("SupervisorChildGet" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/190/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "SupervisorStop" },
+                              params: { allowedValue: "SupervisorChildGet" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70645,7 +70673,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "TlsAttachLocal") {
+                } else if (tag0 === "SupervisorNestedGet") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs772 = errors;
@@ -70668,13 +70696,13 @@ function validate279(
                     if (valid385) {
                       if (data.family !== undefined) {
                         const _errs774 = errors;
-                        if ("TlsAttachLocal" !== data.family) {
+                        if ("SupervisorNestedGet" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/191/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "TlsAttachLocal" },
+                              params: { allowedValue: "SupervisorNestedGet" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70686,7 +70714,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "WebSocketAttachLocal") {
+                } else if (tag0 === "SupervisorStop") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs776 = errors;
@@ -70709,13 +70737,13 @@ function validate279(
                     if (valid387) {
                       if (data.family !== undefined) {
                         const _errs778 = errors;
-                        if ("WebSocketAttachLocal" !== data.family) {
+                        if ("SupervisorStop" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/192/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "WebSocketAttachLocal" },
+                              params: { allowedValue: "SupervisorStop" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70727,7 +70755,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "TaskFree") {
+                } else if (tag0 === "TlsAttachLocal") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs780 = errors;
@@ -70750,13 +70778,13 @@ function validate279(
                     if (valid389) {
                       if (data.family !== undefined) {
                         const _errs782 = errors;
-                        if ("TaskFree" !== data.family) {
+                        if ("TlsAttachLocal" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/193/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "TaskFree" },
+                              params: { allowedValue: "TlsAttachLocal" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70768,7 +70796,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "GeneratorFree") {
+                } else if (tag0 === "WebSocketAttachLocal") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs784 = errors;
@@ -70791,13 +70819,13 @@ function validate279(
                     if (valid391) {
                       if (data.family !== undefined) {
                         const _errs786 = errors;
-                        if ("GeneratorFree" !== data.family) {
+                        if ("WebSocketAttachLocal" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/194/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "GeneratorFree" },
+                              params: { allowedValue: "WebSocketAttachLocal" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70809,7 +70837,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "VecNew") {
+                } else if (tag0 === "TaskFree") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs788 = errors;
@@ -70832,13 +70860,13 @@ function validate279(
                     if (valid393) {
                       if (data.family !== undefined) {
                         const _errs790 = errors;
-                        if ("VecNew" !== data.family) {
+                        if ("TaskFree" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/195/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "VecNew" },
+                              params: { allowedValue: "TaskFree" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70850,7 +70878,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "VtableDispatchPanicOnOob") {
+                } else if (tag0 === "GeneratorFree") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs792 = errors;
@@ -70873,15 +70901,13 @@ function validate279(
                     if (valid395) {
                       if (data.family !== undefined) {
                         const _errs794 = errors;
-                        if ("VtableDispatchPanicOnOob" !== data.family) {
+                        if ("GeneratorFree" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/196/properties/family/const",
                               keyword: "const",
-                              params: {
-                                allowedValue: "VtableDispatchPanicOnOob",
-                              },
+                              params: { allowedValue: "GeneratorFree" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70893,6 +70919,90 @@ function validate279(
                       }
                     }
                   }
+                } else if (tag0 === "VecNew") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs796 = errors;
+                      if (data.detail !== null) {
+                        validate279.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/197/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid397 = _errs796 === errors;
+                    } else {
+                      var valid397 = true;
+                    }
+                    if (valid397) {
+                      if (data.family !== undefined) {
+                        const _errs798 = errors;
+                        if ("VecNew" !== data.family) {
+                          validate279.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/197/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "VecNew" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid397 = _errs798 === errors;
+                      } else {
+                        var valid397 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "VtableDispatchPanicOnOob") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs800 = errors;
+                      if (data.detail !== null) {
+                        validate279.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/198/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid399 = _errs800 === errors;
+                    } else {
+                      var valid399 = true;
+                    }
+                    if (valid399) {
+                      if (data.family !== undefined) {
+                        const _errs802 = errors;
+                        if ("VtableDispatchPanicOnOob" !== data.family) {
+                          validate279.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/198/properties/family/const",
+                              keyword: "const",
+                              params: {
+                                allowedValue: "VtableDispatchPanicOnOob",
+                              },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid399 = _errs802 === errors;
+                      } else {
+                        var valid399 = true;
+                      }
+                    }
+                  }
                 } else if (tag0 === "AsyncIo") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing1;
@@ -70900,7 +71010,7 @@ function validate279(
                       validate279.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/197/required",
+                          schemaPath: "#/oneOf/199/required",
                           keyword: "required",
                           params: { missingProperty: missing1 },
                           message:
@@ -70910,7 +71020,7 @@ function validate279(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs796 = errors;
+                        const _errs804 = errors;
                         if (
                           !validate238(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -70926,19 +71036,19 @@ function validate279(
                               : vErrors.concat(validate238.errors);
                           errors = vErrors.length;
                         }
-                        var valid397 = _errs796 === errors;
+                        var valid401 = _errs804 === errors;
                       } else {
-                        var valid397 = true;
+                        var valid401 = true;
                       }
-                      if (valid397) {
+                      if (valid401) {
                         if (data.family !== undefined) {
-                          const _errs797 = errors;
+                          const _errs805 = errors;
                           if ("AsyncIo" !== data.family) {
                             validate279.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/197/properties/family/const",
+                                  "#/oneOf/199/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "AsyncIo" },
                                 message: "must be equal to constant",
@@ -70946,9 +71056,9 @@ function validate279(
                             ];
                             return false;
                           }
-                          var valid397 = _errs797 === errors;
+                          var valid401 = _errs805 === errors;
                         } else {
-                          var valid397 = true;
+                          var valid401 = true;
                         }
                       }
                     }
@@ -70960,7 +71070,7 @@ function validate279(
                       validate279.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/198/required",
+                          schemaPath: "#/oneOf/200/required",
                           keyword: "required",
                           params: { missingProperty: missing2 },
                           message:
@@ -70970,7 +71080,7 @@ function validate279(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs799 = errors;
+                        const _errs807 = errors;
                         if (
                           !validate234(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -70986,19 +71096,19 @@ function validate279(
                               : vErrors.concat(validate234.errors);
                           errors = vErrors.length;
                         }
-                        var valid399 = _errs799 === errors;
+                        var valid403 = _errs807 === errors;
                       } else {
-                        var valid399 = true;
+                        var valid403 = true;
                       }
-                      if (valid399) {
+                      if (valid403) {
                         if (data.family !== undefined) {
-                          const _errs800 = errors;
+                          const _errs808 = errors;
                           if ("Semaphore" !== data.family) {
                             validate279.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/198/properties/family/const",
+                                  "#/oneOf/200/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Semaphore" },
                                 message: "must be equal to constant",
@@ -71006,9 +71116,9 @@ function validate279(
                             ];
                             return false;
                           }
-                          var valid399 = _errs800 === errors;
+                          var valid403 = _errs808 === errors;
                         } else {
-                          var valid399 = true;
+                          var valid403 = true;
                         }
                       }
                     }
@@ -71020,7 +71130,7 @@ function validate279(
                       validate279.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/199/required",
+                          schemaPath: "#/oneOf/201/required",
                           keyword: "required",
                           params: { missingProperty: missing3 },
                           message:
@@ -71030,7 +71140,7 @@ function validate279(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs802 = errors;
+                        const _errs810 = errors;
                         if (
                           !validate282(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -71046,19 +71156,19 @@ function validate279(
                               : vErrors.concat(validate282.errors);
                           errors = vErrors.length;
                         }
-                        var valid401 = _errs802 === errors;
+                        var valid405 = _errs810 === errors;
                       } else {
-                        var valid401 = true;
+                        var valid405 = true;
                       }
-                      if (valid401) {
+                      if (valid405) {
                         if (data.family !== undefined) {
-                          const _errs803 = errors;
+                          const _errs811 = errors;
                           if ("FileRead" !== data.family) {
                             validate279.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/199/properties/family/const",
+                                  "#/oneOf/201/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "FileRead" },
                                 message: "must be equal to constant",
@@ -71066,9 +71176,9 @@ function validate279(
                             ];
                             return false;
                           }
-                          var valid401 = _errs803 === errors;
+                          var valid405 = _errs811 === errors;
                         } else {
-                          var valid401 = true;
+                          var valid405 = true;
                         }
                       }
                     }
@@ -71080,7 +71190,7 @@ function validate279(
                       validate279.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/200/required",
+                          schemaPath: "#/oneOf/202/required",
                           keyword: "required",
                           params: { missingProperty: missing4 },
                           message:
@@ -71090,7 +71200,7 @@ function validate279(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs805 = errors;
+                        const _errs813 = errors;
                         if (
                           !validate230(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -71106,19 +71216,19 @@ function validate279(
                               : vErrors.concat(validate230.errors);
                           errors = vErrors.length;
                         }
-                        var valid403 = _errs805 === errors;
+                        var valid407 = _errs813 === errors;
                       } else {
-                        var valid403 = true;
+                        var valid407 = true;
                       }
-                      if (valid403) {
+                      if (valid407) {
                         if (data.family !== undefined) {
-                          const _errs806 = errors;
+                          const _errs814 = errors;
                           if ("Service" !== data.family) {
                             validate279.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/200/properties/family/const",
+                                  "#/oneOf/202/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Service" },
                                 message: "must be equal to constant",
@@ -71126,9 +71236,9 @@ function validate279(
                             ];
                             return false;
                           }
-                          var valid403 = _errs806 === errors;
+                          var valid407 = _errs814 === errors;
                         } else {
-                          var valid403 = true;
+                          var valid407 = true;
                         }
                       }
                     }
@@ -71140,7 +71250,7 @@ function validate279(
                       validate279.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/201/required",
+                          schemaPath: "#/oneOf/203/required",
                           keyword: "required",
                           params: { missingProperty: missing5 },
                           message:
@@ -71150,7 +71260,7 @@ function validate279(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs808 = errors;
+                        const _errs816 = errors;
                         if (
                           !validate285(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -71166,19 +71276,19 @@ function validate279(
                               : vErrors.concat(validate285.errors);
                           errors = vErrors.length;
                         }
-                        var valid405 = _errs808 === errors;
+                        var valid409 = _errs816 === errors;
                       } else {
-                        var valid405 = true;
+                        var valid409 = true;
                       }
-                      if (valid405) {
+                      if (valid409) {
                         if (data.family !== undefined) {
-                          const _errs809 = errors;
+                          const _errs817 = errors;
                           if ("Tcp" !== data.family) {
                             validate279.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/201/properties/family/const",
+                                  "#/oneOf/203/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Tcp" },
                                 message: "must be equal to constant",
@@ -71186,9 +71296,9 @@ function validate279(
                             ];
                             return false;
                           }
-                          var valid405 = _errs809 === errors;
+                          var valid409 = _errs817 === errors;
                         } else {
-                          var valid405 = true;
+                          var valid409 = true;
                         }
                       }
                     }
@@ -71200,7 +71310,7 @@ function validate279(
                       validate279.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/202/required",
+                          schemaPath: "#/oneOf/204/required",
                           keyword: "required",
                           params: { missingProperty: missing6 },
                           message:
@@ -71210,25 +71320,25 @@ function validate279(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        let data406 = data.detail;
-                        const _errs811 = errors;
-                        if (errors === _errs811) {
+                        let data410 = data.detail;
+                        const _errs819 = errors;
+                        if (errors === _errs819) {
                           if (
-                            data406 &&
-                            typeof data406 == "object" &&
-                            !Array.isArray(data406)
+                            data410 &&
+                            typeof data410 == "object" &&
+                            !Array.isArray(data410)
                           ) {
                             let missing7;
                             if (
-                              (data406.format === undefined &&
+                              (data410.format === undefined &&
                                 (missing7 = "format")) ||
-                              (data406.op === undefined && (missing7 = "op"))
+                              (data410.op === undefined && (missing7 = "op"))
                             ) {
                               validate279.errors = [
                                 {
                                   instancePath: instancePath + "/detail",
                                   schemaPath:
-                                    "#/oneOf/202/properties/detail/required",
+                                    "#/oneOf/204/properties/detail/required",
                                   keyword: "required",
                                   params: { missingProperty: missing7 },
                                   message:
@@ -71239,13 +71349,13 @@ function validate279(
                               ];
                               return false;
                             } else {
-                              if (data406.format !== undefined) {
-                                const _errs813 = errors;
+                              if (data410.format !== undefined) {
+                                const _errs821 = errors;
                                 if (
-                                  !validate287(data406.format, {
+                                  !validate287(data410.format, {
                                     instancePath:
                                       instancePath + "/detail/format",
-                                    parentData: data406,
+                                    parentData: data410,
                                     parentDataProperty: "format",
                                     rootData,
                                     dynamicAnchors,
@@ -71257,17 +71367,17 @@ function validate279(
                                       : vErrors.concat(validate287.errors);
                                   errors = vErrors.length;
                                 }
-                                var valid408 = _errs813 === errors;
+                                var valid412 = _errs821 === errors;
                               } else {
-                                var valid408 = true;
+                                var valid412 = true;
                               }
-                              if (valid408) {
-                                if (data406.op !== undefined) {
-                                  const _errs814 = errors;
+                              if (valid412) {
+                                if (data410.op !== undefined) {
+                                  const _errs822 = errors;
                                   if (
-                                    !validate289(data406.op, {
+                                    !validate289(data410.op, {
                                       instancePath: instancePath + "/detail/op",
-                                      parentData: data406,
+                                      parentData: data410,
                                       parentDataProperty: "op",
                                       rootData,
                                       dynamicAnchors,
@@ -71279,9 +71389,9 @@ function validate279(
                                         : vErrors.concat(validate289.errors);
                                     errors = vErrors.length;
                                   }
-                                  var valid408 = _errs814 === errors;
+                                  var valid412 = _errs822 === errors;
                                 } else {
-                                  var valid408 = true;
+                                  var valid412 = true;
                                 }
                               }
                             }
@@ -71290,7 +71400,7 @@ function validate279(
                               {
                                 instancePath: instancePath + "/detail",
                                 schemaPath:
-                                  "#/oneOf/202/properties/detail/type",
+                                  "#/oneOf/204/properties/detail/type",
                                 keyword: "type",
                                 params: { type: "object" },
                                 message: "must be object",
@@ -71299,19 +71409,19 @@ function validate279(
                             return false;
                           }
                         }
-                        var valid407 = _errs811 === errors;
+                        var valid411 = _errs819 === errors;
                       } else {
-                        var valid407 = true;
+                        var valid411 = true;
                       }
-                      if (valid407) {
+                      if (valid411) {
                         if (data.family !== undefined) {
-                          const _errs815 = errors;
+                          const _errs823 = errors;
                           if ("Encoding" !== data.family) {
                             validate279.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/202/properties/family/const",
+                                  "#/oneOf/204/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Encoding" },
                                 message: "must be equal to constant",
@@ -71319,96 +71429,14 @@ function validate279(
                             ];
                             return false;
                           }
-                          var valid407 = _errs815 === errors;
+                          var valid411 = _errs823 === errors;
                         } else {
-                          var valid407 = true;
+                          var valid411 = true;
                         }
                       }
                     }
                   }
                 } else if (tag0 === "ActorDemonitor") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs817 = errors;
-                      if (data.detail !== null) {
-                        validate279.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/203/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid410 = _errs817 === errors;
-                    } else {
-                      var valid410 = true;
-                    }
-                    if (valid410) {
-                      if (data.family !== undefined) {
-                        const _errs819 = errors;
-                        if ("ActorDemonitor" !== data.family) {
-                          validate279.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/203/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "ActorDemonitor" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid410 = _errs819 === errors;
-                      } else {
-                        var valid410 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "BytesConcat") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs821 = errors;
-                      if (data.detail !== null) {
-                        validate279.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/204/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid412 = _errs821 === errors;
-                    } else {
-                      var valid412 = true;
-                    }
-                    if (valid412) {
-                      if (data.family !== undefined) {
-                        const _errs823 = errors;
-                        if ("BytesConcat" !== data.family) {
-                          validate279.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/204/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "BytesConcat" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid412 = _errs823 === errors;
-                      } else {
-                        var valid412 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "BytesSliceFrom") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs825 = errors;
@@ -71431,13 +71459,13 @@ function validate279(
                     if (valid414) {
                       if (data.family !== undefined) {
                         const _errs827 = errors;
-                        if ("BytesSliceFrom" !== data.family) {
+                        if ("ActorDemonitor" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/205/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "BytesSliceFrom" },
+                              params: { allowedValue: "ActorDemonitor" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -71449,7 +71477,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "BytesNew") {
+                } else if (tag0 === "BytesConcat") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs829 = errors;
@@ -71472,13 +71500,13 @@ function validate279(
                     if (valid416) {
                       if (data.family !== undefined) {
                         const _errs831 = errors;
-                        if ("BytesNew" !== data.family) {
+                        if ("BytesConcat" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/206/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "BytesNew" },
+                              params: { allowedValue: "BytesConcat" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -71490,7 +71518,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "HashMapKeysLayout") {
+                } else if (tag0 === "BytesSliceFrom") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs833 = errors;
@@ -71513,13 +71541,13 @@ function validate279(
                     if (valid418) {
                       if (data.family !== undefined) {
                         const _errs835 = errors;
-                        if ("HashMapKeysLayout" !== data.family) {
+                        if ("BytesSliceFrom" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/207/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "HashMapKeysLayout" },
+                              params: { allowedValue: "BytesSliceFrom" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -71531,7 +71559,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "HashMapNew") {
+                } else if (tag0 === "BytesNew") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs837 = errors;
@@ -71554,13 +71582,13 @@ function validate279(
                     if (valid420) {
                       if (data.family !== undefined) {
                         const _errs839 = errors;
-                        if ("HashMapNew" !== data.family) {
+                        if ("BytesNew" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/208/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "HashMapNew" },
+                              params: { allowedValue: "BytesNew" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -71572,7 +71600,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "HashSetNew") {
+                } else if (tag0 === "HashMapKeysLayout") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs841 = errors;
@@ -71595,13 +71623,13 @@ function validate279(
                     if (valid422) {
                       if (data.family !== undefined) {
                         const _errs843 = errors;
-                        if ("HashSetNew" !== data.family) {
+                        if ("HashMapKeysLayout" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/209/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "HashSetNew" },
+                              params: { allowedValue: "HashMapKeysLayout" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -71613,6 +71641,88 @@ function validate279(
                       }
                     }
                   }
+                } else if (tag0 === "HashMapNew") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs845 = errors;
+                      if (data.detail !== null) {
+                        validate279.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/210/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid424 = _errs845 === errors;
+                    } else {
+                      var valid424 = true;
+                    }
+                    if (valid424) {
+                      if (data.family !== undefined) {
+                        const _errs847 = errors;
+                        if ("HashMapNew" !== data.family) {
+                          validate279.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/210/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "HashMapNew" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid424 = _errs847 === errors;
+                      } else {
+                        var valid424 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "HashSetNew") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs849 = errors;
+                      if (data.detail !== null) {
+                        validate279.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/211/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid426 = _errs849 === errors;
+                    } else {
+                      var valid426 = true;
+                    }
+                    if (valid426) {
+                      if (data.family !== undefined) {
+                        const _errs851 = errors;
+                        if ("HashSetNew" !== data.family) {
+                          validate279.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/211/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "HashSetNew" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid426 = _errs851 === errors;
+                      } else {
+                        var valid426 = true;
+                      }
+                    }
+                  }
                 } else if (tag0 === "MathIntrinsic") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing8;
@@ -71620,7 +71730,7 @@ function validate279(
                       validate279.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/210/required",
+                          schemaPath: "#/oneOf/212/required",
                           keyword: "required",
                           params: { missingProperty: missing8 },
                           message:
@@ -71630,7 +71740,7 @@ function validate279(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs845 = errors;
+                        const _errs853 = errors;
                         if (
                           !validate291(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -71646,19 +71756,19 @@ function validate279(
                               : vErrors.concat(validate291.errors);
                           errors = vErrors.length;
                         }
-                        var valid424 = _errs845 === errors;
+                        var valid428 = _errs853 === errors;
                       } else {
-                        var valid424 = true;
+                        var valid428 = true;
                       }
-                      if (valid424) {
+                      if (valid428) {
                         if (data.family !== undefined) {
-                          const _errs846 = errors;
+                          const _errs854 = errors;
                           if ("MathIntrinsic" !== data.family) {
                             validate279.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/210/properties/family/const",
+                                  "#/oneOf/212/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "MathIntrinsic" },
                                 message: "must be equal to constant",
@@ -71666,9 +71776,9 @@ function validate279(
                             ];
                             return false;
                           }
-                          var valid424 = _errs846 === errors;
+                          var valid428 = _errs854 === errors;
                         } else {
-                          var valid424 = true;
+                          var valid428 = true;
                         }
                       }
                     }
@@ -71680,7 +71790,7 @@ function validate279(
                       validate279.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/211/required",
+                          schemaPath: "#/oneOf/213/required",
                           keyword: "required",
                           params: { missingProperty: missing9 },
                           message:
@@ -71690,148 +71800,16 @@ function validate279(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        let data426 = data.detail;
-                        const _errs848 = errors;
-                        if (errors === _errs848) {
-                          if (Array.isArray(data426)) {
-                            if (data426.length > 2) {
-                              validate279.errors = [
-                                {
-                                  instancePath: instancePath + "/detail",
-                                  schemaPath:
-                                    "#/oneOf/211/properties/detail/maxItems",
-                                  keyword: "maxItems",
-                                  params: { limit: 2 },
-                                  message: "must NOT have more than 2 items",
-                                },
-                              ];
-                              return false;
-                            } else {
-                              if (data426.length < 2) {
-                                validate279.errors = [
-                                  {
-                                    instancePath: instancePath + "/detail",
-                                    schemaPath:
-                                      "#/oneOf/211/properties/detail/minItems",
-                                    keyword: "minItems",
-                                    params: { limit: 2 },
-                                    message: "must NOT have fewer than 2 items",
-                                  },
-                                ];
-                                return false;
-                              } else {
-                                const len0 = data426.length;
-                                if (len0 > 0) {
-                                  const _errs850 = errors;
-                                  if (
-                                    !validate293(data426[0], {
-                                      instancePath: instancePath + "/detail/0",
-                                      parentData: data426,
-                                      parentDataProperty: 0,
-                                      rootData,
-                                      dynamicAnchors,
-                                    })
-                                  ) {
-                                    vErrors =
-                                      vErrors === null
-                                        ? validate293.errors
-                                        : vErrors.concat(validate293.errors);
-                                    errors = vErrors.length;
-                                  }
-                                  var valid427 = _errs850 === errors;
-                                }
-                                if (valid427) {
-                                  if (len0 > 1) {
-                                    const _errs851 = errors;
-                                    if (
-                                      !validate295(data426[1], {
-                                        instancePath:
-                                          instancePath + "/detail/1",
-                                        parentData: data426,
-                                        parentDataProperty: 1,
-                                        rootData,
-                                        dynamicAnchors,
-                                      })
-                                    ) {
-                                      vErrors =
-                                        vErrors === null
-                                          ? validate295.errors
-                                          : vErrors.concat(validate295.errors);
-                                      errors = vErrors.length;
-                                    }
-                                    var valid427 = _errs851 === errors;
-                                  }
-                                }
-                              }
-                            }
-                          } else {
-                            validate279.errors = [
-                              {
-                                instancePath: instancePath + "/detail",
-                                schemaPath:
-                                  "#/oneOf/211/properties/detail/type",
-                                keyword: "type",
-                                params: { type: "array" },
-                                message: "must be array",
-                              },
-                            ];
-                            return false;
-                          }
-                        }
-                        var valid426 = _errs848 === errors;
-                      } else {
-                        var valid426 = true;
-                      }
-                      if (valid426) {
-                        if (data.family !== undefined) {
-                          const _errs852 = errors;
-                          if ("IntMethod" !== data.family) {
-                            validate279.errors = [
-                              {
-                                instancePath: instancePath + "/family",
-                                schemaPath:
-                                  "#/oneOf/211/properties/family/const",
-                                keyword: "const",
-                                params: { allowedValue: "IntMethod" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid426 = _errs852 === errors;
-                        } else {
-                          var valid426 = true;
-                        }
-                      }
-                    }
-                  }
-                } else if (tag0 === "IntArith") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    let missing10;
-                    if (data.detail === undefined && (missing10 = "detail")) {
-                      validate279.errors = [
-                        {
-                          instancePath,
-                          schemaPath: "#/oneOf/212/required",
-                          keyword: "required",
-                          params: { missingProperty: missing10 },
-                          message:
-                            "must have required property '" + missing10 + "'",
-                        },
-                      ];
-                      return false;
-                    } else {
-                      if (data.detail !== undefined) {
                         let data430 = data.detail;
-                        const _errs854 = errors;
-                        if (errors === _errs854) {
+                        const _errs856 = errors;
+                        if (errors === _errs856) {
                           if (Array.isArray(data430)) {
                             if (data430.length > 2) {
                               validate279.errors = [
                                 {
                                   instancePath: instancePath + "/detail",
                                   schemaPath:
-                                    "#/oneOf/212/properties/detail/maxItems",
+                                    "#/oneOf/213/properties/detail/maxItems",
                                   keyword: "maxItems",
                                   params: { limit: 2 },
                                   message: "must NOT have more than 2 items",
@@ -71844,7 +71822,7 @@ function validate279(
                                   {
                                     instancePath: instancePath + "/detail",
                                     schemaPath:
-                                      "#/oneOf/212/properties/detail/minItems",
+                                      "#/oneOf/213/properties/detail/minItems",
                                     keyword: "minItems",
                                     params: { limit: 2 },
                                     message: "must NOT have fewer than 2 items",
@@ -71852,11 +71830,11 @@ function validate279(
                                 ];
                                 return false;
                               } else {
-                                const len1 = data430.length;
-                                if (len1 > 0) {
-                                  const _errs856 = errors;
+                                const len0 = data430.length;
+                                if (len0 > 0) {
+                                  const _errs858 = errors;
                                   if (
-                                    !validate297(data430[0], {
+                                    !validate293(data430[0], {
                                       instancePath: instancePath + "/detail/0",
                                       parentData: data430,
                                       parentDataProperty: 0,
@@ -71866,15 +71844,15 @@ function validate279(
                                   ) {
                                     vErrors =
                                       vErrors === null
-                                        ? validate297.errors
-                                        : vErrors.concat(validate297.errors);
+                                        ? validate293.errors
+                                        : vErrors.concat(validate293.errors);
                                     errors = vErrors.length;
                                   }
-                                  var valid430 = _errs856 === errors;
+                                  var valid431 = _errs858 === errors;
                                 }
-                                if (valid430) {
-                                  if (len1 > 1) {
-                                    const _errs857 = errors;
+                                if (valid431) {
+                                  if (len0 > 1) {
+                                    const _errs859 = errors;
                                     if (
                                       !validate295(data430[1], {
                                         instancePath:
@@ -71891,7 +71869,7 @@ function validate279(
                                           : vErrors.concat(validate295.errors);
                                       errors = vErrors.length;
                                     }
-                                    var valid430 = _errs857 === errors;
+                                    var valid431 = _errs859 === errors;
                                   }
                                 }
                               }
@@ -71901,7 +71879,7 @@ function validate279(
                               {
                                 instancePath: instancePath + "/detail",
                                 schemaPath:
-                                  "#/oneOf/212/properties/detail/type",
+                                  "#/oneOf/213/properties/detail/type",
                                 keyword: "type",
                                 params: { type: "array" },
                                 message: "must be array",
@@ -71910,19 +71888,151 @@ function validate279(
                             return false;
                           }
                         }
-                        var valid429 = _errs854 === errors;
+                        var valid430 = _errs856 === errors;
                       } else {
-                        var valid429 = true;
+                        var valid430 = true;
                       }
-                      if (valid429) {
+                      if (valid430) {
                         if (data.family !== undefined) {
-                          const _errs858 = errors;
+                          const _errs860 = errors;
+                          if ("IntMethod" !== data.family) {
+                            validate279.errors = [
+                              {
+                                instancePath: instancePath + "/family",
+                                schemaPath:
+                                  "#/oneOf/213/properties/family/const",
+                                keyword: "const",
+                                params: { allowedValue: "IntMethod" },
+                                message: "must be equal to constant",
+                              },
+                            ];
+                            return false;
+                          }
+                          var valid430 = _errs860 === errors;
+                        } else {
+                          var valid430 = true;
+                        }
+                      }
+                    }
+                  }
+                } else if (tag0 === "IntArith") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    let missing10;
+                    if (data.detail === undefined && (missing10 = "detail")) {
+                      validate279.errors = [
+                        {
+                          instancePath,
+                          schemaPath: "#/oneOf/214/required",
+                          keyword: "required",
+                          params: { missingProperty: missing10 },
+                          message:
+                            "must have required property '" + missing10 + "'",
+                        },
+                      ];
+                      return false;
+                    } else {
+                      if (data.detail !== undefined) {
+                        let data434 = data.detail;
+                        const _errs862 = errors;
+                        if (errors === _errs862) {
+                          if (Array.isArray(data434)) {
+                            if (data434.length > 2) {
+                              validate279.errors = [
+                                {
+                                  instancePath: instancePath + "/detail",
+                                  schemaPath:
+                                    "#/oneOf/214/properties/detail/maxItems",
+                                  keyword: "maxItems",
+                                  params: { limit: 2 },
+                                  message: "must NOT have more than 2 items",
+                                },
+                              ];
+                              return false;
+                            } else {
+                              if (data434.length < 2) {
+                                validate279.errors = [
+                                  {
+                                    instancePath: instancePath + "/detail",
+                                    schemaPath:
+                                      "#/oneOf/214/properties/detail/minItems",
+                                    keyword: "minItems",
+                                    params: { limit: 2 },
+                                    message: "must NOT have fewer than 2 items",
+                                  },
+                                ];
+                                return false;
+                              } else {
+                                const len1 = data434.length;
+                                if (len1 > 0) {
+                                  const _errs864 = errors;
+                                  if (
+                                    !validate297(data434[0], {
+                                      instancePath: instancePath + "/detail/0",
+                                      parentData: data434,
+                                      parentDataProperty: 0,
+                                      rootData,
+                                      dynamicAnchors,
+                                    })
+                                  ) {
+                                    vErrors =
+                                      vErrors === null
+                                        ? validate297.errors
+                                        : vErrors.concat(validate297.errors);
+                                    errors = vErrors.length;
+                                  }
+                                  var valid434 = _errs864 === errors;
+                                }
+                                if (valid434) {
+                                  if (len1 > 1) {
+                                    const _errs865 = errors;
+                                    if (
+                                      !validate295(data434[1], {
+                                        instancePath:
+                                          instancePath + "/detail/1",
+                                        parentData: data434,
+                                        parentDataProperty: 1,
+                                        rootData,
+                                        dynamicAnchors,
+                                      })
+                                    ) {
+                                      vErrors =
+                                        vErrors === null
+                                          ? validate295.errors
+                                          : vErrors.concat(validate295.errors);
+                                      errors = vErrors.length;
+                                    }
+                                    var valid434 = _errs865 === errors;
+                                  }
+                                }
+                              }
+                            }
+                          } else {
+                            validate279.errors = [
+                              {
+                                instancePath: instancePath + "/detail",
+                                schemaPath:
+                                  "#/oneOf/214/properties/detail/type",
+                                keyword: "type",
+                                params: { type: "array" },
+                                message: "must be array",
+                              },
+                            ];
+                            return false;
+                          }
+                        }
+                        var valid433 = _errs862 === errors;
+                      } else {
+                        var valid433 = true;
+                      }
+                      if (valid433) {
+                        if (data.family !== undefined) {
+                          const _errs866 = errors;
                           if ("IntArith" !== data.family) {
                             validate279.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/212/properties/family/const",
+                                  "#/oneOf/214/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "IntArith" },
                                 message: "must be equal to constant",
@@ -71930,9 +72040,9 @@ function validate279(
                             ];
                             return false;
                           }
-                          var valid429 = _errs858 === errors;
+                          var valid433 = _errs866 === errors;
                         } else {
-                          var valid429 = true;
+                          var valid433 = true;
                         }
                       }
                     }
@@ -71944,7 +72054,7 @@ function validate279(
                       validate279.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/213/required",
+                          schemaPath: "#/oneOf/215/required",
                           keyword: "required",
                           params: { missingProperty: missing11 },
                           message:
@@ -71954,7 +72064,7 @@ function validate279(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs860 = errors;
+                        const _errs868 = errors;
                         if (
                           !validate300(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -71970,19 +72080,19 @@ function validate279(
                               : vErrors.concat(validate300.errors);
                           errors = vErrors.length;
                         }
-                        var valid432 = _errs860 === errors;
+                        var valid436 = _errs868 === errors;
                       } else {
-                        var valid432 = true;
+                        var valid436 = true;
                       }
-                      if (valid432) {
+                      if (valid436) {
                         if (data.family !== undefined) {
-                          const _errs861 = errors;
+                          const _errs869 = errors;
                           if ("FloatMethod" !== data.family) {
                             validate279.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/213/properties/family/const",
+                                  "#/oneOf/215/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "FloatMethod" },
                                 message: "must be equal to constant",
@@ -71990,98 +72100,14 @@ function validate279(
                             ];
                             return false;
                           }
-                          var valid432 = _errs861 === errors;
+                          var valid436 = _errs869 === errors;
                         } else {
-                          var valid432 = true;
+                          var valid436 = true;
                         }
                       }
                     }
                   }
                 } else if (tag0 === "NodeIdDisplay") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs863 = errors;
-                      if (data.detail !== null) {
-                        validate279.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/214/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid434 = _errs863 === errors;
-                    } else {
-                      var valid434 = true;
-                    }
-                    if (valid434) {
-                      if (data.family !== undefined) {
-                        const _errs865 = errors;
-                        if ("NodeIdDisplay" !== data.family) {
-                          validate279.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/214/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "NodeIdDisplay" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid434 = _errs865 === errors;
-                      } else {
-                        var valid434 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "MetricHistogramRegisterSimple") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs867 = errors;
-                      if (data.detail !== null) {
-                        validate279.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/215/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid436 = _errs867 === errors;
-                    } else {
-                      var valid436 = true;
-                    }
-                    if (valid436) {
-                      if (data.family !== undefined) {
-                        const _errs869 = errors;
-                        if ("MetricHistogramRegisterSimple" !== data.family) {
-                          validate279.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/215/properties/family/const",
-                              keyword: "const",
-                              params: {
-                                allowedValue: "MetricHistogramRegisterSimple",
-                              },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid436 = _errs869 === errors;
-                      } else {
-                        var valid436 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "RegexHandle") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs871 = errors;
@@ -72104,13 +72130,13 @@ function validate279(
                     if (valid438) {
                       if (data.family !== undefined) {
                         const _errs873 = errors;
-                        if ("RegexHandle" !== data.family) {
+                        if ("NodeIdDisplay" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/216/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "RegexHandle" },
+                              params: { allowedValue: "NodeIdDisplay" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -72122,7 +72148,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "ReplyPayloadFree") {
+                } else if (tag0 === "MetricHistogramRegisterSimple") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs875 = errors;
@@ -72145,13 +72171,15 @@ function validate279(
                     if (valid440) {
                       if (data.family !== undefined) {
                         const _errs877 = errors;
-                        if ("ReplyPayloadFree" !== data.family) {
+                        if ("MetricHistogramRegisterSimple" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/217/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "ReplyPayloadFree" },
+                              params: {
+                                allowedValue: "MetricHistogramRegisterSimple",
+                              },
                               message: "must be equal to constant",
                             },
                           ];
@@ -72163,7 +72191,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StreamPairSink") {
+                } else if (tag0 === "RegexHandle") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs879 = errors;
@@ -72186,13 +72214,13 @@ function validate279(
                     if (valid442) {
                       if (data.family !== undefined) {
                         const _errs881 = errors;
-                        if ("StreamPairSink" !== data.family) {
+                        if ("RegexHandle" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/218/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StreamPairSink" },
+                              params: { allowedValue: "RegexHandle" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -72204,7 +72232,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringAppendI64") {
+                } else if (tag0 === "ReplyPayloadFree") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs883 = errors;
@@ -72227,13 +72255,13 @@ function validate279(
                     if (valid444) {
                       if (data.family !== undefined) {
                         const _errs885 = errors;
-                        if ("StringAppendI64" !== data.family) {
+                        if ("ReplyPayloadFree" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/219/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringAppendI64" },
+                              params: { allowedValue: "ReplyPayloadFree" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -72245,7 +72273,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringAppendLiteral") {
+                } else if (tag0 === "StreamPairSink") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs887 = errors;
@@ -72268,13 +72296,13 @@ function validate279(
                     if (valid446) {
                       if (data.family !== undefined) {
                         const _errs889 = errors;
-                        if ("StringAppendLiteral" !== data.family) {
+                        if ("StreamPairSink" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/220/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringAppendLiteral" },
+                              params: { allowedValue: "StreamPairSink" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -72286,7 +72314,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringRepeat") {
+                } else if (tag0 === "StringAppendI64") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs891 = errors;
@@ -72309,13 +72337,13 @@ function validate279(
                     if (valid448) {
                       if (data.family !== undefined) {
                         const _errs893 = errors;
-                        if ("StringRepeat" !== data.family) {
+                        if ("StringAppendI64" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/221/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringRepeat" },
+                              params: { allowedValue: "StringAppendI64" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -72327,7 +72355,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringSplit") {
+                } else if (tag0 === "StringAppendLiteral") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs895 = errors;
@@ -72350,13 +72378,13 @@ function validate279(
                     if (valid450) {
                       if (data.family !== undefined) {
                         const _errs897 = errors;
-                        if ("StringSplit" !== data.family) {
+                        if ("StringAppendLiteral" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/222/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringSplit" },
+                              params: { allowedValue: "StringAppendLiteral" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -72368,7 +72396,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "StringLines") {
+                } else if (tag0 === "StringRepeat") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs899 = errors;
@@ -72391,13 +72419,13 @@ function validate279(
                     if (valid452) {
                       if (data.family !== undefined) {
                         const _errs901 = errors;
-                        if ("StringLines" !== data.family) {
+                        if ("StringRepeat" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/223/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StringLines" },
+                              params: { allowedValue: "StringRepeat" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -72409,142 +72437,51 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "Print") {
+                } else if (tag0 === "StringSplit") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
-                    let missing12;
-                    if (data.detail === undefined && (missing12 = "detail")) {
-                      validate279.errors = [
-                        {
-                          instancePath,
-                          schemaPath: "#/oneOf/224/required",
-                          keyword: "required",
-                          params: { missingProperty: missing12 },
-                          message:
-                            "must have required property '" + missing12 + "'",
-                        },
-                      ];
-                      return false;
+                    if (data.detail !== undefined) {
+                      const _errs903 = errors;
+                      if (data.detail !== null) {
+                        validate279.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/224/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid454 = _errs903 === errors;
                     } else {
-                      if (data.detail !== undefined) {
-                        let data456 = data.detail;
-                        const _errs903 = errors;
-                        if (errors === _errs903) {
-                          if (
-                            data456 &&
-                            typeof data456 == "object" &&
-                            !Array.isArray(data456)
-                          ) {
-                            let missing13;
-                            if (
-                              (data456.kind === undefined &&
-                                (missing13 = "kind")) ||
-                              (data456.newline === undefined &&
-                                (missing13 = "newline"))
-                            ) {
-                              validate279.errors = [
-                                {
-                                  instancePath: instancePath + "/detail",
-                                  schemaPath:
-                                    "#/oneOf/224/properties/detail/required",
-                                  keyword: "required",
-                                  params: { missingProperty: missing13 },
-                                  message:
-                                    "must have required property '" +
-                                    missing13 +
-                                    "'",
-                                },
-                              ];
-                              return false;
-                            } else {
-                              if (data456.kind !== undefined) {
-                                const _errs905 = errors;
-                                if (
-                                  !validate302(data456.kind, {
-                                    instancePath: instancePath + "/detail/kind",
-                                    parentData: data456,
-                                    parentDataProperty: "kind",
-                                    rootData,
-                                    dynamicAnchors,
-                                  })
-                                ) {
-                                  vErrors =
-                                    vErrors === null
-                                      ? validate302.errors
-                                      : vErrors.concat(validate302.errors);
-                                  errors = vErrors.length;
-                                }
-                                var valid455 = _errs905 === errors;
-                              } else {
-                                var valid455 = true;
-                              }
-                              if (valid455) {
-                                if (data456.newline !== undefined) {
-                                  const _errs906 = errors;
-                                  if (typeof data456.newline !== "boolean") {
-                                    validate279.errors = [
-                                      {
-                                        instancePath:
-                                          instancePath + "/detail/newline",
-                                        schemaPath:
-                                          "#/oneOf/224/properties/detail/properties/newline/type",
-                                        keyword: "type",
-                                        params: { type: "boolean" },
-                                        message: "must be boolean",
-                                      },
-                                    ];
-                                    return false;
-                                  }
-                                  var valid455 = _errs906 === errors;
-                                } else {
-                                  var valid455 = true;
-                                }
-                              }
-                            }
-                          } else {
-                            validate279.errors = [
-                              {
-                                instancePath: instancePath + "/detail",
-                                schemaPath:
-                                  "#/oneOf/224/properties/detail/type",
-                                keyword: "type",
-                                params: { type: "object" },
-                                message: "must be object",
-                              },
-                            ];
-                            return false;
-                          }
+                      var valid454 = true;
+                    }
+                    if (valid454) {
+                      if (data.family !== undefined) {
+                        const _errs905 = errors;
+                        if ("StringSplit" !== data.family) {
+                          validate279.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/224/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "StringSplit" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
                         }
-                        var valid454 = _errs903 === errors;
+                        var valid454 = _errs905 === errors;
                       } else {
                         var valid454 = true;
                       }
-                      if (valid454) {
-                        if (data.family !== undefined) {
-                          const _errs908 = errors;
-                          if ("Print" !== data.family) {
-                            validate279.errors = [
-                              {
-                                instancePath: instancePath + "/family",
-                                schemaPath:
-                                  "#/oneOf/224/properties/family/const",
-                                keyword: "const",
-                                params: { allowedValue: "Print" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid454 = _errs908 === errors;
-                        } else {
-                          var valid454 = true;
-                        }
-                      }
                     }
                   }
-                } else if (tag0 === "ProcessExit") {
+                } else if (tag0 === "StringLines") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
-                      const _errs910 = errors;
+                      const _errs907 = errors;
                       if (data.detail !== null) {
                         validate279.errors = [
                           {
@@ -72557,62 +72494,62 @@ function validate279(
                         ];
                         return false;
                       }
-                      var valid457 = _errs910 === errors;
+                      var valid456 = _errs907 === errors;
                     } else {
-                      var valid457 = true;
+                      var valid456 = true;
                     }
-                    if (valid457) {
+                    if (valid456) {
                       if (data.family !== undefined) {
-                        const _errs912 = errors;
-                        if ("ProcessExit" !== data.family) {
+                        const _errs909 = errors;
+                        if ("StringLines" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/225/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "ProcessExit" },
+                              params: { allowedValue: "StringLines" },
                               message: "must be equal to constant",
                             },
                           ];
                           return false;
                         }
-                        var valid457 = _errs912 === errors;
+                        var valid456 = _errs909 === errors;
                       } else {
-                        var valid457 = true;
+                        var valid456 = true;
                       }
                     }
                   }
-                } else if (tag0 === "ProcessShutdown") {
+                } else if (tag0 === "Print") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
-                    let missing14;
-                    if (data.detail === undefined && (missing14 = "detail")) {
+                    let missing12;
+                    if (data.detail === undefined && (missing12 = "detail")) {
                       validate279.errors = [
                         {
                           instancePath,
                           schemaPath: "#/oneOf/226/required",
                           keyword: "required",
-                          params: { missingProperty: missing14 },
+                          params: { missingProperty: missing12 },
                           message:
-                            "must have required property '" + missing14 + "'",
+                            "must have required property '" + missing12 + "'",
                         },
                       ];
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        let data462 = data.detail;
-                        const _errs914 = errors;
-                        if (errors === _errs914) {
+                        let data460 = data.detail;
+                        const _errs911 = errors;
+                        if (errors === _errs911) {
                           if (
-                            data462 &&
-                            typeof data462 == "object" &&
-                            !Array.isArray(data462)
+                            data460 &&
+                            typeof data460 == "object" &&
+                            !Array.isArray(data460)
                           ) {
-                            let missing15;
+                            let missing13;
                             if (
-                              (data462.within === undefined &&
-                                (missing15 = "within")) ||
-                              (data462.code === undefined &&
-                                (missing15 = "code"))
+                              (data460.kind === undefined &&
+                                (missing13 = "kind")) ||
+                              (data460.newline === undefined &&
+                                (missing13 = "newline"))
                             ) {
                               validate279.errors = [
                                 {
@@ -72620,45 +72557,46 @@ function validate279(
                                   schemaPath:
                                     "#/oneOf/226/properties/detail/required",
                                   keyword: "required",
-                                  params: { missingProperty: missing15 },
+                                  params: { missingProperty: missing13 },
                                   message:
                                     "must have required property '" +
-                                    missing15 +
+                                    missing13 +
                                     "'",
                                 },
                               ];
                               return false;
                             } else {
-                              if (data462.code !== undefined) {
-                                const _errs916 = errors;
-                                if (typeof data462.code !== "boolean") {
-                                  validate279.errors = [
-                                    {
-                                      instancePath:
-                                        instancePath + "/detail/code",
-                                      schemaPath:
-                                        "#/oneOf/226/properties/detail/properties/code/type",
-                                      keyword: "type",
-                                      params: { type: "boolean" },
-                                      message: "must be boolean",
-                                    },
-                                  ];
-                                  return false;
+                              if (data460.kind !== undefined) {
+                                const _errs913 = errors;
+                                if (
+                                  !validate302(data460.kind, {
+                                    instancePath: instancePath + "/detail/kind",
+                                    parentData: data460,
+                                    parentDataProperty: "kind",
+                                    rootData,
+                                    dynamicAnchors,
+                                  })
+                                ) {
+                                  vErrors =
+                                    vErrors === null
+                                      ? validate302.errors
+                                      : vErrors.concat(validate302.errors);
+                                  errors = vErrors.length;
                                 }
-                                var valid460 = _errs916 === errors;
+                                var valid459 = _errs913 === errors;
                               } else {
-                                var valid460 = true;
+                                var valid459 = true;
                               }
-                              if (valid460) {
-                                if (data462.within !== undefined) {
-                                  const _errs918 = errors;
-                                  if (typeof data462.within !== "boolean") {
+                              if (valid459) {
+                                if (data460.newline !== undefined) {
+                                  const _errs914 = errors;
+                                  if (typeof data460.newline !== "boolean") {
                                     validate279.errors = [
                                       {
                                         instancePath:
-                                          instancePath + "/detail/within",
+                                          instancePath + "/detail/newline",
                                         schemaPath:
-                                          "#/oneOf/226/properties/detail/properties/within/type",
+                                          "#/oneOf/226/properties/detail/properties/newline/type",
                                         keyword: "type",
                                         params: { type: "boolean" },
                                         message: "must be boolean",
@@ -72666,9 +72604,9 @@ function validate279(
                                     ];
                                     return false;
                                   }
-                                  var valid460 = _errs918 === errors;
+                                  var valid459 = _errs914 === errors;
                                 } else {
-                                  var valid460 = true;
+                                  var valid459 = true;
                                 }
                               }
                             }
@@ -72686,37 +72624,37 @@ function validate279(
                             return false;
                           }
                         }
-                        var valid459 = _errs914 === errors;
+                        var valid458 = _errs911 === errors;
                       } else {
-                        var valid459 = true;
+                        var valid458 = true;
                       }
-                      if (valid459) {
+                      if (valid458) {
                         if (data.family !== undefined) {
-                          const _errs920 = errors;
-                          if ("ProcessShutdown" !== data.family) {
+                          const _errs916 = errors;
+                          if ("Print" !== data.family) {
                             validate279.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
                                   "#/oneOf/226/properties/family/const",
                                 keyword: "const",
-                                params: { allowedValue: "ProcessShutdown" },
+                                params: { allowedValue: "Print" },
                                 message: "must be equal to constant",
                               },
                             ];
                             return false;
                           }
-                          var valid459 = _errs920 === errors;
+                          var valid458 = _errs916 === errors;
                         } else {
-                          var valid459 = true;
+                          var valid458 = true;
                         }
                       }
                     }
                   }
-                } else if (tag0 === "StderrWrite") {
+                } else if (tag0 === "ProcessExit") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
-                      const _errs922 = errors;
+                      const _errs918 = errors;
                       if (data.detail !== null) {
                         validate279.errors = [
                           {
@@ -72729,73 +72667,163 @@ function validate279(
                         ];
                         return false;
                       }
-                      var valid462 = _errs922 === errors;
+                      var valid461 = _errs918 === errors;
                     } else {
-                      var valid462 = true;
+                      var valid461 = true;
                     }
-                    if (valid462) {
+                    if (valid461) {
                       if (data.family !== undefined) {
-                        const _errs924 = errors;
-                        if ("StderrWrite" !== data.family) {
+                        const _errs920 = errors;
+                        if ("ProcessExit" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/227/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "StderrWrite" },
+                              params: { allowedValue: "ProcessExit" },
                               message: "must be equal to constant",
                             },
                           ];
                           return false;
                         }
-                        var valid462 = _errs924 === errors;
+                        var valid461 = _errs920 === errors;
                       } else {
-                        var valid462 = true;
+                        var valid461 = true;
                       }
                     }
                   }
-                } else if (tag0 === "SupervisorDirectId") {
+                } else if (tag0 === "ProcessShutdown") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs926 = errors;
-                      if (data.detail !== null) {
-                        validate279.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/228/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid464 = _errs926 === errors;
+                    let missing14;
+                    if (data.detail === undefined && (missing14 = "detail")) {
+                      validate279.errors = [
+                        {
+                          instancePath,
+                          schemaPath: "#/oneOf/228/required",
+                          keyword: "required",
+                          params: { missingProperty: missing14 },
+                          message:
+                            "must have required property '" + missing14 + "'",
+                        },
+                      ];
+                      return false;
                     } else {
-                      var valid464 = true;
-                    }
-                    if (valid464) {
-                      if (data.family !== undefined) {
-                        const _errs928 = errors;
-                        if ("SupervisorDirectId" !== data.family) {
-                          validate279.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/228/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "SupervisorDirectId" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
+                      if (data.detail !== undefined) {
+                        let data466 = data.detail;
+                        const _errs922 = errors;
+                        if (errors === _errs922) {
+                          if (
+                            data466 &&
+                            typeof data466 == "object" &&
+                            !Array.isArray(data466)
+                          ) {
+                            let missing15;
+                            if (
+                              (data466.within === undefined &&
+                                (missing15 = "within")) ||
+                              (data466.code === undefined &&
+                                (missing15 = "code"))
+                            ) {
+                              validate279.errors = [
+                                {
+                                  instancePath: instancePath + "/detail",
+                                  schemaPath:
+                                    "#/oneOf/228/properties/detail/required",
+                                  keyword: "required",
+                                  params: { missingProperty: missing15 },
+                                  message:
+                                    "must have required property '" +
+                                    missing15 +
+                                    "'",
+                                },
+                              ];
+                              return false;
+                            } else {
+                              if (data466.code !== undefined) {
+                                const _errs924 = errors;
+                                if (typeof data466.code !== "boolean") {
+                                  validate279.errors = [
+                                    {
+                                      instancePath:
+                                        instancePath + "/detail/code",
+                                      schemaPath:
+                                        "#/oneOf/228/properties/detail/properties/code/type",
+                                      keyword: "type",
+                                      params: { type: "boolean" },
+                                      message: "must be boolean",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                                var valid464 = _errs924 === errors;
+                              } else {
+                                var valid464 = true;
+                              }
+                              if (valid464) {
+                                if (data466.within !== undefined) {
+                                  const _errs926 = errors;
+                                  if (typeof data466.within !== "boolean") {
+                                    validate279.errors = [
+                                      {
+                                        instancePath:
+                                          instancePath + "/detail/within",
+                                        schemaPath:
+                                          "#/oneOf/228/properties/detail/properties/within/type",
+                                        keyword: "type",
+                                        params: { type: "boolean" },
+                                        message: "must be boolean",
+                                      },
+                                    ];
+                                    return false;
+                                  }
+                                  var valid464 = _errs926 === errors;
+                                } else {
+                                  var valid464 = true;
+                                }
+                              }
+                            }
+                          } else {
+                            validate279.errors = [
+                              {
+                                instancePath: instancePath + "/detail",
+                                schemaPath:
+                                  "#/oneOf/228/properties/detail/type",
+                                keyword: "type",
+                                params: { type: "object" },
+                                message: "must be object",
+                              },
+                            ];
+                            return false;
+                          }
                         }
-                        var valid464 = _errs928 === errors;
+                        var valid463 = _errs922 === errors;
                       } else {
-                        var valid464 = true;
+                        var valid463 = true;
+                      }
+                      if (valid463) {
+                        if (data.family !== undefined) {
+                          const _errs928 = errors;
+                          if ("ProcessShutdown" !== data.family) {
+                            validate279.errors = [
+                              {
+                                instancePath: instancePath + "/family",
+                                schemaPath:
+                                  "#/oneOf/228/properties/family/const",
+                                keyword: "const",
+                                params: { allowedValue: "ProcessShutdown" },
+                                message: "must be equal to constant",
+                              },
+                            ];
+                            return false;
+                          }
+                          var valid463 = _errs928 === errors;
+                        } else {
+                          var valid463 = true;
+                        }
                       }
                     }
                   }
-                } else if (tag0 === "LocalPidSupervisorChildGet") {
+                } else if (tag0 === "StderrWrite") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs930 = errors;
@@ -72818,15 +72846,13 @@ function validate279(
                     if (valid466) {
                       if (data.family !== undefined) {
                         const _errs932 = errors;
-                        if ("LocalPidSupervisorChildGet" !== data.family) {
+                        if ("StderrWrite" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/229/properties/family/const",
                               keyword: "const",
-                              params: {
-                                allowedValue: "LocalPidSupervisorChildGet",
-                              },
+                              params: { allowedValue: "StderrWrite" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -72838,7 +72864,7 @@ function validate279(
                       }
                     }
                   }
-                } else if (tag0 === "ChildrenLen") {
+                } else if (tag0 === "SupervisorDirectId") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs934 = errors;
@@ -72861,13 +72887,13 @@ function validate279(
                     if (valid468) {
                       if (data.family !== undefined) {
                         const _errs936 = errors;
-                        if ("ChildrenLen" !== data.family) {
+                        if ("SupervisorDirectId" !== data.family) {
                           validate279.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/230/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "ChildrenLen" },
+                              params: { allowedValue: "SupervisorDirectId" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -72879,6 +72905,90 @@ function validate279(
                       }
                     }
                   }
+                } else if (tag0 === "LocalPidSupervisorChildGet") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs938 = errors;
+                      if (data.detail !== null) {
+                        validate279.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/231/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid470 = _errs938 === errors;
+                    } else {
+                      var valid470 = true;
+                    }
+                    if (valid470) {
+                      if (data.family !== undefined) {
+                        const _errs940 = errors;
+                        if ("LocalPidSupervisorChildGet" !== data.family) {
+                          validate279.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/231/properties/family/const",
+                              keyword: "const",
+                              params: {
+                                allowedValue: "LocalPidSupervisorChildGet",
+                              },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid470 = _errs940 === errors;
+                      } else {
+                        var valid470 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "ChildrenLen") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs942 = errors;
+                      if (data.detail !== null) {
+                        validate279.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/232/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid472 = _errs942 === errors;
+                    } else {
+                      var valid472 = true;
+                    }
+                    if (valid472) {
+                      if (data.family !== undefined) {
+                        const _errs944 = errors;
+                        if ("ChildrenLen" !== data.family) {
+                          validate279.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/232/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "ChildrenLen" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid472 = _errs944 === errors;
+                      } else {
+                        var valid472 = true;
+                      }
+                    }
+                  }
                 } else if (tag0 === "Vector") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing16;
@@ -72886,7 +72996,7 @@ function validate279(
                       validate279.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/231/required",
+                          schemaPath: "#/oneOf/233/required",
                           keyword: "required",
                           params: { missingProperty: missing16 },
                           message:
@@ -72896,7 +73006,7 @@ function validate279(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs938 = errors;
+                        const _errs946 = errors;
                         if (
                           !validate304(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -72912,19 +73022,19 @@ function validate279(
                               : vErrors.concat(validate304.errors);
                           errors = vErrors.length;
                         }
-                        var valid470 = _errs938 === errors;
+                        var valid474 = _errs946 === errors;
                       } else {
-                        var valid470 = true;
+                        var valid474 = true;
                       }
-                      if (valid470) {
+                      if (valid474) {
                         if (data.family !== undefined) {
-                          const _errs939 = errors;
+                          const _errs947 = errors;
                           if ("Vector" !== data.family) {
                             validate279.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/231/properties/family/const",
+                                  "#/oneOf/233/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Vector" },
                                 message: "must be equal to constant",
@@ -72932,9 +73042,9 @@ function validate279(
                             ];
                             return false;
                           }
-                          var valid470 = _errs939 === errors;
+                          var valid474 = _errs947 === errors;
                         } else {
-                          var valid470 = true;
+                          var valid474 = true;
                         }
                       }
                     }
@@ -72946,7 +73056,7 @@ function validate279(
                       validate279.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/232/required",
+                          schemaPath: "#/oneOf/234/required",
                           keyword: "required",
                           params: { missingProperty: missing17 },
                           message:
@@ -72956,7 +73066,7 @@ function validate279(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs941 = errors;
+                        const _errs949 = errors;
                         if (
                           !validate306(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -72972,19 +73082,19 @@ function validate279(
                               : vErrors.concat(validate306.errors);
                           errors = vErrors.length;
                         }
-                        var valid472 = _errs941 === errors;
+                        var valid476 = _errs949 === errors;
                       } else {
-                        var valid472 = true;
+                        var valid476 = true;
                       }
-                      if (valid472) {
+                      if (valid476) {
                         if (data.family !== undefined) {
-                          const _errs942 = errors;
+                          const _errs950 = errors;
                           if ("Array" !== data.family) {
                             validate279.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/232/properties/family/const",
+                                  "#/oneOf/234/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Array" },
                                 message: "must be equal to constant",
@@ -72992,9 +73102,9 @@ function validate279(
                             ];
                             return false;
                           }
-                          var valid472 = _errs942 === errors;
+                          var valid476 = _errs950 === errors;
                         } else {
-                          var valid472 = true;
+                          var valid476 = true;
                         }
                       }
                     }
@@ -73006,7 +73116,7 @@ function validate279(
                       validate279.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/233/required",
+                          schemaPath: "#/oneOf/235/required",
                           keyword: "required",
                           params: { missingProperty: missing18 },
                           message:
@@ -73016,7 +73126,7 @@ function validate279(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs944 = errors;
+                        const _errs952 = errors;
                         if (
                           !validate308(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -73032,19 +73142,19 @@ function validate279(
                               : vErrors.concat(validate308.errors);
                           errors = vErrors.length;
                         }
-                        var valid474 = _errs944 === errors;
+                        var valid478 = _errs952 === errors;
                       } else {
-                        var valid474 = true;
+                        var valid478 = true;
                       }
-                      if (valid474) {
+                      if (valid478) {
                         if (data.family !== undefined) {
-                          const _errs945 = errors;
+                          const _errs953 = errors;
                           if ("Map" !== data.family) {
                             validate279.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/233/properties/family/const",
+                                  "#/oneOf/235/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Map" },
                                 message: "must be equal to constant",
@@ -73052,9 +73162,9 @@ function validate279(
                             ];
                             return false;
                           }
-                          var valid474 = _errs945 === errors;
+                          var valid478 = _errs953 === errors;
                         } else {
-                          var valid474 = true;
+                          var valid478 = true;
                         }
                       }
                     }
@@ -73066,7 +73176,7 @@ function validate279(
                       validate279.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/234/required",
+                          schemaPath: "#/oneOf/236/required",
                           keyword: "required",
                           params: { missingProperty: missing19 },
                           message:
@@ -73076,7 +73186,7 @@ function validate279(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs947 = errors;
+                        const _errs955 = errors;
                         if (
                           !validate310(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -73092,19 +73202,19 @@ function validate279(
                               : vErrors.concat(validate310.errors);
                           errors = vErrors.length;
                         }
-                        var valid476 = _errs947 === errors;
+                        var valid480 = _errs955 === errors;
                       } else {
-                        var valid476 = true;
+                        var valid480 = true;
                       }
-                      if (valid476) {
+                      if (valid480) {
                         if (data.family !== undefined) {
-                          const _errs948 = errors;
+                          const _errs956 = errors;
                           if ("Set" !== data.family) {
                             validate279.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/234/properties/family/const",
+                                  "#/oneOf/236/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Set" },
                                 message: "must be equal to constant",
@@ -73112,9 +73222,9 @@ function validate279(
                             ];
                             return false;
                           }
-                          var valid476 = _errs948 === errors;
+                          var valid480 = _errs956 === errors;
                         } else {
-                          var valid476 = true;
+                          var valid480 = true;
                         }
                       }
                     }

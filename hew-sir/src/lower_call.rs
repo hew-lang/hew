@@ -134,6 +134,14 @@ impl Builder<'_, '_> {
             if args.is_empty() || evaluation_sequence(order, args.len()).first() != Some(&0) {
                 break;
             }
+            // `lower_runtime_operation_with_temporaries` tests this slice in
+            // place, so do not lower it as a receiver of its own.
+            if matches!(family, ReceiverCall::Runtime(family)
+                if Self::slice_prefix_test(family, &args).is_some())
+            {
+                chain.push((current, family, args, order));
+                break;
+            }
             let receiver = args[0];
             chain.push((current, family, args, order));
             current = receiver;
@@ -170,6 +178,62 @@ impl Builder<'_, '_> {
             value = self.finish_expression_value(call, result, loan_floor)?;
         }
         Ok(Some(value))
+    }
+
+    /// The slice's five arguments and `p`, if a call is
+    /// `s[a..b].starts_with(p)` and can read `s` in place: `p` cannot run
+    /// code, fault, or change `s`.
+    fn slice_prefix_test<'e>(
+        family: hew_types::RuntimeCallFamily,
+        args: &[&'e HirExpr],
+    ) -> Option<[&'e HirExpr; 6]> {
+        let (hew_types::RuntimeCallFamily::StringStartsWith, &[slice, prefix]) = (family, args)
+        else {
+            return None;
+        };
+        let [text, start, end, inclusive, open_end] = Self::string_slice_range_args(slice)?;
+        Self::is_pure_string_operand(prefix)
+            .then_some([text, start, end, inclusive, open_end, prefix])
+    }
+
+    /// If `expr` is a checker-resolved `StringSliceRange(s, start, end,
+    /// inclusive, open_end)` call in standard argument order, return its five
+    /// slice arguments.
+    pub(super) fn string_slice_range_args(expr: &HirExpr) -> Option<[&HirExpr; 5]> {
+        let HirExprKind::Call {
+            target: CallTarget::Runtime(hew_types::RuntimeCallFamily::StringSliceRange),
+            args,
+            evaluation_order,
+            ..
+        } = &expr.kind
+        else {
+            return None;
+        };
+        if !evaluation_order.is_empty() {
+            return None;
+        }
+        let [text, start, end, inclusive, open_end] = args.as_slice() else {
+            return None;
+        };
+        Some([text, start, end, inclusive, open_end])
+    }
+
+    /// Whether `expr` can neither run user code, fault, nor mutate or move any
+    /// binding: a literal, a constant, or a plain read of a local, parameter,
+    /// actor field, capture, or field thereof.
+    pub(super) fn is_pure_string_operand(expr: &HirExpr) -> bool {
+        if expr.intent != IntentKind::Read {
+            return false;
+        }
+        match &expr.kind {
+            HirExprKind::Literal(_) => true,
+            HirExprKind::BindingRef { resolved, .. } => {
+                matches!(resolved, ResolvedRef::Binding(_) | ResolvedRef::Const(_))
+            }
+            HirExprKind::FieldAccess { object, .. } => Self::is_pure_string_operand(object),
+            HirExprKind::TupleIndex { tuple, .. } => Self::is_pure_string_operand(tuple),
+            _ => false,
+        }
     }
 
     /// These expressions cannot write or consume a prior argument's place, so
@@ -3006,6 +3070,23 @@ impl Builder<'_, '_> {
         use hew_types::{RuntimeArgumentEffect, RuntimeResultEffect};
 
         let order = evaluation_sequence(evaluation_order, args.len());
+
+        // Test the slice in place. A bad range faults at the slice, as it
+        // would when copied.
+        if prelowered.is_empty() && intermediates.is_empty() && order == [0, 1] {
+            if let Some(slice_args) = Self::slice_prefix_test(family, args) {
+                let mut slice_test = args[0].clone();
+                slice_test.ty = ResolvedTy::Bool;
+                return self.lower_runtime_operation_with_temporaries(
+                    &slice_test,
+                    hew_types::RuntimeCallFamily::StringSliceRangeStartsWith,
+                    (&slice_args, &[]),
+                    value_required,
+                    &[],
+                    &[],
+                );
+            }
+        }
 
         if matches!(
             family,

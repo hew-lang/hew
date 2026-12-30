@@ -743,6 +743,8 @@ impl RuntimeCallFamily {
             | F::StringGet
             | F::StringGetRange
             | F::StringSliceRange
+            | F::StringSliceRangeStartsWith
+            | F::StringSliceRangeEquals
             | F::StringAppend
             | F::StringPush
             | F::StringClear

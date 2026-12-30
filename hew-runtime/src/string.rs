@@ -1266,6 +1266,54 @@ pub unsafe extern "C" fn hew_string_slice_range(
     unsafe { hew_string_get_range(s, start, end, inclusive, open_end) }
 }
 
+/// Test whether a borrowed scalar range starts with `prefix` without copying
+/// the slice. Returns `1` on match, `0` on mismatch, or `-1` when the range is
+/// out of bounds (matching `hew_string_slice_range`).
+///
+/// # Safety
+/// `s` and `prefix` are live borrowed managed handles or null.
+#[no_mangle]
+pub unsafe extern "C" fn hew_string_slice_range_starts_with(
+    s: *const HewString,
+    start: i64,
+    end: i64,
+    inclusive: bool,
+    open_end: bool,
+    prefix: *const HewString,
+) -> i32 {
+    // SAFETY: both handles are live borrowed managed strings or null.
+    unsafe {
+        let Some((start, end)) = string_range_offsets(s, start, end, inclusive, open_end) else {
+            return -1;
+        };
+        i32::from(string_as_bytes(s)[start..end].starts_with(string_as_bytes(prefix)))
+    }
+}
+
+/// Test whether a borrowed scalar range equals `other` without copying the
+/// slice. Returns `1` on match, `0` on mismatch, or `-1` when the range is out
+/// of bounds (matching `hew_string_slice_range`).
+///
+/// # Safety
+/// `s` and `other` are live borrowed managed handles or null.
+#[no_mangle]
+pub unsafe extern "C" fn hew_string_slice_range_equals(
+    s: *const HewString,
+    start: i64,
+    end: i64,
+    inclusive: bool,
+    open_end: bool,
+    other: *const HewString,
+) -> i32 {
+    // SAFETY: both handles are live borrowed managed strings or null.
+    unsafe {
+        let Some((start, end)) = string_range_offsets(s, start, end, inclusive, open_end) else {
+            return -1;
+        };
+        i32::from(&string_as_bytes(s)[start..end] == string_as_bytes(other))
+    }
+}
+
 unsafe fn string_range_offsets(
     s: *const HewString,
     start: i64,

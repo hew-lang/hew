@@ -1,0 +1,306 @@
+// Borrowed string slice tests (`starts_with`, `==`, `!=`) avoid copying the
+// slice when the other operand is a literal, constant, or plain read of a
+// local, parameter, or field, while preserving exact evaluation order, bounds
+// faults, and mutation visibility.
+
+const PREFIX_CONST: string = "héllo";
+const WORLD_CONST: string = "wörld";
+
+type Tag {
+    value: string;
+}
+
+fn make_text() -> string {
+    var s = "abc";
+    s += "def";
+    s
+}
+
+fn check_pure_ops(text: string, param: string) {
+    let local = "🌍";
+    let tag = Tag { value: "wörld" };
+    let pair = ("ignored", "ключ");
+
+    // ASCII & multi-byte, all range shapes: a..b, a.., ..b, .., a..=b
+    println(f"ascii_sw {text[0..5].starts_with("hello")}");
+    println(f"ascii_from {text[6..].starts_with("world")}");
+    println(f"ascii_to {text[..5].starts_with("hel")}");
+    println(f"ascii_full {text[..].starts_with(param)}");
+    println(f"ascii_inc {text[0..=4].starts_with("hello")}");
+    println(f"ascii_miss {text[0..4].starts_with("hello")}");
+
+    let utf8 = "héllo 🌍 wörld";
+    println(f"utf8_const {utf8[..5].starts_with(PREFIX_CONST)}");
+    println(f"utf8_local {utf8[6..7] == local}");
+    println(f"utf8_local_rev {local == utf8[6..7]}");
+    println(f"utf8_field {utf8[8..] == tag.value}");
+    println(f"utf8_field_rev {tag.value == utf8[8..]}");
+    println(f"utf8_inc {utf8[8..=12] == WORLD_CONST}");
+    println(f"utf8_ne {utf8[0..5] != "world"}");
+    println(f"utf8_ne_rev {"world" != utf8[0..5]}");
+    println(f"utf8_ne_false {utf8[0..5] != PREFIX_CONST}");
+    println(f"utf8_ne_rev_false {PREFIX_CONST != utf8[0..5]}");
+
+    let cyr = "ключ=значение";
+    println(f"cyr_tuple {cyr[..4] == pair.1}");
+    println(f"cyr_tuple_rev {pair.1 == cyr[..4]}");
+    println(f"cyr_from {cyr[5..].starts_with("знач")}");
+
+    // Empty operands and empty ranges
+    let empty = "";
+    println(f"empty_sw {empty[0..].starts_with("")}");
+    println(f"empty_eq {empty[0..0] == ""}");
+    println(f"empty_eq_rev {"" == empty[..]}");
+    println(f"empty_ne {empty[..] != ""}");
+    println(f"tail_empty_sw {utf8[utf8.len()..].starts_with("")}");
+    println(f"tail_nonempty_sw {utf8[utf8.len()..].starts_with("a")}");
+    println(f"mid_empty_eq {utf8[2..2] == ""}");
+    println(f"mid_empty_eq_rev {"" == utf8[2..2]}");
+
+    // Temporary receiver
+    println(f"temp_eq {make_text()[1..4] == "bcd"}");
+    println(f"temp_eq_rev {"bcd" == make_text()[1..4]}");
+    println(f"temp_sw {make_text()[1..].starts_with("bc")}");
+
+    // Equality needs the whole slice, not a common start.
+    println(f"longer_eq {text[0..3] == "he"} {"he" == text[0..3]}");
+    println(f"shorter_eq {text[0..2] == "hel"} {"hel" == text[0..2]}");
+}
+
+fn noisy(text: string) -> string {
+    println(f"ran {text}");
+    text
+}
+
+// Bad bounds must produce the exact same kind, trap, message, and site line
+// as a plain string slice, even when the other operand is "".
+actor BoundsProbe {
+    receive fn plain_oob() -> bool {
+        let s = "abc";
+        let _ = s[99..];
+        false
+    }
+
+    receive fn sw_empty_oob() -> bool {
+        let s = "abc";
+        s[99..].starts_with("")
+    }
+
+    receive fn eq_empty_oob() -> bool {
+        let s = "abc";
+        s[3..1] == ""
+    }
+
+    receive fn eq_rev_empty_oob() -> bool {
+        let s = "";
+        "" == s[1..]
+    }
+
+    receive fn neg_start_oob() -> bool {
+        let s = "abc";
+        s[-1..].starts_with("")
+    }
+
+    receive fn neg_inclusive_end_oob() -> bool {
+        let s = "abc";
+        s[0..=-1] == ""
+    }
+
+    receive fn neg_inclusive_end_copied_oob() -> bool {
+        let s = "abc";
+        let copy = s[0..=-1];
+        copy == ""
+    }
+
+    // The range faults before the other operand runs.
+    receive fn noisy_operand_oob() -> bool {
+        let s = "abc";
+        s[9..] == noisy("too late") || s[9..].starts_with(noisy("too late"))
+    }
+
+    // With `copied`, the fault is two lines above the borrowed slice's.
+    receive fn second_line_oob(copied: bool) -> bool {
+        let s = "abc";
+        let p = "x";
+        let early = copied && s[9..].is_empty();
+        let late = p ==
+            s[9..];
+        early || late
+    }
+}
+
+fn describe_bounds(outcome: Result<bool, ActorError>) -> (string, i64) {
+    match outcome {
+        .Ok(_) => ("ok", -1),
+        .Err(.Trapped(info)) => {
+            let trap = match info.trap {
+                .Some(TrapKind.IndexOutOfBounds) => "IndexOutOfBounds",
+                _ => "other-trap",
+            };
+            let line = match info.site {
+                .Some(loc) => loc.line,
+                .None => -1,
+            };
+            (f"{trap}:{info.message}", line)
+        }
+        .Err(_) => ("other-err", -1),
+    }
+}
+
+// Operand call that mutates `self.s` must keep the slice copy (seeing the old
+// `self.s`), and reversed `self.p == self.s[self.bump()..]` must read the old
+// `self.p` before `self.bump()` mutates it.
+actor MutationOrder {
+    var s: string;
+    var p: string;
+
+    receive fn sw_mutating_arg() -> bool {
+        self.s = "abcdef";
+        self.s[0..3].starts_with(change_s())
+    }
+
+    receive fn eq_mutating_arg() -> bool {
+        self.s = "abcdef";
+        self.s[0..3] == change_s()
+    }
+
+    receive fn rev_eq_mutating_lhs() -> bool {
+        self.s = "abcdef";
+        change_s() == self.s[0..3]
+    }
+
+    receive fn rev_eq_bound_mutates_lhs() -> bool {
+        self.s = "abcdef";
+        self.p = "cde";
+        self.p == self.s[bump_p()..5]
+    }
+
+    receive fn actor_borrowed_checks() -> string {
+        self.s = "héllo 🌍 wörld";
+        let a = self.s[6..].starts_with("🌍");
+        let b = self.s[8..] == "wörld";
+        let c = "héllo" == self.s[..5];
+        f"{a},{b},{c}"
+    }
+
+    fn change_s() -> string {
+        self.s = "zzzzzz";
+        "abc"
+    }
+
+    fn bump_p() -> i64 {
+        self.p = "zzz";
+        2
+    }
+}
+
+// Tight max_heap: holds one ~1,600-byte string; copying `self.big[1..]` would
+// add another ~1,600 bytes and exceed the 2,400-byte budget, while borrowed
+// slice tests succeed repeatedly on both native and sandbox VM.
+#[max_heap(2400)]
+actor TightHeap {
+    var big: string;
+
+    receive fn init() -> i64 {
+        self.big = "ab".repeat(800);
+        self.big.len()
+    }
+
+    receive fn borrowed_loop() -> i64 {
+        var hits = 0;
+        let prefix = "baba";
+        for i in 0..20 {
+            if self.big[1..].starts_with(prefix) {
+                hits += 1;
+            }
+            if self.big[0..] == self.big && self.big == self.big[0..] {
+                hits += 1;
+            }
+            if self.big[1..] != self.big && self.big != self.big[1..] {
+                hits += 1;
+            }
+            if i == 19 && self.big[1596..] == "abab" {
+                hits += 1;
+            }
+        }
+        hits
+    }
+
+    receive fn real_copy_traps() -> i64 {
+        let copy = self.big[1..];
+        copy.len()
+    }
+}
+
+gen fn scan_matches(text: string) -> bool {
+    let target = "é ";
+    var i = 0;
+    while i + 2 <= text.len() {
+        yield text[i..].starts_with(target);
+        yield text[i..i + 2] == target;
+        i += 1;
+    }
+}
+
+fn main() {
+    check_pure_ops("hello world", "hello");
+
+    let p1 = spawn BoundsProbe;
+    let plain = describe_bounds(p1.plain_oob());
+    let p2 = spawn BoundsProbe;
+    let sw_oob = describe_bounds(p2.sw_empty_oob());
+    let p3 = spawn BoundsProbe;
+    let eq_oob = describe_bounds(p3.eq_empty_oob());
+    let p4 = spawn BoundsProbe;
+    let rev_oob = describe_bounds(p4.eq_rev_empty_oob());
+    let p5 = spawn BoundsProbe;
+    let neg_oob = describe_bounds(p5.neg_start_oob());
+    println(f"oob_sw_same {sw_oob.0 == plain.0} {sw_oob.1 > plain.1}");
+    println(f"oob_eq_same {eq_oob.0 == plain.0} {eq_oob.1 > sw_oob.1}");
+    println(f"oob_rev_same {rev_oob.0 == plain.0} {rev_oob.1 > eq_oob.1}");
+    println(f"oob_neg_same {neg_oob.0 == plain.0} {neg_oob.1 > rev_oob.1}");
+
+    let p6 = spawn BoundsProbe;
+    let inc_oob = describe_bounds(p6.neg_inclusive_end_oob());
+    let p7 = spawn BoundsProbe;
+    let inc_copied_oob = describe_bounds(p7.neg_inclusive_end_copied_oob());
+    let p8 = spawn BoundsProbe;
+    let noisy_oob = describe_bounds(p8.noisy_operand_oob());
+    let p9 = spawn BoundsProbe;
+    let copied_line = describe_bounds(p9.second_line_oob(true));
+    let p10 = spawn BoundsProbe;
+    let borrowed_line = describe_bounds(p10.second_line_oob(false));
+    println(f"oob_inc_same {inc_oob.0 == plain.0} {inc_copied_oob.0 == plain.0}");
+    println(f"oob_noisy_same {noisy_oob.0 == plain.0}");
+    println(f"oob_second_line {borrowed_line.1 - copied_line.1}");
+
+    let mutator = spawn MutationOrder { s: "", p: "" };
+    println(f"mut_sw {mutator.sw_mutating_arg().expect("sw_mut")}");
+    println(f"mut_eq {mutator.eq_mutating_arg().expect("eq_mut")}");
+    println(f"mut_rev {mutator.rev_eq_mutating_lhs().expect("rev_mut")}");
+    println(f"mut_bound_p {mutator.rev_eq_bound_mutates_lhs().expect("bound_p")}");
+    println(f"actor_borrowed {mutator.actor_borrowed_checks().expect("actor")}");
+    stop(mutator);
+    stopped(mutator);
+
+    let tight = spawn TightHeap { big: "" };
+    println(f"tight_len {tight.init().expect("init")}");
+    println(f"tight_hits {tight.borrowed_loop().expect("loop")}");
+    let copy_outcome = match tight.real_copy_traps() {
+        .Ok(_) => "unexpected-ok",
+        .Err(.Trapped(info)) => match info.trap {
+            .Some(TrapKind.HeapExceeded) => "HeapExceeded",
+            _ => "other-trap",
+        },
+        .Err(_) => "other-err",
+    };
+    println(f"tight_copy {copy_outcome}");
+
+    var gen_hits = 0;
+    for matched in scan_matches("aé b") {
+        if matched {
+            gen_hits += 1;
+        }
+    }
+    println(f"gen_hits {gen_hits}");
+}

@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1401u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1403u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1401] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1403] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -6831,6 +6831,20 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1401] = {
      "*mut HewString\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+    {"hew_string_slice_range_equals",
+     "{\"native\": \"fn hew_string_slice_range_equals( *const HewString, i64, "
+     "i64, bool, bool, *const HewString, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_string_slice_range_equals( *const HewString, i64, i64, bool, bool, "
+     "*const HewString, ) -> i32\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_string_slice_range_starts_with",
+     "{\"native\": \"fn hew_string_slice_range_starts_with( *const HewString, "
+     "i64, i64, bool, bool, *const HewString, ) -> i32\", \"wasm32-wasip1\": "
+     "\"fn hew_string_slice_range_starts_with( *const HewString, i64, i64, "
+     "bool, bool, *const HewString, ) -> i32\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_string_split",
      "{\"native\": \"fn hew_string_split( *const HewString, *const HewString, "
      ") -> *mut HewVec\", \"wasm32-wasip1\": \"fn hew_string_split( *const "

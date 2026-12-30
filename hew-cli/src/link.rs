@@ -791,8 +791,21 @@ fn pdb_output_path(output: &str) -> String {
 pub(crate) fn debug_script_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let bin = exe.parent()?;
+    // Cargo may put this checkout's compiler on another volume. Load
+    // executable scripts from the build tree only for that compiler, never
+    // from the project being debugged or a relocated installation.
+    #[cfg(debug_assertions)]
+    let checkout = Path::new(env!("OUT_DIR"))
+        .ancestors()
+        .nth(3)
+        .and_then(|profile| profile.canonicalize().ok())
+        .filter(|profile| profile == bin)
+        .map(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/debug"));
+    #[cfg(not(debug_assertions))]
+    let checkout: Option<PathBuf> = None;
     [bin.join("../share/hew"), bin.join("../../scripts/debug")]
         .into_iter()
+        .chain(checkout)
         .find(|dir| dir.join("hew-gdb.py").is_file())
         .and_then(|dir| dir.canonicalize().ok())
 }
@@ -805,25 +818,10 @@ fn installed_natvis() -> Option<PathBuf> {
         .filter(|natvis| natvis.is_file())
 }
 
-/// Finish a `hew build -g` binary's debug info and describe where it lives.
-///
-/// With `split`, ELF DWARF moves from the binary into `<binary>.debug`,
-/// which the binary names in `.gnu_debuglink` beside its build-id; gdb
-/// loads it from the same directory or from a `.build-id/` tree. Each
-/// returned line names one artefact and the identity a debugger matches it
-/// by.
-///
-/// # Errors
-///
-/// Returns a message when `split` is requested for a target whose debug info
-/// is not embedded ELF DWARF, or when the split tools fail.
-pub(crate) fn finish_debug_output(
-    binary: &Path,
-    target: &TargetSpec,
-    split: bool,
-) -> Result<Vec<String>, Failure> {
+/// Reject an unsupported split before the linker replaces an existing binary.
+pub(crate) fn validate_split_debug(target: &TargetSpec) -> Result<(), Failure> {
     let layout = target.native_link_plan().debug_layout;
-    if split && layout != DebugInfoLayout::ElfDwarf {
+    if layout != DebugInfoLayout::ElfDwarf {
         return Err(Failure::new(
             Kind::Usage,
             format!(
@@ -837,7 +835,26 @@ pub(crate) fn finish_debug_output(
             ),
         ));
     }
-    match layout {
+    Ok(())
+}
+
+/// Finish a `hew build -g` binary's debug info and describe where it lives.
+///
+/// With `split`, ELF DWARF moves from the binary into `<binary>.debug`,
+/// which the binary names in `.gnu_debuglink` beside its build-id; gdb
+/// loads it from the same directory or from a `.build-id/` tree. Each
+/// returned line names one artefact and the identity a debugger matches it
+/// by.
+///
+/// # Errors
+///
+/// Returns a message when the split tools fail.
+pub(crate) fn finish_debug_output(
+    binary: &Path,
+    target: &TargetSpec,
+    split: bool,
+) -> Result<Vec<String>, Failure> {
+    match target.native_link_plan().debug_layout {
         DebugInfoLayout::ElfDwarf => {
             let identity = binary_identity(binary)
                 .map(|id| format!(" ({id})"))
@@ -2387,6 +2404,7 @@ where
 fn format_probe_command(program: &str, args: &[&str]) -> String {
     std::iter::once(program)
         .chain(args.iter().copied())
+        .map(hew_pkg::cli::shell_word)
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -2848,10 +2866,9 @@ mod tests {
 
     #[test]
     fn split_debug_is_refused_where_debug_info_is_already_separate() {
-        let binary = Path::new("app");
         for triple in ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"] {
             let target = TargetSpec::from_requested(Some(triple)).expect("target");
-            let error = finish_debug_output(binary, &target, true).unwrap_err();
+            let error = validate_split_debug(&target).unwrap_err();
             assert_eq!(error.kind, Kind::Usage, "{triple}: {error}");
         }
     }

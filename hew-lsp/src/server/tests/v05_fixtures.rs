@@ -640,8 +640,24 @@ fn v05_record_decl_lsp_coverage() {
         "record_decl_probe",
         &["AutoRecord", "record_decl_probe"],
     );
-    let offset = source.find("AutoRecord { count").expect("record literal") + "AutoRecord { ".len();
-    assert_v05_completion_labels("v05_record_decl", source, offset, &["count", "name"]);
+    let doc = make_typed_doc(source);
+    assert_no_hard_type_errors("v05_record_decl", &doc);
+    let start = source.find("AutoRecord { count").expect("record literal");
+    // Replace each label in turn. The other field is already supplied,
+    // even when it comes later in the initializer.
+    for field in ["count", "name"] {
+        let offset = start + source[start..].find(field).unwrap();
+        let labels = hew_analysis::completions::complete(
+            source,
+            &doc.parse_result,
+            doc.type_output.as_ref(),
+            offset,
+        )
+        .into_iter()
+        .map(|item| to_lsp_completion(item).label)
+        .collect::<Vec<_>>();
+        assert_eq!(labels, [field]);
+    }
 }
 
 #[test]

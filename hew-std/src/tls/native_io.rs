@@ -8,11 +8,11 @@ use std::os::raw::c_int;
 use std::sync::Arc;
 
 use super::{
-    bytes_view, clear_tls_last_error, connect_validated, empty_bytes_triple, get_tls_last_errno,
-    get_tls_last_error, get_tls_last_error_kind, read_tls_shared, set_connect_failure,
-    set_tls_last_error, set_tls_last_error_full, write_tls_shared, BytesTriple, HewString,
-    HewTlsReadResult, HewTlsStream, HewTlsWriteResult, TLS_CONNECT_OS, TLS_CONNECT_TIMED_OUT,
-    TLS_STATUS_IO_ERROR,
+    bytes_view, caller_read_size, clear_tls_last_error, connect_validated, empty_bytes_triple,
+    get_tls_last_errno, get_tls_last_error, get_tls_last_error_kind, read_tls_shared,
+    set_connect_failure, set_tls_last_error, set_tls_last_error_full, write_tls_shared,
+    BytesTriple, HewString, HewTlsReadResult, HewTlsStream, HewTlsWriteResult, TLS_CONNECT_OS,
+    TLS_CONNECT_TIMED_OUT, TLS_STATUS_IO_ERROR,
 };
 use hew_cabi::string::string_as_str;
 
@@ -126,6 +126,8 @@ pub unsafe extern "C" fn hew_async_tls_read(
 ) -> *const HewAsyncIo {
     // SAFETY: the caller lends its handle until we clone the shared stream owner.
     let stream = unsafe { stream.as_ref() }.map(|stream| Arc::clone(&stream.inner));
+    // The read runs on a pool thread; size it for the reader here.
+    let size = caller_read_size(size);
     // SAFETY: the descriptor is borrowed for submit and the job owns its stream.
     unsafe {
         submit_socket_job(waker, move |cancellation| {

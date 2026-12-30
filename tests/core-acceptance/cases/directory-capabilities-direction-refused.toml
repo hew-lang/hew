@@ -10,10 +10,10 @@ timeout_seconds = 15
 code = "E_UNDEFINED_METHOD"
 severity = "error"
 line = 4
-column = 5
+column = 10
 
 [[case.expected.diagnostics]]
 code = "E_UNDEFINED_METHOD"
 severity = "error"
 line = 8
-column = 5
+column = 10

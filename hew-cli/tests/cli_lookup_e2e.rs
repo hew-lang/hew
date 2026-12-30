@@ -645,3 +645,44 @@ fn mcp_refuses_a_second_call_with_an_id_in_use_and_still_ends() {
     assert!(child.wait().unwrap().success());
     assert!(output.next().is_none(), "a cancelled call was answered");
 }
+
+#[test]
+fn compiler_method_documentation_follows_the_checked_receiver() {
+    let project = Project::new();
+    project.write(
+        "main.hew",
+        "fn main() { let m: HashMap<string, i64> = HashMap.new(); println(m.is_empty()); }",
+    );
+    let cursor = project.at("main.hew", "is_empty", 0);
+    let hover = project.text(&["query", "hover", &cursor]);
+    let page = project.text(&["explain", "HashMap.is_empty"]);
+    let builtins = support::repo_root().join("std/builtins.hew");
+    project.text(&["doc", "--format", "markdown", builtins.to_str().unwrap()]);
+    let reference = std::fs::read_to_string(project.path("doc/builtins.md")).unwrap();
+    let description = hew_types::check::compiler_methods()
+        .into_iter()
+        .find(|(ty, _)| ty.named_builtin() == Some(hew_types::BuiltinType::HashMap))
+        .unwrap()
+        .1
+        .into_iter()
+        .find(|(name, _)| name == "is_empty")
+        .unwrap()
+        .1
+        .doc_comment
+        .unwrap();
+    assert!(!description.is_empty());
+    for signature in [
+        "downgrade() -> Weak<T>",
+        "upgrade() -> Option<Rc<T>>",
+        "step_by(step: T) -> Range<T>",
+        "try_to_i32() -> Option<i32>",
+        "wrapping_as_i8() -> i8",
+        "saturating_as_i8() -> i8",
+    ] {
+        assert!(reference.contains(signature), "{signature}");
+    }
+    for text in [page, hover, reference] {
+        assert!(text.contains("is_empty() -> bool"));
+        assert!(text.contains(&description));
+    }
+}

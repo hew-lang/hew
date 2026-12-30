@@ -1,0 +1,52 @@
+// A pending `mailbox(self, after:)` message counts against its actor's budget
+// until it fires or is cancelled. An actor that keeps arming hour-long timers
+// without cancelling them fills its 64 KiB budget and traps alone, on every
+// engine, while one that cancels each before re-arming runs every round.
+
+#[max_heap(65536)]
+actor Debounce {
+    var pending: Option<Timer> = .None;
+
+    receive fn poke(round: i64, cancel: bool) -> i64 {
+        if cancel {
+            if let .Some(t) = pending {
+                t.cancel();
+            }
+        }
+        let payload = "x".repeat(1000) + f"{round}";
+        pending = .Some(mailbox(self, after: 1h).flush(payload));
+        round
+    }
+
+    receive fn flush(text: string) {}
+}
+
+fn run(cancel: bool) -> string {
+    let d = spawn Debounce;
+    var done = 0;
+    var trapped = false;
+    for round in 0..200 {
+        match d.poke(round, cancel) {
+            .Ok(_) => {
+                done = round + 1;
+            },
+            .Err(.Trapped(_)) => {
+                trapped = true;
+                break;
+            },
+            .Err(_) => break,
+        }
+    }
+    stop(d);
+    stopped(d);
+    if trapped {
+        f"trapped after fewer than 64 rounds: {done < 64}"
+    } else {
+        f"{done} rounds"
+    }
+}
+
+fn main() {
+    println(run(true));
+    println(run(false));
+}

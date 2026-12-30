@@ -1,0 +1,15 @@
+[[case]]
+id = "actor-owned-budget-foreign-growth"
+intent = "A 16 KiB bounded actor pays for the ring its deque grows and the fields its protobuf message holds, in state or in a handler local, and traps alone at the same size on every engine."
+source = "cases/actor-owned-budget-foreign-growth.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "wasi", "vm"]
+workers = [1, 4, 8]
+timeout_seconds = 60
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "99\nlocal deque trapped: HeapExceeded\nqueue held 1024\nrecord trapped: HeapExceeded\nrecord held 99\n"
+exit = 1

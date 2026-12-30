@@ -10,7 +10,7 @@ type Dq {
 extern "C" {
     fn hew_deque_new() -> Dq;
     fn hew_deque_len(dq: Dq) -> i64;
-    fn hew_deque_push_back(dq: Dq, value: i64);
+    fn hew_deque_push_back_checked(dq: Dq, value: i64) -> i32;
     fn hew_deque_free(consume dq: Dq);
 }
 
@@ -29,7 +29,7 @@ impl Value {
     }
     fn push(self, v: i64) {
         unsafe {
-            hew_deque_push_back(self.handle, v)
+            hew_deque_push_back_checked(self.handle, v)
         };
     }
     fn len(self) -> i64 {
@@ -73,7 +73,7 @@ impl Nested {
     }
     fn push(self, v: i64) {
         unsafe {
-            hew_deque_push_back(self.inner.h, v)
+            hew_deque_push_back_checked(self.inner.h, v)
         };
     }
     fn len(self) -> i64 {

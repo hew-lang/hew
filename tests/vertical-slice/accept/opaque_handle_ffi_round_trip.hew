@@ -13,7 +13,7 @@ type Dq {
 
 extern "C" {
     fn hew_deque_new() -> Dq;
-    fn hew_deque_push_back(dq: Dq, value: i64);
+    fn hew_deque_push_back_checked(dq: Dq, value: i64) -> i32;
     fn hew_deque_len(dq: Dq) -> i64;
     fn hew_deque_free(consume dq: Dq);
 }
@@ -23,13 +23,13 @@ fn main() -> i64 {
         hew_deque_new()
     };
     unsafe {
-        hew_deque_push_back(dq, 10)
+        hew_deque_push_back_checked(dq, 10)
     };
     unsafe {
-        hew_deque_push_back(dq, 20)
+        hew_deque_push_back_checked(dq, 20)
     };
     unsafe {
-        hew_deque_push_back(dq, 30)
+        hew_deque_push_back_checked(dq, 30)
     };
     let n = unsafe {
         hew_deque_len(dq)

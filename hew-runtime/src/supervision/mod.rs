@@ -196,6 +196,18 @@ struct Role {
     failed_at: Option<u64>,
 }
 
+impl Role {
+    fn vacant(declared: Declared) -> Self {
+        Self {
+            declared,
+            occupant: None,
+            state: State::Vacant,
+            held: None,
+            failed_at: None,
+        }
+    }
+}
+
 /// Why a supervisor ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum End {
@@ -353,6 +365,16 @@ pub(crate) enum Command {
     FailProgram,
 }
 
+/// The answer to a set member that a program starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Admission {
+    Joined,
+    /// A restart is under way, and the member joins what it leaves.
+    Wait,
+    /// The supervisor is stopping, or was asked to.
+    Refused,
+}
+
 /// Every local supervisor of one runtime.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Forest {
@@ -398,16 +420,7 @@ impl Forest {
                 declared,
             } => {
                 if let Some(node) = self.nodes.get_mut(&node) {
-                    node.roles.insert(
-                        role,
-                        Role {
-                            declared,
-                            occupant: None,
-                            state: State::Vacant,
-                            held: None,
-                            failed_at: None,
-                        },
-                    );
+                    node.roles.insert(role, Role::vacant(declared));
                 }
             }
             Event::Installed {
@@ -459,6 +472,50 @@ impl Forest {
         }
         self.apply_held(now);
         std::mem::take(&mut self.commands)
+    }
+
+    /// Take in a set member whose `init` returned, as the occupant of a new
+    /// `role`. The answer and the member's place are one step, so no stop
+    /// comes between them.
+    pub(crate) fn join(
+        &mut self,
+        node: NodeId,
+        role: RoleIx,
+        declared: Declared,
+        actor: u64,
+        now: u64,
+    ) -> Admission {
+        if self.is_ending(node) || self.stop_waits(node) {
+            return Admission::Refused;
+        }
+        let restarting = self.recoveries.values().any(|recovery| {
+            recovery.node == node && !matches!(recovery.phase, Phase::Delayed { .. })
+        });
+        let Some(state) = self.nodes.get_mut(&node) else {
+            return Admission::Refused;
+        };
+        if state.starting || restarting {
+            return Admission::Wait;
+        }
+        state.roles.insert(role, Role::vacant(declared));
+        self.install(node, role, Occupant::Actor(actor), now);
+        Admission::Joined
+    }
+
+    /// Whether `node`, or a supervisor above it, was asked to stop and has
+    /// yet to begin.
+    fn stop_waits(&self, node: NodeId) -> bool {
+        self.upward(node).any(|at| {
+            self.nodes.get(&at).is_some_and(|state| {
+                state.held
+                    || state
+                        .parent
+                        .and_then(|(parent, role)| self.role(parent, role))
+                        .is_some_and(|slot| {
+                            slot.occupant == Some(Occupant::Supervisor(at)) && slot.held.is_some()
+                        })
+            })
+        })
     }
 
     fn role(&self, node: NodeId, role: RoleIx) -> Option<&Role> {

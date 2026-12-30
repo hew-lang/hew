@@ -32,7 +32,26 @@ struct Child {
     kind: Kind,
     delayed: bool,
     set: bool,
+    /// A member the program starts once the supervisor runs. Such children
+    /// come last.
+    later: bool,
     nested: Option<Shape>,
+}
+
+impl Child {
+    fn declared(&self, role: RoleIx) -> Declared {
+        Declared {
+            returns: Returns {
+                stopped: self.kind == Permanent,
+                terminated: self.kind == Permanent || (self.kind == Transient && !self.set),
+                crashed: self.kind != Temporary,
+            },
+            declaration: role.0,
+            set: self.set,
+            start: role.0,
+            backoff: self.delayed.then(|| Backoff::new(1, 1)),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -47,6 +66,7 @@ fn actor(kind: Kind) -> Child {
         kind,
         delayed: false,
         set: false,
+        later: false,
         nested: None,
     }
 }
@@ -67,6 +87,13 @@ fn delayed(child: Child) -> Child {
 
 fn member(child: Child) -> Child {
     Child { set: true, ..child }
+}
+
+fn later(child: Child) -> Child {
+    Child {
+        later: true,
+        ..member(child)
+    }
 }
 
 fn tree(strategy: Strategy, intensity: u64, children: Vec<Child>) -> Shape {
@@ -91,6 +118,8 @@ struct Budget {
     /// Replacements that fault in `init`.
     failures: u32,
     hook_faults: u32,
+    /// Members the program starts.
+    joins: u32,
     role_requests: Vec<Request>,
     node_requests: Vec<Request>,
     program_end: bool,
@@ -135,6 +164,8 @@ struct Build {
     role: RoleIx,
     /// The supervisor under construction, for a nested role.
     child: Option<NodeId>,
+    /// The restart no longer wants it, and it has yet to wind down.
+    cancelled: bool,
 }
 
 /// What the run has seen, for the checks.
@@ -154,6 +185,8 @@ struct World {
     actors: BTreeMap<u64, Actor>,
     sups: BTreeMap<NodeId, Sup>,
     builds: Vec<Build>,
+    /// Members whose `init` returned, waiting for an answer.
+    joining: BTreeSet<(NodeId, RoleIx)>,
     timers: BTreeSet<(NodeId, ArmingId)>,
     next: u64,
     left: Budget,
@@ -165,6 +198,8 @@ struct World {
     built: BTreeMap<(NodeId, RoleIx), u64>,
     asked_roles: BTreeSet<(NodeId, RoleIx, Request)>,
     asked_nodes: BTreeSet<(NodeId, Request)>,
+    /// The supervisor incarnations that a request was made for.
+    asked_sups: BTreeSet<NodeId>,
     disturbed: bool,
     failed_program: bool,
     disarmed: BTreeSet<ArmingId>,
@@ -202,6 +237,7 @@ impl World {
             actors: BTreeMap::new(),
             sups: BTreeMap::new(),
             builds: Vec::new(),
+            joining: BTreeSet::new(),
             timers: BTreeSet::new(),
             next: 0,
             left: case.budget.clone(),
@@ -210,6 +246,7 @@ impl World {
             built: BTreeMap::new(),
             asked_roles: BTreeSet::new(),
             asked_nodes: BTreeSet::new(),
+            asked_sups: BTreeSet::new(),
             disturbed: false,
             failed_program: false,
             disarmed: BTreeSet::new(),
@@ -254,24 +291,15 @@ impl World {
             },
         );
         for (role, child) in shape.children.iter().enumerate() {
-            let returns = Returns {
-                stopped: child.kind == Permanent,
-                terminated: child.kind == Permanent || (child.kind == Transient && !child.set),
-                crashed: child.kind != Temporary,
-            };
-            let place = ix(role).0;
+            if child.later {
+                continue;
+            }
             self.event(
                 case,
                 Event::Declared {
                     node,
                     role: ix(role),
-                    declared: Declared {
-                        returns,
-                        declaration: place,
-                        set: child.set,
-                        start: place,
-                        backoff: child.delayed.then(|| Backoff::new(1, 1)),
-                    },
+                    declared: child.declared(ix(role)),
                 },
             );
         }
@@ -332,9 +360,14 @@ impl World {
                     node,
                     role,
                     child: None,
+                    cancelled: false,
                 });
             }
-            Command::CancelBuild { .. } => {}
+            Command::CancelBuild { recovery, role } => {
+                for build in &mut self.builds {
+                    build.cancelled |= (build.recovery, build.role) == (recovery, role);
+                }
+            }
             Command::Arm { node, arming, .. } => {
                 self.timers.insert((node, arming));
             }
@@ -488,6 +521,10 @@ impl World {
                 }
             }
         }
+        assert!(
+            self.joining.is_empty(),
+            "a member's start is never answered"
+        );
         for (node, request) in &self.asked_nodes {
             let Some(sup) = self.sups.get(node) else {
                 continue;
@@ -642,7 +679,85 @@ impl World {
             });
         }
         self.requests(case, &mut step);
+        self.member_steps(case, &mut step);
         steps
+    }
+
+    /// A program starts a member, and the member asks to join its set. The
+    /// `init` of a child can start one while its supervisor is constructed.
+    fn member_steps(&self, case: &Case, step: &mut Take<'_>) {
+        for (node, sup) in self.sups.iter().filter(|_| self.left.joins > 0) {
+            for (at, child) in case.shape_at(&sup.path).children.iter().enumerate() {
+                let seat = (*node, ix(at));
+                if child.later
+                    && !self.joining.contains(&seat)
+                    && self.forest.role(*node, seat.1).is_none()
+                {
+                    step(false, format!("a member is built for {seat:?}"), &|w| {
+                        w.left.joins -= 1;
+                        w.joining.insert(seat);
+                    });
+                }
+            }
+        }
+        for seat in &self.joining {
+            let (node, role) = *seat;
+            let declared = self
+                .sups
+                .get(&node)
+                .map(|sup| case.shape_at(&sup.path).children[role.0 as usize].declared(role));
+            // A supervisor that has ended answers without looking further.
+            let declared = declared.unwrap_or_else(|| actor(Temporary).declared(role));
+            let mut asked = self.clone();
+            let id = asked.id();
+            let answer = asked.forest.join(node, role, declared, id, self.now);
+            if answer == Admission::Wait {
+                assert_eq!(asked.forest, self.forest, "a start that waits acts");
+                continue;
+            }
+            step(
+                true,
+                format!("the member of {seat:?} is {answer:?}"),
+                &|w| {
+                    w.joining.remove(seat);
+                    w.forest = asked.forest.clone();
+                    w.next = asked.next;
+                    let stopped = w
+                        .path_of(node, role)
+                        .iter()
+                        .any(|(at, _)| w.asked_sups.contains(at));
+                    if answer == Admission::Joined {
+                        assert!(!stopped, "a member joins after a stop");
+                        assert!(
+                            w.sups[&node].building.is_none()
+                                && w.builds
+                                    .iter()
+                                    .all(|build| build.cancelled || build.node != node),
+                            "a member joins during a construction"
+                        );
+                        let member = Actor {
+                            node,
+                            role,
+                            asked: None,
+                            crashed: None,
+                            reported: true,
+                        };
+                        w.actors.insert(id, member);
+                    } else {
+                        // A request made while the role above was empty is
+                        // held for the supervisor that returns to it.
+                        let held = w.path_of(node, role).iter().skip(1).any(|(at, role)| {
+                            w.asked_roles.iter().any(|a| (a.0, a.1) == (*at, *role))
+                        });
+                        assert!(
+                            stopped || held || w.is_ending(node),
+                            "a member is refused, but nothing stops"
+                        );
+                    }
+                    w.check_step();
+                },
+            );
+        }
     }
 
     fn actor_steps(&self, case: &Case, step: &mut Take<'_>) {
@@ -759,7 +874,7 @@ impl World {
                     continue;
                 }
                 let shape = case.shape_at(&sup.path);
-                if at < shape.children.len() {
+                if at < shape.children.iter().filter(|child| !child.later).count() {
                     self.start_child(case, step, node, ix(at), None);
                 } else {
                     step(true, format!("{node:?} is constructed"), &|w| {
@@ -864,23 +979,31 @@ impl World {
         }
     }
 
+    /// A program can name a supervisor once its construction returned.
+    fn started(&self, node: NodeId) -> bool {
+        std::iter::successors(Some(node), |at| Some(self.sups.get(at)?.parent?.0)).all(|at| {
+            self.sups
+                .get(&at)
+                .is_some_and(|s| s.building.is_none() && !s.failed)
+        })
+    }
+
     fn requests(&self, case: &Case, step: &mut Take<'_>) {
-        // A program can name a supervisor once its construction returned.
-        let started = |node: NodeId| {
-            std::iter::successors(Some(node), |at| Some(self.sups.get(at)?.parent?.0)).all(|at| {
-                self.sups
-                    .get(&at)
-                    .is_some_and(|s| s.building.is_none() && !s.failed)
-            })
-        };
         for (at, request) in self.left.role_requests.iter().enumerate() {
-            for (node, sup) in self.sups.iter().filter(|(node, _)| started(**node)) {
+            for (node, sup) in self.sups.iter().filter(|(node, _)| self.started(**node)) {
                 for role in 0..case.shape_at(&sup.path).children.len() {
                     let (node, role, request) = (*node, ix(role), *request);
+                    // A program names a member once its start returned.
+                    if !self.forest.nodes[&node].roles.contains_key(&role) {
+                        continue;
+                    }
                     step(false, format!("{request:?} {node:?} {role:?}"), &|w| {
                         w.left.role_requests.remove(at);
                         w.disturbed |= request == Request::Terminate;
                         w.asked_roles.insert((node, role, request));
+                        let held = w.sups.iter().filter(|s| s.1.parent == Some((node, role)));
+                        let held: Vec<_> = held.map(|(id, _)| *id).collect();
+                        w.asked_sups.extend(held);
                         let cut = request == Request::Terminate
                             && !w.is_ending(node)
                             && w.forest.ruling(node, role) == Ruling::Live;
@@ -913,12 +1036,13 @@ impl World {
             }
         }
         for (at, request) in self.left.node_requests.iter().enumerate() {
-            for node in self.sups.keys().filter(|node| started(**node)) {
+            for node in self.sups.keys().filter(|node| self.started(**node)) {
                 let (node, request) = (*node, *request);
                 step(false, format!("{request:?} {node:?}"), &|w| {
                     w.left.node_requests.remove(at);
                     w.disturbed |= request == Request::Terminate;
                     w.asked_nodes.insert((node, request));
+                    w.asked_sups.insert(node);
                     // One a restart is about to replace passes the request on.
                     let cut = request == Request::Terminate
                         && (w.is_ending(node)
@@ -1148,6 +1272,30 @@ fn group_trees() -> Vec<(String, Shape)> {
     shapes
 }
 
+/// A set that is empty until the program starts a member.
+fn growing_trees() -> Vec<(String, Shape)> {
+    let mut shapes = Vec::new();
+    for strategy in STRATEGIES {
+        for kind in KINDS {
+            for (how, sibling) in [
+                ("plain", actor(Permanent)),
+                ("delayed", delayed(actor(Permanent))),
+            ] {
+                let set = tree(strategy, 1, vec![sibling, later(actor(kind))]);
+                shapes.push((
+                    format!("{strategy:?} [permanent {how}, {kind:?} started later]"),
+                    set.clone(),
+                ));
+                shapes.push((
+                    format!("[{strategy:?} [permanent {how}, {kind:?} started later]]"),
+                    tree(Strategy::OneForOne, 1, vec![nested(Permanent, set)]),
+                ));
+            }
+        }
+    }
+    shapes
+}
+
 fn budgets() -> Vec<Budget> {
     let crash = Budget {
         crashes: 1,
@@ -1236,6 +1384,14 @@ fn every_ordering_of_a_nested_supervisor() {
 #[test]
 fn every_ordering_of_three_levels() {
     run(deep_trees(), &budgets(), &[Answer::Restart]);
+}
+
+/// A member's start against a crash, its restart and each kind of end.
+#[test]
+fn every_ordering_of_a_member_start() {
+    let budgets = budgets().into_iter().filter(|b| b.crashes == 1);
+    let budgets: Vec<_> = budgets.map(|b| Budget { joins: 1, ..b }).collect();
+    run(growing_trees(), &budgets, &[Answer::Restart]);
 }
 
 #[test]

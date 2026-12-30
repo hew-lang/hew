@@ -9,6 +9,7 @@ pub mod calls;
 pub mod code_actions;
 pub mod completions;
 pub mod definition;
+mod describe;
 pub mod editor;
 pub mod expansion;
 pub mod folding;

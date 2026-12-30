@@ -797,6 +797,24 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
         let Ty::Named { head, .. } = self.subst.resolve(expected) else {
             return;
         };
+        // `Option` and `Result` belong to the compiler and declare no variants.
+        if let Some(builtin) = head.builtin().and_then(crate::BuiltinType::generic_enum) {
+            let index = builtin
+                .variants
+                .iter()
+                .position(|variant| variant.name == name.as_str());
+            if let (Some(index), Some(site)) = (index, self.scope_site()) {
+                self.scopes.record_resolution(
+                    site,
+                    span,
+                    super::super::scope::Resolution::Variant(
+                        head,
+                        u32::try_from(index).expect("builtin variant index fits u32"),
+                    ),
+                );
+            }
+            return;
+        }
         let Some(owner) = head.declaration(&self.defs) else {
             return;
         };

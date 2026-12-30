@@ -1910,12 +1910,19 @@ impl TypeCheckOutput {
         self.focused_file.or_else(|| self.defs.root_module())
     }
 
+    /// What a dotted name denotes in the viewed source file: an item it
+    /// declares or imports, a module, or a member of one.
+    #[must_use]
+    pub fn visible_name(&self, path: &str) -> Option<super::scope::Resolution> {
+        let segments: Vec<_> = path.split('.').collect();
+        self.scopes
+            .lookup_type_path(self.viewed_source()?, &segments)
+    }
+
     /// Resolve a type name in the viewed source file.
     #[must_use]
     pub fn visible_type_head(&self, path: &str) -> Option<crate::TypeHead> {
-        let file = self.viewed_source()?;
-        let segments: Vec<_> = path.split('.').collect();
-        match self.scopes.lookup_type_path(file, &segments)? {
+        match self.visible_name(path)? {
             super::scope::Resolution::Nominal(id) => {
                 Some(crate::TypeHead::of_declaration(&self.defs, id))
             }

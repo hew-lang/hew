@@ -518,16 +518,12 @@ fn subprograms_carry_display_names_and_prototyped_parameters() {
         assert!(part.prototyped, "`{}` is prototyped", part.name);
     }
     for subprogram in &unit.subprograms {
-        // LLVM's coroutine split names the clone it makes of a body after the
-        // clone's symbol; we write no linkage name ourselves.
-        assert!(
-            subprogram
-                .linkage_name
-                .as_deref()
-                .is_none_or(|linkage| linkage.ends_with(".resume")),
-            "{} carries linkage name {:?}",
-            subprogram.name,
-            subprogram.linkage_name
+        // A linkage name would hide the function from a debugger that indexes
+        // by it, the resume part of a split body included.
+        assert_eq!(
+            subprogram.linkage_name, None,
+            "{} carries a linkage name",
+            subprogram.name
         );
         assert!(
             subprogram.artificial || !subprogram.name.starts_with("__hew_fn_"),
@@ -597,7 +593,7 @@ fn each_line_starts_one_statement_and_prologue_ends_on_the_body() {
         // homes, reloads) with the first statement and so restarts that line
         // too. Both halves of a split body are exempt; every body that is not
         // split must start each line once.
-        let split = subprogram.linkage_name.is_some()
+        let split = subprogram.name.ends_with(".resume")
             || unit
                 .subprograms
                 .iter()
@@ -643,7 +639,7 @@ fn each_line_starts_one_statement_and_prologue_ends_on_the_body() {
     let ramp = unit
         .named("fact")
         .into_iter()
-        .find(|part| part.linkage_name.is_none())
+        .find(|part| !part.name.ends_with(".resume"))
         .expect("`fact` has a ramp");
     assert!(
         unit.rows_in(ramp)

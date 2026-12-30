@@ -1699,6 +1699,15 @@ fn function_attribution(
                 .push(binding);
         }
     }
+    // A handler has one state receiver and a closure one environment, so the
+    // field number alone names the place.
+    let field_place = |is_field: &dyn Fn(&hew_sir::PlaceOrigin) -> bool| {
+        function
+            .places
+            .iter()
+            .find(|place| is_field(&place.origin))
+            .map(|place| BindingTarget::Place(place.id))
+    };
     let mut locals = BTreeMap::new();
     for entry in storage {
         let target = match entry.origin {
@@ -1709,7 +1718,12 @@ fn function_attribution(
             StorageOrigin::Parameter(value)
             | StorageOrigin::Value(value)
             | StorageOrigin::BlockArgument(value) => Some(BindingTarget::Value(value)),
-            StorageOrigin::ActorState { .. } | StorageOrigin::Capture { .. } => None,
+            StorageOrigin::ActorState { field, .. } => {
+                field_place(&|origin| matches!(origin, hew_sir::PlaceOrigin::ActorState { field: candidate, .. } if *candidate == field))
+            }
+            StorageOrigin::Capture { field, .. } => {
+                field_place(&|origin| matches!(origin, hew_sir::PlaceOrigin::Capture { field: candidate, .. } if *candidate == field))
+            }
         };
         let Some(bindings) = target.and_then(|target| names.get(&target)) else {
             continue;

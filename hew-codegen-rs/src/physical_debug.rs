@@ -7,7 +7,7 @@
 #[path = "physical_debug/types.rs"]
 mod types;
 
-use super::StorageId;
+use super::{CodegenError, CodegenResult, LlvmResultExt, StorageId};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -23,6 +23,7 @@ use hew_mir::physical::{
 };
 use hew_mir::{PhysicalFunction, PhysicalLayout};
 use hew_types::ResolvedTy;
+use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::debug_info::{
     AsDIScope, DICompileUnit, DIFile, DIFlags, DIFlagsConstants, DILexicalBlock, DILocalVariable,
@@ -126,6 +127,8 @@ struct LocalSlot<'ctx> {
     variable: DILocalVariable<'ctx>,
     location: DILocation<'ctx>,
     slot: PointerValue<'ctx>,
+    /// `slot` holds the address of the value instead of the value.
+    homed: bool,
     /// The position of a parameter, counted from 1.
     parameter: Option<u32>,
     /// The slot is the variable's own place, where assignments go, not a
@@ -575,9 +578,13 @@ impl<'ctx> DebugEmitter<'ctx> {
                 .filter(|(_, other)| other.variable.as_mut_ptr() == variable)
                 .max_by_key(|(id, other)| (other.place, **id));
             if let Some((_, holder)) = holder {
-                self.value_record(holder.slot.into(), holder, block, true);
+                let mut path = vec![DW_OP_DEREF];
+                if holder.homed {
+                    path.push(DW_OP_DEREF);
+                }
+                self.value_record(holder.slot.into(), holder, block, path);
             } else {
-                self.value_record(ctx.i8_type().get_undef().into(), local, block, false);
+                self.value_record(ctx.i8_type().get_undef().into(), local, block, vec![]);
             }
         }
     }
@@ -637,14 +644,12 @@ impl<'ctx> DebugEmitter<'ctx> {
         value: inkwell::values::BasicValueEnum<'ctx>,
         local: &LocalSlot<'ctx>,
         block: inkwell::basic_block::BasicBlock<'ctx>,
-        indirect: bool,
+        path: Vec<i64>,
     ) {
         use inkwell::llvm_sys::debuginfo::{
             LLVMDIBuilderInsertDbgValueRecordAtEnd, LLVMDIBuilderInsertDbgValueRecordBefore,
         };
-        let expression =
-            self.builder
-                .create_expression(if indirect { vec![DW_OP_DEREF] } else { vec![] });
+        let expression = self.builder.create_expression(path);
         // SAFETY: the value, metadata and block belong to this live context.
         unsafe {
             if let Some(terminator) = block.get_terminator() {
@@ -887,6 +892,9 @@ pub(super) struct BodyLocals<'a, 'ctx> {
     pub target: &'a PhysicalTarget,
     /// One slot per storage entry, indexed by local id.
     pub slots: &'a [PointerValue<'ctx>],
+    /// The body is a coroutine, whose split parts keep its addresses in the
+    /// frame.
+    pub resumable: bool,
 }
 
 /// Describe every named local of one body by its storage slot.
@@ -898,17 +906,23 @@ pub(super) struct BodyLocals<'a, 'ctx> {
 /// unavailable elsewhere, never a stale value. Coroutine splitting rewrites
 /// the records to the frame field the slot moves into, and mem2reg and SROA
 /// to value locations under optimization.
+///
+/// An actor field or a closure capture lives outside the body, at an address
+/// the prologue computes. Unoptimized code describes a computed value only in
+/// the block that computes it, so the address gets a home of its own there.
 pub(super) fn declare_locals<'ctx>(
     ctx: &'ctx Context,
     emitter: &DebugEmitter<'ctx>,
     function_debug: &FunctionDebug<'ctx>,
     body: &BodyLocals<'_, 'ctx>,
-) {
+    builder: &Builder<'ctx>,
+) -> CodegenResult<()> {
     let BodyLocals {
         attribution,
         function,
         target,
         slots,
+        resumable,
     } = *body;
     let mut slots_by_id = function_debug.locals.borrow_mut();
     for (id, declarations) in &attribution.locals {
@@ -921,6 +935,27 @@ pub(super) fn declare_locals<'ctx>(
         let Some(layout) = target.layout(&storage.ty) else {
             continue;
         };
+        let homed = !emitter.optimized()
+            && !resumable
+            && matches!(
+                storage.origin,
+                StorageOrigin::ActorState { .. } | StorageOrigin::Capture { .. }
+            );
+        let slot = if homed {
+            let entry = builder
+                .get_insert_block()
+                .and_then(|block| block.get_parent())
+                .and_then(|body| body.get_first_basic_block())
+                .ok_or_else(|| CodegenError::FailClosed("debug body has no entry".into()))?;
+            let home =
+                super::coro::entry_storage(ctx, entry, slot.get_type().into(), "field.address")?;
+            builder
+                .build_store(home, *slot)
+                .llvm_ctx("home a field address for the debugger")?;
+            home
+        } else {
+            *slot
+        };
         for local in declarations {
             let Some((variable, scope, line)) =
                 emitter.local_variable(function_debug, local, &storage.ty, layout, target)
@@ -931,15 +966,20 @@ pub(super) fn declare_locals<'ctx>(
             slots_by_id.entry(*id).or_default().push(LocalSlot {
                 variable,
                 location,
-                slot: *slot,
+                slot,
+                homed,
                 parameter: local.parameter,
                 place: matches!(
                     storage.origin,
-                    StorageOrigin::Local(_) | StorageOrigin::Aggregate(_)
+                    StorageOrigin::Local(_)
+                        | StorageOrigin::Aggregate(_)
+                        | StorageOrigin::ActorState { .. }
+                        | StorageOrigin::Capture { .. }
                 ),
             });
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

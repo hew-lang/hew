@@ -379,6 +379,7 @@ pub struct HirActorInit {
     pub state_bindings: Vec<HirBinding>,
     pub params: Vec<HirBinding>,
     pub body: HirBlock,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]

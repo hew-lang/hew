@@ -204,6 +204,7 @@ pub(crate) fn run_pipeline(
         )
         .map_err(|error| CodegenError::Llvm(format!("{pipeline} pass pipeline failed: {error}")))?;
     unsafe extern "C" {
+        fn hewLLVMOrderDebugBlocks(module: inkwell::llvm_sys::prelude::LLVMModuleRef);
         fn hewLLVMStabilizeDebugFrameLocations(module: inkwell::llvm_sys::prelude::LLVMModuleRef);
         fn hewLLVMHomeRampFrameAddresses(module: inkwell::llvm_sys::prelude::LLVMModuleRef);
         fn hewLLVMDescribeRampArguments(module: inkwell::llvm_sys::prelude::LLVMModuleRef);
@@ -217,6 +218,8 @@ pub(crate) fn run_pipeline(
     // Optimized code is never changed by debug information (D2), so it keeps
     // LLVM's own value locations.
     if level == OptLevel::O0 {
+        // SAFETY: the shim only changes the order of blocks within each body.
+        unsafe { hewLLVMOrderDebugBlocks(module.as_mut_ptr()) };
         // SAFETY: the shim only updates debug records and their pointer
         // storage in this live module, after coroutine splitting has selected
         // frame addresses.

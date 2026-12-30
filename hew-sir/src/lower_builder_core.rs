@@ -339,6 +339,18 @@ impl<'hir, 'service> Builder<'hir, 'service> {
     }
 
     fn lower_body(&mut self, source: BodySource) -> Result<(), SirLoweringError> {
+        let named_tail = match &source {
+            BodySource::Closure(expression) => match &expression.kind {
+                HirExprKind::Closure { body, .. } => match &body.kind {
+                    HirExprKind::Block(block) => block.tail.as_deref(),
+                    _ => Some(body.as_ref()),
+                },
+                _ => None,
+            },
+            _ => self.function.body.tail.as_deref(),
+        }
+        .filter(|tail| matches!(tail.kind, HirExprKind::BindingRef { .. }))
+        .map(|tail| tail.site);
         self.enter_task_scope()?;
         self.lower_safepoint(true)?;
         let result = if let Some(&body) = self.service.direct_bodies.get(&self.callable.id) {
@@ -361,6 +373,20 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 operand,
                 decision: crate::BoundaryDecision::Move,
             }))?;
+            // The body returns at its closing brace. A tail that only names a
+            // value has no operation of its own, so the return stands for it
+            // unless cleanup has already run at the brace.
+            if let Some(tail) = named_tail {
+                let brace = self.scope_exit_sites.first().copied().flatten();
+                let has_code = self.blocks.iter().flat_map(|block| &block.ops).any(|op| {
+                    op.provenance == Provenance::Site(tail)
+                        || brace.is_some_and(|brace| op.provenance == Provenance::Site(brace))
+                            && !matches!(op.kind, SemOpKind::TaskScopeClose { .. })
+                });
+                if !has_code {
+                    self.current_block_mut().terminator_provenance = Provenance::Site(tail);
+                }
+            }
         }
         Ok(())
     }

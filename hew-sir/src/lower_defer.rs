@@ -411,8 +411,8 @@ impl Builder<'_, '_> {
             self.owned_live.remove(&result.operand.value);
         }
         let provenance = return_site
-            .or(self.current_site)
             .or_else(|| self.scope_exit_sites.first().copied().flatten())
+            .or(self.current_site)
             .map_or(Provenance::Synthesized, Provenance::Site);
         self.set_terminator_with_provenance(SemTerminator::Return { value }, provenance)?;
         let terminal = self.current;

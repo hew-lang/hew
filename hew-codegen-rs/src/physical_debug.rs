@@ -368,16 +368,7 @@ impl<'ctx> DebugEmitter<'ctx> {
             self.builder
                 .create_debug_location(ctx, 0, 0, subprogram.as_debug_info_scope(), None);
         for block in value.get_basic_blocks() {
-            for instruction in block.get_instructions() {
-                // SAFETY: the instruction and location belong to this live
-                // context; the call only replaces the instruction's `!dbg`.
-                unsafe {
-                    inkwell::llvm_sys::debuginfo::LLVMInstructionSetDebugLoc(
-                        instruction.as_value_ref(),
-                        location.as_mut_ptr(),
-                    );
-                }
-            }
+            relocate(block, location);
         }
     }
 
@@ -743,6 +734,23 @@ pub(super) fn uwtable_kind_async() -> u64 {
     }
     // SAFETY: returns a compile-time constant from the linked LLVM headers.
     unsafe { hewLLVMUWTableKindAsync() }
+}
+
+/// Put every instruction of `block` at `location`.
+pub(super) fn relocate<'ctx>(
+    block: inkwell::basic_block::BasicBlock<'ctx>,
+    location: DILocation<'ctx>,
+) {
+    for instruction in block.get_instructions() {
+        // SAFETY: the instruction and location belong to the same live context;
+        // the call only replaces the instruction's `!dbg`.
+        unsafe {
+            inkwell::llvm_sys::debuginfo::LLVMInstructionSetDebugLoc(
+                instruction.as_value_ref(),
+                location.as_mut_ptr(),
+            );
+        }
+    }
 }
 
 /// Insert a local's debug record without treating it as an LLVM instruction.

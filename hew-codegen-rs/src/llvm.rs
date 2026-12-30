@@ -201,6 +201,7 @@ pub(crate) fn run_pipeline(
         fn hewLLVMDescribeRampArguments(module: inkwell::llvm_sys::prelude::LLVMModuleRef);
         fn hewLLVMMarkCoroutineDestroyParts(module: inkwell::llvm_sys::prelude::LLVMModuleRef);
         fn hewLLVMReferToHomedLocals(module: inkwell::llvm_sys::prelude::LLVMModuleRef);
+        fn hewLLVMSeparateUnattributedCode(module: inkwell::llvm_sys::prelude::LLVMModuleRef);
     }
     // SAFETY: the shim replaces only the subprograms and debug locations of
     // coroutine destroy parts in this live module.
@@ -223,6 +224,8 @@ pub(crate) fn run_pipeline(
         unsafe { hewLLVMDescribeRampArguments(module.as_mut_ptr()) };
         // SAFETY: the shim only changes how CodeView describes a local.
         unsafe { hewLLVMReferToHomedLocals(module.as_mut_ptr()) };
+        // SAFETY: the shim only splits blocks.
+        unsafe { hewLLVMSeparateUnattributedCode(module.as_mut_ptr()) };
     }
     crate::physical::verify_bounded(module).map_err(|error| match error {
         CodegenError::LlvmVerify(message) => {

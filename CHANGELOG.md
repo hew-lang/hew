@@ -109,6 +109,9 @@
   restart no longer ends, rarely, with "program cannot finish".
 - A nested supervisor stopped by its parent no longer reads one of its own
   actors after another thread has freed it.
+- `hew live` asks for a restart when an edit adds or removes the `close` or the
+  `Clone` of a type that running actors hold. It used to apply the edit, and
+  the program could abort when it replaced or copied a value it already held.
 - A generic function that calls itself with a type that is not `Send` can no
   longer send a generator, or start a task over one, that holds a value of
   that type. Every instance the recursion builds is checked, through one

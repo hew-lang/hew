@@ -1934,6 +1934,12 @@ lint-rust: ## Check: check Rust formatting, run Clippy and compile the proof hos
 	cargo clippy $(CLIPPY_ARGS) --tests --message-format=json -- -D warnings
 	python3 proofs/check_hosts.py
 
+# The runtime's Windows code is compiled nowhere else before the nightly. The
+# GNU target needs only a MinGW compiler, so any Linux host can check it.
+.PHONY: lint-runtime-windows
+lint-runtime-windows: ## Check: run Clippy on the runtime's Windows code (needs gcc-mingw-w64-x86-64)
+	cargo clippy -p hew-runtime --target x86_64-pc-windows-gnu --tests -- -D warnings
+
 # Self-provisioning: the pinned toolchain install is a prerequisite of every
 # structural-lint entry point, not a separate manual step. The install path
 # (scripts/ast-grep-lint.sh --bootstrap --install-only, via

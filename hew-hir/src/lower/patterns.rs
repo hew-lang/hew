@@ -168,6 +168,7 @@ pub(super) enum PatternArmBody<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum ConditionFallthrough<'a> {
     Else(Option<&'a Spanned<Expr>>),
+    ElseOutside(&'a Spanned<Expr>, ScopeId),
     Break,
 }
 
@@ -1530,6 +1531,7 @@ impl LowerCtx<'_> {
 
             let body_hir = self.lower_pattern_arm_body(
                 &arm.body,
+                arm_scope,
                 block_result_ty,
                 &bindings,
                 &payload_variant_predicates,
@@ -1574,6 +1576,7 @@ impl LowerCtx<'_> {
     pub(super) fn lower_pattern_arm_body(
         &mut self,
         body: &PatternArmBody<'_>,
+        arm_scope: Option<ScopeId>,
         block_result_ty: &ResolvedTy,
         bindings: &[HirMatchArmBinding],
         nested: &[HirPayloadVariantPredicate],
@@ -1590,7 +1593,12 @@ impl LowerCtx<'_> {
                 rest,
                 body,
                 body_span,
-                *fallthrough,
+                match (*fallthrough, arm_scope) {
+                    (ConditionFallthrough::Else(Some(alt)), Some(scope)) => {
+                        ConditionFallthrough::ElseOutside(alt, scope)
+                    }
+                    _ => *fallthrough,
+                },
                 block_result_ty,
                 body_span,
             ),
@@ -1685,7 +1693,10 @@ impl LowerCtx<'_> {
         span: &Span,
     ) -> HirExpr {
         let Some((first, rest)) = conditions.split_first() else {
-            let close = if matches!(fallthrough, ConditionFallthrough::Else(Some(_))) {
+            let close = if matches!(
+                fallthrough,
+                ConditionFallthrough::Else(Some(_)) | ConditionFallthrough::ElseOutside(..)
+            ) {
                 self.block_exit_anchor_span(body)
             } else {
                 self.block_close_span(body_span, body)
@@ -1774,6 +1785,13 @@ impl LowerCtx<'_> {
             // The `else` arm is an expression, so `else if` and `else if let`
             // links lower through the same path as an `else { .. }` block.
             ConditionFallthrough::Else(Some(arm)) => self.lower_expr(arm, IntentKind::Read),
+            ConditionFallthrough::ElseOutside(arm, scope) => {
+                let alternative = self.lower_expr(arm, IntentKind::Read);
+                self.pattern_scopes
+                    .fallthroughs
+                    .insert(alternative.site, scope);
+                alternative
+            }
             ConditionFallthrough::Else(None) => self.make_unit_expr(span.clone()),
             ConditionFallthrough::Break => HirExpr {
                 node: self.ids.node(),
@@ -1789,7 +1807,7 @@ impl LowerCtx<'_> {
     /// Walk a rejected arm's body so the checker stream stays complete. The
     /// lowered result is discarded; only the diagnostics it produces matter.
     pub(super) fn walk_pattern_arm_body(&mut self, body: &PatternArmBody<'_>) {
-        let _ = self.lower_pattern_arm_body(body, &ResolvedTy::Unit, &[], &[], &[]);
+        let _ = self.lower_pattern_arm_body(body, None, &ResolvedTy::Unit, &[], &[], &[]);
     }
 
     /// Convert one [`hew_types::PayloadVariantPattern`]. Call inside the arm's

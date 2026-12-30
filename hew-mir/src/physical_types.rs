@@ -1932,15 +1932,13 @@ pub(crate) fn debug_variant_field(field: &hew_sir::SemVariantField) -> PhysicalD
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PhysicalDebugFunction {
     pub name: String,
-    /// The file `decl`, `end`, `sites` and every local's `decl` index: a key
+    /// The file `decl`, `sites` and every local's `decl` index: a key
     /// of [`PhysicalDebug::files`].
     pub file: u32,
     /// Byte offset where the declaration begins.
     pub decl: u32,
-    /// Byte offset just past the declaration, bounding the body's scopes.
-    pub end: u32,
-    /// Named source locals by the storage that realizes them.
-    pub locals: BTreeMap<StorageId, PhysicalDebugLocal>,
+    /// A pattern can name the same storage as its scrutinee.
+    pub locals: BTreeMap<StorageId, Vec<PhysicalDebugLocal>>,
     /// Frame-backed source storage initialized on every incoming path.
     pub available: PhysicalDebugAvailability,
     /// The locals that start or stop holding a value after an op, by block and
@@ -1948,7 +1946,14 @@ pub struct PhysicalDebugFunction {
     pub changes: BTreeMap<(BlockId, u32), PhysicalDebugChange>,
     /// Source byte of each physical op, by block and index within the block.
     /// Sparse: an op lowered from a synthesized operation has no source point.
-    pub sites: BTreeMap<(BlockId, u32), u32>,
+    pub sites: BTreeMap<(BlockId, u32), PhysicalDebugSite>,
+}
+
+/// One position in the body's file and its lexical block, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhysicalDebugSite {
+    pub offset: u32,
+    pub scope: Option<u32>,
 }
 
 /// Source storage that gains or loses its value across one op.
@@ -1966,6 +1971,7 @@ pub type PhysicalDebugAvailability = BTreeMap<BlockId, BTreeSet<StorageId>>;
 /// One source binding and the storage that realizes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhysicalDebugLocal {
+    pub scope: Option<u32>,
     pub name: String,
     /// Byte offset of the binding that names this storage.
     pub decl: u32,

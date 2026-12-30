@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use hew_parser::ast::{ImportDecl, Item, Spanned};
 use hew_parser::module::ModulePath;
+use hew_types::module_registry::suggest_module_import;
 
 use crate::compile_time;
 use crate::diagnostics::{display_path, FrontendDiagnostic, FrontendFailure};
@@ -430,8 +431,7 @@ pub fn importable_segments(
         directories.extend(options.pkg_path.as_ref().map(|dir| dir.join(&below)));
         directories
     };
-    let resolves = |segment: &str| {
-        let spelled = [prefix, &[segment]].concat().join(".");
+    let resolves = |spelled: &str| {
         let parsed = hew_parser::parse(&format!("import {spelled};"));
         parsed.errors.is_empty()
             && matches!(parsed.program.items.as_slice(), [(Item::Import(import), _)]
@@ -457,13 +457,18 @@ pub fn importable_segments(
             let Some(name) = path.file_stem().and_then(std::ffi::OsStr::to_str) else {
                 continue;
             };
+            let spelled = [prefix, &[name]].concat().join(".");
+            if !suggest_module_import(&spelled) {
+                continue;
+            }
             let offered = if path.is_dir() {
-                path.extension().is_none() && (resolves(name) || holds_modules(&path, 3))
+                path.extension().is_none()
+                    && (resolves(&spelled) || holds_modules(&path, &spelled, 3))
             } else {
                 !is_module
                     && path.extension().is_some_and(|extension| extension == "hew")
                     && !name.ends_with("_test")
-                    && resolves(name)
+                    && resolves(&spelled)
             };
             if offered {
                 segments.insert(name.to_string());
@@ -473,8 +478,8 @@ pub fn importable_segments(
     segments.into_iter().collect()
 }
 
-/// Whether a source file lies in `directory`, at most `depth` levels down.
-fn holds_modules(directory: &Path, depth: usize) -> bool {
+/// Offer a folder only if it leads to a visible module within `depth` levels.
+fn holds_modules(directory: &Path, prefix: &str, depth: usize) -> bool {
     let named_like_a_module = directory
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
@@ -486,8 +491,15 @@ fn holds_modules(directory: &Path, depth: usize) -> bool {
             .flatten()
             .any(|entry| {
                 let path = entry.path();
+                let Some(name) = path.file_stem().and_then(std::ffi::OsStr::to_str) else {
+                    return false;
+                };
+                let module = format!("{prefix}.{name}");
+                if !suggest_module_import(&module) {
+                    return false;
+                }
                 if path.is_dir() {
-                    depth > 1 && holds_modules(&path, depth - 1)
+                    depth > 1 && holds_modules(&path, &module, depth - 1)
                 } else {
                     path.extension().is_some_and(|extension| extension == "hew")
                 }

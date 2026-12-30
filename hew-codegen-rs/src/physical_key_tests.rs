@@ -729,6 +729,7 @@ fn selected_vector_hash_and_equality_walk_live_elements_and_active_fields() {
             size: std::mem::size_of::<i64>(),
             align: std::mem::align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         };

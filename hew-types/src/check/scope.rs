@@ -10,7 +10,7 @@
 //! variants. Every segment resolved is recorded in `resolutions` by span so
 //! tooling and lowering read the answer instead of resolving again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hew_parser::ast::{Ident, Span, Spanned, Symbol, SyntaxContext};
 
@@ -267,7 +267,12 @@ pub struct Scopes {
     /// `resolutions` holds, so the label's identity is published apart.
     shorthand_labels: HashMap<SpanKey, (NominalId, u32)>,
     /// Import declarations a resolution went through.
-    used_imports: std::collections::HashSet<ImportSite>,
+    used_imports: HashSet<ImportSite>,
+    /// Local spellings distinguish aliases of the same declaration. An impl
+    /// provider can keep the module loaded without using any selected name.
+    used_bindings: HashSet<(ImportSite, Symbol)>,
+    selected_traits: HashSet<(ModuleId, DefId)>,
+    selected_providers: HashSet<(ModuleId, ModuleId)>,
     /// The leaf a module's own source may qualify its items with
     /// (`selfqualtype.Meter` inside `hew.selfqualtype`). Imports and items
     /// shadow it.
@@ -559,7 +564,33 @@ impl Scopes {
             .get(&file)
             .and_then(|scope| scope.imports.get(&name))
         {
-            self.used_imports.insert(*site);
+            self.mark_import_used(*site, name);
+        }
+    }
+
+    /// A trait and the impl supplying its behaviour can come through
+    /// separate imports. Resolve each route once, after all lexical uses
+    /// are known, so an earlier dot call won't keep a redundant alias.
+    pub(super) fn record_impl_use(
+        &mut self,
+        file: ModuleId,
+        owner: Option<DefId>,
+        provider: Option<ModuleId>,
+    ) {
+        if let Some(owner) = owner {
+            self.selected_traits.insert((file, owner));
+        }
+        if let Some(provider) = provider {
+            self.selected_providers.insert((file, provider));
+        }
+    }
+
+    pub(super) fn credit_impl_imports(&mut self, defs: &DefTable) {
+        for (file, owner) in std::mem::take(&mut self.selected_traits) {
+            self.mark_trait_used(file, owner, defs);
+        }
+        for (file, provider) in std::mem::take(&mut self.selected_providers) {
+            self.mark_import_provider_used(file, provider, defs);
         }
     }
 
@@ -578,7 +609,11 @@ impl Scopes {
             return;
         }
         let mut pending = std::collections::VecDeque::new();
-        if let Some(scope) = self.files.get(&file) {
+        for (_, scope) in self
+            .files
+            .iter()
+            .filter(|(peer, _)| self.namespace_of(**peer) == self.namespace_of(file))
+        {
             for (binding, site) in scope.imports.values() {
                 // A written receiver type or alias may already have credited
                 // the provider. Keep a redundant sibling import unused.
@@ -598,9 +633,15 @@ impl Scopes {
             }
         }
         pending.make_contiguous().sort_by_key(|(module, route)| {
-            (route[0].start, route[0].end, defs.module_path(*module))
+            (
+                route[0].file != file,
+                defs.module_path(route[0].file),
+                route[0].start,
+                route[0].end,
+                defs.module_path(*module),
+            )
         });
-        let mut visited = std::collections::HashSet::new();
+        let mut visited = HashSet::new();
         while let Some((module, route)) = pending.pop_front() {
             let namespace = self.namespace_of(module);
             if namespace == provider {
@@ -629,9 +670,39 @@ impl Scopes {
         }
     }
 
-    /// Credit an import resolved by an earlier shared frontend stage.
-    pub(crate) fn mark_import_used(&mut self, site: ImportSite) {
+    pub(crate) fn mark_import_used(&mut self, site: ImportSite, name: Symbol) {
         self.used_imports.insert(site);
+        self.used_bindings.insert((site, name));
+    }
+
+    pub(super) fn binding_used(&self, site: ImportSite, name: Symbol) -> bool {
+        self.used_bindings.contains(&(site, name))
+    }
+
+    /// A dot call or an implicit operation names no trait. Use the selected
+    /// declaration, even when the import renamed it.
+    fn mark_trait_used(&mut self, file: ModuleId, declaration: DefId, defs: &DefTable) {
+        // Unlike lexical names, methods can be supplied by a peer file of
+        // the same directory module. Prefer the caller's own import.
+        let binding = self
+            .files
+            .iter()
+            .filter(|(peer, _)| self.namespace_of(**peer) == self.namespace_of(file))
+            .flat_map(|(_, scope)| &scope.imports)
+            .filter(|(_, (binding, _))| *binding == Binding::Trait(declaration))
+            .map(|(name, (_, site))| (*site, *name))
+            .min_by_key(|(site, name)| {
+                (
+                    site.file != file,
+                    !self.binding_used(*site, *name),
+                    defs.module_path(site.file),
+                    site.start,
+                    name.as_str(),
+                )
+            });
+        if let Some((site, name)) = binding {
+            self.mark_import_used(site, name);
+        }
     }
 
     /// Whether a resolution went through the import declaration at `site`.
@@ -641,7 +712,7 @@ impl Scopes {
     }
 
     /// Take the completed lexical and provider import uses for publication.
-    pub(crate) fn take_used_imports(&mut self) -> std::collections::HashSet<ImportSite> {
+    pub(crate) fn take_used_imports(&mut self) -> HashSet<ImportSite> {
         std::mem::take(&mut self.used_imports)
     }
 
@@ -949,7 +1020,7 @@ impl Scopes {
             && matches!(current, Resolution::Module(_))
             && index == path.len());
         if let (Some(import), true) = (import, names_type) {
-            self.used_imports.insert(import);
+            self.mark_import_used(import, head.name);
         }
         Ok((current, &path[index..]))
     }

@@ -54,6 +54,10 @@ impl PinState {
     pub(crate) fn has_pins(&self) -> bool {
         self.access.load(Ordering::Acquire) & PINS != 0
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pin_count(&self) -> usize {
+        self.access.load(Ordering::Acquire) & PINS
+    }
     pub(crate) fn is_closed_and_drained(&self) -> bool {
         self.access.load(Ordering::Acquire) == CLOSING
     }

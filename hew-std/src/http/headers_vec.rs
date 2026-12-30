@@ -91,6 +91,7 @@ pub(crate) fn string_pair_elem_layout() -> HewValueLayout {
         size: std::mem::size_of::<HewStringPair>(),
         align: std::mem::align_of::<HewStringPair>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         clone_fn: Some(string_pair_clone_thunk as HewValueCloneThunk),
         drop_fn: Some(string_pair_drop_thunk as HewValueDropThunk),
     }

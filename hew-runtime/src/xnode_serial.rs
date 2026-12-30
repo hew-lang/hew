@@ -552,6 +552,7 @@ mod tests {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
             release_start: None,

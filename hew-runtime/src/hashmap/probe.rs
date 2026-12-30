@@ -882,6 +882,7 @@ unsafe fn remove(
     output: Option<*mut c_void>,
     release_out: *mut *mut HewReleaseCursor,
 ) -> bool {
+    use crate::release_walker::{release_or_detach, StackSlot};
     // SAFETY: the caller provides a disjoint writable cursor output.
     unsafe { *release_out = ptr::null_mut() };
     if !probe.found {
@@ -891,15 +892,50 @@ unsafe fn remove(
     // borrowed map. It changes ownership without an intervening callback request.
     unsafe {
         let map = &mut *ensure_unique(slot, false).unwrap_or_else(|_| std::process::abort());
+        let key_layout = map.key_layout.value;
+        let val_layout = map.val_layout;
         let key = slot_key(map.entries, probe.index, map.stride, map.key_offset);
         let value = slot_val(map.entries, probe.index, map.stride, map.val_offset);
-        let mut displaced = vec![HewReleaseCursor::detached(key.cast(), map.key_layout.value)];
+        if key_layout.can_direct_drop()
+            || (key_layout.drop_fn.is_none() && key_layout.release_start.is_none())
+        {
+            let mut key_buf = StackSlot::new(key_layout.size, key_layout.align);
+            if key_layout.size > 0 {
+                ptr::copy_nonoverlapping(key, key_buf.as_mut_ptr(), key_layout.size);
+            }
+            let mut val_buf = StackSlot::new(
+                if output.is_some() { 0 } else { val_layout.size },
+                val_layout.align,
+            );
+            let displaced_val = if let Some(output) = output {
+                if val_layout.size > 0 {
+                    ptr::copy_nonoverlapping(value, output.cast(), val_layout.size);
+                }
+                false
+            } else {
+                if val_layout.size > 0 {
+                    ptr::copy_nonoverlapping(value, val_buf.as_mut_ptr(), val_layout.size);
+                }
+                true
+            };
+            *slot_state(map.entries, probe.index, map.stride) = TOMBSTONE;
+            map.len -= 1;
+            map.tombstones += 1;
+            // End the map borrow before running any direct drop.
+            let _ = map;
+            let _ = release_or_detach(key_buf.as_mut_ptr().cast(), key_layout);
+            if displaced_val {
+                *release_out = release_or_detach(val_buf.as_mut_ptr().cast(), val_layout);
+            }
+            return true;
+        }
+        let mut displaced = vec![HewReleaseCursor::detached(key.cast(), key_layout)];
         if let Some(output) = output {
-            if map.val_layout.size > 0 {
-                ptr::copy_nonoverlapping(value, output.cast(), map.val_layout.size);
+            if val_layout.size > 0 {
+                ptr::copy_nonoverlapping(value, output.cast(), val_layout.size);
             }
         } else {
-            displaced.push(HewReleaseCursor::detached(value.cast(), map.val_layout));
+            displaced.push(HewReleaseCursor::detached(value.cast(), val_layout));
         }
         *slot_state(map.entries, probe.index, map.stride) = TOMBSTONE;
         map.len -= 1;
@@ -994,8 +1030,6 @@ unsafe fn insert(
 
 struct InsertScratch {
     ptr: *mut u8,
-    stride: usize,
-    alignment: usize,
     key_offset: usize,
     val_offset: usize,
     key_layout: HewValueLayout,
@@ -1019,8 +1053,64 @@ impl Drop for InsertScratch {
                 let key = self.ptr.add(self.key_offset);
                 release_abandoned_value(key.cast(), self.key_layout);
             }
-            dealloc_layout_entries(self.ptr, 1, self.stride, self.alignment);
         }
+    }
+}
+
+/// Overwrite an existing entry and release or detach the displaced old value
+/// first, then any incoming duplicate key second.
+///
+/// # Safety
+/// `destination_value`, `val`, and `key` point to valid initialized slots of
+/// `value_layout` and `key_layout`. Caller has ended any live borrows of the
+/// map after this function copies into `destination_value`.
+unsafe fn finish_overwrite(
+    destination_value: *mut u8,
+    val: *const u8,
+    key: *mut u8,
+    key_layout: HewValueLayout,
+    value_layout: HewValueLayout,
+    drop_dup_key: bool,
+    guard: &mut InsertScratch,
+) -> *mut HewReleaseCursor {
+    use crate::release_walker::{release_or_detach, StackSlot};
+    // SAFETY: caller guarantees valid disjoint slots and layouts.
+    unsafe {
+        let value_no_drop = value_layout.drop_fn.is_none() && value_layout.release_start.is_none();
+        if value_layout.can_direct_drop() || value_no_drop {
+            let mut old_val_buf = StackSlot::new(value_layout.size, value_layout.align);
+            if value_layout.size > 0 {
+                ptr::copy_nonoverlapping(
+                    destination_value,
+                    old_val_buf.as_mut_ptr(),
+                    value_layout.size,
+                );
+                ptr::copy_nonoverlapping(val, destination_value, value_layout.size);
+            }
+            guard.val_live = false;
+            if drop_dup_key {
+                guard.key_live = false;
+            }
+            let _ = release_or_detach(old_val_buf.as_mut_ptr().cast(), value_layout);
+            return if drop_dup_key {
+                release_or_detach(key.cast(), key_layout)
+            } else {
+                ptr::null_mut()
+            };
+        }
+        let mut displaced = vec![HewReleaseCursor::detached(
+            destination_value.cast(),
+            value_layout,
+        )];
+        if value_layout.size > 0 {
+            ptr::copy_nonoverlapping(val, destination_value, value_layout.size);
+        }
+        guard.val_live = false;
+        if drop_dup_key {
+            displaced.push(HewReleaseCursor::detached(key.cast(), key_layout));
+            guard.key_live = false;
+        }
+        HewReleaseCursor::join(displaced)
     }
 }
 
@@ -1035,6 +1125,7 @@ unsafe fn insert_prepared(
     value_permit: ValuePermit,
     write: MapWrite,
 ) -> Result<bool, i32> {
+    use crate::release_walker::StackSlot;
     // SAFETY: snapshot geometry before allocating or changing the map.
     let (key_layout, value_layout, stride, key_offset, val_offset) = unsafe {
         (
@@ -1052,11 +1143,10 @@ unsafe fn insert_prepared(
     // Stage inputs before publishing a resize: copying ingress may borrow the
     // old map's own slots, which cease to exist when storage is committed.
     // SAFETY: map construction verified the allocation and field geometry.
-    let scratch = unsafe { alloc_layout_entries(1, stride, alignment) };
+    let mut scratch_buf = unsafe { StackSlot::new(stride, alignment) };
+    let scratch = scratch_buf.as_mut_ptr();
     let mut guard = InsertScratch {
         ptr: scratch,
-        stride,
-        alignment,
         key_offset,
         val_offset,
         key_layout,
@@ -1091,14 +1181,10 @@ unsafe fn insert_prepared(
         let map = &mut *write.publish(probe)?;
         let destination_key = slot_key(map.entries, probe.index, stride, key_offset);
         let destination_value = slot_val(map.entries, probe.index, stride, val_offset);
-        let mut displaced = Vec::new();
-        if probe.found {
-            displaced.push(HewReleaseCursor::detached(
-                destination_value.cast(),
-                value_layout,
-            ));
-        } else {
-            ptr::copy_nonoverlapping(key, destination_key, key_layout.size);
+        if !probe.found {
+            if key_layout.size > 0 {
+                ptr::copy_nonoverlapping(key, destination_key, key_layout.size);
+            }
             guard.key_live = false;
             let state = slot_state(map.entries, probe.index, stride);
             if *state == TOMBSTONE {
@@ -1106,19 +1192,27 @@ unsafe fn insert_prepared(
             }
             *state = OCCUPIED;
             map.len += 1;
+            if value_layout.size > 0 {
+                ptr::copy_nonoverlapping(val, destination_value, value_layout.size);
+            }
+            guard.val_live = false;
+            drop(guard);
+            *release_out = ptr::null_mut();
+            return Ok(true);
         }
-        if value_layout.size > 0 {
-            ptr::copy_nonoverlapping(val, destination_value, value_layout.size);
-        }
-        guard.val_live = false;
-        if probe.found && mode != InsertMode::RawTransfer {
-            displaced.push(HewReleaseCursor::detached(key.cast(), key_layout));
-            guard.key_live = false;
-        }
+        let _ = map;
+        *release_out = finish_overwrite(
+            destination_value,
+            val,
+            key,
+            key_layout,
+            value_layout,
+            mode != InsertMode::RawTransfer,
+            &mut guard,
+        );
         drop(guard);
-        *release_out = HewReleaseCursor::join(displaced);
     }
-    Ok(!probe.found)
+    Ok(false)
 }
 
 unsafe fn insert_checked(
@@ -1419,7 +1513,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_take(
         if !value.is_null() {
             // SAFETY: discharge transferred value owner on fail-closed refusal.
             unsafe {
-                hew_release_sync(HewReleaseCursor::detached(value.cast_mut(), val_layout));
+                release_abandoned_value(value, val_layout);
             }
         }
         if !release_out.is_null() {
@@ -1514,7 +1608,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_take(
             let key = (*probe).key;
             free_probe(probe);
             if !key.is_null() {
-                hew_release_sync(HewReleaseCursor::detached(key.cast_mut(), key_layout));
+                release_abandoned_value(key, key_layout);
             }
         }
         return false;
@@ -1965,12 +2059,14 @@ mod tests {
         let zst_drop_val = HewValueLayout {
             drop_fn: Some(drop_counted_val),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             ..hew_layout_val_unit
         };
         let zst_clone_val = HewValueLayout {
             clone_fn: Some(copy_i64_key),
             drop_fn: Some(drop_counted_val),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             ..hew_layout_val_unit
         };
 
@@ -2038,6 +2134,7 @@ mod tests {
         let zst_drop_val = HewValueLayout {
             drop_fn: Some(drop_counted_val),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             ..hew_layout_val_unit
         };
         let counted_key_layout = HewMapKeyLayout {
@@ -2045,6 +2142,7 @@ mod tests {
                 clone_fn: Some(copy_i64_key),
                 drop_fn: Some(drop_counted_key),
                 ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+                release_flags: 0,
                 ..hew_layout_key_i64.value
             },
             hash_fn: Some(dummy_hash),

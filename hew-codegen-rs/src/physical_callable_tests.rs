@@ -450,6 +450,7 @@ fn failed_nested_callable_clone_rolls_back_completed_fields_and_preserves_output
         size: 8,
         align: 8,
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         clone_fn: Some(fail_nested_clone),
         drop_fn: Some(count_nested_drop),
     };

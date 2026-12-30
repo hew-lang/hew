@@ -95,6 +95,7 @@ fn plain_v_layout() -> HewValueLayout {
         size: 8,
         align: 8,
         ownership_kind: HewTypeOwnershipKind::Plain,
+        release_flags: 0,
         drop_fn: None,
         clone_fn: None,
     }
@@ -109,6 +110,7 @@ fn plain_k_layout() -> HewMapKeyLayout {
             size: 8,
             align: 8,
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -132,6 +134,7 @@ fn rejects_string_key_without_drop_fn() {
             size: 8,
             align: 8,
             ownership_kind: HewTypeOwnershipKind::String,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -155,6 +158,7 @@ fn rejects_layout_managed_key_without_drop_fn() {
             size: 8,
             align: 8,
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -178,6 +182,7 @@ fn rejects_string_value_without_drop_fn() {
         size: 8,
         align: 8,
         ownership_kind: HewTypeOwnershipKind::String,
+        release_flags: 0,
         drop_fn: None,
         clone_fn: None,
     };
@@ -197,6 +202,7 @@ fn rejects_layout_managed_value_without_drop_fn() {
         size: 8,
         align: 8,
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         drop_fn: None,
         clone_fn: None,
     };
@@ -261,6 +267,7 @@ fn kernel_honours_snapshot_after_caller_mutates_descriptors() {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(snapshot_drop as HewValueDropThunk),
         },
@@ -274,6 +281,7 @@ fn kernel_honours_snapshot_after_caller_mutates_descriptors() {
         size: size_of::<i64>(),
         align: align_of::<i64>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         drop_fn: Some(snapshot_drop as HewValueDropThunk),
         clone_fn: None,
     };

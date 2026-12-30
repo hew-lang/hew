@@ -359,9 +359,9 @@ impl<'a> Script<'a> {
                 .zip(&mut echoes)
                 .filter(|(chunk, _)| chunk.kind == InputKind::Expression);
             let mut retry = false;
-            for (((_, echo), wrapper), ty) in expressions.zip(&wrappers).zip(types) {
+            for (((chunk, echo), wrapper), ty) in expressions.zip(&wrappers).zip(types) {
                 let wrapper = wrapper.map(|piece| &woven.spans[piece]);
-                if !echo::refuses(&state.diagnostics, |at| {
+                if !echo::refuses(&state.diagnostics, &chunk.span, |at| {
                     wrapper.iter().any(|piece| piece.contains(&at))
                 }) {
                     continue;

@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/print_placeholder.hew:3:5: error[E_ARGUMENT_COUNT]: this function takes 1 argument but 2 were supplied
+ 3 |     println("{}", count);
+   |     ^^^^^^^^^^^^^^^^^^^^
+  = help: Hew interpolates values in f-strings, as in `println(f"{count}")`

@@ -1,0 +1,4 @@
+#[tset]
+fn example() {}
+
+fn main() {}

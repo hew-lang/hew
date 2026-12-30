@@ -21,9 +21,12 @@
 //! note on ELF, `LC_UUID` on Mach-O, and the `CodeView` GUID (as stored in
 //! the PE debug directory) followed by the little-endian age on Windows.
 
+mod debugger;
 mod dwarf;
 mod pdb_file;
 mod tables;
+
+pub use debugger::DebuggerInfo;
 
 use std::fmt;
 use std::path::{Path, PathBuf};

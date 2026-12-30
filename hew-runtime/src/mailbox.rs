@@ -7983,6 +7983,7 @@ mod tests {
     /// the declared fallback when nothing matches.
     #[test]
     fn envelope_admission_coalesces_by_key_and_falls_back_on_a_miss() {
+        let _guard = crate::runtime_test_guard();
         COALESCE_TEST_DROPS.store(0, Ordering::SeqCst);
         // SAFETY: the fixture owns its mailbox and every envelope it makes.
         unsafe {

@@ -313,6 +313,7 @@ macro_rules! key_layout {
                 size: core::mem::size_of::<$ty>(),
                 align: core::mem::align_of::<$ty>(),
                 ownership_kind: $ownership,
+                release_flags: 0,
                 clone_fn: None,
                 drop_fn: $drop,
             },
@@ -392,6 +393,7 @@ pub static hew_layout_key_bool: HewMapKeyLayout = HewMapKeyLayout {
         size: 1,
         align: 1,
         ownership_kind: HewTypeOwnershipKind::Plain,
+        release_flags: 0,
         clone_fn: None,
         drop_fn: None,
     },
@@ -412,6 +414,7 @@ pub static hew_layout_key_char: HewMapKeyLayout = HewMapKeyLayout {
         size: 4,
         align: 4,
         ownership_kind: HewTypeOwnershipKind::Plain,
+        release_flags: 0,
         clone_fn: None,
         drop_fn: None,
     },
@@ -432,6 +435,7 @@ pub static hew_layout_key_string: HewMapKeyLayout = HewMapKeyLayout {
         size: core::mem::size_of::<*const hew_cabi::string::HewString>(),
         align: core::mem::align_of::<*const hew_cabi::string::HewString>(),
         ownership_kind: HewTypeOwnershipKind::String,
+        release_flags: HewValueLayout::DIRECT_DROP,
         clone_fn: Some(hew_layout_string_clone),
         drop_fn: Some(hew_layout_string_drop),
     },
@@ -452,6 +456,7 @@ pub static hew_layout_key_bytes: HewMapKeyLayout = HewMapKeyLayout {
         size: core::mem::size_of::<crate::bytes::BytesTriple>(),
         align: core::mem::align_of::<crate::bytes::BytesTriple>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: HewValueLayout::DIRECT_DROP,
         clone_fn: Some(hew_layout_bytes_clone),
         drop_fn: Some(hew_layout_bytes_drop),
     },
@@ -482,6 +487,7 @@ macro_rules! val_layout_plain {
             size: core::mem::size_of::<$ty>(),
             align: core::mem::align_of::<$ty>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             drop_fn: None,
             clone_fn: None,
         };
@@ -506,6 +512,7 @@ pub static hew_layout_val_bool: HewValueLayout = HewValueLayout {
     size: 1,
     align: 1,
     ownership_kind: HewTypeOwnershipKind::Plain,
+    release_flags: 0,
     drop_fn: None,
     clone_fn: None,
 };
@@ -521,6 +528,7 @@ pub static hew_layout_val_char: HewValueLayout = HewValueLayout {
     size: 4,
     align: 4,
     ownership_kind: HewTypeOwnershipKind::Plain,
+    release_flags: 0,
     drop_fn: None,
     clone_fn: None,
 };
@@ -536,6 +544,7 @@ pub static hew_layout_val_string: HewValueLayout = HewValueLayout {
     size: core::mem::size_of::<*const hew_cabi::string::HewString>(),
     align: core::mem::align_of::<*const hew_cabi::string::HewString>(),
     ownership_kind: HewTypeOwnershipKind::String,
+    release_flags: HewValueLayout::DIRECT_DROP,
     drop_fn: Some(hew_layout_string_drop),
     clone_fn: Some(hew_layout_string_clone),
 };
@@ -551,6 +560,7 @@ pub static hew_layout_val_bytes: HewValueLayout = HewValueLayout {
     size: core::mem::size_of::<crate::bytes::BytesTriple>(),
     align: core::mem::align_of::<crate::bytes::BytesTriple>(),
     ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+    release_flags: HewValueLayout::DIRECT_DROP,
     drop_fn: Some(hew_layout_bytes_drop),
     clone_fn: Some(hew_layout_bytes_clone),
 };
@@ -569,6 +579,7 @@ pub static hew_layout_val_unit: HewValueLayout = HewValueLayout {
     size: 0,
     align: 1,
     ownership_kind: HewTypeOwnershipKind::Plain,
+    release_flags: 0,
     drop_fn: None,
     clone_fn: None,
 };

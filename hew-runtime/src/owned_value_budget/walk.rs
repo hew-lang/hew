@@ -452,6 +452,7 @@ mod tests {
             size: 16,
             align: 8,
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
             release_start: None,

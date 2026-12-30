@@ -73,6 +73,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 Ok((
                     BlockArg { value, ty, own },
                     Binding {
+                        hir_id: Some(param.id),
                         id: crate::BindingId(u32::try_from(index).map_err(|_| SirLoweringError::from("SIR source binding count exceeds u32".to_string()))?),
                         name: param.name.clone(),
                         span: param.span.clone(),
@@ -309,6 +310,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             self.bindings
                 .insert(capture.binding, BindingTarget::Place(place));
             self.source_bindings.push(Binding {
+                hir_id: None,
                 id: crate::BindingId(u32::try_from(self.source_bindings.len()).map_err(|_| {
                     SirLoweringError::from("binding count exceeds u32".to_string())
                 })?),
@@ -1211,6 +1213,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         })?;
         let source = self.source_bindings[declaration].clone();
         self.source_bindings.push(Binding {
+            hir_id: source.hir_id,
             id: crate::BindingId(u32::try_from(self.source_bindings.len()).map_err(|_| {
                 SirLoweringError::from("SIR source binding count exceeds u32".to_string())
             })?),
@@ -1266,6 +1269,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
     ) -> Result<(), SirLoweringError> {
         let declaration = self.source_bindings.len();
         self.source_bindings.push(Binding {
+            hir_id: Some(binding.id),
             id: crate::BindingId(
                 u32::try_from(declaration)
                     .map_err(|_| SirLoweringError::from("binding count exceeds u32"))?,

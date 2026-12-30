@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, Weak};
 // Bytes ownership and accounting descriptor used by runtime collections.
 pub(super) static BYTES: HewValueLayout = HewValueLayout {
     ownership_kind: crate::vec::HewTypeOwnershipKind::Bytes,
+    release_flags: 0,
     ..crate::layout_intrinsics::hew_layout_val_bytes
 };
 
@@ -281,6 +282,7 @@ static SHARED_OWNER: HewValueLayout = HewValueLayout {
     size: size_of::<*const SharedSender>(),
     align: align_of::<*const SharedSender>(),
     ownership_kind: crate::vec::HewTypeOwnershipKind::Plain,
+    release_flags: 0,
     clone_fn: None,
     drop_fn: None,
     release_start: None,
@@ -1121,6 +1123,7 @@ mod tests {
             size: size_of::<*mut HewSink>(),
             align: align_of::<*mut HewSink>(),
             ownership_kind: crate::vec::HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(drop_sink),
             release_start: None,
@@ -1134,6 +1137,7 @@ mod tests {
             size: size_of::<HewCallableValue>(),
             align: align_of::<HewCallableValue>(),
             ownership_kind: crate::vec::HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(drop_callable),
             release_start: None,
@@ -1147,6 +1151,7 @@ mod tests {
             size: 0,
             align: 1,
             ownership_kind: crate::vec::HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
             release_start: None,

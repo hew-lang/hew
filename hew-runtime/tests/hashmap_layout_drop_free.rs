@@ -90,6 +90,7 @@ fn make_descriptors() -> (HewMapKeyLayout, HewValueLayout) {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(k_drop_count as HewValueDropThunk),
         },
@@ -103,6 +104,7 @@ fn make_descriptors() -> (HewMapKeyLayout, HewValueLayout) {
         size: size_of::<i64>(),
         align: align_of::<i64>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         drop_fn: Some(v_drop_count as HewValueDropThunk),
         clone_fn: None,
     };
@@ -208,6 +210,7 @@ fn free_plain_descriptor_invokes_no_drops() {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -221,6 +224,7 @@ fn free_plain_descriptor_invokes_no_drops() {
         size: size_of::<i64>(),
         align: align_of::<i64>(),
         ownership_kind: HewTypeOwnershipKind::Plain,
+        release_flags: 0,
         drop_fn: None,
         clone_fn: None,
     };

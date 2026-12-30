@@ -10,6 +10,10 @@ use crate::members::{self, MemberArgs};
 
 #[derive(Debug, clap::Args)]
 pub struct CleanArgs {
+    /// Package or workspace directory. Omit to clean the enclosing package
+    /// or, at a workspace root, all its members.
+    #[arg(value_name = "DIR")]
+    pub input: Option<PathBuf>,
     #[command(flatten)]
     pub members: MemberArgs,
     /// Also remove the installed packages in .hew/packages; the next build
@@ -55,9 +59,12 @@ pub(crate) fn cmd_clean(args: &CleanArgs) {
 }
 
 fn clean(args: &CleanArgs) -> Result<(Vec<PathBuf>, u64), Failure> {
-    let roots = match args.members.select(None)? {
+    let roots = match args
+        .members
+        .select_in(args.input.as_deref(), members::Scope::Every)?
+    {
         Some(roots) => roots,
-        None => default_roots()?,
+        None => vec![package_root(args.input.as_deref())?],
     };
     let mut removed = Vec::new();
     let mut bytes = 0;
@@ -82,21 +89,39 @@ fn clean(args: &CleanArgs) -> Result<(Vec<PathBuf>, u64), Failure> {
     Ok((removed, bytes))
 }
 
-/// The enclosing package, or every member from a workspace root that is not
-/// itself a package.
-fn default_roots() -> Result<Vec<PathBuf>, Failure> {
-    let cwd = std::env::current_dir().map_err(|error| Failure::new(Kind::File, error))?;
-    match hew_pkg::project::find_package_root(&cwd) {
-        // Cleaning needs no readable manifest.
-        Some(package) if hew_pkg::workspace::find_root(&cwd).as_ref() != Some(&package) => {
-            Ok(vec![package])
-        }
-        _ => Ok(members::enclosing()?
-            .members
-            .into_iter()
-            .map(|member| member.dir)
-            .collect()),
+/// Resolve links before walking up, just as starting in the directory would.
+/// Cleaning needs neither a working entry point nor installed dependencies.
+fn package_root(input: Option<&Path>) -> Result<PathBuf, Failure> {
+    let dir = input.unwrap_or(Path::new("."));
+    if !dir.is_dir() {
+        return Err(Failure::new(
+            Kind::Usage,
+            format!("{} is not a directory", dir.display()),
+        ));
     }
+    let directory = dir
+        .canonicalize()
+        .map_err(|error| Failure::new(Kind::File, error))?;
+    let root = hew_pkg::project::find_package_root(&directory).ok_or_else(|| {
+        Failure::new(
+            Kind::NoManifest,
+            format!(
+                "no hew.toml in {} or any parent directory",
+                directory.display()
+            ),
+        )
+    })?;
+    // Keep bare `hew clean` usable while repairing a broken manifest.
+    if input.is_some() {
+        let manifest = root.join(hew_pkg::project::MANIFEST_FILE);
+        hew_pkg::manifest::parse_manifest(&manifest).map_err(|error| {
+            Failure::new(
+                Kind::Manifest,
+                format!("cannot load {}: {error}", manifest.display()),
+            )
+        })?;
+    }
+    Ok(root)
 }
 
 /// What Hew wrote below the package at `root` that exists now.

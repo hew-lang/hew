@@ -1,4 +1,4 @@
-import machines.toggle.{Toggle, Flip};
+import machines.toggle.{Toggle};
 
 fn cross_module_machine_probe() -> string {
     var toggle: Toggle = Toggle.Off;

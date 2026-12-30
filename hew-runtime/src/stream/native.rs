@@ -1163,6 +1163,7 @@ mod tests {
             size: size_of::<*mut HewSink>(),
             align: align_of::<*mut HewSink>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(drop_sink),
             release_start: None,
@@ -1183,6 +1184,7 @@ mod tests {
             size: size_of::<usize>(),
             align: align_of::<usize>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(drop_owned),
 
@@ -1203,6 +1205,7 @@ mod tests {
             size: 8,
             align: 8,
             ownership_kind: hew_cabi::value::HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
             release_start: None,
@@ -1828,6 +1831,7 @@ mod tests {
         let wake = waker(&signal);
         let layout = HewValueLayout {
             ownership_kind: HewTypeOwnershipKind::String,
+            release_flags: 0,
             drop_fn: Some(drop_string),
             ..owned_layout()
         };
@@ -1888,6 +1892,7 @@ mod tests {
         let wake = waker(&signal);
         let layout = HewValueLayout {
             ownership_kind: HewTypeOwnershipKind::String,
+            release_flags: 0,
             drop_fn: Some(drop_string),
             ..owned_layout()
         };

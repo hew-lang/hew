@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use dashmap::DashMap;
+use hew_analysis::code_actions::{build_code_actions, machine_applicable_edits, DiagnosticInfo};
 use hew_analysis::util::compute_line_offsets;
 use tower_lsp_server::jsonrpc::Result;
 use tower_lsp_server::ls_types::{
@@ -105,111 +106,139 @@ pub(crate) fn lsp_signature_help_from_analysis(
     }
 }
 
-pub(crate) fn lsp_code_actions_for_diagnostic(
-    uri: &Url,
-    doc: &DocumentState,
-    diag: &Diagnostic,
-    requested_kinds: Option<&[CodeActionKind]>,
-    version: Option<i32>,
-) -> Vec<CodeActionOrCommand> {
+fn regenerate_action(diag: &Diagnostic) -> Option<CodeActionOrCommand> {
     if diag.code
-        == Some(tower_lsp_server::ls_types::NumberOrString::String(
+        != Some(tower_lsp_server::ls_types::NumberOrString::String(
             "W_GENERATE_STALE".into(),
         ))
-        && code_action_kind_matches_filter(&CodeActionKind::QUICKFIX, requested_kinds)
     {
-        if let Some(root) = diag
-            .data
-            .as_ref()
-            .and_then(|data| data.get("generateRoot"))
-            .and_then(serde_json::Value::as_str)
-        {
-            return vec![CodeActionOrCommand::CodeAction(CodeAction {
-                title: "Regenerate Hew sources".into(),
-                kind: Some(CodeActionKind::QUICKFIX),
-                diagnostics: Some(vec![diag.clone()]),
-                command: Some(tower_lsp_server::ls_types::Command {
-                    title: "Regenerate Hew sources".into(),
-                    command: super::super::GENERATE_COMMAND.into(),
-                    arguments: Some(vec![serde_json::json!(root)]),
-                }),
-                ..CodeAction::default()
-            })];
-        }
+        return None;
     }
-    let kind = diag
-        .data
-        .as_ref()
-        .and_then(|d| d.get("kind"))
-        .and_then(serde_json::Value::as_str)
-        .map(String::from);
-    let Some(data) = diag.data.as_ref() else {
-        return vec![];
-    };
-    if data.get("sourceUri").and_then(serde_json::Value::as_str) != Some(uri.as_str()) {
-        return vec![];
-    }
-    let info = match serde_json::from_value::<hew_analysis::code_actions::DiagnosticInfo>(
-        data.clone(),
-    ) {
-        Ok(info) => info,
-        Err(error) => {
-            warn!(target: "hew-lsp", %error, "invalid structured diagnostic fixes; returning no actions");
-            return vec![];
-        }
-    };
-    let actions = hew_analysis::code_actions::build_code_actions(&doc.source, &[info]);
-    let mut lsp_actions = Vec::new();
+    let root = diag.data.as_ref()?.get("generateRoot")?.as_str()?;
+    Some(CodeActionOrCommand::CodeAction(CodeAction {
+        title: "Regenerate Hew sources".into(),
+        kind: Some(CodeActionKind::QUICKFIX),
+        diagnostics: Some(vec![diag.clone()]),
+        command: Some(tower_lsp_server::ls_types::Command {
+            title: "Regenerate Hew sources".into(),
+            command: super::super::GENERATE_COMMAND.into(),
+            arguments: Some(vec![serde_json::json!(root)]),
+        }),
+        ..CodeAction::default()
+    }))
+}
 
-    for action in actions {
-        let text_edits: Vec<TextEdit> = action
-            .edits
-            .iter()
-            .map(|e| TextEdit {
+fn diagnostic_info(uri: &Url, diag: &Diagnostic) -> Option<DiagnosticInfo> {
+    let data = diag.data.as_ref()?;
+    if data.get("sourceUri")?.as_str()? != uri.as_str() {
+        return None;
+    }
+    serde_json::from_value(data.clone()).map_err(|error| {
+        warn!(target: "hew-lsp", %error, "invalid structured diagnostic fixes; returning no actions");
+    }).ok()
+}
+
+fn workspace_edit(
+    uri: &Url,
+    doc: &DocumentState,
+    version: Option<i32>,
+    edits: &[hew_analysis::RenameEdit],
+) -> WorkspaceEdit {
+    let edits = edits
+        .iter()
+        .map(|edit| {
+            OneOf::Left(TextEdit {
                 range: offset_range_to_lsp(
                     &doc.source,
                     &doc.line_offsets,
-                    e.span.start,
-                    e.span.end,
+                    edit.span.start,
+                    edit.span.end,
                 ),
-                new_text: e.new_text.clone(),
+                new_text: edit.new_text.clone(),
             })
-            .collect();
-        let edit = WorkspaceEdit {
-            document_changes: Some(DocumentChanges::Edits(vec![TextDocumentEdit {
-                text_document: OptionalVersionedTextDocumentIdentifier {
-                    uri: uri.clone(),
-                    version,
-                },
-                edits: text_edits.into_iter().map(OneOf::Left).collect(),
-            }])),
-            ..Default::default()
-        };
+        })
+        .collect();
+    WorkspaceEdit {
+        document_changes: Some(DocumentChanges::Edits(vec![TextDocumentEdit {
+            text_document: OptionalVersionedTextDocumentIdentifier {
+                uri: uri.clone(),
+                version,
+            },
+            edits,
+        }])),
+        ..WorkspaceEdit::default()
+    }
+}
 
-        if code_action_kind_matches_filter(&CodeActionKind::QUICKFIX, requested_kinds) {
-            lsp_actions.push(CodeActionOrCommand::CodeAction(CodeAction {
-                title: action.title.clone(),
-                kind: Some(CodeActionKind::QUICKFIX),
-                diagnostics: Some(vec![diag.clone()]),
-                edit: Some(edit.clone()),
-                ..Default::default()
-            }));
+pub(crate) fn lsp_code_actions_for_diagnostics(
+    uri: &Url,
+    doc: &DocumentState,
+    diagnostics: &[Diagnostic],
+    requested_kinds: Option<&[CodeActionKind]>,
+    version: Option<i32>,
+) -> CodeActionResponse {
+    let quick = code_action_kind_matches_filter(&CodeActionKind::QUICKFIX, requested_kinds);
+    let remove_imports =
+        code_action_kind_matches_filter(&remove_unused_imports_kind(), requested_kinds);
+    let mut actions = Vec::new();
+    let mut imports = Vec::new();
+    let mut covered = Vec::new();
+    for diag in diagnostics {
+        if quick {
+            if let Some(action) = regenerate_action(diag) {
+                actions.push(action);
+                continue;
+            }
         }
-
-        if kind.as_deref() == Some("UnusedImport")
-            && code_action_kind_matches_filter(&remove_unused_imports_kind(), requested_kinds)
+        let unused = remove_imports
+            && diag
+                .data
+                .as_ref()
+                .and_then(|data| data.get("kind"))
+                .and_then(serde_json::Value::as_str)
+                == Some("UnusedImport");
+        if !quick && !unused {
+            continue;
+        }
+        let Some(info) = diagnostic_info(uri, diag) else {
+            continue;
+        };
+        let fixes = build_code_actions(&doc.source, std::slice::from_ref(&info));
+        if unused
+            && info.fixes.len() == 1
+            && matches!(fixes.as_slice(), [fix] if !fix.edits.is_empty()
+            && fix.applicability == hew_parser::diagnostic::Applicability::MachineApplicable)
         {
-            lsp_actions.push(CodeActionOrCommand::CodeAction(CodeAction {
-                title: action.title,
-                kind: Some(remove_unused_imports_kind()),
-                diagnostics: Some(vec![diag.clone()]),
-                edit: Some(edit),
-                ..Default::default()
-            }));
+            imports.push(info);
+            covered.push(diag.clone());
+        }
+        if quick {
+            for fix in fixes {
+                actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                    title: fix.title,
+                    kind: Some(CodeActionKind::QUICKFIX),
+                    diagnostics: Some(vec![diag.clone()]),
+                    edit: Some(workspace_edit(uri, doc, version, &fix.edits)),
+                    ..CodeAction::default()
+                }));
+            }
         }
     }
 
-    lsp_actions
+    // One versioned change for the whole request. As in hew fix, coalesce
+    // shared edits and refuse the batch if distinct replacements overlap.
+    if !imports.is_empty() {
+        if let Ok(edits) = machine_applicable_edits(&doc.source, &imports) {
+            actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                title: "Remove unused imports".into(),
+                kind: Some(remove_unused_imports_kind()),
+                diagnostics: Some(covered),
+                edit: Some(workspace_edit(uri, doc, version, &edits)),
+                ..CodeAction::default()
+            }));
+        }
+    }
+    actions
 }
 
 pub(crate) fn completion(
@@ -660,17 +689,13 @@ pub(crate) fn code_action_response(
     else {
         return vec![];
     };
-    let mut lsp_actions = Vec::new();
-    for diag in &params.context.diagnostics {
-        lsp_actions.extend(lsp_code_actions_for_diagnostic(
-            uri,
-            &doc,
-            diag,
-            params.context.only.as_deref(),
-            Some(authored.version),
-        ));
-    }
-    lsp_actions
+    lsp_code_actions_for_diagnostics(
+        uri,
+        &doc,
+        &params.context.diagnostics,
+        params.context.only.as_deref(),
+        Some(authored.version),
+    )
 }
 
 pub(crate) fn folding_range(

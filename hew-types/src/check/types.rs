@@ -3687,6 +3687,8 @@ impl Default for FnSig {
 /// the impl's own binders they may mention.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct TraitImplArgs {
+    /// An impl can supply conformance without writing a single method.
+    pub(super) provider: Option<crate::ModuleId>,
     /// The impl's target as written, binders included.
     pub(super) target: Ty,
     pub(super) args: Vec<Ty>,
@@ -4437,6 +4439,7 @@ pub struct Checker {
     /// Names a selective import asked for that its module does not have,
     /// with the importing module.
     pub(super) refused_import_names: HashSet<(Option<String>, String)>,
+    pub(super) diagnostic_sites: super::advice::DiagnosticSites,
     /// The span of the `impl` target being resolved, with the `Trait for `
     /// before it.
     pub(super) impl_target: Option<(Span, String)>,
@@ -5382,6 +5385,7 @@ impl Checker {
             reported_actor_handle_type_spans: HashSet::new(),
             reported_unknown_dyn_traits: HashSet::new(),
             refused_import_names: HashSet::new(),
+            diagnostic_sites: super::advice::DiagnosticSites::default(),
             impl_target: None,
             undeclared_machine_names: HashSet::new(),
             current_return_type: None,

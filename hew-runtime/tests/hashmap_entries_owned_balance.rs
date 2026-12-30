@@ -124,6 +124,7 @@ fn owned_entries_allocations_are_freed_exactly_once_after_map_drop() {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -137,6 +138,7 @@ fn owned_entries_allocations_are_freed_exactly_once_after_map_drop() {
         size: size_of::<OwnedValue>(),
         align: align_of::<OwnedValue>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         drop_fn: Some(drop_value as HewValueDropThunk),
         clone_fn: Some(clone_value as HewValueCloneThunk),
     };
@@ -147,6 +149,7 @@ fn owned_entries_allocations_are_freed_exactly_once_after_map_drop() {
         size: size_of::<Pair>(),
         align: align_of::<Pair>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         clone_fn: Some(clone_pair),
         drop_fn: Some(drop_pair),
     };

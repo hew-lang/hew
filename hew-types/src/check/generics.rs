@@ -616,6 +616,26 @@ impl Checker {
         }
     }
 
+    fn missing_bound_message(
+        param: crate::ParamHead,
+        bound_display: &str,
+        resolved_arg: &Ty,
+        required_by: Option<&str>,
+    ) -> String {
+        match required_by {
+            Some(origin) => format!(
+                "`{origin}` requires `{}: {bound_display}`, but type `{}` does not implement `{bound_display}`",
+                param.spelling,
+                resolved_arg.user_facing(),
+            ),
+            None => format!(
+                "type `{}` does not implement trait `{bound_display}` required by `{}`",
+                resolved_arg.user_facing(),
+                param.spelling
+            ),
+        }
+    }
+
     fn report_unsatisfied_type_param_bounds(
         &mut self,
         param: crate::ParamHead,
@@ -666,19 +686,15 @@ impl Checker {
                 self.report_unsatisfied_assoc_type_bindings(param, bound, resolved_arg, span);
                 continue;
             }
+            if marker == Some(MarkerTrait::Display)
+                && required_by.is_none()
+                && self.report_uncalled_display_argument(argument, resolved_arg)
+            {
+                continue;
+            }
             let bound_display = self.trait_ref_display(bound);
-            let mut msg = match required_by {
-                Some(origin) => format!(
-                    "`{origin}` requires `{}: {bound_display}`, but type `{}` does not implement `{bound_display}`",
-                    param.spelling,
-                    resolved_arg.user_facing(),
-                ),
-                None => format!(
-                    "type `{}` does not implement trait `{bound_display}` required by `{}`",
-                    resolved_arg.user_facing(),
-                    param.spelling
-                ),
-            };
+            let mut msg =
+                Self::missing_bound_message(param, &bound_display, resolved_arg, required_by);
             // A Display bound fails because nothing renders the type, so name
             // the impl the program is missing rather than its absent methods.
             // `!` is the type of an expression that never produces a value;

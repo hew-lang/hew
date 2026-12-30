@@ -2086,6 +2086,23 @@ impl Checker {
                 ) {
                     ty
                 } else {
+                    if (right_resolved.is_numeric()
+                        && self.report_uncalled_function(
+                            TypeErrorKind::BinaryOperandTypes,
+                            left.span(),
+                            &left_resolved,
+                            Some(&right_resolved),
+                        ))
+                        || (left_resolved.is_numeric()
+                            && self.report_uncalled_function(
+                                TypeErrorKind::BinaryOperandTypes,
+                                &right.1,
+                                &right_resolved,
+                                Some(&left_resolved),
+                            ))
+                    {
+                        return Ty::Error;
+                    }
                     let help = (matches!(op, BinaryOp::Add)
                         && (left_resolved == Ty::String) != (right_resolved == Ty::String))
                         .then(|| {

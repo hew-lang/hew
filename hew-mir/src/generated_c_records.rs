@@ -954,6 +954,7 @@ pub mod value_layout {
         ("size", FieldKind::Word),
         ("align", FieldKind::Word),
         ("ownership_kind", FieldKind::U8),
+        ("release_flags", FieldKind::U8),
         ("clone_fn", FieldKind::Pointer),
         ("drop_fn", FieldKind::Pointer),
         ("release_start", FieldKind::Pointer),
@@ -967,16 +968,18 @@ pub mod value_layout {
     pub const ALIGN: u32 = 1;
     /// Index of `ownership_kind`.
     pub const OWNERSHIP_KIND: u32 = 2;
+    /// Index of `release_flags`.
+    pub const RELEASE_FLAGS: u32 = 3;
     /// Index of `clone_fn`.
-    pub const CLONE_FN: u32 = 3;
+    pub const CLONE_FN: u32 = 4;
     /// Index of `drop_fn`.
-    pub const DROP_FN: u32 = 4;
+    pub const DROP_FN: u32 = 5;
     /// Index of `release_start`.
-    pub const RELEASE_START: u32 = 5;
+    pub const RELEASE_START: u32 = 6;
     /// Index of `code_owner`.
-    pub const CODE_OWNER: u32 = 6;
+    pub const CODE_OWNER: u32 = 7;
     /// Index of `managed`.
-    pub const MANAGED: u32 = 7;
+    pub const MANAGED: u32 = 8;
 }
 
 /// Runtime `HewVec` record.

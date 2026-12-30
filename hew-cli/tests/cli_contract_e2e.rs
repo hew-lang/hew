@@ -336,6 +336,85 @@ fn package_listings_have_a_json_form() {
 }
 
 #[test]
+fn doc_without_paths_documents_the_enclosing_package() {
+    let fixture = Fixture::workspace();
+    fixture.write(
+        "ws/util/extra/half.hew",
+        "pub fn half(n: i64) -> i64 { n / 2 }\n",
+    );
+    fixture.succeed("ws/util/extra", &["doc"]);
+    let docs = fixture.path("ws/util/extra/doc");
+    assert!(docs.join("acme.util.util.html").is_file());
+    assert!(docs.join("acme.util.extra.half.html").is_file());
+    assert!(!docs.join("app.main.html").exists());
+
+    fixture.write("loose.hew", "fn main() {}\n");
+    let output = fixture.run("", &["doc"]);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{}",
+        describe_output(&output)
+    );
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("E_NO_MANIFEST") && error.contains("hew init"),
+        "{error}"
+    );
+    assert!(!fixture.path("doc").exists());
+}
+
+#[test]
+fn clean_directory_selects_only_its_package_and_respects_dry_run() {
+    let fixture = Fixture::workspace();
+    fixture.write("ws/app/target/debug/app", "x");
+    fixture.write("ws/app/target/notes", "keep");
+    fixture.write("ws/app/.hew/coverage/report", "x");
+    fixture.write("ws/util/target/debug/util", "keep");
+    fixture.succeed("ws/util", &["clean", "../app", "--dry-run"]);
+    assert!(fixture.path("ws/app/target/debug/app").exists());
+    assert!(fixture.path("ws/app/.hew/coverage/report").exists());
+    fixture.succeed("ws/util", &["clean", "../app"]);
+    assert!(!fixture.path("ws/app/target/debug").exists());
+    assert!(!fixture.path("ws/app/.hew/coverage").exists());
+    assert!(fixture.path("ws/app/target/notes").exists());
+    assert!(fixture.path("ws/util/target/debug/util").exists());
+    assert!(!package_installed(&fixture.path("ws/app")));
+
+    fixture.succeed("", &["clean", "ws"]);
+    assert!(!fixture.path("ws/util/target/debug").exists());
+}
+
+#[test]
+fn clean_refuses_a_non_package_and_conflicting_selections_before_removing_anything() {
+    let fixture = Fixture::workspace();
+    fixture.write("loose/target/debug/keep", "keep");
+    fixture.write("ws/app/target/debug/app", "keep");
+    for (args, code) in [
+        (&["clean", "../loose"][..], "E_NO_MANIFEST"),
+        (&["clean", "app/main.hew"][..], "E_USAGE"),
+        (&["clean", "missing"][..], "E_USAGE"),
+        (&["clean", "app", "--workspace"][..], "E_USAGE"),
+        (&["clean", "app", "-p", "app"][..], "E_USAGE"),
+    ] {
+        let output = fixture.run("ws", args);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{}",
+            describe_output(&output)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(code),
+            "{}",
+            describe_output(&output)
+        );
+    }
+    assert!(fixture.path("loose/target/debug/keep").exists());
+    assert!(fixture.path("ws/app/target/debug/app").exists());
+}
+
+#[test]
 fn clean_removes_build_output_and_nothing_else() {
     let fixture = Fixture::workspace();
     fixture.succeed("ws/app", &["check"]);

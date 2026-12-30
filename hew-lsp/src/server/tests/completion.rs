@@ -1,6 +1,59 @@
 use super::*;
 
 #[test]
+fn import_completion_skips_internal_modules() {
+    let dir = TestDir::new("import-completion");
+    let file = dir.path().join("main.hew");
+    for name in ["builtins", "prelude", "bench"] {
+        std::fs::write(dir.path().join(format!("{name}.hew")), "pub fn local() {}").unwrap();
+    }
+    let source = "import std.\npub import std.b\nimport std.machines.\nimport ";
+    std::fs::write(&file, source).unwrap();
+    let uri = Url::from_checked_file_path(file).unwrap();
+    let (service, _socket) = tower_lsp_server::LspService::new(HewLanguageServer::new);
+    let server = service.inner();
+    server.documents.insert(uri.clone(), make_doc(source));
+    let offered = |line: usize| {
+        let column = source.lines().nth(line).unwrap().len();
+        let CompletionResponse::Array(items) = handlers::language_features::completion(
+            server,
+            &CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(
+                        u32::try_from(line).unwrap(),
+                        u32::try_from(column).unwrap(),
+                    ),
+                },
+                work_done_progress_params: WorkDoneProgressParams::default(),
+                partial_result_params: PartialResultParams::default(),
+                context: None,
+            },
+        ) else {
+            panic!("expected completion items")
+        };
+        items
+            .into_iter()
+            .map(|item| item.label)
+            .collect::<HashSet<_>>()
+    };
+    let labels = offered(0);
+    for visible in ["bench", "fs", "net", "machine", "failure"] {
+        assert!(labels.contains(visible), "{labels:?}");
+    }
+    for hidden in ["builtins", "prelude", "mem", "machines"] {
+        assert!(!labels.contains(hidden), "{labels:?}");
+    }
+    let partial = offered(1);
+    assert!(partial.contains("bench") && !partial.contains("builtins"));
+    assert!(!offered(2).contains("toggle"));
+    let local = offered(3);
+    for visible in ["builtins", "prelude", "bench", "std"] {
+        assert!(local.contains(visible), "{local:?}");
+    }
+}
+
+#[test]
 fn completions_include_keywords() {
     let parse_result = hew_parser::parse("");
     let doc = DocumentState {

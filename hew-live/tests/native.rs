@@ -174,6 +174,7 @@ fn exercise_typed_owner(host: &NativeHost, generation: hew_live::native::Generat
         size: 8,
         align: 8,
         ownership_kind: hew_cabi::value::HewTypeOwnershipKind::Plain,
+        release_flags: 0,
         clone_fn: None,
         drop_fn: None,
         release_start: None,

@@ -29,6 +29,9 @@ use hew_runtime::hashmap::{
     hew_hashmap_remove_layout,
 };
 
+/// Releases in place, as compiled Hew marks ordinary values.
+const DIRECT: u8 = HewValueLayout::DIRECT_DROP;
+
 // Serialize tests within this binary — shared `extern "C"` thunk counters.
 static TEST_MUTEX: Mutex<()> = Mutex::new(());
 
@@ -82,76 +85,80 @@ unsafe extern "C" fn eq_i64(
 #[test]
 fn remove_drops_stored_k_and_v_exactly_once_each() {
     let _g = TEST_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
-    K_DROP_COUNT.store(0, Ordering::SeqCst);
-    V_DROP_COUNT.store(0, Ordering::SeqCst);
+    for (key_flags, value_flags) in [(0, 0), (DIRECT, 0), (0, DIRECT), (DIRECT, DIRECT)] {
+        K_DROP_COUNT.store(0, Ordering::SeqCst);
+        V_DROP_COUNT.store(0, Ordering::SeqCst);
 
-    let kl = HewMapKeyLayout {
-        value: HewValueLayout {
+        let kl = HewMapKeyLayout {
+            value: HewValueLayout {
+                code_owner: core::ptr::null(),
+                managed: core::ptr::null(),
+                release_start: None,
+                size: size_of::<i64>(),
+                align: align_of::<i64>(),
+                ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+                release_flags: key_flags,
+                clone_fn: None,
+                drop_fn: Some(k_drop_count as HewValueDropThunk),
+            },
+            hash_fn: Some(hash_i64 as HewMapKeyHashThunk),
+            eq_fn: Some(eq_i64 as HewMapKeyEqThunk),
+        };
+        let vl = HewValueLayout {
             code_owner: core::ptr::null(),
             managed: core::ptr::null(),
             release_start: None,
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: value_flags,
+            drop_fn: Some(v_drop_count as HewValueDropThunk),
             clone_fn: None,
-            drop_fn: Some(k_drop_count as HewValueDropThunk),
-        },
-        hash_fn: Some(hash_i64 as HewMapKeyHashThunk),
-        eq_fn: Some(eq_i64 as HewMapKeyEqThunk),
-    };
-    let vl = HewValueLayout {
-        code_owner: core::ptr::null(),
-        managed: core::ptr::null(),
-        release_start: None,
-        size: size_of::<i64>(),
-        align: align_of::<i64>(),
-        ownership_kind: HewTypeOwnershipKind::LayoutManaged,
-        drop_fn: Some(v_drop_count as HewValueDropThunk),
-        clone_fn: None,
-    };
+        };
 
-    unsafe {
-        let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
-        let key: i64 = 42;
-        let v: i64 = 100;
-        map_status::success(|result_out, fault_out| {
-            hew_hashmap_insert_layout(
-                &raw mut m,
-                (&raw const key).cast::<c_void>(),
-                (&raw const v).cast::<c_void>(),
-                result_out,
-                fault_out,
-            )
-        });
-        assert_eq!(K_DROP_COUNT.load(Ordering::SeqCst), 0);
-        assert_eq!(V_DROP_COUNT.load(Ordering::SeqCst), 0);
+        unsafe {
+            let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+            let key: i64 = 42;
+            let v: i64 = 100;
+            map_status::success(|result_out, fault_out| {
+                hew_hashmap_insert_layout(
+                    &raw mut m,
+                    (&raw const key).cast::<c_void>(),
+                    (&raw const v).cast::<c_void>(),
+                    result_out,
+                    fault_out,
+                )
+            });
+            assert_eq!(K_DROP_COUNT.load(Ordering::SeqCst), 0);
+            assert_eq!(V_DROP_COUNT.load(Ordering::SeqCst), 0);
 
-        // Caller's lookup-K (borrowed) — kernel must not drop this.
-        let lookup_key: i64 = 42;
-        let removed = map_status::success(|result_out, fault_out| {
-            hew_hashmap_remove_layout(
-                &raw mut m,
-                (&raw const lookup_key).cast::<c_void>(),
-                result_out,
-                fault_out,
-            )
-        });
-        assert!(removed);
-        assert_eq!(
-            K_DROP_COUNT.load(Ordering::SeqCst),
-            1,
-            "stored K dropped exactly once at remove",
-        );
-        assert_eq!(
-            V_DROP_COUNT.load(Ordering::SeqCst),
-            1,
-            "stored V dropped exactly once at remove",
-        );
+            // Caller's lookup-K (borrowed) — kernel must not drop this.
+            let lookup_key: i64 = 42;
+            let removed = map_status::success(|result_out, fault_out| {
+                hew_hashmap_remove_layout(
+                    &raw mut m,
+                    (&raw const lookup_key).cast::<c_void>(),
+                    result_out,
+                    fault_out,
+                )
+            });
+            assert!(removed);
+            assert_eq!(
+                K_DROP_COUNT.load(Ordering::SeqCst),
+                1,
+                "stored K dropped exactly once at remove",
+            );
+            assert_eq!(
+                V_DROP_COUNT.load(Ordering::SeqCst),
+                1,
+                "stored V dropped exactly once at remove",
+            );
 
-        // Tombstoned slot must not be re-dropped at free.
-        hew_hashmap_free_layout(m);
-        assert_eq!(K_DROP_COUNT.load(Ordering::SeqCst), 1);
-        assert_eq!(V_DROP_COUNT.load(Ordering::SeqCst), 1);
+            // Tombstoned slot must not be re-dropped at free.
+            hew_hashmap_free_layout(m);
+            assert_eq!(K_DROP_COUNT.load(Ordering::SeqCst), 1);
+            assert_eq!(V_DROP_COUNT.load(Ordering::SeqCst), 1);
+        }
     }
 }
 
@@ -168,6 +175,7 @@ fn remove_missing_key_invokes_no_drops() {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(k_drop_count as HewValueDropThunk),
         },
@@ -181,6 +189,7 @@ fn remove_missing_key_invokes_no_drops() {
         size: size_of::<i64>(),
         align: align_of::<i64>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         drop_fn: Some(v_drop_count as HewValueDropThunk),
         clone_fn: None,
     };

@@ -5649,8 +5649,7 @@ fn attribute_placement_and_test_trio_rules() {
         let result = parse(source);
         assert!(
             result.errors.iter().any(|e| {
-                e.message
-                    .contains(&format!("unrecognized attribute `#[{attr}]`"))
+                e.message.contains(&format!("`#[{attr}]`"))
                     && e.message.contains("E_UNKNOWN_ATTRIBUTE")
             }),
             "{source}: {:?}",
@@ -5664,8 +5663,7 @@ fn attribute_placement_and_test_trio_rules() {
         ));
         assert!(
             without.errors.iter().any(|e| {
-                e.message
-                    .contains(&format!("unrecognized attribute `#[{attr}]`"))
+                e.message.contains(&format!("`#[{attr}]`"))
                     && e.message.contains("E_UNKNOWN_ATTRIBUTE")
             }),
             "without #[test] for #[{attr}]: {:?}",

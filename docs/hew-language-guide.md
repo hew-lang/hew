@@ -123,6 +123,9 @@ actors that already exist keep the code they were made with.
   the program keeps running its last version until you type `r` and press Enter.
   A restart begins again from `main`, with fresh state. `hew live --restart`
   does this without asking.
+- **An edit that changes how a type is copied or released,** such as adding or
+  removing its `close` or its `Clone`, does not fit actors that hold values of
+  that type. Changing what an existing `close` or `clone` does applies at once.
 - **An edit to a package's C, C++ or Rust code** also needs a restart.
 - **An edit to `main`,** to a supervisor or to an actor's initial values takes
   effect at the next restart, because that code has already run. A loop that is

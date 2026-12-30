@@ -59,6 +59,95 @@ fn a_refused_string_result_drains_without_a_child_suspension() {
     assert!(!ramp.contains("@__hew_release_handle_cursor("));
 }
 
+#[test]
+fn ordinary_displaced_collection_and_rc_updates_drain_without_a_child_suspension() {
+    let ir = ir_of(
+        r#"actor Probe {
+        receive fn ready() -> i64 { 1 }
+    }
+
+    fn main() {
+        let probe = spawn Probe;
+        let _ = probe.ready();
+        var items: Vec<string> = ["a", "b"];
+        items.set(0, "c");
+        var table: HashMap<string, string> = HashMap.new();
+        table.insert("k", "v1");
+        table.insert("k", "v2");
+        let _removed = table.remove("k");
+        var names: HashSet<string> = HashSet.new();
+        let _ = names.insert("x");
+        let _ = names.insert("x");
+        let _ = names.remove("x");
+        let shared = Rc.new("s1");
+        shared.set("s2");
+        println(items[0]);
+    }"#,
+    );
+    let ramp = function(&ir, "@\"__hew_main_body$resume\"(");
+    assert!(ramp.contains("call void @__hew_release_displaced("));
+    assert!(function(&ir, "@__hew_release_displaced(").contains("@hew_release_sync("));
+    assert!(!ramp.contains("@__hew_release_handle_cursor("));
+}
+
+#[test]
+fn resource_displaced_update_keeps_the_cursor_release_path() {
+    let ir = ir_of(
+        r#"#[resource]
+    type Ticket {
+        id: i64;
+    }
+
+    impl Ticket {
+        fn close(consume self) {
+            println(self.id);
+        }
+    }
+
+    actor Probe {
+        receive fn ready() -> i64 { 1 }
+    }
+
+    fn main() {
+        let probe = spawn Probe;
+        let _ = probe.ready();
+        var items: Vec<Ticket> = Vec.new();
+        items.push(Ticket { id: 1 });
+        items.set(0, Ticket { id: 2 });
+    }"#,
+    );
+    let ramp = function(&ir, "@\"__hew_main_body$resume\"(");
+    assert!(ramp.contains("@__hew_release_handle_cursor("));
+}
+
+#[test]
+fn bulk_clear_in_a_resumable_caller_keeps_the_cursor_release_path() {
+    let ir = ir_of(
+        r#"actor Probe {
+        receive fn ready() -> i64 { 1 }
+    }
+
+    fn main() {
+        let probe = spawn Probe;
+        let _ = probe.ready();
+        var items: Vec<string> = ["a", "b"];
+        items.clear();
+        var table: HashMap<string, string> = HashMap.new();
+        table.insert("k", "v");
+        table.clear();
+        var names: HashSet<string> = HashSet.new();
+        let _ = names.insert("x");
+        names.clear();
+    }"#,
+    );
+    let ramp = function(&ir, "@\"__hew_main_body$resume\"(");
+    assert_eq!(
+        ramp.matches("@__hew_release_handle_cursor(").count(),
+        3,
+        "Vec.clear, HashMap.clear, and HashSet.clear keep quantum-split cursor draining"
+    );
+}
+
 /// The text of the one function whose definition names `symbol`.
 fn function<'a>(ir: &'a str, symbol: &str) -> &'a str {
     let start = ir

@@ -1005,14 +1005,19 @@ fn run_format(source: &str) -> FormatResult {
     }
 }
 
-/// Tokens from the parser's and checker's facts, as every editor surface
-/// colours them.
+/// Tokens from the parser's and checker's facts, in the eight kinds that the
+/// pages using this module have colours for.
 fn analysis_tokens(source: &str, analysis: &AnalyzedSource) -> Vec<hew_analysis::SemanticToken> {
-    hew_analysis::semantic_tokens::build_semantic_tokens_with_analysis(
+    let mut tokens = hew_analysis::semantic_tokens::build_semantic_tokens_with_analysis(
         source,
         &analysis.parse_result,
         analysis.type_output.as_ref(),
-    )
+    );
+    for token in &mut tokens {
+        let called = source[token.start + token.length..].starts_with('(');
+        token.token_type = hew_analysis::token_types::basic(token.token_type, called);
+    }
+    tokens
 }
 
 fn run_analysis(source: &str) -> AnalysisResult {
@@ -1985,9 +1990,8 @@ mod tests {
     }
 
     /// End-to-end: `analyze()` → browser bridge → `code_actions()` for an
-    /// undefined *function call*.  The type checker spans the whole call
-    /// expression (`fooo()`), but the code-action edit must replace only the
-    /// callee name (`fooo`) so the argument list and parentheses are preserved.
+    /// undefined *function call*. The diagnostic and the edit cover only the
+    /// callee name (`fooo`), so the argument list and parentheses are preserved.
     #[test]
     fn analyze_undefined_function_action_preserves_call_parens() {
         // `fooo()` calls an undefined function; `foo` is defined and has
@@ -2007,13 +2011,12 @@ mod tests {
                 panic!("expected an UndefinedFunction diagnostic for `fooo()`; got: {analyze_json}")
             });
 
-        // The type checker spans the full call expression.
         let diag_start = usize::try_from(undef_diag["start_offset"].as_u64().unwrap()).unwrap();
         let diag_end = usize::try_from(undef_diag["end_offset"].as_u64().unwrap()).unwrap();
         assert_eq!(
             &source[diag_start..diag_end],
-            "fooo()",
-            "UndefinedFunction diagnostic span must cover the full call expression"
+            "fooo",
+            "the diagnostic must point at the misspelt name"
         );
 
         let suggestions = undef_diag["suggestions"].as_array().unwrap();
@@ -2069,9 +2072,8 @@ mod tests {
     }
 
     /// End-to-end: `analyze()` → browser bridge → `code_actions()` for an
-    /// undefined *generic* function call.  The span covers `fooo<i64>()`;
-    /// after `trim_to_callee_name` trims at `<`, the edit must replace only
-    /// `fooo` so the type argument list `<i64>()` is preserved.
+    /// undefined *generic* function call.  The diagnostic and the
+    /// edit cover only `fooo`, so the type argument list `<i64>()` is preserved.
     #[test]
     fn analyze_undefined_generic_function_preserves_type_args() {
         // `fooo<i64>()` calls an undefined function; `foo` is in scope with
@@ -2094,11 +2096,10 @@ mod tests {
 
         let diag_start = usize::try_from(undef_diag["start_offset"].as_u64().unwrap()).unwrap();
         let diag_end = usize::try_from(undef_diag["end_offset"].as_u64().unwrap()).unwrap();
-        let call_text = &source[diag_start..diag_end];
-        assert!(
-            call_text.starts_with("fooo") && call_text.contains('<'),
-            "UndefinedFunction span must cover generic call expression (starts with \
-             `fooo` and contains `<`); got: {call_text:?}"
+        assert_eq!(
+            &source[diag_start..diag_end],
+            "fooo",
+            "the diagnostic must point at the misspelt name"
         );
 
         let suggestions = undef_diag["suggestions"].as_array().unwrap();

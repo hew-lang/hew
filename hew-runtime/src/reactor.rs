@@ -28,14 +28,14 @@ use std::ffi::c_int;
 use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::async_io::{HewAsyncIo, IoFailure};
 use crate::io_time::{Event, Poller, HEW_IO_ERROR, HEW_IO_HUP, HEW_IO_READ, HEW_IO_WRITE};
+use crate::runtime_sync::InlineMutex;
 use crate::timer_wheel::HewTimerWheel;
-use crate::util::MutexExt;
 
 // ---------------------------------------------------------------------------
 // Slots
@@ -289,7 +289,7 @@ pub(crate) struct Slot {
     /// The immediately following receive consumes this flag instead of restarting
     /// the socket timeout.
     read_timed_out: AtomicBool,
-    state: Mutex<SlotState>,
+    state: InlineMutex<SlotState>,
     /// The poll buffers the kernel writes while an AFD poll is in flight.
     /// Touched only under `state` while no poll is in flight, or by the
     /// reactor after it dequeued the completion.
@@ -458,7 +458,7 @@ impl Slot {
 
     /// Whether another operation already waits in `direction`.
     pub(crate) fn has_waiter(&self, direction: Direction) -> bool {
-        self.state.lock_or_recover().waiter(direction).is_some()
+        self.state.lock().waiter(direction).is_some()
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -482,7 +482,7 @@ impl Slot {
         if self.nonblocking.load(Ordering::Acquire) {
             return Ok(());
         }
-        let mut state = self.state.lock_or_recover();
+        let mut state = self.state.lock();
         if !state.nonblocking {
             match &self.object {
                 IoObject::TcpStream(stream) => stream.set_nonblocking(true)?,
@@ -535,7 +535,7 @@ impl Slot {
                 &io::Error::other("reactor unavailable"),
             ));
         }
-        let mut state = self.state.lock_or_recover();
+        let mut state = self.state.lock();
         if state.closed {
             return Err(cancelled_failure("wait on closed I/O handle"));
         }
@@ -650,7 +650,7 @@ impl Slot {
     /// Whether a standard-input read may take input now: no reader is queued
     /// or it holds the turn. Otherwise it joins the back of the queue.
     pub(crate) fn take_turn(&self, operation: &Arc<HewAsyncIo>) -> bool {
-        let mut state = self.state.lock_or_recover();
+        let mut state = self.state.lock();
         if !operation.is_pending() {
             return false;
         }
@@ -682,7 +682,7 @@ impl Slot {
     pub(crate) fn forget(&self, operation: &HewAsyncIo) {
         let mut next = None;
         let removed = {
-            let mut state = self.state.lock_or_recover();
+            let mut state = self.state.lock();
             let mut removed: [Option<Arc<HewAsyncIo>>; 3] = [None, None, None];
             let mut count = 0;
             if let Some(index) = state
@@ -723,7 +723,7 @@ impl Slot {
     /// any waiter it cannot. Runs on the reactor thread.
     fn fire(self: &Arc<Self>, events: c_int) {
         let (ready, turn) = {
-            let mut state = self.state.lock_or_recover();
+            let mut state = self.state.lock();
             #[cfg(windows)]
             {
                 state.armed = 0;
@@ -774,7 +774,7 @@ impl Slot {
     /// object closes when the last operation holding the slot releases it.
     fn close(&self) {
         let waiters = {
-            let mut state = self.state.lock_or_recover();
+            let mut state = self.state.lock();
             state.closed = true;
             self.closed.store(true, Ordering::Release);
             if let IoObject::TcpListener(listener) = &self.object {
@@ -805,7 +805,7 @@ impl Slot {
     }
 
     fn take_waiters(&self) -> Vec<Arc<HewAsyncIo>> {
-        let mut state = self.state.lock_or_recover();
+        let mut state = self.state.lock();
         state.readers.front_woken = false;
         let mut waiters: Vec<_> = state.readers.queue.drain(..).collect();
         waiters.extend(state.reader.take());
@@ -822,7 +822,7 @@ const SHARDS: usize = 64;
 
 /// One cache-line-aligned shard of the handle-to-slot table.
 #[repr(align(64))]
-struct TableShard(Mutex<FxHashMap<c_int, Arc<Slot>>>);
+struct TableShard(InlineMutex<FxHashMap<c_int, Arc<Slot>>>);
 
 /// Handle to slot, sharded so operations on different handles never share a
 /// lock or cache line. A shard lock is held only to clone or move a slot reference.
@@ -831,11 +831,11 @@ struct Table {
 }
 
 static TABLE: LazyLock<Table> = LazyLock::new(|| Table {
-    shards: std::array::from_fn(|_| TableShard(Mutex::new(FxHashMap::default()))),
+    shards: std::array::from_fn(|_| TableShard(InlineMutex::new(FxHashMap::default()))),
 });
 static NEXT_HANDLE: AtomicI32 = AtomicI32::new(1);
 
-fn shard(handle: c_int) -> &'static Mutex<FxHashMap<c_int, Arc<Slot>>> {
+fn shard(handle: c_int) -> &'static InlineMutex<FxHashMap<c_int, Arc<Slot>>> {
     &TABLE.shards[handle.unsigned_abs() as usize % SHARDS].0
 }
 
@@ -849,7 +849,7 @@ pub(crate) fn register(object: IoObject) -> c_int {
                 Some(if next == i32::MAX { 1 } else { next + 1 })
             })
             .expect("handle update always succeeds");
-        let mut shard = shard(handle).lock_or_recover();
+        let mut shard = shard(handle).lock();
         if let std::collections::hash_map::Entry::Vacant(entry) = shard.entry(handle) {
             crate::observe::record_io_handle_opened();
             entry.insert(Arc::new(new_slot(
@@ -878,7 +878,7 @@ fn new_slot(handle: c_int, object: IoObject) -> Slot {
         closed: AtomicBool::new(false),
         nonblocking: AtomicBool::new(false),
         read_timed_out: AtomicBool::new(false),
-        state: Mutex::new(SlotState::default()),
+        state: InlineMutex::new(SlotState::default()),
         #[cfg(windows)]
         afd,
     }
@@ -899,7 +899,7 @@ pub(crate) fn stdin_slot() -> Arc<Slot> {
 /// The forked tasks whose only move is input to a read of standard input.
 pub(crate) fn tasks_waiting_for_stdin() -> Vec<crate::program_end::observer::Owner> {
     let queued: Vec<_> = STDIN_SLOT.get().map_or_else(Vec::new, |slot| {
-        let state = slot.state.lock_or_recover();
+        let state = slot.state.lock();
         state.readers.queue.iter().cloned().collect()
     });
     // A task dropped here may take the slot's lock, so it is released first.
@@ -920,14 +920,14 @@ pub(crate) fn report_stdin_ready() {
 
 /// The live slot for `handle`.
 pub(crate) fn lookup(handle: c_int) -> Option<Arc<Slot>> {
-    shard(handle).lock_or_recover().get(&handle).cloned()
+    shard(handle).lock().get(&handle).cloned()
 }
 
 /// Remove `handle` from the table and close its slot. Waiting operations
 /// complete with `ECANCELED`; the returned reference keeps the OS object open
 /// until the caller drops it.
 pub(crate) fn unregister(handle: c_int) -> Option<Arc<Slot>> {
-    let slot = shard(handle).lock_or_recover().remove(&handle)?;
+    let slot = shard(handle).lock().remove(&handle)?;
     crate::observe::record_io_handle_closed();
     slot.close();
     Some(slot)
@@ -937,14 +937,7 @@ pub(crate) fn slots() -> Vec<Arc<Slot>> {
     TABLE
         .shards
         .iter()
-        .flat_map(|shard| {
-            shard
-                .0
-                .lock_or_recover()
-                .values()
-                .cloned()
-                .collect::<Vec<_>>()
-        })
+        .flat_map(|shard| shard.0.lock().values().cloned().collect::<Vec<_>>())
         .chain(STDIN_SLOT.get().cloned())
         .collect()
 }
@@ -966,7 +959,7 @@ fn poller() -> io::Result<&'static Poller> {
 
 static REACTOR_RUNNING: AtomicBool = AtomicBool::new(false);
 static REACTOR_STOP: AtomicBool = AtomicBool::new(false);
-static REACTOR_HANDLE: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+static REACTOR_HANDLE: InlineMutex<Option<JoinHandle<()>>> = InlineMutex::new(None);
 
 /// When the reactor next wakes on its own, in monotonic nanoseconds: `AWAKE`
 /// while it runs, `u64::MAX` when it sleeps with no deadline.
@@ -986,7 +979,7 @@ pub(crate) fn close_listener_admission() {
     for slot in slots().into_iter().filter(|slot| slot.listener().is_some()) {
         // A concurrent accept either appears here or observes the closed gate
         // when it attempts to park under the same lock.
-        let reader = slot.state.lock_or_recover().reader.clone();
+        let reader = slot.state.lock().reader.clone();
         if let Some(operation) = reader {
             operation.complete(Err(IoFailure::shutting_down("accept")));
         }
@@ -1032,7 +1025,7 @@ fn waits_only_for_stdin() -> bool {
 /// yet to look.
 pub(crate) fn queued_stdin_reads() -> usize {
     STDIN_SLOT.get().map_or(0, |slot| {
-        let state = slot.state.lock_or_recover();
+        let state = slot.state.lock();
         if state.readers.front_woken {
             0
         } else {
@@ -1056,7 +1049,7 @@ pub(crate) fn ensure_reactor_started() -> bool {
     if REACTOR_RUNNING.load(Ordering::Acquire) {
         return true;
     }
-    let mut handle = REACTOR_HANDLE.lock_or_recover();
+    let mut handle = REACTOR_HANDLE.lock();
     if REACTOR_RUNNING.load(Ordering::Acquire) {
         return true;
     }
@@ -1222,7 +1215,7 @@ pub(crate) fn reactor_shutdown() {
     if let Ok(poller) = poller() {
         poller.wake();
     }
-    let handle = REACTOR_HANDLE.lock_or_recover().take();
+    let handle = REACTOR_HANDLE.lock().take();
     if let Some(handle) = handle {
         crate::util::report_join_panic("hew I/O reactor thread", handle.join());
     }
@@ -1241,7 +1234,7 @@ fn drain_windows_io() {
         return;
     };
     for slot in slots() {
-        let state = slot.state.lock_or_recover();
+        let state = slot.state.lock();
         if state.armed != 0 {
             if let IoObject::Pipe(pipe) = &slot.object {
                 pipe.cancel();
@@ -1279,11 +1272,7 @@ pub(crate) fn io_leak_verdict_after_runtime_cleanup() {
     if std::env::var("HEW_IO_LEAK_CHECK").as_deref() != Ok("1") {
         return;
     }
-    let handles: usize = TABLE
-        .shards
-        .iter()
-        .map(|shard| shard.0.lock_or_recover().len())
-        .sum();
+    let handles: usize = TABLE.shards.iter().map(|shard| shard.0.lock().len()).sum();
     let waiting = WAITERS.load(Ordering::SeqCst);
     if handles == 0 && waiting == 0 {
         return;

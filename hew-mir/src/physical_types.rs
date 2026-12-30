@@ -249,7 +249,7 @@ impl PhysicalTarget {
 
     #[must_use]
     pub fn layout(&self, ty: &ResolvedTy) -> Option<&PhysicalLayout> {
-        self.layouts.get(&TypeInstanceKey(ty.clone()))
+        self.layouts.get(ty)
     }
 
     /// The one layout row for `ty`, failing closed when the target never
@@ -276,7 +276,7 @@ impl PhysicalTarget {
 
     #[must_use]
     pub fn environment_layout(&self, ty: &ResolvedTy) -> Option<&PhysicalLayout> {
-        self.environment_layouts.get(&TypeInstanceKey(ty.clone()))
+        self.environment_layouts.get(ty)
     }
 
     pub fn insert_variant_layout(&mut self, layout: PhysicalVariantLayout) {
@@ -286,7 +286,7 @@ impl PhysicalTarget {
 
     #[must_use]
     pub fn variant_layout(&self, ty: &ResolvedTy) -> Option<&PhysicalVariantLayout> {
-        self.variant_layouts.get(&TypeInstanceKey(ty.clone()))
+        self.variant_layouts.get(ty)
     }
 }
 
@@ -1951,6 +1951,9 @@ pub struct PhysicalDebugFunction {
     /// Source byte of each physical op, by block and index within the block.
     /// Sparse: an op lowered from a synthesized operation has no source point.
     pub sites: BTreeMap<(BlockId, u32), PhysicalDebugSite>,
+    /// Source byte of the last value the body returns, where a refused reply
+    /// is located. A debugger stops at the closing brace instead.
+    pub returned: Option<u32>,
 }
 
 /// One position in the body's file and its lexical block, if any.

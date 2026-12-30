@@ -363,6 +363,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_debug_current_actor", Some(Abi::Scalar("p", "")), Some(Abi::Scalar("p", ""))),
     ("hew_debug_dump_actors", Some(Abi::Scalar("p", "")), Some(Abi::Scalar("p", ""))),
     ("hew_debug_last_fault", Some(Abi::Scalar("p", "")), Some(Abi::Scalar("p", ""))),
+    ("hew_debug_parked_stack", Some(Abi::Scalar("lp", "")), Some(Abi::Scalar("lp", ""))),
     ("hew_deflate_compress_hew", Some(Abi::RecordResult("p", "", &c_records::bytes_triple::RECORD)), Some(Abi::RecordResult("p", "", &c_records::bytes_triple::RECORD))),
     ("hew_deflate_decompress_hew", Some(Abi::RecordResult("pl", "", &c_records::bytes_triple::RECORD)), Some(Abi::RecordResult("pl", "", &c_records::bytes_triple::RECORD))),
     ("hew_deque_free", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),

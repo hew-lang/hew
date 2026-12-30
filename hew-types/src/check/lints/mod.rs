@@ -35,6 +35,7 @@
 //! [`TypeErrorKind::Lint`] so suppression, `--Werror`, and docs can key off it.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use hew_parser::ast::{
     condition_exprs, Block, CallArg, ElseBlock, Expr, MatchArm, SelectArm, Span, Stmt, StringPart,
@@ -327,6 +328,17 @@ impl Default for LintLevels {
     }
 }
 
+/// Lexical facts about a single source. Each checker applies its own
+/// bindings, reporting levels and source routing to these positions.
+#[derive(Debug, Default)]
+pub struct SourceScans {
+    pub(super) shipped: OnceLock<bool>,
+    comments: OnceLock<Vec<(Span, char)>>,
+    directives: Mutex<HashMap<(usize, LintId), bool>>,
+    pub(super) identifiers: OnceLock<Vec<(String, Option<Span>)>>,
+    pub(super) selections: Mutex<HashMap<Span, Arc<[super::import_lint::SelectionToken]>>>,
+}
+
 /// Per-compilation source text, keyed by diagnostic routing identity, for
 /// in-source suppression.
 ///
@@ -339,6 +351,7 @@ impl Default for LintLevels {
 /// path token, to that source (the same key [`LintCtx::source_module`] carries).
 #[derive(Debug, Clone, Default)]
 pub struct LintSources {
+    scans: HashMap<String, Arc<SourceScans>>,
     root: Option<std::sync::Arc<str>>,
     modules: HashMap<String, std::sync::Arc<str>>,
 }
@@ -360,6 +373,34 @@ impl LintSources {
     /// `source_module` tag the lint sweep stamps onto its diagnostics.
     pub fn set_module(&mut self, module: String, source: impl Into<std::sync::Arc<str>>) {
         self.modules.insert(module, source.into());
+    }
+
+    /// Associate a standard-library source with its shared lexical facts.
+    pub fn set_scans(&mut self, module: Option<&str>, scans: Arc<SourceScans>) {
+        self.scans
+            .insert(module.unwrap_or_default().to_owned(), scans);
+    }
+
+    pub(super) fn scans(&self, module: Option<&str>) -> Option<&SourceScans> {
+        self.scans
+            .get(module.unwrap_or_default())
+            .map(AsRef::as_ref)
+    }
+
+    pub(super) fn suppressed(&self, module: Option<&str>, offset: usize, id: LintId) -> bool {
+        let Some(text) = self.source_for(module) else {
+            return false;
+        };
+        let query = || directive_suppresses(text, offset, id);
+        let Some(scans) = self.scans(module) else {
+            return query();
+        };
+        *scans
+            .directives
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry((offset.min(text.len()), id))
+            .or_insert_with(query)
     }
 
     /// The source text owning `module`'s spans: the root source when
@@ -440,8 +481,9 @@ impl LintCtx<'_> {
         out: &mut Vec<TypeError>,
     ) {
         if self
-            .source
-            .is_some_and(|source| directive_suppresses(source, span.start, id))
+            .checker
+            .lint_sources
+            .suppressed(self.source_module, span.start, id)
         {
             return;
         }
@@ -1089,7 +1131,7 @@ pub(in crate::check) fn program_contains_regex_literal(program: &hew_parser::ast
                 continue;
             }
             if let Some(module) = graph.modules.get(mod_id) {
-                for (item, _) in &module.items {
+                for (item, _) in module.items.iter() {
                     scan_item_for_regex_literal(item, &mut finder);
                     if finder.found {
                         return true;

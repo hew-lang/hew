@@ -1474,7 +1474,7 @@ pub(super) mod tests {
                     .unwrap_or_else(|| panic!("{uri:?}: no identity for {head}"));
                 assert_eq!(span.start..span.end, at..at + name.len());
                 let token = tokens.iter().find(|token| token.start == at).unwrap();
-                assert_eq!(token.token_type, hew_analysis::token_types::VARIABLE);
+                assert_eq!(token.token_type, hew_analysis::token_types::ENUM_MEMBER);
                 let location = super::super::navigation::identity_definition_location(
                     uri, &doc, at, &documents,
                 )
@@ -2676,7 +2676,7 @@ fn main() { println(push_while_walking() + replace_while_walking()); }
                 deep_local.as_str(),
                 "hew-sir",
                 // Lowering reports the declaration that builds the type.
-                Range::new(Position::new(0, 0), Position::new(4, 0)),
+                Range::new(Position::new(0, 0), Position::new(3, 1)),
             ),
         ];
 

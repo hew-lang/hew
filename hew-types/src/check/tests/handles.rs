@@ -226,7 +226,7 @@ fn check_source_with_handle(source: &str, handle_type: &str) -> TypeCheckOutput 
         owner,
         crate::stdlib_loader::ModuleInfo {
             source_path: None,
-            source_items: declaration.program.items,
+            source_items: declaration.program.items.into(),
             handle_types: vec![handle_type.to_string()],
             functions: vec![],
             clean_names: vec![],
@@ -248,7 +248,7 @@ fn checker_handle_rewrite_requires_exact_receiver_owner() {
         assert!(parsed.errors.is_empty());
         crate::stdlib_loader::ModuleInfo {
             source_path: None,
-            source_items: parsed.program.items,
+            source_items: parsed.program.items.into(),
             functions: Vec::new(),
             clean_names: Vec::new(),
             handle_types: vec!["shared.Handle".to_string()],

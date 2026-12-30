@@ -703,7 +703,7 @@ pub(crate) fn verify(
     projections: &crate::PlacePlan,
     facts: &crate::ownership::TypeFactTable,
     shapes: &[crate::SemAggregateShape],
-    cleanup_suffixes: BTreeMap<BlockId, usize>,
+    cleanup: Cleanup,
     resources: &BTreeMap<hew_types::ResolvedTy, crate::ResourceRelease>,
     release_may_fault: &dyn Fn(&hew_types::ResolvedTy, ReleaseDisposition) -> bool,
 ) -> Analysis {
@@ -715,7 +715,7 @@ pub(crate) fn verify(
         projections,
         facts,
         shapes,
-        cleanup_suffixes,
+        cleanup,
         fault_releases(function, &lifetimes, release_may_fault),
     );
     flow.abandon_action = function.terminal_receiver.is_some()
@@ -985,11 +985,28 @@ pub(crate) fn is_plain_copy(op: &crate::SemOp) -> bool {
         (SemOpKind::LoadCopy { .. }, [copy]) if copy.own == OwnKind::None)
 }
 
+/// The same defer boundaries justify cleanup edges and drive lifetime flow.
+pub(crate) struct Cleanup {
+    pub(crate) suffixes: BTreeMap<BlockId, usize>,
+    defers: crate::defer::Plan,
+}
+
+impl Cleanup {
+    pub(crate) fn new(
+        function: &SemFunction,
+        defers: Result<crate::defer::Plan, &'static str>,
+    ) -> Self {
+        Self {
+            suffixes: cleanup_suffixes(function, defers.is_ok()),
+            defers: defers.unwrap_or_default(),
+        }
+    }
+}
+
 /// A least fixed point admits only cleanup suffixes with a finite trap exit.
 /// A cycle cannot justify itself, and an ordinary operation cannot enter the
 /// region merely because a later terminator happens to trap.
-pub(crate) fn cleanup_suffixes(function: &SemFunction) -> BTreeMap<BlockId, usize> {
-    let boundaries = crate::defer::plan(function).ok();
+fn cleanup_suffixes(function: &SemFunction, valid_boundaries: bool) -> BTreeMap<BlockId, usize> {
     let mut suffixes = BTreeMap::new();
     loop {
         let before = suffixes.len();
@@ -1020,7 +1037,7 @@ pub(crate) fn cleanup_suffixes(function: &SemFunction) -> BTreeMap<BlockId, usiz
                 }
                 SemTerminator::EnterDefer { .. }
                 | SemTerminator::FinishDefer { .. }
-                | SemTerminator::CheckedRaiseFault { .. } => boundaries.is_some(),
+                | SemTerminator::CheckedRaiseFault { .. } => valid_boundaries,
                 SemTerminator::Goto(edge) => suffixes.get(&edge.target) == Some(&0),
                 SemTerminator::RtCall { family, normal, .. } if family.is_slot_refill() => {
                     suffixes.get(&normal.target) == Some(&0)
@@ -1093,6 +1110,10 @@ struct Flow<'a> {
     state_places: BTreeMap<crate::PlaceId, u32>,
     actor: Option<&'a crate::SemActor>,
     actor_inputs: Option<&'a [u32]>,
+    /// This body, when other bodies of its actor call it.
+    private_body: Option<crate::CallableId>,
+    /// The actor, when this body is its crash hook.
+    crash_hook_of: Option<&'a crate::SemActor>,
     actor_receiver: Option<ValueId>,
     /// Captures of a body that borrows its environment. A mutation may take
     /// one and re-initializes it with `StoreInit`; the environment keeps the
@@ -1117,7 +1138,7 @@ impl<'a> Flow<'a> {
         projections: &'a crate::PlacePlan,
         facts: &crate::ownership::TypeFactTable,
         shapes: &[crate::SemAggregateShape],
-        cleanup_suffixes: BTreeMap<BlockId, usize>,
+        cleanup: Cleanup,
         (fault_releases, fault_release_places): (BTreeSet<crate::OpId>, BTreeSet<crate::PlaceId>),
     ) -> Self {
         let mut values = BTreeSet::new();
@@ -1143,7 +1164,7 @@ impl<'a> Flow<'a> {
         let mut linear_values = BTreeSet::new();
         let mut record = |value, own, ty: &hew_types::ResolvedTy| {
             if facts
-                .get(&hew_types::TypeInstanceKey(ty.clone()))
+                .get(ty)
                 .is_some_and(|row| row.class == hew_types::ValueClass::Linear)
             {
                 linear_values.insert(value);
@@ -1305,7 +1326,7 @@ impl<'a> Flow<'a> {
             .iter()
             .filter(|place| {
                 facts
-                    .get(&hew_types::TypeInstanceKey(place.ty.clone()))
+                    .get(&place.ty)
                     .is_some_and(|row| row.class == hew_types::ValueClass::Linear)
             })
             .map(|place| place.id)
@@ -1368,7 +1389,7 @@ impl<'a> Flow<'a> {
             .map(|place| place.id)
             .collect();
         Self {
-            defers: crate::defer::plan(function).unwrap_or_default(),
+            defers: cleanup.defers,
             fault_releases,
             fault_release_places,
             terminal_receiver: function.terminal_receiver,
@@ -1378,7 +1399,7 @@ impl<'a> Flow<'a> {
                     .find(|shape| shape.aggregate_ty == receiver.ty)?;
                 let field = shape.fields.iter().position(|field| {
                     facts
-                        .get(&hew_types::TypeInstanceKey(field.ty.clone()))
+                        .get(&field.ty)
                         .is_some_and(|row| row.class == hew_types::ValueClass::Linear)
                 })?;
                 Some((
@@ -1419,7 +1440,7 @@ impl<'a> Flow<'a> {
             local_release_places,
             linear_places,
             linear_values,
-            cleanup_suffixes,
+            cleanup_suffixes: cleanup.suffixes,
             places_by_owner: places.iter().enumerate().fold(
                 BTreeMap::<OwnerRoot, Vec<usize>>::new(),
                 |mut grouped, (index, (_, owner))| {
@@ -1434,6 +1455,10 @@ impl<'a> Flow<'a> {
             actor_inputs: actor
                 .and_then(|actor| actor.method_fields.get(&function.callable))
                 .map(Vec::as_slice),
+            crash_hook_of: actor.filter(|actor| actor.crash == Some(function.callable)),
+            private_body: actor
+                .filter(|actor| actor.methods.contains(&function.callable))
+                .map(|_| function.callable),
             actor_receiver: actor
                 .and_then(|_| function.params.first())
                 .map(|param| param.value),
@@ -1451,9 +1476,21 @@ impl<'a> Flow<'a> {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Whether the crash hook `place` is read in may start with it empty.
+    fn emptied_before_crash(&self, place: crate::PlaceId) -> bool {
+        self.crash_hook_of.is_some_and(|actor| {
+            self.state_places
+                .get(&place)
+                .is_some_and(|field| actor.emptied_before_crash.contains(field))
+        })
+    }
+
     /// The caller keeps unrelated actor fields. Neither a read nor an initial
     /// store may assume their contents inside a private helper.
     fn actor_entry_state(&self, place: crate::PlaceId) -> u8 {
+        if self.emptied_before_crash(place) {
+            return LIVE | DEAD;
+        }
         if self.actor_inputs.is_some_and(|inputs| {
             self.state_places
                 .get(&place)
@@ -1463,6 +1500,14 @@ impl<'a> Flow<'a> {
         } else {
             LIVE
         }
+    }
+
+    /// Whether `body`, one of this actor's, may leave `field` empty when it
+    /// fails.
+    fn may_empty(&self, body: crate::CallableId, field: u32) -> bool {
+        self.actor
+            .and_then(|actor| actor.emptied_on_failure.get(&body))
+            .is_some_and(|fields| fields.binary_search(&field).is_ok())
     }
 
     fn access(
@@ -1759,7 +1804,11 @@ impl<'a> Flow<'a> {
                 (root, self.projections.leaves(root).unwrap_or_default())
             }
             PlaceBase::Place(place) => {
-                let projection = self.projections.projection(place)?;
+                let Some(projection) = self.projections.projection(place) else {
+                    // An actor field or a capture is a cell of its own.
+                    let index = *self.place_indices.get(&place)?;
+                    return Some(vec![DebugCell::Leaf(index)]);
+                };
                 (projection.root, projection.leaves.as_slice())
             }
         };
@@ -2042,6 +2091,14 @@ impl<'a> Flow<'a> {
                 if let CallUnwind::Cleanup(edge) = unwind {
                     state.fault = LIVE;
                     mark_trap(&mut state);
+                    if let SemTerminator::Call { callee, .. } = &block.terminator {
+                        for (place, field) in &self.state_places {
+                            if self.may_empty(*callee, *field) {
+                                let index = self.place_indices[place];
+                                state.places.set(index, state.places[index] | DEAD);
+                            }
+                        }
+                    }
                     if let Some(handback) = handback {
                         self.define(id, handback, &mut state, emit);
                     }
@@ -2220,6 +2277,51 @@ impl<'a> Flow<'a> {
         }
     }
 
+    /// A seat a body took is re-published before the body returns: the next
+    /// dispatch reads the field. An unwinding body may leave one empty, because
+    /// nothing but releases runs on a failure edge and a call that consumed the
+    /// receiver has nothing to hand back. The take leaves the carrier empty and
+    /// the actor's release reads it that way, so the field is still released
+    /// exactly once. A private body's caller may recover, so it must be told.
+    fn require_state_at_exit(
+        &self,
+        id: BlockId,
+        terminator: &SemTerminator,
+        state: &State,
+        emit: &mut impl FnMut(Violation),
+    ) {
+        let returns = matches!(terminator, SemTerminator::Return { .. });
+        for (place, field) in &self.state_places {
+            // No message follows a crash hook, so it need not refill a field.
+            if self.deferred_places.contains(place) || self.emptied_before_crash(*place) {
+                continue;
+            }
+            let required = self.actor_entry_state(*place);
+            if returns {
+                self.require_place_contents(
+                    id,
+                    *place,
+                    state,
+                    required,
+                    "actor state field is not re-published at this exit",
+                    emit,
+                );
+            } else if self
+                .private_body
+                .is_some_and(|body| required == LIVE && !self.may_empty(body, *field))
+            {
+                self.require_place_contents(
+                    id,
+                    *place,
+                    state,
+                    LIVE,
+                    "caller is not told this state field may be empty after a failure",
+                    emit,
+                );
+            }
+        }
+    }
+
     fn exit(
         &self,
         id: BlockId,
@@ -2289,28 +2391,7 @@ impl<'a> Flow<'a> {
             for place in &self.deferred_places {
                 self.require_place_contents(id, *place, state, required, reason, emit);
             }
-            // A seat a body took is re-published before the body returns: the
-            // next dispatch reads the field. An unwinding body may leave one
-            // empty, because nothing but releases runs on a failure edge and
-            // a call that consumed the receiver has nothing to hand back. The
-            // take leaves the carrier empty and the actor's release reads it
-            // that way, so the field is still released exactly once.
-            if matches!(terminator, SemTerminator::Return { .. }) {
-                for place in self
-                    .state_places
-                    .keys()
-                    .filter(|p| !self.deferred_places.contains(p))
-                {
-                    self.require_place_contents(
-                        id,
-                        *place,
-                        state,
-                        self.actor_entry_state(*place),
-                        "actor state field is not re-published at this exit",
-                        emit,
-                    );
-                }
-            }
+            self.require_state_at_exit(id, terminator, state, emit);
             for place in &self.borrowed_captures {
                 self.require_place_contents(
                     id,
@@ -3465,7 +3546,7 @@ mod tests {
             .unwrap(),
             &crate::ownership::TypeFactTable::new(),
             &[],
-            super::cleanup_suffixes(function),
+            super::Cleanup::new(function, crate::defer::plan(function)),
             &std::collections::BTreeMap::new(),
             &|_, _| false,
         )
@@ -3612,7 +3693,7 @@ mod tests {
             &plan,
             facts.rows(),
             &[],
-            super::cleanup_suffixes(&body),
+            super::Cleanup::new(&body, crate::defer::plan(&body)),
             &std::collections::BTreeMap::new(),
             &|_, _| false,
         );
@@ -3874,7 +3955,7 @@ mod tests {
             &plan,
             &rows,
             &[],
-            super::cleanup_suffixes(&f),
+            super::Cleanup::new(&f, crate::defer::plan(&f)),
             &std::collections::BTreeMap::new(),
             release_may_fault,
         )

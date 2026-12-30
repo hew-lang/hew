@@ -1078,7 +1078,6 @@ impl ModuleRegistry {
                 else {
                     continue;
                 };
-                let info = Arc::new(info);
                 self.cache.modules.insert(cache_key, info.clone());
                 info
             };
@@ -1386,7 +1385,7 @@ impl ModuleRegistry {
             .or_insert_with(|| {
                 Arc::new(ModuleInfo {
                     source_path: None,
-                    source_items: Vec::new(),
+                    source_items: std::sync::Arc::default(),
                     functions: Vec::new(),
                     clean_names: Vec::new(),
                     handle_types: Vec::new(),
@@ -2280,7 +2279,7 @@ mod tests {
         fn module_info(method: &str, c_symbol: &str) -> Arc<ModuleInfo> {
             Arc::new(ModuleInfo {
                 source_path: None,
-                source_items: Vec::new(),
+                source_items: std::sync::Arc::default(),
                 functions: Vec::new(),
                 clean_names: vec![(method.to_string(), c_symbol.to_string())],
                 handle_types: Vec::new(),
@@ -2372,7 +2371,7 @@ mod tests {
             assert!(parsed.errors.is_empty());
             Arc::new(ModuleInfo {
                 source_path: None,
-                source_items: parsed.program.items,
+                source_items: parsed.program.items.into(),
                 functions: Vec::new(),
                 clean_names: Vec::new(),
                 handle_types: vec!["regex.Pattern".to_string()],

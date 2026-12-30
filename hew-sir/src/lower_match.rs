@@ -190,9 +190,7 @@ impl Builder<'_, '_> {
     ) -> Result<ValueId, SirLoweringError> {
         self.lower_match_control(whole, scrutinee_expr, source_arms)?
             .ok_or_else(|| {
-                SirLoweringError::from(
-                    "divergent or unit match cannot produce an SSA value".to_string(),
-                )
+                SirLoweringError::from("divergent match cannot produce an SSA value".to_string())
             })
     }
 

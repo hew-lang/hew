@@ -182,7 +182,7 @@ fn directory_peer_declarations_publish_under_the_assembling_module() {
     graph
         .add_module(Module {
             id: package.clone(),
-            items: parsed.program.items,
+            items: parsed.program.items.into(),
             imports: Vec::new(),
             source_paths: vec![primary, peer.clone()],
             doc: None,
@@ -191,7 +191,7 @@ fn directory_peer_declarations_publish_under_the_assembling_module() {
     graph
         .add_module(Module {
             id: root.clone(),
-            items: Vec::new(),
+            items: Vec::new().into(),
             imports: Vec::new(),
             source_paths: Vec::new(),
             doc: None,

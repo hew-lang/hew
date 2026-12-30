@@ -1098,12 +1098,42 @@ pub unsafe extern "C-unwind" fn hew_rc_drop_walk(value: *mut u8) {
             release_pin(header.cast());
             return;
         }
-        crate::release_walker::release_deferred(ReleaseItem::Shared { value, layout });
+        crate::release_walker::release_deferred_or(
+            || ReleaseItem::Shared { value, layout },
+            // SAFETY: the reserved pin retains the header through the release.
+            |settle| release_payload(value, layout, settle),
+        );
+    }
+}
+
+/// Release what is left of a cell after its final strong release, in the
+/// order [`expand_payload`] queues it: its payload, then once `settle` has
+/// finished what the payload's release queued, its backing and the header pin.
+/// # Safety
+/// The caller holds the pin that [`release_strong`] reserved for `value`.
+unsafe fn release_payload(value: *mut u8, layout: HewValueLayout, settle: &dyn Fn()) {
+    // SAFETY: the reserved pin retains the header; the payload is initialized
+    // and owned by this release, and its descriptor was checked at publication.
+    unsafe {
+        let header = header_from_data(value);
+        crate::release_walker::release_value(value.cast(), layout);
+        settle();
+        if (*header).membership_live {
+            crate::release_walker::release_backing(
+                value.cast(),
+                crate::owned_value_budget::visit::slot_bytes(&layout)
+                    .expect("published Rc payload descriptor"),
+                finish_managed_membership,
+            );
+        } else {
+            finish_managed_membership(value.cast());
+        }
+        release_pin(header.cast());
     }
 }
 
 /// Queue what is left of a cell after its final strong release: its payload,
-/// its backing, then the header pin.
+/// its backing, then the header pin, as [`release_payload`] releases it.
 /// # Safety
 /// The caller holds the pin that [`release_strong`] reserved for `value`.
 pub(crate) unsafe fn expand_payload(

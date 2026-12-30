@@ -760,7 +760,7 @@ fn private_supervisor_in_directory_module_uses_peer_file_import_before_function_
     graph
         .add_module(Module {
             id: workers_id.clone(),
-            items: workers.program.items,
+            items: workers.program.items.into(),
             imports: vec![],
             source_paths: vec![workers_path],
             doc: None,
@@ -769,7 +769,7 @@ fn private_supervisor_in_directory_module_uses_peer_file_import_before_function_
     graph
         .add_module(Module {
             id: consumer_id.clone(),
-            items: consumer_items,
+            items: consumer_items.into(),
             imports: vec![hew_parser::module::ModuleImport {
                 target: workers_id.clone(),
                 spec: Some(ImportSpec::Names(vec![ImportName {
@@ -785,7 +785,7 @@ fn private_supervisor_in_directory_module_uses_peer_file_import_before_function_
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec!["main.hew".into()],
             doc: None,
@@ -832,7 +832,7 @@ fn supervisor_rejects_unimported_bare_child_when_root_has_same_named_actor() {
     graph
         .add_module(Module {
             id: sup_id.clone(),
-            items: sup_mod.program.items,
+            items: sup_mod.program.items.into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -841,7 +841,7 @@ fn supervisor_rejects_unimported_bare_child_when_root_has_same_named_actor() {
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: root.program.items,
+            items: root.program.items.into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -890,7 +890,7 @@ fn supervisor_rejects_private_child_actor_across_module_boundary() {
     graph
         .add_module(Module {
             id: secret_id.clone(),
-            items: secret_mod.program.items,
+            items: secret_mod.program.items.into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -899,7 +899,7 @@ fn supervisor_rejects_private_child_actor_across_module_boundary() {
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: root.program.items.clone(),
+            items: root.program.items.clone().into(),
             imports: vec![hew_parser::module::ModuleImport {
                 target: secret_id.clone(),
                 spec: None,
@@ -1167,7 +1167,7 @@ fn supervisor_cross_module_cycle_rejected_by_declaration_identity() {
     graph
         .add_module(Module {
             id: a_id.clone(),
-            items: mod_a.program.items,
+            items: mod_a.program.items.into(),
             imports: vec![hew_parser::module::ModuleImport {
                 target: b_id.clone(),
                 spec: None,
@@ -1180,7 +1180,7 @@ fn supervisor_cross_module_cycle_rejected_by_declaration_identity() {
     graph
         .add_module(Module {
             id: b_id.clone(),
-            items: mod_b.program.items,
+            items: mod_b.program.items.into(),
             imports: vec![hew_parser::module::ModuleImport {
                 target: a_id.clone(),
                 spec: None,
@@ -1193,7 +1193,7 @@ fn supervisor_cross_module_cycle_rejected_by_declaration_identity() {
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: root.program.items.clone(),
+            items: root.program.items.clone().into(),
             imports: vec![hew_parser::module::ModuleImport {
                 target: a_id.clone(),
                 spec: None,

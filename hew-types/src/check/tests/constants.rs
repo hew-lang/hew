@@ -202,7 +202,7 @@ fn const_cross_module_dependency_and_adaptation() {
     let dep_path = ModulePath::new(["dep"]);
     mg.add_module(Module {
         id: dep_path.clone(),
-        items: dep_parsed.program.items,
+        items: dep_parsed.program.items.into(),
         imports: Vec::new(),
         source_paths: Vec::new(),
         doc: None,
@@ -210,7 +210,7 @@ fn const_cross_module_dependency_and_adaptation() {
     .expect("add dep module");
     mg.add_module(Module {
         id: ModulePath::root(),
-        items: Vec::new(),
+        items: Vec::new().into(),
         imports: vec![hew_parser::module::ModuleImport {
             target: dep_path.clone(),
             spec: None,

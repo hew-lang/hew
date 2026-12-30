@@ -52,45 +52,53 @@ const RECEIVER_MODULE_SPECS: [ReceiverModuleSpec; 4] = [
     },
 ];
 
+#[derive(Debug)]
 struct CachedFailureItems {
     all: Vec<Spanned<Item>>,
     without_functions: Vec<Spanned<Item>>,
 }
 
-/// Embedded stdlib parses are immutable; cache them process-wide so repeated
-/// checker constructions do not re-parse thousands of lines of stdlib source.
-fn cached_embedded_builtin_program() -> std::sync::Arc<Program> {
-    static PROGRAM: std::sync::OnceLock<std::sync::Arc<Program>> = std::sync::OnceLock::new();
-    std::sync::Arc::clone(PROGRAM.get_or_init(|| {
-        let parsed = hew_parser::parse(include_str!("../../../../std/builtins.hew"));
-        assert!(parsed.errors.is_empty(), "embedded builtins must parse");
-        let normalized = super::super::machine_normalize::normalize(&parsed.program)
-            .expect("embedded builtin defaults must normalize");
-        std::sync::Arc::new(
-            normalized.map_or(parsed.program, |normalized| normalized.program.clone()),
-        )
-    }))
+/// Compiler-provided fallback declarations, independent of the caller's
+/// program and used only where no graph module supplies the declaration.
+#[derive(Debug, Default)]
+pub struct EmbeddedPrelude {
+    builtins: std::sync::OnceLock<std::sync::Arc<Vec<Spanned<Item>>>>,
+    receivers:
+        [std::sync::OnceLock<Option<CachedStdlibReceiverModule>>; RECEIVER_MODULE_SPECS.len()],
+    monitor: std::sync::OnceLock<Option<Vec<Spanned<Item>>>>,
+    failure: std::sync::OnceLock<Option<CachedFailureItems>>,
+    pub(super) regex: std::sync::OnceLock<Option<Vec<Spanned<Item>>>>,
 }
 
-fn cached_embedded_receiver_modules() -> &'static [Option<CachedStdlibReceiverModule>] {
-    static MODULES: std::sync::OnceLock<
-        [Option<CachedStdlibReceiverModule>; RECEIVER_MODULE_SPECS.len()],
-    > = std::sync::OnceLock::new();
-    MODULES.get_or_init(|| {
-        RECEIVER_MODULE_SPECS.map(|spec| {
-            CachedStdlibReceiverModule::parse(
-                spec.module_short,
-                spec.embedded_source,
-                spec.receiver_names,
-                spec.extra_type_names,
-            )
-        })
-    })
-}
+impl EmbeddedPrelude {
+    fn builtin_items(&self) -> std::sync::Arc<Vec<Spanned<Item>>> {
+        std::sync::Arc::clone(self.builtins.get_or_init(|| {
+            let parsed = hew_parser::parse(include_str!("../../../../std/builtins.hew"));
+            assert!(parsed.errors.is_empty(), "embedded builtins must parse");
+            let normalized = super::super::machine_normalize::normalize(&parsed.program)
+                .expect("embedded builtin defaults must normalize");
+            std::sync::Arc::new(normalized.map_or(parsed.program.items, |normalized| {
+                normalized.program.items.clone()
+            }))
+        }))
+    }
 
-fn cached_monitor_ref_items() -> Option<&'static [Spanned<Item>]> {
-    static ITEMS: std::sync::OnceLock<Option<Vec<Spanned<Item>>>> = std::sync::OnceLock::new();
-    ITEMS
+    fn receiver(&self, index: usize) -> Option<&CachedStdlibReceiverModule> {
+        self.receivers[index]
+            .get_or_init(|| {
+                let spec = &RECEIVER_MODULE_SPECS[index];
+                CachedStdlibReceiverModule::parse(
+                    spec.module_short,
+                    spec.embedded_source,
+                    spec.receiver_names,
+                    spec.extra_type_names,
+                )
+            })
+            .as_ref()
+    }
+
+    fn monitor_items(&self) -> Option<&[Spanned<Item>]> {
+        self.monitor
         .get_or_init(|| {
             let parsed = hew_parser::parse(MONITOR_REF_HEW);
             debug_assert!(
@@ -115,40 +123,51 @@ fn cached_monitor_ref_items() -> Option<&'static [Spanned<Item>]> {
             })
         })
         .as_deref()
-}
+    }
 
-fn cached_failure_items() -> Option<&'static CachedFailureItems> {
-    static ITEMS: std::sync::OnceLock<Option<CachedFailureItems>> = std::sync::OnceLock::new();
-    ITEMS
-        .get_or_init(|| {
-            let parsed = hew_parser::parse(FAILURE_HEW);
-            debug_assert!(
-                parsed.errors.is_empty(),
-                "std/failure.hew failed to parse: {:?}",
-                parsed.errors
-            );
-            parsed.errors.is_empty().then(|| {
-                let all = parsed.program.items;
-                let without_functions = all
-                    .iter()
-                    .filter(|(item, _)| !matches!(item, Item::Function(_)))
-                    .cloned()
-                    .collect();
-                CachedFailureItems {
-                    all,
-                    without_functions,
-                }
+    /// The same declarations the checker uses when the graph omits std.failure.
+    #[must_use]
+    pub fn failure_items(&self) -> Option<&[Spanned<Item>]> {
+        self.failure().map(|items| items.all.as_slice())
+    }
+
+    fn failure(&self) -> Option<&CachedFailureItems> {
+        self.failure
+            .get_or_init(|| {
+                let parsed = hew_parser::parse(FAILURE_HEW);
+                debug_assert!(
+                    parsed.errors.is_empty(),
+                    "std/failure.hew failed to parse: {:?}",
+                    parsed.errors
+                );
+                parsed.errors.is_empty().then(|| {
+                    let all = parsed.program.items;
+                    let without_functions = all
+                        .iter()
+                        .filter(|(item, _)| !matches!(item, Item::Function(_)))
+                        .cloned()
+                        .collect();
+                    CachedFailureItems {
+                        all,
+                        without_functions,
+                    }
+                })
             })
-        })
-        .as_ref()
+            .as_ref()
+    }
 }
 
 impl Checker {
+    /// Share the caller's fallback parses across checker instances.
+    pub fn set_embedded_prelude(&mut self, prelude: std::sync::Arc<EmbeddedPrelude>) {
+        self.embedded_prelude = prelude;
+    }
+
     /// Prefer the resolver-selected canonical source over compiler-embedded
     /// text. Whitespace changes must not create a second set of declaration
     /// occurrences under the same builtin or stdlib receiver owner.
-    pub(in crate::check) fn select_builtin_program(&mut self, program: &Program) {
-        self.selected_builtin_program = program.module_graph.as_ref().and_then(|graph| {
+    pub(in crate::check) fn select_builtin_items(&mut self, program: &Program) {
+        self.selected_builtin_items = program.module_graph.as_ref().and_then(|graph| {
             let module = graph
                 .modules
                 .get(&hew_parser::module::ModulePath::new(["std", "builtins"]))?;
@@ -156,14 +175,7 @@ impl Checker {
                 .source_paths
                 .iter()
                 .any(|source| self.module_registry.is_std_source(source, "std.builtins"));
-            canonical.then(|| {
-                std::sync::Arc::new(Program {
-                    items: module.items.clone(),
-                    module_doc: module.doc.clone(),
-                    module_graph: None,
-                    expansions: program.expansions.clone(),
-                })
-            })
+            canonical.then(|| std::sync::Arc::clone(&module.items))
         });
         self.selected_receiver_modules.clear();
         if let Some(graph) = program.module_graph.as_ref() {
@@ -184,7 +196,7 @@ impl Checker {
                     continue;
                 }
                 let selected = CachedStdlibReceiverModule::from_items(
-                    &module.items,
+                    std::sync::Arc::clone(&module.items),
                     spec.receiver_names,
                     spec.extra_type_names,
                 );
@@ -196,10 +208,10 @@ impl Checker {
 
     /// Materialize the fallback only when no canonical graph source was
     /// selected. Standalone registration helpers also enter through here.
-    pub(in crate::check) fn builtin_program(&mut self) -> std::sync::Arc<Program> {
+    pub(in crate::check) fn builtin_items(&mut self) -> std::sync::Arc<Vec<Spanned<Item>>> {
         std::sync::Arc::clone(
-            self.selected_builtin_program
-                .get_or_insert_with(cached_embedded_builtin_program),
+            self.selected_builtin_items
+                .get_or_insert_with(|| self.embedded_prelude.builtin_items()),
         )
     }
 
@@ -212,14 +224,14 @@ impl Checker {
         if !self.owns_embedded_builtin_bodies(program) {
             return;
         }
-        let builtin_program = self.builtin_program();
+        let builtin_items = self.builtin_items();
         let saved_module = self.current_module.replace("std.builtins".to_string());
         let embedded_index = self.allocate_embedded_file_index("std.builtins");
         let saved_index = std::mem::replace(&mut self.current_module_idx, embedded_index);
         let saved_ordinal = self.current_item_ordinal;
         let saved_source = self.current_item_source.take();
         let saved_stdlib = std::mem::replace(&mut self.is_stdlib_source, true);
-        for (ordinal, (item, span)) in builtin_program.items.iter().enumerate() {
+        for (ordinal, (item, span)) in builtin_items.iter().enumerate() {
             self.current_item_ordinal = ordinal;
             if matches!(item, Item::Function(_)) {
                 self.collect_function_item(item, span);
@@ -491,14 +503,14 @@ impl Checker {
         }
         // Source declarations document these compiler-owned callables; an
         // imported declaration must not turn a documentation stub into a body.
-        let source = self.builtin_program();
+        let source = self.builtin_items();
         let trusted_module = self.defs.module_for_path("std.builtins").filter(|module| {
             self.defs
                 .module_source(*module)
                 .is_none_or(|path| self.module_registry.is_std_source(path, "std.builtins"))
         });
         if let Some(module) = trusted_module {
-            for (item, _) in &source.items {
+            for (item, _) in source.iter() {
                 if let Item::Function(function) = item {
                     if let Some(declaration) = self.fn_in_module(module, function.name) {
                         self.document_builtin_callable(declaration);
@@ -542,7 +554,7 @@ impl Checker {
     /// `(canonical_key, "Display") → { "fmt" → FnSig }` entry in
     /// `primitive_trait_impls`.
     pub(super) fn mint_builtins_hew_declarations(&mut self) -> (crate::ModuleId, u32) {
-        let builtin_program = self.builtin_program();
+        let builtin_items = self.builtin_items();
         let builtins_module = self.defs.mint_module("std.builtins", &[]);
         let builtin_index = self
             .defs
@@ -556,7 +568,7 @@ impl Checker {
             );
         }
         let saved_index = std::mem::replace(&mut self.current_module_idx, builtin_index);
-        for (item_ordinal, (item, span)) in builtin_program.items.iter().enumerate() {
+        for (item_ordinal, (item, span)) in builtin_items.iter().enumerate() {
             self.mint_item_declaration_identities(
                 Some(builtins_module),
                 Some(builtins_module),
@@ -573,10 +585,10 @@ impl Checker {
     }
 
     pub(super) fn register_builtins_hew_impls(&mut self) {
-        let builtin_program = self.builtin_program();
+        let builtin_items = self.builtin_items();
         let (builtins_module, builtin_index) = self.mint_builtins_hew_declarations();
         let saved_index = std::mem::replace(&mut self.current_module_idx, builtin_index);
-        for (item, span) in &builtin_program.items {
+        for (item, span) in builtin_items.iter() {
             if let Item::Import(decl) = item {
                 self.bind_import_in_scope(builtins_module, decl, span);
             }
@@ -588,14 +600,14 @@ impl Checker {
         self.declare_minted_items_in_scope(&[builtins_module], builtins_module);
         self.bind_builtins_prelude_in_scope();
         let saved_module = self.current_module.replace("std.builtins".to_string());
-        for (item, span) in &builtin_program.items {
+        for (item, span) in builtin_items.iter() {
             if let Item::Trait(tr) = item {
                 if tr.visibility.is_pub() {
                     self.pre_register_builtin_trait_shell(tr, span);
                 }
             }
         }
-        for (item, span) in &builtin_program.items {
+        for (item, span) in builtin_items.iter() {
             match item {
                 Item::Trait(tr) if tr.visibility.is_pub() => {
                     self.complete_builtin_trait(tr, span);
@@ -639,24 +651,24 @@ impl Checker {
         // (i8/i16/i32/i64/u8/u16/u32/u64/bool/char) round-trip through
         // `Ty::from_name` → `canonical_lowering_name`, so each lands as a
         // `(canonical_key, "Display") → { "fmt" → FnSig }` entry.
-        self.register_embedded_builtin_externs(&builtin_program);
-        let impl_items: Vec<Spanned<Item>> = builtin_program
-            .items
+        self.register_embedded_builtin_externs(&builtin_items);
+        let impl_items: Vec<_> = builtin_items
             .iter()
             .filter(|(item, _)| matches!(item, Item::Impl(_)))
-            .cloned()
+            .enumerate()
             .collect();
         if impl_items.is_empty() {
             self.current_module_idx = saved_index;
             return;
         }
-        self.register_stdlib_hew_items(
+        self.register_stdlib_hew_item_bodies_with_ordinals(
             "builtins",
             "std.builtins",
             &impl_items,
             StdlibBarePublication::Prelude,
         );
         self.current_module_idx = saved_index;
+        let embedded = std::sync::Arc::clone(&self.embedded_prelude);
         for (index, spec) in RECEIVER_MODULE_SPECS.iter().enumerate() {
             if let Some(selected) = self
                 .selected_receiver_modules
@@ -668,7 +680,7 @@ impl Checker {
                     &selected,
                     spec.extra_type_names,
                 );
-            } else if let Some(parsed) = cached_embedded_receiver_modules()[index].as_ref() {
+            } else if let Some(parsed) = embedded.receiver(index) {
                 self.register_compiled_stdlib_receiver_impls(
                     spec.module_short,
                     parsed,
@@ -678,7 +690,7 @@ impl Checker {
         }
     }
 
-    pub(super) fn register_embedded_builtin_externs(&mut self, program: &hew_parser::ast::Program) {
+    pub(super) fn register_embedded_builtin_externs(&mut self, items: &[Spanned<Item>]) {
         // Embedded resource owners use the same source extern declarations
         // and lifecycle contracts as imported modules. Their definitions do
         // not have a module-graph collection pass to register these later.
@@ -686,14 +698,14 @@ impl Checker {
         let saved_origin = self
             .registration_origin_module
             .replace("std.builtins".to_string());
-        for (item, span) in &program.items {
+        for (item, span) in items {
             if let Item::ExternBlock(block) = item {
                 self.register_extern_block(block, span);
             }
         }
         self.current_module = saved_module;
         self.registration_origin_module = saved_origin;
-        for (item, _) in &program.items {
+        for (item, _) in items {
             if let Item::ExternBlock(block) = item {
                 for function in &block.functions {
                     let canonical = format!("std.builtins.{}", function.name);
@@ -763,7 +775,8 @@ impl Checker {
         }
         self.registered_stdlib_hew_sources
             .insert(identity.to_string());
-        if let Some(items) = cached_monitor_ref_items() {
+        let embedded = std::sync::Arc::clone(&self.embedded_prelude);
+        if let Some(items) = embedded.monitor_items() {
             self.register_stdlib_hew_items(
                 "link_monitor",
                 "std.link_monitor",
@@ -801,7 +814,8 @@ impl Checker {
         }
         self.registered_stdlib_hew_sources
             .insert(identity.to_string());
-        if let Some(cached) = cached_failure_items() {
+        let embedded = std::sync::Arc::clone(&self.embedded_prelude);
+        if let Some(cached) = embedded.failure() {
             // With a module graph, the real source walk owns function bodies
             // and signatures. Registering them here as well would duplicate
             // the same declaration; the embedded-only path still needs them.

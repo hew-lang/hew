@@ -1,0 +1,78 @@
+#[resource]
+type Res {
+    n: i64;
+}
+
+impl Res {
+    fn close(consume self) {
+        println(f"close {self.n}");
+    }
+}
+
+fn eat(consume r: Res) {
+    println(f"eat {r.n}");
+}
+
+actor Keeper {
+    var r: Res = Res { n: 1 };
+
+    receive fn swap(k: i64) -> i64 {
+        eat(self.r);
+        if k > 0 {
+            self.r = Res { n: k };
+            return k;
+        } else {
+            panic("no value to keep");
+        }
+    }
+
+    receive fn choose(k: i64) -> i64 {
+        refill(k)
+    }
+
+    fn refill(k: i64) -> i64 {
+        eat(self.r);
+        match k {
+            0 => {
+                self.r = Res { n: 10 };
+                return 0;
+            }
+            1 => {
+                self.r = Res { n: 11 };
+                return 1;
+            }
+            _ => {
+                panic("neither");
+            }
+        }
+    }
+
+    receive fn held() -> i64 {
+        self.r.n
+    }
+}
+
+fn main() {
+    let a = spawn Keeper;
+    println(a.swap(5).expect("swap"));
+    println(a.held().expect("held"));
+    println(a.choose(1).expect("choose"));
+    println(a.held().expect("held"));
+    stop(a);
+    stopped(a);
+    var r = Res { n: 20 };
+    let lambda = actor move |k: i64| -> i64 {
+        eat(r);
+        if k > 0 {
+            r = Res { n: k };
+            return k;
+        } else {
+            panic("no value to keep");
+        }
+    };
+    println(lambda(21).expect("lambda"));
+    println(lambda(22).expect("lambda"));
+    stop(lambda);
+    stopped(lambda);
+    println("end");
+}

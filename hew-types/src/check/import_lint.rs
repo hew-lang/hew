@@ -5,6 +5,17 @@
 use super::types::ReportableImport;
 use super::{Checker, Span, Symbol, TypeError, TypeErrorKind};
 use hew_lexer::Token;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Separator {
+    Open,
+    Close,
+    Comma,
+    Other,
+}
+
+pub(super) type SelectionToken = (Separator, Span);
 use hew_parser::diagnostic::{Applicability, DiagnosticFix};
 
 impl Checker {
@@ -52,25 +63,48 @@ impl Checker {
         text: &str,
         warnings: &mut Vec<TypeError>,
     ) -> bool {
-        let tokens: Vec<_> = hew_lexer::lex_fragment(text)
-            .into_iter()
-            .map(|(token, span)| (token, span.start..span.end))
-            .collect();
+        let scan = || -> Arc<[SelectionToken]> {
+            hew_lexer::lex_fragment(text)
+                .into_iter()
+                .map(|(token, span)| {
+                    let separator = match token {
+                        Token::LeftBrace => Separator::Open,
+                        Token::RightBrace => Separator::Close,
+                        Token::Comma => Separator::Comma,
+                        _ => Separator::Other,
+                    };
+                    (separator, span.start..span.end)
+                })
+                .collect()
+        };
+        let tokens = self
+            .lint_sources
+            .scans(import.source_module.as_deref())
+            .map_or_else(scan, |scans| {
+                Arc::clone(
+                    scans
+                        .selections
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .entry(import.span.clone())
+                        .or_insert_with(scan),
+                )
+            });
         let Some(open) = tokens
             .iter()
-            .position(|(token, _)| *token == Token::LeftBrace)
+            .position(|(token, _)| *token == Separator::Open)
         else {
             return false;
         };
         let Some(close) = tokens
             .iter()
-            .position(|(token, _)| *token == Token::RightBrace)
+            .position(|(token, _)| *token == Separator::Close)
         else {
             return false;
         };
         let mut unused = Vec::new();
         let mut kept = Vec::new();
-        for entry in tokens[open + 1..close].split(|(token, _)| *token == Token::Comma) {
+        for entry in tokens[open + 1..close].split(|(token, _)| *token == Separator::Comma) {
             let (Some((_, first)), Some((_, last))) = (entry.first(), entry.last()) else {
                 continue;
             };
@@ -155,12 +189,7 @@ impl ReportableImport {
 /// Keep each surviving entry with its original leading trivia and separator.
 /// Trivia containing comments belongs to the source even when both adjacent
 /// tokens disappear. Trailing commas follow the authored list's convention.
-fn retain_selection(
-    text: &str,
-    tokens: &[(Token<'_>, Span)],
-    range: &Span,
-    kept: &[Span],
-) -> String {
+fn retain_selection(text: &str, tokens: &[SelectionToken], range: &Span, kept: &[Span]) -> String {
     let mut result = String::new();
     let mut cursor = range.start;
     let mut keep = false;
@@ -169,7 +198,7 @@ fn retain_selection(
         .iter()
         .rev()
         .find(|(_, span)| span.end <= range.end)
-        .is_some_and(|(token, _)| *token == Token::Comma);
+        .is_some_and(|(token, _)| *token == Separator::Comma);
     for (token, span) in tokens {
         if span.start < range.start || span.end > range.end {
             continue;
@@ -181,7 +210,7 @@ fn retain_selection(
             keep = true;
             entries.next();
         }
-        let comma = *token == Token::Comma;
+        let comma = *token == Separator::Comma;
         let emit = keep && (!comma || entries.peek().is_some() || trailing);
         let gap = &text[cursor..span.start];
         // A new first entry inherits the spacing beside the opening brace.

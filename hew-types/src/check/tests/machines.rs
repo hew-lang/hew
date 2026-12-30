@@ -371,7 +371,7 @@ fn normalize_walks_a_shared_import_dag_once() {
     let root_id = ModulePath::root();
     let root_module = Module {
         id: root_id.clone(),
-        items: root_items.clone(),
+        items: root_items.clone().into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,

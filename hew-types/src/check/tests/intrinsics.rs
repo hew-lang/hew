@@ -559,7 +559,7 @@ fn utf8_module_with_another_floors_source_path_is_rejected() {
     graph
         .add_module(Module {
             id: utf8.clone(),
-            items: parsed.program.items,
+            items: parsed.program.items.into(),
             imports: vec![],
             doc: None,
             source_paths: vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -1632,9 +1632,39 @@ fn debug_config_keeps_a_runnable_program_for_an_editor() {
     );
     let config: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("JSON configuration");
+    let program = config["program"].as_str().expect("program path");
     assert_eq!(config["type"], "cppdbg");
     assert_eq!(config["args"][0], "argument");
-    let program = config["program"].as_str().expect("program path");
+    let setup: Vec<_> = config["setupCommands"]
+        .as_array()
+        .expect("setup commands")
+        .iter()
+        .map(|command| command["text"].as_str().expect("a command"))
+        .collect();
+    let mut gdb = Command::new("gdb");
+    gdb.args(["-q", "-nx", "--interpreter=mi2"]);
+    let commands = format!(
+        "{}\n-file-exec-and-symbols {program}\n-break-list\n-gdb-exit\n",
+        setup.join("\n")
+    );
+    let output = hew_testutil::run_command_bounded_with_stdin(
+        &mut gdb,
+        "gdb with the editor's setup commands",
+        std::time::Duration::from_mins(5),
+        commands.as_bytes(),
+    )
+    .expect("run gdb");
+    let transcript = String::from_utf8_lossy(&output.stdout);
+    assert!(!transcript.contains("^error"), "{transcript}");
+    assert!(transcript.contains("Hew: hew-actors"), "{transcript}");
+    let breakpoints = transcript
+        .lines()
+        .find(|line| line.contains("BreakpointTable"))
+        .expect("a breakpoint list");
+    assert!(
+        breakpoints.contains("hew_fault_raise") && !breakpoints.contains("<PENDING>"),
+        "{breakpoints}"
+    );
     let run = Command::new(program)
         .output()
         .expect("launch retained executable");
@@ -1666,7 +1696,8 @@ fn hew_debug_attaches_and_stops_at_a_failure() {
 volatile int proceed = 0;
 __attribute__((noinline)) void hew_fault_raise(void) { __asm__ volatile(""); }
 int main(void) {
-    if (prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) != 0) return 2;
+    /* Fails on a kernel without Yama, where attaching needs no permission. */
+    prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY);
     puts("ready"); fflush(stdout);
     while (!proceed) sched_yield();
     hew_fault_raise();
@@ -1908,8 +1939,12 @@ fn hew_debug_resolves_qualified_breakpoints_in_the_loaded_program() {
     .unwrap();
     let text = support::describe_output(&output);
     assert!(output.status.success(), "{text}");
-    assert!(text.contains("where = rates.hew:"), "{text}");
-    assert_eq!(text.matches("where = main.hew:").count(), 2, "{text}");
+    assert!(text.contains("rates.toll at rates.hew:"), "{text}");
+    assert_eq!(
+        text.matches("Desk.charge at main.hew:").count(),
+        2,
+        "{text}"
+    );
 }
 
 #[cfg(target_os = "macos")]

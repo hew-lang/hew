@@ -99,7 +99,7 @@ pub fn lower_program(
             }
         }
     }
-    let builtin_program = type_check_output.selected_builtin_program.as_deref();
+    let builtin_items = type_check_output.selected_builtin_items.as_deref();
     let embedded_builtin_index = span_indices
         .module_base(&hew_parser::module::ModulePath::new(["std", "builtins"]))
         .unwrap_or(u32::MAX);
@@ -121,8 +121,8 @@ pub fn lower_program(
             Item::Supervisor(decl) => Some(decl.name.to_string()),
             _ => None,
         }));
-    if let Some(builtins) = builtin_program {
-        for (item, _) in &builtins.items {
+    if let Some(builtins) = builtin_items {
+        for (item, _) in builtins {
             if let Item::TypeDecl(decl) = item {
                 let canonical = format!("std.builtins.{}", decl.name);
                 ctx.source_type_identities.insert(canonical.clone());
@@ -638,7 +638,7 @@ pub fn lower_program(
                     continue;
                 }
                 if let Some(module) = mg.modules.get(mod_id) {
-                    for (item, _) in &module.items {
+                    for (item, _) in module.items.iter() {
                         match item {
                             Item::Machine(md) => {
                                 for state in &md.states {
@@ -784,7 +784,7 @@ pub fn lower_program(
                 }
                 if let Some(module) = mg.modules.get(mod_id) {
                     let source_module = mod_id.dotted();
-                    for (item, _) in &module.items {
+                    for (item, _) in module.items.iter() {
                         match item {
                             Item::Machine(md) => {
                                 let event_type_name = format!("{}.Event", md.name);
@@ -1181,11 +1181,11 @@ pub fn lower_program(
     // source-body lowering without perturbing stable user `ItemId`s. Ordinary
     // trait impls use the same module-qualified symbols as imported impls;
     // receiver-specific cursor and duration impls retain their compiler owner.
-    if let Some(builtins) = builtin_program {
+    if let Some(builtins) = builtin_items {
         let saved_index = ctx.current_module_idx;
         let saved_ordinal = ctx.current_item_ordinal;
         let saved_module = ctx.current_module_name.replace("std.builtins".to_string());
-        for (ordinal, (item, span)) in builtins.items.iter().enumerate() {
+        for (ordinal, (item, span)) in builtins.iter().enumerate() {
             ctx.current_item_ordinal = ordinal;
             ctx.current_module_idx = builtin_item_index(ordinal);
             if let Item::Function(function) = item {
@@ -1283,19 +1283,14 @@ pub fn lower_program(
         .module_graph
         .as_ref()
         .is_none_or(|graph| !graph.modules.keys().any(|id| id.dotted() == "std.failure"))
-        .then(|| {
-            static EMBEDDED_FAILURE_PARSE: std::sync::LazyLock<hew_parser::ParseResult> =
-                std::sync::LazyLock::new(|| {
-                    hew_parser::parse(include_str!("../../../std/failure.hew"))
-                });
-            &EMBEDDED_FAILURE_PARSE.program
-        });
-    let prelude_sources = builtin_program
+        .then(|| type_check_output.embedded_prelude.failure_items())
+        .flatten();
+    let prelude_sources = builtin_items
         .into_iter()
-        .map(|program| ("std.builtins", program))
+        .map(|items| ("std.builtins", items.as_slice()))
         .chain(embedded_failure.map(|program| ("std.failure", program)));
     for (owner, prelude) in prelude_sources {
-        for (source, span) in prelude.items.iter().filter_map(|(item, span)| {
+        for (source, span) in prelude.iter().filter_map(|(item, span)| {
             if let Item::TypeDecl(decl) = item {
                 Some((decl, span))
             } else {
@@ -1841,7 +1836,7 @@ pub fn lower_program(
 
     // Builtin impls are lowered after source items so user item order is
     // unaffected.
-    if let Some(builtins) = builtin_program {
+    if let Some(builtins) = builtin_items {
         let item_start = items.len();
         let saved_module_idx = ctx.current_module_idx;
         let saved_ordinal = ctx.current_item_ordinal;
@@ -1860,7 +1855,7 @@ pub fn lower_program(
         let saved_none = ctx
             .machine_ctor_registry
             .insert("None".to_string(), ("Option".to_string(), 1));
-        for (ordinal, (item, span)) in builtins.items.iter().enumerate() {
+        for (ordinal, (item, span)) in builtins.iter().enumerate() {
             ctx.current_item_ordinal = ordinal;
             ctx.current_module_idx = builtin_item_index(ordinal);
             if let Item::Function(function) = item {

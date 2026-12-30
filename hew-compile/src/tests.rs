@@ -3,6 +3,7 @@ use std::io::Write;
 use std::path::Path;
 
 mod actors_and_check_program;
+mod checked_std;
 mod manifest_and_resolution;
 mod semantic_imports;
 mod source_analysis_batch;

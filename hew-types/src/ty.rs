@@ -6,8 +6,10 @@
 
 use crate::builtin_names::BuiltinNamedType;
 use crate::builtin_type::{lookup_builtin_type, BuiltinType};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -15,8 +17,38 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TypeVar(pub u32);
 
-/// Counter for generating fresh type variables.
+/// Counter for generating fresh type variables outside a [`TypeVarScope`].
 static NEXT_TYPE_VAR: AtomicU32 = AtomicU32::new(0);
+
+thread_local! {
+    /// The next variable of the scope this thread is in.
+    static SCOPED_TYPE_VAR: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// Numbers one compile's type variables from zero, whatever this process
+/// compiled before it or compiles beside it. No type that still holds a
+/// variable may enter or leave the scope.
+#[derive(Debug)]
+pub struct TypeVarScope {
+    previous: Option<u32>,
+    thread: PhantomData<*const ()>,
+}
+
+impl TypeVarScope {
+    #[must_use]
+    pub fn enter() -> Self {
+        Self {
+            previous: SCOPED_TYPE_VAR.replace(Some(0)),
+            thread: PhantomData,
+        }
+    }
+}
+
+impl Drop for TypeVarScope {
+    fn drop(&mut self) {
+        SCOPED_TYPE_VAR.set(self.previous);
+    }
+}
 
 fn builtin_named_type_from_builtin(builtin: Option<BuiltinType>) -> Option<BuiltinNamedType> {
     match builtin {
@@ -93,9 +125,14 @@ fn builtin_named_type_from_builtin(builtin: Option<BuiltinType>) -> Option<Built
 }
 
 impl TypeVar {
-    /// Create a fresh, globally unique type variable.
+    /// Create a type variable that is unique in this thread's
+    /// [`TypeVarScope`], or in the process outside one.
     #[must_use]
     pub fn fresh() -> Self {
+        if let Some(next) = SCOPED_TYPE_VAR.get() {
+            SCOPED_TYPE_VAR.set(Some(next + 1));
+            return Self(next);
+        }
         Self(NEXT_TYPE_VAR.fetch_add(1, Ordering::Relaxed))
     }
 

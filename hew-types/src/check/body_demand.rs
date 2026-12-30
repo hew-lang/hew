@@ -14,13 +14,22 @@ impl Checker {
     /// file. Editor buffers and prepared syntax have no disk authority.
     pub fn record_disk_source(&mut self, path: &std::path::Path, text: &str) {
         use crate::stdlib_authority::{IMPLICIT_PRELUDE_STD_SOURCES, SUBSTRATE_SOURCES};
-        if SUBSTRATE_SOURCES
-            .iter()
-            .any(|src| path.ends_with(src.path) && src.source == text)
-            || IMPLICIT_PRELUDE_STD_SOURCES.iter().any(|(leaf, src)| {
-                path.file_stem().is_some_and(|name| name == *leaf) && *src == text
-            })
-        {
+        let shipped = || {
+            SUBSTRATE_SOURCES
+                .iter()
+                .any(|src| path.ends_with(src.path) && src.source == text)
+                || IMPLICIT_PRELUDE_STD_SOURCES.iter().any(|(leaf, src)| {
+                    path.file_stem().is_some_and(|name| name == *leaf) && *src == text
+                })
+        };
+        let label = path.to_string_lossy();
+        let module = Some(label.as_ref());
+        let scans = self.lint_sources.scans(module).filter(|_| {
+            self.lint_sources
+                .source_for(module)
+                .is_some_and(|source| std::ptr::eq(source, text))
+        });
+        if scans.map_or_else(shipped, |facts| *facts.shipped.get_or_init(shipped)) {
             self.embedded_std_files.insert(path.to_owned());
         }
     }

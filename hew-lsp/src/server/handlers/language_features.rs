@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use dashmap::DashMap;
@@ -7,14 +7,15 @@ use hew_analysis::util::compute_line_offsets;
 use tower_lsp_server::jsonrpc::Result;
 use tower_lsp_server::ls_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, CodeActionResponse,
-    CompletionItem, CompletionItemKind, CompletionParams, CompletionResponse, Diagnostic,
-    DocumentChanges, DocumentFormattingParams, DocumentLink, DocumentLinkParams, DocumentSymbol,
-    DocumentSymbolParams, DocumentSymbolResponse, Documentation, FoldingRange, FoldingRangeKind,
-    FoldingRangeParams, Hover, HoverContents, HoverParams, InlayHint, InlayHintKind,
-    InlayHintLabel, InlayHintParams, InlayHintTooltip, InsertTextFormat, MarkupContent, MarkupKind,
-    OneOf, OptionalVersionedTextDocumentIdentifier, ParameterInformation, ParameterLabel, Position,
-    SemanticTokens, SemanticTokensParams, SemanticTokensResult, SignatureHelp, SignatureHelpParams,
-    SignatureInformation, TextDocumentEdit, TextEdit, Uri as Url, WorkspaceEdit,
+    CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionParams,
+    CompletionResponse, Diagnostic, DocumentChanges, DocumentFormattingParams, DocumentLink,
+    DocumentLinkParams, DocumentSymbol, DocumentSymbolParams, DocumentSymbolResponse,
+    Documentation, FoldingRange, FoldingRangeKind, FoldingRangeParams, Hover, HoverContents,
+    HoverParams, InlayHint, InlayHintKind, InlayHintLabel, InlayHintParams, InlayHintTooltip,
+    InsertTextFormat, MarkupContent, MarkupKind, OneOf, OptionalVersionedTextDocumentIdentifier,
+    ParameterInformation, ParameterLabel, Position, SemanticTokens, SemanticTokensParams,
+    SemanticTokensResult, SignatureHelp, SignatureHelpParams, SignatureInformation,
+    TextDocumentEdit, TextEdit, Uri as Url, WorkspaceEdit,
 };
 use tracing::warn;
 
@@ -146,17 +147,7 @@ fn workspace_edit(
 ) -> WorkspaceEdit {
     let edits = edits
         .iter()
-        .map(|edit| {
-            OneOf::Left(TextEdit {
-                range: offset_range_to_lsp(
-                    &doc.source,
-                    &doc.line_offsets,
-                    edit.span.start,
-                    edit.span.end,
-                ),
-                new_text: edit.new_text.clone(),
-            })
-        })
+        .map(|edit| OneOf::Left(lsp_text_edit(doc, edit)))
         .collect();
     WorkspaceEdit {
         document_changes: Some(DocumentChanges::Edits(vec![TextDocumentEdit {
@@ -167,6 +158,18 @@ fn workspace_edit(
             edits,
         }])),
         ..WorkspaceEdit::default()
+    }
+}
+
+fn lsp_text_edit(doc: &DocumentState, edit: &hew_analysis::RenameEdit) -> TextEdit {
+    TextEdit {
+        range: offset_range_to_lsp(
+            &doc.source,
+            &doc.line_offsets,
+            edit.span.start,
+            edit.span.end,
+        ),
+        new_text: edit.new_text.clone(),
     }
 }
 
@@ -250,7 +253,9 @@ pub(crate) fn completion(
     let items = match server.documents.get(uri) {
         Some(doc) => {
             let offset = position_to_offset(&doc.source, &doc.line_offsets, position);
-            if let Some(items) = import_completions(server, uri, &doc.source, offset) {
+            if let Some(items) = import_completions(server, uri, &doc.source, offset)
+                .or_else(|| selection_completions(server, uri, &doc.source, offset))
+            {
                 return CompletionResponse::Array(items);
             }
             let analysis_items = hew_analysis::completions::complete(
@@ -267,11 +272,131 @@ pub(crate) fn completion(
             {
                 append_concurrency_snippets(&mut items, &doc.source, offset);
             }
+            if hew_analysis::completions::can_name_a_module(&doc.source, offset) {
+                append_modules_to_import(server, uri, &doc, &mut items);
+            }
             items
         }
         None => vec![],
     };
     CompletionResponse::Array(items)
+}
+
+/// Offer the modules the file could import, each adding its import. They come
+/// after everything in scope, and none hides a name that is.
+fn append_modules_to_import(
+    server: &HewLanguageServer,
+    uri: &Url,
+    doc: &DocumentState,
+    items: &mut Vec<CompletionItem>,
+) {
+    let in_scope: HashSet<_> = items.iter().map(|item| item.label.clone()).collect();
+    // A list with neither statements nor types is for one construct's members.
+    if !in_scope.contains("let") && !in_scope.contains("Vec") {
+        return;
+    }
+    let Some(importer) = uri.to_checked_file_path() else {
+        return;
+    };
+    for module in hew_compile::importable_modules(&importer, &module_options(server)) {
+        let name = module.rsplit('.').next().unwrap_or(&module);
+        // Importing a program's entry file is never what is meant.
+        if name == "main"
+            || in_scope.contains(name)
+            || hew_analysis::completions::imports_name(&doc.parse_result, name)
+        {
+            continue;
+        }
+        items.push(CompletionItem {
+            label: name.to_string(),
+            label_details: Some(CompletionItemLabelDetails {
+                detail: None,
+                description: Some(format!("import {module}")),
+            }),
+            detail: Some(format!("import {module};")),
+            kind: Some(CompletionItemKind::MODULE),
+            sort_text: Some(format!("9_{name}")),
+            additional_text_edits: Some(vec![lsp_text_edit(doc, &import_edit(doc, &module))]),
+            ..CompletionItem::default()
+        });
+    }
+}
+
+fn import_edit(doc: &DocumentState, module: &str) -> hew_analysis::RenameEdit {
+    let (offset, before, after) =
+        hew_analysis::completions::import_insertion(&doc.source, &doc.parse_result);
+    hew_analysis::RenameEdit {
+        span: hew_analysis::OffsetSpan {
+            start: offset,
+            end: offset,
+        },
+        new_text: format!("{before}import {module};{after}"),
+    }
+}
+
+/// An import for each unknown name in `diagnostics` that a module answers to.
+fn import_actions(
+    server: &HewLanguageServer,
+    uri: &Url,
+    doc: &DocumentState,
+    diagnostics: &[Diagnostic],
+    version: i32,
+) -> CodeActionResponse {
+    let unknown: Vec<_> = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic
+                .data
+                .as_ref()
+                .and_then(|data| data.get("kind"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|kind| matches!(kind, "E_UNDEFINED_VARIABLE" | "E_UNDEFINED_TYPE"))
+        })
+        .filter_map(|diagnostic| {
+            let start = position_to_offset(&doc.source, &doc.line_offsets, diagnostic.range.start);
+            let written = doc.source.get(start..)?;
+            let end = written
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(written.len());
+            let name = &written[..end];
+            (!hew_analysis::completions::imports_name(&doc.parse_result, name))
+                .then_some((diagnostic, name))
+        })
+        .collect();
+    if unknown.is_empty() {
+        return vec![];
+    }
+    let Some(importer) = uri.to_checked_file_path() else {
+        return vec![];
+    };
+    let modules = hew_compile::importable_modules(&importer, &module_options(server));
+    let mut actions = Vec::new();
+    for (diagnostic, name) in unknown {
+        for module in &modules {
+            if module.rsplit('.').next() == Some(name) {
+                actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                    title: format!("Import `{module}`"),
+                    kind: Some(CodeActionKind::QUICKFIX),
+                    diagnostics: Some(vec![diagnostic.clone()]),
+                    edit: Some(workspace_edit(
+                        uri,
+                        doc,
+                        Some(version),
+                        &[import_edit(doc, module)],
+                    )),
+                    ..CodeAction::default()
+                }));
+            }
+        }
+    }
+    actions
+}
+
+fn module_options(server: &HewLanguageServer) -> hew_compile::FrontendOptions {
+    hew_compile::FrontendOptions {
+        pkg_path: server.extra_pkg_paths.first().cloned(),
+        ..hew_compile::FrontendOptions::default()
+    }
 }
 
 /// The modules that can continue the import path being typed at `offset`.
@@ -298,12 +423,8 @@ fn import_completions(
         .rsplit_once('.')
         .map_or_else(Vec::new, |(prefix, _)| prefix.split('.').collect());
     let importer = uri.to_checked_file_path()?;
-    let options = hew_compile::FrontendOptions {
-        pkg_path: server.extra_pkg_paths.first().cloned(),
-        ..hew_compile::FrontendOptions::default()
-    };
     Some(
-        hew_compile::importable_segments(&importer, &prefix, &options)
+        hew_compile::importable_segments(&importer, &prefix, &module_options(server))
             .into_iter()
             .map(|label| CompletionItem {
                 label,
@@ -312,6 +433,79 @@ fn import_completions(
             })
             .collect(),
     )
+}
+
+/// The public names of the module whose import selection `offset` is in, as in
+/// `import orders.{Order, `, without the ones it lists already.
+fn selection_completions(
+    server: &HewLanguageServer,
+    uri: &Url,
+    source: &str,
+    offset: usize,
+) -> Option<Vec<CompletionItem>> {
+    let (before, listed) = source[..offset].rsplit_once('{')?;
+    if listed.contains(['}', ';']) {
+        return None;
+    }
+    let path = before
+        .rsplit('\n')
+        .next()?
+        .trim_start()
+        .trim_start_matches("pub ")
+        .trim_start()
+        .strip_prefix("import ")?
+        .trim()
+        .strip_suffix('.')?;
+    let parsed = hew_parser::parse(&format!("import {path};"));
+    let [(hew_parser::ast::Item::Import(import), _)] = parsed.program.items.as_slice() else {
+        return None;
+    };
+    let entry = super::super::navigation::compute_import_uri(
+        uri,
+        import,
+        server.documents.iter().map(|entry| entry.key().clone()),
+        &server.extra_pkg_paths,
+    )?
+    .to_checked_file_path()?
+    .into_owned();
+    // The files beside a directory module's entry are part of it.
+    let directory = entry.parent()?;
+    let mut files = vec![entry.clone()];
+    if directory.file_name() == entry.file_stem() {
+        files.extend(
+            std::fs::read_dir(directory)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|file| file.path())
+                .filter(|file| {
+                    let name = file.file_stem().and_then(std::ffi::OsStr::to_str);
+                    *file != entry
+                        && file.extension().is_some_and(|extension| extension == "hew")
+                        && name.is_some_and(|name| !name.ends_with("_test"))
+                }),
+        );
+    }
+    let mut offered: HashSet<_> = listed
+        .rsplit_once(',')
+        .map_or("", |(names, _)| names)
+        .split(',')
+        .filter_map(|name| name.split_whitespace().next())
+        .map(str::to_string)
+        .collect();
+    let mut items = Vec::new();
+    for file in files {
+        let Some(text) = super::super::analysis::source_for_path(&file, &server.documents) else {
+            continue;
+        };
+        items.extend(
+            hew_analysis::completions::public_items(&hew_parser::parse(&text))
+                .into_iter()
+                .filter(|item| offered.insert(item.label.clone()))
+                .map(to_lsp_completion),
+        );
+    }
+    Some(items)
 }
 
 pub(super) fn append_concurrency_snippets(
@@ -348,7 +542,7 @@ pub(super) fn append_concurrency_snippets(
             detail: Some(detail.to_string()),
             insert_text: Some(insert_text.to_string()),
             insert_text_format: Some(InsertTextFormat::SNIPPET),
-            sort_text: Some(format!("0_{label}")),
+            sort_text: Some(format!("5_{label}")),
             ..Default::default()
         });
     }
@@ -418,11 +612,14 @@ pub(crate) fn hover(server: &HewLanguageServer, params: &HoverParams) -> Option<
     let doc = server.documents.get(uri)?;
     let offset = position_to_offset(&doc.source, &doc.line_offsets, position);
 
-    let result = hew_analysis::hover::hover(
+    let read =
+        |path: &std::path::Path| super::super::analysis::source_for_path(path, &server.documents);
+    let result = hew_analysis::hover::hover_in_project(
         &doc.source,
         &doc.parse_result,
         doc.type_output.as_ref(),
         offset,
+        Some(&read),
     );
     let generated = super::super::navigation::generated_expansion_at(uri, &doc, offset);
     let cost_matches = matching_cost_events(doc.cost_report.as_ref(), offset);
@@ -463,8 +660,11 @@ pub(crate) fn hover(server: &HewLanguageServer, params: &HoverParams) -> Option<
             contents.push_str("\n\n---\n\n");
         }
         contents.push_str("**Compiler costs:**");
-        for event in cost_matches {
-            let _ = write!(contents, "\n- {}", cost_hover_line(event));
+        let mut shown = HashSet::new();
+        for line in cost_matches.into_iter().map(cost_hover_line) {
+            if shown.insert(line.clone()) {
+                let _ = write!(contents, "\n- {line}");
+            }
         }
     }
     Some(Hover {
@@ -569,35 +769,33 @@ fn position_in_range(position: Position, range: tower_lsp_server::ls_types::Rang
             || (position.line == range.end.line && position.character < range.end.character))
 }
 
+/// The costs of the smallest piece of code at the cursor that has any. What an
+/// enclosing statement costs says nothing about the word there.
 fn matching_cost_events(
     report: Option<&hew_compile::CostReport>,
     offset: usize,
 ) -> Vec<&hew_compile::CostEvent> {
-    let Some(report) = report else {
-        return Vec::new();
-    };
-    let strict: Vec<_> = report
-        .events
-        .iter()
-        .filter(|event| {
-            event.byte_span.as_ref().is_some_and(|span| {
-                (span.start <= offset && offset < span.end)
-                    || (span.start == span.end && span.start == offset)
+    let events = |at_end: bool| {
+        report
+            .into_iter()
+            .flat_map(|report| &report.events)
+            .filter_map(move |event| {
+                let span = event.byte_span.as_ref()?;
+                let holds = span.start <= offset
+                    && (offset < span.end || offset == span.start || at_end && offset == span.end);
+                holds.then_some((span.end - span.start, event))
             })
-        })
-        .collect();
-    if !strict.is_empty() {
-        return strict;
+            .collect::<Vec<_>>()
+    };
+    let mut found = events(false);
+    if found.is_empty() {
+        found = events(true);
     }
-    report
-        .events
-        .iter()
-        .filter(|event| {
-            event
-                .byte_span
-                .as_ref()
-                .is_some_and(|span| span.start <= offset && offset <= span.end)
-        })
+    let narrowest = found.iter().map(|(length, _)| *length).min();
+    found
+        .into_iter()
+        .filter(|(length, _)| Some(*length) == narrowest)
+        .map(|(_, event)| event)
         .collect()
 }
 
@@ -671,7 +869,24 @@ pub(crate) fn code_action(
     let Ok(open) = server.open_documents.read() else {
         return vec![];
     };
-    code_action_response(&server.documents, &open, params)
+    let mut actions = code_action_response(&server.documents, &open, params);
+    let uri = &params.text_document.uri;
+    let only = params.context.only.as_deref();
+    if code_action_kind_matches_filter(&CodeActionKind::QUICKFIX, only) {
+        if let (Some(doc), Some(authored)) = (server.documents.get(uri), open.get(uri)) {
+            if authored.source == doc.source {
+                let diagnostics = &params.context.diagnostics;
+                actions.extend(import_actions(
+                    server,
+                    uri,
+                    &doc,
+                    diagnostics,
+                    authored.version,
+                ));
+            }
+        }
+    }
+    actions
 }
 
 pub(crate) fn code_action_response(

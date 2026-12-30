@@ -1,0 +1,9 @@
+### Fixed
+
+- A debugger shows an actor's fields inside its handlers and a closure's
+  captured values inside its body.
+- Stepping through an unoptimized program stops once on each line and ends at
+  the function's closing brace. It no longer returns to an earlier line or
+  steps onto the next handler's declaration.
+- A breakpoint on the first line of a handler is one location, and the resumed
+  part of a function that waits is named after the function.

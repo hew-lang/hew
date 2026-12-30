@@ -51,8 +51,8 @@ pub struct SemDebugFacts {
     pub item_receivers: BTreeMap<ItemId, hew_types::ResolvedTy>,
     /// Sites corresponding to `return` statements or return expressions.
     pub return_sites: BTreeSet<SiteId>,
-    /// Sites corresponding to lexical block closing delimiters.
-    pub scope_exit_sites: BTreeSet<SiteId>,
+    /// Sites of lexical block closing delimiters, with the block's tail.
+    pub scope_exit_sites: BTreeMap<SiteId, Option<SiteId>>,
     /// Checker invocation suspension verdicts projected to HIR sites.
     pub checked_call_effects: BTreeMap<SiteId, hew_types::check::effects::SuspensionEffect>,
 }
@@ -119,6 +119,15 @@ impl SemDebugFacts {
             scope_exit_sites: scope_exit_sites.into_iter().collect(),
             checked_call_effects: BTreeMap::new(),
         }
+    }
+
+    /// Where a return's value comes from. A body that returns at its closing
+    /// brace takes the value from its tail.
+    #[must_use]
+    pub fn returned_site(&self, provenance: &crate::Provenance) -> Option<SemSourceSite> {
+        let site = self.primary_site_id(provenance)?;
+        let tail = self.scope_exit_sites.get(&site).copied().flatten();
+        self.sites.get(&tail.unwrap_or(site)).copied()
     }
 
     /// The primary HIR site ID carried by `provenance`, preserving derived origins.

@@ -1,7 +1,7 @@
 //! Bounded child-process execution helpers for native Hew binaries.
 
 use std::io::{ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -435,10 +435,12 @@ impl BoundedChild {
         report: Option<Duration>,
     ) -> Result<ChildWaitOutcome, String> {
         let start = Instant::now();
+        let _wait = BoundedWait::begin();
         loop {
             match self.child.try_wait() {
                 Ok(Some(status)) => return Ok(ChildWaitOutcome::Exited(status)),
                 Ok(None) => {
+                    BoundedWait::end_if_interrupted(self);
                     if start.elapsed() > timeout {
                         self.expire(report)?;
                         return Ok(ChildWaitOutcome::Timeout);
@@ -591,6 +593,72 @@ fn pass_on(requests: crate::signal::Requests, pid: i32, isolated: bool) -> Resul
     Ok(())
 }
 
+/// Another `hew` that a watch runs. It answers requests as it would without
+/// the watch, which passes on those that reach the watch alone.
+pub(crate) struct WatchedRunner {
+    child: BoundedChild,
+}
+
+impl WatchedRunner {
+    pub(crate) fn spawn(command: &mut Command) -> Result<Self, String> {
+        // Only a terminal's foreground group hears the terminal itself.
+        spawn_test_child(command, in_terminal_foreground(), false).map(|child| Self { child })
+    }
+
+    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        self.child.child.try_wait()
+    }
+
+    pub(crate) fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        self.child.child.wait()
+    }
+
+    /// Pass on the requests that arrived since the last call. Returns whether
+    /// one asks the program to end. A request for a report is the program's
+    /// alone.
+    pub(crate) fn relay_requests(&self) -> Result<bool, String> {
+        #[cfg(unix)]
+        {
+            let requests = crate::signal::take_requests();
+            pass_on(
+                requests,
+                self.child.child.id().cast_signed(),
+                self.child.isolated_group,
+            )?;
+            Ok(requests.termination().is_some())
+        }
+        #[cfg(windows)]
+        {
+            use std::sync::atomic::Ordering;
+            // The console delivers each event to the runner as well.
+            CONSOLE_BREAKS.store(0, Ordering::SeqCst);
+            Ok(CONSOLE_INTERRUPTS.swap(0, Ordering::SeqCst) > 0)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Ok(false)
+        }
+    }
+
+    /// Whether a runner that ended this way was ended by a request for a
+    /// report: it had no program to pass it on to yet.
+    pub(crate) fn ended_by_report_request(status: ExitStatus) -> bool {
+        #[cfg(unix)]
+        {
+            terminating_signal(status) == Some(libc::SIGQUIT)
+        }
+        #[cfg(windows)]
+        {
+            status.code() == Some(STATUS_CONTROL_C_EXIT.cast_signed())
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = status;
+            false
+        }
+    }
+}
+
 /// Send `signal` to `target` (a PID, or a negated group ID) owned by a run.
 /// A target that is already gone has nothing left to tell.
 #[cfg(unix)]
@@ -713,6 +781,8 @@ pub(crate) fn take_pending_interrupt() -> Option<ProgramEnd> {
 pub(crate) fn end_immediately(end: ProgramEnd) -> ! {
     use std::io::Write as _;
     let _ = std::io::stderr().flush();
+    await_interrupted_children();
+    crate::owned_temp::remove_for_exit();
     match end {
         #[cfg(unix)]
         ProgramEnd::Signalled(signal) => die_by_signal(signal),
@@ -735,13 +805,94 @@ pub(crate) fn end_immediately(end: ProgramEnd) -> ! {
     }
 }
 
-/// How many builds watch a directory for interrupts. A build inside one, such
-/// as the compile of `hew run`, is removed with that directory.
-static WATCHED_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Children in the bounded waits, which end them when an interrupt ends this
+/// process: no other platform than Linux and `FreeBSD` does that itself.
+static BOUNDED_WAITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Whether an interrupt already removes a directory this build writes into.
+/// Counts one bounded wait while its child runs.
+struct BoundedWait;
+
+impl BoundedWait {
+    fn begin() -> Self {
+        BOUNDED_WAITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+
+    /// End `child` and then this process when an interrupt arrived during a
+    /// command that works in [`crate::owned_temp`] directories. Any other
+    /// ends through the watcher that removes its one directory.
+    fn end_if_interrupted(child: &mut BoundedChild) {
+        if !crate::owned_temp::in_use() {
+            return;
+        }
+        let Some(end) = pending_build_interrupt() else {
+            return;
+        };
+        let _ = child.terminate_process_group();
+        BOUNDED_WAITS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        end_immediately(end);
+    }
+}
+
+impl Drop for BoundedWait {
+    fn drop(&mut self) {
+        BOUNDED_WAITS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Give the bounded waits time to end their children. One that is already
+/// asking a timed-out child for its report can take longer than this allows.
+fn await_interrupted_children() {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while BOUNDED_WAITS.load(std::sync::atomic::Ordering::SeqCst) > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The directories of the builds in progress, which an interrupt removes
+/// before it ends the process.
+static WATCHED_BUILDS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn watched_builds() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    WATCHED_BUILDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether an interrupt removes a directory that some build writes into.
 pub(crate) fn build_interrupts_watched() -> bool {
-    WATCHED_BUILDS.load(std::sync::atomic::Ordering::SeqCst) > 0
+    !watched_builds().is_empty() || crate::owned_temp::in_use()
+}
+
+/// Whether an interrupt already removes `directory`, because it lies in the
+/// directory of a build in progress, as the compile of `hew run` does, or in
+/// one of [`crate::owned_temp`]'s.
+pub(crate) fn interrupt_removes(directory: &Path) -> bool {
+    if !build_interrupts_watched() {
+        return false;
+    }
+    let Ok(directory) = directory.canonicalize() else {
+        return false;
+    };
+    crate::owned_temp::contains(&directory)
+        || watched_builds()
+            .iter()
+            .any(|build| directory.starts_with(build))
+}
+
+/// End the process for an interrupt, removing every build in progress. The
+/// lock is never released, so no other build can begin or end meanwhile.
+fn end_builds(end: ProgramEnd) -> ! {
+    let builds = watched_builds();
+    for build in &*builds {
+        // Another thread may still be writing into it.
+        for _ in 0..5 {
+            if std::fs::remove_dir_all(build).is_ok() || !build.exists() {
+                break;
+            }
+        }
+    }
+    end_immediately(end)
 }
 
 /// Leave the request visible until the build directory has been removed.
@@ -785,15 +936,27 @@ impl ArmedBuildInterrupts {
     /// directory is removed and the runner ends at once instead of waiting for
     /// the watcher thread to start.
     pub(crate) fn watch(self, directory: &Path) -> BuildInterrupts {
+        self.watch_until_end(Some(directory.to_path_buf()))
+    }
+
+    /// Begin watching for interrupts while threads of this command build and
+    /// run in [`crate::owned_temp`] directories.
+    pub(crate) fn watch_owned(self) -> BuildInterrupts {
+        self.watch_until_end(None)
+    }
+
+    fn watch_until_end(self, directory: Option<PathBuf>) -> BuildInterrupts {
         if let Some(end) = take_pending_interrupt() {
-            let _ = std::fs::remove_dir_all(directory);
+            if let Some(directory) = &directory {
+                let _ = std::fs::remove_dir_all(directory);
+            }
             end_immediately(end);
         }
-        WATCHED_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let directory = directory.map(|directory| directory.canonicalize().unwrap_or(directory));
+        watched_builds().extend(directory.clone());
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let watcher = {
             let stop = std::sync::Arc::clone(&stop);
-            let directory = directory.to_path_buf();
             std::thread::Builder::new()
                 .name("hew-build-interrupts".into())
                 .spawn(move || {
@@ -803,8 +966,7 @@ impl ArmedBuildInterrupts {
                     }
                     while !stop.load(std::sync::atomic::Ordering::SeqCst) {
                         if let Some(end) = pending_build_interrupt() {
-                            let _ = std::fs::remove_dir_all(&directory);
-                            end_immediately(end);
+                            end_builds(end);
                         }
                         std::thread::sleep(Duration::from_millis(20));
                     }
@@ -812,6 +974,7 @@ impl ArmedBuildInterrupts {
                 .ok()
         };
         BuildInterrupts {
+            directory,
             stop,
             watcher,
             #[cfg(unix)]
@@ -831,6 +994,8 @@ impl ArmedBuildInterrupts {
 /// requests stay pending, so nothing reverts to the default before the run
 /// of the program, whose own wait loop takes them, begins.
 pub(crate) struct BuildInterrupts {
+    /// Absent for a run in [`crate::owned_temp`] directories.
+    directory: Option<PathBuf>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     watcher: Option<JoinHandle<()>>,
     #[cfg(unix)]
@@ -845,6 +1010,24 @@ impl BuildInterrupts {
     pub(crate) fn arm() -> ArmedBuildInterrupts {
         #[cfg(unix)]
         let signals = crate::signal::RunSignals::install().ok();
+        Self::arm_with(
+            #[cfg(unix)]
+            signals,
+        )
+    }
+
+    /// As [`Self::arm`], for a run of tests: one started with a request
+    /// ignored, as `nohup` starts it, goes on ignoring it.
+    pub(crate) fn arm_for_tests() -> ArmedBuildInterrupts {
+        #[cfg(unix)]
+        let signals = crate::signal::RunSignals::install_unless_ignored().ok();
+        Self::arm_with(
+            #[cfg(unix)]
+            signals,
+        )
+    }
+
+    fn arm_with(#[cfg(unix)] signals: Option<crate::signal::RunSignals>) -> ArmedBuildInterrupts {
         #[cfg(windows)]
         let console = ConsoleInterrupts::install();
         ArmedBuildInterrupts {
@@ -863,7 +1046,13 @@ impl BuildInterrupts {
         if let Some(watcher) = self.watcher.take() {
             let _ = watcher.join();
         }
-        WATCHED_BUILDS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let mut builds = watched_builds();
+        if let Some(index) = builds
+            .iter()
+            .position(|build| Some(build) == self.directory.as_ref())
+        {
+            builds.swap_remove(index);
+        }
     }
 }
 
@@ -877,9 +1066,77 @@ impl Drop for BuildInterrupts {
         }
         self.finish();
         if let Some(end) = take_pending_interrupt() {
-            end_immediately(end);
+            end_builds(end);
         }
     }
+}
+
+/// A helper process that takes requests on its standard input and answers on
+/// its standard output. Dropping it kills its process tree.
+pub(crate) struct ServingChild(BoundedChild);
+
+impl ServingChild {
+    pub(crate) fn spawn(
+        command: &mut Command,
+    ) -> Result<(Self, std::process::ChildStdin, ChildStdout), String> {
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = spawn_test_child(command, false, false)?;
+        let pipes = child.child.stdin.take().zip(child.child.stdout.take());
+        let (input, output) = pipes.ok_or("the child's pipes are missing")?;
+        Ok((Self(child), input, output))
+    }
+
+    /// How the child ended, or was made to once `grace` was over.
+    pub(crate) fn end(mut self, grace: Duration) -> String {
+        match self.0.wait_with_timeout(grace, None) {
+            Ok(ChildWaitOutcome::Exited(status)) => status.to_string(),
+            Ok(ChildWaitOutcome::Timeout) => "stopped".to_string(),
+            Err(error) => error,
+        }
+    }
+}
+
+/// Everything a finished command wrote, and its status unless it was still
+/// running at the deadline and was killed.
+pub(crate) struct Finished {
+    pub(crate) status: Option<ExitStatus>,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+}
+
+/// Run `command` without input, keeping all of its output.
+pub(crate) fn run_to_end(
+    command: &mut Command,
+    timeout: Option<Duration>,
+) -> Result<Finished, String> {
+    fn read_all(mut stream: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            // A pipe that breaks has no more to give.
+            let _ = stream.read_to_end(&mut bytes);
+            bytes
+        })
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut bounded = spawn_test_child(command, false, false)?;
+    let pipes = bounded.child.stdout.take().zip(bounded.child.stderr.take());
+    let (stdout, stderr) = pipes.ok_or("the child's pipes are missing")?;
+    let (stdout, stderr) = (read_all(stdout), read_all(stderr));
+    let status = match timeout {
+        None => Some(bounded.child.wait().map_err(|error| error.to_string())?),
+        Some(timeout) => match bounded.wait_with_timeout(timeout, None)? {
+            ChildWaitOutcome::Exited(status) => Some(status),
+            ChildWaitOutcome::Timeout => None,
+        },
+    };
+    Ok(Finished {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
 }
 
 /// A program that `hew observe` starts and follows. Dropping it kills its
@@ -1315,10 +1572,12 @@ fn capture_command(
         OutputCapture::Separate(ConcurrentChildOutput::spawn(&mut bounded.child)?)
     };
     let start = Instant::now();
+    let wait = BoundedWait::begin();
 
     loop {
         match bounded.child.try_wait() {
             Ok(Some(status)) => {
+                drop(wait);
                 // A descendant may retain a pipe after the direct child
                 // exits. Keep the wall deadline in force while awaiting EOF.
                 let (stdout, stderr, complete) = drain.finish_until(start + timeout)?;
@@ -1343,6 +1602,7 @@ fn capture_command(
                 });
             }
             Ok(None) => {
+                BoundedWait::end_if_interrupted(&mut bounded);
                 if start.elapsed() > timeout {
                     let report_deadline = report.map(|grace| Instant::now() + grace);
                     let tree_killed = bounded.expire(report)?;

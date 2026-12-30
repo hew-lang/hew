@@ -531,16 +531,16 @@ impl Checker {
             Err(LookupError::NoImpl { .. } | LookupError::UnknownMethod { .. }) => {
                 // Unrecognized receiver shape or method — should not occur
                 // because callers gate by ctor/method names matching the
-                // registry. Emit a fail-closed `InvalidOperation` so any
+                // registry. Emit a fail-closed `CheckerInvariant` so any
                 // future drift surfaces loudly rather than silently
                 // skipping `resolved_calls` population.
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::CheckerInvariant,
                     span,
                     format!(
                         "internal compiler error: collection resolver could \
                          not locate `{trait_name}.{method}` for receiver \
-                         `{receiver:?}`"
+                         `{receiver:?}`; report this compiler bug"
                     ),
                 );
             }
@@ -607,11 +607,11 @@ impl Checker {
             }
             Err(LookupError::NoImpl { .. } | LookupError::UnknownMethod { .. }) => {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::CheckerInvariant,
                     span,
                     format!(
                         "internal compiler error: collection resolver could \
-                         not locate `Map.{method}` for receiver `{receiver:?}`"
+                         not locate `Map.{method}` for receiver `{receiver:?}`; report this compiler bug"
                     ),
                 );
             }
@@ -737,17 +737,17 @@ impl Checker {
             crate::vec_authority::VecUnsupported::FunctionSharedCopy => format!(
                 "`Vec.{}` is not supported for function-valued elements: each element \
                  owns its closure environment, and a shallow buffer copy would create \
-                 two owners of one environment",
+                 two owners of one environment; move the functions into the destination instead",
                 method.name()
             ),
             crate::vec_authority::VecUnsupported::CloneWithoutCopy => format!(
                 "`Vec.{}` on `{}` needs a copy of each element, and its value class \
-                 has none",
+                 has none; move the vector instead",
                 method.name(),
                 elem_ty.user_facing()
             ),
         };
-        self.report_error(TypeErrorKind::InvalidOperation, span, message);
+        self.report_error(TypeErrorKind::ElementNoCopy, span, message);
     }
 
     /// True when `elem_ty` transitively references an in-scope type parameter —
@@ -805,10 +805,10 @@ impl Checker {
             |shared| format!("use `{shared}` for copies or `into_iter()` to transfer the elements"),
         );
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::ElementNoCopy,
             span,
             format!(
-                "E_ELEMENT_NO_COPY: `Vec.{method}` needs a copy of each element, but `{}` has no copy operation; {help}",
+                "`Vec.{method}` needs a copy of each element, but `{}` has no copy operation; {help}",
                 resolved.user_facing()
             ),
         );
@@ -818,13 +818,13 @@ impl Checker {
     fn reject_vec_pipeline_element(&mut self, method: &str, elem_ty: &Ty, span: &Span) -> bool {
         if elem_ty.callable_signature().is_some() {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::ElementNoCopy,
                 span,
                 format!(
                     "`Vec.{method}` is not supported for function-valued elements: \
                      each element owns its closure environment, and reading elements \
                      into a pipeline result would create a second owner of one \
-                     environment"
+                     environment; call the functions in a plain `for` loop instead"
                 ),
             );
             return true;
@@ -1175,7 +1175,7 @@ impl Checker {
     /// The sole admission authority for HashMap/HashSet method dispatch.
     /// Unsatisfied `where`-bounds (e.g. `HashMap<f64, _>` failing
     /// `K: Hash`) emit `TypeErrorKind::BoundsNotSatisfied` with attribution
-    /// to the witness type; missing impls emit `InvalidOperation`.
+    /// to the witness type; missing impls emit `CheckerInvariant`.
     pub(in crate::check) fn check_hashmap_method(
         &mut self,
         receiver_expr: &Spanned<Expr>,
@@ -1348,36 +1348,33 @@ impl Checker {
 
         let reason = match eligibility {
             EqEligibility::Eligible => format!(
-                "`Vec.contains` has no equality implementation for layout-backed \
-                 element type `{}`",
+                "`Vec.contains` on layout-backed element type `{}` requires a Copy \
+                 element because it cannot clone and drop managed records during comparison",
                 elem_ty.user_facing()
             ),
             EqEligibility::IneligibleManaged(managed_ty) => format!(
-                "`Vec.contains` on layout-backed element type `{}` requires aggregate \
-                 equality, but `{}` is layout-managed/non-Copy data",
+                "`Vec.contains` cannot compare whole values of type `{}` because \
+                 `{}` needs managed storage and is not Copy",
                 elem_ty.user_facing(),
                 managed_ty.user_facing()
             ),
             EqEligibility::IneligibleOwned(owned_ty) => format!(
-                "`Vec.contains` on layout-backed element type `{}` requires aggregate \
-                 equality, but `{}` is owned or heap-backed data",
+                "`Vec.contains` cannot compare whole values of type `{}` because \
+                 `{}` is owned or stored on the heap",
                 elem_ty.user_facing(),
                 owned_ty.user_facing()
             ),
             EqEligibility::IneligibleUnknown => format!(
-                "`Vec.contains` on layout-backed element type `{}` requires aggregate \
-                 equality, but equality eligibility is unknown",
+                "`Vec.contains` cannot determine whether whole values of type `{}` \
+                 support equality",
                 elem_ty.user_facing()
             ),
         };
 
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::ElementEquality,
             span,
-            format!(
-                "{reason}; no runtime method rewrite was recorded, and layout Vec contains \
-                 remains fail-closed"
-            ),
+            format!("{reason}; loop over the vector and compare the fields you need"),
         );
     }
 
@@ -1545,23 +1542,6 @@ impl Checker {
                         && (is_copy || is_owned_admissible)
                     {
                         self.record_resolved_vec_call("contains", &resolved_elem, span);
-                    } else if matches!(eligibility, crate::eq_eligibility::EqEligibility::Eligible)
-                    {
-                        // Eligible but not Copy: layout-managed semantics
-                        // (clone/drop) are not yet supported here.  The
-                        // historical `_layout` fail-closed diagnostic is the
-                        // closest substitute and names the would-be symbol.
-                        self.report_error(
-                            TypeErrorKind::InvalidOperation,
-                            span,
-                            format!(
-                                "`Vec.contains` on layout-backed element type `{}` requires \
-                                 the element to be `Copy`; layout-managed records require \
-                                 clone/drop semantics that are not implemented for \
-                                 equality-based contains",
-                                resolved_elem.user_facing()
-                            ),
-                        );
                     } else {
                         self.report_vec_contains_layout_equality_gate(
                             &resolved_elem,

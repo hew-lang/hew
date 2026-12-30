@@ -66,6 +66,31 @@ fn constant_scalar_arithmetic_keeps_declared_integer_failures() {
 }
 
 #[test]
+fn timestamp_fields_require_unix_conversions() {
+    for source in [
+        "fn seconds(t: timestamp) -> i64 { t.secs }",
+        "fn epoch() -> timestamp { timestamp { secs: 0 } }",
+    ] {
+        let output = check_source(source);
+        let [error] = output.errors.as_slice() else {
+            panic!("{source}: {:?}", output.errors)
+        };
+        assert_eq!(error.kind, TypeErrorKind::TimestampFields);
+    }
+}
+
+#[test]
+fn nested_match_patterns_bind_the_inner_value_first() {
+    let output = check_source(
+        "fn sum(t: (i64, (i64, i64))) -> i64 { match t { (a, (b, c)) => a + b + c, } }",
+    );
+    let [error] = output.errors.as_slice() else {
+        panic!("{:?}", output.errors)
+    };
+    assert_eq!(error.kind, TypeErrorKind::DestructurePattern);
+}
+
+#[test]
 fn open_ranges_require_index_context_and_enum_updates_name_the_payload() {
     for source in [
         "fn main() { let values = (1..); }",
@@ -74,20 +99,20 @@ fn open_ranges_require_index_context_and_enum_updates_name_the_payload() {
     ] {
         let output = check_source(source);
         assert!(
-            output.errors.iter().any(
-                |error| matches!(error.kind, TypeErrorKind::InvalidOperation)
-                    && error.message.contains("indexed receiver")
-            ),
+            output
+                .errors
+                .iter()
+                .any(|error| error.kind == TypeErrorKind::OpenRange),
             "{:#?}",
             output.errors
         );
     }
     let output = check_source("enum Choice { Data { value: i64; } Empty; } fn main() { let base: Choice = .Data { value: 1 }; let updated: Choice = .Data { value: 2, ..base }; }");
     assert!(
-        output.errors.iter().any(
-            |error| matches!(error.kind, TypeErrorKind::InvalidOperation)
-                && error.message.contains("enum variant constructors")
-        ),
+        output
+            .errors
+            .iter()
+            .any(|error| error.kind == TypeErrorKind::PathKindMismatch),
         "{:#?}",
         output.errors
     );
@@ -1540,7 +1565,7 @@ fn for_range_step_by_zero_rejected() {
         output
             .errors
             .iter()
-            .any(|e| e.message.contains("step_by") && e.message.contains("positive")),
+            .any(|e| e.kind == TypeErrorKind::InvalidStdlibArgument),
         "step_by(0) must be rejected fail-closed: {:#?}",
         output.errors
     );
@@ -1563,7 +1588,7 @@ fn for_range_step_by_negative_rejected() {
         output
             .errors
             .iter()
-            .any(|e| e.message.contains("step_by") && e.message.contains("positive")),
+            .any(|e| e.kind == TypeErrorKind::InvalidStdlibArgument),
         "step_by(-2) must be rejected fail-closed: {:#?}",
         output.errors
     );

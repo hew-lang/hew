@@ -1057,11 +1057,11 @@ fn for_stream_missing_element_type_errors() {
         "#,
     );
     assert!(
-        output.errors.iter().any(|e| {
-            e.kind == hew_types::error::TypeErrorKind::InvalidOperation
-                && e.message.contains("requires a resolved element type")
-        }),
-        "expected InvalidOperation for bare Stream in for, got: {:#?}",
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::InferenceFailed),
+        "expected InferenceFailed for bare Stream in for, got: {:#?}",
         output.errors
     );
 }
@@ -1895,10 +1895,10 @@ fn main() {
 "#,
     );
     assert!(
-        output.errors.iter().any(|e| {
-            e.kind == hew_types::error::TypeErrorKind::InvalidOperation
-                && e.message.contains("Rc only accepts Copy payloads")
-        }),
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::RcPayload),
         "generic Rc<T> wrappers should fail closed until payload support is proven, got: {:#?}",
         output.errors
     );
@@ -2811,23 +2811,6 @@ fn range_sequence_metadata_is_not_source_accessible_or_constructible() {
 //  Fixed arrays in collection values
 // ═══════════════════════════════════════════════════════════════════════════════
 
-fn assert_invalid_operation_contains(source: &str, needle: &str, context: &str) {
-    let output = typecheck_inline(source);
-    let hits: Vec<_> = output
-        .errors
-        .iter()
-        .filter(|e| {
-            e.kind == hew_types::error::TypeErrorKind::InvalidOperation
-                && e.message.contains(needle)
-        })
-        .collect();
-    assert!(
-        !hits.is_empty(),
-        "{context}: expected InvalidOperation containing `{needle}`, got: {:#?}",
-        output.errors
-    );
-}
-
 #[test]
 fn fixed_arrays_compose_with_collection_element_types() {
     for element in [
@@ -2845,7 +2828,7 @@ fn fixed_arrays_compose_with_collection_element_types() {
 
 #[test]
 fn fixed_array_repeat_refuses_implicit_affine_duplication() {
-    assert_invalid_operation_contains(
+    let output = typecheck_inline(
         r"#[resource]
 type Token {
     id: i64;
@@ -2859,8 +2842,14 @@ fn main() {
     let values: [Token; 2] = [Token { id: 1 }; 2];
 }
 ",
-        "requires a Clone element",
-        "fixed array repeat cannot duplicate a resource",
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ElementNoCopy),
+        "{:?}",
+        output.errors
     );
 }
 
@@ -3300,13 +3289,13 @@ fn hashmap_error_key_type_fails_closed_silently() {
         !output.errors.is_empty(),
         "expected at least one error for undefined function"
     );
-    // But there must be NO InvalidOperation about HashMap admission cascaded
+    // But there must be no second diagnostic about HashMap admission cascaded
     // on top of the existing error.
     assert!(
         !output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::InvalidOperation && e.message.contains("HashMap")),
+            .any(|e| e.kind == TypeErrorKind::CollectionElement),
         "unexpected cascading HashMap admission error, got: {:#?}",
         output.errors
     );
@@ -3407,13 +3396,13 @@ fn hashset_error_element_type_fails_closed_silently() {
         !output.errors.is_empty(),
         "expected at least one error for undefined function"
     );
-    // But there must be NO InvalidOperation about HashSet admission cascaded
+    // But there must be no second diagnostic about HashSet admission cascaded
     // on top of the existing error.
     assert!(
         !output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::InvalidOperation && e.message.contains("HashSet")),
+            .any(|e| e.kind == TypeErrorKind::LinearElementRelease),
         "unexpected cascading HashSet admission error, got: {:#?}",
         output.errors
     );

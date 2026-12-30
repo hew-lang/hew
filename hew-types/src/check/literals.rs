@@ -508,19 +508,18 @@ impl Checker {
                         .parameter_visible_at(source.id, file, &literal.span)
                 })
             });
-            let misfit = foreign_parameter.map_or_else(
-                || self.numeric_misfit(&literal.value, None, &ty),
-                |parameter| Some(format!(
+            let (kind, message) = if let Some(parameter) = foreign_parameter {
+                (TypeErrorKind::InferenceFailed, format!(
                     "this literal cannot take the caller's type parameter `{}`; declare its function's result type",
                     parameter.spelling
-                )),
-            );
-            if let Some(message) = misfit {
-                if !reported.insert((literal.file, literal.span.clone(), message.clone())) {
-                    continue;
-                }
-                let mut error =
-                    TypeError::new(TypeErrorKind::InvalidOperation, literal.span, message);
+                ))
+            } else if let Some(message) = self.numeric_misfit(&literal.value, None, &ty) {
+                (TypeErrorKind::LiteralOutOfRange, message)
+            } else {
+                continue;
+            };
+            if reported.insert((literal.file, literal.span.clone(), message.clone())) {
+                let mut error = TypeError::new(kind, literal.span, message);
                 error.source_module = literal.source_module;
                 self.errors.push(error);
             }
@@ -538,7 +537,7 @@ impl Checker {
         let name = ty.user_facing();
         match *value {
             ConstValue::Integer(value) if self.bound_parameter(ty).is_some() && !(0..=127).contains(&value) =>
-                Some(format!("integer literal `{value}` for a `Num` parameter must be in 0..=127 to fit every signed, unsigned and floating-point instance")),
+                Some(format!("integer literal `{value}` for a `Num` parameter must be in 0..=127 to fit every signed, unsigned and floating-point instance; use a value in that range or choose a concrete type")),
             ConstValue::Integer(value) if ty.is_integer() => {
                 if integer_fits_type(value, ty, ptr_width) {
                     return None;
@@ -549,7 +548,7 @@ impl Checker {
                         |constant| format!("constant `{constant}` (value {value})"),
                     );
                     return Some(format!(
-                        "{subject} cannot be assigned to unsigned type `{name}`"
+                        "{subject} cannot be assigned to unsigned type `{name}`; use a non-negative value or a signed type"
                     ));
                 }
                 let subject = constant.map_or_else(
@@ -558,7 +557,7 @@ impl Checker {
                 );
                 let (lo, hi) = integer_type_range(ty, ptr_width).unwrap_or((0, 0));
                 Some(format!(
-                    "{subject} does not fit in `{name}` (range {lo}..={hi})"
+                    "{subject} does not fit in `{name}` (range {lo}..={hi}); use a value in that range or a type that can hold it"
                 ))
             }
             ConstValue::Float(value) if ty.is_float() && !float_fits_type(value, ty) => {
@@ -567,7 +566,7 @@ impl Checker {
                     || format!("float literal `{spelled}`"),
                     |constant| format!("constant `{constant}` (value {spelled})"),
                 );
-                Some(format!("{subject} does not fit in `{name}`"))
+                Some(format!("{subject} does not fit in `{name}`; reduce its magnitude or use a type that can hold it"))
             }
             _ => None,
         }
@@ -586,7 +585,7 @@ impl Checker {
         let Some(message) = misfit else {
             return true;
         };
-        self.report_error(TypeErrorKind::InvalidOperation, span, message);
+        self.report_error(TypeErrorKind::LiteralOutOfRange, span, message);
         false
     }
 

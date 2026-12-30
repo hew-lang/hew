@@ -269,7 +269,7 @@ fn required_optional_binding_rejects_result() {
         checked
             .errors
             .iter()
-            .any(|error| matches!(error.kind, TypeErrorKind::InvalidOperation)),
+            .any(|error| matches!(error.kind, TypeErrorKind::Mismatch { .. })),
         "{:?}",
         checked.errors
     );

@@ -7,7 +7,7 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_LITERAL_OUT_OF_RANGE"
 line = 2
 column = 29
 file = "literal_inference_support/reject_misfit.hew"

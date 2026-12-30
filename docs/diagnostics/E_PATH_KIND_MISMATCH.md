@@ -21,7 +21,10 @@ fn main() {
 
 ## How to fix
 
-Use the form of the variant's declaration.
+Use the form of the variant's declaration. Supply every field of a record
+variant directly. To reuse fields from an existing variant, match it first
+and bind the fields you need. When the surrounding expression supplies
+the enum type, omit type arguments on the variant.
 
 ```hew
 enum Shape {

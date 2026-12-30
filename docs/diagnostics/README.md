@@ -56,6 +56,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_CODEGEN_ENV`](E_CODEGEN_ENV.md)                                                 | Code generation failed because of the build environment.                                                                  |
 | [`E_CODEGEN_FAIL_CLOSED`](E_CODEGEN_FAIL_CLOSED.md)                                 | Code generation reached a state the compiler does not expect.                                                             |
 | [`E_CODEGEN_UNSUPPORTED`](E_CODEGEN_UNSUPPORTED.md)                                 | The program uses a feature that this target does not support yet.                                                         |
+| [`E_COLLECTION_ELEMENT`](E_COLLECTION_ELEMENT.md)                                   | A collection or stream cannot hold the specified element type.                                                            |
 | [`E_COMMAND_FAILED`](E_COMMAND_FAILED.md)                                           | The command ran, but could not do what it was asked.                                                                      |
 | [`E_COMMAND_MOVED`](E_COMMAND_MOVED.md)                                             | The command has a new name.                                                                                               |
 | [`E_COMPILER_VERSION`](E_COMPILER_VERSION.md)                                       | The package needs a different version of Hew.                                                                             |
@@ -76,6 +77,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_DELIVERY_FIELDS`](E_DELIVERY_FIELDS.md)                                         | Code tried to read or construct the fields of a message or delivery view.                                                 |
 | [`E_DEPENDENCY_INSTALL`](E_DEPENDENCY_INSTALL.md)                                   | The package's dependencies could not be installed.                                                                        |
 | [`E_DERIVED_PREDICATE_IMPL`](E_DERIVED_PREDICATE_IMPL.md)                           | `Send`, `Sync` or `Num` was implemented by hand.                                                                          |
+| [`E_DESTRUCTURE_PATTERN`](E_DESTRUCTURE_PATTERN.md)                                 | A match uses a nested tuple or record pattern, or leaves out a record name.                                               |
 | [`E_DETERMINISTIC_ENTRY`](E_DETERMINISTIC_ENTRY.md)                                 | The entry point selected for a deterministic run could not be found.                                                      |
 | [`E_DETERMINISTIC_HOST_OPERATION`](E_DETERMINISTIC_HOST_OPERATION.md)               | A program run with `--deterministic` uses an operation that cannot be replayed.                                           |
 | [`E_DETERMINISTIC_INDIRECT_CALL`](E_DETERMINISTIC_INDIRECT_CALL.md)                 | A program run with `--deterministic` calls a function value whose target the compiler cannot see.                         |
@@ -88,7 +90,8 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_DUPLICATE_PARAMETER`](E_DUPLICATE_PARAMETER.md)                                 | Two parameters of one function have the same name.                                                                        |
 | [`E_DYN_NOT_SEND`](E_DYN_NOT_SEND.md)                                               | An actor message or reply contains a trait object without a `Send` guarantee.                                             |
 | [`E_DYN_SLOT_SUSPENDS`](E_DYN_SLOT_SUSPENDS.md)                                     | A trait method that may suspend was used through a `dyn Trait` whose method is declared as never suspending.              |
-| [`E_ELEMENT_NO_COPY`](E_ELEMENT_NO_COPY.md)                                         | An element was copied out of a collection whose element type cannot be copied.                                            |
+| [`E_ELEMENT_EQUALITY`](E_ELEMENT_EQUALITY.md)                                       | `Vec.contains` cannot compare the vector's elements for equality.                                                         |
+| [`E_ELEMENT_NO_COPY`](E_ELEMENT_NO_COPY.md)                                         | A collection operation needs a copy of an element that cannot be copied.                                                  |
 | [`E_EMBED_DECODE`](E_EMBED_DECODE.md)                                               | The file given to `embed!` does not match the expected type.                                                              |
 | [`E_EMBED_FORMAT`](E_EMBED_FORMAT.md)                                               | `embed!` was given a file that is not JSON, YAML or TOML.                                                                 |
 | [`E_EMBED_KEY`](E_EMBED_KEY.md)                                                     | `embed!` would need to run user-defined equality for a map key or set element.                                            |
@@ -168,6 +171,8 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_LINEAR_NOT_RECORD`](E_LINEAR_NOT_RECORD.md)                                     | `#[linear]` is applied to something other than a record type.                                                             |
 | [`E_LINK`](E_LINK.md)                                                               | The linker could not produce the program.                                                                                 |
 | [`E_LIST_SEPARATOR`](E_LIST_SEPARATOR.md)                                           | Items of a list are not separated by commas.                                                                              |
+| [`E_LITERAL_OUT_OF_RANGE`](E_LITERAL_OUT_OF_RANGE.md)                               | A numeric literal or constant does not fit the required type.                                                             |
+| [`E_LITERAL_SPREAD`](E_LITERAL_SPREAD.md)                                           | A spread appears in a byte buffer or fixed-size array literal.                                                            |
 | [`E_LOCAL_CONDITIONAL_INIT`](E_LOCAL_CONDITIONAL_INIT.md)                           | A local declared without a value is assigned on only some paths before it is used.                                        |
 | [`E_LOCAL_UNINITIALIZED`](E_LOCAL_UNINITIALIZED.md)                                 | A local was used before it was given a value.                                                                             |
 | [`E_MACHINE_DECLARATION`](E_MACHINE_DECLARATION.md)                                 | A `machine` declaration breaks one of the rules for state machines.                                                       |
@@ -214,7 +219,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_NOT_INDEXABLE`](E_NOT_INDEXABLE.md)                                             | `[]` is used on a value that does not support indexing.                                                                   |
 | [`E_NOT_ITERABLE`](E_NOT_ITERABLE.md)                                               | A `for` loop runs over a value that cannot be iterated.                                                                   |
 | [`E_NOT_LOGGED_IN`](E_NOT_LOGGED_IN.md)                                             | The registry needs an account for this command.                                                                           |
-| [`E_NOT_MUTABLE`](E_NOT_MUTABLE.md)                                                 | A value was changed through a binding that was declared immutable.                                                        |
+| [`E_NOT_MUTABLE`](E_NOT_MUTABLE.md)                                                 | An assignment or method call tried to change a read-only value.                                                           |
 | [`E_NOT_SEND`](E_NOT_SEND.md)                                                       | A value lacks the `Send` guarantee required at a transfer or call.                                                        |
 | [`E_NOT_SERIALIZABLE`](E_NOT_SERIALIZABLE.md)                                       | A value that is not plain data was used where data is required.                                                           |
 | [`E_NOWAIT_SUSPENDS`](E_NOWAIT_SUSPENDS.md)                                         | A `#[nowait]` function, or a callback that must not wait, may suspend.                                                    |
@@ -226,6 +231,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_OPAQUE_CONSTRUCT`](E_OPAQUE_CONSTRUCT.md)                                       | An opaque handle type was built with a record literal.                                                                    |
 | [`E_OPAQUE_MESSAGE_PAYLOAD`](E_OPAQUE_MESSAGE_PAYLOAD.md)                           | An opaque handle type was used in an actor message.                                                                       |
 | [`E_OPAQUE_TYPE_SHAPE`](E_OPAQUE_TYPE_SHAPE.md)                                     | An `#[opaque]` type declared fields.                                                                                      |
+| [`E_OPEN_RANGE`](E_OPEN_RANGE.md)                                                   | A range with a missing bound appears outside a slice.                                                                     |
 | [`E_OPERATOR_REMOVED`](E_OPERATOR_REMOVED.md)                                       | A message was sent with the removed `<-` operator.                                                                        |
 | [`E_OPTIONAL_CHAIN_MUTATES`](E_OPTIONAL_CHAIN_MUTATES.md)                           | A method that changes its receiver was called through `?.`.                                                               |
 | [`E_OPTIONAL_CHAIN_NOT_OPTION`](E_OPTIONAL_CHAIN_NOT_OPTION.md)                     | `?.` was used on a value that is not an `Option`.                                                                         |
@@ -267,6 +273,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_RANGE_PATTERN`](E_RANGE_PATTERN.md)                                             | A range or literal pattern cannot match values of the type being matched.                                                 |
 | [`E_RAW_POINTER_OP`](E_RAW_POINTER_OP.md)                                           | A raw pointer was dereferenced inside `unsafe`, which this compiler does not support yet.                                 |
 | [`E_RC_CYCLE`](E_RC_CYCLE.md)                                                       | A type can hold a strong `Rc` reference to a value of its own type, which can form a cycle that is never freed.           |
+| [`E_RC_PAYLOAD`](E_RC_PAYLOAD.md)                                                   | An `Rc` needs a concrete payload that the last owner can release.                                                         |
 | [`E_RECEIVER_AMBIGUOUS`](E_RECEIVER_AMBIGUOUS.md)                                   | A binding in a consuming method may hold either the receiver or another linear value where a call can fail.               |
 | [`E_RECORD_ONE_BASE`](E_RECORD_ONE_BASE.md)                                         | A record literal has more than one `..base`.                                                                              |
 | [`E_RECURSIVE_LAMBDA_ACTOR`](E_RECURSIVE_LAMBDA_ACTOR.md)                           | A lambda actor refers to the variable that holds its own handle.                                                          |
@@ -338,6 +345,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_TEST_SIGNATURE`](E_TEST_SIGNATURE.md)                                           | A `#[test]` function has a shape the test runner cannot call.                                                             |
 | [`E_TIMER_TARGET`](E_TIMER_TARGET.md)                                               | A timer was set on another actor.                                                                                         |
 | [`E_TIMER_WAIT`](E_TIMER_WAIT.md)                                                   | A timer was told to wait when the mailbox is full.                                                                        |
+| [`E_TIMESTAMP_FIELDS`](E_TIMESTAMP_FIELDS.md)                                       | Code tried to read or construct the private fields of a timestamp.                                                        |
 | [`E_TOOLCHAIN`](E_TOOLCHAIN.md)                                                     | A tool or file that `hew` needs is missing from this machine.                                                             |
 | [`E_TRACE_CONTEXT`](E_TRACE_CONTEXT.md)                                             | Trace contexts are read-only and their identifiers are opaque.                                                            |
 | [`E_TRAIT_BOUND`](E_TRAIT_BOUND.md)                                                 | A type was used where a trait it does not implement is required.                                                          |

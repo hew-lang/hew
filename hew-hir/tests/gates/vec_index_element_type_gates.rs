@@ -82,7 +82,7 @@ fn vec_slice_over_non_clonable_element_rejected_at_type_check() {
         tc_output
             .errors
             .iter()
-            .any(|e| e.message.contains("cannot be range-sliced")
+            .any(|e| e.kind == hew_types::error::TypeErrorKind::ElementNoCopy
                 && e.message.contains("fn(i64) -> i64")),
         "slicing a Vec of closures must be refused at type-check: {:#?}",
         tc_output.errors

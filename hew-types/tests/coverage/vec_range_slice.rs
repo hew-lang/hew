@@ -5,7 +5,7 @@
 //! * `xs[a..b]` on `Vec<T>` → result type is `Vec<T>`.
 //! * Each present endpoint must check against `i64`.
 //! * Open endpoints contribute no constraint (lowering fills them).
-//! * Non-Vec receivers are rejected with an `InvalidOperation` diagnostic
+//! * Unsupported receivers are rejected with a `NotIndexable` diagnostic
 //!   pointing at range-slice syntax.
 
 use crate::common;
@@ -63,14 +63,14 @@ fn slice_on_vec_string_typechecks_clean() {
 }
 
 #[test]
-fn slice_on_int_rejected_as_invalid_operation() {
+fn slice_on_int_rejected_as_not_indexable() {
     // `42[a..b]` — receiver is a scalar, not a Vec. The checker rejects
-    // with `InvalidOperation` and the diagnostic must name range-slice
+    // with `NotIndexable` and the diagnostic must name range-slice
     // syntax, not single-element indexing.
     let kind = first_error_kind("fn f() -> i64 { let x: i64 = 42; x[0..1] }");
     assert!(
-        matches!(kind, TypeErrorKind::InvalidOperation),
-        "non-Vec range-slice must surface InvalidOperation; got {kind:?}"
+        matches!(kind, TypeErrorKind::NotIndexable),
+        "integer range-slice must surface NotIndexable; got {kind:?}"
     );
 }
 

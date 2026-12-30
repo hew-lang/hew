@@ -2944,10 +2944,13 @@ impl Checker {
                         } if args.len() == 1 => self.expect_type(&elem, &args[0], span),
                         other => {
                             self.report_error(
-                                TypeErrorKind::InvalidOperation,
+                                TypeErrorKind::Mismatch {
+                                    expected: "array or Vec".into(),
+                                    actual: other.user_facing().to_string(),
+                                },
                                 span,
                                 format!(
-                                    "`Vec.from` accepts an array or Vec source; `{}` is not supported",
+                                    "pass an array or vector to `Vec.from`, found `{}`",
                                     other.user_facing()
                                 ),
                             );

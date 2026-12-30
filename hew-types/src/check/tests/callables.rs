@@ -1359,7 +1359,7 @@ fn inferred_identity_refusals_name_the_concrete_value_type() {
         ));
         assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
         assert!(
-            output.errors[0].message.contains("E_IS_VALUE_TYPE")
+            output.errors[0].kind == TypeErrorKind::IsValueType
                 && output.errors[0].message.contains(name),
             "{:?}",
             output.errors

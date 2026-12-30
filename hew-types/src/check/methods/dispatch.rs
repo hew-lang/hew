@@ -2162,7 +2162,7 @@ impl Checker {
                         if let Some(value) = Self::literal_integer_value(expr) {
                             if value <= 0 {
                                 self.report_error(
-                                    TypeErrorKind::InvalidOperation,
+                                    TypeErrorKind::InvalidStdlibArgument,
                                     span,
                                     format!(
                                         "`step_by` requires a positive step; `{value}` is not \

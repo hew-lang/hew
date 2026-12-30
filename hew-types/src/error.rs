@@ -1174,6 +1174,28 @@ pub enum TypeErrorKind {
     InvalidOperation,
     /// A type checker invariant failed.
     CheckerInvariant,
+    /// A collection operation needs a copy of an element that cannot be copied.
+    ElementNoCopy,
+    /// A collection operation would release a linear element implicitly.
+    LinearElementRelease,
+    /// An identity comparison requires handles.
+    IsValueType,
+    /// A collection or stream cannot hold the specified element type.
+    CollectionElement,
+    /// A vector membership test cannot compare the element type.
+    ElementEquality,
+    /// A reference-counted value needs a concrete payload that can be released.
+    RcPayload,
+    /// A numeric literal or constant does not fit the required type.
+    LiteralOutOfRange,
+    /// A spread appears in a byte buffer or fixed-size array literal.
+    LiteralSpread,
+    /// A range with a missing bound appears outside a slice.
+    OpenRange,
+    /// A match uses a nested destructure or record shorthand.
+    DestructurePattern,
+    /// Code tried to read or construct the private fields of a timestamp.
+    TimestampFields,
     /// An attribute has invalid arguments or conflicts with another attribute.
     AttributeArgument,
     /// A delivery view or peer service requires an actor handle or interface.
@@ -1936,6 +1958,17 @@ impl TypeErrorKind {
             Self::InvalidSend => "E_NOT_SEND",
             Self::InvalidOperation => "InvalidOperation",
             Self::CheckerInvariant => "CheckerInvariant",
+            Self::ElementNoCopy => "E_ELEMENT_NO_COPY",
+            Self::LinearElementRelease => "E_OWN_ELEMENT_RELEASE",
+            Self::IsValueType => "E_IS_VALUE_TYPE",
+            Self::CollectionElement => "E_COLLECTION_ELEMENT",
+            Self::ElementEquality => "E_ELEMENT_EQUALITY",
+            Self::RcPayload => "E_RC_PAYLOAD",
+            Self::LiteralOutOfRange => "E_LITERAL_OUT_OF_RANGE",
+            Self::LiteralSpread => "E_LITERAL_SPREAD",
+            Self::OpenRange => "E_OPEN_RANGE",
+            Self::DestructurePattern => "E_DESTRUCTURE_PATTERN",
+            Self::TimestampFields => "E_TIMESTAMP_FIELDS",
             Self::AttributeArgument => "E_ATTRIBUTE_ARGUMENT",
             Self::ActorRequired => "E_ACTOR_REQUIRED",
             Self::DeliveryArguments => "E_DELIVERY_ARGUMENTS",
@@ -2184,6 +2217,17 @@ impl TypeErrorKind {
             }
             Self::InvalidOperation => "Operation or construct is not supported for this type.",
             Self::CheckerInvariant => "A type checker invariant failed.",
+            Self::ElementNoCopy => "A collection operation needs a copy of an element that cannot be copied.",
+            Self::LinearElementRelease => "A collection operation would release a linear element implicitly.",
+            Self::IsValueType => "An identity comparison requires handles.",
+            Self::CollectionElement => "A collection or stream cannot hold the specified element type.",
+            Self::ElementEquality => "A vector membership test cannot compare the element type.",
+            Self::RcPayload => "A reference-counted value needs a concrete payload that can be released.",
+            Self::LiteralOutOfRange => "A numeric literal or constant does not fit the required type.",
+            Self::LiteralSpread => "A spread appears in a byte buffer or fixed-size array literal.",
+            Self::OpenRange => "A range with a missing bound appears outside a slice.",
+            Self::DestructurePattern => "A match uses a nested destructure or record shorthand.",
+            Self::TimestampFields => "Code tried to read or construct the private fields of a timestamp.",
             Self::AttributeArgument => "An attribute has invalid arguments or conflicts with another attribute.",
             Self::ActorRequired => "A delivery view or peer service requires an actor handle or interface.",
             Self::DeliveryArguments => "A delivery view needs a positional target and named options.",
@@ -2539,6 +2583,17 @@ impl TypeErrorKind {
             Self::InvalidSend,
             Self::InvalidOperation,
             Self::CheckerInvariant,
+            Self::ElementNoCopy,
+            Self::LinearElementRelease,
+            Self::IsValueType,
+            Self::CollectionElement,
+            Self::ElementEquality,
+            Self::RcPayload,
+            Self::LiteralOutOfRange,
+            Self::LiteralSpread,
+            Self::OpenRange,
+            Self::DestructurePattern,
+            Self::TimestampFields,
             Self::AttributeArgument,
             Self::ActorRequired,
             Self::DeliveryArguments,

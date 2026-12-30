@@ -298,13 +298,13 @@ fn map_snapshots_preserve_resource_and_function_value_refusals() {
     // A bare callable value has no map ingress at all, so its refusal is the
     // shape's, not a projection's. Every other clone-free value is stored and
     // refused only where an operation copies it out.
-    for (declarations, value, reason, keys_ok) in [
-        ("#[resource]\ntype Token {\n    id: i64;\n}\n\nimpl Token {\n    fn close(consume self) {}\n}\n", "Token", "has no copy operation", true),
-        ("#[resource]\ntype Token {\n    id: i64;\n}\n\nimpl Token {\n    fn close(consume self) {}\n}\n\ntype Holder {\n    token: Token;\n}\n", "Holder", "has no copy operation", true),
-        ("#[resource]\ntype Token {\n    id: i64;\n}\n\nimpl Token {\n    fn close(consume self) {}\n}\n", "Vec<Token>", "has no copy operation", true),
-        ("", "fn(i64) -> i64", "no map ingress", false),
-        ("type Holder {\n    callback: fn(i64) -> i64;\n}\n", "Holder", "has no copy operation", true),
-        ("", "Vec<fn(i64) -> i64>", "has no copy operation", true),
+    for (declarations, value, keys_ok) in [
+        ("#[resource]\ntype Token {\n    id: i64;\n}\n\nimpl Token {\n    fn close(consume self) {}\n}\n", "Token", true),
+        ("#[resource]\ntype Token {\n    id: i64;\n}\n\nimpl Token {\n    fn close(consume self) {}\n}\n\ntype Holder {\n    token: Token;\n}\n", "Holder", true),
+        ("#[resource]\ntype Token {\n    id: i64;\n}\n\nimpl Token {\n    fn close(consume self) {}\n}\n", "Vec<Token>", true),
+        ("", "fn(i64) -> i64", false),
+        ("type Holder {\n    callback: fn(i64) -> i64;\n}\n", "Holder", true),
+        ("", "Vec<fn(i64) -> i64>", true),
     ] {
         for projection in ["values", "entries", "into_iter"] {
             let source = format!(
@@ -315,8 +315,10 @@ fn map_snapshots_preserve_resource_and_function_value_refusals() {
                 output.errors.iter().any(|error| {
                     if projection == "into_iter" && keys_ok {
                         error.kind == TypeErrorKind::BoundsNotSatisfied && error.message.contains("Clone")
+                    } else if keys_ok {
+                        error.kind == TypeErrorKind::ElementNoCopy
                     } else {
-                        error.kind == TypeErrorKind::InvalidOperation && error.message.contains(reason)
+                        error.kind == TypeErrorKind::CollectionElement
                     }
                 }),
                 "{value}.{projection} must refuse an unavailable copy operation: {:#?}",
@@ -439,7 +441,7 @@ fn forward_declared_map_values_are_checked_after_registration() {
         let output = check(&format!(
             "{declarations} fn main() {{ var values: HashMap<string, Second> = HashMap.new(); values.values(); }}"
         ));
-        assert!(output.errors.iter().any(|error| error.kind == TypeErrorKind::InvalidOperation && error.message.contains("has no copy operation")), "a forward resource value must refuse the copying projection: {:#?}", output.errors);
+        assert!(output.errors.iter().any(|error| error.kind == TypeErrorKind::ElementNoCopy), "a forward resource value must refuse the copying projection: {:#?}", output.errors);
     }
 }
 
@@ -452,8 +454,7 @@ fn abstract_map_key_does_not_hide_a_forward_resource_value() {
         output
             .errors
             .iter()
-            .any(|error| error.kind == TypeErrorKind::InvalidOperation
-                && error.message.contains("has no copy operation")),
+            .any(|error| error.kind == TypeErrorKind::ElementNoCopy),
         "an abstract key must not bypass the copying projection's value admission: {:#?}",
         output.errors
     );
@@ -509,7 +510,7 @@ fn shared_generic_type_graph_preserves_collection_and_clone_admission() {
         output
             .errors
             .iter()
-            .any(|error| error.message.contains("contains a function")),
+            .any(|error| error.kind == TypeErrorKind::CollectionElement),
         "generic substitutions must retain the embedded callable refusal: {:#?}",
         output.errors,
     );
@@ -532,7 +533,7 @@ fn main() {
     let output = check(source);
     assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
     let error = &output.errors[0];
-    assert!(error.message.contains("E_ELEMENT_NO_COPY"), "{error:?}");
+    assert_eq!(error.kind, TypeErrorKind::ElementNoCopy);
     assert_eq!(&source[error.span.clone()], "rows[1]");
     check_ok("fn read<V: Clone>(rows: HashMap<i64, V>) -> V { rows[0] } fn main() {}");
 }

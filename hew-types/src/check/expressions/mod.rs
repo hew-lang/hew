@@ -59,10 +59,10 @@ fn vec_task_output(ty: &Ty) -> Option<Ty> {
 /// deferred re-check of an operand whose type only settled at a call site.
 fn is_value_type_diagnostic(span: &Span, ty: &Ty) -> (TypeErrorKind, Span, String) {
     (
-        TypeErrorKind::InvalidOperation,
+        TypeErrorKind::IsValueType,
         span.clone(),
         format!(
-            "E_IS_VALUE_TYPE: `is` compares identity, and `{}` is a value type; use `==` \
+            "`is` compares identity, and `{}` is a value type; use `==` \
              to compare it by value. `is` applies to handles such as actor references",
             ty.user_facing()
         ),

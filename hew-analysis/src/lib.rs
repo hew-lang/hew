@@ -12,6 +12,7 @@ pub mod definition;
 mod describe;
 pub mod editor;
 pub mod expansion;
+mod expected;
 pub mod folding;
 pub mod hover;
 pub mod identity;

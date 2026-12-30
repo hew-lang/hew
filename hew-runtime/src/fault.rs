@@ -735,6 +735,9 @@ pub extern "C" fn hew_fault_new_bounds(
 #[no_mangle]
 #[must_use]
 pub unsafe extern "C" fn hew_fault_new_panic(message: *const HewString) -> *mut HewFault {
+    if crate::program_end::main_unwraps_its_refusal() {
+        return hew_fault_new(HEW_FAULT_CANCELLED);
+    }
     // SAFETY: the caller supplies a live length-carrying UTF-8 string borrow.
     let message = unsafe { string_as_str(message) }.into();
     Box::into_raw(Box::new(HewFault::new(HEW_TRAP_USER_PANIC, Some(message))))

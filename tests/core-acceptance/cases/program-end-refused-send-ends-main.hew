@@ -1,0 +1,35 @@
+// A send, a call from a task of `main` and a `match` on the refusal end `main`
+// the same way.
+actor Log {
+    receive fn note() {}
+
+    receive fn answer() -> i64 {
+        1
+    }
+
+    receive fn close() {
+        shutdown();
+    }
+}
+
+fn main() {
+    let log = spawn Log;
+    defer {
+        println("main cleaned up");
+    }
+    log.close().expect("close");
+    scope {
+        let answer = fork {
+            match log.answer() {
+                .Ok(n) => println(n),
+                .Err(error) => println(f"refused: {error}"),
+            }
+        };
+        match mailbox(log).note() {
+            .Ok(_) => println("sent"),
+            .Err(refused) => println(f"refused: {refused}"),
+        }
+        await answer;
+    };
+    println("unreachable");
+}
